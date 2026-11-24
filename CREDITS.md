@@ -16,6 +16,14 @@ NextPhase Editor V1 by Jad M.H and the NextPhase AI community, a free Claude Cod
 
 Arcade Motion Graphics and Motion Graphics V3 by Jad M.H (NextPhase AI), two free skills reviewed on 2026-11-05. The `veecut-arcade` and `veecut-editorial` looks, the Marker and Meter text presets, the pixelate grade and transition, and the chiptune, coin and blip sounds follow their published timings, sizes and colours. Neither pack carries a licence, so this repository contains none of their code, text, art, fonts, sounds or examples. The implementations and the built-in look files are new MIT work. Reviewed archives: `arcade.zip`, SHA-256 `8f958d78eb1c93d124720ecbdcf848145ff0029dbac0a87412cb08fc1f6c047b`, and the Motion Graphics V3 ZIP, SHA-256 `1b75437bbf599471a69a6187e533be4aa3cf4a170083f8a293711d5eef878e34`.
 
+## Creator add-on skills
+
+Two free skills shared on Google Drive, reviewed and tested on 2026-11-24. Users add them with `veecut skills add`; this repository bundles neither.
+
+[Skylight](https://drive.google.com/drive/folders/1eoeFQKOTJ8IDDCpgtKWhz9ExG622jLaZ) by Final Phase, MIT (Copyright (c) 2026 Final Phase). It turns a long podcast into a premium 9:16 clip; its author says the style was learned from Joseph (Video Editing)'s YouTube tutorial on premium podcast clips and rebuilt from scratch. The built-in `veecut-skylight` look follows its published style numbers (`reference/style.md`): caption placement, case and colours, the accent palette, the focus-in cut and the B-roll drift. The look file and instructions are new MIT work; no Skylight code, art, sounds or fonts are included (DM Sans comes from its upstream release, below). Reviewed archive: `skylight-skill.zip`, SHA-256 `2c543b098dda4075e029fd3299718a36dffdccb906609236d788789c7e46c029`.
+
+[Drama Autopilot](https://drive.google.com/drive/folders/1FOPljXnhjRbP9KLHIsB_Jg9dR2u1TPMV) ("AI Short Drama Autopilot — Free Skill"), author not named in the pack. It writes and generates a whole AI short-drama series with the Higgsfield connector. The pack has no licence file, so this repository contains none of it; VeeCut only lists it as an add-on users can import for personal use. Not run in testing because it needs paid Higgsfield credits. Reviewed archive: `drama-autopilot.zip`, SHA-256 `923a11c78f15c67e2cac73b778c9c35fbaf34ab9a4c6ce250a1e81bc643c2b16`.
+
 ## Faceless and animated shorts source review
 
 Reviewed on 2026-11-02. VeeCut adopted narration-first visual ordering, original script/beat planning and restrained hold/push/glide guidance. Camera easing is independently implemented in the shared Rust compositor. No source text, code, reference media, voices or brand styles from these packs are bundled.
@@ -62,10 +70,13 @@ The caption and text fonts in `crates/veecut-engine/assets/fonts/` are under the
 | Bodoni Moda | Bold | The Bodoni Moda Project Authors |
 | Poppins | Bold | The Poppins Project Authors |
 | Press Start 2P | Regular | The Press Start 2P Project Authors; Reserved Font Name "Press Start 2P" |
+| DM Sans | Light, Bold | The DM Sans Project Authors |
 
 The documentary fonts come from their upstream projects, not from any kit. Playfair Display Bold Italic is Google's static release at google/fonts commit `d08233f9c581786e8c834a1f0695a4f27869c119`. Bodoni Moda Bold is a static instance (weight 700, optical size 96, made with fontTools 4.68) of `ofl/bodonimoda` at google/fonts commit `634558fcbd9225a88591dec164f9fdb2716d0bf5`. Montserrat Black is the designer's static TTF from JulietaUla/Montserrat at commit `679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7`.
 
 Press Start 2P, by CodeMan38, is the upstream file from [google/fonts `ofl/pressstart2p`](https://github.com/google/fonts/tree/main/ofl/pressstart2p), TTF SHA-256 `034c77f1f05ec89421e4a63f0e3a4ca1ecf852cc6d2bf611f126f275728e017d`, with its licence in `assets/fonts/PressStart2P/OFL.txt`. It was not taken from any skill pack.
+
+DM Sans Light and Bold are static instances (optical size 14, weights 300 and 700, made with fontTools 4.68) of Google's variable `DMSans[opsz,wght].ttf` at [google/fonts commit `06bfe0d62a98375cb09c942fa18e68bd32cff057`](https://github.com/google/fonts/tree/06bfe0d62a98375cb09c942fa18e68bd32cff057/ofl/dmsans), with its licence in `assets/fonts/DMSans/OFL.txt`. They were not taken from the Skylight pack.
 
 ## Face detection model
 

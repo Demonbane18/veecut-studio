@@ -28,9 +28,16 @@ pub use add::{CheckReport, InstalledSkill, Origin, add, check, installed_skills,
 pub const LIST_REPO: &str = "zhuyansen/awesome-claude-video-skills";
 pub const LOCK_FILE: &str = "skills.lock.json";
 const MAX_ARCHIVE: u64 = 200 * 1024 * 1024;
+/// A Drive folder page is about 330 KB; the cap only stops a runaway response.
+const MAX_FOLDER_PAGE: u64 = 8 * 1024 * 1024;
 const MAX_FILE: u64 = 25 * 1024 * 1024;
 
-pub(crate) const BUILT_IN_SKILLS: &[&str] = &["veecut", "veecut-arcade", "veecut-editorial"];
+pub(crate) const BUILT_IN_SKILLS: &[&str] = &[
+    "veecut",
+    "veecut-arcade",
+    "veecut-editorial",
+    "veecut-skylight",
+];
 
 fn built_in(name: &str) -> bool {
     BUILT_IN_SKILLS
@@ -600,6 +607,9 @@ fn install_at(
         }
         Ok(())
     })?;
+    for name in &names {
+        add::mark_scripts(&staging.path().join(name))?;
+    }
     let mut notes = add::notes_for_files(source_files);
     add::license_note(&mut notes, license.as_deref());
     add::validate_roots(ws)?;

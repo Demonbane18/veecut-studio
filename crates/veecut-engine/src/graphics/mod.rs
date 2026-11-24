@@ -22,6 +22,8 @@
 //! Timings and sizes follow published measurements in Jad M.H's (NextPhase AI) Arcade Motion
 //! Graphics / Motion Graphics V3 skills; code written fresh. Press Start 2P is the upstream OFL
 //! TTF from https://github.com/google/fonts/tree/main/ofl/pressstart2p.
+//! DM Sans Bold and Light are fontTools 4.68 static instances (opsz=14, wght=700 and 300) of
+//! google/fonts/ofl/dmsans at 06bfe0d62a98375cb09c942fa18e68bd32cff057, with the upstream OFL text.
 
 mod contrast;
 mod placement;
@@ -65,6 +67,8 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/PlayfairDisplay/PlayfairDisplay-BoldItalic.ttf"),
     include_bytes!("../../assets/fonts/BodoniModa/BodoniModa-Bold.ttf"),
     include_bytes!("../../assets/fonts/PressStart2P/PressStart2P-Regular.ttf"),
+    include_bytes!("../../assets/fonts/DMSans/DMSans-Bold.ttf"),
+    include_bytes!("../../assets/fonts/DMSans/DMSans-Light.ttf"),
 ];
 
 /// Shaping and raster caches shared across frames. Keep one instance per playback/export.
@@ -97,6 +101,7 @@ impl Graphics {
             "Playfair Display",
             "Bodoni Moda",
             "Press Start 2P",
+            "DM Sans",
         ];
         let replaced: Vec<_> = fonts
             .db()

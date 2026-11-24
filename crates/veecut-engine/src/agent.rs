@@ -56,7 +56,11 @@ const CODEX_VEECUT_MCP: &str =
     r#"mcp_servers.veecut={command="veecut",args=["mcp"],default_tools_approval_mode="approve"}"#;
 
 /// OpenCode's free model, used when no model is chosen so a run never spends money by accident.
-pub const OPENCODE_DEFAULT_MODEL: &str = "opencode/glm-5.3-flash-free";
+pub const OPENCODE_DEFAULT_MODEL: &str = "opencode/hy4-flash-free";
+
+/// Models OpenCode no longer serves. A saved choice naming one falls back to
+/// [`OPENCODE_DEFAULT_MODEL`] (see `AgentConfig::selection`), so older installs keep working.
+pub const OPENCODE_RETIRED_MODELS: [&str; 1] = ["opencode/glm-5.3-flash-free"];
 
 /// The Claude Code effort choice that turns on ultracode: `--effort max`, the `ultracode`
 /// setting, and `Workflow` among the allowed tools.
@@ -390,7 +394,7 @@ pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
         AgentKind::OpenCode => &[
             (
                 OPENCODE_DEFAULT_MODEL,
-                "Free, 200k context, reads images (default)",
+                "Free, 1M context, reads images (default)",
             ),
             (
                 "opencode/deepseek-v4.1-flash-free",
@@ -402,19 +406,29 @@ pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
             ),
             (
                 "opencode/nemotron-3.5-super-vl-free",
-                "Free, 1M context, reads images",
+                "Free, 1M context, reads images; NVIDIA logs prompts to improve its products",
             ),
+            ("opencode/beam-free", "Free, 1M context, text only"),
             (
-                "opencode/nemotron-3-ultra-free",
-                "Free, 1M context, text only",
+                "opencode/flint-40b-free",
+                "Free, 262k context, text only; prompts may be used for training",
             ),
             (
                 "opencode/nemotron-3.5-lightning-free",
-                "Free, 262k context, text only",
+                "Free, 262k context, text only; NVIDIA logs prompts to improve its products",
             ),
-            ("opencode/flint-40b-free", "Free, 262k context, text only"),
-            ("opencode/beam-free", "Free, 1M context, text only"),
-            ("opencode/big-pickle", "Free, 200k context, text only"),
+            (
+                "opencode/tidepool-alpha-free",
+                "Free, 1M context, text only; prompts kept and used for training",
+            ),
+            (
+                "opencode/iceman-free",
+                "Free, 262k context, text only; prompts kept and used for training",
+            ),
+            (
+                "opencode/big-pickle",
+                "Free, 200k context, text only; prompts may be used for training",
+            ),
         ],
         AgentKind::Claude => &[
             ("sonnet", "Balanced (claude-sonnet-5-5)"),
@@ -471,14 +485,12 @@ pub fn opencode_models() -> Result<Vec<String>> {
             AgentKind::OpenCode.install_hint()
         )
     })?;
+    list_opencode_models(&program, Duration::from_secs(15))
+}
+
+fn list_opencode_models(program: &Path, timeout: Duration) -> Result<Vec<String>> {
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let output = check_command(
-        &program,
-        &["models".into()],
-        &root,
-        Duration::from_secs(15),
-        1 << 20,
-    )?;
+    let output = check_command(program, &["models".into()], &root, timeout, 1 << 20)?;
     if !output.success {
         let error = output.stderr.trim();
         anyhow::bail!(
@@ -542,9 +554,8 @@ pub fn efforts(kind: AgentKind, model: Option<&str>) -> Vec<EffortChoice> {
         // Variants differ by model; this is what the free models report. Other OpenCode models
         // list none here, and --effort still passes any variant through.
         AgentKind::OpenCode => match model.unwrap_or(OPENCODE_DEFAULT_MODEL) {
-            "opencode/glm-5.3-flash-free" | "opencode/deepseek-v4.1-flash-free" => {
-                levels(&["low", "high", "max"])
-            }
+            "opencode/hy4-flash-free" => levels(&["none", "high"]),
+            "opencode/deepseek-v4.1-flash-free" => levels(&["low", "high", "max"]),
             "opencode/nemotron-3.5-super-vl-free" => {
                 levels(&["none", "low", "medium", "high", "xhigh"])
             }
@@ -670,11 +681,16 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
         AgentKind::Claude => &["auth", "status"][..],
         AgentKind::Codex => &["login", "status"][..],
         AgentKind::OpenCode => {
-            return AgentStatus::new(
-                kind,
-                Readiness::Ready,
-                "Default free model needs no sign-in. Provider availability is not checked.",
-            );
+            let model = config
+                .agent
+                .selection(kind)
+                .model
+                .unwrap_or_else(|| OPENCODE_DEFAULT_MODEL.into());
+            // A slow or failing `opencode models` leaves the model unchecked, never fails doctor.
+            let listed = list_opencode_models(&program, Duration::from_secs(5))
+                .ok()
+                .filter(|ids| !ids.is_empty());
+            return opencode_status(&model, listed.as_deref());
         }
         _ => {
             return AgentStatus::new(
@@ -706,6 +722,25 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
             status
         }
     }
+}
+
+/// OpenCode needs no sign-in for its free models, so the one useful check is that the model a
+/// run would use is still offered. `listed` is `None` when the list could not be read.
+fn opencode_status(model: &str, listed: Option<&[String]>) -> AgentStatus {
+    if listed.is_some_and(|ids| !ids.iter().any(|id| id == model)) {
+        let mut status = AgentStatus::new(
+            AgentKind::OpenCode,
+            Readiness::CheckFailed,
+            format!("Model {model} is not in `opencode models`"),
+        );
+        status.fix = Some("Pick one from `veecut agent --models --with opencode`".into());
+        return status;
+    }
+    AgentStatus::new(
+        AgentKind::OpenCode,
+        Readiness::Ready,
+        "Default free model needs no sign-in. Provider availability is not checked.",
+    )
 }
 
 #[derive(Debug)]
@@ -2161,7 +2196,7 @@ mod output_tests {
                 "--log-level",
                 "ERROR",
                 "--model",
-                "opencode/glm-5.3-flash-free",
+                "opencode/hy4-flash-free",
                 "go"
             ]
         );
@@ -2625,8 +2660,44 @@ mod output_tests {
             ids(AgentKind::Codex, Some("gpt-6-astra")).last(),
             Some(&"ultra")
         );
-        assert_eq!(ids(AgentKind::OpenCode, None), ["low", "high", "max"]);
+        assert_eq!(ids(AgentKind::OpenCode, None), ["none", "high"]);
         assert!(ids(AgentKind::OpenCode, Some("opencode/big-pickle")).is_empty());
+        // Retired ids are no longer offered in pickers.
+        for retired in OPENCODE_RETIRED_MODELS {
+            assert!(
+                known_models(AgentKind::OpenCode)
+                    .iter()
+                    .all(|m| m.id != retired)
+            );
+        }
+    }
+
+    #[test]
+    fn doctor_flags_an_opencode_model_that_the_cli_no_longer_lists() {
+        let listed = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).into()).collect() };
+        let gone = opencode_status(
+            "opencode/gone-free",
+            Some(&listed(&["opencode/hy4-flash-free", "opencode/big-pickle"])),
+        );
+        assert_eq!(gone.readiness, Readiness::CheckFailed);
+        assert!(!gone.can_run());
+        assert!(gone.detail.contains("opencode/gone-free"));
+        assert!(
+            gone.fix
+                .unwrap()
+                .contains("veecut agent --models --with opencode")
+        );
+
+        let there = opencode_status(
+            OPENCODE_DEFAULT_MODEL,
+            Some(&listed(&["opencode/hy4-flash-free"])),
+        );
+        assert_eq!(there.readiness, Readiness::Ready);
+        // A list that could not be read never fails the check.
+        assert_eq!(
+            opencode_status("opencode/gone-free", None).readiness,
+            Readiness::Ready
+        );
     }
 
     #[test]

@@ -65,6 +65,9 @@ pub fn transcribe(
         opts,
         std::env::var_os("VEECUT_LOCAL_CPU_ONLY").is_some_and(|value| value == "1"),
     );
+    // Codex runs commands under macOS seatbelt (`CODEX_SANDBOX=seatbelt`), which denies the
+    // Metal device; whisper.cpp then crashes the whole process while loading the model.
+    let cpu_only = cpu_only || std::env::var_os("CODEX_SANDBOX").is_some();
     let mut transcript = match provider {
         Provider::Groq => groq::transcribe(
             media,

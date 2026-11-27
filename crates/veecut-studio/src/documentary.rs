@@ -155,7 +155,7 @@ impl Studio {
         match result {
             Ok(()) => {
                 self.cutout.model_ready = matte::ready();
-                self.notice("Added to the project. Undo is available.");
+                self.post_status(StatusKind::Success, "Project updated. You can undo the change.");
             }
             Err(error) => self.notice(format!("{error:#}")),
         }
@@ -168,7 +168,7 @@ impl Studio {
             move |workspace, mut project, dir, progress| {
                 progress("Downloading and checking footage");
                 let fetched = footage::fetch(&workspace, &id)?;
-                progress("Adding licence and source record");
+                progress("Saving the source and licence");
                 let asset = footage::add_to_project(
                     &workspace,
                     &mut project,
@@ -222,17 +222,18 @@ impl Studio {
         );
     }
 
-    pub(super) fn sources_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Sources");
-        ui.small("Check each page and its licence before approving rights. Credits belong in the video description.");
+    pub(super) fn sources_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.heading("Rights");
         let Some(doc) = &self.document else {
-            return;
+            return false;
         };
         let mut changes = Vec::new();
         let mut open_page = None;
         if doc.project.sources.is_empty() {
-            ui.label("No found footage in this project yet.");
+            ui.label("No found footage in this project, so nothing to check.");
+            return ui.button("Find footage").clicked();
         }
+        ui.label("Check each source and its licence before approving it. Add credits to your video description.");
         for (asset, source) in &doc.project.sources {
             ui.push_id(asset, |ui| {
                 ui.group(|ui| {
@@ -242,45 +243,37 @@ impl Studio {
                         .asset(asset)
                         .map(|a| filename(&a.path))
                         .unwrap_or_else(|| asset.clone());
-                    ui.label(format!("{name} ({asset})"));
-                    ui.label(format!("{} · {}", source.provider, source.license));
+                    ui.label(&name).on_hover_text(asset);
+                    ui.label(format!("{}, {}", source.provider, source.license));
                     if let Some(author) = &source.author {
                         ui.label(format!("Author: {author}"));
                     }
                     if ui.button("Open source page").clicked() {
                         open_page = Some(source.url.clone());
                     }
-                    if source.flag {
-                        ui.colored_label(
-                            if source.approved {
-                                Color32::LIGHT_GREEN
-                            } else {
-                                Color32::LIGHT_RED
-                            },
-                            source
-                                .flag_reason
-                                .as_deref()
-                                .unwrap_or("Rights need review"),
-                        );
+                    if source.blocks_final() {
+                        ui.colored_label(theme::WARN, source.flag_reason.as_deref()
+                            .unwrap_or("Check the rights before exporting a final video."));
                     }
                     // Approving only means something for a flagged file; clear licences need no click.
                     if source.flag && source.approved {
-                        ui.label("Rights approved by you");
+                        ui.colored_label(theme::OK, "Rights approved by you");
                     }
                     if source.flag
                         && !source.approved
-                        && ui.button("Approve (I checked the rights)").clicked()
+                        && ui.button("Approve rights").on_hover_text("Approve only after checking the source and its licence.").clicked()
                     {
                         changes.push(source_set(asset, "approved", json!(true)));
                     }
                     let reason = self.source_reasons.entry(asset.clone()).or_default();
                     ui.add(
                         egui::TextEdit::singleline(reason)
-                            .hint_text("Reason to flag")
+                            .hint_text("Why does this need review?")
                             .desired_width(f32::INFINITY),
                     );
                     if ui
-                        .add_enabled(!reason.trim().is_empty(), egui::Button::new("Flag"))
+                        .add_enabled(!reason.trim().is_empty(), egui::Button::new("Flag for review"))
+                        .on_disabled_hover_text("Enter a reason first.")
                         .clicked()
                     {
                         changes.extend([
@@ -325,6 +318,7 @@ impl Studio {
                 _ => self.notice("Source page must be an HTTP or HTTPS address"),
             }
         }
+        false
     }
 
     pub(super) fn cutout_ui(&mut self, ui: &mut egui::Ui) {
@@ -349,51 +343,50 @@ impl Studio {
         if !doc
             .project
             .asset(&clip.asset)
-            .is_some_and(|a| a.kind == AssetKind::Video)
+            .is_some_and(|asset| asset.kind == AssetKind::Video
+                && asset.role == AssetRole::Source
+                && (doc.project.faces.contains_key(&asset.id) || matches!(doc.project.kind,
+                    VideoKind::TalkingHeadShort | VideoKind::TalkingHeadLong | VideoKind::Podcast
+                        | VideoKind::Clips | VideoKind::Documentary)))
         {
             return;
         }
-        let from = self.playhead.max(item.start);
-        let available = (item.end() - from).max(0.0);
-        ui.separator();
-        ui.strong("Cut out the speaker");
-        if !self.cutout.model_ready {
-            ui.label("First use downloads the model (about 26 MB), once.");
-        }
-        ui.label("Seconds from playhead (clamped to this clip)");
-        ui.add(
-            egui::DragValue::new(&mut self.cutout.seconds)
-                .range(0.1..=60.0)
-                .speed(0.1)
-                .suffix(" s"),
-        );
-        ui.add(egui::Slider::new(&mut self.cutout.outline, 0.0..=0.05).text("Outline"));
-        ui.add(
-            egui::TextEdit::singleline(&mut self.cutout.word)
-                .hint_text("Optional mega word")
-                .desired_width(f32::INFINITY),
-        );
-        let range = cutout_range(
-            item.start,
-            item.end(),
-            self.playhead,
-            self.cutout.seconds,
-            doc.project.canvas.fps,
-        );
-        if let Some((from, to)) = range {
-            ui.weak(format!("{from:.2} s to {to:.2} s"));
-        }
-        if available <= 0.0 || range.is_none() {
-            ui.weak("Move the playhead inside this clip.");
-        }
-        if ui
-            .add_enabled(
-                self.doc_work.is_none() && range.is_some(),
-                egui::Button::new("Cut out the speaker"),
-            )
-            .clicked()
-        {
-            let (from, to) = range.expect("enabled range");
+        let clicked = egui::CollapsingHeader::new("Cut out the speaker").show(ui, |ui| {
+            if !self.cutout.model_ready {
+                ui.label("First use downloads a 26 MB model.");
+            }
+            ui.label("Length from the playhead");
+            ui.add(egui::DragValue::new(&mut self.cutout.seconds).range(0.1..=60.0).speed(0.1).suffix(" s"));
+            let mut outline_percent = self.cutout.outline * 100.0;
+            if ui.add(egui::Slider::new(&mut outline_percent, 0.0..=5.0)
+                .suffix("%").text("Outline")).changed()
+            {
+                self.cutout.outline = outline_percent / 100.0;
+            }
+            ui.label("Text behind the speaker (optional)");
+            ui.add(egui::TextEdit::singleline(&mut self.cutout.word)
+                .hint_text("Add a word").desired_width(f32::INFINITY));
+            let range = cutout_range(
+                item.start, item.end(), self.playhead, self.cutout.seconds, doc.project.canvas.fps,
+            );
+            if let Some((from, to)) = range {
+                ui.weak(format!("{} to {}", format_timecode(from, doc.project.canvas.fps),
+                    format_timecode(to, doc.project.canvas.fps)));
+            }
+            let reason = if self.doc_work.is_some() {
+                Some("Wait for the current task to finish.")
+            } else if range.is_none() {
+                Some("Move the playhead inside this clip.")
+            } else {
+                None
+            };
+            let start = ui.add_enabled(reason.is_none(), egui::Button::new("Cut out the speaker"));
+            if let Some(reason) = reason {
+                ui.label(reason);
+            }
+            if start.clicked() { range } else { None }
+        }).body_returned.flatten();
+        if let Some((from, to)) = clicked {
             let outline = self.cutout.outline;
             let word = self.cutout.word.trim().to_owned();
             self.start_documentary(

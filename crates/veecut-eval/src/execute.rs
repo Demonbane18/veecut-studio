@@ -483,7 +483,12 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
         let prompt = if task.level == 1 {
             task.prompt.clone()
         } else {
-            agent::studio_prompt(paths.first().context("No baseline project")?, &task.prompt)
+            agent::studio_prompt(
+                paths.first().context("No baseline project")?,
+                &task.prompt,
+                None,
+                &[],
+            )
         };
         fs::write(&row.prompt_path, &prompt)?;
         fs::write(&row.answer_path, "")?;
@@ -553,6 +558,7 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
                     }
                 }
                 Output::Usage(snapshot) => usage = Some(snapshot),
+                Output::Rendering(_) => {}
             },
         );
         let _ = cancel.send(());
@@ -756,7 +762,7 @@ fn probe(root: &Path, model: &str, seconds: u64) -> Result<Option<Probe>> {
                 logs.push('\n');
                 keep_tail(&mut logs, 65536);
             }
-            Output::Usage(_) => {}
+            Output::Usage(_) | Output::Rendering(_) => {}
         },
     );
     let _ = cancel.send(());

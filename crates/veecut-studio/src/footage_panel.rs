@@ -13,10 +13,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align2, Button, Checkbox, Color32, FontId, Label, Rect, RichText, ScrollArea, Sense,
+    self, Align2, Button, Checkbox, Color32, FontId, Label, Rect, RichText, Sense,
     TextEdit, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 use veecut_engine::footage::{self, Candidate, MediaKind, Provider, SearchOptions, SearchResult};
+
+use crate::theme;
+use super::short_duration;
 
 /// Thumbnail downloads running at the same time.
 const MAX_THUMBS: usize = 3;
@@ -143,25 +146,20 @@ impl FootagePanel {
         let cols = columns(width);
         let card_w = ((width - GAP * (cols - 1) as f32) / cols as f32).max(1.0);
         let mut action = None;
-        ScrollArea::vertical()
-            .id_salt("footage_results")
-            .auto_shrink([false, false])
+        egui::Grid::new("footage_grid")
+            .num_columns(cols)
+            .spacing([GAP, GAP])
             .show(ui, |ui| {
-                egui::Grid::new("footage_grid")
-                    .num_columns(cols)
-                    .spacing([GAP, GAP])
-                    .show(ui, |ui| {
-                        for (i, item) in self.items.iter().enumerate() {
-                            ui.vertical(|ui| {
-                                if let Some(a) = card(ui, item, card_w, can_add) {
-                                    action = Some(a);
-                                }
-                            });
-                            if (i + 1) % cols == 0 {
-                                ui.end_row();
-                            }
+                for (i, item) in self.items.iter().enumerate() {
+                    ui.vertical(|ui| {
+                        if let Some(a) = card(ui, item, card_w, can_add) {
+                            action = Some(a);
                         }
                     });
+                    if (i + 1) % cols == 0 {
+                        ui.end_row();
+                    }
+                }
             });
         action
     }
@@ -221,7 +219,7 @@ impl FootagePanel {
             let button_w = 70.0;
             let r = ui.add(
                 TextEdit::singleline(&mut self.query)
-                    .hint_text("Search free footage and pictures")
+                    .hint_text("e.g. rocket launch")
                     .desired_width((ui.available_width() - button_w - GAP).max(60.0)),
             );
             submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -231,9 +229,9 @@ impl FootagePanel {
         });
         ui.horizontal_wrapped(|ui| {
             for (k, label) in [
-                (KindFilter::Any, "Any"),
+                (KindFilter::Any, "All"),
                 (KindFilter::Videos, "Videos"),
-                (KindFilter::Images, "Images"),
+                (KindFilter::Images, "Pictures"),
             ] {
                 ui.selectable_value(&mut self.kind, k, label);
             }
@@ -261,12 +259,11 @@ impl FootagePanel {
         }
     }
 
-    fn status(&self, ui: &mut Ui) {
-        let warn = ui.visuals().warn_fg_color;
-        let error = ui.visuals().error_fg_color;
+    fn status(&mut self, ui: &mut Ui) {
+        let mut dismiss = false;
         match &self.phase {
             Phase::Idle => {
-                ui.weak("Type what to look for, pick providers, then press Search.");
+                ui.label("Search free footage. Every result shows its licence.");
             }
             Phase::Searching => {
                 ui.horizontal(|ui| {
@@ -275,7 +272,8 @@ impl FootagePanel {
                 });
             }
             Phase::Failed(e) => {
-                ui.colored_label(error, e);
+                ui.colored_label(theme::BAD, e);
+                dismiss = ui.button("Dismiss error").clicked();
             }
             Phase::Done if self.items.is_empty() => {
                 ui.label(format!(
@@ -293,7 +291,10 @@ impl FootagePanel {
             }
         }
         for w in &self.warnings {
-            ui.label(RichText::new(w).small().color(warn));
+            ui.colored_label(theme::WARN, w);
+        }
+        if dismiss {
+            self.phase = Phase::Idle;
         }
     }
 
@@ -307,7 +308,7 @@ impl FootagePanel {
         let query = self.query.trim().to_string();
         if query.is_empty() {
             self.phase =
-                Phase::Failed("Say what to look for, for example \"rocket launch\".".into());
+                Phase::Failed("Enter something to search for, such as \"rocket launch\".".into());
             return;
         }
         let providers: Vec<Provider> = Provider::ALL
@@ -487,22 +488,14 @@ fn columns(width: f32) -> usize {
     (((width + GAP) / (MIN_CARD + GAP)).floor() as usize).clamp(1, 8)
 }
 
-fn fmt_duration(secs: f64) -> String {
-    let s = secs.max(0.0).round() as u64;
-    if s >= 3600 {
-        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-    } else {
-        format!("{}:{:02}", s / 60, s % 60)
-    }
-}
 
 fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool)> {
     let c = &item.cand;
     ui.set_width(w);
     let (rect, _) = ui.allocate_exact_size(vec2(w, (w * 9.0 / 16.0).round()), Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
-    let weak = ui.visuals().weak_text_color();
+    painter.rect_filled(rect, theme::CARD_RADIUS, theme::BG_APP);
+    let weak = theme::TEXT_MUTED;
     let note = |text: &str, color: Color32| {
         painter.text(
             rect.center(),
@@ -521,51 +514,49 @@ fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool
                 tex.id(),
                 fitted,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
+                theme::IMAGE_TINT,
             );
         }
-        Thumb::Queued | Thumb::Loading => note("Loading...", weak),
+        Thumb::Queued | Thumb::Loading => note("Loading preview...", weak),
         Thumb::Missing => note("No preview from provider", weak),
         Thumb::Failed(e) => {
             ui.put(
                 Rect::from_center_size(rect.center(), rect.size() - vec2(8.0, 8.0)),
                 Label::new(
-                    RichText::new(format!("Thumbnail failed: {e}"))
-                        .small()
-                        .color(ui.visuals().error_fg_color),
+                    RichText::new(format!("Could not load preview: {e}")).color(theme::BAD),
                 ),
             );
         }
     }
     if c.kind == MediaKind::Video {
         let text = if c.duration > 0.0 {
-            fmt_duration(c.duration)
+            short_duration(c.duration)
         } else {
-            "video".into()
+            "Video".into()
         };
-        let galley = painter.layout_no_wrap(text, FontId::proportional(11.0), Color32::WHITE);
+        let galley = painter.layout_no_wrap(text, FontId::proportional(11.0), theme::TEXT);
         let badge = Rect::from_min_size(
             rect.right_bottom() - galley.size() - vec2(10.0, 8.0),
             galley.size() + vec2(8.0, 4.0),
         );
-        painter.rect_filled(badge, 3.0, Color32::from_black_alpha(170));
-        painter.galley(badge.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+        painter.rect_filled(badge, 6.0, theme::IMAGE_BADGE);
+        painter.galley(badge.min + vec2(4.0, 2.0), galley, theme::TEXT);
     }
 
     let title = if c.title.trim().is_empty() {
-        "(untitled)"
+        "Untitled"
     } else {
         c.title.trim()
     };
     ui.add(Label::new(RichText::new(title).strong()).truncate())
         .on_hover_text(title);
-    let mut info = format!("{} - {}", c.provider.label(), c.license);
+    let mut info = format!("{}, {}", c.provider.label(), c.license);
     if let Some(a) = c.author.as_deref().filter(|a| !a.trim().is_empty()) {
-        info.push_str(&format!(" - {a}"));
+        info.push_str(&format!(", {a}"));
     }
     ui.label(RichText::new(info).small().weak());
     let mut size = match c.kind {
-        MediaKind::Video if c.duration > 0.0 => format!("Video, {}", fmt_duration(c.duration)),
+        MediaKind::Video if c.duration > 0.0 => format!("Video, {}", short_duration(c.duration)),
         MediaKind::Video => "Video, length unknown".to_string(),
         MediaKind::Image => "Picture".to_string(),
     };
@@ -577,8 +568,7 @@ fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool
         let reason = c.flag_reason.as_deref().unwrap_or("rights are unclear");
         ui.label(
             RichText::new(format!("Check rights: {reason}"))
-                .small()
-                .color(ui.visuals().warn_fg_color),
+                .color(theme::WARN),
         );
     }
 
@@ -586,15 +576,17 @@ fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool
     ui.horizontal_wrapped(|ui| {
         let add = ui
             .add_enabled(can_add, Button::new("Add at playhead"))
-            .on_disabled_hover_text("Open a project first");
+            .on_disabled_hover_text("Wait for the current task to finish.");
         if add.clicked() {
             action = Some((c.id.clone(), true));
         }
-        if ui.add_enabled(can_add, Button::new("Add")).clicked() {
+        if ui.add_enabled(can_add, Button::new("Add to files"))
+            .on_disabled_hover_text("Wait for the current task to finish.").clicked()
+        {
             action = Some((c.id.clone(), false));
         }
         if is_http(&c.page_url) {
-            ui.hyperlink_to("Source", &c.page_url);
+            ui.hyperlink_to("Source page", &c.page_url);
         }
     });
     action
@@ -610,8 +602,8 @@ mod tests {
         assert_eq!(columns(f32::INFINITY), 1);
         assert_eq!(columns(2.0 * MIN_CARD + GAP), 2);
         assert_eq!(columns(4000.0), 8);
-        assert_eq!(fmt_duration(5.4), "0:05");
-        assert_eq!(fmt_duration(125.0), "2:05");
-        assert_eq!(fmt_duration(3725.0), "1:02:05");
+        assert_eq!(short_duration(5.4), "0:05");
+        assert_eq!(short_duration(125.0), "2:05");
+        assert_eq!(short_duration(3725.0), "1:02:05");
     }
 }

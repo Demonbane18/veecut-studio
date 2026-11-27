@@ -1396,6 +1396,7 @@ impl Ctx {
                 agent::Output::Answer(text) | agent::Output::Log(text) => println!("{text}"),
                 // Cumulative: the last snapshot is the run's total.
                 agent::Output::Usage(total) => usage = Some(total),
+                agent::Output::Rendering(_) => {}
             }
         })?;
         let seconds = started.elapsed().as_secs_f64();

@@ -623,6 +623,11 @@ pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport> {
             }
         }
         report.kinds = pack.kinds;
+        if report.kinds.is_empty() {
+            report
+                .notes
+                .push("No video kinds set. This style appears under Any video.".into());
+        }
         report.fonts = pack.fonts;
     }
     Ok(report)

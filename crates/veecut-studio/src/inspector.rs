@@ -1,100 +1,94 @@
 //! Right-hand panels: item inspector, caption style and look/audio settings.
 //!
-//! Each panel clones what it edits, lets the widgets change the clone and returns ops built from
-//! the difference. Nothing here mutates the project; the app applies the ops.
+//! Continuous inputs keep a local draft; the app receives one edit after release or focus loss.
 
-use std::ops::RangeInclusive;
+use std::{cell::RefCell, ops::RangeInclusive, path::{Path, PathBuf}};
 
-use eframe::egui::{self, Color32, ComboBox, DragValue, Slider, TextEdit, Ui, emath::Numeric};
+use eframe::egui::{self, ComboBox, DragValue, Id, Response, Slider, TextEdit, Ui, emath::Numeric};
 use serde_json::{Map, Value, json};
-use veecut_engine::ops::Op;
-use veecut_engine::project::*;
+use veecut_engine::{
+    agent::format_timecode,
+    graphics::{FaceFit, Graphics, Slot},
+    ops::Op,
+    project::*,
+    style::{Placement, Spot},
+};
 
-use crate::app::{AUTO_REVIEW_AT, AUTO_REVIEW_PREFIX};
+use crate::{app::{AUTO_REVIEW_AT, AUTO_REVIEW_PREFIX}, theme::content_color};
 
-const LOOKS: [(LookPreset, &str); 7] = [
-    (LookPreset::Natural, "Natural"),
-    (LookPreset::Warm, "Warm"),
-    (LookPreset::Cool, "Cool"),
-    (LookPreset::BlackWhite, "Black and white"),
-    (LookPreset::TealOrange, "Teal and orange"),
-    (LookPreset::Vivid, "Vivid"),
-    (LookPreset::Matte, "Matte"),
+const LOOKS: &[LookPreset] = &[
+    LookPreset::Natural,
+    LookPreset::Warm,
+    LookPreset::Cool,
+    LookPreset::BlackWhite,
+    LookPreset::TealOrange,
+    LookPreset::Vivid,
+    LookPreset::Matte,
 ];
-const FITS: [(Fit, &str); 2] = [
-    (Fit::Cover, "Cover (fill and crop)"),
-    (Fit::Contain, "Contain (letterbox)"),
-];
-const TRANSITIONS: [(TransitionKind, &str); 9] = [
-    (TransitionKind::Crossfade, "Crossfade"),
-    (TransitionKind::Dip, "Dip to black"),
-    (TransitionKind::Flash, "Flash"),
-    (TransitionKind::Negative, "Negative"),
-    (TransitionKind::Glitch, "Glitch"),
-    (TransitionKind::Tiles, "Tiles"),
-    (TransitionKind::Focus, "Focus"),
-    (TransitionKind::Whip, "Whip"),
-    (TransitionKind::Pixelate, "Pixelate"),
-];
-const PRESETS: [(TextPreset, &str); 18] = [
-    (TextPreset::Hook, "Hook"),
-    (TextPreset::Title, "Title"),
-    (TextPreset::Card, "Card"),
-    (TextPreset::LowerThird, "Lower third"),
-    (TextPreset::Callout, "Callout"),
-    (TextPreset::Counter, "Counter"),
-    (TextPreset::Label, "Label"),
-    (TextPreset::Quote, "Quote"),
-    (TextPreset::List, "List"),
-    (TextPreset::Kinetic, "Kinetic"),
-    (TextPreset::Cta, "Call to action"),
-    (TextPreset::Keyword, "Keyword"),
-    (TextPreset::Chapter, "Chapter"),
-    (TextPreset::Shock, "Shock"),
-    (TextPreset::BlackCard, "Black card"),
-    (TextPreset::Mega, "Mega"),
-    (TextPreset::Marker, "Marker"),
-    (TextPreset::Meter, "Meter"),
-];
-const ANIMS: [(Anim, &str); 9] = [
-    (Anim::None, "None"),
-    (Anim::Fade, "Fade"),
-    (Anim::Pop, "Pop"),
-    (Anim::SlideUp, "Slide up"),
-    (Anim::SlideDown, "Slide down"),
-    (Anim::SlideLeft, "Slide left"),
-    (Anim::SlideRight, "Slide right"),
-    (Anim::Typewriter, "Typewriter"),
-    (Anim::Wipe, "Wipe"),
-];
-const ALIGNS: [(Align, &str); 3] = [
-    (Align::Left, "Left"),
-    (Align::Center, "Center"),
-    (Align::Right, "Right"),
-];
-const MODES: [(CaptionMode, &str); 6] = [
-    (CaptionMode::WordPop, "Word pop"),
-    (CaptionMode::Highlight, "Highlight"),
-    (CaptionMode::Pills, "Pills"),
-    (CaptionMode::Subtitle, "Subtitle"),
-    (CaptionMode::Reveal, "Reveal"),
-    (CaptionMode::Off, "Off"),
-];
-const GRADES: [(Option<TreatLook>, &str); 8] = [
-    (None, "None"),
-    (Some(TreatLook::Natural), "Natural"),
-    (Some(TreatLook::Teal), "Teal"),
-    (Some(TreatLook::Mono), "Mono"),
-    (Some(TreatLook::SoftMono), "Soft mono"),
-    (Some(TreatLook::Warm), "Warm"),
-    (Some(TreatLook::Cold), "Cold"),
-    (Some(TreatLook::Invert), "Invert"),
-];
+
+fn look_label(look: LookPreset) -> &'static str {
+    match look {
+        LookPreset::Natural => "Natural",
+        LookPreset::Warm => "Warm",
+        LookPreset::Cool => "Cool",
+        LookPreset::BlackWhite => "Black and white",
+        LookPreset::TealOrange => "Teal and orange",
+        LookPreset::Vivid => "Vivid",
+        LookPreset::Matte => "Matte",
+    }
+}
+
+struct Typography {
+    dir: PathBuf,
+    fonts: Vec<String>,
+    graphics: Graphics,
+    families: Vec<String>,
+}
+
+thread_local! {
+    // ponytail: one loaded font set per UI thread; cache more only if Studio opens multiple projects.
+    static TYPOGRAPHY: RefCell<Option<Typography>> = const { RefCell::new(None) };
+}
+
+fn with_typography<R>(project: &Project, dir: &Path, f: impl FnOnce(&mut Typography) -> R) -> R {
+    TYPOGRAPHY.with_borrow_mut(|cached| {
+        if !cached.as_ref().is_some_and(|t| t.dir == dir && t.fonts == project.fonts) {
+            let mut graphics = Graphics::new();
+            graphics.load_project_fonts(project, dir);
+            let families = graphics.font_families();
+            *cached = Some(Typography {
+                dir: dir.to_owned(),
+                fonts: project.fonts.clone(),
+                graphics,
+                families,
+            });
+        }
+        f(cached.as_mut().expect("typography initialized"))
+    })
+}
+
+fn font_menu(ui: &mut Ui, selected: &mut String, families: &[String]) -> bool {
+    ComboBox::from_id_salt("font")
+        .selected_text(selected.as_str())
+        .show_ui(ui, |ui| {
+            for family in families {
+                if ui.selectable_label(selected.eq_ignore_ascii_case(family), family).clicked()
+                    && !selected.eq_ignore_ascii_case(family)
+                {
+                    selected.clone_from(family);
+                    return true;
+                }
+            }
+            false
+        })
+        .inner
+        .unwrap_or(false)
+}
 
 /// Inspector for the selected item, or project settings when nothing is selected.
-pub(crate) fn show(ui: &mut Ui, project: &Project, selected: Option<&str>) -> Vec<Op> {
+pub(crate) fn show(ui: &mut Ui, project: &Project, selected: Option<&str>, dir: &Path) -> Vec<Op> {
     let mut ops = Vec::new();
-    scroll(ui, "inspector", |ui| {
+    ui.push_id("inspector", |ui| {
         needs_review(ui, project, &mut ops);
         let found = selected
             .and_then(|id| project.find(id))
@@ -102,13 +96,13 @@ pub(crate) fn show(ui: &mut Ui, project: &Project, selected: Option<&str>) -> Ve
         match found {
             Some((track, item)) => {
                 ui.push_id(item.id.as_str(), |ui| {
-                    item_inspector(ui, project, track, item, &mut ops)
+                    item_inspector(ui, project, track, item, dir, &mut ops)
                 });
             }
             None => project_inspector(ui, project, &mut ops),
         }
     });
-    ops
+    finish_form(ui, ops)
 }
 
 fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
@@ -126,9 +120,7 @@ fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
         return;
     }
     ui.heading("Needs review");
-    ui.weak(
-        "Auto-edit checks. Source times refer to raw footage; timeline times refer to this edit.",
-    );
+    ui.weak("Source times use the original footage. Timeline times use this edit.");
     for (index, marker) in pending {
         ui.push_id(("auto_review", index), |ui| {
             ui.group(|ui| {
@@ -144,37 +136,37 @@ fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
 }
 
 /// Project-wide caption style.
-pub(crate) fn captions(ui: &mut Ui, project: &Project) -> Vec<Op> {
+pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
     let mut ops = Vec::new();
-    scroll(ui, "inspector_captions", |ui| {
+    ui.push_id("inspector_captions", |ui| {
         ui.heading("Captions");
-        ui.weak("Applies to every caption on the captions track.");
+        ui.weak("Applies to every caption.");
         let mut s = project.captions.clone();
-        let mut ch = false;
-        ch |= pick(ui, "mode", "Mode", &mut s.mode, &MODES);
-        ui.label("Font");
-        ch |= ui
-            .add(TextEdit::singleline(&mut s.font).desired_width(f32::INFINITY))
-            .changed();
-        ch |= slider(ui, "Size (fraction of height)", &mut s.size, 0.01..=0.2);
+        let mut ch = pick(ui, "mode", "Mode", &mut s.mode, CaptionMode::ALL, CaptionMode::label);
+        if s.mode == CaptionMode::Off {
+            if ch {
+                ops.push(set("/captions", json!(s)));
+            }
+            return;
+        }
+        with_typography(project, dir, |typefaces| {
+            ui.label("Font");
+            ch |= font_menu(ui, &mut s.font, &typefaces.families);
+            ch |= size_slider(ui, "Size", &mut s.size, 0.01..=0.2, project.canvas.height as f32);
+            ch |= caption_position(ui, project, &mut s.position, &mut typefaces.graphics);
+        });
         ch |= color(ui, "Text color", &mut s.color);
         ch |= color(ui, "Highlight color", &mut s.highlight);
-        ch |= slider(ui, "Outline (fraction of size)", &mut s.stroke, 0.0..=0.5);
+        ch |= slider(ui, "Outline", &mut s.stroke, 0.0..=0.5);
         ch |= ui.checkbox(&mut s.shadow, "Shadow").changed();
         ch |= ui.checkbox(&mut s.uppercase, "Uppercase").changed();
         ch |= ui
-            .checkbox(&mut s.ink_on_light, "Ink on light pictures")
+            .checkbox(&mut s.ink_on_light, "Dark text on light pictures")
             .changed();
-        ch |= slider(
-            ui,
-            "Vertical position (0 top, 1 bottom)",
-            &mut s.position,
-            0.0..=1.0,
-        );
-        ch |= drag(ui, "Most words at once", &mut s.max_words, 1..=12, 0.1, "");
+        ch |= drag(ui, "Words per page", &mut s.max_words, 1..=12, 0.1, "");
         ch |= drag(
             ui,
-            "Most characters per line",
+            "Line length",
             &mut s.max_chars,
             6..=60,
             0.2,
@@ -184,16 +176,77 @@ pub(crate) fn captions(ui: &mut Ui, project: &Project) -> Vec<Op> {
             ops.push(set("/captions", json!(s)));
         }
     });
-    ops
+    finish_form(ui, ops)
 }
 
-/// Look preset with adjustments, and the final audio mix.
-pub(crate) fn look_audio(ui: &mut Ui, project: &Project) -> Vec<Op> {
+fn spot_label(spot: Spot) -> &'static str {
+    match spot {
+        Spot::Upper => "Upper",
+        Spot::Middle => "Middle",
+        Spot::Lower => "Lower",
+    }
+}
+
+fn position_label(y: f32) -> &'static str {
+    [Spot::Upper, Spot::Middle, Spot::Lower]
+        .into_iter()
+        .find(|s| (Placement::Named(*s).fraction() - y).abs() < 0.001)
+        .map_or("Custom", spot_label)
+}
+
+fn caption_position(ui: &mut Ui, project: &Project, y: &mut f32, graphics: &mut Graphics) -> bool {
+    let mut drawn = None;
+    let (mut pages, mut moved) = (0, 0);
+    for page in graphics.caption_placements_iter(project) {
+        pages += 1;
+        if page.face == FaceFit::Hidden {
+            continue;
+        }
+        moved += usize::from(page.slot != Slot::Requested);
+        drawn.get_or_insert(match page.slot {
+            Slot::Upper => "Upper",
+            Slot::Lower => "Lower",
+            Slot::Requested if page.clamped && page.requested < 0.5 => "Upper",
+            Slot::Requested if page.clamped => "Lower",
+            Slot::Requested if project.captions.mode == CaptionMode::Subtitle
+                && project.captions.position == 0.70 => "Lower",
+            Slot::Requested => position_label(page.requested),
+        });
+    }
+    if let Some(drawn) = drawn {
+        ui.label(format!("Position: {drawn}"));
+    } else if pages > 0 {
+        ui.label("No captions are visible.");
+    } else {
+        ui.label(format!("Position: {}", position_label(project.captions.position)));
+    }
+    if moved > 0 {
+        ui.weak(format!("Moved in {moved} of {pages} pages to avoid faces or text."));
+    }
+    let mut changed = ui.horizontal_wrapped(|ui| {
+        let mut changed = false;
+        for spot in [Spot::Upper, Spot::Middle, Spot::Lower] {
+            let target = Placement::Named(spot).fraction();
+            let selected = (*y - target).abs() < 0.001;
+            if ui.selectable_label(selected, spot_label(spot)).clicked() && !selected {
+                *y = target;
+                changed = true;
+            }
+        }
+        changed
+    }).inner;
+    changed |= slider(ui, "Custom", y, 0.0..=1.0);
+    changed
+}
+
+/// Color adjustments under Styles.
+pub(crate) fn adjust(ui: &mut Ui, project: &Project) -> Vec<Op> {
     let mut ops = Vec::new();
-    scroll(ui, "inspector_look_audio", |ui| {
-        ui.heading("Look");
+    ui.push_id("inspector_adjust", |ui| {
+        ui.heading("Adjust");
         let mut look = project.look.clone();
-        let mut ch = pick(ui, "look", "Preset", &mut look.preset, &LOOKS);
+        ui.label("Preset");
+        let mut ch = combo(ui, "look", &mut look.preset, LOOKS.iter().copied(), look_label);
         ch |= slider(ui, "Brightness", &mut look.brightness, -1.0..=1.0);
         ch |= slider(ui, "Contrast", &mut look.contrast, -1.0..=1.0);
         ch |= slider(ui, "Saturation", &mut look.saturation, -1.0..=1.0);
@@ -211,9 +264,14 @@ pub(crate) fn look_audio(ui: &mut Ui, project: &Project) -> Vec<Op> {
         if ch {
             ops.push(set("/look", json!(look)));
         }
+    });
+    finish_form(ui, ops)
+}
 
-        ui.add_space(8.0);
-        ui.separator();
+/// Final audio mix.
+pub(crate) fn audio(ui: &mut Ui, project: &Project) -> Vec<Op> {
+    let mut ops = Vec::new();
+    ui.push_id("inspector_audio", |ui| {
         ui.heading("Audio mix");
         let mut mix = project.audio.clone();
         let mut ch = drag(
@@ -234,7 +292,7 @@ pub(crate) fn look_audio(ui: &mut Ui, project: &Project) -> Vec<Op> {
         );
         ch |= drag(
             ui,
-            "Music duck amount",
+            "Lower music under voice by",
             &mut mix.duck_db,
             0.0..=30.0,
             0.1,
@@ -250,14 +308,7 @@ pub(crate) fn look_audio(ui: &mut Ui, project: &Project) -> Vec<Op> {
             ops.push(set("/audio", json!(mix)));
         }
     });
-    ops
-}
-
-fn scroll(ui: &mut Ui, id: &str, body: impl FnOnce(&mut Ui)) {
-    egui::ScrollArea::vertical()
-        .id_salt(id)
-        .auto_shrink([false, true])
-        .show(ui, body);
+    finish_form(ui, ops)
 }
 
 // ---------- project settings ----------
@@ -265,26 +316,23 @@ fn scroll(ui: &mut Ui, id: &str, body: impl FnOnce(&mut Ui)) {
 fn project_inspector(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
     ui.heading("Project");
     ui.weak(format!(
-        "{:.1} s, {} tracks, {} assets",
+        "{:.1} s, {} tracks, {} files",
         project.duration(),
         project.tracks.len(),
         project.assets.len()
     ));
     let mut name = project.name.clone();
     ui.label("Name");
-    if ui
-        .add(TextEdit::singleline(&mut name).desired_width(f32::INFINITY))
-        .changed()
-    {
+    if draft_widget(ui, &mut name, |ui, name| {
+        ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY))
+    }) {
         ops.push(set("/name", json!(name)));
     }
 
-    let kinds: Vec<(VideoKind, &str)> = VideoKind::ALL.iter().map(|k| (*k, k.slug())).collect();
     let mut kind = project.kind;
-    if pick(ui, "kind", "Video kind", &mut kind, &kinds) {
+    if pick(ui, "kind", "Video kind", &mut kind, VideoKind::ALL, VideoKind::label) {
         ops.push(set("/kind", json!(kind)));
     }
-    ui.weak(kind.label());
 
     ui.add_space(8.0);
     ui.separator();
@@ -321,72 +369,95 @@ fn project_inspector(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
 
 // ---------- items ----------
 
-fn item_inspector(ui: &mut Ui, project: &Project, track: &Track, item: &Item, ops: &mut Vec<Op>) {
-    ui.heading(match &item.body {
-        ItemBody::Clip(_) => "Clip",
-        ItemBody::Text(_) => "Text",
-        ItemBody::Caption(_) => "Caption",
-    });
-    ui.weak(format!("{} on {}", item.id, track.name));
-    ui.weak(format!(
-        "{:.2} s to {:.2} s on the timeline",
-        item.start,
-        item.end()
-    ));
+fn item_inspector(
+    ui: &mut Ui, project: &Project, track: &Track, item: &Item, dir: &Path, ops: &mut Vec<Op>,
+) {
+    let name = match &item.body {
+        ItemBody::Clip(c) => asset_name(project, &c.asset).unwrap_or("Missing file".into()),
+        ItemBody::Text(_) => "Text".into(),
+        ItemBody::Caption(_) => "Caption".into(),
+        ItemBody::Shape(_) => "Shape".into(),
+        ItemBody::Adjust(_) => "Adjustment".into(),
+    };
+    let heading = ui.heading(name);
+    if let Some(clip) = item.clip() {
+        heading.on_hover_text(format!("Clip ID: {}\nFile ID: {}", item.id, clip.asset));
+    } else {
+        heading.on_hover_text(&item.id);
+    }
+    let fps = project.canvas.fps;
+    ui.weak(format!("{}: {} to {}", track.name, format_timecode(item.start, fps), format_timecode(item.end(), fps)));
     let mut edited = item.clone();
     let changed = match &mut edited.body {
         ItemBody::Clip(c) => clip_fields(ui, project, item, track.kind, c),
-        ItemBody::Text(t) => text_fields(ui, t),
+        ItemBody::Text(t) => with_typography(project, dir, |fonts| {
+            text_fields(ui, t, &fonts.families, project.canvas.height as f32)
+        }),
         ItemBody::Caption(c) => caption_fields(ui, item.duration, c),
+        ItemBody::Shape(_) | ItemBody::Adjust(_) => false,
     };
     if changed {
         ops.extend(patch_op(item, &edited));
     }
 }
 
+fn asset_name<'a>(project: &'a Project, id: &str) -> Option<std::borrow::Cow<'a, str>> {
+    project.asset(id)?.path.file_name().map(|name| name.to_string_lossy())
+}
+
 fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: &mut Clip) -> bool {
     let dur = item.duration;
     let asset = project.asset(&c.asset);
-    let name = asset
-        .and_then(|a| a.path.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| c.asset.clone());
     let src_max = asset
         .map(|a| a.duration)
         .filter(|d| *d > 0.0)
         .unwrap_or(1e6);
-    let visual = kind.is_visual();
+    let visual = kind.is_visual() && asset.is_some_and(|a| a.kind != AssetKind::Audio);
+    let sound = asset.is_some_and(|a| a.kind == AssetKind::Audio || (a.kind == AssetKind::Video && a.has_audio));
     let mut ch = false;
-
-    ui.weak(format!(
-        "Source {name}, {:.2} s to {:.2} s",
-        c.src_in,
-        c.src_out(dur)
-    ));
-    ch |= section(ui, "Timing and audio", true, |ui| {
-        let mut ch = drag(ui, "Source start", &mut c.src_in, 0.0..=src_max, 0.02, " s");
-        ch |= drag(ui, "Speed", &mut c.speed, 0.1..=16.0, 0.01, "x");
-        ch |= slider(ui, "Volume (1 is unchanged)", &mut c.volume, 0.0..=2.0);
-        ch |= ui.checkbox(&mut c.muted, "Mute").changed();
-        if kind == TrackKind::Audio {
-            ch |= ui
-                .checkbox(&mut c.duck, "Lower while someone speaks")
-                .changed();
-        }
-        ch
-    });
+    if asset.is_some_and(|a| a.kind != AssetKind::Image) {
+        let fps = asset.filter(|a| a.fps > 0.0).map_or(project.canvas.fps, |a| a.fps);
+        ui.weak(format!(
+            "Source: {} to {}",
+            format_timecode(c.src_in, fps),
+            format_timecode(c.src_out(dur), fps),
+        ));
+        ch |= section(ui, "Timing", true, |ui| {
+            let mut ch = drag(ui, "Source start", &mut c.src_in, 0.0..=src_max, 0.02, " s");
+            ch |= drag(ui, "Speed", &mut c.speed, 0.1..=16.0, 0.01, "x");
+            ch
+        });
+    }
+    if sound {
+        ch |= section(ui, "Audio", true, |ui| {
+            let mut ch = slider(ui, "Volume", &mut c.volume, 0.0..=2.0);
+            ch |= ui.checkbox(&mut c.muted, "Mute").changed();
+            if kind == TrackKind::Audio {
+                ch |= ui.checkbox(&mut c.duck, "Lower while someone speaks").changed();
+                ch |= drag(ui, "Fade in", &mut c.fade_in, 0.0..=dur, 0.02, " s");
+                ch |= drag(ui, "Fade out", &mut c.fade_out, 0.0..=dur, 0.02, " s");
+            }
+            ch
+        });
+    }
     if !visual {
         return ch;
     }
+    let height = project.canvas.height as f32;
     ch |= section(ui, "Picture", true, |ui| {
         let mut ch = slider(ui, "Opacity", &mut c.opacity, 0.0..=1.0);
-        ch |= pick(ui, "fit", "Fit", &mut c.fit, &FITS);
+        ch |= pick(ui, "fit", "Fit", &mut c.fit, Fit::ALL, Fit::label);
         ch |= optional(ui, "Subject focus", &mut c.focus, Point::CENTER, point);
         ch
     });
-    ch |= section(ui, "Grade", true, |ui| {
+    ch |= section(ui, "Color and effects", true, |ui| {
         let mut look = c.grade.as_ref().map(|grade| grade.look);
-        let mut ch = pick(ui, "grade", "Look", &mut look, &GRADES);
+        ui.label("Look");
+        let mut ch = combo(
+            ui, "grade", &mut look,
+            std::iter::once(None).chain(TreatLook::ALL.iter().copied().map(Some)),
+            |look| look.map_or("None", TreatLook::label),
+        );
         if ch {
             match look {
                 Some(look) => c.grade.get_or_insert_with(Treatment::default).look = look,
@@ -396,12 +467,7 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
         if let Some(grade) = &mut c.grade {
             ch |= slider(ui, "Halftone", &mut grade.halftone, 0.0..=1.0);
             ch |= slider(ui, "Vignette", &mut grade.vignette, 0.0..=1.0);
-            ch |= slider(
-                ui,
-                "Pixelate (fraction of height)",
-                &mut grade.pixelate,
-                0.0..=0.08,
-            );
+            ch |= size_slider(ui, "Pixel size", &mut grade.pixelate, 0.0..=0.08, height);
             ch |= optional(
                 ui,
                 "Recolor",
@@ -426,12 +492,9 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
             let Some(mask) = &mut c.mask else {
                 return false;
             };
-            let name = project
-                .asset(&mask.asset)
-                .and_then(|asset| asset.path.file_name())
-                .map(|name| name.to_string_lossy());
-            ui.label(name.as_deref().unwrap_or(&mask.asset));
-            let mut ch = slider(ui, "Outline", &mut mask.outline, 0.0..=0.05);
+            ui.label(asset_name(project, &mask.asset).unwrap_or("Missing mask file".into()))
+                .on_hover_text(&mask.asset);
+            let mut ch = size_slider(ui, "Outline", &mut mask.outline, 0.0..=0.05, height);
             if ui.button("Remove mask").clicked() {
                 c.mask = None;
                 ch = true;
@@ -498,7 +561,7 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
             &mut c.transition,
             default,
             |ui, t| {
-                let mut ch = combo(ui, "transition", &mut t.kind, &TRANSITIONS);
+                let mut ch = combo(ui, "transition", &mut t.kind, TransitionKind::ALL.iter().copied(), TransitionKind::label);
                 if ch {
                     t.duration = transition_default(t.kind, project.canvas.fps, dur);
                 }
@@ -516,13 +579,9 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
             h: 0.4,
         };
         let mut ch = optional(ui, "Place in a frame", &mut c.frame, default, rect);
-        if c.frame.is_some() {
-            ch |= slider(
-                ui,
-                "Corner radius (fraction of width)",
-                &mut c.radius,
-                0.0..=0.5,
-            );
+        if let Some(frame) = c.frame {
+            let frame_width = frame.w * project.canvas.width as f32;
+            ch |= scaled_size_slider(ui, "Corner radius", &mut c.radius, 0.0..=0.5, frame_width, height);
         }
         ch
     });
@@ -540,17 +599,15 @@ fn transition_default(kind: TransitionKind, fps: f64, duration: f64) -> f64 {
     seconds.min(duration)
 }
 
-fn text_fields(ui: &mut Ui, t: &mut Text) -> bool {
+fn text_fields(ui: &mut Ui, t: &mut Text, families: &[String], height: f32) -> bool {
     ui.label("Content");
-    let mut ch = ui
-        .add(
-            TextEdit::multiline(&mut t.text)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text("Put *stars* around words to use the accent color"),
-        )
-        .changed();
-    ch |= pick(ui, "preset", "Preset", &mut t.preset, &PRESETS);
+    let mut ch = draft_widget(ui, &mut t.text, |ui, text| {
+        ui.add(TextEdit::multiline(text)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .hint_text("Put *asterisks* around words to use the accent color"))
+    });
+    ch |= pick(ui, "preset", "Preset", &mut t.preset, TextPreset::ALL, TextPreset::label);
     ch |= section(ui, "Style overrides", true, |ui| {
         let s = &mut t.style;
         let mut ch = false;
@@ -560,13 +617,10 @@ fn text_fields(ui: &mut Ui, t: &mut Text) -> bool {
             "Font",
             &mut s.font,
             "Montserrat".to_string(),
-            |ui, f| {
-                ui.add(TextEdit::singleline(f).desired_width(120.0))
-                    .changed()
-            },
+            |ui, f| font_menu(ui, f, families),
         );
         ch |= optional(ui, "Size", &mut s.size, 0.05, |ui, v| {
-            dv(ui, v, 0.005..=0.5, 0.002, "")
+            size_slider(ui, "", v, 0.005..=0.5, height)
         });
         ch |= optional(ui, "Text color", &mut s.color, Color::WHITE, color_button);
         ch |= optional(
@@ -590,7 +644,11 @@ fn text_fields(ui: &mut Ui, t: &mut Text) -> bool {
             ui.checkbox(v, "on").changed()
         });
         ch |= optional(ui, "Align", &mut s.align, Align::Center, |ui, a| {
-            combo(ui, "align", a, &ALIGNS)
+            combo(ui, "align", a, [Align::Left, Align::Center, Align::Right], |a| match a {
+                Align::Left => "Left",
+                Align::Center => "Center",
+                Align::Right => "Right",
+            })
         });
         if ui.small_button("Reset all overrides").clicked() && *s != TextStyle::default() {
             *s = TextStyle::default();
@@ -603,24 +661,24 @@ fn text_fields(ui: &mut Ui, t: &mut Text) -> bool {
         if t.position.is_none() {
             ui.weak("Using the preset's place inside the safe area.");
         }
-        ch |= pick(ui, "anim_in", "Animate in", &mut t.anim_in, &ANIMS);
-        ch |= pick(ui, "anim_out", "Animate out", &mut t.anim_out, &ANIMS);
+        ch |= pick(ui, "anim_in", "Animate in", &mut t.anim_in, Anim::ALL, Anim::label);
+        ch |= pick(ui, "anim_out", "Animate out", &mut t.anim_out, Anim::ALL, Anim::label);
         ch
     });
     ch
 }
 
 fn caption_fields(ui: &mut Ui, dur: f64, c: &mut Caption) -> bool {
-    ui.weak("Times are seconds from the start of this caption.");
+    ui.weak("Times are relative to the start of this caption.");
     let mut ch = false;
     for (i, w) in c.words.iter_mut().enumerate() {
         ui.push_id(i, |ui| {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{}.", i + 1));
-                ch |= ui
-                    .add(TextEdit::singleline(&mut w.text).desired_width(90.0))
-                    .changed();
+                ch |= draft_widget(ui, &mut w.text, |ui, text| {
+                    ui.add(TextEdit::singleline(text).desired_width(90.0))
+                });
                 ch |= ui.checkbox(&mut w.emphasis, "Emphasis").changed();
             });
             ch |= drag(ui, "Start", &mut w.start, 0.0..=dur, 0.01, " s");
@@ -679,6 +737,98 @@ fn diff(old: &Value, new: &Value) -> Option<Value> {
     Some(Value::Object(patch))
 }
 
+#[derive(Clone, Copy)]
+struct Signal {
+    field: Id,
+    holding: bool,
+}
+
+#[derive(Clone)]
+struct PendingGesture {
+    field: Id,
+    seen_on: u64,
+    ops: Vec<Op>,
+}
+
+#[derive(Clone, Default)]
+struct Gestures {
+    signal: Option<Signal>,
+    pending: Option<PendingGesture>,
+}
+
+impl Gestures {
+    fn finish_form(&mut self, pass: u64, ops: Vec<Op>) -> Vec<Op> {
+        let Some(signal) = self.signal.take() else {
+            return ops;
+        };
+        if self.pending.as_ref().is_some_and(|p| p.field == signal.field) {
+            self.pending = None;
+        }
+        if !signal.holding || ops.is_empty() {
+            return ops;
+        }
+        self.pending
+            .replace(PendingGesture { field: signal.field, seen_on: pass, ops })
+            .map_or_else(Vec::new, |p| p.ops)
+    }
+}
+
+fn gestures<R>(ctx: &egui::Context, f: impl FnOnce(&mut Gestures) -> R) -> R {
+    ctx.data_mut(|data| f(data.get_temp_mut_or_default(Id::new("inspector-gestures"))))
+}
+
+fn finish_form(ui: &Ui, ops: Vec<Op>) -> Vec<Op> {
+    let pass = ui.ctx().cumulative_pass_nr();
+    gestures(ui.ctx(), |g| g.finish_form(pass, ops))
+}
+
+/// A hidden field cannot return a focus-loss response. Finish its last draft anyway.
+pub(crate) fn finish_frame(ctx: &egui::Context) -> Vec<Op> {
+    let pass = ctx.cumulative_pass_nr();
+    gestures(ctx, |g| {
+        if g.pending.as_ref().is_some_and(|p| p.seen_on != pass) {
+            g.pending.take().map_or_else(Vec::new, |p| p.ops)
+        } else {
+            Vec::new()
+        }
+    })
+}
+
+/// Finish a field before an app action that reads or replaces the document.
+pub(crate) fn take_draft(ctx: &egui::Context) -> Vec<Op> {
+    gestures(ctx, |g| g.pending.take().map_or_else(Vec::new, |p| p.ops))
+}
+
+fn draft_widget<T: Clone + PartialEq + Send + Sync + 'static>(
+    ui: &mut Ui,
+    value: &mut T,
+    widget: impl FnOnce(&mut Ui, &mut T) -> Response,
+) -> bool {
+    draft_control(ui, value, |ui, draft| {
+        let response = widget(ui, draft);
+        response.is_pointer_button_down_on() || (response.has_focus() && !response.drag_stopped())
+    })
+}
+
+fn draft_control<T: Clone + PartialEq + Send + Sync + 'static>(
+    ui: &mut Ui, value: &mut T, widget: impl FnOnce(&mut Ui, &mut T) -> bool,
+) -> bool {
+    let field = ui.next_auto_id().with("inspector-draft");
+    let pending = gestures(ui.ctx(), |g| g.pending.as_ref().is_some_and(|p| p.field == field));
+    let previous = ui.data_mut(|data| data.remove_temp::<Option<T>>(field)).flatten();
+    let mut draft = previous.filter(|_| pending).unwrap_or_else(|| value.clone());
+    let holding = widget(ui, &mut draft);
+    let changed = draft != *value;
+    if pending || (changed && holding) {
+        gestures(ui.ctx(), |g| g.signal = Some(Signal { field, holding }));
+    }
+    if holding && changed {
+        ui.data_mut(|data| data.insert_temp(field, Some(draft.clone())));
+    }
+    *value = draft;
+    changed
+}
+
 // ---------- small field widgets; each returns true when the user changed the value ----------
 
 fn section(ui: &mut Ui, title: &str, open: bool, body: impl FnOnce(&mut Ui) -> bool) -> bool {
@@ -690,19 +840,20 @@ fn section(ui: &mut Ui, title: &str, open: bool, body: impl FnOnce(&mut Ui) -> b
 }
 
 /// A number box without a label.
-fn dv<T: Numeric>(
+fn dv<T: Numeric + Send + Sync>(
     ui: &mut Ui,
     v: &mut T,
     range: RangeInclusive<T>,
     speed: f64,
     suffix: &str,
 ) -> bool {
-    ui.add(DragValue::new(v).range(range).speed(speed).suffix(suffix))
-        .changed()
+    draft_widget(ui, v, |ui, v| {
+        ui.add(DragValue::new(v).range(range).clamp_existing_to_range(false).speed(speed).suffix(suffix))
+    })
 }
 
 /// Label and number box on one line that wraps when the panel is narrow.
-fn drag<T: Numeric>(
+fn drag<T: Numeric + Send + Sync>(
     ui: &mut Ui,
     label: &str,
     v: &mut T,
@@ -718,30 +869,59 @@ fn drag<T: Numeric>(
 }
 
 /// Label above a slider that fills the panel width.
-fn slider<T: Numeric>(ui: &mut Ui, label: &str, v: &mut T, range: RangeInclusive<T>) -> bool {
-    ui.label(label);
-    let width = (ui.available_width() - 64.0).clamp(40.0, 260.0);
-    ui.scope(|ui| {
-        ui.spacing_mut().slider_width = width;
-        ui.add(Slider::new(v, range)).changed()
-    })
-    .inner
+fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>) -> bool {
+    slider_field(ui, label, v, 68.0, |v| Slider::new(v, range))
 }
 
-fn combo<T: Copy + PartialEq>(ui: &mut Ui, id: &str, value: &mut T, options: &[(T, &str)]) -> bool {
-    let mut changed = false;
-    let current = options
-        .iter()
-        .find(|(v, _)| *v == *value)
-        .map_or("", |(_, n)| *n);
+fn size_slider(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, height: f32) -> bool {
+    scaled_size_slider(ui, label, v, range, height, height)
+}
+
+fn scaled_size_slider(
+    ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, pixels_per_unit: f32, height: f32,
+) -> bool {
+    let percent = f64::from(100.0 * pixels_per_unit / height);
+    slider_field(ui, label, v, 126.0, |v| {
+        Slider::new(v, range)
+            .custom_formatter(move |value, _| {
+                format!("{:.1}%, {:.0} px", value * percent, value * f64::from(pixels_per_unit))
+            })
+            .custom_parser(move |input| {
+                input.split(',').next()?.trim().trim_end_matches('%').trim().parse::<f64>()
+                    .ok().filter(|n| n.is_finite()).map(|n| n / percent)
+            })
+    })
+}
+
+fn slider_field(
+    ui: &mut Ui, label: &str, value: &mut f32, reserved: f32,
+    slider: impl for<'v> FnOnce(&'v mut f32) -> Slider<'v>,
+) -> bool {
+    let label = (!label.is_empty()).then(|| ui.label(label).id);
+    let width = (ui.available_width() - reserved).clamp(40.0, 260.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().slider_width = width;
+        draft_widget(ui, value, |ui, v| {
+            let response = ui.add(slider(v).clamping(egui::SliderClamping::Edits));
+            if let Some(label) = label { response.labelled_by(label) } else { response }
+        })
+    }).inner
+}
+
+fn combo<T: Copy + PartialEq>(
+    ui: &mut Ui, id: &str, value: &mut T, options: impl IntoIterator<Item = T>, label: impl Fn(T) -> &'static str,
+) -> bool {
     ComboBox::from_id_salt(id)
-        .selected_text(current)
+        .selected_text(label(*value))
         .show_ui(ui, |ui| {
-            for (v, name) in options {
-                changed |= ui.selectable_value(value, *v, *name).changed();
+            let mut changed = false;
+            for v in options {
+                changed |= ui.selectable_value(value, v, label(v)).changed();
             }
-        });
-    changed
+            changed
+        })
+        .inner
+        .unwrap_or(false)
 }
 
 fn pick<T: Copy + PartialEq>(
@@ -749,23 +929,25 @@ fn pick<T: Copy + PartialEq>(
     id: &str,
     label: &str,
     value: &mut T,
-    options: &[(T, &str)],
+    options: &[T],
+    name: impl Fn(T) -> &'static str,
 ) -> bool {
     ui.horizontal_wrapped(|ui| {
         ui.label(label);
-        combo(ui, id, value, options)
+        combo(ui, id, value, options.iter().copied(), name)
     })
     .inner
 }
 
 fn color_button(ui: &mut Ui, c: &mut Color) -> bool {
-    let mut c32 = Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a);
-    if !ui.color_edit_button_srgba(&mut c32).changed() {
-        return false;
-    }
-    let [r, g, b, a] = c32.to_srgba_unmultiplied();
-    *c = Color { r, g, b, a };
-    true
+    draft_control(ui, c, |ui, color| {
+        let mut swatch = content_color(*color);
+        if ui.color_edit_button_srgba(&mut swatch).changed() {
+            let [r, g, b, a] = swatch.to_srgba_unmultiplied();
+            *color = Color { r, g, b, a };
+        }
+        ui.input(|i| i.pointer.primary_down())
+    })
 }
 
 fn color(ui: &mut Ui, label: &str, c: &mut Color) -> bool {
@@ -800,66 +982,26 @@ fn optional<T>(
     .inner
 }
 
+fn coordinate(ui: &mut Ui, value: &mut f32, min: f32, prefix: &str) -> bool {
+    draft_widget(ui, value, |ui, v| {
+        ui.add(DragValue::new(v)
+            .range(min..=1.0)
+            .clamp_existing_to_range(false)
+            .speed(0.005)
+            .fixed_decimals(3)
+            .prefix(prefix))
+    })
+}
+
 fn point(ui: &mut Ui, p: &mut Point) -> bool {
-    let mut ch = ui
-        .add(
-            DragValue::new(&mut p.x)
-                .range(0.0..=1.0)
-                .speed(0.005)
-                .fixed_decimals(3)
-                .prefix("x "),
-        )
-        .changed();
-    ch |= ui
-        .add(
-            DragValue::new(&mut p.y)
-                .range(0.0..=1.0)
-                .speed(0.005)
-                .fixed_decimals(3)
-                .prefix("y "),
-        )
-        .changed();
-    ch
+    coordinate(ui, &mut p.x, 0.0, "X ") | coordinate(ui, &mut p.y, 0.0, "Y ")
 }
 
 fn rect(ui: &mut Ui, r: &mut Rect) -> bool {
-    let mut ch = ui
-        .add(
-            DragValue::new(&mut r.x)
-                .range(0.0..=1.0)
-                .speed(0.005)
-                .fixed_decimals(3)
-                .prefix("x "),
-        )
-        .changed();
-    ch |= ui
-        .add(
-            DragValue::new(&mut r.y)
-                .range(0.0..=1.0)
-                .speed(0.005)
-                .fixed_decimals(3)
-                .prefix("y "),
-        )
-        .changed();
-    ch |= ui
-        .add(
-            DragValue::new(&mut r.w)
-                .range(0.01..=1.0)
-                .speed(0.005)
-                .fixed_decimals(3)
-                .prefix("w "),
-        )
-        .changed();
-    ch |= ui
-        .add(
-            DragValue::new(&mut r.h)
-                .range(0.01..=1.0)
-                .speed(0.005)
-                .fixed_decimals(3)
-                .prefix("h "),
-        )
-        .changed();
-    ch
+    coordinate(ui, &mut r.x, 0.0, "X ")
+        | coordinate(ui, &mut r.y, 0.0, "Y ")
+        | coordinate(ui, &mut r.w, 0.01, "Width ")
+        | coordinate(ui, &mut r.h, 0.01, "Height ")
 }
 
 #[cfg(test)]
@@ -868,9 +1010,54 @@ mod tests {
     use veecut_engine::ops;
 
     #[test]
+    fn caption_size_drag_emits_one_edit_on_release() {
+        let mut project = Project::new("t", VideoKind::default(), Canvas::vertical());
+        let ctx = egui::Context::default();
+        let frame = |project: &Project, events| {
+            let mut rect = egui::Rect::NOTHING;
+            let mut edits = Vec::new();
+            let output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let mut size = project.captions.size;
+                let changed = draft_widget(ui, &mut size, |ui, size| {
+                    let response = ui.add(Slider::new(size, 0.01..=0.2).show_value(false));
+                    rect = response.rect;
+                    response
+                });
+                let staged = if changed {
+                    let mut captions = project.captions.clone();
+                    captions.size = size;
+                    vec![set("/captions", json!(captions))]
+                } else {
+                    Vec::new()
+                };
+                edits = finish_form(ui, staged);
+                assert!(finish_frame(ui.ctx()).is_empty());
+            });
+            output.drop_without_applying_deltas();
+            (edits, rect)
+        };
+        let (edits, rect) = frame(&project, Vec::new());
+        assert!(edits.is_empty());
+        let start = rect.center();
+        let end = rect.right_center() - egui::vec2(2.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        assert!(frame(&project, vec![egui::Event::PointerMoved(start), button(start, true)]).0.is_empty());
+        assert!(frame(&project, vec![egui::Event::PointerMoved(end)]).0.is_empty());
+        assert_eq!(project.captions.size, 0.045);
+
+        let edits = frame(&project, vec![button(end, false)]).0;
+        assert_eq!(edits.len(), 1);
+        ops::apply_all(&mut project, &edits).unwrap();
+        assert!(project.captions.size > 0.15);
+        assert!(frame(&project, Vec::new()).0.is_empty());
+    }
+
+    #[test]
     fn transition_defaults_use_project_frames_and_fit_clip() {
         for fps in [24.0, 60.0] {
-            for (kind, _) in TRANSITIONS {
+            for &kind in TransitionKind::ALL {
                 let expected = match kind {
                     TransitionKind::Crossfade | TransitionKind::Dip => 0.5,
                     TransitionKind::Flash => 1.0 / fps,
@@ -887,11 +1074,11 @@ mod tests {
     }
 
     fn text_item() -> Item {
-        Item {
-            id: "t1".into(),
-            start: 0.0,
-            duration: 2.0,
-            body: ItemBody::Text(Text {
+        Item::new(
+            "t1",
+            0.0,
+            2.0,
+            ItemBody::Text(Text {
                 text: "Hi".into(),
                 preset: TextPreset::Card,
                 style: TextStyle {
@@ -903,7 +1090,7 @@ mod tests {
                 anim_in: Anim::Fade,
                 anim_out: Anim::None,
             }),
-        }
+        )
     }
 
     #[test]

@@ -15,7 +15,23 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use rodio::{Player, Source};
-use veecut_engine::{project::Project, render};
+use veecut_engine::{project::{Canvas, Project}, render};
+
+/// Pick an integer multiple of the canvas's reduced ratio, not two rounded sides.
+pub(super) fn preview_size(canvas: &Canvas, long_edge: u32) -> [u32; 2] {
+    let (mut a, mut b) = (canvas.width, canvas.height);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let width = canvas.width / a;
+    let height = canvas.height / a;
+    let scale = (long_edge / width.max(height)).max(1);
+    [width * scale, height * scale]
+}
+
+pub(super) fn matches_canvas(canvas: &Canvas, [width, height]: [usize; 2]) -> bool {
+    width as u64 * u64::from(canvas.height) == height as u64 * u64::from(canvas.width)
+}
 
 struct Wav {
     samples: hound::WavIntoSamples<BufReader<File>, i16>,
@@ -278,4 +294,23 @@ fn render_request(
     player.stop();
     let _ = events.send(Event::End(request.generation, request.project.duration()));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_keeps_the_exact_canvas_ratio_at_open_and_resize() {
+        let vertical = Canvas::vertical();
+        assert_eq!(preview_size(&vertical, 480), [270, 480]);
+        assert!(!matches_canvas(&vertical, [480, 270]));
+
+        for canvas in [vertical, Canvas::landscape(), Canvas::new(1010, 778)] {
+            for edge in [106, 480, 640] {
+                let size = preview_size(&canvas, edge);
+                assert!(matches_canvas(&canvas, size.map(|n| n as usize)));
+            }
+        }
+    }
 }

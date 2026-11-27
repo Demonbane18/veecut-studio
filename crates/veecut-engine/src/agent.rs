@@ -1,8 +1,9 @@
 //! Runs a coding agent (OpenCode, Claude Code, Codex, Gemini CLI) headless inside a workspace.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
+use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -76,11 +77,42 @@ pub struct Selection {
 }
 
 /// A model an agent accepts: `id` goes after `--model`/`-m`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ModelChoice {
     pub id: String,
+    pub name: String,
+    pub cost: ModelCost,
+    pub sees_pictures: bool,
     /// One line for a picker; empty for models found only by discovery.
     pub note: String,
+}
+
+/// Advertised prices in USD per million tokens, not a prediction of the user's bill.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ModelCost {
+    Free,
+    Local,
+    Paid { input: f64, output: f64 },
+    Unknown,
+}
+
+fn model_name(id: &str) -> String {
+    let slug = id.rsplit('/').next().unwrap_or(id);
+    let slug = slug.strip_suffix("-free").unwrap_or(slug);
+    let mut name = String::with_capacity(slug.len());
+    for word in slug.split(['-', '_']).filter(|word| !word.is_empty()) {
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        if matches!(word, "glm" | "gpt" | "mimo" | "vl") {
+            name.extend(word.chars().map(|c| c.to_ascii_uppercase()));
+        } else {
+            let mut chars = word.chars();
+            name.extend(chars.next().unwrap().to_uppercase());
+            name.extend(chars);
+        }
+    }
+    name
 }
 
 /// An effort level an agent accepts for a model.
@@ -441,6 +473,21 @@ pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
     list.iter()
         .map(|(id, note)| ModelChoice {
             id: (*id).into(),
+            name: if kind == AgentKind::Claude {
+                format!("Claude {}", model_name(id))
+            } else {
+                model_name(id)
+            },
+            cost: if kind == AgentKind::OpenCode {
+                ModelCost::Free
+            } else {
+                ModelCost::Unknown
+            },
+            sees_pictures: match kind {
+                AgentKind::OpenCode => note.contains("reads images"),
+                AgentKind::Claude | AgentKind::Gemini => true,
+                AgentKind::Codex => false, // The CLI does not report modalities for these choices.
+            },
             note: (*note).into(),
         })
         .collect()
@@ -451,20 +498,20 @@ pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
 pub fn models(kind: AgentKind) -> Result<Vec<ModelChoice>> {
     let mut list = known_models(kind);
     if kind == AgentKind::OpenCode {
-        for id in opencode_models()? {
-            if !list.iter().any(|model| model.id == id) {
-                list.push(ModelChoice {
-                    id,
-                    note: String::new(),
-                });
+        for choice in parse_models(&opencode_model_output()?) {
+            if let Some(known) = list.iter_mut().find(|model| model.id == choice.id) {
+                if choice.cost != ModelCost::Unknown {
+                    known.cost = choice.cost;
+                }
+            } else {
+                list.push(choice);
             }
         }
     }
     Ok(list)
 }
 
-/// The `provider/model` ids `opencode models` prints.
-pub fn opencode_models() -> Result<Vec<String>> {
+fn opencode_model_output() -> Result<String> {
     let program = find_program("opencode").ok_or_else(|| {
         anyhow!(
             "OpenCode is not installed. Install it with: {}",
@@ -474,10 +521,10 @@ pub fn opencode_models() -> Result<Vec<String>> {
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let output = check_command(
         &program,
-        &["models".into()],
+        &["models".into(), "--verbose".into()],
         &root,
         Duration::from_secs(15),
-        1 << 20,
+        8 << 20,
     )?;
     if !output.success {
         let error = output.stderr.trim();
@@ -490,13 +537,70 @@ pub fn opencode_models() -> Result<Vec<String>> {
             }
         );
     }
-    Ok(output
-        .stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.contains('/') && !line.contains(char::is_whitespace))
-        .map(str::to_owned)
-        .collect())
+    Ok(output.stdout)
+}
+
+fn is_model_id(line: &str) -> bool {
+    let Some((provider, model)) = line.split_once('/') else {
+        return false;
+    };
+    !provider.is_empty()
+        && provider.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        && !model.is_empty()
+        && !model.contains(|c: char| c.is_whitespace() || "{}\"".contains(c))
+}
+
+/// OpenCode prints a `provider/model` line before each JSON object.
+fn parse_models(text: &str) -> Vec<ModelChoice> {
+    fn choice(id: &str, body: &str) -> ModelChoice {
+        let data: serde_json::Value = serde_json::from_str(body.trim()).unwrap_or_default();
+        let local = id.split_once('/').is_some_and(|(provider, _)| {
+            matches!(provider, "ollama" | "lmstudio" | "llamacpp" | "llama.cpp" | "local")
+        }) || data["api"]["url"].as_str().is_some_and(|url| {
+            url.split_once("://").is_some_and(|(_, rest)| {
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+                !authority.contains('@')
+                    && (authority == "[::1]"
+                        || authority.starts_with("[::1]:")
+                        || matches!(authority.split(':').next(), Some("localhost" | "127.0.0.1")))
+            })
+        });
+        let cost = if local {
+            ModelCost::Local
+        } else {
+            match (data["cost"]["input"].as_f64(), data["cost"]["output"].as_f64()) {
+                (Some(0.0), Some(0.0)) => ModelCost::Free,
+                (Some(input), Some(output)) if input >= 0.0 && output >= 0.0 => {
+                    ModelCost::Paid { input, output }
+                }
+                _ => ModelCost::Unknown,
+            }
+        };
+        ModelChoice {
+            id: id.into(),
+            name: data["name"].as_str().filter(|name| !name.is_empty())
+                .map_or_else(|| model_name(id), str::to_owned),
+            cost,
+            sees_pictures: data["capabilities"]["input"]["image"].as_bool() == Some(true),
+            note: String::new(),
+        }
+    }
+    let mut models = Vec::new();
+    let mut header = None;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let id = line.trim();
+        if is_model_id(id) {
+            if let Some((previous, start)) = header.replace((id, offset + line.len())) {
+                models.push(choice(previous, &text[start..offset]));
+            }
+        }
+        offset += line.len();
+    }
+    if let Some((id, start)) = header {
+        models.push(choice(id, &text[start..]));
+    }
+    models
 }
 
 /// Effort levels `kind` accepts for `model` (`None` is the agent's own pick), lowest first.
@@ -556,17 +660,63 @@ pub fn efforts(kind: AgentKind, model: Option<&str>) -> Vec<EffortChoice> {
     }
 }
 
+/// A selected timeline item's stable IDs and short, human-readable names.
+pub struct SelectedItem<'a> {
+    pub id: &'a str,
+    pub track_id: &'a str,
+    pub track: &'a str,
+    pub label: &'a str,
+}
+
+/// Frame timecode using nominal frames per second, without drop-frame numbering.
+pub fn format_timecode(seconds: f64, fps: f64) -> String {
+    let nominal = fps.round().max(1.0) as u64;
+    let frames = (seconds.max(0.0) * fps).round() as u64;
+    let seconds = frames / nominal;
+    format!(
+        "{:02}:{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+        frames % nominal
+    )
+}
+
 /// The prompt for a note typed in Studio. The editor previews every change as it lands, so the
 /// agent has no reason to render or open a video unless the note asks for one.
-pub fn studio_prompt(project: &Path, note: &str) -> String {
-    format!(
+pub fn studio_prompt(
+    project: &Path,
+    note: &str,
+    playhead: Option<(f64, f64)>,
+    selected: &[SelectedItem<'_>],
+) -> String {
+    let mut prompt = format!(
         "This note comes from VeeCut Studio. The editor is open on this project and previews every change as soon as you apply it.\n\
          Apply the note with veecut commands. To remove spoken words, run veecut cut-phrase \"exact words\" (add --occurrence N when the words repeat; veecut transcript-search \"exact words\" lists the matches; the MCP tools are cut_phrase and transcript_search). Use veecut ops for every other edit. To check the result you may run veecut frame, which saves a PNG in the project's .cache folder.\n\
          Do not run veecut render and do not open any file unless the note asks for a video.\n\
          Answer in one or two lines, then stop.\n\
-         Project: {}\n{note}",
+         Project: {}\n",
         project.display()
-    )
+    );
+    if let Some((seconds, fps)) = playhead {
+        let tc = format_timecode(seconds, fps);
+        let _ = writeln!(prompt, "Playhead: {tc} ({seconds:.3} seconds).");
+    } else if selected.is_empty() {
+        prompt.push_str("Scope: Whole project.\n");
+    }
+    if !selected.is_empty() {
+        prompt.push_str("Selected items:\n");
+        for item in selected {
+            let _ = writeln!(
+                prompt,
+                "- Item {:?} on track {:?} ({:?}), label {:?}",
+                item.id, item.track_id, item.track, item.label
+            );
+        }
+    }
+    prompt.push_str("\nNote: ");
+    prompt.push_str(note);
+    prompt
 }
 
 /// Read-only readiness, separate from whether a CLI can print a version.
@@ -847,14 +997,16 @@ pub enum Output {
     /// Running totals for this run so far, sent after each line that reports usage. The last
     /// one is the run's usage.
     Usage(Usage),
+    /// The CLI reported an active render tool, or reported the last such tool finished.
+    Rendering(bool),
 }
 
 impl Output {
-    /// The text of an answer or log line; empty for [`Output::Usage`].
+    /// The text of an answer or log line; empty for structured updates.
     pub fn text(&self) -> &str {
         match self {
             Self::Answer(text) | Self::Log(text) => text,
-            Self::Usage(_) => "",
+            Self::Usage(_) | Self::Rendering(_) => "",
         }
     }
 }
@@ -873,6 +1025,36 @@ enum OutputFormat {
     Claude,
 }
 
+fn is_render_command(command: &str) -> bool {
+    fn command_words(segment: &str) -> Option<(&str, &str)> {
+        let (exe, args) = segment.trim().split_once(char::is_whitespace)?;
+        let exe = exe.trim_matches(['\'', '"']).rsplit(['/', '\\']).next()?;
+        Some((exe, args.trim_start()))
+    }
+
+    command.split([';', '&', '|', '\n']).any(|segment| {
+        let Some((mut exe, mut args)) = command_words(segment) else {
+            return false;
+        };
+        if matches!(exe, "sh" | "bash" | "zsh") {
+            let Some((flag, body)) = args.split_once(char::is_whitespace) else {
+                return false;
+            };
+            if !matches!(flag, "-c" | "-lc" | "-cl") {
+                return false;
+            }
+            let Some(inner) = command_words(body.trim().trim_start_matches(['\'', '"'])) else {
+                return false;
+            };
+            (exe, args) = inner;
+        }
+        matches!(exe, "veecut" | "veecut.exe")
+            && args.split_whitespace().next().is_some_and(|arg| {
+                arg.trim_matches(['\'', '"']) == "render"
+            })
+    })
+}
+
 /// Turns an agent's output lines into [`Output`] and keeps the run's running usage.
 struct Decoder {
     format: OutputFormat,
@@ -883,6 +1065,7 @@ struct Decoder {
     claude_done: bool,
     /// Codex: the thread id from `thread.started`.
     codex_thread: Option<String>,
+    render_tools: HashSet<String>,
 }
 
 fn count(value: &serde_json::Value) -> u64 {
@@ -908,6 +1091,7 @@ impl Decoder {
             claude_messages: HashMap::new(),
             claude_done: false,
             codex_thread: None,
+            render_tools: HashSet::new(),
         }
     }
 
@@ -924,6 +1108,8 @@ impl Decoder {
             return emit(Output::Log(line));
         };
         let reported = self.record(&json);
+        let was_rendering = !self.render_tools.is_empty();
+        self.track_render(&json);
         let answer = match self.format {
             OutputFormat::Codex
                 if json["type"] == "item.completed" && json["item"]["type"] == "agent_message" =>
@@ -955,6 +1141,57 @@ impl Decoder {
         });
         if reported {
             emit(Output::Usage(self.usage.clone()));
+        }
+        let rendering = !self.render_tools.is_empty();
+        if rendering != was_rendering {
+            emit(Output::Rendering(rendering));
+        }
+    }
+
+    /// ponytail: only explicit VeeCut render commands and reported tool lifecycles. A CLI
+    /// without tool-start events still gets the normal timeout; don't infer work from prose.
+    fn track_render(&mut self, event: &serde_json::Value) {
+        use serde_json::Value;
+        let event_type = event["type"].as_str().unwrap_or_default();
+        let mut tool = |id: &Value, command: &Value, started: bool| {
+            if let Some(id) = id.as_str() {
+                if started {
+                    if command.as_str().is_some_and(is_render_command) {
+                        self.render_tools.insert(id.to_owned());
+                    }
+                } else {
+                    self.render_tools.remove(id);
+                }
+            }
+        };
+        match (self.format, event_type) {
+            (OutputFormat::Codex, "item.started" | "item.completed")
+                if event["item"]["type"] == "command_execution" =>
+            {
+                let item = &event["item"];
+                tool(&item["id"], &item["command"], event_type == "item.started");
+            }
+            (OutputFormat::OpenCode, "tool_use") if event["part"]["tool"] == "bash" => {
+                let part = &event["part"];
+                let state = &part["state"];
+                match state["status"].as_str() {
+                    Some("running") => tool(&part["id"], &state["input"]["command"], true),
+                    Some("completed" | "error") => tool(&part["id"], &Value::Null, false),
+                    _ => {}
+                }
+            }
+            (OutputFormat::Claude, "assistant" | "user") => {
+                for block in event["message"]["content"].as_array().into_iter().flatten() {
+                    match block["type"].as_str() {
+                        Some("tool_use") if block["name"] == "Bash" => {
+                            tool(&block["id"], &block["input"]["command"], true);
+                        }
+                        Some("tool_result") => tool(&block["tool_use_id"], &Value::Null, false),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1957,6 +2194,38 @@ mod output_tests {
     }
 
     #[test]
+    fn render_activity_tracks_overlapping_cli_tools_until_the_last_result() {
+        let output = decode_all(OutputFormat::Codex, &[
+            r#"{"type":"item.started","item":{"id":"a","type":"command_execution","command":"veecut render --draft"}}"#,
+            r#"{"type":"item.started","item":{"id":"b","type":"command_execution","command":"/bin/sh -c 'veecut render --final'"}}"#,
+            r#"{"type":"item.started","item":{"id":"c","type":"command_execution","command":"echo 'veecut render'"}}"#,
+            r#"{"type":"item.completed","item":{"id":"a","type":"command_execution"}}"#,
+            r#"{"type":"item.completed","item":{"id":"b","type":"command_execution"}}"#,
+        ]);
+        assert_eq!(
+            output.into_iter().filter(|event| matches!(event, Output::Rendering(_))).collect::<Vec<_>>(),
+            [Output::Rendering(true), Output::Rendering(false)],
+        );
+    }
+
+    #[test]
+    fn advertised_model_prices_require_both_rates_before_claiming_free() {
+        let choices = parse_models(
+            "vendor/paid\n{\"name\":\"Studio Vision\",\"cost\":{\"input\":2,\"output\":8},\"capabilities\":{\"input\":{\"image\":true}}}\n\
+             vendor/nodata\n{\"cost\":{\"input\":0}}\n\
+             vendor/free\n{\"cost\":{\"input\":0,\"output\":0}}\n\
+             custom/llama:latest\n{\"api\":{\"url\":\"http://127.0.0.1:11434/v1\"}}\n",
+        );
+        assert_eq!(choices[0].name, "Studio Vision");
+        assert!(choices[0].sees_pictures);
+        assert_eq!(choices[0].cost, ModelCost::Paid { input: 2.0, output: 8.0 });
+        assert_eq!(choices[1].cost, ModelCost::Unknown);
+        assert_eq!(choices[2].cost, ModelCost::Free);
+        assert_eq!(choices[3].cost, ModelCost::Local);
+        assert_eq!(choices[3].id, "custom/llama:latest");
+    }
+
+    #[test]
     fn codex_tool_records_and_noise_are_not_assistant_answers() {
         let records = [
             r#"{"type":"thread.started","thread_id":"thread-1"}"#,
@@ -2371,6 +2640,8 @@ mod output_tests {
         let prompt = studio_prompt(
             Path::new("/work/projects/talk"),
             "cut the part about pricing",
+            None,
+            &[],
         );
         for needle in [
             "veecut cut-phrase \"exact words\"",
@@ -2379,12 +2650,32 @@ mod output_tests {
             "cut_phrase and transcript_search",
             "Use veecut ops for every other edit",
             "Do not run veecut render",
-            "Project: /work/projects/talk\ncut the part about pricing",
+            "Project: /work/projects/talk\nScope: Whole project.\n\nNote: cut the part about pricing",
         ] {
             assert!(prompt.contains(needle), "missing {needle:?} in {prompt}");
         }
         // The old blanket instruction sent phrase cuts through manual ops.
         assert!(!prompt.contains("Apply the note with veecut ops"));
+    }
+
+    #[test]
+    fn studio_prompt_names_time_and_selected_items() {
+        let prompt = studio_prompt(
+            Path::new("/work/projects/talk"),
+            "Make this bigger",
+            Some((5.1, 30.0)),
+            &[
+                SelectedItem { id: "text-12", track_id: "text", track: "Titles", label: "Opening" },
+                SelectedItem { id: "caption-3", track_id: "captions", track: "Captions", label: "Welcome" },
+            ],
+        );
+        for needle in ["00:00:05:03 (5.100 seconds)", "text-12", "Titles", "Opening",
+            "caption-3", "Captions", "Welcome", "Make this bigger"] {
+            assert!(prompt.contains(needle), "missing {needle:?} in {prompt}");
+        }
+        let wide = studio_prompt(Path::new("/work/projects/talk"), "Tighten this", None, &[]);
+        assert!(wide.contains("Scope: Whole project."));
+        assert!(!wide.contains("Playhead:"));
     }
 
     #[test]

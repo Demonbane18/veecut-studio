@@ -2,18 +2,23 @@
 
 use std::collections::{HashMap, HashSet};
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use veecut_engine::{ops::Op, project::*};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use veecut_engine::{agent::format_timecode, ops::Op, project::*};
 
-const GUTTER: f32 = 124.0;
+use crate::theme::*;
+
+const GUTTER: f32 = 176.0;
 const RULER: f32 = 34.0;
-const ROW: f32 = 66.0;
 const BASE_PPS: f32 = 50.0;
 const EDGE: f32 = 7.0;
-const ACCENT: Color32 = Color32::from_rgb(116, 194, 255);
+const FIT_PADDING: f32 = 32.0;
+const MAX_ZOOM: f32 = 100.0;
 
 pub(crate) struct Timeline {
-    pub zoom: f32,
+    zoom: f32,
+    zoom_factor: f32,
+    needs_fit: bool,
+    clicked_item: bool,
     pub snapping: bool,
     scroll_x: f32,
     gesture: Option<Gesture>,
@@ -24,6 +29,9 @@ impl Default for Timeline {
     fn default() -> Self {
         Self {
             zoom: 1.0,
+            zoom_factor: 1.0,
+            needs_fit: true,
+            clicked_item: false,
             snapping: true,
             scroll_x: 0.0,
             gesture: None,
@@ -48,6 +56,30 @@ struct Gesture {
 }
 
 impl Timeline {
+    pub fn zoom_in(&mut self) {
+        self.zoom_factor *= 1.7;
+    }
+
+    pub fn zoom_out(&mut self) {
+        self.zoom_factor /= 1.7;
+    }
+
+    pub fn fit_zoom(&mut self) {
+        self.needs_fit = true;
+        self.zoom_factor = 1.0;
+    }
+
+    pub fn panel_height(project: &Project) -> f32 {
+        RULER + ordered_tracks(project).take(8).map(|(_, t)| row_height(t)).sum::<f32>()
+            + 26.0 // Toolbar
+            + 2.0 * f32::from(PANEL_MARGIN)
+            + 16.0 // Spacing and room for the horizontal scrollbar when zoomed in.
+    }
+
+    pub fn clicked_item(&self) -> bool {
+        self.clicked_item
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -57,13 +89,14 @@ impl Timeline {
         waveforms: &HashMap<String, Vec<f32>>,
     ) -> Vec<Op> {
         let mut ops = Vec::new();
-        let old_zoom = self.zoom.clamp(0.1, 100.0);
-        self.zoom = old_zoom;
+        self.clicked_item = false;
+        let old_zoom = self.zoom;
+        let fps = project.canvas.fps;
         ui.horizontal_wrapped(|ui| {
             ui.strong("Timeline");
             if ui
                 .button("Split")
-                .on_hover_text("Split tracks at playhead")
+                .on_hover_text("Split at the playhead (S)")
                 .clicked()
                 && project
                     .tracks
@@ -79,6 +112,7 @@ impl Timeline {
             }
             if ui
                 .add_enabled(!selection.is_empty(), egui::Button::new("Delete"))
+                .on_hover_text("Delete selection (Delete)")
                 .clicked()
             {
                 ops.extend(
@@ -94,15 +128,17 @@ impl Timeline {
             }
             ui.separator();
             ui.checkbox(&mut self.snapping, "Snap")
-                .on_hover_text("Hold Shift to disable snapping");
-            if ui.button("/ 1.7").on_hover_text("Zoom out").clicked() {
-                self.zoom /= 1.7;
+                .on_hover_text("Toggle snapping (N). Hold Shift to turn it off while dragging.");
+            if ui.button("-").on_hover_text("Zoom out (Cmd+-)").clicked() {
+                self.zoom_out();
             }
-            if ui.button("x 1.7").on_hover_text("Zoom in").clicked() {
-                self.zoom *= 1.7;
+            if ui.button("+").on_hover_text("Zoom in (Cmd+=)").clicked() {
+                self.zoom_in();
             }
-            ui.label(format!("{:.1}x", self.zoom.clamp(0.1, 100.0)));
-            ui.monospace(timecode(*playhead));
+            if ui.button("Fit").on_hover_text("Fit the whole edit (Shift+Z)").clicked() {
+                self.fit_zoom();
+            }
+            ui.monospace(format_timecode(*playhead, fps));
         });
 
         let area = ui.available_rect_before_wrap();
@@ -119,10 +155,16 @@ impl Timeline {
                     })
                     .sum::<f32>()
             });
-            self.zoom *= (wheel * 0.005).exp();
+            self.zoom_factor *= (wheel * 0.005).exp();
         }
-        self.zoom = self.zoom.clamp(0.1, 100.0);
-        if self.zoom != old_zoom {
+        let fitting = std::mem::take(&mut self.needs_fit);
+        if fitting {
+            self.zoom = fit_zoom(area.width(), project.duration());
+            self.scroll_x = 0.0;
+        }
+        self.zoom = (self.zoom * std::mem::replace(&mut self.zoom_factor, 1.0))
+            .clamp(f32::MIN_POSITIVE, MAX_ZOOM);
+        if !fitting && self.zoom != old_zoom {
             let anchor = ui
                 .input(|i| i.pointer.hover_pos())
                 .filter(|p| area.contains(*p))
@@ -132,9 +174,14 @@ impl Timeline {
             self.scroll_x = ((self.scroll_x + anchor) * self.zoom / old_zoom - anchor).max(0.0);
         }
         let pps = BASE_PPS * self.zoom;
-        let width = (GUTTER + time_to_x(project.duration().max(*playhead) + 10.0, 0.0, pps))
-            .max(area.width());
-        let height = RULER + ROW * project.tracks.len() as f32;
+        let end = GUTTER + time_to_x(project.duration().max(*playhead), 0.0, pps);
+        // Leave room to extend the last clip when zoomed in, but no scrollbar at Fit.
+        let width = if end + 12.0 <= area.width() {
+            area.width()
+        } else {
+            end + (10.0 * pps).max(12.0)
+        };
+        let height = RULER + project.tracks.iter().map(row_height).sum::<f32>();
         let scroll = egui::ScrollArea::both()
             .id_salt("timeline-scroll")
             .auto_shrink([false, false])
@@ -156,7 +203,7 @@ impl Timeline {
                     visible.max,
                 );
                 let painter = ui.painter().with_clip_rect(time_clip);
-                painter.rect_filled(canvas, 0.0, Color32::from_rgb(23, 26, 32));
+                painter.rect_filled(canvas, 0.0, BG_PANEL);
                 let pointer = ui.input(|i| i.pointer.interact_pos());
                 let inside =
                     pointer.is_some_and(|p| time_clip.contains(p)) && response.contains_pointer();
@@ -169,45 +216,37 @@ impl Timeline {
                 let mut hovered_item = None;
                 let mut hovered_track = None;
 
-                // Iteration order keeps the magnetic track first without copying tracks.
-                let tracks = project
-                    .tracks
-                    .iter()
-                    .filter(|t| t.kind == TrackKind::Main)
-                    .chain(project.tracks.iter().filter(|t| t.kind != TrackKind::Main));
-                for (row, track) in tracks.enumerate() {
-                    let top = canvas.top() + RULER + row as f32 * ROW;
+                let mut top = canvas.top() + RULER;
+                for (row, (_, track)) in ordered_tracks(project).enumerate() {
+                    let row_height = row_height(track);
                     let row_rect = Rect::from_min_max(
                         Pos2::new(origin, top),
-                        Pos2::new(canvas.right(), top + ROW),
+                        Pos2::new(canvas.right(), top + row_height),
                     );
                     if row_rect.intersects(time_clip) {
                         painter.rect_filled(
                             row_rect,
                             0.0,
-                            if row % 2 == 0 {
-                                Color32::from_rgb(29, 33, 40)
-                            } else {
-                                Color32::from_rgb(25, 29, 35)
-                            },
+                            if row % 2 == 0 { BG_RAISED } else { BG_PANEL },
                         );
                         painter.hline(
                             row_rect.x_range(),
                             row_rect.bottom(),
-                            Stroke::new(1.0, Color32::from_gray(51)),
+                            Stroke::new(1.0, LINE),
                         );
                     }
                     if inside && pointer.is_some_and(|p| row_rect.contains(p)) {
                         hovered_track = Some(track);
                     }
                     for item in &track.items {
-                        let rect = item_rect(item.start, item.end(), top, origin, pps);
+                        let rect = item_rect(item.start, item.end(), top, row_height, origin, pps);
                         if rect.intersects(time_clip) {
                             paint_item(
                                 &painter,
                                 rect,
                                 item,
                                 project,
+                                track.kind,
                                 selection.contains(&item.id),
                                 pps,
                                 waveforms,
@@ -217,6 +256,7 @@ impl Timeline {
                             hovered_item = Some((track, item, rect));
                         }
                     }
+                    top += row_height;
                 }
 
                 paint_ruler(&painter, canvas, origin, pps, project);
@@ -226,6 +266,7 @@ impl Timeline {
                         self.gesture = None;
                     } else if !self.scrubbing {
                         if let (Some((_, item, rect)), Some(pos)) = (hovered_item, pointer) {
+                            self.clicked_item = true;
                             if additive {
                                 if !selection.insert(item.id.clone()) {
                                     selection.remove(&item.id);
@@ -276,36 +317,25 @@ impl Timeline {
                                 pps,
                                 snap,
                             );
-                            let row = if track.kind == TrackKind::Main {
-                                0
-                            } else {
-                                project
-                                    .tracks
-                                    .iter()
-                                    .filter(|t| t.kind == TrackKind::Main)
-                                    .count()
-                                    + project
-                                        .tracks
-                                        .iter()
-                                        .filter(|t| t.kind != TrackKind::Main)
-                                        .position(|t| t.id == track.id)
-                                        .unwrap_or(0)
-                            };
-                            let top = canvas.top() + RULER + row as f32 * ROW;
-                            let ghost = item_rect(start, end, top, origin, pps);
+                            let top = canvas.top() + RULER + ordered_tracks(project)
+                                .take_while(|(index, _)| *index != ti)
+                                .map(|(_, track)| row_height(track))
+                                .sum::<f32>();
+                            let height = row_height(track);
+                            let ghost = item_rect(start, end, top, height, origin, pps);
                             painter.rect(
                                 ghost,
                                 4.0,
-                                Color32::from_rgba_unmultiplied(116, 194, 255, 65),
+                                ACCENT.gamma_multiply(0.25),
                                 Stroke::new(2.0, ACCENT),
                                 StrokeKind::Inside,
                             );
                             painter.with_clip_rect(ghost.intersect(time_clip)).text(
                                 ghost.left_top() + Vec2::new(8.0, 7.0),
                                 Align2::LEFT_TOP,
-                                format!("{}  {}", timecode(start), timecode(end)),
+                                format!("{} to {}", format_timecode(start, fps), format_timecode(end, fps)),
                                 FontId::monospace(11.0),
-                                Color32::WHITE,
+                                TEXT,
                             );
                             let mut index = None;
                             if gesture.mode == EditMode::Move && track.kind == TrackKind::Main {
@@ -335,7 +365,7 @@ impl Timeline {
                                     );
                                 painter.vline(
                                     time_to_x(insertion, origin, pps),
-                                    top..=top + ROW,
+                                    top..=top + height,
                                     Stroke::new(3.0, ACCENT),
                                 );
                             }
@@ -395,10 +425,10 @@ impl Timeline {
                             });
                     }
                     response.clone().on_hover_text(format!(
-                        "{}\n{} to {}\nDrag body to move; drag edges to trim",
+                        "{}\n{} to {}\nDrag to move. Drag an edge to trim.",
                         item_label(item, project),
-                        timecode(item.start),
-                        timecode(item.end())
+                        format_timecode(item.start, fps),
+                        format_timecode(item.end(), fps)
                     ));
                 }
 
@@ -420,7 +450,7 @@ impl Timeline {
                             painter.text(
                                 pos + Vec2::new(8.0, 8.0),
                                 Align2::LEFT_TOP,
-                                timecode(at),
+                                format_timecode(at, fps),
                                 FontId::monospace(12.0),
                                 ACCENT,
                             );
@@ -445,15 +475,14 @@ impl Timeline {
                                 Align2::LEFT_TOP,
                                 "Use a video or audio track",
                                 FontId::proportional(12.0),
-                                Color32::WHITE,
+                                TEXT,
                             );
                         }
                     }
                 }
 
                 let x = time_to_x(*playhead, origin, pps);
-                let red = Color32::from_rgb(255, 108, 119);
-                painter.vline(x, canvas.y_range(), Stroke::new(1.5, red));
+                painter.vline(x, canvas.y_range(), Stroke::new(1.5, PLAYHEAD));
                 painter.add(egui::Shape::convex_polygon(
                     vec![
                         Pos2::new(x - 6.0, canvas.top()),
@@ -462,14 +491,36 @@ impl Timeline {
                         Pos2::new(x, canvas.top() + 14.0),
                         Pos2::new(x - 6.0, canvas.top() + 8.0),
                     ],
-                    red,
+                    PLAYHEAD,
                     Stroke::NONE,
                 ));
-                paint_gutter(ui.painter(), canvas, gutter_left, project);
+                show_gutter(ui, canvas, gutter_left, project, &mut ops);
             });
         self.scroll_x = scroll.state.clamped_offset().x;
         ops
     }
+}
+
+fn ordered_tracks(project: &Project) -> impl Iterator<Item = (usize, &Track)> {
+    let tracks = project.tracks.iter().enumerate();
+    tracks.clone().filter(|(_, t)| t.kind == TrackKind::Main)
+        .chain(tracks.filter(|(_, t)| t.kind != TrackKind::Main))
+}
+
+fn row_height(track: &Track) -> f32 {
+    if track.items.is_empty() {
+        return 24.0;
+    }
+    match track.kind {
+        TrackKind::Main => 56.0,
+        TrackKind::Overlay | TrackKind::Audio => 40.0,
+        TrackKind::Text | TrackKind::Captions => 32.0,
+    }
+}
+
+fn fit_zoom(width: f32, duration: f64) -> f32 {
+    ((width - GUTTER - FIT_PADDING).max(1.0) / (duration.max(1.0) as f32 * BASE_PPS))
+        .min(MAX_ZOOM)
 }
 
 fn time_to_x(time: f64, origin: f32, pps: f32) -> f32 {
@@ -567,11 +618,11 @@ fn edit_bounds(
     }
 }
 
-fn item_rect(start: f64, end: f64, top: f32, origin: f32, pps: f32) -> Rect {
+fn item_rect(start: f64, end: f64, top: f32, height: f32, origin: f32, pps: f32) -> Rect {
     let left = time_to_x(start, origin, pps);
     Rect::from_min_max(
         Pos2::new(left, top + 5.0),
-        Pos2::new(time_to_x(end, origin, pps).max(left + 3.0), top + ROW - 5.0),
+        Pos2::new(time_to_x(end, origin, pps).max(left + 3.0), top + height - 5.0),
     )
 }
 
@@ -590,6 +641,8 @@ fn item_label<'a>(item: &'a Item, project: &'a Project) -> &'a str {
     match &item.body {
         ItemBody::Text(text) => &text.text,
         ItemBody::Caption(caption) => caption.words.first().map_or("Caption", |w| w.text.as_str()),
+        ItemBody::Shape(_) => "Shape",
+        ItemBody::Adjust(_) => "Adjustment",
         ItemBody::Clip(clip) => project
             .asset(&clip.asset)
             .and_then(|a| a.path.file_name())
@@ -603,18 +656,17 @@ fn paint_item(
     rect: Rect,
     item: &Item,
     project: &Project,
+    kind: TrackKind,
     selected: bool,
     pps: f32,
     waveforms: &HashMap<String, Vec<f32>>,
 ) {
     let asset = item.clip().and_then(|c| project.asset(&c.asset));
-    let color = match &item.body {
-        ItemBody::Text(_) => Color32::from_rgb(93, 65, 124),
-        ItemBody::Caption(_) => Color32::from_rgb(112, 83, 38),
-        ItemBody::Clip(_) if asset.is_some_and(|a| a.kind == AssetKind::Audio) => {
-            Color32::from_rgb(38, 91, 76)
-        }
-        ItemBody::Clip(_) => Color32::from_rgb(43, 71, 110),
+    let color = match kind {
+        TrackKind::Text => TRACK_TEXT,
+        TrackKind::Captions => TRACK_CAPTION,
+        TrackKind::Audio => TRACK_AUDIO,
+        TrackKind::Main | TrackKind::Overlay => TRACK_CLIP,
     };
     painter.rect(
         rect,
@@ -632,11 +684,11 @@ fn paint_item(
     );
     let clipped = painter.with_clip_rect(rect.shrink(3.0).intersect(painter.clip_rect()));
     clipped.text(
-        rect.left_top() + Vec2::new(8.0, 7.0),
-        Align2::LEFT_TOP,
+        Pos2::new(rect.left() + 8.0, rect.top() + 9.0),
+        Align2::LEFT_CENTER,
         item_label(item, project),
         FontId::proportional(12.0),
-        Color32::WHITE,
+        TEXT,
     );
     for x in [rect.left() + 3.0, rect.right() - 3.0] {
         painter.vline(
@@ -647,7 +699,7 @@ fn paint_item(
                 if selected {
                     ACCENT
                 } else {
-                    Color32::from_gray(163)
+                    TEXT_MUTED
                 },
             ),
         );
@@ -656,7 +708,7 @@ fn paint_item(
         if asset.kind == AssetKind::Audio || (asset.kind == AssetKind::Video && asset.has_audio) {
             if let Some(peaks) = waveforms.get(&clip.asset) {
                 let wave = Rect::from_min_max(
-                    Pos2::new(rect.left() + 4.0, rect.top() + 26.0),
+                    Pos2::new(rect.left() + 4.0, rect.top() + 18.0),
                     Pos2::new(rect.right() - 4.0, rect.bottom() - 4.0),
                 );
                 let visible = wave.intersect(clipped.clip_rect());
@@ -682,7 +734,7 @@ fn paint_item(
                     clipped.vline(
                         x,
                         wave.center().y - half..=wave.center().y + half,
-                        Stroke::new(1.0, Color32::from_rgb(148, 226, 196)),
+                        Stroke::new(1.0, TEXT_MUTED),
                     );
                     x += 2.0;
                 }
@@ -693,14 +745,15 @@ fn paint_item(
 
 fn paint_ruler(painter: &egui::Painter, canvas: Rect, origin: f32, pps: f32, project: &Project) {
     let ruler = Rect::from_min_max(canvas.min, Pos2::new(canvas.right(), canvas.top() + RULER));
-    painter.rect_filled(ruler, 0.0, Color32::from_rgb(34, 38, 46));
+    painter.rect_filled(ruler, 0.0, BG_HOVER);
     let desired = 90.0 / f64::from(pps);
-    let power = 10.0_f64.powf(desired.log10().floor());
-    let step = [1.0, 2.0, 5.0, 10.0]
-        .into_iter()
-        .map(|n| n * power)
-        .find(|s| *s >= desired)
-        .unwrap_or(power * 10.0);
+    let fps = project.canvas.fps;
+    let frames = desired < 1.0;
+    let step = if frames {
+        ruler_step(desired * fps) / fps
+    } else {
+        ruler_step(desired)
+    };
     let first = (x_to_time(painter.clip_rect().left(), origin, pps) / step).floor() as u64;
     let last = (x_to_time(painter.clip_rect().right(), origin, pps) / step).ceil() as u64;
     for tick in first..=last {
@@ -709,14 +762,14 @@ fn paint_ruler(painter: &egui::Painter, canvas: Rect, origin: f32, pps: f32, pro
         painter.vline(
             x,
             canvas.top() + 22.0..=canvas.top() + RULER,
-            Stroke::new(1.0, Color32::from_gray(115)),
+            Stroke::new(1.0, LINE_STRONG),
         );
         painter.text(
             Pos2::new(x + 4.0, canvas.top() + 3.0),
             Align2::LEFT_TOP,
-            timecode(time),
+            if frames { format_timecode(time, fps) } else { ruler_minutes(time) },
             FontId::monospace(11.0),
-            Color32::from_gray(210),
+            TEXT_MUTED,
         );
     }
     for marker in &project.markers {
@@ -725,9 +778,9 @@ fn paint_ruler(painter: &egui::Painter, canvas: Rect, origin: f32, pps: f32, pro
             continue;
         }
         let color = if marker.done {
-            Color32::from_gray(133)
+            TEXT_MUTED
         } else {
-            Color32::from_rgb(247, 197, 91)
+            WARN
         };
         painter.vline(
             x,
@@ -747,45 +800,35 @@ fn paint_ruler(painter: &egui::Painter, canvas: Rect, origin: f32, pps: f32, pro
                 Pos2::new(x + 7.0, canvas.top() + 21.0),
                 Align2::LEFT_TOP,
                 &marker.note,
-                FontId::proportional(10.0),
+                FontId::proportional(11.0),
                 color,
             );
     }
 }
 
-fn paint_gutter(painter: &egui::Painter, canvas: Rect, left: f32, project: &Project) {
+fn show_gutter(ui: &mut egui::Ui, canvas: Rect, left: f32, project: &Project, ops: &mut Vec<Op>) {
     let gutter = Rect::from_min_max(
         Pos2::new(left, canvas.top()),
         Pos2::new(left + GUTTER, canvas.bottom()),
     );
-    let painter = painter.with_clip_rect(gutter.intersect(painter.clip_rect()));
-    painter.rect_filled(gutter, 0.0, Color32::from_rgb(32, 36, 43));
+    let painter = ui.painter().with_clip_rect(gutter.intersect(ui.clip_rect()));
+    painter.rect_filled(gutter, 0.0, BG_RAISED);
     painter.text(
         Pos2::new(left + 10.0, canvas.top() + 10.0),
         Align2::LEFT_TOP,
         "Tracks",
         FontId::proportional(12.0),
-        Color32::from_gray(210),
+        TEXT_MUTED,
     );
-    let tracks = project
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Main)
-        .chain(project.tracks.iter().filter(|t| t.kind != TrackKind::Main));
-    for (row, track) in tracks.enumerate() {
-        let top = canvas.top() + RULER + row as f32 * ROW;
-        painter.hline(
-            left..=left + GUTTER,
-            top,
-            Stroke::new(1.0, Color32::from_gray(54)),
-        );
-        painter.text(
-            Pos2::new(left + 10.0, top + 13.0),
-            Align2::LEFT_TOP,
-            &track.name,
-            FontId::proportional(12.0),
-            Color32::from_gray(232),
-        );
+    let mut top = canvas.top() + RULER;
+    for (index, track) in ordered_tracks(project) {
+        let height = row_height(track);
+        let row = Rect::from_min_size(Pos2::new(left, top), Vec2::new(GUTTER, height));
+        top += height;
+        if !row.intersects(painter.clip_rect()) {
+            continue;
+        }
+        painter.hline(row.x_range(), row.top(), Stroke::new(1.0, LINE));
         let kind = match track.kind {
             TrackKind::Main => "Main video",
             TrackKind::Overlay => "Video overlay",
@@ -793,42 +836,93 @@ fn paint_gutter(painter: &egui::Painter, canvas: Rect, left: f32, project: &Proj
             TrackKind::Captions => "Captions",
             TrackKind::Audio => "Audio",
         };
-        let status = if track.hidden {
-            "Hidden"
-        } else if track.muted {
-            "Muted"
-        } else {
-            kind
-        };
-        painter.text(
-            Pos2::new(left + 10.0, top + 34.0),
-            Align2::LEFT_TOP,
-            status,
-            FontId::proportional(11.0),
-            Color32::from_gray(157),
+        let duplicate = track.name.eq_ignore_ascii_case(kind);
+        let toggle_rect = Rect::from_center_size(
+            Pos2::new(row.right() - 38.0, row.center().y),
+            Vec2::new(64.0, 20.0),
         );
+        let label_clip = Rect::from_min_max(
+            Pos2::new(row.left() + 8.0, row.top()),
+            Pos2::new(toggle_rect.left() - 4.0, row.bottom()),
+        );
+        let label = painter.with_clip_rect(label_clip.intersect(painter.clip_rect()));
+        let y = row.center().y;
+        label.text(
+            Pos2::new(label_clip.left(), y - if duplicate { 0.0 } else { 6.0 }),
+            Align2::LEFT_CENTER,
+            &track.name,
+            FontId::proportional(12.0),
+            TEXT,
+        );
+        if !duplicate {
+            label.text(
+                Pos2::new(label_clip.left(), y + 6.0),
+                Align2::LEFT_CENTER,
+                kind,
+                FontId::proportional(11.0),
+                TEXT_MUTED,
+            );
+        }
+        let (field, off, state, action) = match track.kind {
+            TrackKind::Audio if track.muted => ("muted", true, "Muted", "Unmute"),
+            TrackKind::Audio => ("muted", false, "Sound", "Mute"),
+            _ if track.hidden => ("hidden", true, "Hidden", "Show"),
+            _ => ("hidden", false, "Shown", "Hide"),
+        };
+        if ui
+            .push_id(&track.id, |ui| ui.place(toggle_rect, egui::Button::new(state).small()))
+            .inner
+            .on_hover_text(format!("{action} {}", track.name))
+            .clicked()
+        {
+            ops.push(Op::Set {
+                path: format!("/tracks/{index}/{field}"),
+                value: serde_json::Value::Bool(!off),
+            });
+        }
     }
     painter.vline(
         left + GUTTER - 1.0,
         canvas.y_range(),
-        Stroke::new(1.0, Color32::from_gray(66)),
+        Stroke::new(1.0, LINE_STRONG),
     );
 }
 
-fn timecode(time: f64) -> String {
-    let millis = (time.max(0.0) * 1000.0).round() as u64;
-    format!(
-        "{:02}:{:02}:{:02}.{:03}",
-        millis / 3_600_000,
-        millis / 60_000 % 60,
-        millis / 1000 % 60,
-        millis % 1000
-    )
+fn ruler_step(desired: f64) -> f64 {
+    let desired = desired.max(1.0);
+    let power = 10.0_f64.powf(desired.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|step| step * power)
+        .find(|step| *step >= desired)
+        .unwrap_or(power * 10.0)
+}
+
+fn ruler_minutes(time: f64) -> String {
+    let seconds = time.round() as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{snap_time, time_to_x, x_to_time};
+    use super::{BASE_PPS, GUTTER, fit_zoom, ruler_minutes, ruler_step, snap_time, time_to_x, x_to_time};
+
+    #[test]
+    fn fit_keeps_the_end_visible_even_for_long_edits() {
+        for duration in [54.0, 7_200.0] {
+            let viewport = 1_400.0;
+            let pps = fit_zoom(viewport, duration) * BASE_PPS;
+            let end = time_to_x(duration, GUTTER, pps);
+            assert!((viewport - 32.0 - end).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn ruler_stays_on_whole_seconds_until_it_can_use_frames() {
+        assert_eq!(ruler_minutes(126.0), "2:06");
+        assert_eq!(ruler_step(2.2), 5.0);
+        assert_eq!(ruler_step(0.4), 1.0);
+    }
 
     #[test]
     fn time_pixel_mapping_round_trips_zoom_and_scroll() {

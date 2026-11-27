@@ -5,6 +5,7 @@ mod capture;
 mod inspector;
 mod playback;
 mod services;
+mod theme;
 mod timeline;
 
 use std::path::PathBuf;
@@ -22,7 +23,7 @@ pub struct StudioOptions {
 /// `02-playback.png` from its own framebuffer, then opens the Agent tab and saves
 /// `03-agent.png` (agent, model and effort pickers), then closes. Playback captures are one
 /// second apart. The hook is inactive when the variable is unset and never captures other windows.
-/// Set `VEECUT_STUDIO_TAB=media|footage|sources|text|captions|look|skills|agent` to capture only
+/// Set `VEECUT_STUDIO_TAB=media|footage|sources|text|captions|styles|audio|agent` to capture only
 /// the selected tab and close.
 /// `VEECUT_STUDIO_SELECT` selects an item id; `VEECUT_STUDIO_QUERY` supplies the real Footage
 /// search (default `moon`). Footage captures wait for the search and thumbnails to finish.
@@ -40,7 +41,7 @@ pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
         "VeeCut Studio",
         native,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(eframe::egui::Visuals::dark());
+            theme::apply(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )

@@ -24,6 +24,9 @@ const MIN_KEEP: f64 = 0.04;
 const MIN_CUT: f64 = 0.02;
 /// Quiet shorter than this is a consonant, not a pause.
 const MIN_QUIET: f64 = 0.04;
+/// At this level an encoded source is effectively silent, well below ordinary room tone.
+const DIGITAL_SILENCE_DB: f32 = -90.0;
+const MIN_DIGITAL_SILENCE: f64 = 0.10;
 /// A filler is only removed with at least this much quiet on each side.
 const FILLER_QUIET: f64 = 0.1;
 /// How far quiet in the audio may sit from a transcript word edge and still belong to that gap.
@@ -144,6 +147,8 @@ pub struct CutPlan {
 /// 0.20 s after a sentence, else 0.14 s, split 55% after the previous word and 45% before the
 /// next. Dead air before the first word keeps 0.22 s, after the last 0.34 s. Cuts only fall in
 /// pauses, never inside a phrase.
+/// Digital silence between words can be removed even when the pause is too short for the pace
+/// setting. The post-word pad still protects consonant tails.
 pub fn plan_cuts(
     transcript: &Transcript,
     pcm: &[f32],
@@ -165,29 +170,30 @@ pub fn plan_cuts(
         .duration
         .max(audio)
         .max(words.last().map_or(0.0, |w| w.end));
-    let quiet = audio_quiet(&words, pcm, sample_rate);
+    let (quiet, digital_silence) = if sample_rate == 0 || pcm.is_empty() || words.is_empty() {
+        (None, Vec::new())
+    } else {
+        let n = window_len(sample_rate);
+        let hop = n as f64 / sample_rate as f64;
+        let db = levels(pcm, n);
+        (
+            audio_quiet(&words, &db, hop),
+            quiet_runs(&db, hop, DIGITAL_SILENCE_DB, MIN_DIGITAL_SILENCE),
+        )
+    };
     Planner {
         words,
         duration,
         settings,
         quiet,
+        digital_silence,
     }
     .plan()
 }
 
-/// Quiet stretches of the audio, or None when there is no audio or no real pause anywhere in it
-/// (a music bed or a loud room), in which case transcript gaps are trusted instead.
-fn audio_quiet(
-    words: &[&TranscriptWord],
-    pcm: &[f32],
-    sample_rate: u32,
-) -> Option<Vec<(f64, f64)>> {
-    if sample_rate == 0 || pcm.is_empty() {
-        return None;
-    }
-    let n = window_len(sample_rate);
-    let hop = n as f64 / sample_rate as f64;
-    let db = levels(pcm, n);
+/// Quiet stretches of the audio, or None when there is no real pause anywhere in it (a music
+/// bed or a loud room), in which case transcript gaps are trusted instead.
+fn audio_quiet(words: &[&TranscriptWord], db: &[f32], hop: f64) -> Option<Vec<(f64, f64)>> {
     let speech: Vec<f32> = words
         .iter()
         .flat_map(|w| {
@@ -196,7 +202,7 @@ fn audio_quiet(
         })
         .map(|i| db[i])
         .collect();
-    let runs = quiet_runs(&db, hop, threshold_from(speech), MIN_QUIET);
+    let runs = quiet_runs(db, hop, threshold_from(speech), MIN_QUIET);
     runs.iter()
         .any(|(a, b)| b - a >= FILLER_QUIET)
         .then_some(runs)
@@ -215,6 +221,7 @@ struct Planner<'a> {
     duration: f64,
     settings: &'a CutSettings,
     quiet: Option<Vec<(f64, f64)>>,
+    digital_silence: Vec<(f64, f64)>,
 }
 
 impl Planner<'_> {
@@ -265,9 +272,27 @@ impl Planner<'_> {
         let prevs = std::iter::once(None).chain(kept.iter().copied().map(Some));
         let nexts = kept.iter().copied().map(Some).chain(std::iter::once(None));
         let mut removed = Vec::new();
+        let mut speech_end = 0.0_f64;
         for (p, n) in prevs.zip(nexts) {
             let range = p.map_or(0, |i| i + 1)..n.unwrap_or(w.len());
-            let Some((start, end, pause)) = self.region(p, range.clone(), n) else {
+            // An earlier word can extend beyond the previous one when timestamps overlap.
+            for word in &w[p.unwrap_or(0)..range.end] {
+                speech_end = speech_end.max(word.end);
+            }
+            let digital = if range.is_empty()
+                && p.is_some()
+                && let Some(i) = n
+            {
+                self.digital_cut(speech_end, w[i].start)
+            } else {
+                None
+            };
+            let region = self.region(p, range.clone(), n);
+            let Some((start, end, pause)) = digital
+                .into_iter()
+                .chain(region)
+                .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+            else {
                 continue;
             };
             let why = range
@@ -343,6 +368,19 @@ impl Planner<'_> {
             .map(|w| w.text.trim())
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Cut only one continuous stretch of digital silence, never any sound between runs.
+    fn digital_cut(&self, lo: f64, hi: f64) -> Option<(f64, f64, f64)> {
+        let from = lo + self.settings.pad;
+        let runs = &self.digital_silence;
+        runs[runs.partition_point(|&(_, end)| end <= from)..]
+            .iter()
+            .take_while(|&&(start, _)| start < hi)
+            .map(|&(start, end)| (start.max(from), end.min(hi)))
+            .filter(|&(start, end)| end - start >= MIN_CUT)
+            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+            .map(|(start, end)| (start, end, hi - lo))
     }
 
     /// Quiet stretches of at least `min_len` seconds that belong to the transcript gap
@@ -735,6 +773,42 @@ mod tests {
             cut(&tight, 6.0, 6.2),
             "tight style trims the 0.4 s pause too"
         );
+    }
+
+    #[test]
+    fn natural_pacing_removes_digital_holes_but_keeps_room_tone() {
+        let (t, mut pcm) = take(
+            &[
+                ("Florida", 0.20, 0.60),
+                ("by", 1.02, 1.32),
+                ("train.", 1.72, 2.05),
+                ("Today", 2.46, 2.83),
+            ],
+            3.0,
+        );
+        let holes = [(0.60, 1.02), (2.05, 2.46)];
+        for (a, b) in holes.into_iter().chain([(2.54, 2.70)]) {
+            pcm[(a * f64::from(SR)).round() as usize..(b * f64::from(SR)).round() as usize]
+                .fill(0.0);
+        }
+
+        let plan = plan_cuts(&t, &pcm, SR, &CutSettings::natural());
+        for (a, b) in holes {
+            let remaining: f64 = plan
+                .keep
+                .iter()
+                .map(|&(start, end)| (b.min(end) - a.max(start)).max(0.0))
+                .sum();
+            assert!(remaining < 0.10, "{remaining:.3}s of digital silence left");
+            assert!(kept(&plan, a, a + 0.08), "word-end guard stays");
+        }
+        assert!(
+            kept(&plan, 1.32, 1.72),
+            "natural pause with room tone stays"
+        );
+        for word in &t.words {
+            assert!(kept(&plan, word.start, word.end), "lost {}", word.text);
+        }
     }
 
     #[test]

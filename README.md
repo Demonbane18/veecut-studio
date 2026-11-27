@@ -6,10 +6,10 @@ VeeCut Studio is an open-source AI video editor written in Rust. You put a recor
 
 - Coding agents and a desktop editor work on one timeline. The command line, the MCP server, the editor and the agents all change a project through the same Editor API, so every change can be undone.
 - Built-in recipes for ten kinds of video (table below) make the editing decisions by rule: where to cut, when to punch in, where captions go, how loud the music sits. Most rules come from Herk Edit Kit's editing playbook; the documentary edit follows NextPhase Editor V1's published measurements.
-- It is built for free models. Because the recipes do the heavy work, a small free model such as GLM 5.3 Flash Free in OpenCode only has to run a command, read the result and pass on your notes.
+- It is built for free models. Because the recipes do the heavy work, a small free model such as Hy4 flash Free in OpenCode only has to run a command, read the result and pass on your notes.
 - Notes you repeat become rules in `my-rules.md`, so you do not have to say them twice.
 - A skills catalog synced from [awesome-claude-video-skills](https://github.com/zhuyansen/awesome-claude-video-skills) lists community video skills by kind of video. It refreshes itself every 24 hours, and installed skills graded SAFE update with it. `veecut skills sync` and `veecut skills update` do the same by hand.
-- You can add any video skill from a folder, a `.zip` or `.tar.gz`, GitHub, Google Drive or an https link. A skill that carries a `veecut.toml` look pack restyles a project with VeeCut's own renderer, and two looks come built in.
+- You can add any video skill from a folder, a `.zip` or `.tar.gz`, GitHub, a Google Drive file or public folder link, or an https link. A skill that carries a `veecut.toml` look pack restyles a project with VeeCut's own renderer, and three looks come built in.
 - Everything runs on your computer. Rust draws the picture (cuts, zooms, reframing, color, text, captions, transitions); ffmpeg only decodes, encodes and filters audio, so any ffmpeg build works, including ones without libass or drawtext.
 - Text and captions stay readable: when the footage behind them would make them hard to read, VeeCut puts a dark or light scrim behind them. Your colors are never changed.
 
@@ -61,16 +61,20 @@ Transcription runs locally with whisper.cpp; the first run downloads a model to 
 
 `veecut init` copies the VeeCut skill into `.agents/skills/veecut/` and `.claude/skills/veecut/`, writes `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` so agents use it, and registers `veecut mcp` as an MCP server in `opencode.json`. Workflow and reference paths are relative to the loaded `SKILL.md` directory, never the workspace root.
 
-OpenCode with GLM 5.3 Flash Free (no account needed):
+OpenCode with a free model (no account needed):
 
 1. Run `veecut init` in your videos folder and put a recording in `inbox/`.
 2. Run `opencode` in that folder.
-3. Type `/models` and pick GLM 5.3 Flash Free.
+3. Type `/models`, type `free` and pick Hy4 flash Free (or another free model).
 4. Say "edit this" (or "edit mo to"). Then give notes: "bigger captions", "cut the part where I cough", "ok na".
+
+OpenCode's free models change. On 2026-11-24 the free list had Hy4 flash Free, DeepSeek V4.1 Flash Free, MiMo-V2.6-Flash Free, Nemotron 3.5 Super VL and Lightning Free, Beam Free, Flint 40B Free, Tidepool Alpha Free, Iceman Free and Big Pickle; GLM 5.3 Flash Free had been removed. Big Pickle, Flint 40B, Tidepool Alpha, Iceman and the NVIDIA Nemotron models may keep your prompts or use them for training ([OpenCode's privacy notes](https://opencode.ai/docs/console/models#privacy)); Hy4 flash Free and DeepSeek V4.1 Flash Free are zero-retention. Free models have a usage limit that OpenCode doesn't publish; when it runs out, VeeCut stops the run and says so. `veecut doctor` reports when your OpenCode model is no longer in `opencode models`.
+
+If every free model answers "Invalid credential", OpenCode has an old OpenCode Console key stored. Run `opencode auth list`, then `opencode auth logout` for that provider (or reconnect it with `/connect`).
 
 Claude Code: run `claude` in the workspace and say "edit this". It reads `CLAUDE.md` and the skill in `.claude/skills/veecut/`.
 
-Codex: run `codex` in the workspace and say "edit this". It reads `AGENTS.md`, which points at the skill in `.agents/skills/veecut/`.
+Codex: run `codex` in the workspace and say "edit this". It reads `AGENTS.md`, which points at the skill in `.agents/skills/veecut/`. Codex runs commands in a macOS sandbox that blocks the GPU, so inside Codex VeeCut transcribes on the CPU (slower, same result).
 
 Gemini CLI: run `gemini` in the workspace and say "edit this". It reads `GEMINI.md`, which imports `AGENTS.md`.
 
@@ -79,7 +83,7 @@ To hand a request to an agent without opening it, run `veecut agent "edit this"`
 Choose a model and effort for one run:
 
 ```sh
-veecut agent "bigger captions" --with opencode --model opencode/glm-5.3-flash-free --effort low
+veecut agent "bigger captions" --with opencode --model opencode/hy4-flash-free --effort high
 veecut agent "bigger captions" --with claude --model haiku --effort low
 veecut agent "bigger captions" --with codex --model gpt-5.6-luna --effort low
 veecut agent "bigger captions" --with gemini --model gemini-2.5-flash
@@ -87,7 +91,7 @@ veecut agent --models --with opencode
 ```
 
 `--models` without `--with` lists all four agents. OpenCode's list combines built-in choices
-with `opencode models`. `--model default` uses VeeCut's default: free GLM for OpenCode,
+with `opencode models`. `--model default` uses VeeCut's default: Hy4 flash Free for OpenCode,
 or the CLI's own model for other agents. `--effort default` uses the agent's own effort.
 Gemini has no effort setting. Usage appears after a run when reported by the agent;
 unknown token counts or cost are not treated as zero.
@@ -98,15 +102,15 @@ Studio saves model and effort choices per agent in `~/.veecut/config.toml`:
 
 ```toml
 [agent.selection.opencode]
-model = "opencode/glm-5.3-flash-free"
-effort = "low"
+model = "opencode/hy4-flash-free"
+effort = "high"
 
 [agent.selection.claude]
 model = "haiku"
 effort = "low"
 ```
 
-Omit `effort` to use the agent's default. OpenCode defaults to GLM 5.3 Flash Free; the other
+Omit `effort` to use the agent's default. OpenCode defaults to Hy4 flash Free, and a saved model OpenCode has retired (such as `opencode/glm-5.3-flash-free`) falls back to it; the other
 agents use their CLI defaults after the per-run context restrictions below. Existing custom
 command overrides take precedence and run as written.
 
@@ -299,7 +303,7 @@ In Studio's Styles tab, use **For this video** to show styles made for the curre
 Schema 2 styles can take inputs such as pictures or an accent colour and place keyed layers and sounds at events such as spoken words, cuts or beats. Older schema 1 styles still load. Run `skills apply --dry-run` to see when each trigger fires before changing the project.
 
 ```sh
-veecut skills add ~/Downloads/a-skill.zip        # or a folder, .tar.gz, GitHub owner/repo, Google Drive or https link
+veecut skills add ~/Downloads/a-skill.zip        # or a folder, .tar.gz, GitHub owner/repo, Google Drive file or folder, or https link
 veecut skills list --installed                   # every skill here, marked look or agent-only, with licence warnings
 veecut skills check NAME                         # manifest, slots, engine requirements, files and fonts
 veecut skills apply NAME -p SLUG                 # restyle a project; veecut undo takes it back
@@ -308,14 +312,15 @@ veecut skills new my-look --from-project -p SLUG # save this project's look as y
 veecut skills remove NAME
 ```
 
-VeeCut copies and inspects an added skill but never runs the scripts inside it. `skills add` and `skills check` list any scripts and licence files they find, and warn "No licence file: personal use only; do not redistribute" when there is none.
+VeeCut copies and inspects an added skill but never runs the scripts inside it. `skills add` and `skills check` list any scripts and licence files they find, and warn "No licence file: personal use only; do not redistribute" when there is none. Agents are told not to run them either: the workspace `AGENTS.md` and the core skill forbid running skill scripts or installing their tools, and the installed `SKILL.md` of a skill with scripts (added or from the catalog) starts with a VeeCut note saying so. A public Google Drive folder link works when the folder holds exactly one `.zip` or `.tar.gz`; VeeCut picks that archive and ignores the other files.
 
 Use `--set KEY=VALUE` to override a style variable and `--slot NAME=VALUE1,VALUE2` to fill an input slot. Repeat the flags for more inputs. For image slots, use project asset IDs, absolute paths, or paths relative to the project folder.
 
-`veecut init` installs two looks:
+`veecut init` installs three looks:
 
 - `veecut-arcade`: pixel blocks on pictures, a pixelate transition on every cut, an HP meter across the whole video, Press Start 2P captions and a chiptune bed, with a coin on each text entrance and a blip on each cut. It also sets the canvas to 9:16.
 - `veecut-editorial`: soft black-and-white pictures on a paper background, Inter reveal captions, a coral `#D97757` accent and marker highlight, a whip on every second cut and a soft sub thump on cuts.
+- `veecut-skylight`: premium 9:16 podcast clips after the free Skylight skill by Final Phase. Lowercase DM Sans captions about 65% down with a pale `#CFE0F5` keyword and no box, a `#2A5CFF` marker band, a 0.17 s focus-in on every cut and a slow push on B-roll. No sounds or music. Use it with `--kind clips` or `--kind podcast`: `veecut edit inbox/podcast.mp4 --kind clips --clips 2 --skill veecut-skylight`.
 
 First-party add-ons are installed separately from [the `looks/` catalog](looks/index.json). For example:
 
@@ -329,6 +334,17 @@ veecut skills apply archive-cutout -p SLUG --set 'accent=#D22836' \
 Replace the example asset IDs with image IDs from `veecut status --json`. Remove `--dry-run` to apply. Third-party styles can also be added from a folder or an archive.
 
 The built-in styles' clip grades and camera motion change pictures and B-roll, not your own camera. `veecut init` rewrites the built-in looks, so save changes under a new name. To turn someone else's skill into a look pack, point your agent at [`reference/skills.md`](crates/veecut-engine/skill/reference/skills.md); each workspace has a copy in `.agents/skills/veecut/reference/`.
+
+### Add-on skills from creators
+
+Creators share free video skills as Drive folders. These two were tested with VeeCut on 2026-11-24; add them with `veecut skills add <link>`. Each keeps its own licence and credit.
+
+| Skill | By | Licence | What VeeCut does with it |
+| --- | --- | --- | --- |
+| [Skylight](https://drive.google.com/drive/folders/1eoeFQKOTJ8IDDCpgtKWhz9ExG622jLaZ): a long podcast into a premium 9:16 clip | Final Phase | MIT | Its own pipeline (Node, Python, HyperFrames) is not run. The built-in `veecut-skylight` look recreates its caption, colour and cut style natively; the add-on's `SKILL.md` stays available to agents as reference. A free model (Hy4 flash Free) made a 22.6 s Skylight-style clip from a 17-minute NASA podcast in about 6 minutes. |
+| [Drama Autopilot](https://drive.google.com/drive/folders/1FOPljXnhjRbP9KLHIsB_Jg9dR2u1TPMV): a whole AI short-drama series | Not named in the pack | None: personal use only | An agent-only skill: it needs the Higgsfield connector and paid Higgsfield credits, which VeeCut does not provide. Import its finished episodes as ordinary media to edit them in VeeCut. |
+
+VeeCut's built-in looks contain none of these packs' code, art, sounds or fonts. See [CREDITS.md](CREDITS.md#creator-add-on-skills).
 
 ## Skills catalog
 
@@ -353,7 +369,7 @@ backup; they are not included in the repository.
 cargo run -p veecut-eval -- baselines
 cargo run -p veecut-eval -- run --screening
 cargo run -p veecut-eval -- run --fixture ths-s-mark-pond-31s --task caption-size \
-  --agent opencode --model opencode/glm-5.3-flash-free --trials 2
+  --agent opencode --model opencode/hy4-flash-free --trials 2
 cargo run -p veecut-eval -- ladder --fixture ths-s-mark-pond-31s --level 2
 cargo run -p veecut-eval -- ladder --fixture ths-s-mark-pond-31s --level 2 \
   --rungs haiku@low,gpt-5.6-luna@low --allow-paid

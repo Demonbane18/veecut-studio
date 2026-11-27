@@ -5,11 +5,11 @@ use crate::data::Row;
 use veecut_engine::agent::{AgentKind, Selection};
 
 pub const FREE_MODELS: [&str; 9] = [
-    "opencode/glm-5.3-flash-free",
+    "opencode/hy4-flash-free",
     "opencode/deepseek-v4.1-flash-free",
     "opencode/mimo-v2.6-flash-free",
     "opencode/nemotron-3.5-super-vl-free",
-    "opencode/nemotron-3-ultra-free",
+    "opencode/tidepool-alpha-free",
     "opencode/nemotron-3.5-lightning-free",
     "opencode/flint-40b-free",
     "opencode/beam-free",
@@ -158,10 +158,11 @@ pub fn free_candidates(rows: &[Row], visual: bool) -> Vec<Selection> {
 
 pub fn extremes(model: &str) -> (Option<&'static str>, Option<&'static str>) {
     match model {
-        "opencode/glm-5.3-flash-free"
-        | "opencode/deepseek-v4.1-flash-free"
+        "opencode/deepseek-v4.1-flash-free"
+        | "opencode/tidepool-alpha-free"
         | "opencode/flint-40b-free"
         | "opencode/beam-free" => (Some("low"), Some("max")),
+        "opencode/hy4-flash-free" => (Some("none"), Some("high")),
         "opencode/nemotron-3.5-super-vl-free" => (Some("none"), Some("xhigh")),
         _ => (None, None),
     }

@@ -1,0 +1,58 @@
+schema = 2
+kinds = ["podcast", "clips"]
+aspect = "9:16"
+
+[pack]
+name = "Skylight"
+version = "1.0.0"
+author = "VeeCut"
+license = "MIT"
+genre = "podcast"
+tags = ["clean", "lowercase", "premium"]
+credits = "Style numbers from Final Phase's free Skylight skill (MIT, copyright 2026 Final Phase)."
+
+[captions]
+# Lowercase, no box, no stroke; the keyword gets the pale accent. Under the face, about 65% down.
+mode = "highlight"
+font = "DM Sans"
+size = 0.05
+color = "#FFFFFF"
+highlight = "#CFE0F5"
+boxed = false
+stroke = 0.0
+shadow = true
+uppercase = false
+position = 0.65
+max_words = 4
+
+[clips]
+# B-roll drifts slowly; grades never touch the speakers' own camera.
+motion = "push"
+
+[transitions]
+# Every cut lands blurred and is sharp within about five frames.
+kind = "focus"
+duration = 0.17
+
+[text.lower_third]
+font = "DM Sans"
+color = "#FFFFFF"
+accent = "#CFE0F5"
+uppercase = false
+[text.marker]
+# The highlight box: white bold words in a bright accent band.
+font = "DM Sans"
+color = "#FFFFFF"
+accent = "#2A5CFF"
+stroke = 0.0
+uppercase = false
+[text.keyword]
+font = "DM Sans"
+color = "#FFFFFF"
+accent = "#CFE0F5"
+uppercase = false
+[text.hook]
+font = "DM Sans"
+color = "#FFFFFF"
+accent = "#CFE0F5"
+uppercase = false

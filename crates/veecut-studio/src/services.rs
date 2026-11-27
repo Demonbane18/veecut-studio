@@ -966,7 +966,7 @@ mod tests {
         assert_eq!(picks.get(AgentKind::Codex), Selection::default());
         assert_eq!(
             picks.get(AgentKind::OpenCode).model.as_deref(),
-            Some("opencode/glm-5.3-flash-free")
+            Some("opencode/hy4-flash-free")
         );
         // A model change keeps an effort the model offers.
         let kept = picks.set(

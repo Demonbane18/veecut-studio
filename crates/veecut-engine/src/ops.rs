@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::LazyLock;
 
 use crate::project::{
     Anim, AssetKind, AssetRole, Clip, Item, ItemBody, MAX_MOTION_KEYS, Marker, Point, Project,
@@ -172,7 +173,7 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<Applied> {
     Ok(done)
 }
 
-/// Applies a batch atomically: all of them or none.
+/// Applies a batch atomically: all of them or none. Unchanged patches are not listed.
 pub fn apply_all(project: &mut Project, ops: &[Op]) -> Result<Vec<Applied>> {
     if ops.is_empty() {
         return Ok(Vec::new());
@@ -182,7 +183,9 @@ pub fn apply_all(project: &mut Project, ops: &[Op]) -> Result<Vec<Applied>> {
     for (i, op) in ops.iter().enumerate() {
         let done = apply_checked(&mut next, op)
             .with_context(|| format!("op {} ({})", i + 1, op.name()))?;
-        out.push(done);
+        if !matches!(op, Op::Patch { .. }) || !done.items.is_empty() {
+            out.push(done);
+        }
     }
     next.version = next.save_version();
     *project = next;
@@ -437,11 +440,19 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
         }
         Op::Patch { item, patch } => {
             let (ti, ii) = p.find(item).ok_or_else(|| no_item(item))?;
-            let mut value = serde_json::to_value(&p.tracks[ti].items[ii])?;
+            let original = &p.tracks[ti].items[ii];
+            let mut value = serde_json::to_value(original)?;
             merge_patch(&mut value, patch);
-            let mut patched: Item =
+            let schema = item_patch_schema(&value)?;
+            validate_patch_fields(patch, schema, schema, "")?;
+            let patched: Item =
                 serde_json::from_value(value).context("the patch does not fit this item")?;
-            patched.id = item.clone();
+            if patched.id != *item {
+                bail!("patch field /id: expected the unchanged item id {item:?}");
+            }
+            if patched == *original {
+                return Ok(applied(format!("no change to {item}"), Vec::new()));
+            }
             p.tracks[ti].items[ii] = patched;
             Ok(applied(format!("patched {item}"), vec![item.clone()]))
         }
@@ -765,6 +776,157 @@ fn move_item(
     }
     let name = p.tracks[target].id.clone();
     Ok(applied(format!("moved {id} on {name}"), vec![id.into()]))
+}
+
+/// Validate patch keys and JSON shapes before serde can discard unknown fields. The model's
+/// schemas supply optional fields too, including fields omitted from serialized items.
+fn item_patch_schema(value: &Value) -> Result<&'static Value> {
+    static SCHEMAS: LazyLock<[Value; 5]> = LazyLock::new(|| {
+        let common =
+            serde_json::to_value(schemars::schema_for!(Item)).expect("item schema is JSON");
+        [
+            serde_json::to_value(schemars::schema_for!(Clip)),
+            serde_json::to_value(schemars::schema_for!(Text)),
+            serde_json::to_value(schemars::schema_for!(crate::project::Caption)),
+            serde_json::to_value(schemars::schema_for!(crate::project::Shape)),
+            serde_json::to_value(schemars::schema_for!(crate::project::Adjust)),
+        ]
+        .map(|schema| {
+            let mut schema = schema.expect("item body schema is JSON");
+            // Common fields such as `motion` and `effects` reference the Item schema's $defs.
+            let defs = schema
+                .as_object_mut()
+                .expect("item body schema")
+                .entry("$defs")
+                .or_insert_with(|| serde_json::json!({}));
+            if let (Some(defs), Some(common_defs)) =
+                (defs.as_object_mut(), common["$defs"].as_object())
+            {
+                for (name, def) in common_defs {
+                    defs.entry(name.clone()).or_insert_with(|| def.clone());
+                }
+            }
+            let fields = schema["properties"].as_object_mut().expect("item fields");
+            fields.extend(
+                common["properties"]
+                    .as_object()
+                    .expect("common item fields")
+                    .clone(),
+            );
+            fields.insert("type".into(), serde_json::json!({"type": "string"}));
+            schema
+        })
+    });
+    match value["type"].as_str() {
+        Some("clip") => Ok(&SCHEMAS[0]),
+        Some("text") => Ok(&SCHEMAS[1]),
+        Some("caption") => Ok(&SCHEMAS[2]),
+        Some("shape") => Ok(&SCHEMAS[3]),
+        Some("adjust") => Ok(&SCHEMAS[4]),
+        _ => bail!("patch field /type: expected clip, text, caption, shape or adjust"),
+    }
+}
+
+fn patch_schema_node<'a>(mut schema: &'a Value, root: &'a Value) -> &'a Value {
+    loop {
+        if let Some(reference) = schema["$ref"].as_str() {
+            schema = root
+                .pointer(reference.strip_prefix('#').expect("local schema reference"))
+                .expect("referenced item schema");
+        } else if let Some(choices) = schema["anyOf"].as_array() {
+            // Item fields use anyOf only for an optional value and null.
+            schema = choices
+                .iter()
+                .find(|s| s["type"] != "null")
+                .expect("value schema");
+        } else {
+            return schema;
+        }
+    }
+}
+
+fn validate_patch_fields(patch: &Value, schema: &Value, root: &Value, path: &str) -> Result<()> {
+    // In a merge patch null deletes a field; required-field checks remain serde's job.
+    if patch.is_null() {
+        return Ok(());
+    }
+    let schema = patch_schema_node(schema, root);
+    // Tagged enums (a `Fill` is `{color}` or `{gradient}`): a merge patch may clear one variant
+    // and set another, so each key is checked against whichever variant declares it.
+    if let (Some(variants), Some(fields)) = (schema["oneOf"].as_array(), patch.as_object()) {
+        let variants: Vec<&Value> = variants
+            .iter()
+            .map(|v| patch_schema_node(v, root))
+            .collect();
+        for (key, value) in fields {
+            let field_path = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+            let Some(field_schema) = variants.iter().find_map(|v| v["properties"].get(key)) else {
+                let names = variants
+                    .iter()
+                    .filter_map(|v| v["properties"].as_object())
+                    .flat_map(|p| p.keys().cloned())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                bail!("patch field {field_path}: unknown field; expected one of: {names}");
+            };
+            validate_patch_fields(value, field_schema, root, &field_path)?;
+        }
+        return Ok(());
+    }
+    let expected = schema["type"].as_str().or_else(|| {
+        schema["type"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|s| *s != "null")
+    });
+    let fits = match expected {
+        Some("object") => patch.is_object(),
+        Some("array") => patch.is_array(),
+        Some("string") => patch.is_string(),
+        Some("number") => patch.is_number(),
+        Some("integer") => patch.is_i64() || patch.is_u64(),
+        Some("boolean") => patch.is_boolean(),
+        _ => true,
+    };
+    if !fits {
+        if expected == Some("array") {
+            let element = patch_schema_node(&schema["items"], root);
+            if let Some(fields) = element["properties"].as_object() {
+                let names = fields.keys().cloned().collect::<Vec<_>>().join(", ");
+                bail!("patch field {path}: expected array of objects with fields: {names}");
+            }
+        }
+        bail!(
+            "patch field {path}: expected {}",
+            expected.unwrap_or("item object")
+        );
+    }
+    if let Some(values) = schema["enum"].as_array()
+        && !values.contains(patch)
+    {
+        bail!("patch field {path}: expected one of {}", schema["enum"]);
+    }
+    if let Some(fields) = patch.as_object() {
+        for (key, value) in fields {
+            let field_path = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+            let Some(field_schema) = schema["properties"].get(key) else {
+                let names = schema["properties"]
+                    .as_object()
+                    .map(|p| p.keys().cloned().collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default();
+                bail!("patch field {field_path}: unknown field; expected fields: {names}");
+            };
+            validate_patch_fields(value, field_schema, root, &field_path)?;
+        }
+    } else if let Some(items) = patch.as_array()
+        && schema["items"].is_object()
+    {
+        for (i, value) in items.iter().enumerate() {
+            validate_patch_fields(value, &schema["items"], root, &format!("{path}/{i}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// RFC 7386 JSON merge patch.
@@ -1364,6 +1526,81 @@ mod tests {
             .is_err()
         );
         assert_eq!(p, before);
+    }
+
+    #[test]
+    fn caption_patches_reject_ignored_fields_and_no_changes_atomically() {
+        let mut p = project();
+        let before = p.clone();
+        for (patch, field, expected) in [
+            (
+                serde_json::json!({"item": {"words": "I'll set up VeeCut."}}),
+                "/item",
+                "unknown field",
+            ),
+            (
+                serde_json::json!({"words": "I'll set up VeeCut."}),
+                "/words",
+                "array",
+            ),
+            (
+                serde_json::json!({"words": [{
+                    "text": "VeeCut", "start": 0.0, "end": 0.8, "typo": true
+                }]}),
+                "/words/0/typo",
+                "unknown field",
+            ),
+            (
+                serde_json::json!({"words": [{
+                    "text": "VeeCut", "start": 0.0, "end": "later"
+                }]}),
+                "/words/0/end",
+                "number",
+            ),
+            (serde_json::json!({"typo": null}), "/typo", "unknown field"),
+        ] {
+            let error = apply_all(
+                &mut p,
+                &[
+                    Op::AddMarker {
+                        at: 1.0,
+                        note: "must roll back".into(),
+                    },
+                    Op::Patch {
+                        item: "cap-1".into(),
+                        patch,
+                    },
+                ],
+            )
+            .unwrap_err();
+            let message = format!("{error:#}");
+            assert!(message.contains(field), "{message}");
+            assert!(message.contains(expected), "{message}");
+            assert_eq!(p, before);
+        }
+        for patch in [serde_json::json!({}), serde_json::json!({"duration": 20.0})] {
+            let op = Op::Patch {
+                item: "cap-1".into(),
+                patch,
+            };
+            let done = apply(&mut p, &op).unwrap();
+            assert!(done.summary.contains("no change"), "{done:?}");
+            assert!(done.items.is_empty());
+            assert!(apply_all(&mut p, &[op]).unwrap().is_empty());
+            assert_eq!(p, before);
+        }
+
+        apply(
+            &mut p,
+            &Op::Patch {
+                item: "cap-1".into(),
+                patch: serde_json::json!({"words": [{
+                    "text": "VeeCut", "start": 0.0, "end": 0.8, "emphasis": true
+                }]}),
+            },
+        )
+        .unwrap();
+        assert_eq!(caption_words(&p), vec![("VeeCut".into(), 0.0)]);
     }
 
     #[test]

@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
-use crate::agent::{AgentKind, OPENCODE_DEFAULT_MODEL, Selection};
+use crate::agent::{
+    AgentKind, OPENCODE_DEFAULT_MODEL, OPENCODE_RETIRED_MODELS, Selection, efforts,
+};
 
 /// VeeCut's global folder: `VEECUT_HOME`, else `~/.veecut`.
 pub fn home() -> PathBuf {
@@ -95,12 +97,25 @@ impl AgentConfig {
         }
     }
 
-    /// The saved model and effort for an agent. OpenCode without a saved model gets its free
-    /// default; the other agents leave the choice to their CLI.
+    /// The saved model and effort for an agent. OpenCode without a saved model, or with one
+    /// OpenCode has retired, gets its free default (and drops an effort that default lacks);
+    /// the other agents leave the choice to their CLI.
     pub fn selection(&self, kind: AgentKind) -> Selection {
         let mut selection = self.selection.get(kind.name()).cloned().unwrap_or_default();
-        if kind == AgentKind::OpenCode && selection.model.is_none() {
-            selection.model = Some(OPENCODE_DEFAULT_MODEL.into());
+        if kind == AgentKind::OpenCode {
+            if selection
+                .model
+                .as_deref()
+                .is_some_and(|model| OPENCODE_RETIRED_MODELS.contains(&model))
+            {
+                selection.model = None;
+                selection.effort = selection
+                    .effort
+                    .filter(|effort| efforts(kind, None).iter().any(|choice| choice.id == effort));
+            }
+            if selection.model.is_none() {
+                selection.model = Some(OPENCODE_DEFAULT_MODEL.into());
+            }
         }
         selection
     }
@@ -292,6 +307,44 @@ mod tests {
         assert_eq!(
             old.agent.command(AgentKind::Codex),
             Some(&["my-codex".to_string()][..])
+        );
+    }
+
+    #[test]
+    fn a_saved_retired_opencode_model_resolves_to_the_default() {
+        let saved = |effort: &str| -> Config {
+            toml::from_str(&format!(
+                "[agent.selection.opencode]\nmodel = \"{}\"\neffort = \"{effort}\"\n",
+                OPENCODE_RETIRED_MODELS[0]
+            ))
+            .unwrap()
+        };
+        // An effort the default offers survives; one only the retired model had is dropped.
+        assert_eq!(
+            saved("high").agent_selection(AgentKind::OpenCode),
+            Selection {
+                model: Some(OPENCODE_DEFAULT_MODEL.into()),
+                effort: Some("high".into())
+            }
+        );
+        assert_eq!(
+            saved("max").agent_selection(AgentKind::OpenCode),
+            Selection {
+                model: Some(OPENCODE_DEFAULT_MODEL.into()),
+                effort: None
+            }
+        );
+        // Any other saved model is left alone.
+        let other: Config = toml::from_str(
+            "[agent.selection.opencode]\nmodel = \"opencode/beam-free\"\neffort = \"max\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            other.agent_selection(AgentKind::OpenCode),
+            Selection {
+                model: Some("opencode/beam-free".into()),
+                effort: Some("max".into())
+            }
         );
     }
 

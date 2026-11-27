@@ -122,7 +122,10 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
         };
         (format!("path:{}", path.display()), digest)
     } else {
-        let url = drive_download_url(source).unwrap_or_else(|| source.to_string());
+        let url = match drive_folder_id(source) {
+            Some(folder) => drive_folder_archive_url(folder)?,
+            None => drive_download_url(source).unwrap_or_else(|| source.to_string()),
+        };
         let bytes = read_archive(
             fetch(&url, "application/octet-stream")?
                 .into_body()
@@ -196,8 +199,10 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
         .iter()
         .find_map(|note| note.strip_prefix("Licence files: ").map(str::to_string));
     let prepared = staging.path().join("skills");
+    // The digest and lock notes above describe the source; the note below only changes installed copies.
     for ((dir, _), name) in skills.iter().zip(&names) {
         copy_dir(&content.join(dir), &prepared.join(name))?;
+        mark_scripts(&prepared.join(name))?;
     }
     // All untrusted content has passed validation before touching installed folders.
     remove_skill_dirs(ws, &mine.into_iter().collect::<Vec<_>>())?;
@@ -328,6 +333,18 @@ fn unpack_main_style(
     Ok(())
 }
 
+/// Drive ids are letters, digits, `_` and `-`; nothing else may reach a URL.
+fn drive_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+fn drive_file_url(id: &str) -> String {
+    format!("https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t")
+}
+
 /// Parses both Drive sharing URL shapes without making a request.
 fn drive_download_url(source: &str) -> Option<String> {
     let rest = source.strip_prefix("https://drive.google.com/")?;
@@ -341,16 +358,125 @@ fn drive_download_url(source: &str) -> Option<String> {
             .split('&')
             .find_map(|part| part.strip_prefix("id="))?
     };
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-    {
-        return None;
+    drive_id_ok(id).then(|| drive_file_url(id))
+}
+
+/// The folder id of `drive/folders/ID` and `drive/u/N/folders/ID` links.
+fn drive_folder_id(source: &str) -> Option<&str> {
+    let rest = source
+        .strip_prefix("https://drive.google.com/drive/")?
+        .trim_start_matches("u/")
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start_matches('/');
+    let id = rest
+        .strip_prefix("folders/")?
+        .split(['/', '?', '#'])
+        .next()?;
+    drive_id_ok(id).then_some(id)
+}
+
+/// Unescapes the JavaScript string escapes Drive uses in its page data: `\xNN`, `\uNNNN`, `\/`.
+fn unescape_js(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let digits = match chars.clone().next() {
+            Some('x') => 2,
+            Some('u') => 4,
+            _ => 0,
+        };
+        if digits == 0 {
+            out.extend(chars.next());
+            continue;
+        }
+        chars.next();
+        let hex: String = chars.by_ref().take(digits).collect();
+        out.push(
+            u32::from_str_radix(&hex, 16)
+                .ok()
+                .and_then(char::from_u32)
+                .unwrap_or('\u{fffd}'),
+        );
     }
-    Some(format!(
-        "https://drive.usercontent.google.com/download?id={id}&export=download&confirm=t"
-    ))
+    out
+}
+
+/// The (id, name) of each file directly inside a public Drive folder, read from the folder page.
+/// The page embeds one record per entry as `\x22ID\x22,\x5b\x22FOLDER\x22\x5d,\x22NAME\x22,\x22MIME\x22`
+/// (JavaScript escapes in the source text). Anchoring on the folder id skips nested files.
+fn drive_folder_files(html: &str, folder: &str) -> Vec<(String, String)> {
+    let marker = format!(r"\x22,\x5b\x22{folder}\x22\x5d,\x22");
+    let mut files: Vec<(String, String)> = Vec::new();
+    for (at, _) in html.match_indices(&marker) {
+        let id = html[..at].rsplit(r"\x22").next().unwrap_or_default();
+        let Some((name, rest)) = html[at + marker.len()..].split_once(r"\x22,\x22") else {
+            continue;
+        };
+        let mime = unescape_js(rest.split(r"\x22").next().unwrap_or_default());
+        if !drive_id_ok(id)
+            || mime == "application/vnd.google-apps.folder"
+            || files.iter().any(|(have, _)| have == id)
+        {
+            continue;
+        }
+        files.push((id.to_string(), unescape_js(name)));
+    }
+    files
+}
+
+/// The id of the one `.zip` or `.tar.gz` in a folder listing. Anything else is an error that
+/// names what was found, so the creator can fix the folder or share the file link instead.
+fn drive_folder_archive(files: &[(String, String)]) -> Result<&str> {
+    let archives: Vec<_> = files
+        .iter()
+        .filter(|(_, name)| {
+            let name = name.to_ascii_lowercase();
+            [".zip", ".tar.gz", ".tgz"]
+                .iter()
+                .any(|ext| name.ends_with(ext))
+        })
+        .collect();
+    let names = |list: &[&(String, String)]| {
+        list.iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match archives.as_slice() {
+        [(id, _)] => Ok(id),
+        [] if files.is_empty() => bail!(
+            "the Drive folder lists no files; it may be empty, private or not shared as \"Anyone with the link\""
+        ),
+        [] => bail!(
+            "the Drive folder has no .zip or .tar.gz file (found: {}); add the skill's file link instead",
+            names(&files.iter().collect::<Vec<_>>())
+        ),
+        many => bail!(
+            "the Drive folder has {} archives ({}); open the one you want and add its file link instead",
+            many.len(),
+            names(many)
+        ),
+    }
+}
+
+/// Reads a public Drive folder page and returns the download URL of its one archive.
+fn drive_folder_archive_url(folder: &str) -> Result<String> {
+    let url = format!("https://drive.google.com/drive/folders/{folder}");
+    let mut page = Vec::new();
+    fetch(&url, "text/html")?
+        .into_body()
+        .into_reader()
+        .take(MAX_FOLDER_PAGE + 1)
+        .read_to_end(&mut page)?;
+    if page.len() as u64 > MAX_FOLDER_PAGE {
+        bail!("the Drive folder page is over 8 MB");
+    }
+    let files = drive_folder_files(&String::from_utf8_lossy(&page), folder);
+    Ok(drive_file_url(drive_folder_archive(&files)?))
 }
 
 fn read_archive(reader: impl Read) -> Result<Vec<u8>> {
@@ -560,14 +686,7 @@ pub(super) fn notes_for_files(files: impl IntoIterator<Item = PathBuf>) -> Vec<S
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
-        if name == "package.json"
-            || rel.extension().is_some_and(|ext| {
-                matches!(
-                    ext.to_string_lossy().to_lowercase().as_str(),
-                    "sh" | "py" | "js" | "mjs" | "ps1"
-                )
-            })
-        {
+        if is_script(&rel) {
             scripts.push(rel.display().to_string());
         }
         if name == "license"
@@ -598,6 +717,62 @@ pub(super) fn notes_for_files(files: impl IntoIterator<Item = PathBuf>) -> Vec<S
             format!("Licence files: {}", licenses.join(", "))
         },
     ]
+}
+
+fn is_script(rel: &Path) -> bool {
+    rel.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("package.json"))
+        || rel.extension().is_some_and(|ext| {
+            ["sh", "py", "js", "mjs", "ps1"]
+                .iter()
+                .any(|script| ext.eq_ignore_ascii_case(script))
+        })
+}
+
+const SCRIPT_NOTE: &str = "> VeeCut note: this skill's scripts and setup steps are not run in a VeeCut workspace. Do not run them or install their dependencies. Edit with the veecut skill and commands; for a similar style use an installed VeeCut look (veecut skills list --installed).";
+
+/// Puts `SCRIPT_NOTE` right after the frontmatter of a staged skill folder that ships scripts, so an
+/// agent that loads the skill does not run them. Other skills, and folders already marked (for
+/// example a re-added installed copy), stay byte-identical.
+pub(super) fn mark_scripts(dir: &Path) -> Result<()> {
+    if !files_in(dir)?.iter().any(|rel| is_script(rel)) {
+        return Ok(());
+    }
+    // Catalog installs accept a SKILL.md that is not UTF-8 text; there is nothing safe to edit then.
+    let path = dir.join("SKILL.md");
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    if text.contains(SCRIPT_NOTE) {
+        return Ok(());
+    }
+    // `at` is the end of the closing `---` line; 0 (top of file) when there is no frontmatter.
+    let body = text.trim_start_matches('\u{feff}');
+    let mut at = 0;
+    let mut lines = body.split_inclusive('\n');
+    if let Some(first) = lines.next().filter(|line| line.trim() == "---") {
+        let mut end = text.len() - body.len() + first.len();
+        for line in lines {
+            end += line.len();
+            if line.trim() == "---" {
+                at = end;
+                break;
+            }
+        }
+    }
+    let (head, rest) = text.split_at(at);
+    let before = match head {
+        "" => "",
+        h if h.ends_with('\n') => "\n",
+        _ => "\n\n",
+    };
+    let after = if rest.is_empty() || rest.starts_with(['\n', '\r']) {
+        ""
+    } else {
+        "\n"
+    };
+    fs::write(&path, format!("{head}{before}{SCRIPT_NOTE}\n{after}{rest}"))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 pub(super) fn license_note(notes: &mut Vec<String>, license: Option<&str>) {
@@ -991,6 +1166,122 @@ mod tests {
         }
     }
 
+    /// Folder records as the real page embeds them: JavaScript escapes inside one string.
+    fn folder_page(entries: &[(&str, &str, &str, &str)]) -> String {
+        let records: Vec<String> = entries
+            .iter()
+            .map(|(id, parent, name, mime)| {
+                format!(
+                    r"\x5b\x22{id}\x22,\x5b\x22{parent}\x22\x5d,\x22{name}\x22,\x22{mime}\x22,0,null\x5d"
+                )
+            })
+            .collect();
+        format!(
+            "<html><div data-id=\"decoy\"></div><script>window['_DRIVE_ivd'] = '\\x5b{}\\x5d';</script></html>",
+            records.join(r",")
+        )
+    }
+
+    #[test]
+    fn drive_folder_links_parse_without_network() {
+        for (link, id) in [
+            (
+                "https://drive.google.com/drive/folders/1eo-E_Q?usp=sharing",
+                "1eo-E_Q",
+            ),
+            ("https://drive.google.com/drive/folders/1eo-E_Q", "1eo-E_Q"),
+            (
+                "https://drive.google.com/drive/u/0/folders/1eo-E_Q/",
+                "1eo-E_Q",
+            ),
+            (
+                "https://drive.google.com/drive/u/12/folders/1eo-E_Q#x",
+                "1eo-E_Q",
+            ),
+        ] {
+            assert_eq!(drive_folder_id(link), Some(id), "{link}");
+        }
+        for invalid in [
+            "https://evil.example/drive/folders/1eo-E_Q",
+            "https://drive.google.com/drive/folders/",
+            "https://drive.google.com/drive/folders/../x",
+            "https://drive.google.com/drive/my-drive",
+            "https://drive.google.com/file/d/1eo-E_Q/view",
+        ] {
+            assert_eq!(drive_folder_id(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn drive_folder_page_yields_its_one_archive() {
+        let page = folder_page(&[
+            (
+                "txt1",
+                "FOLDER-1",
+                "INSTALL PROMPT (paste).txt",
+                r"text\/plain",
+            ),
+            (
+                "zip2",
+                "FOLDER-1",
+                "it\\x27s-a-skill.zip",
+                r"application\/zip",
+            ),
+            ("mp43", "FOLDER-1", "example.mp4", r"video\/mp4"),
+            // A file inside another folder and a folder that looks like an archive are skipped.
+            ("zip4", "OTHER", "nested.zip", r"application\/zip"),
+            (
+                "dir5",
+                "FOLDER-1",
+                "old.zip",
+                r"application\/vnd.google-apps.folder",
+            ),
+            // The same record repeated by the page is listed once.
+            (
+                "txt1",
+                "FOLDER-1",
+                "INSTALL PROMPT (paste).txt",
+                r"text\/plain",
+            ),
+        ]);
+        let files = drive_folder_files(&page, "FOLDER-1");
+        let ids: Vec<_> = files.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["txt1", "zip2", "mp43"]);
+        assert_eq!(files[1].1, "it's-a-skill.zip");
+        assert_eq!(drive_folder_archive(&files).unwrap(), "zip2");
+
+        let tgz = [("t1".to_string(), "Skill.TAR.GZ".to_string())];
+        assert_eq!(drive_folder_archive(&tgz).unwrap(), "t1");
+    }
+
+    #[test]
+    fn drive_folder_without_exactly_one_archive_names_what_it_found() {
+        let page = folder_page(&[
+            ("txt1", "FOLDER-1", "notes.txt", r"text\/plain"),
+            ("mp42", "FOLDER-1", "example.mp4", r"video\/mp4"),
+        ]);
+        let err = drive_folder_archive(&drive_folder_files(&page, "FOLDER-1"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no .zip or .tar.gz"), "{err}");
+        assert!(err.contains("notes.txt, example.mp4"), "{err}");
+
+        let page = folder_page(&[
+            ("zip1", "FOLDER-1", "a.zip", r"application\/zip"),
+            ("zip2", "FOLDER-1", "b.tar.gz", r"application\/gzip"),
+        ]);
+        let err = drive_folder_archive(&drive_folder_files(&page, "FOLDER-1"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("2 archives (a.zip, b.tar.gz)"), "{err}");
+
+        // A private or unrelated page has no records for this folder.
+        let err = drive_folder_archive(&drive_folder_files("<html>Sign in</html>", "FOLDER-1"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("lists no files"), "{err}");
+    }
+
     #[test]
     fn scaffold_list_and_check_distinguish_origins_and_protect_existing_skills() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1142,7 +1433,7 @@ mod tests {
         let ws = Workspace::init(tmp.path()).unwrap();
         for root in ws.skill_dirs() {
             assert!(root.join("veecut/reference/skills.md").is_file());
-            for name in ["veecut-arcade", "veecut-editorial"] {
+            for name in ["veecut-arcade", "veecut-editorial", "veecut-skylight"] {
                 let pack = crate::look::load(&root.join(name)).unwrap();
                 assert_eq!(pack.schema, 2);
                 assert!(!pack.kinds.is_empty());
@@ -1288,5 +1579,64 @@ mod tests {
                 .iter()
                 .any(|note| note == "Licence files: LICENSE")
         );
+    }
+
+    #[test]
+    fn skill_with_scripts_gets_one_note_after_frontmatter_in_both_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let source = tmp.path().join("bundle");
+        skill(&source.join("skylight"), "skylight");
+        fs::create_dir_all(source.join("skylight/scripts")).unwrap();
+        fs::write(source.join("skylight/scripts/pc.mjs"), "never run").unwrap();
+        let expected = format!(
+            "---\nname: skylight\ndescription: skylight description\n---\n\n{SCRIPT_NOTE}\n\nInstructions\n"
+        );
+        let check_copies = |name: &str| {
+            for root in ws.skill_dirs() {
+                let text = fs::read_to_string(root.join(name).join("SKILL.md")).unwrap();
+                assert_eq!(text.matches(SCRIPT_NOTE).count(), 1);
+                assert_eq!(text, expected);
+                assert_eq!(
+                    frontmatter_value(&text, "name").as_deref(),
+                    Some("skylight")
+                );
+                assert_eq!(
+                    fs::read_to_string(root.join(name).join("scripts/pc.mjs")).unwrap(),
+                    "never run"
+                );
+            }
+        };
+        add(&ws, source.to_str().unwrap()).unwrap();
+        check_copies("skylight");
+        // The lock hashes the source, not the marked installed files.
+        assert_eq!(
+            installed(&ws).unwrap().repos[0].sha256,
+            Some(folder_digest(&source).unwrap())
+        );
+
+        // Re-adding and updating reinstall from the source; adding an installed (already marked) copy
+        // as a new source must not stack a second note.
+        add(&ws, source.to_str().unwrap()).unwrap();
+        fs::write(source.join("skylight/extra.txt"), "new").unwrap();
+        assert!(update(&ws, Some("skylight")).unwrap()[0].updated);
+        check_copies("skylight");
+        let marked = ws.skill_dirs()[0].join("skylight");
+        add(&ws, marked.to_str().unwrap()).unwrap();
+        check_copies("skylight-2");
+    }
+
+    #[test]
+    fn skill_without_scripts_is_installed_byte_identical() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let source = tmp.path().join("bundle");
+        skill(&source.join("plain"), "plain");
+        fs::write(source.join("plain/notes.md"), "reference").unwrap();
+        add(&ws, source.to_str().unwrap()).unwrap();
+        let original = fs::read(source.join("plain/SKILL.md")).unwrap();
+        for root in ws.skill_dirs() {
+            assert_eq!(fs::read(root.join("plain/SKILL.md")).unwrap(), original);
+        }
     }
 }

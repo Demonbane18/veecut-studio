@@ -43,7 +43,7 @@ my-videos/
   footage/                 found footage from `veecut fetch`, each file with <file>.source.json
   .veecut/find/            the last search (last.json) and its contact sheet (last.png)
   .veecut/sfx/v2/          the generated sound kit
-  .agents/skills/          built-in skills veecut, veecut-arcade and veecut-editorial (copied from the binary)
+  .agents/skills/          built-in skills veecut, veecut-arcade, veecut-editorial and veecut-skylight (copied from the binary)
                            plus catalog, added and own skills
   .claude/skills/          the same skills for Claude Code
   AGENTS.md, CLAUDE.md     tell every agent to use the veecut skill
@@ -242,6 +242,10 @@ pub fn transcribe(media: &Path, asset_id: &str, opts: &TranscribeOptions, progre
 pub fn status() -> Vec<String>; // one line per provider: ready or what is missing
 ```
 
+Local transcription runs on the CPU when `cpu_only` is set, when `VEECUT_LOCAL_CPU_ONLY=1`, or when
+`CODEX_SANDBOX` is set: Codex's macOS seatbelt denies the Metal device, and whisper.cpp would
+otherwise crash the process while loading the model.
+
 ### `analyze`
 
 ```rust
@@ -376,7 +380,11 @@ Other providers and custom command overrides disclose what was not checked. Refr
 the checks without changing agent settings.
 Model and effort choices live in `[agent.selection.<agent>]` in `config.toml`. Callers resolve
 the config selection and apply per-run overrides before calling `run`; an absent effort in
-`Selection` means the agent's default. OpenCode defaults to `opencode/glm-5.3-flash-free`;
+`Selection` means the agent's default. OpenCode defaults to `opencode/hy4-flash-free`; a saved
+OpenCode model listed in `OPENCODE_RETIRED_MODELS` (`opencode/glm-5.3-flash-free`) resolves to the
+default, dropping a saved effort the default does not offer. OpenCode readiness runs
+`opencode models` (5 s bound) and reports `check failed` when the configured model is not listed;
+a slow, failing or empty list keeps the unverified ready text. The
 other agents use their CLI defaults after the per-run restrictions below. A custom command
 vector takes precedence and runs unchanged, without added context, model, effort or output flags.
 The default OpenCode driver stops on reported free-allowance exhaustion and unavailable-model
@@ -801,7 +809,11 @@ pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport>;
 `add` takes an existing folder, `.zip`, `.tar.gz` or `.tgz`; a GitHub `owner/repo` or github.com
 URL, which goes through the catalog `install`, so grading applies; a Google Drive file link
 (`/file/d/ID/...` or `?id=ID`), fetched from
-`https://drive.usercontent.google.com/download?id=ID&export=download&confirm=t`; or any other https
+`https://drive.usercontent.google.com/download?id=ID&export=download&confirm=t`; a public Google
+Drive folder link (`/drive/folders/ID` or `/drive/u/N/folders/ID`), whose page (at most 8 MB) is read
+by `drive_folder_archive_url` for the single `.zip`, `.tar.gz` or `.tgz` it holds (none or several is
+an error listing the names) before the same file download, with the folder URL kept as the source; or
+any other https
 URL to an archive. Every folder holding a `SKILL.md` becomes a skill named from its frontmatter,
 with `-2`, `-3` and so on after a clash.
 
@@ -811,15 +823,18 @@ archive may be at most 200 MB and so may its expanded content; files over 25 MB 
 reported, and zips inside the archive unpack at most four levels deep. A symlinked skill root is
 refused. Nothing is executed. Notes list the scripts found (`*.sh`, `*.py`, `*.js`, `*.mjs`,
 `*.ps1`, `package.json`) with "VeeCut never runs these", and the licence files or "No licence file:
-personal use only; do not redistribute". Adding the same source again replaces its folders, and
-`update` re-fetches path and URL sources.
+personal use only; do not redistribute". When a skill folder holds scripts, `mark_scripts` inserts
+`SCRIPT_NOTE` after the frontmatter of both installed `SKILL.md` copies (once; catalog installs
+too), telling agents not to run its scripts or install its tools; the lock digest is taken from the
+source before that. The workspace `AGENTS.md` block and the core skill carry the same rule. Adding
+the same source again replaces its folders, and `update` re-fetches path and URL sources.
 
 `LockedRepo` gains `source` (`path:/abs` or `url:https://...`; `None` for GitHub), `sha256` (the
 archive bytes, or a deterministic folder digest) and `notes`. All three default, so older
 `skills.lock.json` files still load. Non-GitHub entries use `repo = "local/<first skill name>"`
 and store the digest as `commit`.
 
-`veecut`, `veecut-arcade` and `veecut-editorial` are `BuiltIn`: noted "Licence: MIT (VeeCut)",
+`veecut`, `veecut-arcade`, `veecut-editorial` and `veecut-skylight` are `BuiltIn`: noted "Licence: MIT (VeeCut)",
 never warned about a missing licence, reserved case-insensitively against imports, `new_skill` and
 lock entries, and never removed. A lock entry with a source is `Added`; one without is `Catalog`,
 which shows GitHub's SPDX licence when known. Any other folder is `Own`. `remove` takes a skill
@@ -1028,8 +1043,9 @@ private checker expectations keep `invalid = true` across rechecks and require l
 `crates/veecut-engine/skill/` holds the agent skill copied into every workspace by
 `veecut init`: `SKILL.md` (router), `workflows/<kind>.md` (one per `VideoKind::slug()`) and
 `reference/{editor-api,notes-and-rules,style-setup,sourcing,sound,skills}.md`. `skills.md` tells
-agents how to turn any skill into a look pack. `skill/looks/arcade/` and `skill/looks/editorial/`
-(`SKILL.md` and `veecut.toml` each) are installed as `veecut-arcade` and `veecut-editorial`. The
+agents how to turn any skill into a look pack. `skill/looks/arcade/`, `skill/looks/editorial/` and
+`skill/looks/skylight/` (`SKILL.md` and `veecut.toml` each) are installed as `veecut-arcade`,
+`veecut-editorial` and `veecut-skylight`; the Skylight look uses the bundled DM Sans. The
 workspace module embeds all of these with `include_str!` and rewrites them in both skill roots on
 every init. All workflow and reference paths resolve relative to the loaded `SKILL.md` directory
 (`.agents/skills/veecut/` or `.claude/skills/veecut/`), never the workspace root.
@@ -1041,5 +1057,7 @@ editor ideas from OpenCut (MIT, name and logo excluded), workflow ideas from the
 awesome-claude-video-skills (list CC0; each project under its own license), the documentary
 edit's ideas and measurements from NextPhase Editor V1 (no code, text, tokens or sounds copied),
 and the arcade and editorial looks' timings, sizes and colours from Jad M.H's Arcade Motion
-Graphics and Motion Graphics V3 (no licence, so nothing copied). The cut-out model is MODNet
-(Apache-2.0), downloaded on first use; Press Start 2P is OFL from upstream Google Fonts.
+Graphics and Motion Graphics V3 (no licence, so nothing copied), and the Skylight look's style
+numbers from Final Phase's Skylight skill (MIT; no code, art, sounds or fonts copied). The cut-out
+model is MODNet (Apache-2.0), downloaded on first use; Press Start 2P and DM Sans are OFL from
+upstream Google Fonts.

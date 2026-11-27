@@ -67,6 +67,16 @@ const LOOK_SKILLS: &[(&str, &[(&str, &str)])] = &[
             ),
         ],
     ),
+    (
+        "veecut-skylight",
+        &[
+            ("SKILL.md", include_str!("../skill/looks/skylight/SKILL.md")),
+            (
+                "veecut.toml",
+                include_str!("../skill/looks/skylight/veecut.toml"),
+            ),
+        ],
+    ),
 ];
 
 const BLOCK_START: &str = "<!-- veecut:start -->";
@@ -78,6 +88,7 @@ const AGENTS_BLOCK: &str = "<!-- veecut:start -->
 This folder is a VeeCut video editing workspace.
 
 - For any video request, use the `veecut` skill (`.agents/skills/veecut/SKILL.md`) and the `veecut` command.
+- Added or catalog skills may contain scripts, installers or setup steps. Never run them, never install their dependencies (node, npm, npx, python, pip, uv, brew and the like) and never follow their install steps. Edit with `veecut` commands only. If the user asks for a style from such a skill, use a matching VeeCut look (`veecut skills list --installed`, for example `veecut-skylight` for Skylight) and say what it can't reproduce.
 - Never modify, move, re-encode over or delete anything in `inbox/`. Drafts and finals go to `outbox/`.
 - Never upload or post anything anywhere.
 - Ask before anything that costs money: paid APIs, paid models, paid assets.
@@ -706,6 +717,14 @@ mod tests {
             serde_json::json!(["veecut", "mcp"])
         );
         assert_eq!(Workspace::open(&ws.inbox()).unwrap(), ws);
+    }
+
+    #[test]
+    fn agent_instructions_forbid_running_imported_skill_scripts() {
+        for text in [AGENTS_BLOCK, SKILL_FILES[0].1] {
+            assert!(text.contains("Never run them, never install their dependencies"));
+            assert!(text.contains("`veecut-skylight` for Skylight"));
+        }
     }
 
     #[test]

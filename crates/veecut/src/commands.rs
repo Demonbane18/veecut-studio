@@ -418,7 +418,7 @@ pub struct AgentArgs {
     #[serde(rename = "with")]
     pub with: Option<String>,
     /// Model for this run: an id from --models, any id the agent accepts, or `default` for
-    /// VeeCut's default (the free GLM model for OpenCode, the agent's own choice for the rest).
+    /// VeeCut's default (a free model for OpenCode, the agent's own choice for the rest).
     /// Without it, the model saved in config.toml.
     #[arg(long)]
     pub model: Option<String>,

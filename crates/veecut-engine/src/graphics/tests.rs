@@ -74,6 +74,7 @@ fn font_fallback_and_cached_draw_are_deterministic() {
         "Archivo Black",
         "Inter",
         "Press Start 2P",
+        "DM Sans",
     ] {
         assert!(
             g.font_families().iter().any(|name| name == family),

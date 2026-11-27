@@ -63,7 +63,13 @@ Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
 - Other tracks keep absolute starts. Visual tracks draw in order (later on top).
 - Item bodies: `Clip` (asset piece with speed, volume, fit, focus, zooms, frame, fades,
   transition, Ken Burns, duck), `Text` (preset, style overrides, position, animations;
-  `*word*` = accent color) and `Caption` (words with times relative to the item start).
+  `*word*` = accent color), `Caption` (words timed from item start), and overlay-only `Shape`
+  and `Adjust`. The model accepts keyframed motion, ordered effects and blend modes on visual
+  items other than captions. These settings and the two new bodies are not drawn yet.
+  The `plain` text preset has no decoration or default entrance and accepts an exact position.
+  Text style overrides include tracking in em and font weight.
+- Projects with an applied style record its name in `style` in the same undo step as the edit.
+  Legacy-only projects still save as version 1. New model fields and bodies require version 2.
 - `KenBurns.smooth: bool` defaults to false for existing projects (linear interpolation).
   True applies clamped quintic smootherstep to both scale and focus in the shared transform.
   `KenBurns.phase: [f32; 2]` defaults to `[0, 1]`, with finite ordered values within 0..1.
@@ -108,9 +114,10 @@ Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
 
 ## Editor API (`ops.rs`, done)
 
-`cut_range`, `split`, `trim`, `move`, `delete`, `duplicate`, `add_clip`, `add_text`, `add_zoom`,
+`cut_range`, `split`, `trim`, `move`, `delete`, `duplicate`, `add_clip`, `add_item`, `add_text`, `add_zoom`,
 `patch` (JSON merge patch on an item), `set` (JSON pointer on the project), `add_marker`,
-`add_track`. `apply` and `apply_all` are atomic and validate the result. The JSON schema comes
+`add_track`. `add_item` accepts a complete item and requires a new ID. `apply` and `apply_all`
+are atomic and validate after each op. The JSON schema comes
 from `schemars::schema_for!(Op)`.
 
 Phrase edits use `Transcript::find_phrase(&Project, &str) -> Result<Vec<PhraseMatch>>` and

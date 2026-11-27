@@ -575,12 +575,12 @@ mod tests {
             fps: 30.0,
             has_audio: true,
         });
-        project.main_mut().items.push(Item {
-            id: "clip".into(),
-            start: 0.0,
-            duration: 20.0,
-            body: ItemBody::Clip(Clip::new("a", 0.0)),
-        });
+        project.main_mut().items.push(Item::new(
+            "clip",
+            0.0,
+            20.0,
+            ItemBody::Clip(Clip::new("a", 0.0)),
+        ));
         let transcript = Transcript {
             asset: "a".into(),
             provider: "synthetic".into(),

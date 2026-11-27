@@ -326,6 +326,8 @@ fn item_inspector(ui: &mut Ui, project: &Project, track: &Track, item: &Item, op
         ItemBody::Clip(_) => "Clip",
         ItemBody::Text(_) => "Text",
         ItemBody::Caption(_) => "Caption",
+        ItemBody::Shape(_) => "Shape",
+        ItemBody::Adjust(_) => "Adjustment",
     });
     ui.weak(format!("{} on {}", item.id, track.name));
     ui.weak(format!(
@@ -338,6 +340,7 @@ fn item_inspector(ui: &mut Ui, project: &Project, track: &Track, item: &Item, op
         ItemBody::Clip(c) => clip_fields(ui, project, item, track.kind, c),
         ItemBody::Text(t) => text_fields(ui, t),
         ItemBody::Caption(c) => caption_fields(ui, item.duration, c),
+        ItemBody::Shape(_) | ItemBody::Adjust(_) => false,
     };
     if changed {
         ops.extend(patch_op(item, &edited));
@@ -887,11 +890,11 @@ mod tests {
     }
 
     fn text_item() -> Item {
-        Item {
-            id: "t1".into(),
-            start: 0.0,
-            duration: 2.0,
-            body: ItemBody::Text(Text {
+        Item::new(
+            "t1",
+            0.0,
+            2.0,
+            ItemBody::Text(Text {
                 text: "Hi".into(),
                 preset: TextPreset::Card,
                 style: TextStyle {
@@ -903,7 +906,7 @@ mod tests {
                 anim_in: Anim::Fade,
                 anim_out: Anim::None,
             }),
-        }
+        )
     }
 
     #[test]

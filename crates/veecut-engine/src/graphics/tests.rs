@@ -34,11 +34,11 @@ fn bundled_faces_are_static_true_type() {
 }
 
 fn sample(preset: TextPreset, text: &str) -> Item {
-    Item {
-        id: "sample".into(),
-        start: 0.0,
-        duration: 4.0,
-        body: ItemBody::Text(Text {
+    Item::new(
+        "sample",
+        0.0,
+        4.0,
+        ItemBody::Text(Text {
             text: text.into(),
             preset,
             style: TextStyle::default(),
@@ -46,7 +46,7 @@ fn sample(preset: TextPreset, text: &str) -> Item {
             anim_in: Anim::Fade,
             anim_out: Anim::Fade,
         }),
-    }
+    )
 }
 
 fn gradient(width: u32, height: u32) -> Pixmap {
@@ -93,6 +93,29 @@ fn font_fallback_and_cached_draw_are_deterministic() {
     assert_eq!(a.data(), b.data());
     assert_eq!(g.layers.len(), count);
     assert_ne!(a.data(), gradient(270, 480).data());
+}
+
+#[test]
+fn plain_text_has_no_entrance_and_can_sit_off_canvas() {
+    let mut project = Project::new("plain", VideoKind::Explainer, Canvas::vertical());
+    project.tracks[2]
+        .items
+        .push(sample(TextPreset::Plain, "Plain"));
+    let mut graphics = Graphics::new();
+    let mut draw = |project: &Project, t| {
+        let mut image = Pixmap::new(270, 480).unwrap();
+        graphics.draw(project, t, &mut image.as_mut());
+        image
+    };
+    let start = draw(&project, 0.0);
+    assert!(start.data().iter().any(|&v| v != 0));
+    assert_eq!(start.data(), draw(&project, 1.0).data());
+
+    let ItemBody::Text(text) = &mut project.tracks[2].items[0].body else {
+        unreachable!();
+    };
+    text.position = Some(Point::new(-0.5, 0.5));
+    assert!(draw(&project, 0.0).data().iter().all(|&v| v == 0));
 }
 
 #[test]
@@ -305,11 +328,11 @@ fn visual_proof() {
                 p.captions.mode = mode;
                 p.captions.boxed = boxed;
                 p.captions.size = 0.033;
-                p.tracks[3].items.push(Item {
-                    id: "caption".into(),
-                    start: 0.0,
-                    duration: 3.0,
-                    body: ItemBody::Caption(Caption {
+                p.tracks[3].items.push(Item::new(
+                    "caption",
+                    0.0,
+                    3.0,
+                    ItemBody::Caption(Caption {
                         words: ["Make", "every", "word", "count"]
                             .iter()
                             .enumerate()
@@ -321,7 +344,7 @@ fn visual_proof() {
                             })
                             .collect(),
                     }),
-                });
+                ));
                 let mut image = gradient(canvas.width, canvas.height);
                 g.draw(&p, 1.7, &mut image.as_mut());
                 image
@@ -352,11 +375,11 @@ fn visual_proof() {
     );
     p.tracks[2].items.clear();
     p.captions.boxed = true;
-    p.tracks[3].items.push(Item {
-        id: "benchmark".into(),
-        start: 0.0,
-        duration: 5.0,
-        body: ItemBody::Caption(Caption {
+    p.tracks[3].items.push(Item::new(
+        "benchmark",
+        0.0,
+        5.0,
+        ItemBody::Caption(Caption {
             words: vec![Word {
                 text: "MAKE EVERY WORD COUNT".into(),
                 start: 0.0,
@@ -364,7 +387,7 @@ fn visual_proof() {
                 emphasis: true,
             }],
         }),
-    });
+    ));
     g.draw(&p, 2.0, &mut image.as_mut());
     let now = std::time::Instant::now();
     for _ in 0..300 {
@@ -433,11 +456,11 @@ fn contrast_proof() {
         let mut caption = Project::new("contrast", VideoKind::default(), canvas.clone());
         caption.captions.size = 0.033;
         caption.captions.boxed = false;
-        caption.tracks[3].items.push(Item {
-            id: "contrast-caption".into(),
-            start: 0.0,
-            duration: 4.0,
-            body: ItemBody::Caption(Caption {
+        caption.tracks[3].items.push(Item::new(
+            "contrast-caption",
+            0.0,
+            4.0,
+            ItemBody::Caption(Caption {
                 words: vec![
                     Word {
                         text: "Make".into(),
@@ -465,7 +488,7 @@ fn contrast_proof() {
                     },
                 ],
             }),
-        });
+        ));
         for background in ["white", "cyan", "dark"] {
             let mut base = Pixmap::new(canvas.width, canvas.height).unwrap();
             for y in 0..canvas.height {
@@ -532,12 +555,9 @@ fn face_project(face: (f32, f32, f32, f32), zoom_at: f64) -> Project {
         focus: None,
         ease: 0.0,
     });
-    p.main_mut().items.push(Item {
-        id: "clip-1".into(),
-        start: 0.0,
-        duration: 10.0,
-        body: ItemBody::Clip(clip),
-    });
+    p.main_mut()
+        .items
+        .push(Item::new("clip-1", 0.0, 10.0, ItemBody::Clip(clip)));
     p.faces.insert(
         "a".into(),
         (0..20)
@@ -557,11 +577,11 @@ fn face_project(face: (f32, f32, f32, f32), zoom_at: f64) -> Project {
 
 /// A three-word caption page, 1.2 s long.
 fn page(id: &str, start: f64) -> Item {
-    Item {
-        id: id.into(),
+    Item::new(
+        id,
         start,
-        duration: 1.2,
-        body: ItemBody::Caption(Caption {
+        1.2,
+        ItemBody::Caption(Caption {
             words: ["Make", "every", "word"]
                 .iter()
                 .enumerate()
@@ -573,7 +593,7 @@ fn page(id: &str, start: f64) -> Item {
                 })
                 .collect(),
         }),
-    }
+    )
 }
 
 /// Canvas rows (top, bottom) of the mouth-to-chin zone of `face` in a punched-in `face_project`:
@@ -857,11 +877,11 @@ fn long_words_page_on_instead_of_shrinking_a_vertical_caption() {
     // Default style on 9:16: "SHADOWED LUNAR CRATERS." is three words, inside the 20-character
     // budget, but at the requested size only one or two of them fit on a line.
     let mut project = Project::new("long", VideoKind::default(), Canvas::vertical());
-    project.tracks[3].items.push(Item {
-        id: "cap-1".into(),
-        start: 0.0,
-        duration: 1.2,
-        body: ItemBody::Caption(Caption {
+    project.tracks[3].items.push(Item::new(
+        "cap-1",
+        0.0,
+        1.2,
+        ItemBody::Caption(Caption {
             words: ["Shadowed", "lunar", "craters."]
                 .iter()
                 .enumerate()
@@ -873,7 +893,7 @@ fn long_words_page_on_instead_of_shrinking_a_vertical_caption() {
                 })
                 .collect(),
         }),
-    });
+    ));
     // `size` is the smallest text drawn across every phrase of the page.
     let placed = Graphics::new().caption_placement_at(&project, 0.2).unwrap();
     assert!(
@@ -885,11 +905,11 @@ fn long_words_page_on_instead_of_shrinking_a_vertical_caption() {
 #[test]
 fn word_pop_overshoot_is_part_of_the_reported_box() {
     let mut project = Project::new("pop", VideoKind::default(), Canvas::vertical());
-    project.tracks[3].items.push(Item {
-        id: "cap-1".into(),
-        start: 1.0,
-        duration: 0.5,
-        body: ItemBody::Caption(Caption {
+    project.tracks[3].items.push(Item::new(
+        "cap-1",
+        1.0,
+        0.5,
+        ItemBody::Caption(Caption {
             words: vec![Word {
                 text: "Hello".into(),
                 start: 0.0,
@@ -897,7 +917,7 @@ fn word_pop_overshoot_is_part_of_the_reported_box() {
                 emphasis: false,
             }],
         }),
-    });
+    ));
     let mut g = Graphics::new();
     project.captions.mode = CaptionMode::Highlight;
     let rest = g.caption_placement_at(&project, 1.2).unwrap().bounds;
@@ -935,11 +955,11 @@ fn documentary_caption(canvas: Canvas) -> Project {
     p.captions.position = 0.52;
     p.captions.uppercase = false;
     p.captions.boxed = false;
-    p.tracks[3].items.push(Item {
-        id: "reveal".into(),
-        start: 0.0,
-        duration: 2.0,
-        body: ItemBody::Caption(Caption {
+    p.tracks[3].items.push(Item::new(
+        "reveal",
+        0.0,
+        2.0,
+        ItemBody::Caption(Caption {
             words: ["Every", "word", "matters"]
                 .into_iter()
                 .enumerate()
@@ -951,7 +971,7 @@ fn documentary_caption(canvas: Canvas) -> Project {
                 })
                 .collect(),
         }),
-    });
+    ));
     p
 }
 

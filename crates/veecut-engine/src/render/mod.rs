@@ -6,7 +6,7 @@ mod compose;
 mod decode;
 mod fx;
 mod grade;
-mod math;
+pub mod math;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -641,12 +641,7 @@ mod smoke {
             fps: 0.0,
             has_audio: true,
         });
-        let clip = |id: &str, dur: f64, body: Clip| Item {
-            id: id.into(),
-            start: 0.0,
-            duration: dur,
-            body: ItemBody::Clip(body),
-        };
+        let clip = |id: &str, dur: f64, body: Clip| Item::new(id, 0.0, dur, ItemBody::Clip(body));
         let mut b = Clip::new("src", 1.2);
         b.transition = Some(Transition {
             kind: TransitionKind::Crossfade,
@@ -678,12 +673,7 @@ mod smoke {
             .find(|t| t.id == "broll")
             .unwrap()
             .items
-            .push(Item {
-                id: "overlay".into(),
-                start: 0.4,
-                duration: 1.2,
-                body: ItemBody::Clip(overlay),
-            });
+            .push(Item::new("overlay", 0.4, 1.2, ItemBody::Clip(overlay)));
         let mut bed = Clip::new("music", 0.0);
         bed.duck = true;
         bed.volume = 0.45;
@@ -693,12 +683,7 @@ mod smoke {
             .find(|t| t.id == "music")
             .unwrap()
             .items
-            .push(Item {
-                id: "bed".into(),
-                start: 0.0,
-                duration: 2.8,
-                body: ItemBody::Clip(bed),
-            });
+            .push(Item::new("bed", 0.0, 2.8, ItemBody::Clip(bed)));
         project.normalize();
         let expected = project.duration();
 
@@ -884,12 +869,12 @@ mod smoke {
             fps: 10.0,
             has_audio: false,
         });
-        project.main_mut().items.push(Item {
-            id: "a".into(),
-            start: 0.0,
-            duration: 1.0,
-            body: ItemBody::Clip(Clip::new("src", 0.0)),
-        });
+        project.main_mut().items.push(Item::new(
+            "a",
+            0.0,
+            1.0,
+            ItemBody::Clip(Clip::new("src", 0.0)),
+        ));
         project
     }
 
@@ -983,12 +968,12 @@ mod smoke {
             fps: 0.0,
             has_audio: true,
         });
-        project.main_mut().items.push(Item {
-            id: "v".into(),
-            start: 0.0,
-            duration: seconds,
-            body: ItemBody::Clip(Clip::new("pic", 0.0)),
-        });
+        project.main_mut().items.push(Item::new(
+            "v",
+            0.0,
+            seconds,
+            ItemBody::Clip(Clip::new("pic", 0.0)),
+        ));
         let mut bed = Clip::new("bed", 0.0);
         bed.volume = 1.0;
         project
@@ -997,12 +982,7 @@ mod smoke {
             .find(|t| t.id == "music")
             .unwrap()
             .items
-            .push(Item {
-                id: "m".into(),
-                start: 0.0,
-                duration: seconds,
-                body: ItemBody::Clip(bed),
-            });
+            .push(Item::new("m", 0.0, seconds, ItemBody::Clip(bed)));
         project.normalize();
         let wav = dir
             .join(out.file_stem().unwrap())

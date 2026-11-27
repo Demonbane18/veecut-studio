@@ -399,7 +399,11 @@ fn kind_of(s: &str) -> Result<VideoKind> {
     VideoKind::from_slug(s).ok_or_else(|| {
         anyhow!(
             "unknown kind {s:?}; use one of: {}",
-            VideoKind::ALL.map(|k| k.slug()).join(", ")
+            VideoKind::ALL
+                .iter()
+                .map(|k| k.slug())
+                .collect::<Vec<_>>()
+                .join(", ")
         )
     })
 }
@@ -752,6 +756,8 @@ impl Ctx {
                         ItemBody::Clip(c) => json!({ "type": "clip", "asset": c.asset, "src_in": c.src_in, "speed": c.speed, "zooms": c.zooms.len() }),
                         ItemBody::Text(x) => json!({ "type": "text", "text": x.text, "preset": x.preset }),
                         ItemBody::Caption(c) => json!({ "type": "caption", "words": c.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") }),
+                        ItemBody::Shape(shape) => json!({ "type": "shape", "kind": shape.kind }),
+                        ItemBody::Adjust(_) => json!({ "type": "adjust" }),
                     };
                     json!({ "id": i.id, "start": i.start, "duration": i.duration, "item": what })
                 })

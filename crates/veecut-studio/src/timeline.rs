@@ -590,6 +590,8 @@ fn item_label<'a>(item: &'a Item, project: &'a Project) -> &'a str {
     match &item.body {
         ItemBody::Text(text) => &text.text,
         ItemBody::Caption(caption) => caption.words.first().map_or("Caption", |w| w.text.as_str()),
+        ItemBody::Shape(_) => "Shape",
+        ItemBody::Adjust(_) => "Adjustment",
         ItemBody::Clip(clip) => project
             .asset(&clip.asset)
             .and_then(|a| a.path.file_name())
@@ -614,7 +616,9 @@ fn paint_item(
         ItemBody::Clip(_) if asset.is_some_and(|a| a.kind == AssetKind::Audio) => {
             Color32::from_rgb(38, 91, 76)
         }
-        ItemBody::Clip(_) => Color32::from_rgb(43, 71, 110),
+        ItemBody::Clip(_) | ItemBody::Shape(_) | ItemBody::Adjust(_) => {
+            Color32::from_rgb(43, 71, 110)
+        }
     };
     painter.rect(
         rect,

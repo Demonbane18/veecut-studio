@@ -167,12 +167,12 @@ fn lyric_captions(p: &mut Project, lines: &[(f64, String)], length: f64) -> usiz
     let count = items.len();
     p.tracks[track].items.clear();
     for (n, (start, duration, words)) in items.into_iter().enumerate() {
-        p.tracks[track].items.push(Item {
-            id: format!("cap-{}", n + 1),
+        p.tracks[track].items.push(Item::new(
+            format!("cap-{}", n + 1),
             start,
             duration,
-            body: ItemBody::Caption(Caption { words }),
-        });
+            ItemBody::Caption(Caption { words }),
+        ));
     }
     count
 }

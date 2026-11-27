@@ -635,11 +635,8 @@ mod tests {
     fn only_audible_audio_tracks_count_as_sounds() {
         use crate::project::{Canvas, Clip, Item, ItemBody, VideoKind};
         let mut p = Project::new("t", VideoKind::Documentary, Canvas::landscape());
-        let clip = |id: &str, asset: &str, start: f64| Item {
-            id: id.into(),
-            start,
-            duration: 1.0,
-            body: ItemBody::Clip(Clip::new(asset, 0.0)),
+        let clip = |id: &str, asset: &str, start: f64| {
+            Item::new(id, start, 1.0, ItemBody::Clip(Clip::new(asset, 0.0)))
         };
         let (broll, music, sfx) = ["broll", "music", "sfx"]
             .map(|t| p.track_index(t).unwrap())

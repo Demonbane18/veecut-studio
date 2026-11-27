@@ -46,6 +46,7 @@ pub(super) struct Spec<'a> {
     pub accent: Color,
     pub preset: Option<TextPreset>,
     pub weight: u16,
+    pub tracking: Option<f32>,
     pub reveal: bool,
     pub ink: bool,
 }
@@ -106,7 +107,7 @@ fn shape(fonts: &mut FontSystem, spec: &Spec<'_>, size: f32, width: f32) -> Buff
         .filter(|f| f.families.iter().any(|(name, _)| name == spec.font))
         .min_by_key(|f| f.weight.0.abs_diff(spec.weight))
         .map_or(spec.weight, |f| f.weight.0);
-    let attrs = Attrs::new()
+    let mut attrs = Attrs::new()
         .family(Family::Name(spec.font))
         .style(if spec.font == "Playfair Display" {
             Style::Italic
@@ -114,6 +115,9 @@ fn shape(fonts: &mut FontSystem, spec: &Spec<'_>, size: f32, width: f32) -> Buff
             Style::Normal
         })
         .weight(Weight(weight));
+    if let Some(tracking) = spec.tracking {
+        attrs = attrs.letter_spacing(tracking);
+    }
     b.set_rich_text(
         spec.spans.iter().enumerate().map(|(i, s)| {
             (
@@ -459,6 +463,7 @@ pub(super) fn render(
                     | TextPreset::BlackCard
                     | TextPreset::Marker
                     | TextPreset::Meter
+                    | TextPreset::Plain
             )
         )
         && spec.background.is_none_or(|color| color.a == 0)
@@ -542,6 +547,7 @@ mod tests {
                 accent: ACCENT,
                 preset: None,
                 weight: if font == "Montserrat" { 900 } else { 800 },
+                tracking: None,
                 reveal: false,
                 ink: false,
             };
@@ -582,6 +588,7 @@ mod tests {
             accent: ACCENT,
             preset: None,
             weight: 800,
+            tracking: None,
             reveal: false,
             ink: false,
         };

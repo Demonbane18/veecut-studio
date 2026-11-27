@@ -186,22 +186,22 @@ mod tests {
     #[test]
     fn pages_lead_by_two_frames_and_swap_without_overlap() {
         let mut items = vec![
-            Item {
-                id: "a".into(),
-                start: 1.0,
-                duration: 0.4,
-                body: ItemBody::Caption(Caption {
+            Item::new(
+                "a",
+                1.0,
+                0.4,
+                ItemBody::Caption(Caption {
                     words: vec![word("one", 0.0), word("two", 0.4)],
                 }),
-            },
-            Item {
-                id: "b".into(),
-                start: 1.8,
-                duration: 0.3,
-                body: ItemBody::Caption(Caption {
+            ),
+            Item::new(
+                "b",
+                1.8,
+                0.3,
+                ItemBody::Caption(Caption {
                     words: vec![word("next", 0.0)],
                 }),
-            },
+            ),
         ];
         assert!(active_caption(&items, 1.0 - 2.0 / 30.0 - 0.0001, 30.0).is_none());
         assert_eq!(

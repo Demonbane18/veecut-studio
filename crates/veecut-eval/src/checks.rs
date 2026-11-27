@@ -1734,7 +1734,7 @@ fn stream(p: &Project) -> Vec<Tok> {
                     });
                 }
             }
-            ItemBody::Clip(_) => {}
+            ItemBody::Clip(_) | ItemBody::Shape(_) | ItemBody::Adjust(_) => {}
         }
     }
     out
@@ -2301,20 +2301,20 @@ mod tests {
     }
 
     fn clip_item(id: &str, start: f64, duration: f64, asset: &str, src_in: f64) -> Item {
-        Item {
-            id: id.into(),
+        Item::new(
+            id,
             start,
             duration,
-            body: ItemBody::Clip(Clip::new(asset, src_in)),
-        }
+            ItemBody::Clip(Clip::new(asset, src_in)),
+        )
     }
 
     fn text_item(id: &str, start: f64, duration: f64, text: &str, preset: TextPreset) -> Item {
-        Item {
-            id: id.into(),
+        Item::new(
+            id,
             start,
             duration,
-            body: ItemBody::Text(Text {
+            ItemBody::Text(Text {
                 text: text.into(),
                 preset,
                 style: TextStyle::default(),
@@ -2322,16 +2322,16 @@ mod tests {
                 anim_in: Anim::Fade,
                 anim_out: Anim::Fade,
             }),
-        }
+        )
     }
 
     fn caps(id: &str, start: f64, duration: f64, ws: &[&str]) -> Item {
         let step = duration / ws.len() as f64;
-        Item {
-            id: id.into(),
+        Item::new(
+            id,
             start,
             duration,
-            body: ItemBody::Caption(Caption {
+            ItemBody::Caption(Caption {
                 words: ws
                     .iter()
                     .enumerate()
@@ -2343,7 +2343,7 @@ mod tests {
                     })
                     .collect(),
             }),
-        }
+        )
     }
 
     fn put(p: &mut Project, track: &str, item: Item) {

@@ -776,7 +776,7 @@ impl Studio {
                     ui.heading("New edit");
                     ui.label("Project name"); ui.text_edit_singleline(&mut self.new_name);
                     egui::ComboBox::from_id_salt("new_kind").selected_text(self.new_kind.label()).show_ui(ui, |ui| {
-                        for kind in VideoKind::ALL { ui.selectable_value(&mut self.new_kind, kind, kind.label()); }
+                        for &kind in VideoKind::ALL { ui.selectable_value(&mut self.new_kind, kind, kind.label()); }
                     });
                     canvas_combo(ui, "new_canvas", &mut self.new_canvas);
                     ui.label("Look (optional)");

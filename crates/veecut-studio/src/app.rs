@@ -288,6 +288,11 @@ impl Studio {
             studio.tab = match std::env::var("VEECUT_STUDIO_TAB").as_deref() {
                 Ok("footage") => Tab::Footage,
                 Ok("sources") => Tab::Sources,
+                Ok("text") => Tab::Text,
+                Ok("captions") => Tab::Captions,
+                Ok("look") => Tab::LookAudio,
+                Ok("skills") => Tab::Skills,
+                Ok("agent") => Tab::Agent,
                 _ => Tab::Media,
             };
             if let Ok(item) = std::env::var("VEECUT_STUDIO_SELECT") {

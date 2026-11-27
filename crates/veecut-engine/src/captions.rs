@@ -389,6 +389,9 @@ pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
             id: format!("cap-{id}"),
             start,
             duration: (end - start).max(f64::EPSILON),
+            motion: None,
+            effects: Vec::new(),
+            blend: Default::default(),
             body: ItemBody::Caption(Caption { words }),
         })
     })
@@ -717,12 +720,12 @@ mod tests {
         let mut p = project_with("a");
         let music = p.track_of_kind(TrackKind::Audio).unwrap();
         for (id, start, src_in) in [("n1", 0.0, 0.0), ("n2", 2.0, 3.0)] {
-            p.tracks[music].items.push(Item {
-                id: id.into(),
+            p.tracks[music].items.push(Item::new(
+                id,
                 start,
-                duration: 2.0,
-                body: ItemBody::Clip(Clip::new("a", src_in)),
-            });
+                2.0,
+                ItemBody::Clip(Clip::new("a", src_in)),
+            ));
         }
         let t = transcript(&[
             ("One", 0.2, 0.5),
@@ -751,22 +754,22 @@ mod tests {
         };
         let caps = p.track_of_kind(TrackKind::Captions).unwrap();
         p.tracks[caps].items = vec![
-            Item {
-                id: "cap-1".into(),
-                start: 0.5,
-                duration: 1.25,
-                body: ItemBody::Caption(Caption {
+            Item::new(
+                "cap-1",
+                0.5,
+                1.25,
+                ItemBody::Caption(Caption {
                     words: words(&["Hello", "world."]),
                 }),
-            },
-            Item {
-                id: "cap-2".into(),
-                start: 3661.0,
-                duration: 0.5,
-                body: ItemBody::Caption(Caption {
+            ),
+            Item::new(
+                "cap-2",
+                3661.0,
+                0.5,
+                ItemBody::Caption(Caption {
                     words: words(&["Bye"]),
                 }),
-            },
+            ),
         ];
         assert_eq!(
             to_srt(&p),

@@ -565,17 +565,17 @@ mod tests {
             fps: 30.0,
             has_audio: true,
         });
-        project.main_mut().items.push(Item {
-            id: "clip".into(),
-            start: 0.0,
-            duration: 10.0,
-            body: ItemBody::Clip(Clip::new("a", 0.0)),
-        });
-        project.tracks[3].items.push(Item {
-            id: "caption".into(),
-            start: 2.0,
-            duration: 1.0,
-            body: ItemBody::Caption(Caption {
+        project.main_mut().items.push(Item::new(
+            "clip",
+            0.0,
+            10.0,
+            ItemBody::Clip(Clip::new("a", 0.0)),
+        ));
+        project.tracks[3].items.push(Item::new(
+            "caption",
+            2.0,
+            1.0,
+            ItemBody::Caption(Caption {
                 words: vec![Word {
                     text: "Hello".into(),
                     start: 0.0,
@@ -583,7 +583,7 @@ mod tests {
                     emphasis: false,
                 }],
             }),
-        });
+        ));
         let samples = vec![FaceSample {
             t: 2.5,
             x: 0.35,

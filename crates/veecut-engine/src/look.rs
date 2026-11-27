@@ -26,9 +26,9 @@ use serde_json::{Value, json};
 
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Asset, AssetKind, AssetRole, Canvas, Clip, Color, Fit, Item, ItemBody, KenBurns, Look,
-    Point, Project, TextPreset, TextStyle, Track, TrackKind, Transition, TransitionKind, Treatment,
-    VideoKind,
+    Anim, AppliedStyle, Asset, AssetKind, AssetRole, Canvas, Clip, Color, Fit, Item, ItemBody,
+    KenBurns, Look, Point, Project, TextPreset, TextStyle, Track, TrackKind, Transition,
+    TransitionKind, Treatment, VideoKind,
 };
 use crate::recipes::ExplainerMotion;
 use crate::sfx;
@@ -413,6 +413,16 @@ pub fn ops_for(
         ops.push(tag);
     }
     ops.extend(sound_ops(ws, &decorated, project_dir, &skill_dir, pack)?);
+    let name = skill_dir
+        .file_name()
+        .context("style needs a named folder")?;
+    ops.push(set(
+        "/style",
+        &AppliedStyle {
+            name: name.to_string_lossy().into_owned(),
+            ..AppliedStyle::default()
+        },
+    )?);
     Ok(ops)
 }
 
@@ -427,7 +437,6 @@ pub fn apply(
     let ops = ops_for(ws, project, project_dir, skill_dir, &pack)?;
     let n = ops.len();
     ops::apply_all(project, &ops)?;
-    project.normalize();
     Ok(n)
 }
 
@@ -997,12 +1006,7 @@ fn push_clip(
     clip.duck = duck;
     clip.fade_in = fade_in;
     clip.fade_out = fade_out;
-    let item = Item {
-        id: id.clone(),
-        start,
-        duration,
-        body: ItemBody::Clip(clip),
-    };
+    let item = Item::new(id.clone(), start, duration, ItemBody::Clip(clip));
     if let Some(track) = project.tracks.iter_mut().find(|t| t.id == track_id) {
         track.items.push(item);
     }
@@ -1082,22 +1086,19 @@ mod tests {
     }
 
     fn clip(id: &str, asset_id: &str, duration: f64) -> Item {
-        Item {
-            id: id.into(),
-            start: 0.0,
-            duration,
-            body: ItemBody::Clip(Clip::new(asset_id, 0.0)),
-        }
+        Item::new(id, 0.0, duration, ItemBody::Clip(Clip::new(asset_id, 0.0)))
     }
 
     fn hook(id: &str, font: Option<&str>) -> Item {
-        let mut style = TextStyle::default();
-        style.font = font.map(str::to_string);
-        Item {
-            id: id.into(),
-            start: 0.2,
-            duration: 2.0,
-            body: ItemBody::Text(Text {
+        let style = TextStyle {
+            font: font.map(str::to_string),
+            ..TextStyle::default()
+        };
+        Item::new(
+            id,
+            0.2,
+            2.0,
+            ItemBody::Text(Text {
                 text: "Hello".into(),
                 preset: TextPreset::Hook,
                 style,
@@ -1105,7 +1106,25 @@ mod tests {
                 anim_in: crate::project::Anim::Fade,
                 anim_out: crate::project::Anim::Fade,
             }),
-        }
+        )
+    }
+
+    #[test]
+    fn applied_style_survives_reload_and_undo_reverts_the_whole_batch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ws(tmp.path());
+        let skill = tmp.path().join("editorial");
+        write_pack(&skill, "schema = 1\nbackground = '#112233'\n");
+        let path = tmp.path().join(crate::project::PROJECT_FILE);
+        let mut project = Project::new("test", VideoKind::Explainer, Canvas::landscape());
+        workspace.save_project(tmp.path(), &project).unwrap();
+        let before = project.clone();
+        apply(&workspace, &mut project, tmp.path(), &skill).unwrap();
+        workspace.save_project(tmp.path(), &project).unwrap();
+        let reopened = Project::load(&path).unwrap();
+        assert_eq!(reopened.style.unwrap().name, "editorial");
+        assert_eq!(reopened.canvas.background, Color::rgb(0x11, 0x22, 0x33));
+        assert_eq!(workspace.undo(tmp.path()).unwrap(), before);
     }
 
     #[test]

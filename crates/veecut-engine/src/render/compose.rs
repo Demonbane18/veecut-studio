@@ -741,6 +741,26 @@ mod tests {
     use crate::project::{AssetKind, AssetRole, Canvas, ItemBody, KenBurns, VideoKind, Zoom};
 
     #[test]
+    fn new_layer_bodies_are_ignored_until_compositing_support_lands() {
+        use crate::ops;
+        let mut project = Project::new("layers", VideoKind::Explainer, Canvas::vertical());
+        let dir = tempfile::tempdir().unwrap();
+        let render = |p: &Project| super::super::render_frame(p, dir.path(), 0.0, 90, 160).unwrap();
+        let before = render(&project);
+        let ops = ops::parse_ops(
+            r##"[
+            {"op":"add_item","track":"broll","item":{"id":"s","start":0,"duration":1,
+                "type":"shape","kind":"rect","fill":{"color":"#FFFFFF"},"blend":"add"}},
+            {"op":"add_item","track":"broll","item":{"id":"a","start":0,"duration":1,
+                "type":"adjust","effects":[{"fx":"tone","color":"#FF0000"}]}}
+        ]"##,
+        )
+        .unwrap();
+        ops::apply_all(&mut project, &ops).unwrap();
+        assert_eq!(render(&project).data(), before.data());
+    }
+
+    #[test]
     fn pixelate_transition_holds_steps_and_finishes_on_original_clip() {
         let dir = tempfile::tempdir().unwrap();
         let (w, h) = (120u32, 180u32);
@@ -765,12 +785,10 @@ mod tests {
             kind: TransitionKind::Pixelate,
             duration: 0.4,
         });
-        project.main_mut().items.push(Item {
-            id: "pixels".into(),
-            start: 0.0,
-            duration: 1.0,
-            body: ItemBody::Clip(clip),
-        });
+        project
+            .main_mut()
+            .items
+            .push(Item::new("pixels", 0.0, 1.0, ItemBody::Clip(clip)));
         let render = |p: &Project, t| super::super::render_frame(p, dir.path(), t, w, h).unwrap();
         let early = render(&project, 0.1);
         let held = render(&project, 0.11);
@@ -895,12 +913,7 @@ mod tests {
                 .find(|t| t.id == "broll")
                 .unwrap()
                 .items
-                .push(Item {
-                    id: "o".into(),
-                    start: 0.0,
-                    duration: 1.6,
-                    body: ItemBody::Clip(clip),
-                });
+                .push(Item::new("o", 0.0, 1.6, ItemBody::Clip(clip)));
             p
         };
         // The box video plays from 0; the masked clip starts 0.5 s into its (static) source

@@ -76,12 +76,7 @@ pub fn cutout(
         outline,
     });
     let overlay_item = next.new_id("cutout");
-    let item = Item {
-        id: overlay_item.clone(),
-        start: from,
-        duration: to - from,
-        body: ItemBody::Clip(clip),
-    };
+    let item = Item::new(overlay_item.clone(), from, to - from, ItemBody::Clip(clip));
     let mut track = if let Some(index) = next
         .tracks
         .iter()
@@ -395,18 +390,12 @@ mod tests {
             smooth: false,
             phase: [0.0, 1.0],
         });
-        p.main_mut().items.push(Item {
-            id: "one".into(),
-            start: 0.0,
-            duration: 8.0,
-            body: ItemBody::Clip(clip.clone()),
-        });
-        p.main_mut().items.push(Item {
-            id: "two".into(),
-            start: 8.0,
-            duration: 2.0,
-            body: ItemBody::Clip(clip),
-        });
+        p.main_mut()
+            .items
+            .push(Item::new("one", 0.0, 8.0, ItemBody::Clip(clip.clone())));
+        p.main_mut()
+            .items
+            .push(Item::new("two", 8.0, 2.0, ItemBody::Clip(clip)));
         assert!(
             covering(&p, 7.0, 9.0)
                 .unwrap_err()

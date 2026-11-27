@@ -681,12 +681,9 @@ mod tests {
         let mut clip = Clip::new("song", 0.0);
         clip.volume = 0.5;
         let music = p.track_index("music").unwrap();
-        p.tracks[music].items.push(Item {
-            id: "bed".into(),
-            start: 0.0,
-            duration: 20.0,
-            body: ItemBody::Clip(clip),
-        });
+        p.tracks[music]
+            .items
+            .push(Item::new("bed", 0.0, 20.0, ItemBody::Clip(clip)));
         shape_bed(&mut p, "music", &[(5.0, 8.0, -70.0), (12.0, 14.0, -8.0)]).unwrap();
         let pull = 0.5 * 10f32.powf(-8.0 / 20.0);
         // (start, duration, src_in, volume, fade_in, fade_out)

@@ -460,7 +460,11 @@ impl Graphics {
                     continue;
                 };
                 let (position, bounds) = text_place(text, &defaults, safe);
-                let anims = [text.anim_in, text.anim_out];
+                let anims = if text.preset == TextPreset::Plain {
+                    [Anim::None; 2]
+                } else {
+                    [text.anim_in, text.anim_out]
+                };
                 let mut peak = 1.0f32;
                 if anims.contains(&Anim::Pop) {
                     peak = pop_peak();

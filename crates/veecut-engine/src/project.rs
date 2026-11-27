@@ -10,10 +10,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
-pub const PROJECT_VERSION: u32 = 1;
+const LEGACY_PROJECT_VERSION: u32 = 1;
+pub const PROJECT_VERSION: u32 = 2;
 pub const PROJECT_FILE: &str = "project.json";
+pub(crate) const MAX_MOTION_KEYS: usize = 64;
 
 /// The kind of video being edited. Each kind has a recipe (pipeline) and a workflow skill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -44,17 +46,17 @@ pub enum VideoKind {
 }
 
 impl VideoKind {
-    pub const ALL: [VideoKind; 10] = [
-        VideoKind::TalkingHeadShort,
-        VideoKind::TalkingHeadLong,
-        VideoKind::Tutorial,
-        VideoKind::Podcast,
-        VideoKind::Clips,
-        VideoKind::Vlog,
-        VideoKind::Explainer,
-        VideoKind::Promo,
-        VideoKind::MusicVideo,
-        VideoKind::Documentary,
+    pub const ALL: &'static [Self] = &[
+        Self::TalkingHeadShort,
+        Self::TalkingHeadLong,
+        Self::Tutorial,
+        Self::Podcast,
+        Self::Clips,
+        Self::Vlog,
+        Self::Explainer,
+        Self::Promo,
+        Self::MusicVideo,
+        Self::Documentary,
     ];
 
     /// Kebab-case name used on the command line and in workflow file names.
@@ -91,7 +93,7 @@ impl VideoKind {
     /// Accepts the kebab-case slug or the snake_case JSON name.
     pub fn from_slug(s: &str) -> Option<Self> {
         let s = s.trim().to_ascii_lowercase().replace('_', "-");
-        Self::ALL.into_iter().find(|k| k.slug() == s)
+        Self::ALL.iter().copied().find(|k| k.slug() == s)
     }
 }
 
@@ -385,6 +387,28 @@ pub enum CaptionMode {
     Off,
 }
 
+impl CaptionMode {
+    pub const ALL: &'static [Self] = &[
+        Self::WordPop,
+        Self::Highlight,
+        Self::Pills,
+        Self::Subtitle,
+        Self::Reveal,
+        Self::Off,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WordPop => "Word pop",
+            Self::Highlight => "Highlight",
+            Self::Pills => "Pills",
+            Self::Subtitle => "Subtitle",
+            Self::Reveal => "Reveal",
+            Self::Off => "Off",
+        }
+    }
+}
+
 /// Project-wide caption style. Sizes are fractions of the canvas height.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CaptionStyle {
@@ -564,11 +588,35 @@ pub struct Item {
     pub start: f64,
     /// Timeline duration in seconds.
     pub duration: f64,
+    /// Keyframed transform. On an adjustment layer, opacity sets the effect mix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<Motion>,
+    /// Effects run in order on the item's pixels, or on the picture beneath an adjustment layer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
+    #[serde(default, skip_serializing_if = "Blend::is_normal")]
+    pub blend: Blend,
     #[serde(flatten)]
     pub body: ItemBody,
 }
 
 impl Item {
+    pub fn new(id: impl Into<String>, start: f64, duration: f64, body: ItemBody) -> Self {
+        Self {
+            id: id.into(),
+            start,
+            duration,
+            motion: None,
+            effects: Vec::new(),
+            blend: Blend::Normal,
+            body,
+        }
+    }
+
+    fn has_compositing(&self) -> bool {
+        self.motion.is_some() || !self.effects.is_empty() || !self.blend.is_normal()
+    }
+
     pub fn end(&self) -> f64 {
         self.start + self.duration
     }
@@ -595,6 +643,309 @@ pub enum ItemBody {
     Clip(Clip),
     Text(Text),
     Caption(Caption),
+    Shape(Shape),
+    Adjust(Adjust),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Motion {
+    /// Sorted by resolved time. The first and last poses hold beyond the keyed interval.
+    pub keys: Vec<Key>,
+    /// Pivot in the item's own box. The center is (0.5, 0.5).
+    #[serde(default = "center")]
+    pub origin: Point,
+    /// Use canvas fractions for the pivot instead of item fractions.
+    #[serde(default)]
+    pub canvas_origin: bool,
+}
+
+fn center() -> Point {
+    Point::CENTER
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Self {
+            keys: Vec::new(),
+            origin: Point::CENTER,
+            canvas_origin: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Key {
+    /// Seconds from the item start; negative values count backward from the item end.
+    pub t: f64,
+    /// Horizontal offset as a fraction of the canvas width.
+    #[serde(default)]
+    pub x: f32,
+    /// Vertical offset as a fraction of the canvas height.
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default = "one_f32")]
+    pub scale: f32,
+    #[serde(default = "one_f32")]
+    pub scale_x: f32,
+    /// Rotation in degrees.
+    #[serde(default)]
+    pub rotate: f32,
+    #[serde(default = "one_f32")]
+    pub opacity: f32,
+    /// Fraction of stroke or text revealed, or progress of a left-to-right clip wipe.
+    #[serde(default = "one_f32")]
+    pub reveal: f32,
+    /// Easing into this key from the previous one.
+    #[serde(default)]
+    pub ease: Ease,
+}
+
+impl Key {
+    pub(crate) fn time(self, duration: f64) -> f64 {
+        if self.t < 0.0 {
+            duration + self.t
+        } else {
+            self.t
+        }
+    }
+}
+
+impl Default for Key {
+    fn default() -> Self {
+        Self {
+            t: 0.0,
+            x: 0.0,
+            y: 0.0,
+            scale: 1.0,
+            scale_x: 1.0,
+            rotate: 0.0,
+            opacity: 1.0,
+            reveal: 1.0,
+            ease: Ease::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Ease {
+    Linear,
+    In,
+    #[default]
+    Out,
+    InOut,
+    Back,
+    Expo,
+    Step,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Blend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Add,
+    Overlay,
+}
+
+impl Blend {
+    fn is_normal(&self) -> bool {
+        *self == Self::Normal
+    }
+}
+
+/// Ordered effect parameters. Each effect uses the fields listed by `Fx::params`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Effect {
+    pub fx: Fx,
+    #[serde(default = "one_f32")]
+    pub amount: f32,
+    /// Fraction of the canvas height, with meaning set by the effect.
+    #[serde(default)]
+    pub size: f32,
+    /// Updates per second, with zero updating every frame unless specified otherwise.
+    #[serde(default)]
+    pub speed: f32,
+    #[serde(default)]
+    pub color: Option<Color>,
+    #[serde(default)]
+    pub seed: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Fx {
+    /// Blurs pixels. Amount mixes the blur in; size is its radius.
+    Blur,
+    /// Adds seeded film noise. Amount sets strength, size sets grain pitch, speed sets refresh rate.
+    Grain,
+    /// Mixes a color tint into the image. Amount sets the mix, color sets the tint.
+    Tone,
+    /// Jitters position. Amount sets the mix, size sets maximum offset, speed sets refresh rate.
+    Shake,
+    /// Varies exposure. Amount sets variation, speed sets the refresh rate, seed sets the pattern.
+    Flicker,
+    /// Blooms bright pixels. Amount sets strength, size sets radius, color tints the glow.
+    Glow,
+    /// Offsets color channels. Amount mixes the result in; size sets the offset.
+    RgbSplit,
+    /// Darkens repeating horizontal lines. Amount sets contrast; size sets line pitch.
+    Scanlines,
+    /// Draws luminance edges and hatching. Amount mixes it in, size sets line weight, speed sets boil rate.
+    Sketch,
+    /// Reduces tonal levels. Higher amounts produce fewer levels.
+    Posterize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamField {
+    Amount,
+    Size,
+    Speed,
+    Color,
+    Seed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ParamValue {
+    Number(f64),
+    Color(Option<Color>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Param {
+    pub field: ParamField,
+    pub label: &'static str,
+    /// Inclusive range for numeric fields; color fields have no numeric range.
+    pub range: Option<(f64, f64)>,
+    pub default: ParamValue,
+}
+
+impl Param {
+    const fn number(field: ParamField, label: &'static str, max: f64, default: f64) -> Self {
+        Self {
+            field,
+            label,
+            range: Some((0.0, max)),
+            default: ParamValue::Number(default),
+        }
+    }
+}
+
+impl Fx {
+    pub const ALL: &'static [Self] = &[
+        Self::Blur,
+        Self::Grain,
+        Self::Tone,
+        Self::Shake,
+        Self::Flicker,
+        Self::Glow,
+        Self::RgbSplit,
+        Self::Scanlines,
+        Self::Sketch,
+        Self::Posterize,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Blur => "Blur",
+            Self::Grain => "Grain",
+            Self::Tone => "Tone",
+            Self::Shake => "Shake",
+            Self::Flicker => "Flicker",
+            Self::Glow => "Glow",
+            Self::RgbSplit => "RGB split",
+            Self::Scanlines => "Scanlines",
+            Self::Sketch => "Sketch",
+            Self::Posterize => "Posterize",
+        }
+    }
+
+    pub fn params(self) -> &'static [Param] {
+        use ParamField::*;
+
+        const STRENGTH: Param = Param::number(Amount, "Strength", 1.0, 1.0);
+        const RADIUS: Param = Param::number(Size, "Radius", 0.1, 0.0);
+        const PITCH: Param = Param::number(Size, "Spacing", 0.05, 0.0);
+        const OFFSET: Param = Param::number(Size, "Offset", 0.1, 0.0);
+        const RATE: Param = Param::number(Speed, "Refresh rate", 120.0, 0.0);
+        const RANDOM_SEED: Param = Param::number(Seed, "Seed", u32::MAX as f64, 0.0);
+        const LINE_WEIGHT: Param = Param::number(Size, "Line weight", 0.02, 0.0);
+        const BOIL_RATE: Param = Param::number(Speed, "Boil rate", 120.0, 0.0);
+        const TINT: Param = Param {
+            field: Color,
+            label: "Tint",
+            range: None,
+            default: ParamValue::Color(None),
+        };
+
+        match self {
+            Self::Blur => &[STRENGTH, RADIUS],
+            Self::Grain => &[STRENGTH, PITCH, RATE, RANDOM_SEED],
+            Self::Tone => &[STRENGTH, TINT],
+            Self::Shake => &[STRENGTH, OFFSET, RATE, RANDOM_SEED],
+            Self::Flicker => &[STRENGTH, RATE, RANDOM_SEED],
+            Self::Glow => &[STRENGTH, RADIUS, TINT],
+            Self::RgbSplit => &[STRENGTH, OFFSET],
+            Self::Scanlines => &[STRENGTH, PITCH],
+            Self::Sketch => &[STRENGTH, LINE_WEIGHT, BOIL_RATE],
+            Self::Posterize => &[STRENGTH],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    /// None fills the canvas.
+    #[serde(default)]
+    pub frame: Option<Rect>,
+    #[serde(default)]
+    pub fill: Option<Fill>,
+    #[serde(default)]
+    pub stroke: Option<Stroke>,
+    /// Rectangle corner radius as a fraction of the canvas height.
+    #[serde(default)]
+    pub radius: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKind {
+    Rect,
+    Ellipse,
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Fill {
+    Color(Color),
+    Gradient {
+        from: Color,
+        to: Color,
+        /// Direction in degrees for a linear gradient.
+        #[serde(default)]
+        angle: f32,
+        #[serde(default)]
+        radial: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Stroke {
+    pub color: Color,
+    /// Width as a fraction of the canvas height.
+    pub width: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Adjust {
+    /// None applies to the entire picture below.
+    #[serde(default)]
+    pub frame: Option<Rect>,
 }
 
 /// How a picture fills its frame when the aspect ratios differ.
@@ -606,6 +957,17 @@ pub enum Fit {
     Cover,
     /// Show the whole picture, letterboxed.
     Contain,
+}
+
+impl Fit {
+    pub const ALL: &'static [Self] = &[Self::Cover, Self::Contain];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cover => "Cover (fill and crop)",
+            Self::Contain => "Contain (letterbox)",
+        }
+    }
 }
 
 /// A camera move inside a clip: punch-in when `ease` is 0, a smooth push otherwise.
@@ -649,6 +1011,34 @@ pub enum TransitionKind {
     Pixelate,
 }
 
+impl TransitionKind {
+    pub const ALL: &'static [Self] = &[
+        Self::Crossfade,
+        Self::Dip,
+        Self::Flash,
+        Self::Negative,
+        Self::Glitch,
+        Self::Tiles,
+        Self::Focus,
+        Self::Whip,
+        Self::Pixelate,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Crossfade => "Crossfade",
+            Self::Dip => "Dip to black",
+            Self::Flash => "Flash",
+            Self::Negative => "Negative",
+            Self::Glitch => "Glitch",
+            Self::Tiles => "Tiles",
+            Self::Focus => "Focus",
+            Self::Whip => "Whip",
+            Self::Pixelate => "Pixelate",
+        }
+    }
+}
+
 /// How a clip comes in. On the main track it is a transition from the previous clip; on an
 /// overlay track it is how the clip enters over the picture below it (crossfade fades it in,
 /// flash is a white box in its frame, tiles reveal it pane by pane). Only crossfade overlaps the
@@ -681,6 +1071,30 @@ pub enum TreatLook {
     Cold,
     /// A photographic negative. Flashes and strobe images.
     Invert,
+}
+
+impl TreatLook {
+    pub const ALL: &'static [Self] = &[
+        Self::Natural,
+        Self::Teal,
+        Self::Mono,
+        Self::SoftMono,
+        Self::Warm,
+        Self::Cold,
+        Self::Invert,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Natural => "Natural",
+            Self::Teal => "Teal",
+            Self::Mono => "Mono",
+            Self::SoftMono => "Soft mono",
+            Self::Warm => "Warm",
+            Self::Cold => "Cold",
+            Self::Invert => "Invert",
+        }
+    }
 }
 
 /// Turns one band of hues into another hue ("the red one, then the green one").
@@ -904,9 +1318,57 @@ pub enum TextPreset {
     Marker,
     /// Twelve-segment story progress bar, with optional text as its label.
     Meter,
+    /// Glyphs without a backing box, shadow, or default animation.
+    Plain,
 }
 
 impl TextPreset {
+    pub const ALL: &'static [Self] = &[
+        Self::Hook,
+        Self::Title,
+        Self::Card,
+        Self::LowerThird,
+        Self::Callout,
+        Self::Counter,
+        Self::Label,
+        Self::Quote,
+        Self::List,
+        Self::Kinetic,
+        Self::Cta,
+        Self::Keyword,
+        Self::Chapter,
+        Self::Shock,
+        Self::BlackCard,
+        Self::Mega,
+        Self::Marker,
+        Self::Meter,
+        Self::Plain,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hook => "Hook",
+            Self::Title => "Title",
+            Self::Card => "Card",
+            Self::LowerThird => "Lower third",
+            Self::Callout => "Callout",
+            Self::Counter => "Counter",
+            Self::Label => "Label",
+            Self::Quote => "Quote",
+            Self::List => "List",
+            Self::Kinetic => "Kinetic",
+            Self::Cta => "Call to action",
+            Self::Keyword => "Keyword",
+            Self::Chapter => "Chapter",
+            Self::Shock => "Shock",
+            Self::BlackCard => "Black card",
+            Self::Mega => "Mega",
+            Self::Marker => "Marker",
+            Self::Meter => "Meter",
+            Self::Plain => "Plain",
+        }
+    }
+
     /// Default entrance for `add_text`. Display words and native animated devices cut on hard.
     pub fn default_anim(self) -> Anim {
         match self {
@@ -914,7 +1376,8 @@ impl TextPreset {
             | TextPreset::BlackCard
             | TextPreset::Mega
             | TextPreset::Marker
-            | TextPreset::Meter => Anim::None,
+            | TextPreset::Meter
+            | TextPreset::Plain => Anim::None,
             _ => Anim::Fade,
         }
     }
@@ -933,6 +1396,34 @@ pub enum Anim {
     SlideRight,
     Typewriter,
     Wipe,
+}
+
+impl Anim {
+    pub const ALL: &'static [Self] = &[
+        Self::None,
+        Self::Fade,
+        Self::Pop,
+        Self::SlideUp,
+        Self::SlideDown,
+        Self::SlideLeft,
+        Self::SlideRight,
+        Self::Typewriter,
+        Self::Wipe,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Fade => "Fade",
+            Self::Pop => "Pop",
+            Self::SlideUp => "Slide up",
+            Self::SlideDown => "Slide down",
+            Self::SlideLeft => "Slide left",
+            Self::SlideRight => "Slide right",
+            Self::Typewriter => "Typewriter",
+            Self::Wipe => "Wipe",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -966,6 +1457,12 @@ pub struct TextStyle {
     pub uppercase: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align: Option<Align>,
+    /// Extra spacing between glyphs in em.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracking: Option<f32>,
+    /// Font weight, from 1 to 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u16>,
 }
 
 /// On-screen text. Wrap words in `*asterisks*` to draw them in the accent color.
@@ -1069,8 +1566,18 @@ impl Source {
     }
 }
 
+/// Which style was applied, with its variable and slot inputs when supplied.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AppliedStyle {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vars: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub slots: BTreeMap<String, Vec<String>>,
+}
+
 /// One edit.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct Project {
     pub version: u32,
     pub name: String,
@@ -1099,6 +1606,45 @@ pub struct Project {
     /// Font files, absolute or relative to the project folder, same as asset paths.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fonts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<AppliedStyle>,
+}
+
+impl Serialize for Project {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let count = 9
+            + usize::from(!self.markers.is_empty())
+            + usize::from(!self.faces.is_empty())
+            + usize::from(!self.sources.is_empty())
+            + usize::from(!self.fonts.is_empty())
+            + usize::from(self.style.is_some());
+        let mut state = serializer.serialize_struct("Project", count)?;
+        state.serialize_field("version", &self.save_version())?;
+        state.serialize_field("name", &self.name)?;
+        state.serialize_field("kind", &self.kind)?;
+        state.serialize_field("canvas", &self.canvas)?;
+        state.serialize_field("look", &self.look)?;
+        state.serialize_field("audio", &self.audio)?;
+        state.serialize_field("captions", &self.captions)?;
+        state.serialize_field("assets", &self.assets)?;
+        state.serialize_field("tracks", &self.tracks)?;
+        if !self.markers.is_empty() {
+            state.serialize_field("markers", &self.markers)?;
+        }
+        if !self.faces.is_empty() {
+            state.serialize_field("faces", &self.faces)?;
+        }
+        if !self.sources.is_empty() {
+            state.serialize_field("sources", &self.sources)?;
+        }
+        if !self.fonts.is_empty() {
+            state.serialize_field("fonts", &self.fonts)?;
+        }
+        if let Some(style) = &self.style {
+            state.serialize_field("style", style)?;
+        }
+        state.end()
+    }
 }
 
 impl Project {
@@ -1113,7 +1659,7 @@ impl Project {
             items: Vec::new(),
         };
         Project {
-            version: PROJECT_VERSION,
+            version: LEGACY_PROJECT_VERSION,
             name: name.into(),
             kind,
             canvas,
@@ -1133,6 +1679,7 @@ impl Project {
             faces: BTreeMap::new(),
             sources: BTreeMap::new(),
             fonts: Vec::new(),
+            style: None,
         }
     }
 
@@ -1148,9 +1695,40 @@ impl Project {
                 project.version
             );
         }
-        project.version = PROJECT_VERSION;
+        if project.version < LEGACY_PROJECT_VERSION {
+            bail!(
+                "{} has an unsupported project version {}",
+                path.display(),
+                project.version
+            );
+        }
         project.normalize();
         Ok(project)
+    }
+
+    pub(crate) fn save_version(&self) -> u32 {
+        if self.style.is_some()
+            || self
+                .tracks
+                .iter()
+                .flat_map(|track| &track.items)
+                .any(|item| {
+                    item.has_compositing()
+                        || match &item.body {
+                            ItemBody::Shape(_) | ItemBody::Adjust(_) => true,
+                            ItemBody::Text(text) => {
+                                text.preset == TextPreset::Plain
+                                    || text.style.tracking.is_some()
+                                    || text.style.weight.is_some()
+                            }
+                            _ => false,
+                        }
+                })
+        {
+            PROJECT_VERSION
+        } else {
+            LEGACY_PROJECT_VERSION
+        }
     }
 
     /// Writes pretty JSON atomically (temp file plus rename) so a crash never leaves half a file.
@@ -1288,7 +1866,12 @@ impl Project {
     pub fn normalize(&mut self) {
         let mut t = 0.0;
         let mut prev_duration = f64::INFINITY;
-        for item in &mut self.tracks[0].items {
+        for item in self
+            .tracks
+            .first_mut()
+            .into_iter()
+            .flat_map(|track| &mut track.items)
+        {
             let overlap = item
                 .clip()
                 .map(|c| {
@@ -1318,7 +1901,7 @@ impl Project {
 
     /// Checks everything an edit can break and explains the first problem in plain words.
     pub fn validate(&self) -> Result<()> {
-        if self.version != PROJECT_VERSION {
+        if !(LEGACY_PROJECT_VERSION..=PROJECT_VERSION).contains(&self.version) {
             bail!("project version {} is not supported", self.version);
         }
         if self.canvas.width < 16
@@ -1360,12 +1943,13 @@ impl Project {
                 if !ids.insert(item.id.as_str()) {
                     bail!("id {:?} is used twice", item.id);
                 }
-                if !(item.duration > 0.0) {
-                    bail!("item {} must have a positive duration", item.id);
+                if !item.duration.is_finite() || item.duration <= 0.0 {
+                    bail!("item {} must have a finite positive duration", item.id);
                 }
                 if !item.start.is_finite() {
                     bail!("item {} has an invalid start", item.id);
                 }
+                item.validate_compositing(track.kind)?;
                 self.validate_body(track, item)?;
             }
         }
@@ -1487,8 +2071,38 @@ impl Project {
                 if t.text.trim().is_empty() {
                     bail!("text {id} is empty");
                 }
+                if t.style
+                    .tracking
+                    .is_some_and(|tracking| !tracking.is_finite())
+                {
+                    bail!("text {id}: tracking must be finite");
+                }
+                if t.style
+                    .weight
+                    .is_some_and(|weight| !(1..=1000).contains(&weight))
+                {
+                    bail!("text {id}: font weight must be between 1 and 1000");
+                }
                 Ok(())
             }
+            (ItemBody::Shape(shape), TrackKind::Overlay) => {
+                validate_frame(id, shape.frame)?;
+                if !shape.radius.is_finite() || shape.radius < 0.0 {
+                    bail!("shape {id}: radius must be finite and nonnegative");
+                }
+                if let Some(stroke) = shape.stroke
+                    && (!stroke.width.is_finite() || stroke.width < 0.0)
+                {
+                    bail!("shape {id}: stroke width must be finite and nonnegative");
+                }
+                if let Some(Fill::Gradient { angle, .. }) = shape.fill
+                    && !angle.is_finite()
+                {
+                    bail!("shape {id}: gradient angle must be finite");
+                }
+                Ok(())
+            }
+            (ItemBody::Adjust(adjust), TrackKind::Overlay) => validate_frame(id, adjust.frame),
             (ItemBody::Caption(c), TrackKind::Captions) => {
                 if c.words.is_empty() {
                     bail!("caption {id} has no words");
@@ -1500,9 +2114,197 @@ impl Project {
     }
 }
 
+fn validate_frame(id: &str, frame: Option<Rect>) -> Result<()> {
+    if let Some(f) = frame
+        && (![f.x, f.y, f.w, f.h].into_iter().all(f32::is_finite) || f.w <= 0.0 || f.h <= 0.0)
+    {
+        bail!("item {id}: frame must be finite and have a positive width and height");
+    }
+    Ok(())
+}
+
+impl Item {
+    fn validate_compositing(&self, track: TrackKind) -> Result<()> {
+        let id = &self.id;
+        if (track == TrackKind::Audio || matches!(self.body, ItemBody::Caption(_)))
+            && self.has_compositing()
+        {
+            bail!("item {id}: captions and audio cannot use motion, effects or blend");
+        }
+        if let Some(motion) = &self.motion {
+            if motion.keys.len() > MAX_MOTION_KEYS {
+                bail!("item {id}: motion can have at most {MAX_MOTION_KEYS} keys");
+            }
+            if !motion.origin.x.is_finite() || !motion.origin.y.is_finite() {
+                bail!("item {id}: motion pivot must be finite");
+            }
+            let mut previous = f64::NEG_INFINITY;
+            for key in &motion.keys {
+                let t = key.time(self.duration);
+                if !t.is_finite() || t <= previous {
+                    bail!("item {id}: motion key times must be finite and strictly increasing");
+                }
+                if ![key.x, key.y, key.rotate].into_iter().all(f32::is_finite) {
+                    bail!("item {id}: motion position and rotation must be finite");
+                }
+                if ![key.scale, key.scale_x]
+                    .into_iter()
+                    .all(|s| s.is_finite() && s > 0.0)
+                {
+                    bail!("item {id}: motion scales must be finite and positive");
+                }
+                if ![key.opacity, key.reveal]
+                    .into_iter()
+                    .all(|a| (0.0..=1.0).contains(&a))
+                {
+                    bail!("item {id}: motion opacity and reveal must be between 0 and 1");
+                }
+                previous = t;
+            }
+        }
+        if self.effects.len() > 8 {
+            bail!("item {id}: at most 8 effects are allowed");
+        }
+        if self.effects.iter().any(|fx| {
+            ![fx.amount, fx.size, fx.speed]
+                .into_iter()
+                .all(f32::is_finite)
+        }) {
+            bail!("item {id}: effect controls must be finite");
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_version_follows_used_fields_and_legacy_bytes_stay_identical() {
+        // Synthetic v1 file in the original writer's field order and formatting.
+        const LEGACY: &str = r##"{
+  "version": 1,
+  "name": "legacy",
+  "kind": "explainer",
+  "canvas": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 30.0,
+    "background": "#000000"
+  },
+  "look": {
+    "preset": "natural",
+    "brightness": 0.0,
+    "contrast": 0.0,
+    "saturation": 0.0,
+    "temperature": 0.0,
+    "vignette": 0.0
+  },
+  "audio": {
+    "target_lufs": -14.0,
+    "true_peak_db": -1.0,
+    "duck_db": 12.0,
+    "voice_cleanup": true
+  },
+  "captions": {
+    "mode": "highlight",
+    "font": "Montserrat",
+    "size": 0.045,
+    "color": "#FFFFFF",
+    "highlight": "#FFD400",
+    "stroke": 0.12,
+    "shadow": true,
+    "boxed": false,
+    "ink_on_light": false,
+    "uppercase": true,
+    "position": 0.7,
+    "max_words": 3,
+    "max_chars": 20
+  },
+  "assets": [],
+  "tracks": [
+    {
+      "id": "main",
+      "kind": "main",
+      "name": "Main",
+      "muted": false,
+      "hidden": false,
+      "items": []
+    },
+    {
+      "id": "broll",
+      "kind": "overlay",
+      "name": "B-roll",
+      "muted": false,
+      "hidden": false,
+      "items": [
+        {
+          "id": "card",
+          "start": 0.0,
+          "duration": 2.0,
+          "type": "text",
+          "text": "Hello",
+          "preset": "card",
+          "anim_in": "fade",
+          "anim_out": "fade"
+        }
+      ]
+    }
+  ]
+}
+"##;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PROJECT_FILE);
+        std::fs::write(&path, LEGACY).unwrap();
+        let mut project = Project::load(&path).unwrap();
+        assert_eq!(project.version, 1);
+        project.save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), LEGACY);
+
+        let upgraded = project.item_mut("card").unwrap();
+        let ItemBody::Text(text) = &mut upgraded.body else {
+            unreachable!("fixture contains a text item");
+        };
+        text.style.tracking = Some(-0.035);
+        project.save(&path).unwrap();
+        assert_eq!(Project::load(&path).unwrap().version, PROJECT_VERSION);
+        project.tracks[1].items[0].motion = Some(Motion::default());
+        project.save(&path).unwrap();
+        project = Project::load(&path).unwrap();
+        assert!(project.item("card").unwrap().motion.is_some());
+
+        let text = &mut project.tracks[1].items[0];
+        text.motion = None;
+        if let ItemBody::Text(body) = &mut text.body {
+            body.style.tracking = None;
+        }
+        project.save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), LEGACY);
+    }
+
+    #[test]
+    fn project_schema_includes_compositing_and_style() {
+        let schema = serde_json::to_value(schemars::schema_for!(Project)).unwrap();
+        assert!(schema["properties"].get("style").is_some());
+        for name in [
+            "Motion",
+            "Key",
+            "Ease",
+            "Blend",
+            "Effect",
+            "Fx",
+            "Fill",
+            "Stroke",
+            "AppliedStyle",
+        ] {
+            assert!(schema["$defs"].get(name).is_some(), "missing {name}");
+        }
+        let item = &schema["$defs"]["Item"];
+        for field in ["motion", "effects", "blend"] {
+            assert!(item["properties"].get(field).is_some(), "missing {field}");
+        }
+    }
 
     #[test]
     fn ken_burns_validates_and_defaults_legacy_json() {
@@ -1565,12 +2367,7 @@ mod tests {
     }
 
     fn clip_item(id: &str, src_in: f64, duration: f64) -> Item {
-        Item {
-            id: id.into(),
-            start: 0.0,
-            duration,
-            body: ItemBody::Clip(Clip::new("a", src_in)),
-        }
+        Item::new(id, 0.0, duration, ItemBody::Clip(Clip::new("a", src_in)))
     }
 
     #[test]

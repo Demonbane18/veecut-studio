@@ -466,6 +466,7 @@ impl Graphics {
             accent: style.highlight,
             preset: None,
             weight: if reveal { 600 } else { 800 },
+            tracking: None,
             reveal,
             ink: false,
         }
@@ -497,6 +498,8 @@ impl Graphics {
         text.style.stroke.map(f32::to_bits).hash(&mut hash);
         text.style.uppercase.hash(&mut hash);
         text.style.align.map(|a| a as u8).hash(&mut hash);
+        text.style.tracking.map(f32::to_bits).hash(&mut hash);
+        text.style.weight.hash(&mut hash);
         w.hash(&mut hash);
         h.hash(&mut hash);
         let key = hash.finish();
@@ -562,8 +565,14 @@ impl Graphics {
                 } else {
                     text.style.stroke.unwrap_or(defaults.stroke)
                 },
-                shadow: !matches!(text.preset, TextPreset::Marker | TextPreset::Meter),
-                background: if matches!(text.preset, TextPreset::Marker | TextPreset::Meter) {
+                shadow: !matches!(
+                    text.preset,
+                    TextPreset::Marker | TextPreset::Meter | TextPreset::Plain
+                ),
+                background: if matches!(
+                    text.preset,
+                    TextPreset::Marker | TextPreset::Meter | TextPreset::Plain
+                ) {
                     None
                 } else if text.preset == TextPreset::BlackCard {
                     Some(Color::rgba(0, 0, 0, 0))
@@ -576,7 +585,8 @@ impl Graphics {
                 ),
                 accent,
                 preset: Some(text.preset),
-                weight: defaults.weight,
+                weight: text.style.weight.unwrap_or(defaults.weight),
+                tracking: text.style.tracking,
                 reveal: false,
                 ink,
             };
@@ -626,7 +636,9 @@ impl Graphics {
         let entering = ((t - item.start) as f32 / duration.max(0.001)).clamp(0.0, 1.0);
         let leaving =
             ((t - item.end() + f64::from(duration)) as f32 / duration.max(0.001)).clamp(0.0, 1.0);
-        let (anim, progress, exit) = if leaving > 0.0 {
+        let (anim, progress, exit) = if text.preset == TextPreset::Plain {
+            (Anim::None, 1.0, false)
+        } else if leaving > 0.0 {
             (text.anim_out, leaving, true)
         } else {
             (text.anim_in, entering, false)
@@ -650,6 +662,7 @@ impl Graphics {
                 None,
             );
         } else if ink_on_light
+            && text.preset != TextPreset::Plain
             && text.style.background.or(defaults.background).is_none()
             && text.style.color.unwrap_or(defaults.color) == Color::WHITE
             && light_behind(target, built, position, bounds, m.scale)
@@ -1098,6 +1111,12 @@ impl Preset {
                 p.lines = 1;
                 p.weight = 400;
             }
+            TextPreset::Plain => {
+                p.font = "Inter";
+                p.position = Point::CENTER;
+                p.stroke = 0.0;
+                p.weight = 400;
+            }
         }
         p
     }
@@ -1154,6 +1173,21 @@ fn requested_y(style: &CaptionStyle, safe: Rect) -> f32 {
 
 /// Where a text item's layer is centered and the area it may not leave, as `text` draws it.
 fn text_place(text: &Text, defaults: &Preset, safe: Rect) -> (Point, Rect) {
+    if text.preset == TextPreset::Plain
+        && let Some(p) = text.position
+        && p.x.is_finite()
+        && p.y.is_finite()
+    {
+        // Center the layout bounds on the requested position, not on the visible canvas.
+        return (
+            p,
+            Rect {
+                x: p.x - 0.5,
+                y: p.y - 0.5,
+                ..Rect::FULL
+            },
+        );
+    }
     if text.preset == TextPreset::Callout {
         let point = callout_point(text, safe);
         return (

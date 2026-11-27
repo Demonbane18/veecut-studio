@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::project::{
-    Anim, AssetKind, AssetRole, Clip, Item, ItemBody, Marker, Point, Project, Rect, Text,
-    TextPreset, TextStyle, Track, TrackKind, Word, Zoom,
+    Anim, AssetKind, AssetRole, Clip, Item, ItemBody, MAX_MOTION_KEYS, Marker, Point, Project,
+    Rect, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom,
 };
+use crate::render::math::pose_at;
 
 const EPS: f64 = 1e-6;
 
@@ -80,6 +81,8 @@ pub enum Op {
         #[serde(default)]
         duck: Option<bool>,
     },
+    /// Put a fully specified item on a track. The id must be new.
+    AddItem { track: String, item: Item },
     /// Add on-screen text. Wrap words in *asterisks* to draw them in the accent color.
     AddText {
         text: String,
@@ -135,6 +138,7 @@ impl Op {
             Op::Delete { .. } => "delete",
             Op::Duplicate { .. } => "duplicate",
             Op::AddClip { .. } => "add_clip",
+            Op::AddItem { .. } => "add_item",
             Op::AddText { .. } => "add_text",
             Op::AddZoom { .. } => "add_zoom",
             Op::Patch { .. } => "patch",
@@ -162,23 +166,36 @@ fn applied(summary: impl Into<String>, items: Vec<String>) -> Applied {
 /// Applies one op atomically.
 pub fn apply(project: &mut Project, op: &Op) -> Result<Applied> {
     let mut next = project.clone();
-    let done = apply_inner(&mut next, op)?;
-    next.normalize();
-    next.validate()
-        .with_context(|| format!("{} would leave the project invalid", op.name()))?;
+    let done = apply_checked(&mut next, op)?;
+    next.version = next.save_version();
     *project = next;
     Ok(done)
 }
 
 /// Applies a batch atomically: all of them or none.
 pub fn apply_all(project: &mut Project, ops: &[Op]) -> Result<Vec<Applied>> {
+    if ops.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut next = project.clone();
     let mut out = Vec::with_capacity(ops.len());
     for (i, op) in ops.iter().enumerate() {
-        out.push(apply(&mut next, op).with_context(|| format!("op {} ({})", i + 1, op.name()))?);
+        let done = apply_checked(&mut next, op)
+            .with_context(|| format!("op {} ({})", i + 1, op.name()))?;
+        out.push(done);
     }
+    next.version = next.save_version();
     *project = next;
     Ok(out)
+}
+
+fn apply_checked(project: &mut Project, op: &Op) -> Result<Applied> {
+    let done = apply_inner(project, op)?;
+    project.normalize();
+    project
+        .validate()
+        .with_context(|| format!("{} would leave the project invalid", op.name()))?;
+    Ok(done)
 }
 
 /// Parses one op, a JSON array of ops, or JSON lines. Errors name the line, never echo it.
@@ -317,12 +334,7 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
             }
             clip.duck = duck.unwrap_or(a.role == AssetRole::Music);
             let id = p.new_id("clip");
-            let item = Item {
-                id: id.clone(),
-                start: start.unwrap_or(0.0),
-                duration: dur,
-                body: ItemBody::Clip(clip),
-            };
+            let item = Item::new(id.clone(), start.unwrap_or(0.0), dur, ItemBody::Clip(clip));
             if ti == 0 {
                 let items = &p.tracks[0].items;
                 let at = match (index, start) {
@@ -349,6 +361,14 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 vec![id],
             ))
         }
+        Op::AddItem { track, item } => {
+            let ti = p.track_index(track).ok_or_else(|| no_track(track))?;
+            p.tracks[ti].items.push(item.clone());
+            Ok(applied(
+                format!("added {} on {track}", item.id),
+                vec![item.id.clone()],
+            ))
+        }
         Op::AddText {
             text,
             start,
@@ -368,11 +388,11 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                     .unwrap_or_else(|| add_track(p, TrackKind::Text, None))?,
             };
             let id = p.new_id("text");
-            p.tracks[ti].items.push(Item {
-                id: id.clone(),
-                start: *start,
-                duration: *duration,
-                body: ItemBody::Text(Text {
+            p.tracks[ti].items.push(Item::new(
+                id.clone(),
+                *start,
+                *duration,
+                ItemBody::Text(Text {
                     text: text.clone(),
                     preset: *preset,
                     style: style.clone().unwrap_or_default(),
@@ -380,7 +400,7 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                     anim_in: anim_in.unwrap_or(preset.default_anim()),
                     anim_out: anim_out.unwrap_or(preset.default_anim()),
                 }),
-            });
+            ));
             Ok(applied(
                 format!("added {id} at {start:.3}s for {duration:.3}s"),
                 vec![id],
@@ -461,6 +481,8 @@ fn prefix(item: &Item) -> &'static str {
         ItemBody::Clip(_) => "clip",
         ItemBody::Text(_) => "text",
         ItemBody::Caption(_) => "cap",
+        ItemBody::Shape(_) => "shape",
+        ItemBody::Adjust(_) => "adjust",
     }
 }
 
@@ -514,6 +536,38 @@ fn slice(item: &Item, from: f64, to: f64) -> Item {
     out.duration = dur;
     let keeps_head = off.abs() <= EPS;
     let keeps_tail = (to - item.end()).abs() <= EPS;
+    if let Some(motion) = &mut out.motion
+        && !motion.keys.is_empty()
+    {
+        motion.keys.retain_mut(|key| {
+            let end_relative = keeps_tail && key.t < 0.0;
+            let local = if end_relative {
+                key.time(dur)
+            } else {
+                key.time(item.duration) - off
+            };
+            if end_relative {
+                // End-relative keys remain anchored to the retained end.
+                return off <= 0.0 || local != 0.0;
+            }
+            // When the end is cut off, keep each key's original phase on the left
+            // instead of pulling the former ending animation up to the cut.
+            key.t = if local < 0.0 { local - dur } else { local };
+            off <= 0.0 || local > 0.0
+        });
+        if off > 0.0 {
+            // ponytail: retain the cut pose, then restart the destination key's easing.
+            // Preserving the entire sliced curve would need a stored phase per segment.
+            let at = motion.keys.partition_point(|key| key.time(dur) < 0.0);
+            if motion.keys.len() < MAX_MOTION_KEYS {
+                motion.keys.insert(at, pose_at(item, off).key(0.0));
+            } else if at > 0 {
+                // At capacity, replace a pre-start key with the cut pose. If all keys
+                // are later, their first pose already holds at the new start.
+                motion.keys[at - 1] = pose_at(item, off).key(0.0);
+            }
+        }
+    }
     match &mut out.body {
         ItemBody::Clip(c) => {
             c.src_in = (c.src_in + off * c.speed).max(0.0);
@@ -555,7 +609,7 @@ fn slice(item: &Item, from: f64, to: f64) -> Item {
                 })
                 .collect();
         }
-        ItemBody::Text(_) => {}
+        ItemBody::Text(_) | ItemBody::Shape(_) | ItemBody::Adjust(_) => {}
     }
     out
 }
@@ -619,8 +673,10 @@ fn cut_tracks(p: &mut Project, from: f64, to: f64, with_main: bool) -> Vec<Strin
     let mut removed = Vec::new();
     let first = if with_main { 0 } else { 1 };
     for ti in first..p.tracks.len() {
-        split_track_at(p, ti, from);
+        // Preserve the original curve at both boundaries: slicing the left tail does
+        // not restart easing, but slicing the right head does.
         split_track_at(p, ti, to);
+        split_track_at(p, ti, from);
         let track = &mut p.tracks[ti];
         track.items.retain(|it| {
             let inside = it.start >= from - EPS && it.end() <= to + EPS;
@@ -773,7 +829,220 @@ pub fn set_pointer(doc: &mut Value, path: &str, value: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{Asset, Canvas, Caption, VideoKind};
+    use crate::project::{
+        Adjust, Asset, Blend, Canvas, Caption, Ease, Key, Motion, Shape, ShapeKind, VideoKind,
+    };
+    use crate::render::math::Pose;
+
+    fn add_shape(id: impl Into<String>, start: f64) -> Op {
+        Op::AddItem {
+            track: "broll".into(),
+            item: Item::new(
+                id,
+                start,
+                8.0,
+                ItemBody::Shape(Shape {
+                    kind: ShapeKind::Rect,
+                    frame: None,
+                    fill: None,
+                    stroke: None,
+                    radius: 0.0,
+                }),
+            ),
+        }
+    }
+
+    #[test]
+    fn add_item_schema_and_validation() {
+        let mut p = project();
+        let input = r#"{"op":"add_item","track":"broll","item":{"id":"rect","type":"shape","kind":"rect","start":0.0,"duration":8.0}}"#;
+        let op = parse_ops(input).unwrap().remove(0);
+        assert_eq!(apply(&mut p, &op).unwrap().items, ["rect"]);
+        assert_eq!(p.version, crate::project::PROJECT_VERSION);
+        assert!(matches!(p.item("rect").unwrap().body, ItemBody::Shape(_)));
+        assert!(format!("{:#}", apply(&mut p, &op).unwrap_err()).contains("used twice"));
+        let op = Op::AddItem {
+            track: "text".into(),
+            item: Item::new("adjust", 0.0, 2.0, ItemBody::Adjust(Adjust::default())),
+        };
+        assert!(format!("{:#}", apply(&mut p, &op).unwrap_err()).contains("cannot go on"));
+        let Op::AddItem { mut item, track } = add_shape("too-many", 0.0) else {
+            unreachable!()
+        };
+        item.motion = Some(Motion {
+            keys: (0..=MAX_MOTION_KEYS)
+                .map(|i| Key {
+                    t: i as f64,
+                    ..Key::default()
+                })
+                .collect(),
+            ..Motion::default()
+        });
+        assert!(
+            format!(
+                "{:#}",
+                apply(&mut p, &Op::AddItem { track, item }).unwrap_err()
+            )
+            .contains("at most 64 keys")
+        );
+
+        let mut audio = Item::new("audio", 0.0, 1.0, ItemBody::Clip(Clip::new("a", 0.0)));
+        audio.blend = Blend::Screen;
+        let audio = Op::AddItem {
+            track: "music".into(),
+            item: audio,
+        };
+        assert!(format!("{:#}", apply(&mut p, &audio).unwrap_err()).contains("captions and audio"));
+        let cap = Op::Patch {
+            item: "cap-1".into(),
+            patch: serde_json::json!({ "motion": {"keys": []} }),
+        };
+        assert!(format!("{:#}", apply(&mut p, &cap).unwrap_err()).contains("captions and audio"));
+        let schema = serde_json::to_value(schemars::schema_for!(Op)).unwrap();
+        assert!(
+            schema["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| { entry["properties"]["op"]["const"] == "add_item" })
+        );
+    }
+
+    #[test]
+    fn motion_boundaries_survive_split_trim_and_cut_range() {
+        let Op::AddItem { mut item, track } = add_shape("motion", 2.0) else {
+            unreachable!()
+        };
+        item.motion = Some(Motion {
+            keys: vec![
+                Key {
+                    opacity: 0.0,
+                    ..Key::default()
+                },
+                Key {
+                    t: 2.0,
+                    x: 0.6,
+                    opacity: 0.6,
+                    scale: 1.5,
+                    ease: Ease::In,
+                    ..Key::default()
+                },
+                Key {
+                    t: 4.0,
+                    x: 0.6,
+                    opacity: 0.6,
+                    scale: 1.5,
+                    ..Key::default()
+                },
+                Key {
+                    t: -0.5,
+                    y: 0.5,
+                    scale: 2.0,
+                    scale_x: 0.8,
+                    rotate: 45.0,
+                    reveal: 0.3,
+                    ..Key::default()
+                },
+            ],
+            ..Motion::default()
+        });
+        let mut initial = project();
+        apply(
+            &mut initial,
+            &Op::AddItem {
+                track,
+                item: item.clone(),
+            },
+        )
+        .unwrap();
+        let near = |a: Pose, b: Pose| {
+            assert!(
+                [
+                    a.x - b.x,
+                    a.y - b.y,
+                    a.scale - b.scale,
+                    a.scale_x - b.scale_x,
+                    a.rotate - b.rotate,
+                    a.opacity - b.opacity,
+                    a.reveal - b.reveal
+                ]
+                .into_iter()
+                .all(|d| d.abs() <= 1e-6),
+                "{a:?} != {b:?}"
+            );
+        };
+
+        let mut split = initial.clone();
+        apply(
+            &mut split,
+            &Op::Split {
+                at: 3.0,
+                track: Some("broll".into()),
+            },
+        )
+        .unwrap();
+        let [left, right] = split.tracks[1].items.as_slice() else {
+            unreachable!()
+        };
+        let left_pose = pose_at(left, left.duration);
+        assert!((left_pose.x - 0.075).abs() < 1e-6, "expected cubic ease-in");
+        near(left_pose, pose_at(right, 0.0));
+        let right_keys = &right.motion.as_ref().unwrap().keys;
+        assert_eq!(right_keys[0].t, 0.0);
+        assert_eq!(right_keys[1].t, 1.0);
+        assert_eq!(right_keys.last().unwrap().t, -0.5);
+
+        let mut trimmed = initial.clone();
+        apply(
+            &mut trimmed,
+            &Op::Trim {
+                item: item.id.clone(),
+                start: Some(3.0),
+                end: None,
+            },
+        )
+        .unwrap();
+        near(pose_at(trimmed.item("motion").unwrap(), 0.0), left_pose);
+
+        for (from, to) in [(4.5, 5.5), (2.5, 3.5), (7.0, 9.75)] {
+            let mut cut = initial.clone();
+            apply(&mut cut, &Op::CutRange { from, to }).unwrap();
+            let [left, right] = cut.tracks[1].items.as_slice() else {
+                unreachable!()
+            };
+            assert!((left.end() - right.start).abs() < 1e-6);
+            near(
+                pose_at(left, left.duration),
+                pose_at(&item, from - item.start),
+            );
+            near(pose_at(right, 0.0), pose_at(&item, to - item.start));
+            if from == 4.5 {
+                near(pose_at(left, left.duration), pose_at(right, 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn large_batch_is_fast_and_rolls_back_on_failure() {
+        let mut p = project();
+        let mut batch = (0..500)
+            .map(|i| add_shape(format!("shape-{i}"), i as f64))
+            .collect::<Vec<_>>();
+        let before = std::time::Instant::now();
+        assert_eq!(apply_all(&mut p, &batch).unwrap().len(), 500);
+        let elapsed = before.elapsed();
+        eprintln!("500 AddItem ops: {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(1), "{elapsed:?}");
+        let mut other = project();
+        let empty = other.clone();
+        batch.push(batch[249].clone());
+        let error = format!("{:#}", apply_all(&mut other, &batch).unwrap_err());
+        assert!(
+            error.contains("op 501 (add_item)") && error.contains("used twice"),
+            "{error}"
+        );
+        assert_eq!(other, empty);
+    }
 
     #[test]
     fn ken_burns_slices_preserve_nested_motion() {
@@ -882,12 +1151,12 @@ mod tests {
                 emphasis: false,
             })
             .collect();
-        p.tracks[3].items.push(Item {
-            id: "cap-1".into(),
-            start: 0.0,
-            duration: 20.0,
-            body: ItemBody::Caption(Caption { words }),
-        });
+        p.tracks[3].items.push(Item::new(
+            "cap-1",
+            0.0,
+            20.0,
+            ItemBody::Caption(Caption { words }),
+        ));
         apply(
             &mut p,
             &Op::AddText {

@@ -1409,7 +1409,12 @@ impl Studio {
         if paths.is_empty() {
             return;
         }
-        let paths = paths.into_iter().filter_map(|file| file.path).collect::<Vec<_>>();
+        // egui 0.37 always gives a path; only native absolute ones are files on this computer.
+        let paths = paths
+            .iter()
+            .map(|file| file.path().to_path_buf())
+            .filter(|path| path.is_absolute())
+            .collect::<Vec<_>>();
         if paths.is_empty() {
             self.notice("Save the files to your computer before dropping them here.");
         } else if self.document.is_some() {

@@ -1,6 +1,94 @@
 //! Zoom, crop, transition, loudness-chain and look math. No ffmpeg here.
 
-use crate::project::{Clip, Look, LookPreset, Point, Zoom};
+use crate::project::{Clip, Ease, Item, Key, Look, LookPreset, Point, Zoom};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    pub scale_x: f32,
+    pub rotate: f32,
+    pub opacity: f32,
+    pub reveal: f32,
+}
+
+impl Pose {
+    pub(crate) fn key(self, t: f64) -> Key {
+        Key {
+            t,
+            x: self.x,
+            y: self.y,
+            scale: self.scale,
+            scale_x: self.scale_x,
+            rotate: self.rotate,
+            opacity: self.opacity,
+            reveal: self.reveal,
+            ease: Ease::default(),
+        }
+    }
+}
+
+impl From<Key> for Pose {
+    fn from(key: Key) -> Self {
+        Self {
+            x: key.x,
+            y: key.y,
+            scale: key.scale,
+            scale_x: key.scale_x,
+            rotate: key.rotate,
+            opacity: key.opacity,
+            reveal: key.reveal,
+        }
+    }
+}
+
+/// Evaluates motion at `t` seconds from the item's start, holding outside the keyed interval.
+pub fn pose_at(item: &Item, t: f64) -> Pose {
+    let Some(motion) = &item.motion else {
+        return Key::default().into();
+    };
+    let keys = &motion.keys;
+    let i = keys.partition_point(|key| key.time(item.duration) <= t);
+    match (i.checked_sub(1).and_then(|i| keys.get(i)), keys.get(i)) {
+        (None, None) => Key::default().into(),
+        (Some(&key), None) | (None, Some(&key)) => key.into(),
+        (Some(a), Some(b)) => {
+            let a_t = a.time(item.duration);
+            if t == a_t || b.ease == Ease::Step {
+                return (*a).into();
+            }
+            let t = (t - a_t) / (b.time(item.duration) - a_t);
+            let t = match b.ease {
+                Ease::Linear => t,
+                Ease::In => t.powi(3),
+                Ease::Out => 1.0 - (1.0 - t).powi(3),
+                Ease::InOut if t < 0.5 => 4.0 * t.powi(3),
+                Ease::InOut => 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0,
+                Ease::Back => {
+                    let v = t - 1.0;
+                    1.0 + 2.70158 * v.powi(3) + 1.70158 * v.powi(2)
+                }
+                Ease::Expo => (1.0 - (-10.0 * t).exp2()) / (1.0 - 1.0 / 1024.0),
+                Ease::Step => unreachable!(),
+            };
+            let lerp = |a: f32, b: f32| {
+                let a = f64::from(a);
+                let max = f64::from(f32::MAX);
+                (a + (f64::from(b) - a) * t).clamp(-max, max) as f32
+            };
+            Pose {
+                x: lerp(a.x, b.x),
+                y: lerp(a.y, b.y),
+                scale: lerp(a.scale, b.scale).max(f32::from_bits(1)),
+                scale_x: lerp(a.scale_x, b.scale_x).max(f32::from_bits(1)),
+                rotate: lerp(a.rotate, b.rotate),
+                opacity: lerp(a.opacity, b.opacity).clamp(0.0, 1.0),
+                reveal: lerp(a.reveal, b.reveal).clamp(0.0, 1.0),
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CropRect {

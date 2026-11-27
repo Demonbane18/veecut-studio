@@ -319,7 +319,7 @@ pub enum SkillsCommand {
         /// Override a style variable: key=value. Repeat for multiple variables.
         #[arg(long, value_name = "KEY=VALUE", value_parser = parse_skill_assignment)]
         set: Vec<(String, String)>,
-        /// Fill a slot: name=value1,value2. Relative image paths start at the project folder.
+        /// Fill a slot: name=value1,value2. Relative image paths start at the current directory.
         #[arg(long, value_name = "NAME=VALUE,...", value_parser = parse_skill_slot)]
         slot: Vec<(String, Vec<String>)>,
         /// List trigger times without changing the project.
@@ -1086,16 +1086,42 @@ impl Ctx {
             );
         }
         let (dir, mut p) = self.project(&project)?;
-        let input = look::ApplyInput { vars, slots };
-        if confine_slot_paths && !input.slots.is_empty() {
+        let mut input = look::ApplyInput { vars, slots };
+        if !input.slots.is_empty() {
             let pack = look::load(&skill.dir)?;
-            for (name, values) in &input.slots {
-                if pack.slots.get(name).is_some_and(|slot| {
+            for (name, values) in &mut input.slots {
+                if !pack.slots.get(name).is_some_and(|slot| {
                     matches!(slot.kind, look::SlotKind::Image | look::SlotKind::Images)
                 }) {
-                    for value in values {
-                        if p.asset(value).is_none() {
-                            self.workspace_path(&dir.join(value))?;
+                    continue;
+                }
+                for value in values {
+                    if p.asset(value).is_some() {
+                        continue;
+                    }
+                    if confine_slot_paths {
+                        self.workspace_path(&dir.join(value.as_str()))?;
+                        continue;
+                    }
+                    if Path::new(value.as_str()).is_relative() {
+                        *value = std::path::absolute(value.as_str())
+                            .with_context(|| {
+                                format!("resolving {value:?} for image slot {name:?}")
+                            })?
+                            .into_os_string()
+                            .into_string()
+                            .map_err(|_| anyhow!("image slot {name:?}: path is not valid UTF-8"))?;
+                    }
+                    match std::fs::metadata(value.as_str()) {
+                        Ok(meta) if meta.is_file() => {}
+                        Ok(_) => bail!("image slot {name:?}: {value:?} is not a file"),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            bail!("image slot {name:?}: file not found: {value:?}");
+                        }
+                        Err(e) => {
+                            return Err(e).with_context(|| {
+                                format!("reading {value:?} for image slot {name:?}")
+                            });
                         }
                     }
                 }
@@ -1487,7 +1513,9 @@ impl Ctx {
                 agent::Output::Answer(text) | agent::Output::Log(text) => println!("{text}"),
                 // Cumulative: the last snapshot is the run's total.
                 agent::Output::Usage(total) => usage = Some(total),
-                agent::Output::Rendering(_) => {}
+                agent::Output::Rendering(_)
+                | agent::Output::Step { .. }
+                | agent::Output::Plan(_) => {}
             }
         })?;
         let seconds = started.elapsed().as_secs_f64();
@@ -1895,37 +1923,86 @@ pub fn skills(
         } => need_ctx()?.skill_new(&name, description.as_deref(), from_project, &project),
         SkillsCommand::Check { name } => {
             let r = skills::check(need_ws()?, &name)?;
-            let mut text = format!(
-                "{}: {}",
-                r.name,
-                if let Some(error) = &r.compatibility_error {
-                    error
-                } else if r.has_look {
-                    "look pack is valid"
-                } else {
-                    "agent-only skill (no veecut.toml)"
+            let manifest = r.manifest.as_ref();
+            let mut text = if r.has_look {
+                let style = manifest.and_then(|m| m.name.as_deref()).unwrap_or(&r.name);
+                format!("Style: {style}")
+            } else {
+                format!("{}: agent-only skill (no veecut.toml)", r.name)
+            };
+            if let Some(m) = manifest {
+                if let Some(version) = &m.version {
+                    let _ = write!(text, " {version}");
                 }
-            );
+                if let Some(author) = &m.author {
+                    let _ = write!(text, " by {author}");
+                }
+                if let Some(license) = &m.license {
+                    let _ = write!(text, " ({license})");
+                }
+                if let Some(genre) = &m.genre {
+                    let _ = write!(text, "\nGenre: {genre}");
+                }
+                if !m.tags.is_empty() {
+                    let label = if m.genre.is_some() {
+                        "; tags"
+                    } else {
+                        "\nTags"
+                    };
+                    let _ = write!(text, "{label}: {}", m.tags.join(", "));
+                }
+            }
+            if let Some(error) = &r.compatibility_error {
+                let _ = write!(text, "\n{error}");
+            } else if r.has_look {
+                text.push_str("\nNeeds: ");
+                if r.capabilities.is_empty() {
+                    text.push_str("none");
+                }
+                for (i, cap) in r.capabilities.iter().enumerate() {
+                    if i > 0 {
+                        text.push_str(", ");
+                    }
+                    text.push_str(match cap.as_str() {
+                        "shape" => "shapes",
+                        "adjust" => "adjustment layers",
+                        "blend" => "blending",
+                        "plain_text" => "plain text",
+                        cap => cap,
+                    });
+                }
+                for (name, slot) in &r.slots {
+                    let kind = match slot.kind {
+                        look::SlotKind::Image => "image",
+                        look::SlotKind::Images => "images",
+                        look::SlotKind::Text => "text",
+                        look::SlotKind::Words => "words",
+                    };
+                    let empty = match slot.on_empty {
+                        look::OnEmpty::Skip => "skip",
+                        look::OnEmpty::Reuse => "reuse",
+                    };
+                    let _ = write!(text, "\nSlot {name} ({kind}): ");
+                    if !slot.hint.is_empty() {
+                        let _ = write!(text, "{}; ", slot.hint);
+                    }
+                    let _ = write!(text, "empty: {empty}");
+                }
+            }
+            if let Some(m) = manifest {
+                if let Some(credits) = &m.credits {
+                    let _ = write!(text, "\nCredits: {credits}");
+                }
+                if let Some(preview) = &m.preview {
+                    let _ = write!(text, "\nPreview: {preview}");
+                }
+            }
             if !r.kinds.is_empty() {
                 let kinds: Vec<&str> = r.kinds.iter().map(|k| k.label()).collect();
-                let _ = write!(text, "\n  suits: {}", kinds.join(", "));
+                let _ = write!(text, "\nSuits: {}", kinds.join(", "));
             }
             if !r.fonts.is_empty() {
-                let _ = write!(text, "\n  fonts: {}", r.fonts.join(", "));
-            }
-            if let Some(manifest) = &r.manifest {
-                let _ = write!(text, "\n  Manifest: {}", serde_json::to_string(manifest)?);
-            } else if r.has_look {
-                let _ = write!(text, "\n  Manifest: none");
-            }
-            if r.has_look && r.compatibility_error.is_none() {
-                let _ = write!(text, "\n  Slots: {}", serde_json::to_string(&r.slots)?);
-                let capabilities = if r.capabilities.is_empty() {
-                    "none".to_string()
-                } else {
-                    r.capabilities.join(", ")
-                };
-                let _ = write!(text, "\n  Derived capabilities: {capabilities}");
+                let _ = write!(text, "\nFonts: {}", r.fonts.join(", "));
             }
             for note in &r.notes {
                 let _ = write!(text, "\n- {note}");
@@ -2446,20 +2523,45 @@ max = 2
 
     #[test]
     fn skills_check_reports_compatible_inputs_and_missing_capabilities() {
-        let (_temp, ctx, _) = speech_project();
-        let skill = ctx.ws.skill_dirs()[0].join("checked");
+        let (temp, ctx, _) = speech_project();
+        let source = temp.path().join("bundle");
+        let skill = source.join("wrapper/checked");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(
             skill.join("SKILL.md"),
             "---\nname: checked\ndescription: Check test\n---\n",
         )
         .unwrap();
-        let file = skill.join(look::LOOK_FILE);
+        std::fs::write(skill.join("setup.py"), "not executed").unwrap();
+        std::fs::write(skill.join("LICENSE"), "MIT").unwrap();
         std::fs::write(
-            &file,
-            "schema = 2\n[pack]\nname = 'Checked pack'\n[slots.pictures]\nkind = 'images'\n",
+            skill.join(look::LOOK_FILE),
+            r##"schema = 2
+[pack]
+name = "Checked pack"
+version = "1.0.0"
+author = "VeeCut"
+license = "MIT"
+genre = "paper"
+tags = ["kinetic", "podcast"]
+credits = "Synthetic fixture"
+requires = ["fx.blur"]
+[slots.pictures]
+kind = "images"
+hint = "Stills in spoken order"
+[motions.drift]
+keys = [{ t = 0 }]
+[templates.card]
+span = 1.0
+[[templates.card.layers]]
+type = "shape"
+kind = "rect"
+fill = "#FFFFEE"
+"##,
         )
         .unwrap();
+        skills::add(&ctx.ws, source.to_str().unwrap()).unwrap();
+        let file = ctx.ws.skill_dirs()[0].join("checked").join(look::LOOK_FILE);
         let check = || {
             skills(
                 Some(ctx.ws.root.as_path()),
@@ -2473,10 +2575,27 @@ max = 2
         let report = check();
         assert_eq!(report.json["manifest"]["name"], "Checked pack");
         assert_eq!(report.json["slots"]["pictures"]["kind"], "images");
-        assert_eq!(report.json["capabilities"], json!(["slots"]));
-        assert!(
-            report.text.contains("Slots:") && report.text.contains("Derived capabilities: slots")
+        assert_eq!(
+            report.json["capabilities"],
+            json!(["motion", "shape", "triggers", "slots"])
         );
+        for line in [
+            "Style: Checked pack 1.0.0 by VeeCut (MIT)",
+            "Genre: paper; tags: kinetic, podcast",
+            "Needs: motion, shapes, triggers, slots",
+            "Slot pictures (images): Stills in spoken order; empty: skip",
+            "Credits: Synthetic fixture",
+            "- Scripts found: setup.py. VeeCut never runs these",
+            "- Licence files: LICENSE",
+        ] {
+            assert!(
+                report.text.lines().any(|actual| actual == line),
+                "{}",
+                report.text
+            );
+        }
+        assert_eq!(report.text.matches("Scripts found:").count(), 1);
+        assert_eq!(report.text.matches("- Licence").count(), 1);
 
         std::fs::write(
             &file,

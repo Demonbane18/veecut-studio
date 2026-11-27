@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 
 use crate::ops::{self, Op};
 use crate::project::{
-    AssetKind, AssetRole, Blend, Item, ItemBody, Motion, Project, TextPreset, TrackKind, Word,
+    AssetKind, AssetRole, Blend, Item, ItemBody, Motion, Project, TextPreset, Track, TrackKind,
+    Word,
 };
 
 use super::manifest::{LookPack, contained_file, one_usize};
@@ -185,6 +186,9 @@ pub struct TriggerReport {
 }
 
 const TOKENS: &[&str] = &["word", "phrase", "sentence", "n"];
+static WORD_CORE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"[^\p{P}\s](?s:.*[^\p{P}\s])?").expect("valid word pattern")
+});
 
 // Parse the same syntax at load and apply. Substituted values are literal, never parsed again.
 fn substitute(s: &str, mut value: impl FnMut(&str, &mut String) -> Result<()>) -> Result<String> {
@@ -894,7 +898,10 @@ impl Tokens<'_, '_> {
                 }
                 "word" => {
                     if let Some(i) = self.word {
-                        out.push_str(&self.speech.words[i].word.text);
+                        let text = &self.speech.words[i].word.text;
+                        if let Some(core) = WORD_CORE.find(text) {
+                            out.push_str(core.as_str());
+                        }
                     }
                 }
                 "phrase" | "sentence" => {
@@ -1255,6 +1262,26 @@ pub(super) fn ensure_track(
         .find(|t| t.kind == kind && (t.name == name || t.id == name))
     {
         return Ok(track.id.clone());
+    }
+    if kind == TrackKind::Overlay
+        && !name.is_empty()
+        && !name.starts_with("look-")
+        && scratch.track(name).is_none()
+        && scratch.asset(name).is_none()
+        && scratch.item(name).is_none()
+    {
+        let track = Track {
+            id: name.into(),
+            kind,
+            name: name.into(),
+            muted: false,
+            hidden: false,
+            items: Vec::new(),
+        };
+        let op = set("/tracks/-", &track)?;
+        ops::apply(scratch, &op)?;
+        ops.push(op);
+        return Ok(track.id);
     }
     let op = Op::AddTrack {
         kind,

@@ -1183,6 +1183,13 @@ text = "HP"
             apply(&workspace, &mut project, tmp.path(), &dir)
                 .unwrap_or_else(|err| panic!("{}: {err:#}", dir.display()));
             assert!(generated(&project).all(|i| i.end() <= end + 1e-9));
+            if dir.ends_with("archive-cutout") {
+                for name in ["cards", "stamps"] {
+                    let track = project.track(name).expect("named template track");
+                    assert_eq!(track.name, name);
+                    assert!(!track.items.is_empty());
+                }
+            }
             let first = project.clone();
             apply(&workspace, &mut project, tmp.path(), &dir).unwrap();
             assert_eq!(project, first, "reapply changed {}", dir.display());
@@ -1265,7 +1272,7 @@ text = "HP"
             };
             assert_eq!(
                 t.text,
-                ["Index: Moon (1)", "Index: 2026. (2)", "Index: again (3)"][i]
+                ["Index: Moon (1)", "Index: 2026 (2)", "Index: again (3)"][i]
             );
             assert_eq!(t.style.color, Some(Color::rgb(0xCC, 0x44, 0x22)));
         }
@@ -1275,6 +1282,46 @@ text = "HP"
         assert_eq!(style.slots["pictures"], ["pic-a", "pic-b"]);
         workspace.save_project(tmp.path(), &project).unwrap();
         assert_eq!(workspace.undo(tmp.path()).unwrap(), initial);
+    }
+
+    #[test]
+    fn word_tokens_trim_edges_without_changing_phrase_or_sentence_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pack(
+            tmp.path(),
+            r#"
+schema = 2
+[templates.words]
+span = "word"
+[[templates.words.layers]]
+type = "text"
+text = "{word} | {phrase} | {sentence}"
+[[triggers]]
+on = "word"
+words = ["don't", "180-ton"]
+template = "words"
+"#,
+        );
+        let mut project = synthetic_speech();
+        let ItemBody::Caption(caption) = &mut project.item_mut("cap-1").unwrap().body else {
+            panic!("expected a caption");
+        };
+        caption.words[0].text = "“Don't,”".into();
+        caption.words[1].text = "(180-ton).".into();
+        apply(&ws(tmp.path()), &mut project, tmp.path(), tmp.path()).unwrap();
+        let text: Vec<_> = generated(&project)
+            .filter_map(|item| match &item.body {
+                ItemBody::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "Don't | “Don't,” (180-ton). | Moon rose “Don't,” (180-ton).",
+                "180-ton | “Don't,” (180-ton). | Moon rose “Don't,” (180-ton).",
+            ]
+        );
     }
 
     #[test]

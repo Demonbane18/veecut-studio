@@ -647,7 +647,10 @@ pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>> {
         if origin == Origin::BuiltIn {
             license_note(&mut notes, Some("MIT (VeeCut)"));
         } else if let Some(repo) = locked {
-            license_note(&mut notes, repo.license.as_deref());
+            // Local and archive installs record licence file paths, not a GitHub SPDX id.
+            if repo.source.is_none() {
+                license_note(&mut notes, repo.license.as_deref());
+            }
             for note in &repo.notes {
                 // Fresh scans use paths relative to this skill, not the imported archive root.
                 if !note.starts_with("Scripts found:")

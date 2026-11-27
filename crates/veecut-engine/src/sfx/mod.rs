@@ -23,7 +23,7 @@ use crate::qa;
 use crate::workspace::{Workspace, relative};
 
 /// Bump when any sound changes: the kit then regenerates into a new folder.
-pub const KIT_VERSION: u32 = 2;
+pub const KIT_VERSION: u32 = 3;
 /// Sample peak of every kit file, in dBFS.
 pub const PEAK_DB: f32 = -3.0;
 /// How long after its cue a sound's hit lands, in seconds.
@@ -68,6 +68,20 @@ pub enum Sound {
     Coin,
     /// 45 ms square pip for a text pop.
     Blip,
+    /// 0.22 s upward pitch glide.
+    TonalPop,
+    /// 1.3 s bright, gently pulsing accent.
+    Shimmer,
+    /// 24 s seamless wind and distant insects.
+    ForestNight,
+    /// 0.35 s low heartbeat pulse.
+    HeartThud,
+    /// 1.8 s close creature inhale.
+    BreathIn,
+    /// 2.4 s close creature exhale.
+    BreathOut,
+    /// 0.3 s dry twig crack.
+    TwigSnap,
 }
 
 impl Sound {
@@ -88,6 +102,13 @@ impl Sound {
             Sound::Chiptune => "a loopable arcade music bed under the whole video",
             Sound::Coin => "a reward, a counter step, a text landing in an arcade look",
             Sound::Blip => "a small text pop or cut in an arcade look",
+            Sound::TonalPop => "a card or title popping into view",
+            Sound::Shimmer => "a word or detail catching the eye",
+            Sound::ForestNight => "a loopable night forest with wind and distant insects",
+            Sound::HeartThud => "a low heartbeat in a quiet stretch",
+            Sound::BreathIn => "a creature drawing breath close by",
+            Sound::BreathOut => "a creature breathing out close by",
+            Sound::TwigSnap => "a twig breaking out of sight",
         }
     }
 
@@ -105,6 +126,12 @@ impl Sound {
             Sound::Blip => -6.0,
             Sound::SubBoom => -15.0,
             Sound::SubTone => -18.0,
+            Sound::TonalPop => -12.0,
+            Sound::Shimmer => -24.0,
+            Sound::ForestNight => -24.0,
+            Sound::HeartThud => -15.0,
+            Sound::BreathIn | Sound::BreathOut => -16.0,
+            Sound::TwigSnap => -11.0,
         }
     }
 
@@ -120,7 +147,7 @@ pub struct KitSound {
     pub name: String,
     pub sound: Sound,
     pub path: PathBuf,
-    /// Seconds from the start of the file to its hit (its loudest sample).
+    /// Seconds from the start to its hit (loudest sample for cues, zero for loops).
     pub transient: f64,
     /// Seconds.
     pub duration: f64,
@@ -153,7 +180,7 @@ pub fn regenerate(ws: &Workspace) -> Result<Vec<KitSound>> {
 }
 
 /// The synthesized kit with each sound's loudness, made once per process: synthesis is
-/// deterministic and the 27 s chiptune loop is not free.
+/// deterministic and the chiptune and forest loops are not free.
 static SYNTHESIZED: LazyLock<Vec<(synth::Made, f32)>> = LazyLock::new(|| {
     synth::all(PEAK_DB)
         .into_iter()
@@ -482,17 +509,37 @@ mod tests {
                 .map(|k| std::fs::read(&k.path).unwrap())
                 .collect()
         };
-        let first = read(&kit(&ws).unwrap());
-        let again = read(&regenerate(&ws).unwrap());
-        assert_eq!(first.len(), 17);
-        assert!(first == again, "regenerating changed the kit");
-        let names: Vec<String> = kit(&ws).unwrap().into_iter().map(|k| k.name).collect();
-        assert!(names.contains(&"click-4".to_string()) && names.contains(&"outro".to_string()));
+        let entries = kit(&ws).unwrap();
+        let first = read(&entries);
+        assert!(
+            first == read(&regenerate(&ws).unwrap()),
+            "regenerating changed the kit"
+        );
+        assert_eq!(entries.len(), 24);
+        for (m, (entry, bytes)) in synth::all(PEAK_DB)
+            .into_iter()
+            .zip(entries.iter().zip(first))
+        {
+            assert_eq!(m.name, entry.name);
+            assert!(synth::wav(&m.samples).unwrap() == bytes, "{}", m.name);
+        }
+        for slug in [
+            "tonal_pop",
+            "shimmer",
+            "forest_night",
+            "heart_thud",
+            "breath_in",
+            "breath_out",
+            "twig_snap",
+        ] {
+            let sound = serde_json::from_value::<Sound>(json!(slug)).unwrap();
+            assert!(entries.iter().any(|k| k.name == slug && k.sound == sound));
+        }
     }
 
     #[test]
     fn every_sound_peaks_at_its_declared_hit() {
-        for m in synth::all(PEAK_DB) {
+        for (m, _) in SYNTHESIZED.iter() {
             let (at, peak) = m
                 .samples
                 .iter()
@@ -501,48 +548,57 @@ mod tests {
                     if s.abs() > bv { (i, s.abs()) } else { (bi, bv) }
                 });
             let measured = at as f64 / synth::RATE as f64;
-            // A loop has no single loudest moment: its declared hit is the downbeat.
-            if m.sound == Sound::Chiptune {
+            // Beds are cued from their start rather than the loudest sample.
+            if matches!(m.sound, Sound::Chiptune | Sound::ForestNight) {
                 assert_eq!(m.transient, 0.0);
-                assert!((20.0 * peak.log10() - PEAK_DB).abs() < 0.01);
-                assert!(m.samples[0].abs() < 1e-3 && m.samples.last().unwrap().abs() < 1e-3);
-                continue;
+            } else {
+                assert!(
+                    (measured - m.transient).abs() <= 0.002,
+                    "{}: loudest sample at {measured:.4}s, declared {:.4}s",
+                    m.name,
+                    m.transient
+                );
             }
-            assert!(
-                (measured - m.transient).abs() <= 0.002,
-                "{}: loudest sample at {measured:.4}s, declared {:.4}s",
-                m.name,
-                m.transient
-            );
             assert!((20.0 * peak.log10() - PEAK_DB).abs() < 0.01, "{}", m.name);
-            assert!(m.samples[0].abs() < 1e-3 && m.samples.last().unwrap().abs() < 1e-3);
+            if m.sound != Sound::ForestNight {
+                assert!(m.samples[0].abs() < 1e-3 && m.samples.last().unwrap().abs() < 1e-3);
+            }
         }
     }
 
-    fn made(sound: Sound) -> Vec<f32> {
-        synth::all(PEAK_DB)
-            .into_iter()
-            .find(|m| m.sound == sound)
+    fn samples(sound: Sound) -> &'static [f32] {
+        &SYNTHESIZED
+            .iter()
+            .find(|(m, _)| m.sound == sound)
             .unwrap()
+            .0
             .samples
     }
 
-    /// Frequency of the strongest bin of `x` (DC excluded), in Hz.
-    fn peak_hz(x: &[f32]) -> f64 {
+    fn spectral_power(x: &[f32]) -> impl Iterator<Item = (f64, f32)> {
         let fft = realfft::RealFftPlanner::<f32>::new().plan_fft_forward(x.len());
         let mut input = x.to_vec();
         let mut spectrum = fft.make_output_vec();
         fft.process(&mut input, &mut spectrum).unwrap();
-        let bin = (1..spectrum.len())
-            .max_by(|&a, &b| spectrum[a].norm().total_cmp(&spectrum[b].norm()))
-            .unwrap();
-        bin as f64 * synth::RATE as f64 / x.len() as f64
+        let hz_per_bin = synth::RATE as f64 / x.len() as f64;
+        spectrum
+            .into_iter()
+            .enumerate()
+            .skip(1)
+            .map(move |(bin, s)| (bin as f64 * hz_per_bin, s.norm_sqr()))
+    }
+
+    /// Frequency of the strongest bin of `x`, excluding DC.
+    fn peak_hz(x: &[f32]) -> f64 {
+        spectral_power(x)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap()
+            .0
     }
 
     #[test]
     fn chiptune_is_a_seamless_sixteen_bar_loop_at_140_bpm() {
-        let x = made(Sound::Chiptune);
-        assert!(x == made(Sound::Chiptune), "the loop is not deterministic");
+        let x = samples(Sound::Chiptune);
         let bars = x.len() as f64 / synth::RATE as f64 / (4.0 * 60.0 / 140.0);
         assert!((bars - 16.0).abs() < 1e-4, "{bars} bars");
         // Wrapping end to start must not click: both ends sit at zero, and so does the step.
@@ -556,6 +612,61 @@ mod tests {
         }
         let peak = x.iter().fold(0.0f32, |p, s| p.max(s.abs()));
         assert!((20.0 * peak.log10() - PEAK_DB).abs() < 0.01);
+    }
+
+    #[test]
+    fn forest_night_wraps_without_a_click_or_gap() {
+        let x = samples(Sound::ForestNight);
+        let rate = synth::RATE as usize;
+        assert!((20 * rate..=30 * rate).contains(&x.len()));
+        let window = rate / 20;
+        let head = &x[..window];
+        let tail = &x[x.len() - window..];
+        let energy = |samples: &[f32]| samples.iter().map(|s| s * s).sum::<f32>();
+        let head_energy = energy(head);
+        let tail_energy = energy(tail);
+        assert!(head_energy > window as f32 * 0.01f32.powi(2));
+        assert!((0.5..=2.0).contains(&(tail_energy / head_energy)));
+        let nearby_steps = head
+            .windows(2)
+            .chain(tail.windows(2))
+            .map(|pair| (pair[1] - pair[0]).powi(2))
+            .sum::<f32>();
+        let rms_step = (nearby_steps / (2 * (window - 1)) as f32).sqrt();
+        let seam = (head[0] - tail[window - 1]).abs();
+        assert!(
+            seam < 4.0 * rms_step,
+            "seam step {seam}, nearby RMS {rms_step}"
+        );
+    }
+
+    #[test]
+    fn heart_thud_has_most_of_its_energy_below_160_hz() {
+        let (low, high) = spectral_power(samples(Sound::HeartThud)).fold(
+            (0.0, 0.0),
+            |(low, high), (hz, power)| {
+                if hz < 160.0 {
+                    (low + power, high)
+                } else {
+                    (low, high + power)
+                }
+            },
+        );
+        assert!(
+            low > 9.0 * high,
+            "low-band energy {low}, high-band energy {high}"
+        );
+    }
+
+    #[test]
+    fn shimmer_is_bright() {
+        let peak = peak_hz(samples(Sound::Shimmer));
+        assert!(peak > 2500.0, "shimmer's strongest frequency is {peak} Hz");
+    }
+
+    #[test]
+    fn twig_snap_is_short() {
+        assert!(samples(Sound::TwigSnap).len() as f64 / (synth::RATE as f64) < 0.4);
     }
 
     #[test]
@@ -579,8 +690,7 @@ mod tests {
 
     #[test]
     fn coin_steps_up_in_pitch_and_blip_is_a_short_pip() {
-        let coin = made(Sound::Coin);
-        assert!(coin == made(Sound::Coin) && made(Sound::Blip) == made(Sound::Blip));
+        let coin = samples(Sound::Coin);
         let rate = synth::RATE as f64;
         assert!((coin.len() as f64 / rate - 0.25).abs() < 0.01);
         let at = |s: f64| (s * rate) as usize;
@@ -589,7 +699,7 @@ mod tests {
         assert!((early - 988.0).abs() < 40.0, "first blip at {early} Hz");
         assert!((late - 1319.0).abs() < 40.0, "second blip at {late} Hz");
         assert!(late > early * 1.25);
-        let blip = made(Sound::Blip);
+        let blip = samples(Sound::Blip);
         assert!(blip.len() as f64 / rate < 0.08, "{} samples", blip.len());
     }
 

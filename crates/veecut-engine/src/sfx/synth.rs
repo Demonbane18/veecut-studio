@@ -1,9 +1,8 @@
 //! The kit's sound designs, written for VeeCut. Each sound is built from seeded noise, sines,
-//! envelopes and biquad filters, so the same code always produces the same samples. Every sound
-//! has a marked hit: its loudest sample sits at the declared `transient`, so placement can line
-//! the hit up with a cut to the sample.
+//! envelopes and biquad filters, so the same code always produces the same samples. A cue's
+//! loudest sample sits at its declared `transient`; looped beds use their start instead.
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 use std::io::Cursor;
 
 use anyhow::{Context, Result};
@@ -40,6 +39,13 @@ pub fn all(peak_db: f32) -> Vec<Made> {
         chiptune(),
         coin(),
         blip(),
+        tonal_pop(),
+        shimmer(),
+        forest_night(),
+        heart_thud(),
+        creature_breath(true),
+        creature_breath(false),
+        twig_snap(),
     ]);
     let target = 10f64.powf(peak_db as f64 / 20.0);
     for m in &mut out {
@@ -155,6 +161,12 @@ impl Biquad {
         };
         f.tune(pass, freq, q);
         f
+    }
+
+    /// Band-pass with approximate lower and upper half-power frequencies.
+    fn band(lo: f64, hi: f64) -> Self {
+        let center = (lo * hi).sqrt();
+        Self::new(Pass::Band, center, center / (hi - lo))
     }
 
     /// New coefficients, same state, so a sweep stays smooth.
@@ -798,4 +810,162 @@ fn blip() -> Made {
         })
         .collect();
     made("blip", Sound::Blip, T, x, 0.008)
+}
+
+// Graphite and Eyeshine recipes adapted from Final Phase's MIT-licensed mix.py and
+// make_audio.py. See LICENSE-Final-Phase.txt for the original notice.
+
+/// Generate a one-shot with a clean release and measure where its hit actually lands.
+fn recipe(
+    name: &str,
+    sound: Sound,
+    secs: f64,
+    fade: f64,
+    mut signal: impl FnMut(f64) -> f64,
+) -> Made {
+    let n = (secs * SR).round() as usize;
+    let mut at = 0;
+    let mut peak = 0.0f32;
+    let release = (fade * SR).round() as usize;
+    let release_start = n - release;
+    let samples = (0..n)
+        .map(|i| {
+            let mut s = signal(i as f64 / SR) as f32;
+            if i >= release_start {
+                let u = (i - release_start + 1) as f64 / release as f64;
+                s *= (0.5 + 0.5 * (PI * u).cos()) as f32;
+            }
+            let magnitude = s.abs();
+            if magnitude > peak {
+                at = i;
+                peak = magnitude;
+            }
+            s
+        })
+        .collect();
+    Made {
+        name: name.into(),
+        sound,
+        transient: at as f64 / SR,
+        samples,
+    }
+}
+
+fn tonal_pop() -> Made {
+    let mut phase = 0.0;
+    recipe("tonal_pop", Sound::TonalPop, 0.22, 0.025, |t| {
+        phase += TAU * (760.0 - 340.0 * (-t / 0.025).exp()) / SR;
+        let envelope = (1.0 - (-t / 0.002).exp()) * (-t / 0.06).exp();
+        envelope * (phase.sin() + 0.35 * (2.0 * phase).sin() + 0.12 * (3.0 * phase).sin())
+    })
+}
+
+fn shimmer() -> Made {
+    const LEN: f64 = 1.3;
+    let mut rng = Rng(7);
+    let partials = [(3520.0, 1.0), (5280.0, 0.6), (7040.0, 0.35), (2640.0, 0.4)]
+        .map(|(hz, amplitude)| (TAU * hz, amplitude, 3.0 * (1.0 + rng.next())));
+    recipe("shimmer", Sound::Shimmer, LEN, 0.10, |t| {
+        let envelope = (t / 0.05).min(1.0) * (-t / (LEN * 0.45)).exp();
+        let tremolo = 0.75 + 0.25 * (TAU * 9.0 * t).sin();
+        envelope
+            * tremolo
+            * partials
+                .iter()
+                .map(|&(omega, amplitude, phase)| amplitude * (omega * t + phase).sin())
+                .sum::<f64>()
+    })
+}
+
+fn forest_night() -> Made {
+    const CHIRPS: [(f64, f64, f64); 3] =
+        [(3900.0, 2.6, 0.0), (4300.0, 3.1, 1.3), (3600.0, 2.2, 2.1)];
+    let mut rng = Rng(23);
+    // Low-centered band noise with a rolled-off top approximates the original pink wind.
+    let mut wind = Biquad::band(160.0, 1300.0);
+    let mut wind_air = Biquad::new(Pass::Low, 2000.0, 0.707);
+    let mut chirp_gates = [Biquad::new(Pass::Low, 60.0, 0.707); 3];
+    let mut distance = Biquad::new(Pass::Low, 5200.0, 0.707);
+    let mut sample = |i: usize| {
+        let t = TAU * i as f64 / SR;
+        let gust = 0.55 + 0.45 * (0.05 * t + 1.7).sin() * (0.019 * t + 0.4).sin();
+        let air = gust * wind_air.run(wind.run(rng.next()));
+        let flutter = (0.5 + 0.5 * (34.0 * t).sin()).powi(4);
+        let mut insects = 0.0;
+        for (k, (gate, (hz, rate, phase))) in chirp_gates.iter_mut().zip(CHIRPS).enumerate() {
+            let on = if (rate * t + phase).sin() > 0.55 {
+                1.0
+            } else {
+                0.0
+            };
+            let drift = 0.7 + 0.3 * (0.07 * t + k as f64).sin();
+            insects += (hz * t).sin() * gate.run(on) * drift;
+        }
+        (air + 0.035 * distance.run(insects * flutter)) as f32
+    };
+    let n = 24 * RATE as usize;
+    let mut samples: Vec<_> = (0..n).map(&mut sample).collect();
+    // Continue all filters and oscillators past the cut, then crossfade that continuation
+    // into the head. The wrap joins adjacent samples, without fading the bed to silence.
+    let overlap = RATE as usize;
+    for (i, s) in samples[..overlap].iter_mut().enumerate() {
+        let (head, tail) = (std::f32::consts::FRAC_PI_2 * i as f32 / overlap as f32).sin_cos();
+        *s = *s * head + sample(n + i) * tail;
+    }
+    Made {
+        name: "forest_night".into(),
+        sound: Sound::ForestNight,
+        transient: 0.0,
+        samples,
+    }
+}
+
+fn heart_thud() -> Made {
+    let mut low = Biquad::new(Pass::Low, 160.0, 0.707);
+    recipe("heart_thud", Sound::HeartThud, 0.35, 0.04, |t| {
+        let pulse = (TAU * (50.0 + 25.0 * (-30.0 * t).exp()) * t).sin();
+        let body = 0.14 * (TAU * 110.0 * t).sin();
+        low.run((pulse + body) * (-14.0 * t).exp())
+    })
+}
+
+fn creature_breath(inhale: bool) -> Made {
+    let (name, sound, len, shape, seed) = if inhale {
+        ("breath_in", Sound::BreathIn, 1.8, 1.2, 23)
+    } else {
+        ("breath_out", Sound::BreathOut, 2.4, 0.8, 24)
+    };
+    let mut rng = Rng(seed);
+    let mut chest = Biquad::band(90.0, 420.0);
+    let mut throat = Biquad::band(500.0, 1100.0);
+    let mut air = Biquad::band(1300.0, 2400.0);
+    let mut low = Biquad::new(Pass::Low, 2600.0, 0.707);
+    recipe(name, sound, len, 0.025, |t| {
+        let u = TAU * t;
+        let rough = 0.75 + 0.25 * (21.0 * u).sin().signum();
+        let noise = rng.next();
+        let breath = chest.run(noise) + 0.35 * throat.run(noise) + 0.08 * air.run(noise);
+        let rasp = ((38.0 + 4.0 * (0.6 * u).sin()) * u).sin() * rough;
+        let envelope = (PI * t / len).sin().powf(shape);
+        low.run((breath + 0.35 * rasp) * rough * envelope)
+    })
+}
+
+fn twig_snap() -> Made {
+    let mut bursts = [(0, 1.0), (13, 0.6), (34, 0.5), (61, 0.3), (90, 0.15)]
+        .map(|(ms, gain)| (ms as f64 / 1000.0, gain, Rng(23 + ms)));
+    let mut crack = Biquad::band(700.0, 5000.0);
+    let mut high = Biquad::new(Pass::High, 400.0, 0.707);
+    let mut low = Biquad::new(Pass::Low, 5000.0, 0.707);
+    recipe("twig_snap", Sound::TwigSnap, 0.3, 0.015, |t| {
+        let mut noise = 0.0;
+        for (start, gain, rng) in &mut bursts {
+            let elapsed = t - *start;
+            if (0.0..0.025).contains(&elapsed) {
+                let attack = (elapsed / 0.0005).min(1.0);
+                noise += *gain * attack * rng.next() * (-elapsed / 0.004).exp();
+            }
+        }
+        low.run(high.run(crack.run(noise)))
+    })
 }

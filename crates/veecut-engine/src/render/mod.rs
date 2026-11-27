@@ -6,6 +6,7 @@ mod compose;
 mod decode;
 mod fx;
 mod grade;
+pub(crate) mod layer;
 pub mod math;
 
 use std::io::Write;

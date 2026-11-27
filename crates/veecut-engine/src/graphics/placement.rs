@@ -9,7 +9,8 @@ use serde::Serialize;
 use super::raster::{self, Layout, Spec};
 use super::timing::{active_caption, page_span, pop_peak};
 use super::{
-    Graphics, Preset, caption_position, fraction, layer_box, requested_y, safe_area, text_place,
+    Graphics, Preset, caption_position, fraction, item_transform, layer_box, layer_frame,
+    normalized, requested_y, safe_area, text_place, transformed_region,
 };
 use crate::ops::Op;
 use crate::project::{
@@ -17,6 +18,7 @@ use crate::project::{
     Point, Project, Rect, TextPreset, Track, TrackKind, Zoom,
 };
 use crate::render::canvas_rect;
+use crate::render::math::pose_at;
 
 /// A face detection speaks for this many source seconds on each side of it.
 const HOLD: f64 = 1.0;
@@ -405,7 +407,7 @@ impl DraftPage<'_> {
                     w,
                     h,
                     caption_position(mode, anchor, g, safe, h),
-                    safe,
+                    Some(safe),
                     pop,
                 )
             })
@@ -422,10 +424,56 @@ impl DraftPage<'_> {
     }
 }
 
+fn keyed_text_boxes(
+    item: &Item,
+    frame: Rect,
+    canvas: (u32, u32),
+    (a, b): (f64, f64),
+    fps: f64,
+    f: &mut dyn FnMut(Rect),
+) {
+    let Some(motion) = &item.motion else {
+        return;
+    };
+    let a = a.max(item.start);
+    let b = b.min(item.end()).max(a);
+    let absolute = |key: &crate::project::Key| item.start + key.time(item.duration);
+    // A held pose needs only one box before the first key or after the last key.
+    let start = motion
+        .keys
+        .first()
+        .map_or(a, |key| absolute(key).clamp(a, b));
+    let end = motion
+        .keys
+        .last()
+        .map_or(a, |key| absolute(key).clamp(start, b));
+    let mut previous = None;
+    let mut visit = |t| {
+        let pose = pose_at(item, t - item.start);
+        if pose.opacity > 0.0
+            && pose.reveal > 0.0
+            && let Some(region) =
+                transformed_region(frame, item_transform(frame, canvas, item, pose.into()))
+        {
+            let rect = normalized(region, canvas);
+            if previous != Some(rect) {
+                f(rect);
+                previous = Some(rect);
+            }
+        }
+    };
+    visit(start);
+    if end > start {
+        for frame_index in (start * fps).ceil() as u64..(end * fps).ceil() as u64 {
+            visit(frame_index as f64 / fps);
+        }
+        visit(end);
+    }
+}
+
 impl Graphics {
-    /// Calls `f` with the largest box (fractions of the canvas) of every text item on screen
-    /// between timeline seconds `a` and `b`: the box `draw` fills, grown for a pop-in's overshoot
-    /// and for the travel of a slide.
+    /// Calls `f` with the text boxes to avoid between timeline seconds `a` and `b`.
+    /// Legacy animations use a padded box; keyed items use their transformed screen bounds.
     #[allow(clippy::too_many_arguments)]
     fn text_boxes(
         &mut self,
@@ -449,7 +497,18 @@ impl Graphics {
                     continue;
                 }
                 if text.preset == TextPreset::Meter {
-                    f(super::meter_box(text, safe));
+                    let bounds = super::meter_box(text, safe);
+                    if item.motion.is_some() {
+                        let frame = Rect {
+                            x: bounds.x * w as f32,
+                            y: bounds.y * h as f32,
+                            w: bounds.w * w as f32,
+                            h: bounds.h * h as f32,
+                        };
+                        keyed_text_boxes(item, frame, (w, h), (a, b), project.canvas.fps, f);
+                    } else {
+                        f(bounds);
+                    }
                     continue;
                 }
                 if text.text.trim().is_empty() {
@@ -460,6 +519,12 @@ impl Graphics {
                     continue;
                 };
                 let (position, bounds) = text_place(text, &defaults, safe);
+                if item.motion.is_some() {
+                    let (frame, _) =
+                        layer_frame((layer.width, layer.height), (w, h), position, bounds, 1.0);
+                    keyed_text_boxes(item, frame, (w, h), (a, b), project.canvas.fps, f);
+                    continue;
+                }
                 let anims = if text.preset == TextPreset::Plain {
                     [Anim::None; 2]
                 } else {

@@ -118,6 +118,134 @@ fn plain_text_has_no_entrance_and_can_sit_off_canvas() {
     assert!(draw(&project, 0.0).data().iter().all(|&v| v == 0));
 }
 
+fn draw_single_text(
+    graphics: &mut Graphics,
+    project: &Project,
+    item: &Item,
+    t: f64,
+) -> image::RgbaImage {
+    let ItemBody::Text(text) = &item.body else {
+        unreachable!()
+    };
+    let mut frame = image::RgbaImage::new(640, 360);
+    graphics.draw_text_item(&mut frame, project, item, text, t, None);
+    frame
+}
+
+fn ink_size(frame: &image::RgbaImage) -> (u32, u32) {
+    let (mut left, mut top, mut right, mut bottom) = (frame.width(), frame.height(), 0, 0);
+    for (x, y, _) in frame.enumerate_pixels().filter(|(_, _, p)| p[3] > 16) {
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + 1);
+        bottom = bottom.max(y + 1);
+    }
+    (right.saturating_sub(left), bottom.saturating_sub(top))
+}
+
+#[test]
+fn plain_text_draws_only_glyphs() {
+    let mut graphics = Graphics::new();
+    let project = Project::new("plain", VideoKind::Explainer, Canvas::landscape());
+    let mut item = sample(TextPreset::Plain, "Plain");
+    let ItemBody::Text(text) = &mut item.body else {
+        unreachable!()
+    };
+    text.style.background = Some(Color::rgb(255, 0, 0));
+    text.style.stroke = Some(0.12);
+    let frame = draw_single_text(&mut graphics, &project, &item, 0.0);
+    assert!(ink_size(&frame).0 > 0);
+    assert!(
+        frame
+            .pixels()
+            .all(|p| p[0] == p[3] && p[1] == p[3] && p[2] == p[3])
+    );
+}
+
+#[test]
+fn text_tracking_widens_rendered_ink() {
+    let mut graphics = Graphics::new();
+    let project = Project::new("tracking", VideoKind::Explainer, Canvas::landscape());
+    let mut item = sample(TextPreset::Plain, "MMMMMM");
+    let base = ink_size(&draw_single_text(&mut graphics, &project, &item, 0.0));
+    let ItemBody::Text(text) = &mut item.body else {
+        unreachable!()
+    };
+    text.style.tracking = Some(0.20);
+    let tracked = ink_size(&draw_single_text(&mut graphics, &project, &item, 0.0));
+    assert!(base.0 > 0 && tracked.0 > base.0);
+}
+
+#[test]
+fn text_weight_selects_a_different_bundled_face() {
+    let mut graphics = Graphics::new();
+    let project = Project::new("weight", VideoKind::Explainer, Canvas::landscape());
+    let mut item = sample(TextPreset::Plain, "Heavy");
+    let ItemBody::Text(text) = &mut item.body else {
+        unreachable!()
+    };
+    text.style.font = Some("Montserrat".into());
+    text.style.weight = Some(700);
+    let bold = draw_single_text(&mut graphics, &project, &item, 0.0);
+    let ItemBody::Text(text) = &mut item.body else {
+        unreachable!()
+    };
+    text.style.weight = Some(900);
+    let black = draw_single_text(&mut graphics, &project, &item, 0.0);
+    assert!(ink_size(&bold).0 > 0 && ink_size(&black).0 > 0);
+    assert_ne!(bold.as_raw(), black.as_raw());
+}
+
+#[test]
+fn text_motion_rotates_rendered_ink() {
+    use crate::project::{Key, Motion};
+
+    let mut graphics = Graphics::new();
+    let project = Project::new("rotation", VideoKind::Explainer, Canvas::landscape());
+    let mut item = sample(TextPreset::Plain, "Wide line of text");
+    item.start = 1.0;
+    item.motion = Some(Motion {
+        keys: vec![
+            Key::default(),
+            Key {
+                t: 0.5,
+                rotate: 90.0,
+                ..Key::default()
+            },
+        ],
+        ..Motion::default()
+    });
+    let (w0, h0) = ink_size(&draw_single_text(&mut graphics, &project, &item, 1.0));
+    let (w1, h1) = ink_size(&draw_single_text(&mut graphics, &project, &item, 1.5));
+    assert!(w0 > h0 && h0 > 0 && h1 > w1 && w1 > 0);
+}
+
+#[test]
+fn text_motion_zero_opacity_draws_nothing() {
+    use crate::project::{Key, Motion};
+
+    let mut graphics = Graphics::new();
+    let project = Project::new("opacity", VideoKind::Explainer, Canvas::landscape());
+    let mut item = sample(TextPreset::BlackCard, "Fade out");
+    item.motion = Some(Motion {
+        keys: vec![
+            Key::default(),
+            Key {
+                t: 0.5,
+                opacity: 0.0,
+                ..Key::default()
+            },
+        ],
+        ..Motion::default()
+    });
+    assert!(ink_size(&draw_single_text(&mut graphics, &project, &item, 0.0)).0 > 0);
+    assert!(
+        draw_single_text(&mut graphics, &project, &item, 0.5)
+            .pixels()
+            .all(|p| p[3] == 0)
+    );
+}
+
 #[test]
 fn marker_band_wipes_from_zero_to_padded_text_width_in_035_seconds() {
     let mut graphics = Graphics::new();
@@ -835,6 +963,37 @@ fn captions_avoid_the_hook_box_where_it_really_is_and_hide_when_nothing_is_clear
     let placed = g.caption_placement_at(&project, at).unwrap();
     assert_eq!(placed.face, FaceFit::Hidden, "{placed:?}");
     assert_eq!(caption_report(&mut g, &project, 5).hidden, 1);
+}
+
+#[test]
+fn captions_avoid_the_position_of_keyed_text() {
+    use crate::project::{Key, Motion};
+
+    let mut project = Project::new(
+        "keyed caption obstacle",
+        VideoKind::Explainer,
+        Canvas::vertical(),
+    );
+    project.tracks[3].items.push(page("cap-1", 1.0));
+    let mut graphics = Graphics::new();
+    let free = graphics.caption_placement_at(&project, 1.3).unwrap();
+    let mut title = sample(TextPreset::Plain, "Overlay title");
+    let ItemBody::Text(text) = &mut title.body else {
+        unreachable!()
+    };
+    // The unkeyed title is off canvas; the key moves it on top of the requested caption slot.
+    text.position = Some(Point::new(0.5, -0.5));
+    title.motion = Some(Motion {
+        keys: vec![Key {
+            y: 0.5 + free.bounds.y + free.bounds.h / 2.0,
+            ..Key::default()
+        }],
+        ..Motion::default()
+    });
+    project.tracks[2].items.push(title);
+    let moved = graphics.caption_placement_at(&project, 1.3).unwrap();
+    assert_ne!(moved.slot, free.slot);
+    assert_ne!(moved.face, FaceFit::Hidden);
 }
 
 #[test]

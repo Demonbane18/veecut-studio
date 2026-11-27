@@ -132,6 +132,10 @@ impl Color {
 
     pub fn parse(s: &str) -> Result<Self> {
         let hex = s.trim().trim_start_matches('#');
+        // Byte slicing below is only safe on ASCII; anything else is not hex anyway.
+        if !hex.is_ascii() {
+            bail!("color {s:?} has a character that is not hexadecimal");
+        }
         let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16);
         let parsed = match hex.len() {
             6 => (byte(0), byte(2), byte(4), Ok(255)),
@@ -2130,6 +2134,25 @@ impl Item {
             && self.has_compositing()
         {
             bail!("item {id}: captions and audio cannot use motion, effects or blend");
+        }
+        // Only fields the compositor draws are accepted: Overlay items take all three, Text-track
+        // items take motion, Main-track clips keep their own zoom, Ken Burns and grade instead.
+        if track == TrackKind::Main && self.has_compositing() {
+            bail!(
+                "item {id}: main-track clips cannot use motion, effects or blend; put the layer on an overlay track"
+            );
+        }
+        if track == TrackKind::Text && (!self.effects.is_empty() || self.blend != Blend::Normal) {
+            bail!(
+                "item {id}: text-track items can use motion only; put effects and blend on an overlay track"
+            );
+        }
+        let mega = matches!(&self.body, ItemBody::Text(text) if text.preset == TextPreset::Mega);
+        if (mega || matches!(self.body, ItemBody::Adjust(_))) && self.blend != Blend::Normal {
+            bail!("item {id}: adjustment layers and Mega text draw with the normal blend only");
+        }
+        if mega && !self.effects.is_empty() {
+            bail!("item {id}: Mega text can use motion only");
         }
         if let Some(motion) = &self.motion {
             if motion.keys.len() > MAX_MOTION_KEYS {

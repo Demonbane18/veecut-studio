@@ -4271,8 +4271,8 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_inside_a_check_is_reported_as_a_failed_check() {
-        // `Color::parse` slices the string by byte and panics inside a multi-byte character.
+    fn a_non_hex_check_color_fails_the_check_without_panicking() {
+        // `Color::parse` once panicked inside a multi-byte character; it now returns an error.
         let before = styled();
         let r = go(
             Check::Highlight {
@@ -4282,8 +4282,7 @@ mod tests {
             &[before],
         );
         assert!(!r.pass);
-        assert_eq!(r.failure_class.as_deref(), Some("check"));
-        assert!(r.detail.contains("panic"));
+        assert!(!r.detail.contains("panic"), "{}", r.detail);
     }
 
     #[test]

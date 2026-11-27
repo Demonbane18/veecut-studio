@@ -344,7 +344,7 @@ impl DecoderPool {
     pub fn end_frame(&mut self) {
         let g = self.generation;
         if self.drop_unused {
-            self.slots.retain(|s| s.image || s.generation == g);
+            self.slots.retain(|s| s.generation == g);
         } else if self.slots.len() > 6 {
             self.slots.sort_by_key(|s| std::cmp::Reverse(s.generation));
             self.slots.truncate(6);
@@ -785,6 +785,41 @@ pub(crate) fn is_image(kind: AssetKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playing_through_stills_keeps_only_the_current_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let still = image::RgbaImage::from_pixel(2, 2, image::Rgba([60, 70, 80, 255]));
+        let mut pool = DecoderPool::new(true);
+        let mut out = Vec::new();
+        for i in 0..300 {
+            let path = dir.path().join(format!("{i}.png"));
+            still.save(&path).unwrap();
+            let req = FrameReq {
+                id: i.to_string(),
+                path,
+                image: true,
+                src_w: 2,
+                src_h: 2,
+                src_t: 0.0,
+                src_out: 1.0,
+                speed: 1.0,
+                fps: 30.0,
+                fit: Fit::Cover,
+                focus: Point::CENTER,
+                dec_w: 2,
+                dec_h: 2,
+                pad: [0; 3],
+                stretch: false,
+                optional: false,
+            };
+            pool.fill(&req, 1.0, Point::CENTER, 2, 2, &mut out).unwrap();
+            pool.end_frame();
+            assert_eq!(pool.slots.len(), 1, "decoded still {i}");
+        }
+        pool.end_frame();
+        assert!(pool.slots.is_empty());
+    }
 
     #[test]
     fn speed_filter_puts_setpts_before_fps() {

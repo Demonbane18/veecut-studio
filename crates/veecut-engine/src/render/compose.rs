@@ -3,16 +3,19 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
+use image::RgbaImage;
 use tiny_skia::{Color, Pixmap};
 
 use crate::graphics::Graphics;
 use crate::project::{
-    Asset, Clip, Item, Look, Mask, Point, Project, Rect, TrackKind, TransitionKind,
+    Asset, Blend, Clip, Item, ItemBody, Look, Mask, Point, Project, Rect, Text, TextPreset,
+    TrackKind, TransitionKind,
 };
 
 use super::decode::{self, DecoderPool, FrameReq};
 use super::fx::{self, par_rows};
 use super::grade::Treat;
+use super::layer;
 use super::math::{self, channel_curves, color_unchanged, separable};
 
 pub(crate) struct Grade {
@@ -44,6 +47,8 @@ pub(crate) struct Scratch {
     pub b: Vec<u8>,
     mask: Vec<u8>,
     work: fx::Work,
+    rgba: RgbaImage,
+    wipe: Option<tiny_skia::Mask>,
 }
 
 impl Scratch {
@@ -53,6 +58,8 @@ impl Scratch {
             b: Vec::new(),
             mask: Vec::new(),
             work: fx::Work::new(),
+            rgba: RgbaImage::default(),
+            wipe: None,
         }
     }
 }
@@ -118,13 +125,40 @@ pub(crate) fn render_at(
                 .any(|i| i.clip().is_some_and(|c| c.mask.is_some()))
         })
         .map(|(i, _)| i);
+    let fps = project.canvas.fps.max(1.0);
     for (ti, track) in overlays() {
         if behind == Some(ti) {
             gfx.draw_behind(project, f.t, &mut pixmap.as_mut());
         }
         for (i, item) in track.items.iter().enumerate() {
-            if item.contains(f.t) && item.clip().is_some() {
-                draw_overlay(&mut pixmap, &f, &track.items, i, pool, scratch)?;
+            if !item.contains(f.t) {
+                continue;
+            }
+            match &item.body {
+                ItemBody::Clip(_) => draw_overlay(&mut pixmap, &f, &track.items, i, pool, scratch)?,
+                ItemBody::Shape(shape) => layer::draw_shape(
+                    &mut pixmap,
+                    item,
+                    shape,
+                    math::pose_at(item, f.t - item.start),
+                    &mut scratch.rgba,
+                    &mut scratch.wipe,
+                    f.t,
+                    fps,
+                ),
+                ItemBody::Adjust(adjust) => layer::adjust(
+                    &mut pixmap,
+                    item,
+                    frame_px(adjust.frame, f.w, f.h),
+                    math::pose_at(item, f.t - item.start).opacity,
+                    &mut scratch.rgba,
+                    f.t,
+                    fps,
+                ),
+                ItemBody::Text(text) if text.preset != TextPreset::Mega => {
+                    draw_overlay_text(&mut pixmap, &f, gfx, item, text, &mut scratch.rgba);
+                }
+                ItemBody::Text(_) | ItemBody::Caption(_) => {}
             }
         }
     }
@@ -136,6 +170,38 @@ pub(crate) fn render_at(
     gfx.draw(project, f.t, &mut pixmap.as_mut());
     pool.end_frame();
     Ok(pixmap)
+}
+
+fn draw_overlay_text(
+    target: &mut Pixmap,
+    f: &Frame,
+    gfx: &mut Graphics,
+    item: &Item,
+    text: &Text,
+    rgba: &mut RgbaImage,
+) {
+    let pose = item
+        .motion
+        .as_ref()
+        .map(|_| math::pose_at(item, f.t - item.start));
+    if pose.is_some_and(|p| p.opacity == 0.0 || p.reveal == 0.0) {
+        return;
+    }
+    if item.blend == Blend::Normal && !item.effects.iter().any(|effect| effect.amount > 0.0) {
+        gfx.draw_text_item_in(&mut target.as_mut(), f.project, item, text, f.t, pose);
+        return;
+    }
+    layer::prepare(rgba, f.w, f.h);
+    rgba.fill(0);
+    gfx.draw_text_item(rgba, f.project, item, text, f.t, pose);
+    layer::effects_on_premultiplied(rgba, item, f.h, f.t, f.project.canvas.fps.max(1.0));
+    layer::composite(
+        target,
+        rgba,
+        tiny_skia::Transform::identity(),
+        1.0,
+        item.blend,
+    );
 }
 
 fn draw_main(
@@ -159,7 +225,9 @@ fn draw_main(
     let in_w = math::crossfade_incoming(f.t, last.start, overlap);
     let out_gain = fade_gain(first, out_clip, f.t) * opacity(out_clip) * (1.0 - in_w);
     let in_gain = fade_gain(last, in_clip, f.t) * opacity(in_clip) * in_w;
-    let Scratch { a, b, mask, work } = s;
+    let Scratch {
+        a, b, mask, work, ..
+    } = s;
     let full = (f.w, f.h);
     layer(
         f, first, out_clip, f.t, 1.0, full, full, pool, a, mask, work,
@@ -181,7 +249,9 @@ fn draw_main_clip(
     let clip = item.clip().expect("visible main items are clips");
     let enter = entering(item, clip, f.t);
     let whip = whip_out(items, i, f.t);
-    let Scratch { a, b, mask, work } = s;
+    let Scratch {
+        a, b, mask, work, ..
+    } = s;
     if matches!(enter, Some((TransitionKind::Tiles, _))) && i > 0 {
         // The previous picture, held on its last frame, shows in the panes not yet switched.
         let prev = &items[i - 1];
@@ -217,8 +287,15 @@ fn draw_overlay(
     if w < 1 || h < 1 {
         return Ok(());
     }
+    let custom = item.motion.is_some() || !item.effects.is_empty() || item.blend != Blend::Normal;
+    let pose = custom.then(|| math::pose_at(item, f.t - item.start));
+    if pose.is_some_and(|p| p.opacity == 0.0 || p.reveal == 0.0) {
+        return Ok(());
+    }
     let whip = whip_out(items, i, f.t);
-    let Scratch { a, b, mask, work } = s;
+    let Scratch {
+        a, b, mask, work, ..
+    } = s;
     let mut alpha = clip_layer(f, item, clip, whip, w, h, pool, a, b, mask, work)?;
     let enter = entering(item, clip, f.t);
     let gain = layer_transition(f, item, a, w, h, &mut alpha, enter, true, work)?
@@ -226,7 +303,25 @@ fn draw_overlay(
         * opacity(clip);
     if gain > 0.001 {
         let radius = clip.radius * f.w as f32;
-        blit(pixmap.data_mut(), f.w, f.h, a, w, h, x, y, gain, radius);
+        if let Some(pose) = pose {
+            let mut img = RgbaImage::from_raw(w, h, std::mem::take(a))
+                .expect("decoded pixels match the overlay frame");
+            layer::draw_clip(
+                pixmap,
+                item,
+                &mut img,
+                (x, y),
+                gain,
+                radius,
+                alpha,
+                f.t,
+                f.project.canvas.fps.max(1.0),
+                pose,
+            );
+            *a = img.into_raw();
+        } else {
+            blit(pixmap.data_mut(), f.w, f.h, a, w, h, x, y, gain, radius);
+        }
     }
     Ok(())
 }
@@ -645,7 +740,7 @@ fn blit(
     });
 }
 
-fn corner_coverage(x: u32, y: u32, w: u32, h: u32, radius: f32) -> f32 {
+pub(super) fn corner_coverage(x: u32, y: u32, w: u32, h: u32, radius: f32) -> f32 {
     let px = x as f32 + 0.5;
     let py = y as f32 + 0.5;
     let cx = if px < radius {
@@ -738,26 +833,183 @@ fn apply_grade(data: &mut [u8], width: u32, height: u32, grade: &Grade) {
 mod tests {
     use super::*;
     use crate::media;
-    use crate::project::{AssetKind, AssetRole, Canvas, ItemBody, KenBurns, VideoKind, Zoom};
+    use crate::project::{AssetKind, AssetRole, Canvas, KenBurns, VideoKind, Zoom};
+
+    fn layers(src: &str) -> Project {
+        let mut canvas = Canvas::new(96, 96);
+        canvas.background = crate::project::Color::BLACK;
+        let mut p = Project::new("layers", VideoKind::Explainer, canvas);
+        let ops = crate::ops::parse_ops(src).unwrap();
+        crate::ops::apply_all(&mut p, &ops).unwrap();
+        p
+    }
+
+    fn rgb(frame: &Pixmap, x: u32, y: u32) -> [u8; 3] {
+        let p = frame.pixel(x, y).unwrap();
+        [p.red(), p.green(), p.blue()]
+    }
 
     #[test]
-    fn new_layer_bodies_are_ignored_until_compositing_support_lands() {
-        use crate::ops;
-        let mut project = Project::new("layers", VideoKind::Explainer, Canvas::vertical());
-        let dir = tempfile::tempdir().unwrap();
-        let render = |p: &Project| super::super::render_frame(p, dir.path(), 0.0, 90, 160).unwrap();
-        let before = render(&project);
-        let ops = ops::parse_ops(
+    fn rotated_rect_exposes_its_old_corner_and_step_key_holds() {
+        let p = layers(
             r##"[
-            {"op":"add_item","track":"broll","item":{"id":"s","start":0,"duration":1,
-                "type":"shape","kind":"rect","fill":{"color":"#FFFFFF"},"blend":"add"}},
-            {"op":"add_item","track":"broll","item":{"id":"a","start":0,"duration":1,
-                "type":"adjust","effects":[{"fx":"tone","color":"#FF0000"}]}}
+            {"op":"add_item","track":"broll","item":{"id":"r","start":0,"duration":2,
+                "type":"shape","kind":"rect","fill":{"color":"#FFFFFF"},
+                "frame":{"x":0.25,"y":0.25,"w":0.5,"h":0.5},
+                "motion":{"keys":[{"t":0},{"t":1,"rotate":45,"ease":"step"}]}}}
         ]"##,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let render = |t| super::super::render_frame(&p, dir.path(), t, 96, 96).unwrap();
+        let held = render(0.75);
+        assert_eq!(render(0.0).data(), held.data());
+        assert_eq!(rgb(&held, 27, 27), [255; 3]);
+        let turned = render(1.0);
+        assert_eq!(rgb(&turned, 27, 27), [0; 3]);
+        assert_eq!(rgb(&turned, 47, 47), [255; 3]);
+    }
+
+    #[test]
+    fn rounded_rect_wipes_its_gradient_and_ellipse_traces_its_stroke() {
+        let p = layers(
+            r##"[
+            {"op":"add_item","track":"broll","item":{"id":"card","start":0,"duration":1,
+                "type":"shape","kind":"rect","radius":0.12,
+                "frame":{"x":0.125,"y":0.125,"w":0.75,"h":0.35},
+                "fill":{"gradient":{"from":"#FF0000","to":"#0000FF"}},
+                "motion":{"keys":[{"t":0,"reveal":0.8}]}}},
+            {"op":"add_item","track":"broll","item":{"id":"ring","start":0,"duration":1,
+                "type":"shape","kind":"ellipse","frame":{"x":0.25,"y":0.5,"w":0.5,"h":0.4},
+                "stroke":{"color":"#FFFFFF","width":0.04},"motion":{"keys":[{"t":0,"reveal":0.5}]}}}
+        ]"##,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let f = super::super::render_frame(&p, dir.path(), 0.0, 96, 96).unwrap();
+        assert_eq!(rgb(&f, 12, 12), [0; 3]);
+        let [left_r, _, left_b] = rgb(&f, 22, 31);
+        let [right_r, _, right_b] = rgb(&f, 64, 31);
+        assert!(left_r > left_b && right_b > right_r);
+        assert_eq!(rgb(&f, 76, 31), [0; 3]);
+        assert_eq!(rgb(&f, 47, 86), [255; 3]);
+        assert_eq!(rgb(&f, 47, 48), [0; 3]);
+    }
+
+    #[test]
+    fn half_reveal_draws_only_the_first_half_of_the_line() {
+        let p = layers(
+            r##"[
+            {"op":"add_item","track":"broll","item":{"id":"l","start":0,"duration":1,
+                "type":"shape","kind":"line","frame":{"x":0.125,"y":0.25,"w":0.75,"h":0.5},
+                "stroke":{"color":"#FFFFFF","width":0.04},"motion":{"keys":[{"t":0,"reveal":0.5}]}}}
+        ]"##,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let f = super::super::render_frame(&p, dir.path(), 0.0, 96, 96).unwrap();
+        assert_eq!(rgb(&f, 14, 48), [255; 3]);
+        assert_eq!(rgb(&f, 46, 48), [255; 3]);
+        assert_eq!(rgb(&f, 50, 48), [0; 3]);
+        assert_eq!(rgb(&f, 82, 48), [0; 3]);
+    }
+
+    #[test]
+    fn multiply_and_adjust_mix_in_order_inside_their_frames() {
+        let p = layers(
+            r##"[
+            {"op":"add_item","track":"broll","item":{"id":"base","start":0,"duration":1,
+                "type":"shape","kind":"rect","fill":{"color":"#FF0000"}}},
+            {"op":"add_item","track":"broll","item":{"id":"grey","start":0,"duration":1,
+                "type":"shape","kind":"rect","fill":{"color":"#808080"},"blend":"multiply"}},
+            {"op":"add_item","track":"broll","item":{"id":"adjust","start":0,"duration":1,
+                "type":"adjust","frame":{"x":0.5,"y":0,"w":0.5,"h":1},
+                "motion":{"keys":[{"t":0,"opacity":0.5}]},
+                "effects":[{"fx":"tone","color":"#0000FF"}]}}
+        ]"##,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let f = super::super::render_frame(&p, dir.path(), 0.0, 96, 96).unwrap();
+        assert_eq!(rgb(&f, 20, 40), [128, 0, 0]);
+        let [r, g, b] = rgb(&f, 75, 40);
+        assert!((63..=65).contains(&r) && g == 0 && (127..=129).contains(&b));
+    }
+
+    #[test]
+    fn preview_matches_stream_for_keyframed_shape_with_blend_and_effect() {
+        let p = layers(
+            r##"[
+            {"op":"add_item","track":"broll","item":{"id":"paper","start":0,"duration":2,
+                "type":"shape","kind":"rect","fill":{"color":"#E2CD73"}}},
+            {"op":"add_item","track":"broll","item":{"id":"ink","start":0,"duration":2,
+                "type":"shape","kind":"ellipse","frame":{"x":0.2,"y":0.3,"w":0.5,"h":0.4},
+                "fill":{"gradient":{"from":"#DF617B","to":"#4B46CF","radial":true}},
+                "stroke":{"color":"#EFF9F1","width":0.03},"blend":"multiply",
+                "motion":{"keys":[{"t":0,"rotate":-20},{"t":1,"x":0.15,"scale_x":0.7,"rotate":60}]},
+                "effects":[{"fx":"grain","amount":0.8,"seed":83}]}}
+        ]"##,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (t, stream) = super::super::FrameStream::new(&p, dir.path(), 0.0, 96, 96)
+            .unwrap()
+            .nth(15)
+            .unwrap()
+            .unwrap();
+        let preview = super::super::render_frame(&p, dir.path(), t, 96, 96).unwrap();
+        assert_ne!(rgb(&preview, 62, 47), [226, 205, 115]);
+        assert_eq!(rgb(&preview, 0, 0), [226, 205, 115]);
+        assert_eq!(preview.data(), stream.data());
+    }
+
+    #[test]
+    fn upper_clip_covers_overlay_text_and_wipes_in_its_local_space() {
+        use crate::ops::{self, Op};
+        let mut p = layers(
+            r##"[
+            {"op":"add_item","track":"broll","item":{"id":"word","start":0,"duration":1,
+                "type":"text","text":"INK","preset":"plain","style":{"size":0.25,"color":"#FFFFFF"},
+                "position":{"x":0.5,"y":0.5}}}
+        ]"##,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let draw = |p: &Project| super::super::render_frame(p, dir.path(), 0.5, 96, 96).unwrap();
+        let before = draw(&p);
+        assert!((30..65).any(|y| (30..54).any(|x| rgb(&before, x, y)[0] > 0)));
+        let path = dir.path().join("ink.png");
+        image::RgbaImage::from_pixel(48, 48, image::Rgba([255, 0, 0, 255]))
+            .save(&path)
+            .unwrap();
+        p.assets.push(Asset {
+            id: "ink".into(),
+            path,
+            kind: AssetKind::Image,
+            role: AssetRole::Broll,
+            duration: 0.0,
+            width: 48,
+            height: 48,
+            fps: 0.0,
+            has_audio: false,
+        });
+        let track = ops::apply(
+            &mut p,
+            &Op::AddTrack {
+                kind: TrackKind::Overlay,
+                name: None,
+            },
+        )
+        .unwrap()
+        .items
+        .pop()
+        .unwrap();
+        let item = serde_json::from_str(
+            r##"{"id":"ink-clip","start":0,"duration":1,
+            "type":"clip","asset":"ink","frame":{"x":0.25,"y":0.25,"w":0.5,"h":0.5},
+            "effects":[{"fx":"tone","color":"#00FF00"}],
+            "motion":{"keys":[{"t":0,"x":0.125,"scale_x":1.5,"reveal":0.5}]}}"##,
         )
         .unwrap();
-        ops::apply_all(&mut project, &ops).unwrap();
-        assert_eq!(render(&project).data(), before.data());
+        ops::apply(&mut p, &Op::AddItem { track, item }).unwrap();
+        let after = draw(&p);
+        assert!((30..65).all(|y| (30..54).all(|x| rgb(&after, x, y) == [0, 255, 0])));
+        assert_eq!(rgb(&after, 65, 32), rgb(&before, 65, 32));
+        assert_eq!(rgb(&after, 20, 32), rgb(&before, 20, 32));
     }
 
     #[test]

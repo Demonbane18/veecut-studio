@@ -1,4 +1,4 @@
-//! Transitions, cut effects, masks and the helpers they share.
+//! Transitions, item effects, masks and the helpers they share.
 //!
 //! Effect timings come from NextPhase Editor V1's published measurements (at 30 fps: flash 1
 //! frame, negative 2 frames out and 2 in, datamosh 4, a 3x3 tile reveal 9, rack focus 9, a whip
@@ -6,7 +6,12 @@
 //! Timings and sizes follow published measurements in Jad M.H's (NextPhase AI) Arcade Motion
 //! Graphics / Motion Graphics V3 skills; code written fresh.
 
+use std::cell::RefCell;
 use std::sync::LazyLock;
+
+use image::RgbaImage;
+
+use crate::project::{Color, Effect, Fx};
 
 /// Frame times drift by a few ulps; the compositor looks this far past them so a frame meant
 /// to land on a cut is on it.
@@ -77,6 +82,309 @@ impl Rng {
     pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
+}
+
+thread_local! {
+    static ITEM_WORK: RefCell<Work> = RefCell::new(Work::new());
+}
+
+/// Effects work on straight RGBA. Use the canvas height for layer buffers smaller than the frame.
+pub(crate) fn apply_effect(img: &mut RgbaImage, effect: &Effect, t: f64, fps: f64, item_id: &str) {
+    apply_effect_at_height(img, img.height(), effect, t, fps, item_id);
+}
+
+pub(crate) fn apply_effect_at_height(
+    img: &mut RgbaImage,
+    canvas_h: u32,
+    effect: &Effect,
+    t: f64,
+    fps: f64,
+    item_id: &str,
+) {
+    let a = effect.amount.clamp(0.0, 1.0);
+    if a == 0.0 || img.is_empty() {
+        return;
+    }
+    let (w, h) = img.dimensions();
+    let size = |default| {
+        let fraction = if effect.size > 0.0 {
+            effect.size
+        } else {
+            default
+        };
+        fraction.min(1.0) * canvas_h as f32
+    };
+    let random = || {
+        let frame = (t * fps).round();
+        let tick = if effect.speed > 0.0 {
+            (frame * f64::from(effect.speed) / fps).floor()
+        } else {
+            frame
+        } as u64;
+        seed(item_id) ^ (u64::from(effect.seed) << 32) ^ tick.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    };
+    match effect.fx {
+        Fx::Blur => ITEM_WORK.with_borrow_mut(|work| {
+            effect_blur(img, work, size(0.01), a);
+        }),
+        Fx::Grain => grain(img, a, size(0.0015).round().max(1.0) as usize, random()),
+        Fx::Tone => {
+            let tint = effect.color.unwrap_or(Color::rgb(116, 90, 67));
+            let a = a * f32::from(tint.a) / 255.0;
+            map_rgb(img, |c, v| mix_byte(v, [tint.r, tint.g, tint.b][c], a));
+        }
+        Fx::Shake => ITEM_WORK.with_borrow_mut(|work| {
+            let mut rng = Rng::new(random());
+            let r = size(0.025);
+            let (mut dx, dy) = (
+                rng.range(-r, r).round() as i32,
+                rng.range(-r, r).round() as i32,
+            );
+            if dx == 0 && dy == 0 && r >= 0.5 {
+                dx = if rng.below(2) == 0 { -1 } else { 1 };
+            }
+            sample_effect(img, &mut work.edge, |src, x, y, dst| {
+                let shifted = sample(src, w, h, x as i32 - dx, y as i32 - dy);
+                mix_rgba(dst, shifted, a);
+            });
+        }),
+        Fx::Flicker => {
+            let gain = 1.0 + Rng::new(random()).range(-0.35, 0.35) * a;
+            map_rgb(img, |_, v| (f32::from(v) * gain).round() as u8);
+        }
+        Fx::Glow => ITEM_WORK.with_borrow_mut(|work| {
+            glow(
+                img,
+                work,
+                size(0.02),
+                a,
+                effect.color.unwrap_or(Color::WHITE),
+            );
+        }),
+        Fx::RgbSplit => ITEM_WORK.with_borrow_mut(|work| {
+            let dx = size(0.008).round().max(1.0) as i32;
+            sample_effect(img, &mut work.edge, |src, x, y, dst| {
+                if dst[3] == 0 {
+                    return;
+                }
+                let r = sample(src, w, h, x as i32 - dx, y as i32);
+                let b = sample(src, w, h, x as i32 + dx, y as i32);
+                dst[0] = mix_byte(dst[0], r[0], a * f32::from(r[3]) / 255.0);
+                dst[2] = mix_byte(dst[2], b[2], a * f32::from(b[3]) / 255.0);
+            });
+        }),
+        Fx::Scanlines => scanlines(img, a, size(0.006).round().max(2.0) as usize),
+        Fx::Sketch => ITEM_WORK.with_borrow_mut(|work| {
+            sketch(
+                img,
+                &mut work.edge,
+                size(0.003).round().max(1.0) as i32,
+                a,
+                random(),
+            );
+        }),
+        Fx::Posterize => {
+            let steps = (8.0 - 7.0 * a).exp2().round() as u32 - 1;
+            map_rgb(img, |_, v| {
+                let level = (u32::from(v) * steps + 127) / 255;
+                ((level * 255 + steps / 2) / steps) as u8
+            });
+        }
+    }
+}
+
+fn map_rgb(img: &mut RgbaImage, f: impl Fn(usize, u8) -> u8 + Sync) {
+    let stride = img.width() as usize * 4;
+    par_rows(&mut **img, stride, |_, band| {
+        for p in band.as_chunks_mut::<4>().0 {
+            if p[3] == 0 {
+                continue;
+            }
+            for (c, v) in p[..3].iter_mut().enumerate() {
+                *v = f(c, *v);
+            }
+        }
+    });
+}
+
+#[inline]
+fn mix_byte(a: u8, b: u8, t: f32) -> u8 {
+    (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8
+}
+
+/// Interpolate in premultiplied space, storing straight RGBA.
+fn mix_rgba(dst: &mut [u8; 4], src: &[u8; 4], t: f32) {
+    if t == 1.0 {
+        *dst = *src;
+        return;
+    }
+    if dst[3] == src[3] {
+        for c in 0..3 {
+            dst[c] = mix_byte(dst[c], src[c], t);
+        }
+        return;
+    }
+    let (wa, wb) = (f32::from(dst[3]) * (1.0 - t), f32::from(src[3]) * t);
+    let alpha = wa + wb;
+    if alpha == 0.0 {
+        return;
+    }
+    for c in 0..3 {
+        dst[c] = ((f32::from(dst[c]) * wa + f32::from(src[c]) * wb) / alpha).round() as u8;
+    }
+    dst[3] = alpha.round() as u8;
+}
+
+fn grain(img: &mut RgbaImage, a: f32, pitch: usize, key: u64) {
+    let stride = img.width() as usize * 4;
+    par_rows(&mut **img, stride, |first, band| {
+        for (i, row) in band.chunks_exact_mut(stride).enumerate() {
+            let y = ((first + i) / pitch) as u64;
+            let mut rng = Rng::new(key ^ y.wrapping_mul(0xbf58_476d_1ce4_e5b9));
+            let strength = a * 64.0;
+            for block in row.as_chunks_mut::<4>().0.chunks_mut(pitch) {
+                let noise = rng.range(-strength, strength).round() as i16;
+                for p in block {
+                    if p[3] == 0 {
+                        continue;
+                    }
+                    for v in &mut p[..3] {
+                        *v = (i16::from(*v) + noise).clamp(0, 255) as u8;
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn effect_blur(img: &mut RgbaImage, work: &mut Work, radius: f32, a: f32) {
+    let (w, h) = img.dimensions();
+    if radius < 0.3 || w < 2 || h < 2 {
+        return;
+    }
+    let alpha = img.pixels().any(|p| p[3] != 255);
+    if a == 1.0 {
+        work.blur(img, w, h, radius, alpha);
+        return;
+    }
+    let mut original = std::mem::take(&mut work.edge);
+    original.clear();
+    original.extend_from_slice(img.as_raw());
+    work.blur(img, w, h, radius, alpha);
+    for (p, sharp) in img
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(original.as_chunks::<4>().0)
+    {
+        mix_rgba(p, sharp, 1.0 - a);
+    }
+    work.edge = original;
+}
+
+fn glow(img: &mut RgbaImage, work: &mut Work, radius: f32, a: f32, tint: Color) {
+    let (w, h) = img.dimensions();
+    let mut bright = std::mem::take(&mut work.edge);
+    bright.resize(img.as_raw().len(), 0);
+    for (p, mask) in img
+        .as_raw()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bright.as_chunks_mut::<4>().0)
+    {
+        let l = luma(p).saturating_sub(128).saturating_mul(2);
+        *mask = [mul255(u32::from(l), u32::from(p[3])); 4];
+    }
+    work.blur(&mut bright, w, h, radius, false);
+    let a = a * f32::from(tint.a) / 255.0;
+    let rgb = [tint.r, tint.g, tint.b];
+    for (p, mask) in img
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(bright.as_chunks::<4>().0)
+    {
+        let light = f32::from(mask[0]) * a;
+        let alpha = f32::from(p[3]);
+        let weighted_alpha = alpha.max(light);
+        if weighted_alpha > 0.0 {
+            for c in 0..3 {
+                p[c] = ((f32::from(p[c]) * alpha + f32::from(rgb[c]) * light) / weighted_alpha)
+                    .round() as u8;
+            }
+            p[3] = weighted_alpha.round() as u8;
+        }
+    }
+    work.edge = bright;
+}
+
+fn sample_effect(
+    img: &mut RgbaImage,
+    original: &mut Vec<u8>,
+    f: impl Fn(&[[u8; 4]], usize, usize, &mut [u8; 4]) + Sync,
+) {
+    let w = img.width() as usize;
+    original.clear();
+    original.extend_from_slice(img.as_raw());
+    let src = original.as_chunks::<4>().0;
+    par_rows(img.as_chunks_mut::<4>().0, w, |first, band| {
+        for (i, row) in band.chunks_exact_mut(w).enumerate() {
+            for (x, p) in row.iter_mut().enumerate() {
+                f(src, x, first + i, p);
+            }
+        }
+    });
+}
+
+fn sample(src: &[[u8; 4]], w: u32, h: u32, x: i32, y: i32) -> &[u8; 4] {
+    &src[y.clamp(0, h as i32 - 1) as usize * w as usize + x.clamp(0, w as i32 - 1) as usize]
+}
+
+fn scanlines(img: &mut RgbaImage, a: f32, pitch: usize) {
+    let stride = img.width() as usize * 4;
+    let dark = ((1.0 - a * 0.75) * 255.0).round() as u32;
+    par_rows(&mut **img, stride, |first, band| {
+        for (i, row) in band.chunks_exact_mut(stride).enumerate() {
+            if (first + i) % pitch >= pitch.div_ceil(2) {
+                for p in row.as_chunks_mut::<4>().0 {
+                    for v in &mut p[..3] {
+                        *v = mul255(u32::from(*v), dark);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn luma(p: &[u8; 4]) -> u8 {
+    ((54 * u16::from(p[0]) + 183 * u16::from(p[1]) + 19 * u16::from(p[2]) + 128) >> 8) as u8
+}
+
+fn sketch(img: &mut RgbaImage, original: &mut Vec<u8>, r: i32, a: f32, key: u64) {
+    let (w, h) = img.dimensions();
+    let pitch = r as usize * 4;
+    let phase = Rng::new(key).below(pitch);
+    sample_effect(img, original, |src, x, y, p| {
+        if p[3] == 0 {
+            return;
+        }
+        let lum = |dx, dy| {
+            let s = sample(src, w, h, x as i32 + dx, y as i32 + dy);
+            i32::from(255 - mul255(u32::from(255 - luma(s)), u32::from(s[3])))
+        };
+        let edge = (lum(r, 0) - lum(-r, 0)).abs() + (lum(0, r) - lum(0, -r)).abs();
+        let tone = luma(p);
+        let hatch = if (x + y + phase) % pitch < r as usize {
+            112u8.saturating_sub(tone)
+        } else {
+            0
+        };
+        let ink = (edge * 2 + i32::from(hatch)).min(255) as u8;
+        for v in &mut p[..3] {
+            *v = mix_byte(*v, 255 - ink, a);
+        }
+    });
 }
 
 /// 0..1 progress through an effect window `[start, start + duration)`; None outside it.
@@ -485,18 +793,24 @@ fn edt_rows(band: &mut [f32], n: usize) {
     }
 }
 
-fn premultiply(px: &mut [u8], w: usize) {
+pub(super) fn premultiply(px: &mut [u8], w: usize) {
     par_rows(px, w * 4, |_, band| {
         for p in band.as_chunks_mut::<4>().0 {
-            let a = p[3] as u32;
-            for c in &mut p[..3] {
-                *c = mul255(*c as u32, a);
-            }
+            premultiply_pixel(p);
         }
     });
 }
 
-fn unpremultiply(px: &mut [u8], w: usize) {
+pub(super) fn premultiply_pixel(p: &mut [u8; 4]) {
+    let a = u32::from(p[3]);
+    if a != 255 {
+        for c in &mut p[..3] {
+            *c = mul255(u32::from(*c), a);
+        }
+    }
+}
+
+pub(super) fn unpremultiply(px: &mut [u8], w: usize) {
     par_rows(px, w * 4, |_, band| {
         for p in band.as_chunks_mut::<4>().0 {
             let a = p[3] as u32;
@@ -697,6 +1011,39 @@ fn zoom_pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, m: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_item_effect_changes_pixels_repeatably() {
+        let source = image::RgbaImage::from_fn(72, 64, |x, y| {
+            let k = if (x / 9 + y / 7) % 2 == 0 { 176 } else { 0 };
+            image::Rgba([k + (x % 70) as u8, k + (y % 56) as u8, k + 38, 255])
+        });
+        for &kind in Fx::ALL {
+            let mut effect = Effect {
+                fx: kind,
+                amount: 0.82,
+                size: 0.055,
+                speed: 0.0,
+                color: Some(crate::project::Color::rgb(214, 109, 67)),
+                seed: 37,
+            };
+            let render = |effect: &Effect, frame| {
+                let mut image = source.clone();
+                apply_effect(&mut image, effect, frame as f64 / 30.0, 30.0, "layer-7");
+                image
+            };
+            let image = render(&effect, 11);
+            assert_ne!(image, source, "{kind:?} left pixels unchanged");
+            assert_eq!(image, render(&effect, 11), "{kind:?} changed on repeat");
+            if kind == Fx::Grain {
+                assert_ne!(image, render(&effect, 12));
+                effect.seed += 1;
+                assert_ne!(image, render(&effect, 11));
+                effect.speed = 3.0;
+                assert_eq!(render(&effect, 10), render(&effect, 11));
+            }
+        }
+    }
 
     const FPS: f64 = 30.0;
 

@@ -1,5 +1,6 @@
 use crate::captions::{MIN_PAGE, word_lead};
 use crate::project::{Anim, CaptionMode, Item, ItemBody, Word};
+use crate::render::math::Pose;
 
 /// Two-frame lead, with 300 ms of tail outside reveal mode. Reveal holds short phrases long
 /// enough to read but clears longer phrases at the last word.
@@ -77,6 +78,7 @@ pub(super) struct Motion {
     pub x: f32,
     pub y: f32,
     pub reveal: f32,
+    pub pose: Option<Pose>,
 }
 
 impl Default for Motion {
@@ -87,6 +89,18 @@ impl Default for Motion {
             x: 0.0,
             y: 0.0,
             reveal: 1.0,
+            pose: None,
+        }
+    }
+}
+
+impl From<Pose> for Motion {
+    fn from(pose: Pose) -> Self {
+        Self {
+            alpha: pose.opacity,
+            reveal: pose.reveal,
+            pose: Some(pose),
+            ..Self::default()
         }
     }
 }

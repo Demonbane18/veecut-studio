@@ -38,6 +38,7 @@ use std::{
 };
 
 use cosmic_text::{FontSystem, SwashCache, fontdb::Source};
+use image::RgbaImage;
 use tiny_skia::{
     FillRule, FilterQuality, Mask, PathBuilder, PixmapMut, PixmapPaint, Stroke, Transform,
 };
@@ -47,6 +48,8 @@ use crate::project::{
     Align, Anim, Canvas, CaptionMode, CaptionStyle, Color, Item, ItemBody, Point, Project, Rect,
     Text, TextPreset, TrackKind, Word,
 };
+use crate::render::layer::affine;
+use crate::render::math::{Pose, pose_at};
 use placement::CaptionPlan;
 pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_report};
 use raster::{ACCENT, DARK, Geometry, Layer, Span, Spec};
@@ -168,31 +171,21 @@ impl Graphics {
         if !t.is_finite() {
             return;
         }
-        let safe = safe_area(&project.canvas);
         for track in &project.tracks {
             if track.hidden || !matches!(track.kind, TrackKind::Text | TrackKind::Overlay) {
                 continue;
             }
             for item in &track.items {
-                if item.contains(t)
-                    && let ItemBody::Text(text) = &item.body
+                if let ItemBody::Text(text) = &item.body
                     && text.preset == TextPreset::Mega
                 {
-                    self.text(
-                        item,
-                        text,
-                        t,
-                        project.canvas.fps,
-                        project.captions.ink_on_light,
-                        safe,
-                        pixmap,
-                    );
+                    self.draw_text_item_in(pixmap, project, item, text, t, None);
                 }
             }
         }
     }
 
-    /// Draws visible text and captions at timeline time `t`, scaled to the pixmap size.
+    /// Draws Text tracks and captions above the graded picture. Overlays draw in track order.
     pub fn draw(&mut self, project: &Project, t: f64, pixmap: &mut PixmapMut<'_>) {
         if !t.is_finite() {
             return;
@@ -220,26 +213,34 @@ impl Graphics {
                         );
                     }
                 }
-                TrackKind::Text | TrackKind::Overlay => {
+                TrackKind::Text => {
                     for item in &track.items {
-                        if item.contains(t)
-                            && let ItemBody::Text(text) = &item.body
+                        if let ItemBody::Text(text) = &item.body
                             && text.preset != TextPreset::Mega
                         {
-                            self.text(
-                                item,
-                                text,
-                                t,
-                                project.canvas.fps,
-                                project.captions.ink_on_light,
-                                safe,
-                                pixmap,
-                            );
+                            self.draw_text_item_in(pixmap, project, item, text, t, None);
                         }
                     }
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Draws one text item at timeline time `t` into premultiplied RGBA.
+    /// A supplied pose overrides the item's keys; `None` evaluates any keys from the item clock.
+    pub fn draw_text_item(
+        &mut self,
+        canvas: &mut RgbaImage,
+        project: &Project,
+        item: &Item,
+        text: &Text,
+        t: f64,
+        pose: Option<Pose>,
+    ) {
+        let (w, h) = canvas.dimensions();
+        if let Some(mut canvas) = PixmapMut::from_bytes(canvas, w, h) {
+            self.draw_text_item_in(&mut canvas, project, item, text, t, pose);
         }
     }
 
@@ -342,12 +343,18 @@ impl Graphics {
             key = ink;
         }
         if let Some(layer) = self.layers.get(&key) {
+            let (frame, scale) = layer_frame(
+                (layer.image.width(), layer.image.height()),
+                (target.width(), target.height()),
+                position,
+                Some(safe),
+                m.scale,
+            );
             draw_layer(
                 layer,
                 target,
                 &mut self.mask,
-                position,
-                safe,
+                placed_transform(frame, scale),
                 m,
                 Anim::None,
                 usize::MAX,
@@ -485,6 +492,11 @@ impl Graphics {
         h: u32,
         ink: bool,
     ) -> Option<Built> {
+        let layout_bounds = if text.preset == TextPreset::Plain && text.position.is_some() {
+            Rect::FULL
+        } else {
+            safe
+        };
         let mut hash = DefaultHasher::new();
         ink.hash(&mut hash);
         item.id.hash(&mut hash);
@@ -502,6 +514,8 @@ impl Graphics {
         text.style.weight.hash(&mut hash);
         w.hash(&mut hash);
         h.hash(&mut hash);
+        layout_bounds.w.to_bits().hash(&mut hash);
+        layout_bounds.h.to_bits().hash(&mut hash);
         let key = hash.finish();
         if !self.layers.contains_key(&key) {
             let color = text.style.color.unwrap_or(defaults.color);
@@ -556,11 +570,11 @@ impl Graphics {
                 spans,
                 font,
                 size,
-                width: safe.w * w as f32 / 1.08,
-                height: safe.h * h as f32 / 1.08,
+                width: layout_bounds.w * w as f32 / 1.08,
+                height: layout_bounds.h * h as f32 / 1.08,
                 max_lines: defaults.lines.max(content.lines().count()),
                 align: text.style.align.unwrap_or(defaults.align),
-                stroke: if ink {
+                stroke: if ink || text.preset == TextPreset::Plain {
                     0.0
                 } else {
                     text.style.stroke.unwrap_or(defaults.stroke)
@@ -601,71 +615,66 @@ impl Graphics {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn text(
+    pub(crate) fn draw_text_item_in(
         &mut self,
+        target: &mut PixmapMut<'_>,
+        project: &Project,
         item: &Item,
         text: &Text,
         t: f64,
-        fps: f64,
-        ink_on_light: bool,
-        safe: Rect,
-        target: &mut PixmapMut<'_>,
+        pose: Option<Pose>,
     ) {
+        if !t.is_finite() || !item.contains(t) {
+            return;
+        }
+        let safe = safe_area(&project.canvas);
+        let pose = pose.or_else(|| item.motion.as_ref().map(|_| pose_at(item, t - item.start)));
+        let (m, anim, exit) = text_motion(item, text, t, pose);
+        if m.alpha <= 0.0 || (pose.is_some() && m.reveal <= 0.0) {
+            return;
+        }
         if text.preset == TextPreset::Meter {
-            self.meter(item, text, t, safe, target);
+            self.meter(item, text, t, safe, m, target);
             return;
         }
         if text.text.trim().is_empty() {
             return;
         }
         let defaults = Preset::for_kind(text.preset, safe);
-        let Some(built) = self.text_layer(
-            item,
-            text,
-            &defaults,
-            safe,
-            target.width(),
-            target.height(),
-            false,
-        ) else {
+        let size = (target.width(), target.height());
+        let Some(built) = self.text_layer(item, text, &defaults, safe, size.0, size.1, false)
+        else {
             return;
         };
         let mut key = built.key;
-        let duration = item.duration.min(0.6) as f32 / 2.0;
-        let entering = ((t - item.start) as f32 / duration.max(0.001)).clamp(0.0, 1.0);
-        let leaving =
-            ((t - item.end() + f64::from(duration)) as f32 / duration.max(0.001)).clamp(0.0, 1.0);
-        let (anim, progress, exit) = if text.preset == TextPreset::Plain {
-            (Anim::None, 1.0, false)
-        } else if leaving > 0.0 {
-            (text.anim_out, leaving, true)
-        } else {
-            (text.anim_in, entering, false)
-        };
-        let mut m = motion(anim, progress, exit);
-        // Lower thirds always enter from the left; explicit none still means no motion.
-        if text.preset == TextPreset::LowerThird && anim == Anim::Fade && !exit {
-            m.x = -(1.0 - entering).powi(3) * 3.0;
-        }
-        if text.preset == TextPreset::Kinetic && anim == Anim::Fade && !exit {
-            m.scale = 1.0 + 0.28 * (1.0 - entering).powi(3);
-        }
         let (position, bounds) = text_place(text, &defaults, safe);
+        let placed = |layer_size| {
+            layer_frame(
+                layer_size,
+                size,
+                Point::new(position.x + m.x * 0.08, position.y + m.y * 0.055),
+                bounds,
+                m.scale,
+            )
+        };
+        let built_size = (built.width, built.height);
+        let (frame, scale) = placed(built_size);
+        let keyed = item_transform(frame, size, item, m);
         if text.preset == TextPreset::BlackCard {
             let background = text.style.background.unwrap_or(Color::BLACK);
+            let rect = tiny_skia::Rect::from_xywh(0.0, 0.0, size.0 as f32, size.1 as f32).unwrap();
             target.fill_rect(
-                tiny_skia::Rect::from_xywh(0.0, 0.0, target.width() as f32, target.height() as f32)
-                    .unwrap(),
+                rect,
                 &raster::paint(background.with_alpha((f32::from(background.a) * m.alpha) as u8)),
-                Transform::identity(),
+                keyed,
                 None,
             );
-        } else if ink_on_light
+        } else if project.captions.ink_on_light
             && text.preset != TextPreset::Plain
             && text.style.background.or(defaults.background).is_none()
             && text.style.color.unwrap_or(defaults.color) == Color::WHITE
-            && light_behind(target, built, position, bounds, m.scale)
+            && transformed_region(frame, keyed)
+                .is_some_and(|region| contrast::light_picture(target, region))
             && let Some(ink) = self.text_layer(
                 item,
                 text,
@@ -679,8 +688,10 @@ impl Graphics {
             key = ink.key;
         }
         // Cache the six blur steps, never blur full video frames.
-        if text.preset == TextPreset::Keyword && text.anim_in != Anim::None && !exit {
-            let frame = ((t - item.start) * fps.max(1.0)).floor().max(0.0) as u8;
+        if text.preset == TextPreset::Keyword && anim != Anim::None && !exit {
+            let frame = ((t - item.start) * project.canvas.fps.max(1.0))
+                .floor()
+                .max(0.0) as u8;
             if frame < 6 {
                 let mut hash = DefaultHasher::new();
                 ("keyword-blur", key, frame).hash(&mut hash);
@@ -737,13 +748,13 @@ impl Graphics {
                             width: (target.height() as f32 * 0.002).max(1.0),
                             ..Stroke::default()
                         },
-                        Transform::identity(),
+                        keyed,
                         None,
                     );
                 }
             }
         }
-        let visible_lines = if text.preset == TextPreset::List {
+        let visible_lines = if text.preset == TextPreset::List && pose.is_none() {
             (((t - item.start) / item.duration.max(0.001) * text.text.lines().count() as f64)
                 .floor() as usize
                 + 1)
@@ -752,17 +763,27 @@ impl Graphics {
             usize::MAX
         };
         if let Some(layer) = self.layers.get(&key) {
+            let layer_size = (layer.image.width(), layer.image.height());
+            let (frame, scale, keyed) = if layer_size == built_size {
+                (frame, scale, keyed)
+            } else {
+                let (frame, scale) = placed(layer_size);
+                (frame, scale, item_transform(frame, size, item, m))
+            };
             draw_layer(
                 layer,
                 target,
                 &mut self.mask,
-                position,
-                bounds,
+                placed_transform(frame, scale).post_concat(keyed),
                 m,
                 anim,
                 visible_lines,
                 (text.preset == TextPreset::Marker).then(|| {
-                    let p = ((t - item.start) / 0.35).clamp(0.0, 1.0) as f32;
+                    let p = if pose.is_some() {
+                        1.0
+                    } else {
+                        ((t - item.start) / 0.35).clamp(0.0, 1.0) as f32
+                    };
                     let eased = if p < 0.5 {
                         2.0 * p * p
                     } else {
@@ -775,14 +796,30 @@ impl Graphics {
     }
 
     /// Draws the HUD in shared canvas coordinates; the item's own clock drives whole segments.
-    fn meter(&mut self, item: &Item, text: &Text, t: f64, safe: Rect, target: &mut PixmapMut<'_>) {
+    #[allow(clippy::too_many_arguments)]
+    fn meter(
+        &mut self,
+        item: &Item,
+        text: &Text,
+        t: f64,
+        safe: Rect,
+        m: Motion,
+        target: &mut PixmapMut<'_>,
+    ) {
         let (w, h) = (target.width() as f32, target.height() as f32);
+        let size = (target.width(), target.height());
         let bounds = meter_box(text, safe);
         let mut bar = Rect {
             x: bounds.x * w,
             y: bounds.y * h,
             w: bounds.w * w,
             h: bounds.h * h,
+        };
+        let keyed = item_transform(bar, size, item, m);
+        let reveal_x = if m.reveal < 1.0 {
+            bar.x + bar.w * m.reveal
+        } else {
+            f32::INFINITY
         };
         if !text.text.trim().is_empty() {
             let defaults = Preset::for_kind(TextPreset::Meter, safe);
@@ -797,15 +834,21 @@ impl Graphics {
             ) && let Some(label) = self.layers.get(&built.key)
             {
                 let label_w = bar.w * 0.22;
+                let (frame, scale) = layer_frame(
+                    (built.width, built.height),
+                    size,
+                    Point::new((bar.x + label_w / 2.0) / w, (bar.y + bar.h / 2.0) / h),
+                    Some(Rect::FULL),
+                    (label_w / built.width as f32).min(bar.h / built.height as f32),
+                );
                 draw_layer(
                     label,
                     target,
                     &mut self.mask,
-                    Point::new((bar.x + label_w / 2.0) / w, (bar.y + bar.h / 2.0) / h),
-                    Rect::FULL,
+                    placed_transform(frame, scale).post_concat(keyed),
                     Motion {
-                        scale: (label_w / built.width as f32).min(bar.h / built.height as f32),
-                        ..motion(Anim::None, 1.0, false)
+                        reveal: ((reveal_x - frame.x) / frame.w).clamp(0.0, 1.0),
+                        ..m
                     },
                     Anim::None,
                     usize::MAX,
@@ -817,8 +860,10 @@ impl Graphics {
             }
         }
         let fill = |target: &mut PixmapMut<'_>, r: Rect, color: Color| {
-            if let Some(rect) = tiny_skia::Rect::from_xywh(r.x, r.y, r.w, r.h) {
-                target.fill_rect(rect, &raster::paint(color), Transform::identity(), None);
+            let width = r.w.min(reveal_x - r.x);
+            if let Some(rect) = tiny_skia::Rect::from_xywh(r.x, r.y, width, r.h) {
+                let color = color.with_alpha((f32::from(color.a) * m.alpha).round() as u8);
+                target.fill_rect(rect, &raster::paint(color), keyed, None);
             }
         };
         fill(
@@ -896,7 +941,7 @@ fn light_behind(
         target.width(),
         target.height(),
         position,
-        safe,
+        Some(safe),
         scale,
     );
     contrast::light_picture(
@@ -1122,6 +1167,35 @@ impl Preset {
     }
 }
 
+fn text_motion(item: &Item, text: &Text, t: f64, pose: Option<Pose>) -> (Motion, Anim, bool) {
+    if let Some(pose) = pose {
+        return (pose.into(), Anim::None, false);
+    }
+    if matches!(text.preset, TextPreset::Plain | TextPreset::Meter) {
+        return (Motion::default(), Anim::None, false);
+    }
+    let duration = item.duration.min(0.6) as f32 / 2.0;
+    let entering = ((t - item.start) as f32 / duration.max(0.001)).clamp(0.0, 1.0);
+    let leaving =
+        ((t - item.end() + f64::from(duration)) as f32 / duration.max(0.001)).clamp(0.0, 1.0);
+    let exit = leaving > 0.0;
+    let (anim, progress) = if exit {
+        (text.anim_out, leaving)
+    } else {
+        (text.anim_in, entering)
+    };
+    let mut m = motion(anim, progress, exit);
+    if anim == Anim::Fade && !exit {
+        if text.preset == TextPreset::LowerThird {
+            m.x = -(1.0 - entering).powi(3) * 3.0;
+        }
+        if text.preset == TextPreset::Kinetic {
+            m.scale = 1.0 + 0.28 * (1.0 - entering).powi(3);
+        }
+    }
+    (m, anim, exit)
+}
+
 fn center(
     layer_w: f32,
     layer_h: f32,
@@ -1171,36 +1245,26 @@ fn requested_y(style: &CaptionStyle, safe: Rect) -> f32 {
     }
 }
 
-/// Where a text item's layer is centered and the area it may not leave, as `text` draws it.
-fn text_place(text: &Text, defaults: &Preset, safe: Rect) -> (Point, Rect) {
+/// Where to center a text layer, with optional bounds for fitting and position clamping.
+fn text_place(text: &Text, defaults: &Preset, safe: Rect) -> (Point, Option<Rect>) {
     if text.preset == TextPreset::Plain
-        && let Some(p) = text.position
-        && p.x.is_finite()
-        && p.y.is_finite()
+        && let Some(position) = text.position
     {
-        // Center the layout bounds on the requested position, not on the visible canvas.
-        return (
-            p,
-            Rect {
-                x: p.x - 0.5,
-                y: p.y - 0.5,
-                ..Rect::FULL
-            },
-        );
+        return (position, None);
     }
     if text.preset == TextPreset::Callout {
         let point = callout_point(text, safe);
         return (
             Point::new(point.x - safe.w * 0.20, point.y - safe.h * 0.14),
-            safe,
+            Some(safe),
         );
     }
     (
         text.position.unwrap_or(defaults.position),
         if text.position.is_some() {
-            Rect::FULL
+            Some(Rect::FULL)
         } else {
-            safe
+            Some(safe)
         },
     )
 }
@@ -1233,27 +1297,90 @@ fn callout_point(text: &Text, safe: Rect) -> Point {
         .unwrap_or(Point::new(safe.x + safe.w * 0.67, safe.y + safe.h * 0.56))
 }
 
-/// The box (fractions of the canvas) a `layer_w` x `layer_h` px layer fills on a `w` x `h` px
-/// target when `draw_layer` centers it at `position` inside `bounds`, at motion scale `scale`
-/// (1 at rest; `pop_peak()` at the top of a pop-in).
+/// The fitted box in canvas fractions, before keyed motion.
 fn layer_box(
     layer_w: u32,
     layer_h: u32,
     w: u32,
     h: u32,
     position: Point,
-    bounds: Rect,
+    bounds: Option<Rect>,
     scale: f32,
 ) -> Rect {
-    let (lw, lh, wf, hf) = (layer_w as f32, layer_h as f32, w as f32, h as f32);
-    let scale = scale.min(bounds.w * wf / lw).min(bounds.h * hf / lh);
-    let (cx, cy) = center(lw, lh, wf, hf, position, bounds, scale);
+    let (frame, _) = layer_frame((layer_w, layer_h), (w, h), position, bounds, scale);
+    normalized(frame, (w, h))
+}
+
+fn normalized(frame: Rect, (w, h): (u32, u32)) -> Rect {
     Rect {
-        x: (cx - lw * scale / 2.0) / wf,
-        y: (cy - lh * scale / 2.0) / hf,
-        w: lw * scale / wf,
-        h: lh * scale / hf,
+        x: frame.x / w as f32,
+        y: frame.y / h as f32,
+        w: frame.w / w as f32,
+        h: frame.h / h as f32,
     }
+}
+
+fn layer_frame(
+    (lw, lh): (u32, u32),
+    (w, h): (u32, u32),
+    position: Point,
+    bounds: Option<Rect>,
+    scale: f32,
+) -> (Rect, f32) {
+    let (lw, lh, w, h) = (lw as f32, lh as f32, w as f32, h as f32);
+    let (cx, cy, scale) = if let Some(bounds) = bounds {
+        let scale = scale.min(bounds.w * w / lw).min(bounds.h * h / lh);
+        let (cx, cy) = center(lw, lh, w, h, position, bounds, scale);
+        (cx, cy, scale)
+    } else {
+        let px = |value: f32, side| {
+            if value.is_finite() {
+                value * side
+            } else {
+                side / 2.0
+            }
+        };
+        (px(position.x, w), px(position.y, h), scale)
+    };
+    (
+        Rect {
+            x: cx - lw * scale / 2.0,
+            y: cy - lh * scale / 2.0,
+            w: lw * scale,
+            h: lh * scale,
+        },
+        scale,
+    )
+}
+
+fn placed_transform(frame: Rect, scale: f32) -> Transform {
+    Transform::from_row(scale, 0.0, 0.0, scale, frame.x, frame.y)
+}
+
+fn item_transform(frame: Rect, canvas: (u32, u32), item: &Item, m: Motion) -> Transform {
+    m.pose.map_or_else(Transform::identity, |pose| {
+        affine(
+            (frame.x, frame.y, frame.w, frame.h),
+            canvas,
+            item.motion.as_ref(),
+            pose,
+        )
+        .pre_translate(-frame.x, -frame.y)
+    })
+}
+
+fn transformed_region(frame: Rect, transform: Transform) -> Option<Rect> {
+    if !transform.is_finite() {
+        return None;
+    }
+    let rect =
+        tiny_skia::Rect::from_xywh(frame.x, frame.y, frame.w, frame.h)?.transform(transform)?;
+    Some(Rect {
+        x: rect.x(),
+        y: rect.y(),
+        w: rect.width(),
+        h: rect.height(),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1261,8 +1388,7 @@ fn draw_layer(
     layer: &Layer,
     target: &mut PixmapMut<'_>,
     mask: &mut Option<Mask>,
-    position: Point,
-    bounds: Rect,
+    transform: Transform,
     m: Motion,
     anim: Anim,
     visible_lines: usize,
@@ -1272,21 +1398,6 @@ fn draw_layer(
         return;
     }
     let (width, height) = (layer.image.width() as f32, layer.image.height() as f32);
-    let (target_w, target_h) = (target.width() as f32, target.height() as f32);
-    let scale = m
-        .scale
-        .min(bounds.w * target_w / width)
-        .min(bounds.h * target_h / height);
-    let shifted = Point::new(position.x + m.x * 0.08, position.y + m.y * 0.055);
-    let (cx, cy) = center(width, height, target_w, target_h, shifted, bounds, scale);
-    let transform = Transform::from_row(
-        scale,
-        0.0,
-        0.0,
-        scale,
-        cx - width * scale / 2.0,
-        cy - height * scale / 2.0,
-    );
     if let Some((color, progress)) = marker {
         // Raster padding is 0.38 em; inset 0.13 leaves 0.25 em around the shaped text.
         let inset = layer.size * 0.13;
@@ -1297,7 +1408,10 @@ fn draw_layer(
             h: height - inset * 2.0,
         };
         if progress > 0.0
-            && let Some(path) = raster::rounded_path(rect, 4.0 * target_w / 1080.0 / scale)
+            && let Some(path) = raster::rounded_path(
+                rect,
+                4.0 * target.width() as f32 / 1080.0 / transform.sx.hypot(transform.ky),
+            )
         {
             target.fill_path(
                 &path,
@@ -1347,18 +1461,18 @@ fn draw_layer(
             }
         }
     }
-    if let Some(guard) = &layer.contrast {
-        guard.draw(
-            target,
+    if let Some(guard) = &layer.contrast
+        && let Some(region) = transformed_region(
             Rect {
-                x: cx - width * scale / 2.0,
-                y: cy - height * scale / 2.0,
-                w: width * scale,
-                h: height * scale,
+                x: 0.0,
+                y: 0.0,
+                w: width,
+                h: height,
             },
             transform,
-            m.alpha,
-        );
+        )
+    {
+        guard.draw(target, region, transform, m.alpha);
     }
     target.draw_pixmap(
         0,

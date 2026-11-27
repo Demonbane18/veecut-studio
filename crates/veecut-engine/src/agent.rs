@@ -545,7 +545,9 @@ fn is_model_id(line: &str) -> bool {
         return false;
     };
     !provider.is_empty()
-        && provider.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        && provider
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
         && !model.is_empty()
         && !model.contains(|c: char| c.is_whitespace() || "{}\"".contains(c))
 }
@@ -555,7 +557,10 @@ fn parse_models(text: &str) -> Vec<ModelChoice> {
     fn choice(id: &str, body: &str) -> ModelChoice {
         let data: serde_json::Value = serde_json::from_str(body.trim()).unwrap_or_default();
         let local = id.split_once('/').is_some_and(|(provider, _)| {
-            matches!(provider, "ollama" | "lmstudio" | "llamacpp" | "llama.cpp" | "local")
+            matches!(
+                provider,
+                "ollama" | "lmstudio" | "llamacpp" | "llama.cpp" | "local"
+            )
         }) || data["api"]["url"].as_str().is_some_and(|url| {
             url.split_once("://").is_some_and(|(_, rest)| {
                 let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -568,7 +573,10 @@ fn parse_models(text: &str) -> Vec<ModelChoice> {
         let cost = if local {
             ModelCost::Local
         } else {
-            match (data["cost"]["input"].as_f64(), data["cost"]["output"].as_f64()) {
+            match (
+                data["cost"]["input"].as_f64(),
+                data["cost"]["output"].as_f64(),
+            ) {
                 (Some(0.0), Some(0.0)) => ModelCost::Free,
                 (Some(input), Some(output)) if input >= 0.0 && output >= 0.0 => {
                     ModelCost::Paid { input, output }
@@ -578,7 +586,9 @@ fn parse_models(text: &str) -> Vec<ModelChoice> {
         };
         ModelChoice {
             id: id.into(),
-            name: data["name"].as_str().filter(|name| !name.is_empty())
+            name: data["name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
                 .map_or_else(|| model_name(id), str::to_owned),
             cost,
             sees_pictures: data["capabilities"]["input"]["image"].as_bool() == Some(true),
@@ -1049,9 +1059,10 @@ fn is_render_command(command: &str) -> bool {
             (exe, args) = inner;
         }
         matches!(exe, "veecut" | "veecut.exe")
-            && args.split_whitespace().next().is_some_and(|arg| {
-                arg.trim_matches(['\'', '"']) == "render"
-            })
+            && args
+                .split_whitespace()
+                .next()
+                .is_some_and(|arg| arg.trim_matches(['\'', '"']) == "render")
     })
 }
 
@@ -2195,15 +2206,21 @@ mod output_tests {
 
     #[test]
     fn render_activity_tracks_overlapping_cli_tools_until_the_last_result() {
-        let output = decode_all(OutputFormat::Codex, &[
-            r#"{"type":"item.started","item":{"id":"a","type":"command_execution","command":"veecut render --draft"}}"#,
-            r#"{"type":"item.started","item":{"id":"b","type":"command_execution","command":"/bin/sh -c 'veecut render --final'"}}"#,
-            r#"{"type":"item.started","item":{"id":"c","type":"command_execution","command":"echo 'veecut render'"}}"#,
-            r#"{"type":"item.completed","item":{"id":"a","type":"command_execution"}}"#,
-            r#"{"type":"item.completed","item":{"id":"b","type":"command_execution"}}"#,
-        ]);
+        let output = decode_all(
+            OutputFormat::Codex,
+            &[
+                r#"{"type":"item.started","item":{"id":"a","type":"command_execution","command":"veecut render --draft"}}"#,
+                r#"{"type":"item.started","item":{"id":"b","type":"command_execution","command":"/bin/sh -c 'veecut render --final'"}}"#,
+                r#"{"type":"item.started","item":{"id":"c","type":"command_execution","command":"echo 'veecut render'"}}"#,
+                r#"{"type":"item.completed","item":{"id":"a","type":"command_execution"}}"#,
+                r#"{"type":"item.completed","item":{"id":"b","type":"command_execution"}}"#,
+            ],
+        );
         assert_eq!(
-            output.into_iter().filter(|event| matches!(event, Output::Rendering(_))).collect::<Vec<_>>(),
+            output
+                .into_iter()
+                .filter(|event| matches!(event, Output::Rendering(_)))
+                .collect::<Vec<_>>(),
             [Output::Rendering(true), Output::Rendering(false)],
         );
     }
@@ -2218,7 +2235,13 @@ mod output_tests {
         );
         assert_eq!(choices[0].name, "Studio Vision");
         assert!(choices[0].sees_pictures);
-        assert_eq!(choices[0].cost, ModelCost::Paid { input: 2.0, output: 8.0 });
+        assert_eq!(
+            choices[0].cost,
+            ModelCost::Paid {
+                input: 2.0,
+                output: 8.0
+            }
+        );
         assert_eq!(choices[1].cost, ModelCost::Unknown);
         assert_eq!(choices[2].cost, ModelCost::Free);
         assert_eq!(choices[3].cost, ModelCost::Local);
@@ -2665,12 +2688,30 @@ mod output_tests {
             "Make this bigger",
             Some((5.1, 30.0)),
             &[
-                SelectedItem { id: "text-12", track_id: "text", track: "Titles", label: "Opening" },
-                SelectedItem { id: "caption-3", track_id: "captions", track: "Captions", label: "Welcome" },
+                SelectedItem {
+                    id: "text-12",
+                    track_id: "text",
+                    track: "Titles",
+                    label: "Opening",
+                },
+                SelectedItem {
+                    id: "caption-3",
+                    track_id: "captions",
+                    track: "Captions",
+                    label: "Welcome",
+                },
             ],
         );
-        for needle in ["00:00:05:03 (5.100 seconds)", "text-12", "Titles", "Opening",
-            "caption-3", "Captions", "Welcome", "Make this bigger"] {
+        for needle in [
+            "00:00:05:03 (5.100 seconds)",
+            "text-12",
+            "Titles",
+            "Opening",
+            "caption-3",
+            "Captions",
+            "Welcome",
+            "Make this bigger",
+        ] {
             assert!(prompt.contains(needle), "missing {needle:?} in {prompt}");
         }
         let wide = studio_prompt(Path::new("/work/projects/talk"), "Tighten this", None, &[]);

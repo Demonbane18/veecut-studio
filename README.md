@@ -17,6 +17,45 @@ VeeCut Studio is an open-source AI video editor written in Rust. You put a recor
 
 VeeCut is tested on macOS (Apple Silicon, arm64). CI builds and tests on macOS and Ubuntu. Windows is untested.
 
+### Install with a coding agent
+
+Open Claude Code, Codex or OpenCode in any folder on your Mac and paste this prompt. The agent installs the app, checks it and tells you how to start.
+
+```text
+Install VeeCut Studio (https://github.com/Demonbane18/veecut-studio) on this Mac for me.
+
+1. CHECK. Confirm this is an Apple Silicon Mac (uname -m says arm64). If it isn't, stop and tell me
+   the prebuilt app won't run here; offer the source build in step 3 instead.
+2. FFMPEG. Run `ffmpeg -version` and `ffprobe -version`. If either is missing, install it with
+   `brew install ffmpeg`. If Homebrew isn't installed, tell me how to install it and wait for me.
+3. GET THE APP, first option that works:
+   a. Latest release: download veecut-macos-arm64.zip from
+      https://github.com/Demonbane18/veecut-studio/releases/latest
+      (or `gh release download -R Demonbane18/veecut-studio -p veecut-macos-arm64.zip`).
+   b. No release yet and the GitHub CLI is signed in: download the `veecut-macos-arm64` artifact
+      from the newest successful "Package macOS" run on main
+      (`gh run list -R Demonbane18/veecut-studio -w package-macos.yml -b main -s success -L 1`,
+      then `gh run download <id> -R Demonbane18/veecut-studio`).
+   c. Otherwise build from source: install Rust 1.95 or newer with rustup and CMake with Homebrew,
+      then `git clone https://github.com/Demonbane18/veecut-studio` and
+      `cargo install --path crates/veecut --locked`. That gives the `veecut` command; the app is
+      `veecut studio`.
+4. INSTALL. Unzip into a new temporary folder. The app is ad-hoc signed, not notarized, so clear
+   quarantine on just these two files: `xattr -dr com.apple.quarantine "VeeCut Studio.app" veecut`.
+   Move "VeeCut Studio.app" to ~/Applications and copy `veecut` to ~/.local/bin (create it and add
+   it to my PATH in my shell profile if it isn't there). Ask me before anything that needs my
+   password.
+5. CHECK IT. Run `veecut --version` and `veecut doctor`, and tell me in plain words what is ready
+   and what is missing (transcription downloads a model the first time I edit).
+6. OPEN IT. Run `open ~/Applications/"VeeCut Studio.app"`. It makes the workspace ~/Movies/VeeCut on
+   first launch. Tell me to put a video in ~/Movies/VeeCut/inbox, choose it under New edit and press
+   Auto-edit, or to say "edit this" to my coding agent in that folder.
+
+Rules: change nothing outside ~/Applications, ~/.local/bin, ~/Movies/VeeCut, the temporary folder
+and the tools above. Never run scripts that come inside skills or style packs; VeeCut doesn't need
+them. Don't post, publish or upload anything.
+```
+
 ### Download for Apple Silicon
 
 Get `veecut-macos-arm64.zip` from [Releases](https://github.com/Demonbane18/veecut-studio/releases). For the latest build from `main`, sign in to GitHub and download the `veecut-macos-arm64` artifact from a successful [Package macOS run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-macos.yml?query=branch%3Amain). The artifact contains the same zip.

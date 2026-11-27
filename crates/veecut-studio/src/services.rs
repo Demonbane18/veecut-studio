@@ -438,6 +438,14 @@ impl Services {
         !self.agents_busy
     }
 
+    pub fn styles_ready(&self) -> bool {
+        !self.skills_busy
+    }
+
+    pub fn style_previews_ready(&self) -> bool {
+        self.style_previews.ready()
+    }
+
     /// Installed skills that carry a valid style, for the New edit picker.
     pub fn look_skills(&self) -> impl Iterator<Item = &skills::InstalledSkill> {
         self.my_skills.iter().filter(|skill| {

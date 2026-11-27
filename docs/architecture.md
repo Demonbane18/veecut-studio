@@ -743,6 +743,10 @@ the manifest describe the style itself.
   when available. `{word}` strips edge punctuation; `{phrase}` and `{sentence}` preserve it.
   Nothing resolves templates at render time. Apply records the style name, variables and slots
   in `Project.style` in the same batch; the caller saves one undo step.
+- An `images` slot cycles its pictures unless it sets `on_empty = "skip"`, which omits layers
+  referencing the slot after its last picture. Keyword and emphasis triggers ignore common English
+  function words and words spoken for less than `min_word` seconds (default 0.25). `end_before`
+  sets how early a trigger must fire relative to project end, after `offset` is applied.
 - Sound refs are a file inside the skill folder (`sounds/pop.wav`) or `kit:<slug>`, an
   `sfx::Sound` in snake_case. `load` refuses absolute paths, `..` and missing files. `text` cues
   land on text entrances and `cut` cues on main-track cuts, both placed by `sfx::place` on a

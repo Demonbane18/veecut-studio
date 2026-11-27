@@ -12,7 +12,7 @@ use eframe::egui::{self, ComboBox, DragValue, Id, Response, Slider, TextEdit, Ui
 use serde_json::{Map, Value, json};
 use veecut_engine::{
     agent::format_timecode,
-    graphics::{FaceFit, Graphics, Slot},
+    graphics::{CaptionPlacement, FaceFit, Graphics, Slot},
     ops::Op,
     project::*,
     render::math::pose_at,
@@ -21,7 +21,7 @@ use veecut_engine::{
 
 use crate::{
     app::{AUTO_REVIEW_AT, AUTO_REVIEW_PREFIX},
-    theme::content_color,
+    theme::{WARN, content_color},
 };
 
 const LOOKS: &[LookPreset] = &[
@@ -219,12 +219,17 @@ fn position_label(y: f32) -> &'static str {
         .map_or("Custom", spot_label)
 }
 
-fn caption_position(ui: &mut Ui, project: &Project, y: &mut f32, graphics: &mut Graphics) -> bool {
+fn caption_position_status<'a>(
+    ui: &mut Ui,
+    style: &CaptionStyle,
+    placements: impl Iterator<Item = &'a CaptionPlacement>,
+) {
     let mut drawn = None;
-    let (mut pages, mut moved) = (0, 0);
-    for page in graphics.caption_placements_iter(project) {
+    let (mut pages, mut moved, mut hidden) = (0, 0, 0);
+    for page in placements {
         pages += 1;
         if page.face == FaceFit::Hidden {
+            hidden += 1;
             continue;
         }
         moved += usize::from(page.slot != Slot::Requested);
@@ -233,30 +238,41 @@ fn caption_position(ui: &mut Ui, project: &Project, y: &mut f32, graphics: &mut 
             Slot::Lower => "Lower",
             Slot::Requested if page.clamped && page.requested < 0.5 => "Upper",
             Slot::Requested if page.clamped => "Lower",
-            Slot::Requested
-                if project.captions.mode == CaptionMode::Subtitle
-                    && project.captions.position == 0.70 =>
-            {
+            Slot::Requested if style.mode == CaptionMode::Subtitle && style.position == 0.70 => {
                 "Lower"
             }
             Slot::Requested => position_label(page.requested),
         });
     }
+    let requested = position_label(style.position);
+    ui.label(format!("Position: {requested}"));
     if let Some(drawn) = drawn {
-        ui.label(format!("Position: {drawn}"));
-    } else if pages > 0 {
+        if drawn != requested {
+            ui.weak(format!("Shown at: {drawn}"));
+        }
+    } else if hidden > 0 {
         ui.label("No captions are visible.");
-    } else {
-        ui.label(format!(
-            "Position: {}",
-            position_label(project.captions.position)
-        ));
     }
     if moved > 0 {
         ui.weak(format!(
             "Moved in {moved} of {pages} pages to avoid faces or text."
         ));
     }
+    if hidden > 0 {
+        let noun = if hidden == 1 { "page" } else { "pages" };
+        ui.colored_label(
+            WARN,
+            format!("{hidden} {noun} hidden to stay off the face or avoid other text."),
+        );
+    }
+}
+
+fn caption_position(ui: &mut Ui, project: &Project, y: &mut f32, graphics: &mut Graphics) -> bool {
+    caption_position_status(
+        ui,
+        &project.captions,
+        graphics.caption_placements_iter(project),
+    );
     let mut changed = ui
         .horizontal_wrapped(|ui| {
             let mut changed = false;
@@ -1659,6 +1675,61 @@ mod tests {
         ops::apply(&mut project, &patch_op(&old, &edited).unwrap()).unwrap();
         let (track, item) = project.find(&edited.id).unwrap();
         assert_eq!(project.tracks[track].items[item], edited);
+    }
+
+    #[test]
+    fn caption_position_reports_moved_and_hidden_pages_separately() {
+        let moved = CaptionPlacement {
+            item: "moved".into(),
+            start: 0.0,
+            end: 1.0,
+            requested: 0.25,
+            bounds: Rect {
+                x: 0.1,
+                y: 0.75,
+                w: 0.8,
+                h: 0.1,
+            },
+            size: 0.045,
+            slot: Slot::Lower,
+            clamped: false,
+            face: FaceFit::Moved,
+            face_gaps: false,
+        };
+        let hidden = CaptionPlacement {
+            item: "hidden".into(),
+            start: 1.0,
+            end: 2.0,
+            face: FaceFit::Hidden,
+            ..moved.clone()
+        };
+        let style = CaptionStyle {
+            position: 0.25,
+            ..CaptionStyle::default()
+        };
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            caption_position_status(ui, &style, [&moved, &hidden].into_iter());
+        });
+        // Headless run: nothing uploads the font atlas, so drop its pending delta on purpose.
+        output.textures_delta.clear();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Position: Upper",
+                "Shown at: Lower",
+                "Moved in 1 of 2 pages to avoid faces or text.",
+                "1 page hidden to stay off the face or avoid other text.",
+            ]
+        );
     }
 
     #[test]

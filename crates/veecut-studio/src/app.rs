@@ -65,6 +65,15 @@ enum RightTab {
     Agent,
 }
 
+impl RightTab {
+    fn prompt_id(self) -> egui::Id {
+        egui::Id::new(match self {
+            Self::Inspector => AGENT_PROMPT_ID,
+            Self::Agent => NOTE_PROMPT_ID,
+        })
+    }
+}
+
 struct ProjectCard {
     path: PathBuf,
     name: String,
@@ -124,8 +133,8 @@ impl Notices {
     }
 }
 
-const AGENT_PROMPT_ID: &str = "agent_top_prompt";
-const NOTE_PROMPT_ID: &str = "agent_side_prompt";
+pub(super) const AGENT_PROMPT_ID: &str = "agent_top_prompt";
+pub(super) const NOTE_PROMPT_ID: &str = "agent_side_prompt";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
@@ -509,7 +518,7 @@ pub(crate) struct Studio {
     projects: Vec<ProjectCard>,
     card_tx: mpsc::Sender<CardJob>,
     card_rx: mpsc::Receiver<CardResult>,
-    inbox: Vec<PathBuf>,
+    inbox: Vec<(PathBuf, InboxKind)>,
     inbox_copy: Option<InboxCopy>,
     new_name: String,
     new_kind: VideoKind,
@@ -676,6 +685,17 @@ impl Studio {
                 studio
                     .footage
                     .search(std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_else(|_| "moon".into()));
+            }
+            if let Ok(dialog) = std::env::var("VEECUT_STUDIO_DIALOG") {
+                anyhow::ensure!(dialog == "export", "VEECUT_STUDIO_DIALOG must be export");
+                anyhow::ensure!(
+                    studio.document.is_some(),
+                    "VEECUT_STUDIO_DIALOG=export needs an open project"
+                );
+                studio.open_export();
+            }
+            if let Ok(message) = std::env::var("VEECUT_STUDIO_ERROR") {
+                studio.notice(message);
             }
         }
         Ok(studio)
@@ -1288,15 +1308,17 @@ impl Studio {
                         self.apply(inspector::take_draft(ui.ctx()));
                         self.undo(true);
                     }
-                    let doc = self.document.as_ref().expect("project is open");
-                    // Reserve room for the pill and Export before sizing the only flexible control.
-                    send = self.services.agent_composer(
-                        ui,
-                        (ui.available_width() - 275.0).max(168.0),
-                        &doc.project,
-                        self.playhead,
-                        &self.selection,
-                    );
+                    if self.right_tab != RightTab::Agent {
+                        let doc = self.document.as_ref().expect("project is open");
+                        // Reserve room for the pill and Export before sizing the prompt.
+                        send = self.services.agent_composer(
+                            ui,
+                            (ui.available_width() - 275.0).max(168.0),
+                            &doc.project,
+                            self.playhead,
+                            &self.selection,
+                        );
+                    }
                     ui.allocate_ui_with_layout(
                         egui::vec2(180.0, 24.0),
                         egui::Layout::top_down(egui::Align::Min),
@@ -1423,7 +1445,7 @@ impl Studio {
     }
 
     fn projects_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Projects");
+        ui.label(egui::RichText::new("Projects").text_style(theme::title()));
         self.open_other_project(ui);
         let mut open = None;
         let width = ui.available_width().min(340.0);
@@ -1433,7 +1455,7 @@ impl Studio {
             .max(1.0) as usize;
         let body_width = width - 2.0 * (f32::from(theme::PANEL_MARGIN) + 1.0);
         for row in self.projects.chunks_mut(columns) {
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 for card in row {
                     let shown = egui::Frame::new()
                         .fill(theme::BG_RAISED)
@@ -1475,19 +1497,16 @@ impl Studio {
                                     {
                                         open = Some(card.path.clone());
                                     }
-                                    let facts = if let Some(kind) = card.kind {
-                                        egui::RichText::new(format!(
-                                            "{}, {}",
-                                            kind.label(),
-                                            short_duration(card.duration)
-                                        ))
+                                    if let Some(kind) = card.kind {
+                                        ui.add(egui::Label::new(kind.label()).truncate())
+                                            .on_hover_text(kind.label());
+                                        ui.label(short_duration(card.duration));
                                     } else {
-                                        egui::RichText::new("Project details unavailable.")
-                                            .color(theme::WARN)
-                                    };
-                                    let label = facts.text().to_owned();
-                                    ui.add(egui::Label::new(facts).truncate())
-                                        .on_hover_text(label);
+                                        ui.colored_label(
+                                            theme::WARN,
+                                            "Project details unavailable.",
+                                        );
+                                    }
                                     ui.weak(edited_label(
                                         card.modified.and_then(|time| time.elapsed().ok()),
                                     ));
@@ -1519,8 +1538,12 @@ impl Studio {
 
     fn new_edit_ui(&mut self, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new("New edit").text_style(theme::title()));
-        ui.heading("1. Choose a recording");
         let narration = self.new_kind == VideoKind::Explainer;
+        ui.heading(if narration {
+            "1. Choose narration"
+        } else {
+            "1. Choose a recording"
+        });
         ui.horizontal_wrapped(|ui| {
             ui.label(if narration { "Narration" } else { "Recording" });
             if ui
@@ -1689,10 +1712,8 @@ impl Studio {
             .id_salt("welcome_inbox")
             .max_height(126.0)
             .show(ui, |ui| {
-                for path in &self.inbox {
-                    let Some(kind) = inbox_kind(path) else {
-                        continue;
-                    };
+                for (path, kind) in &self.inbox {
+                    let kind = *kind;
                     let recording = accepts_recording(self.new_kind, kind);
                     if !recording && !(pictures && kind == InboxKind::Image) {
                         hidden_pictures += usize::from(kind == InboxKind::Image);
@@ -2123,7 +2144,7 @@ impl Studio {
             });
     }
 
-    fn right_panel(&mut self, ui: &mut egui::Ui) {
+    fn right_panel(&mut self, ui: &mut egui::Ui, visible_tab: RightTab) {
         egui::Panel::right("inspection")
             .default_size(270.0)
             .size_range(220.0..=420.0)
@@ -2143,7 +2164,7 @@ impl Studio {
                     .id_salt("inspection_scroll")
                     .show(ui, |ui| {
                         if let Some(doc) = &self.document {
-                            match self.right_tab {
+                            match visible_tab {
                                 RightTab::Inspector => {
                                     let selected = self.selection.iter().next().map(String::as_str);
                                     let changes = inspector::show(
@@ -2159,7 +2180,7 @@ impl Studio {
                                 RightTab::Agent => {
                                     if std::mem::take(&mut self.focus_note) {
                                         ui.memory_mut(|memory| {
-                                            memory.request_focus(egui::Id::new(NOTE_PROMPT_ID))
+                                            memory.request_focus(RightTab::Agent.prompt_id())
                                         });
                                     }
                                     let (send, action) = self.services.agent_panel(
@@ -2520,7 +2541,7 @@ impl Studio {
                 Command::Fit => self.timeline.fit_zoom(),
                 Command::Shortcuts => self.shortcuts_open = true,
                 Command::FocusAgent => {
-                    let prompt = egui::Id::new(AGENT_PROMPT_ID);
+                    let prompt = self.right_tab.prompt_id();
                     if focused != Some(prompt) {
                         self.focus_before_prompt = Some(focused);
                         ctx.memory_mut(|memory| memory.request_focus(prompt));
@@ -3048,6 +3069,7 @@ impl Studio {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .fade_in(self.capture.is_none())
             .show(ctx, |ui| {
                 ui.add_enabled_ui(!self.export.running, |ui| {
                     ui.label("Shape");
@@ -3225,11 +3247,18 @@ impl eframe::App for Studio {
         self.poll(&ctx);
         self.shortcuts(&ctx);
         self.handle_dropped_files(&ctx);
+        // Draw both composers from the same tab snapshot when a click changes tabs mid-pass.
+        let visible_right_tab = self.right_tab;
         self.status_bar(ui);
         self.top_bar(ui);
         if let Some(doc) = &self.document {
             egui::Panel::bottom(egui::Id::new(("timeline", &doc.path)))
-                .default_size(Timeline::panel_height(&doc.project))
+                // Opens tall enough for every track on a full-size window, but never takes more
+                // than ~45% on small ones, so the preview stays the larger area (960x640 minimum).
+                .default_size(
+                    Timeline::panel_height(&doc.project)
+                        .min((ui.available_height() * 0.45).max(140.0)),
+                )
                 .min_size(140.0)
                 .max_size((ui.available_height() * 0.61).max(140.0))
                 .frame(panel_frame(ui))
@@ -3258,7 +3287,7 @@ impl eframe::App for Studio {
                     }
                 });
             self.left_panel(ui);
-            self.right_panel(ui);
+            self.right_panel(ui, visible_right_tab);
             self.preview(ui);
         } else {
             self.welcome(ui);
@@ -3277,7 +3306,12 @@ impl eframe::App for Studio {
         }
         self.shortcut_sheet(&ctx);
         self.export_dialog(&ctx);
-        if let Some(capture) = &mut self.capture {
+        if self.right_tab != visible_right_tab {
+            ctx.request_repaint();
+        }
+        if let Some(capture) = &mut self.capture
+            && !ctx.will_discard()
+        {
             let preview_ready = self.document.is_none()
                 || ((self.tab != Tab::Media
                     || self.media_tab != MediaTab::Footage
@@ -3292,7 +3326,20 @@ impl eframe::App for Studio {
                         .iter()
                         .all(|id| self.waveforms.contains_key(id)));
             let agent_ready = self.services.agents_ready();
-            match capture.advance(&ctx, preview_ready, Some(self.playhead), agent_ready) {
+            let assets_ready = self.services.styles_ready()
+                && (self.tab != Tab::Styles || self.services.style_previews_ready())
+                && !self
+                    .projects
+                    .iter()
+                    .any(|card| matches!(card.thumbnail, Thumbnail::Loading))
+                && (visible_right_tab != RightTab::Agent || agent_ready);
+            match capture.advance(
+                &ctx,
+                preview_ready,
+                assets_ready,
+                Some(self.playhead),
+                agent_ready,
+            ) {
                 Ok(capture::Action::Play) => self.toggle_play(&ctx),
                 Ok(capture::Action::ShowAgent) => {
                     self.right_tab = RightTab::Agent;
@@ -3617,17 +3664,22 @@ pub(crate) fn inbox_kind(path: &Path) -> Option<InboxKind> {
     }
 }
 
-/// Videos, audio and pictures in inbox/, sorted by name.
-pub(crate) fn inbox_files(workspace: &Workspace) -> Vec<PathBuf> {
-    let mut paths: Vec<_> = std::fs::read_dir(workspace.inbox())
+/// Videos and audio in inbox/, then pictures, each group sorted by name.
+pub(crate) fn inbox_files(workspace: &Workspace) -> Vec<(PathBuf, InboxKind)> {
+    let mut files: Vec<_> = std::fs::read_dir(workspace.inbox())
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.is_file() && inbox_kind(path).is_some())
+        .filter(|path| path.is_file())
+        .filter_map(|path| inbox_kind(&path).map(|kind| (path, kind)))
         .collect();
-    paths.sort();
-    paths
+    files.sort_unstable_by(|(a, a_kind), (b, b_kind)| {
+        (*a_kind == InboxKind::Image)
+            .cmp(&(*b_kind == InboxKind::Image))
+            .then_with(|| a.cmp(b))
+    });
+    files
 }
 fn add_clip(asset: String, start: f64) -> Op {
     Op::AddClip {
@@ -3815,6 +3867,24 @@ mod tests {
         assert_eq!(std::fs::read(copy).unwrap(), b"new");
         assert_eq!(std::fs::read(origin).unwrap(), b"new");
         assert_eq!(std::fs::read(existing).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn inbox_lists_audio_and_video_before_pictures() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = Workspace {
+            root: temp.path().into(),
+        };
+        let inbox = workspace.inbox();
+        std::fs::create_dir(&inbox).unwrap();
+        for name in ["z.wav", "a.jpg", "c.mp4", "b.PNG", "d.txt", "e.aac"] {
+            std::fs::write(inbox.join(name), b"").unwrap();
+        }
+        let names: Vec<_> = inbox_files(&workspace)
+            .iter()
+            .map(|(path, _)| filename(path))
+            .collect();
+        assert_eq!(names, ["c.mp4", "e.aac", "z.wav", "a.jpg", "b.PNG"]);
     }
 
     #[test]

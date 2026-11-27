@@ -11,6 +11,28 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use eframe::egui;
 
+const ASSET_WAIT: Duration = Duration::from_secs(15);
+
+pub(crate) fn window_size() -> Result<[f32; 2]> {
+    match std::env::var("VEECUT_STUDIO_SIZE") {
+        Ok(value) => parse_window_size(&value),
+        Err(std::env::VarError::NotPresent) => Ok([1440.0, 960.0]),
+        Err(error) => Err(error).context("reading VEECUT_STUDIO_SIZE"),
+    }
+}
+
+fn parse_window_size(value: &str) -> Result<[f32; 2]> {
+    let (width, height) = value
+        .split_once('x')
+        .context("VEECUT_STUDIO_SIZE must be WxH")?;
+    let dimension = |part: &str| -> Result<f32> {
+        let size: u32 = part.parse().context("VEECUT_STUDIO_SIZE must be WxH")?;
+        ensure!(size > 0, "VEECUT_STUDIO_SIZE dimensions must be positive");
+        Ok(size as f32)
+    };
+    Ok([dimension(width)?, dimension(height)?])
+}
+
 pub(crate) enum Action {
     None,
     Play,
@@ -63,7 +85,10 @@ impl Capture {
             started: Instant::now(),
             tx,
             rx,
-            single: welcome || std::env::var_os("VEECUT_STUDIO_TAB").is_some(),
+            single: welcome
+                || std::env::var_os("VEECUT_STUDIO_TAB").is_some()
+                || std::env::var_os("VEECUT_STUDIO_DIALOG").is_some()
+                || std::env::var_os("VEECUT_STUDIO_ERROR").is_some(),
         }))
     }
 
@@ -71,14 +96,16 @@ impl Capture {
         &mut self,
         ctx: &egui::Context,
         preview_ready: bool,
+        assets_ready: bool,
         position: Option<f64>,
         agent_ready: bool,
     ) -> Result<Action> {
         if matches!(self.stage, Stage::Done) {
             return Ok(Action::None);
         }
+        let elapsed = self.started.elapsed();
         ensure!(
-            self.started.elapsed() < Duration::from_secs(90),
+            elapsed < Duration::from_secs(90),
             "documentation capture timed out; check preview rendering and the audio output device"
         );
         if let Ok(saved) = self.rx.try_recv() {
@@ -105,7 +132,10 @@ impl Capture {
             }
         }
         match self.stage {
-            Stage::Preview if preview_ready => {
+            Stage::Preview if preview_ready && (assets_ready || elapsed >= ASSET_WAIT) => {
+                if !assets_ready {
+                    eprintln!("Studio screenshot: some assets were not ready after 15 seconds");
+                }
                 self.request(ctx, "00-paused.png", position.unwrap_or_default());
                 self.stage = Stage::AwaitPaused;
             }
@@ -164,4 +194,57 @@ fn save_png(image: &Arc<egui::ColorImage>, path: &std::path::Path) -> Result<()>
         })?;
     file.write_all(&bytes)
         .with_context(|| format!("saving screenshot {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_size_accepts_positive_whole_dimensions() {
+        assert_eq!(parse_window_size("960x640").unwrap(), [960.0, 640.0]);
+        for value in [
+            "",
+            "960",
+            "960X640",
+            "0x640",
+            "960x-640",
+            "960x640x1",
+            "NaNx640",
+        ] {
+            assert!(parse_window_size(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn paused_capture_waits_for_first_frame_assets_with_a_cap() {
+        let (tx, rx) = mpsc::channel();
+        let ctx = egui::Context::default();
+        let mut capture = Capture {
+            dir: PathBuf::new(),
+            stage: Stage::Preview,
+            started: Instant::now(),
+            tx,
+            rx,
+            single: true,
+        };
+        let mut frame = |preview, assets| {
+            let output = ctx.run_ui(egui::RawInput::default(), |_| {
+                capture.advance(&ctx, preview, assets, None, true).unwrap();
+            });
+            output.drop_without_applying_deltas();
+            matches!(capture.stage, Stage::AwaitPaused)
+        };
+        assert!(!frame(false, true));
+        assert!(!frame(true, false));
+        assert!(frame(true, true));
+
+        capture.stage = Stage::Preview;
+        capture.started -= Duration::from_secs(16);
+        let output = ctx.run_ui(egui::RawInput::default(), |_| {
+            capture.advance(&ctx, true, false, None, true).unwrap();
+        });
+        output.drop_without_applying_deltas();
+        assert!(matches!(capture.stage, Stage::AwaitPaused));
+    }
 }

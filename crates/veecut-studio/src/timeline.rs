@@ -887,7 +887,7 @@ fn paint_look_group(
         StrokeKind::Inside,
     );
     let count = count.to_string();
-    let badge_width = (6.0 * count.len() as f32 + 7.0).max(20.0);
+    let badge_width = (7.0 * count.len() as f32 + 7.0).max(20.0);
     let badge = Rect::from_min_size(
         rect.left_center() + Vec2::new(16.0, -7.0),
         Vec2::new(badge_width, 14.0),
@@ -898,7 +898,7 @@ fn paint_look_group(
         badge.center(),
         Align2::CENTER_CENTER,
         count,
-        FontId::monospace(10.0),
+        FontId::monospace(11.0),
         TEXT,
     );
     painter.text(

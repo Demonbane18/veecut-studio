@@ -6,7 +6,10 @@ use super::{
     AgentKind, AgentStatus, HashSet, Instant, ModelChoice, Project, Services, agent,
     custom_model_id, egui, usage_line,
 };
-use crate::theme::{BAD, BG_RAISED, CARD_RADIUS, LINE, TEXT_MUTED, WARN, primary};
+use crate::{
+    app::{AGENT_PROMPT_ID, NOTE_PROMPT_ID},
+    theme::{BAD, BG_RAISED, CARD_RADIUS, LINE, TEXT_MUTED, WARN, primary},
+};
 
 pub(super) struct StepRow {
     pub(super) id: String,
@@ -393,7 +396,7 @@ impl Services {
                         .add_sized(
                             [field_width, ui.spacing().interact_size.y],
                             egui::TextEdit::singleline(&mut self.prompt)
-                                .id(egui::Id::new("agent_top_prompt"))
+                                .id(egui::Id::new(AGENT_PROMPT_ID))
                                 .hint_text("Tell the agent what to change..."),
                         )
                         .on_hover_ui(|ui| {
@@ -499,7 +502,7 @@ impl Services {
         draft.ui(ui);
         let response = ui.add(
             egui::TextEdit::multiline(&mut self.prompt)
-                .id(egui::Id::new("agent_side_prompt"))
+                .id(egui::Id::new(NOTE_PROMPT_ID))
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
                 .hint_text("Tell the agent what to change..."),

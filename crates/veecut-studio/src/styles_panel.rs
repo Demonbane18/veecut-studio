@@ -16,7 +16,7 @@ use veecut_engine::{
 
 use super::{LookPack, Project, Services, SkillJob, VideoKind, egui, look, skills};
 use crate::{
-    app::{InboxKind, filename, inbox_files, inbox_kind, paint_texture, pixmap_image},
+    app::{InboxKind, filename, inbox_files, paint_texture, pixmap_image},
     theme::{ACCENT, BG_RAISED, CARD_RADIUS, LINE, OK, WARN, content_color, primary},
 };
 
@@ -321,6 +321,11 @@ pub(super) struct StylePreviews {
 }
 
 impl StylePreviews {
+    pub(super) fn ready(&self) -> bool {
+        // The grid starts the next visible uncached preview as soon as this worker is idle.
+        !self.worker.as_ref().is_some_and(|worker| worker.busy)
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         let Some(worker) = &mut self.worker else {
             return;
@@ -654,7 +659,12 @@ impl Services {
                             if card.available() {
                                 ui.horizontal_wrapped(|ui| {
                                     let label = if *is_applied { "Reapply" } else { "Apply" };
-                                    if ui.add_enabled(ready, primary(label)).clicked() {
+                                    let apply = if *is_applied {
+                                        primary(label)
+                                    } else {
+                                        egui::Button::new(label)
+                                    };
+                                    if ui.add_enabled(ready, apply).clicked() {
                                         action = Some(StyleAction::Apply(
                                             skill.name.clone(),
                                             skill.dir.clone(),
@@ -736,7 +746,7 @@ impl Services {
                 {
                     ui.colored_label(WARN, "Needs a newer VeeCut");
                 } else if ui
-                    .add_enabled(!self.skills_busy, primary("Install"))
+                    .add_enabled(!self.skills_busy, egui::Button::new("Install"))
                     .clicked()
                 {
                     install = Some(SkillJob::Add(format!("veecut:{}", entry.name)));
@@ -869,8 +879,8 @@ impl ApplyDialog {
                 }
             }
             project_count = pictures.len();
-            for path in inbox_files(ws) {
-                if inbox_kind(&path) == Some(InboxKind::Image)
+            for (path, kind) in inbox_files(ws) {
+                if kind == InboxKind::Image
                     && let Ok(path) = path.canonicalize()
                     && !project_paths.contains(&path)
                     && let Some(value) = path.to_str()

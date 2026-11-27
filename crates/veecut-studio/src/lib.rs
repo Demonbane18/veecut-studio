@@ -29,12 +29,20 @@ pub struct StudioOptions {
 /// `VEECUT_STUDIO_SELECT` selects an item id; `VEECUT_STUDIO_QUERY` supplies the real Footage
 /// search (default `moon`). Footage captures wait for the search and thumbnails to finish.
 /// `VEECUT_STUDIO_AT` seeks to a nonnegative time in seconds before the first capture.
+/// Use `VEECUT_STUDIO_SIZE=960x640` to set the window size in logical points (minimum 960×640).
+/// `VEECUT_STUDIO_DIALOG=export` opens the Export dialog without exporting.
+/// `VEECUT_STUDIO_ERROR=<message>` shows an error in the status bar. Either option saves only
+/// `00-paused.png` and closes.
+/// Run without a project and set `VEECUT_STUDIO_NEW_KIND=explainer` (or another kind) to capture
+/// the welcome screen. Before the first screenshot, the hook gives the style list and visible
+/// thumbnails up to 15 seconds to load.
 pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
+    let size = capture::window_size()?;
     let app = app::Studio::new(opts)?;
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("VeeCut Studio")
-            .with_inner_size([1440.0, 960.0])
+            .with_inner_size(size)
             .with_min_inner_size([960.0, 640.0]),
         ..Default::default()
     };

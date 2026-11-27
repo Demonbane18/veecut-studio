@@ -3,8 +3,8 @@ use std::{borrow::Cow, time::Duration};
 use veecut_engine::{agent::ModelCost, project::ItemBody};
 
 use super::{
-    AgentKind, AgentStatus, HashSet, Instant, ModelChoice, Project, Services, agent, custom_model_id,
-    egui, usage_line,
+    AgentKind, AgentStatus, HashSet, Instant, ModelChoice, Project, Services, agent,
+    custom_model_id, egui, usage_line,
 };
 use crate::theme::{BAD, BG_RAISED, CARD_RADIUS, LINE, TEXT_MUTED, WARN, primary};
 
@@ -14,7 +14,9 @@ pub(super) fn quiet_for(
     now: Instant,
     rendering: bool,
 ) -> Option<u64> {
-    let seconds = now.saturating_duration_since(last_output.unwrap_or(started)).as_secs();
+    let seconds = now
+        .saturating_duration_since(last_output.unwrap_or(started))
+        .as_secs();
     (seconds >= if rendering { 300 } else { 180 }).then_some(seconds)
 }
 
@@ -36,18 +38,26 @@ pub(super) fn selected_items<'a>(
                 continue;
             }
             let label = if let Some(clip) = item.clip() {
-                project.asset(&clip.asset).and_then(|asset| asset.path.file_name())
-                    .and_then(|name| name.to_str()).unwrap_or(&clip.asset)
+                project
+                    .asset(&clip.asset)
+                    .and_then(|asset| asset.path.file_name())
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&clip.asset)
             } else {
                 match &item.body {
                     ItemBody::Text(text) => &text.text,
-                    ItemBody::Caption(caption) => caption.words.first()
+                    ItemBody::Caption(caption) => caption
+                        .words
+                        .first()
                         .map_or("Caption", |word| word.text.as_str()),
                     _ => "Item",
                 }
             };
             let label = label.lines().next().unwrap_or_default().trim();
-            let label = label.char_indices().nth(60).map_or(label, |(end, _)| &label[..end]);
+            let label = label
+                .char_indices()
+                .nth(60)
+                .map_or(label, |(end, _)| &label[..end]);
             targets.push(agent::SelectedItem {
                 id: &item.id,
                 track_id: &track.id,
@@ -76,7 +86,10 @@ fn model_tooltip(choice: &ModelChoice) -> String {
     }
     if let ModelCost::Paid { input, output } = choice.cost {
         use std::fmt::Write as _;
-        let _ = write!(tip, "\n${input} input / ${output} output per million tokens. Advertised rates, not your bill.");
+        let _ = write!(
+            tip,
+            "\n${input} input / ${output} output per million tokens. Advertised rates, not your bill."
+        );
     }
     if !choice.note.is_empty() {
         tip.push('\n');
@@ -141,16 +154,38 @@ impl Services {
     pub fn agent_pill(&self, ui: &mut egui::Ui, rendering: bool) {
         let now = Instant::now();
         let quiet = self.quiet(now, rendering);
-        let fill = if quiet.is_some() { WARN } else if self.transcript.failed { BAD } else { LINE };
-        egui::Frame::new().fill(BG_RAISED).stroke(egui::Stroke::new(1.0, fill))
-            .corner_radius(6).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+        let fill = if quiet.is_some() {
+            WARN
+        } else if self.transcript.failed {
+            BAD
+        } else {
+            LINE
+        };
+        egui::Frame::new()
+            .fill(BG_RAISED)
+            .stroke(egui::Stroke::new(1.0, fill))
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(8, 3))
+            .show(ui, |ui| {
                 let label = self.activity_label(now);
                 let response = ui.label(egui::RichText::new(label).small().color(
-                    if quiet.is_some() || self.transcript.failed { fill } else { TEXT_MUTED }
+                    if quiet.is_some() || self.transcript.failed {
+                        fill
+                    } else {
+                        TEXT_MUTED
+                    },
                 ));
                 if let Some(seconds) = quiet {
-                    response.on_hover_text(format!("No news for {}. It may be stuck. Open Agent to stop it.", clock(seconds)));
-                } else if let Some(error) = self.transcript.result.as_deref().filter(|_| self.transcript.failed) {
+                    response.on_hover_text(format!(
+                        "No news for {}. It may be stuck. Open Agent to stop it.",
+                        clock(seconds)
+                    ));
+                } else if let Some(error) = self
+                    .transcript
+                    .result
+                    .as_deref()
+                    .filter(|_| self.transcript.failed)
+                {
                     response.on_hover_text(error);
                 }
             });
@@ -162,26 +197,52 @@ impl Services {
     fn now_card(&self, ui: &mut egui::Ui, rendering: bool) {
         let now = Instant::now();
         let quiet = self.quiet(now, rendering);
-        let border = if quiet.is_some() { WARN } else if self.transcript.failed { BAD } else { LINE };
-        egui::Frame::new().fill(BG_RAISED).stroke(egui::Stroke::new(1.0, border))
-            .corner_radius(CARD_RADIUS).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        let border = if quiet.is_some() {
+            WARN
+        } else if self.transcript.failed {
+            BAD
+        } else {
+            LINE
+        };
+        egui::Frame::new()
+            .fill(BG_RAISED)
+            .stroke(egui::Stroke::new(1.0, border))
+            .corner_radius(CARD_RADIUS)
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if self.agent_busy {
                         ui.spinner();
                     }
                     ui.strong(self.activity_label(now));
-                    if self.agent_busy && ui.button(if quiet.is_some() { "Stop it" } else { "Stop" }).clicked() {
+                    if self.agent_busy
+                        && ui
+                            .button(if quiet.is_some() { "Stop it" } else { "Stop" })
+                            .clicked()
+                    {
                         self.stop_agent();
                     }
                 });
                 if let Some(seconds) = quiet {
-                    ui.colored_label(WARN, format!("No news for {}. It may be stuck.", clock(seconds)));
+                    ui.colored_label(
+                        WARN,
+                        format!("No news for {}. It may be stuck.", clock(seconds)),
+                    );
                 }
-                if let Some(error) = self.transcript.result.as_deref().filter(|_| self.transcript.failed) {
+                if let Some(error) = self
+                    .transcript
+                    .result
+                    .as_deref()
+                    .filter(|_| self.transcript.failed)
+                {
                     ui.colored_label(BAD, error);
                 }
                 if let Some(start) = self.agent_started {
-                    ui.small(usage_line(self.transcript.usage.as_ref(), start.elapsed().as_secs_f64(), self.transcript.kind));
+                    ui.small(usage_line(
+                        self.transcript.usage.as_ref(),
+                        start.elapsed().as_secs_f64(),
+                        self.transcript.kind,
+                    ));
                 } else if let Some(summary) = &self.transcript.summary {
                     ui.small(summary);
                 }
@@ -217,7 +278,10 @@ impl Services {
             };
             (summary, detail)
         } else {
-            ("Whole project".into(), "No specific moment or item will be sent.".into())
+            (
+                "Whole project".into(),
+                "No specific moment or item will be sent.".into(),
+            )
         };
         let summary = egui::RichText::new(summary).small().color(TEXT_MUTED);
         if toggle {
@@ -226,8 +290,14 @@ impl Services {
             } else {
                 "Click to include the playhead and selected items."
             };
-            if ui.add_sized([width, 18.0], egui::Button::selectable(self.anchor_agent, summary).truncate())
-                .on_hover_text(format!("{action}\n{tip}")).clicked() {
+            if ui
+                .add_sized(
+                    [width, 18.0],
+                    egui::Button::selectable(self.anchor_agent, summary).truncate(),
+                )
+                .on_hover_text(format!("{action}\n{tip}"))
+                .clicked()
+            {
                 self.anchor_agent = !self.anchor_agent;
             }
         } else {
@@ -245,28 +315,42 @@ impl Services {
         selected: &HashSet<String>,
     ) -> bool {
         ui.vertical(|ui| {
-            let send = ui.horizontal(|ui| {
-                let field_width = (width - 57.0 - ui.spacing().item_spacing.x).max(24.0);
-                let edit = ui.add_sized(
-                    [field_width, ui.spacing().interact_size.y],
-                    egui::TextEdit::singleline(&mut self.prompt)
-                        .id(egui::Id::new("agent_top_prompt"))
-                        .hint_text("Tell the agent what to change..."),
-                ).on_hover_ui(|ui| {
-                    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::K);
-                    ui.label(format!("Focus the agent prompt ({})", ui.ctx().format_shortcut(&shortcut)));
-                });
-                let enter = edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                self.send_button(ui, false) || (enter && self.send_disabled_reason().is_none())
-            }).inner;
+            let send = ui
+                .horizontal(|ui| {
+                    let field_width = (width - 57.0 - ui.spacing().item_spacing.x).max(24.0);
+                    let edit = ui
+                        .add_sized(
+                            [field_width, ui.spacing().interact_size.y],
+                            egui::TextEdit::singleline(&mut self.prompt)
+                                .id(egui::Id::new("agent_top_prompt"))
+                                .hint_text("Tell the agent what to change..."),
+                        )
+                        .on_hover_ui(|ui| {
+                            let shortcut =
+                                egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::K);
+                            ui.label(format!(
+                                "Focus the agent prompt ({})",
+                                ui.ctx().format_shortcut(&shortcut)
+                            ));
+                        });
+                    let enter =
+                        edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    self.send_button(ui, false) || (enter && self.send_disabled_reason().is_none())
+                })
+                .inner;
             self.scope_preview(ui, width, project, playhead, selected, true);
             send
-        }).inner
+        })
+        .inner
     }
 
     fn send_button(&self, ui: &mut egui::Ui, filled: bool) -> bool {
         let reason = self.send_disabled_reason();
-        let button = if filled { primary("Send") } else { egui::Button::new("Send") };
+        let button = if filled {
+            primary("Send")
+        } else {
+            egui::Button::new("Send")
+        };
         let response = ui.add_enabled(reason.is_none(), button);
         match reason {
             Some(reason) => response.on_disabled_hover_text(reason).clicked(),
@@ -284,31 +368,41 @@ impl Services {
     ) -> bool {
         self.now_card(ui, rendering);
         if !self.transcript.note.is_empty() {
-            egui::ScrollArea::vertical().id_salt("agent_conversation").auto_shrink([false, true])
-                .max_height((ui.available_height() - 235.0).clamp(76.0, 320.0)).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("agent_conversation")
+                .auto_shrink([false, true])
+                .max_height((ui.available_height() - 235.0).clamp(76.0, 320.0))
+                .show(ui, |ui| {
                     ui.strong("Your note");
                     ui.label(&self.transcript.note);
                     if !self.transcript.answer.is_empty() {
                         ui.strong("Agent reply");
                         ui.label(&self.transcript.answer);
                     }
-                    egui::CollapsingHeader::new("Details").id_salt("agent_raw_log").show(ui, |ui| {
-                        for line in &self.transcript.log {
-                            ui.monospace(line);
-                        }
-                    });
+                    egui::CollapsingHeader::new("Details")
+                        .id_salt("agent_raw_log")
+                        .show(ui, |ui| {
+                            for line in &self.transcript.log {
+                                ui.monospace(line);
+                            }
+                        });
                 });
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!self.agent_busy, |ui| {
-                egui::ComboBox::from_id_salt("agent_kind").selected_text(self.agent.label()).show_ui(ui, |ui| {
-                    for status in &self.agents {
-                        ui.selectable_value(&mut self.agent, status.kind, status.kind.label());
-                    }
-                });
-                if ui.add_enabled(!self.agents_busy, egui::Button::new("Check again"))
-                    .on_disabled_hover_text("Checking which agents are ready.").clicked() {
+                egui::ComboBox::from_id_salt("agent_kind")
+                    .selected_text(self.agent.label())
+                    .show_ui(ui, |ui| {
+                        for status in &self.agents {
+                            ui.selectable_value(&mut self.agent, status.kind, status.kind.label());
+                        }
+                    });
+                if ui
+                    .add_enabled(!self.agents_busy, egui::Button::new("Check again"))
+                    .on_disabled_hover_text("Checking which agents are ready.")
+                    .clicked()
+                {
                     self.refresh_agents();
                 }
             });
@@ -322,11 +416,16 @@ impl Services {
             ui.label(status.fix.as_deref().unwrap_or(&status.detail));
         }
         self.pick_ui(ui, custom_command);
-        ui.checkbox(&mut self.anchor_agent, "At playhead").on_hover_text("Include this time and the selected items with your note.");
+        ui.checkbox(&mut self.anchor_agent, "At playhead")
+            .on_hover_text("Include this time and the selected items with your note.");
         let width = ui.available_width();
         self.scope_preview(ui, width, project, playhead, selected, false);
-        ui.add(egui::TextEdit::multiline(&mut self.prompt).desired_rows(3)
-            .desired_width(f32::INFINITY).hint_text("Tell the agent what to change..."));
+        ui.add(
+            egui::TextEdit::multiline(&mut self.prompt)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("Tell the agent what to change..."),
+        );
         self.send_button(ui, true)
     }
 
@@ -335,12 +434,25 @@ impl Services {
         let before = self.picks.get(kind);
         let mut selection = before.clone();
         let models = self.models.get(&kind).map_or(&[][..], Vec::as_slice);
-        let selected_id = selection.model.as_deref().or((kind == AgentKind::OpenCode).then_some(agent::OPENCODE_DEFAULT_MODEL));
+        let selected_id = selection
+            .model
+            .as_deref()
+            .or((kind == AgentKind::OpenCode).then_some(agent::OPENCODE_DEFAULT_MODEL));
         let selected = selected_id.and_then(|id| models.iter().find(|choice| choice.id == id));
-        let selected_label = selected.map_or_else(|| {
-            if selected_id.is_some() { "Custom model · COST UNKNOWN".into() } else { "Agent default · COST UNKNOWN".into() }
-        }, model_label);
-        let tip = selected.map_or_else(|| selected_id.unwrap_or("Set by the agent").into(), model_tooltip);
+        let selected_label = selected.map_or_else(
+            || {
+                if selected_id.is_some() {
+                    "Custom model · COST UNKNOWN".into()
+                } else {
+                    "Agent default · COST UNKNOWN".into()
+                }
+            },
+            model_label,
+        );
+        let tip = selected.map_or_else(
+            || selected_id.unwrap_or("Set by the agent").into(),
+            model_tooltip,
+        );
         if custom_command {
             ui.small("The custom command chooses its own model and effort.");
             return;
@@ -348,30 +460,46 @@ impl Services {
         ui.add_enabled_ui(!self.agent_busy, |ui| {
             let width = ui.available_width();
             ui.label("Model");
-            egui::ComboBox::from_id_salt("agent_model").width(width).truncate()
-                .selected_text(selected_label).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("agent_model")
+                .width(width)
+                .truncate()
+                .selected_text(selected_label)
+                .show_ui(ui, |ui| {
                     if kind != AgentKind::OpenCode {
-                        ui.selectable_value(&mut selection.model, None, "Agent default · COST UNKNOWN");
+                        ui.selectable_value(
+                            &mut selection.model,
+                            None,
+                            "Agent default · COST UNKNOWN",
+                        );
                     }
                     for choice in models {
                         let mut label = model_label(choice);
                         if choice.sees_pictures {
                             label.push_str(" · Sees pictures");
                         }
-                        let current = selection.model.as_deref()
-                            .or((kind == AgentKind::OpenCode).then_some(agent::OPENCODE_DEFAULT_MODEL));
-                        if ui.selectable_label(current == Some(choice.id.as_str()), label)
-                            .on_hover_text(model_tooltip(choice)).clicked() {
+                        let current =
+                            selection.model.as_deref().or((kind == AgentKind::OpenCode)
+                                .then_some(agent::OPENCODE_DEFAULT_MODEL));
+                        if ui
+                            .selectable_label(current == Some(choice.id.as_str()), label)
+                            .on_hover_text(model_tooltip(choice))
+                            .clicked()
+                        {
                             selection.model = Some(choice.id.clone());
                         }
                     }
-                }).response.on_hover_text(tip);
+                })
+                .response
+                .on_hover_text(tip);
             egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
                 ui.label("Custom model id");
                 ui.horizontal(|ui| {
-                    let edit = ui.add(egui::TextEdit::singleline(&mut self.custom_model)
-                        .desired_width((width - 64.0).max(20.0)));
-                    let enter = edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.custom_model)
+                            .desired_width((width - 64.0).max(20.0)),
+                    );
+                    let enter =
+                        edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     if ui.button("Use").clicked() || enter {
                         match custom_model_id(&self.custom_model) {
                             Ok(id) => {
@@ -394,14 +522,24 @@ impl Services {
             if !efforts.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label("Effort");
-                    egui::ComboBox::from_id_salt("agent_effort").width(110.0)
+                    egui::ComboBox::from_id_salt("agent_effort")
+                        .width(110.0)
                         .selected_text(selection.effort.as_deref().unwrap_or("Agent default"))
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut selection.effort, None, "Agent default");
                             for choice in &efforts {
-                                let label = egui::RichText::new(format!("{} · {}", choice.id, choice.note));
-                                let label = if choice.id == agent::ULTRACODE { label.color(WARN) } else { label };
-                                ui.selectable_value(&mut selection.effort, Some(choice.id.into()), label);
+                                let label =
+                                    egui::RichText::new(format!("{} · {}", choice.id, choice.note));
+                                let label = if choice.id == agent::ULTRACODE {
+                                    label.color(WARN)
+                                } else {
+                                    label
+                                };
+                                ui.selectable_value(
+                                    &mut selection.effort,
+                                    Some(choice.id.into()),
+                                    label,
+                                );
                             }
                         });
                 });
@@ -415,7 +553,10 @@ impl Services {
         if selection != before {
             self.picks.set(kind, selection);
             if let Err(error) = self.picks.save(kind) {
-                self.notice = Some((format!("Could not save {} choice: {error:#}", kind.label()), true));
+                self.notice = Some((
+                    format!("Could not save {} choice: {error:#}", kind.label()),
+                    true,
+                ));
             }
         }
     }

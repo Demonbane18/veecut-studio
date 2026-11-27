@@ -155,7 +155,10 @@ impl Studio {
         match result {
             Ok(()) => {
                 self.cutout.model_ready = matte::ready();
-                self.post_status(StatusKind::Success, "Project updated. You can undo the change.");
+                self.post_status(
+                    StatusKind::Success,
+                    "Project updated. You can undo the change.",
+                );
             }
             Err(error) => self.notice(format!("{error:#}")),
         }
@@ -252,8 +255,13 @@ impl Studio {
                         open_page = Some(source.url.clone());
                     }
                     if source.blocks_final() {
-                        ui.colored_label(theme::WARN, source.flag_reason.as_deref()
-                            .unwrap_or("Check the rights before exporting a final video."));
+                        ui.colored_label(
+                            theme::WARN,
+                            source
+                                .flag_reason
+                                .as_deref()
+                                .unwrap_or("Check the rights before exporting a final video."),
+                        );
                     }
                     // Approving only means something for a flagged file; clear licences need no click.
                     if source.flag && source.approved {
@@ -261,7 +269,12 @@ impl Studio {
                     }
                     if source.flag
                         && !source.approved
-                        && ui.button("Approve rights").on_hover_text("Approve only after checking the source and its licence.").clicked()
+                        && ui
+                            .button("Approve rights")
+                            .on_hover_text(
+                                "Approve only after checking the source and its licence.",
+                            )
+                            .clicked()
                     {
                         changes.push(source_set(asset, "approved", json!(true)));
                     }
@@ -272,7 +285,10 @@ impl Studio {
                             .desired_width(f32::INFINITY),
                     );
                     if ui
-                        .add_enabled(!reason.trim().is_empty(), egui::Button::new("Flag for review"))
+                        .add_enabled(
+                            !reason.trim().is_empty(),
+                            egui::Button::new("Flag for review"),
+                        )
                         .on_disabled_hover_text("Enter a reason first.")
                         .clicked()
                     {
@@ -340,52 +356,80 @@ impl Studio {
         let Some(clip) = item.clip() else {
             return;
         };
-        if !doc
-            .project
-            .asset(&clip.asset)
-            .is_some_and(|asset| asset.kind == AssetKind::Video
+        if !doc.project.asset(&clip.asset).is_some_and(|asset| {
+            asset.kind == AssetKind::Video
                 && asset.role == AssetRole::Source
-                && (doc.project.faces.contains_key(&asset.id) || matches!(doc.project.kind,
-                    VideoKind::TalkingHeadShort | VideoKind::TalkingHeadLong | VideoKind::Podcast
-                        | VideoKind::Clips | VideoKind::Documentary)))
-        {
+                && (doc.project.faces.contains_key(&asset.id)
+                    || matches!(
+                        doc.project.kind,
+                        VideoKind::TalkingHeadShort
+                            | VideoKind::TalkingHeadLong
+                            | VideoKind::Podcast
+                            | VideoKind::Clips
+                            | VideoKind::Documentary
+                    ))
+        }) {
             return;
         }
-        let clicked = egui::CollapsingHeader::new("Cut out the speaker").show(ui, |ui| {
-            if !self.cutout.model_ready {
-                ui.label("First use downloads a 26 MB model.");
-            }
-            ui.label("Length from the playhead");
-            ui.add(egui::DragValue::new(&mut self.cutout.seconds).range(0.1..=60.0).speed(0.1).suffix(" s"));
-            let mut outline_percent = self.cutout.outline * 100.0;
-            if ui.add(egui::Slider::new(&mut outline_percent, 0.0..=5.0)
-                .suffix("%").text("Outline")).changed()
-            {
-                self.cutout.outline = outline_percent / 100.0;
-            }
-            ui.label("Text behind the speaker (optional)");
-            ui.add(egui::TextEdit::singleline(&mut self.cutout.word)
-                .hint_text("Add a word").desired_width(f32::INFINITY));
-            let range = cutout_range(
-                item.start, item.end(), self.playhead, self.cutout.seconds, doc.project.canvas.fps,
-            );
-            if let Some((from, to)) = range {
-                ui.weak(format!("{} to {}", format_timecode(from, doc.project.canvas.fps),
-                    format_timecode(to, doc.project.canvas.fps)));
-            }
-            let reason = if self.doc_work.is_some() {
-                Some("Wait for the current task to finish.")
-            } else if range.is_none() {
-                Some("Move the playhead inside this clip.")
-            } else {
-                None
-            };
-            let start = ui.add_enabled(reason.is_none(), egui::Button::new("Cut out the speaker"));
-            if let Some(reason) = reason {
-                ui.label(reason);
-            }
-            if start.clicked() { range } else { None }
-        }).body_returned.flatten();
+        let clicked = egui::CollapsingHeader::new("Cut out the speaker")
+            .show(ui, |ui| {
+                if !self.cutout.model_ready {
+                    ui.label("First use downloads a 26 MB model.");
+                }
+                ui.label("Length from the playhead");
+                ui.add(
+                    egui::DragValue::new(&mut self.cutout.seconds)
+                        .range(0.1..=60.0)
+                        .speed(0.1)
+                        .suffix(" s"),
+                );
+                let mut outline_percent = self.cutout.outline * 100.0;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut outline_percent, 0.0..=5.0)
+                            .suffix("%")
+                            .text("Outline"),
+                    )
+                    .changed()
+                {
+                    self.cutout.outline = outline_percent / 100.0;
+                }
+                ui.label("Text behind the speaker (optional)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cutout.word)
+                        .hint_text("Add a word")
+                        .desired_width(f32::INFINITY),
+                );
+                let range = cutout_range(
+                    item.start,
+                    item.end(),
+                    self.playhead,
+                    self.cutout.seconds,
+                    doc.project.canvas.fps,
+                );
+                if let Some((from, to)) = range {
+                    ui.weak(format!(
+                        "{} to {}",
+                        format_timecode(from, doc.project.canvas.fps),
+                        format_timecode(to, doc.project.canvas.fps)
+                    ));
+                }
+                let reason = if self.doc_work.is_some() {
+                    Some("Wait for the current task to finish.")
+                } else if range.is_none() {
+                    Some("Move the playhead inside this clip.")
+                } else {
+                    None
+                };
+                let start =
+                    ui.add_enabled(reason.is_none(), egui::Button::new("Cut out the speaker"));
+                if let Some(reason) = reason {
+                    ui.label(reason);
+                }
+                if start.clicked() { range } else { None }
+            })
+            .body_returned
+            .flatten();
         if let Some((from, to)) = clicked {
             let outline = self.cutout.outline;
             let word = self.cutout.word.trim().to_owned();

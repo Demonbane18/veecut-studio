@@ -15,7 +15,10 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use rodio::{Player, Source};
-use veecut_engine::{project::{Canvas, Project}, render};
+use veecut_engine::{
+    project::{Canvas, Project},
+    render,
+};
 
 /// Pick an integer multiple of the canvas's reduced ratio, not two rounded sides.
 pub(super) fn preview_size(canvas: &Canvas, long_edge: u32) -> [u32; 2] {

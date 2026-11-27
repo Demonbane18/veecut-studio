@@ -13,13 +13,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align2, Button, Checkbox, Color32, FontId, Label, Rect, RichText, Sense,
-    TextEdit, TextureHandle, TextureOptions, Ui, pos2, vec2,
+    self, Align2, Button, Checkbox, Color32, FontId, Label, Rect, RichText, Sense, TextEdit,
+    TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 use veecut_engine::footage::{self, Candidate, MediaKind, Provider, SearchOptions, SearchResult};
 
-use crate::theme;
 use super::short_duration;
+use crate::theme;
 
 /// Thumbnail downloads running at the same time.
 const MAX_THUMBS: usize = 3;
@@ -488,7 +488,6 @@ fn columns(width: f32) -> usize {
     (((width + GAP) / (MIN_CARD + GAP)).floor() as usize).clamp(1, 8)
 }
 
-
 fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool)> {
     let c = &item.cand;
     ui.set_width(w);
@@ -522,9 +521,7 @@ fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool
         Thumb::Failed(e) => {
             ui.put(
                 Rect::from_center_size(rect.center(), rect.size() - vec2(8.0, 8.0)),
-                Label::new(
-                    RichText::new(format!("Could not load preview: {e}")).color(theme::BAD),
-                ),
+                Label::new(RichText::new(format!("Could not load preview: {e}")).color(theme::BAD)),
             );
         }
     }
@@ -566,10 +563,7 @@ fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool
     ui.label(RichText::new(size).small().weak());
     if c.flag {
         let reason = c.flag_reason.as_deref().unwrap_or("rights are unclear");
-        ui.label(
-            RichText::new(format!("Check rights: {reason}"))
-                .color(theme::WARN),
-        );
+        ui.label(RichText::new(format!("Check rights: {reason}")).color(theme::WARN));
     }
 
     let mut action = None;
@@ -580,8 +574,10 @@ fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool
         if add.clicked() {
             action = Some((c.id.clone(), true));
         }
-        if ui.add_enabled(can_add, Button::new("Add to files"))
-            .on_disabled_hover_text("Wait for the current task to finish.").clicked()
+        if ui
+            .add_enabled(can_add, Button::new("Add to files"))
+            .on_disabled_hover_text("Wait for the current task to finish.")
+            .clicked()
         {
             action = Some((c.id.clone(), false));
         }

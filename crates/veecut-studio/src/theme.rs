@@ -19,6 +19,9 @@ pub const TRACK_CLIP: Color32 = Color32::from_rgb(0x2B, 0x47, 0x6E);
 pub const TRACK_TEXT: Color32 = Color32::from_rgb(0x5D, 0x41, 0x7C);
 pub const TRACK_CAPTION: Color32 = Color32::from_rgb(0x70, 0x53, 0x26);
 pub const TRACK_AUDIO: Color32 = Color32::from_rgb(0x26, 0x5B, 0x4C);
+pub const TRACK_SHAPE: Color32 = Color32::from_rgb(0x32, 0x55, 0x6C);
+pub const TRACK_ADJUST: Color32 = Color32::from_rgb(0x64, 0x3E, 0x5D);
+pub const TRACK_LOOK: Color32 = Color32::from_rgb(0x3B, 0x45, 0x62);
 pub const IMAGE_TINT: Color32 = Color32::WHITE;
 pub const IMAGE_BADGE: Color32 = Color32::from_black_alpha(170);
 
@@ -73,9 +76,21 @@ pub fn apply(ctx: &egui::Context) {
         v.selection.stroke = Stroke::new(1.5, ACCENT);
         v.disabled_alpha = 0.45;
         for (widget, fill, border) in [
-            (&mut v.widgets.noninteractive, BG_PANEL, Stroke::new(1.0, LINE)),
-            (&mut v.widgets.inactive, BG_RAISED, Stroke::new(1.0, LINE_STRONG)),
-            (&mut v.widgets.hovered, BG_HOVER, Stroke::new(1.0, LINE_STRONG)),
+            (
+                &mut v.widgets.noninteractive,
+                BG_PANEL,
+                Stroke::new(1.0, LINE),
+            ),
+            (
+                &mut v.widgets.inactive,
+                BG_RAISED,
+                Stroke::new(1.0, LINE_STRONG),
+            ),
+            (
+                &mut v.widgets.hovered,
+                BG_HOVER,
+                Stroke::new(1.0, LINE_STRONG),
+            ),
             (&mut v.widgets.active, BG_HOVER, Stroke::new(1.5, ACCENT)),
             (&mut v.widgets.open, BG_HOVER, Stroke::new(1.5, ACCENT)),
         ] {

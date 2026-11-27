@@ -21,11 +21,11 @@ mod agent_panel;
 #[path = "styles_panel.rs"]
 mod styles_panel;
 
+use crate::theme::{WARN, title};
 #[cfg(test)]
 use agent_panel::quiet_for;
 pub(crate) use styles_panel::style_title;
 use styles_panel::{StyleCard, StyleFilter};
-use crate::theme::{WARN, title};
 
 enum Event {
     Catalog(Result<Option<skills::Catalog>, String>, HashSet<String>),
@@ -311,7 +311,11 @@ impl Services {
             .agent_started
             .take()
             .map_or(0.0, |start| start.elapsed().as_secs_f64());
-        let line = usage_line(self.transcript.usage.as_ref(), seconds, self.transcript.kind);
+        let line = usage_line(
+            self.transcript.usage.as_ref(),
+            seconds,
+            self.transcript.kind,
+        );
         self.transcript.summary = Some(line.clone());
         line
     }
@@ -445,7 +449,8 @@ impl Services {
             ui.group(|ui| {
                 ui.horizontal_wrapped(|ui| {
                     if skill.has_look {
-                        ui.strong(style_title(&skill.name)).on_hover_text(&skill.name);
+                        ui.strong(style_title(&skill.name))
+                            .on_hover_text(&skill.name);
                         ui.small("Style");
                         if !self.style_cards.contains_key(&skill.name) {
                             ui.colored_label(WARN, "Style could not be loaded. Check for details.");
@@ -475,7 +480,8 @@ impl Services {
                     ui.horizontal_wrapped(|ui| {
                         if project.is_some()
                             && self.style_cards.contains_key(&skill.name)
-                            && ui.button("Apply style")
+                            && ui
+                                .button("Apply style")
                                 .on_hover_text("Restyle this project. Undo takes it back.")
                                 .clicked()
                         {
@@ -484,17 +490,16 @@ impl Services {
                         if ui.button("Check").clicked() {
                             job = Some(SkillJob::Check(skill.name.clone()));
                         }
-                        if matches!(
-                            skill.origin,
-                            skills::Origin::Added(_) | skills::Origin::Own
-                        ) && ui.button("Remove").clicked()
+                        if matches!(skill.origin, skills::Origin::Added(_) | skills::Origin::Own)
+                            && ui.button("Remove").clicked()
                         {
                             job = Some(SkillJob::Remove(skill.name.clone()));
                         }
                         if ui.button("Open folder").clicked()
                             && let Err(error) = open::that(&skill.dir)
                         {
-                            open_error = Some(format!("Could not open {}: {error}", skill.dir.display()));
+                            open_error =
+                                Some(format!("Could not open {}: {error}", skill.dir.display()));
                         }
                     });
                 });
@@ -740,7 +745,8 @@ fn send_catalog(tx: &mpsc::Sender<Event>, ws: &Workspace) {
     };
     match skills::installed_skills(ws) {
         Ok(list) => {
-            let cards = list.iter()
+            let cards = list
+                .iter()
                 .filter(|skill| skill.has_look)
                 .filter_map(|skill| {
                     StyleCard::load(skill, &lock).map(|card| (skill.name.clone(), card))

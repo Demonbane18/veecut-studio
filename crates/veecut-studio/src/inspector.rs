@@ -2,7 +2,11 @@
 //!
 //! Continuous inputs keep a local draft; the app receives one edit after release or focus loss.
 
-use std::{cell::RefCell, ops::RangeInclusive, path::{Path, PathBuf}};
+use std::{
+    cell::RefCell,
+    ops::RangeInclusive,
+    path::{Path, PathBuf},
+};
 
 use eframe::egui::{self, ComboBox, DragValue, Id, Response, Slider, TextEdit, Ui, emath::Numeric};
 use serde_json::{Map, Value, json};
@@ -11,10 +15,14 @@ use veecut_engine::{
     graphics::{FaceFit, Graphics, Slot},
     ops::Op,
     project::*,
+    render::math::pose_at,
     style::{Placement, Spot},
 };
 
-use crate::{app::{AUTO_REVIEW_AT, AUTO_REVIEW_PREFIX}, theme::content_color};
+use crate::{
+    app::{AUTO_REVIEW_AT, AUTO_REVIEW_PREFIX},
+    theme::content_color,
+};
 
 const LOOKS: &[LookPreset] = &[
     LookPreset::Natural,
@@ -52,7 +60,10 @@ thread_local! {
 
 fn with_typography<R>(project: &Project, dir: &Path, f: impl FnOnce(&mut Typography) -> R) -> R {
     TYPOGRAPHY.with_borrow_mut(|cached| {
-        if !cached.as_ref().is_some_and(|t| t.dir == dir && t.fonts == project.fonts) {
+        if !cached
+            .as_ref()
+            .is_some_and(|t| t.dir == dir && t.fonts == project.fonts)
+        {
             let mut graphics = Graphics::new();
             graphics.load_project_fonts(project, dir);
             let families = graphics.font_families();
@@ -72,7 +83,9 @@ fn font_menu(ui: &mut Ui, selected: &mut String, families: &[String]) -> bool {
         .selected_text(selected.as_str())
         .show_ui(ui, |ui| {
             for family in families {
-                if ui.selectable_label(selected.eq_ignore_ascii_case(family), family).clicked()
+                if ui
+                    .selectable_label(selected.eq_ignore_ascii_case(family), family)
+                    .clicked()
                     && !selected.eq_ignore_ascii_case(family)
                 {
                     selected.clone_from(family);
@@ -86,7 +99,13 @@ fn font_menu(ui: &mut Ui, selected: &mut String, families: &[String]) -> bool {
 }
 
 /// Inspector for the selected item, or project settings when nothing is selected.
-pub(crate) fn show(ui: &mut Ui, project: &Project, selected: Option<&str>, dir: &Path) -> Vec<Op> {
+pub(crate) fn show(
+    ui: &mut Ui,
+    project: &Project,
+    selected: Option<&str>,
+    dir: &Path,
+    playhead: f64,
+) -> Vec<Op> {
     let mut ops = Vec::new();
     ui.push_id("inspector", |ui| {
         needs_review(ui, project, &mut ops);
@@ -96,7 +115,7 @@ pub(crate) fn show(ui: &mut Ui, project: &Project, selected: Option<&str>, dir: 
         match found {
             Some((track, item)) => {
                 ui.push_id(item.id.as_str(), |ui| {
-                    item_inspector(ui, project, track, item, dir, &mut ops)
+                    item_inspector(ui, project, track, item, dir, playhead, &mut ops)
                 });
             }
             None => project_inspector(ui, project, &mut ops),
@@ -142,7 +161,14 @@ pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
         ui.heading("Captions");
         ui.weak("Applies to every caption.");
         let mut s = project.captions.clone();
-        let mut ch = pick(ui, "mode", "Mode", &mut s.mode, CaptionMode::ALL, CaptionMode::label);
+        let mut ch = pick(
+            ui,
+            "mode",
+            "Mode",
+            &mut s.mode,
+            CaptionMode::ALL,
+            CaptionMode::label,
+        );
         if s.mode == CaptionMode::Off {
             if ch {
                 ops.push(set("/captions", json!(s)));
@@ -152,7 +178,13 @@ pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
         with_typography(project, dir, |typefaces| {
             ui.label("Font");
             ch |= font_menu(ui, &mut s.font, &typefaces.families);
-            ch |= size_slider(ui, "Size", &mut s.size, 0.01..=0.2, project.canvas.height as f32);
+            ch |= size_slider(
+                ui,
+                "Size",
+                &mut s.size,
+                0.01..=0.2,
+                project.canvas.height as f32,
+            );
             ch |= caption_position(ui, project, &mut s.position, &mut typefaces.graphics);
         });
         ch |= color(ui, "Text color", &mut s.color);
@@ -164,14 +196,7 @@ pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
             .checkbox(&mut s.ink_on_light, "Dark text on light pictures")
             .changed();
         ch |= drag(ui, "Words per page", &mut s.max_words, 1..=12, 0.1, "");
-        ch |= drag(
-            ui,
-            "Line length",
-            &mut s.max_chars,
-            6..=60,
-            0.2,
-            "",
-        );
+        ch |= drag(ui, "Line length", &mut s.max_chars, 6..=60, 0.2, "");
         if ch {
             ops.push(set("/captions", json!(s)));
         }
@@ -208,8 +233,12 @@ fn caption_position(ui: &mut Ui, project: &Project, y: &mut f32, graphics: &mut 
             Slot::Lower => "Lower",
             Slot::Requested if page.clamped && page.requested < 0.5 => "Upper",
             Slot::Requested if page.clamped => "Lower",
-            Slot::Requested if project.captions.mode == CaptionMode::Subtitle
-                && project.captions.position == 0.70 => "Lower",
+            Slot::Requested
+                if project.captions.mode == CaptionMode::Subtitle
+                    && project.captions.position == 0.70 =>
+            {
+                "Lower"
+            }
             Slot::Requested => position_label(page.requested),
         });
     }
@@ -218,23 +247,30 @@ fn caption_position(ui: &mut Ui, project: &Project, y: &mut f32, graphics: &mut 
     } else if pages > 0 {
         ui.label("No captions are visible.");
     } else {
-        ui.label(format!("Position: {}", position_label(project.captions.position)));
+        ui.label(format!(
+            "Position: {}",
+            position_label(project.captions.position)
+        ));
     }
     if moved > 0 {
-        ui.weak(format!("Moved in {moved} of {pages} pages to avoid faces or text."));
+        ui.weak(format!(
+            "Moved in {moved} of {pages} pages to avoid faces or text."
+        ));
     }
-    let mut changed = ui.horizontal_wrapped(|ui| {
-        let mut changed = false;
-        for spot in [Spot::Upper, Spot::Middle, Spot::Lower] {
-            let target = Placement::Named(spot).fraction();
-            let selected = (*y - target).abs() < 0.001;
-            if ui.selectable_label(selected, spot_label(spot)).clicked() && !selected {
-                *y = target;
-                changed = true;
+    let mut changed = ui
+        .horizontal_wrapped(|ui| {
+            let mut changed = false;
+            for spot in [Spot::Upper, Spot::Middle, Spot::Lower] {
+                let target = Placement::Named(spot).fraction();
+                let selected = (*y - target).abs() < 0.001;
+                if ui.selectable_label(selected, spot_label(spot)).clicked() && !selected {
+                    *y = target;
+                    changed = true;
+                }
             }
-        }
-        changed
-    }).inner;
+            changed
+        })
+        .inner;
     changed |= slider(ui, "Custom", y, 0.0..=1.0);
     changed
 }
@@ -246,7 +282,13 @@ pub(crate) fn adjust(ui: &mut Ui, project: &Project) -> Vec<Op> {
         ui.heading("Adjust");
         let mut look = project.look.clone();
         ui.label("Preset");
-        let mut ch = combo(ui, "look", &mut look.preset, LOOKS.iter().copied(), look_label);
+        let mut ch = combo(
+            ui,
+            "look",
+            &mut look.preset,
+            LOOKS.iter().copied(),
+            look_label,
+        );
         ch |= slider(ui, "Brightness", &mut look.brightness, -1.0..=1.0);
         ch |= slider(ui, "Contrast", &mut look.contrast, -1.0..=1.0);
         ch |= slider(ui, "Saturation", &mut look.saturation, -1.0..=1.0);
@@ -330,7 +372,14 @@ fn project_inspector(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
     }
 
     let mut kind = project.kind;
-    if pick(ui, "kind", "Video kind", &mut kind, VideoKind::ALL, VideoKind::label) {
+    if pick(
+        ui,
+        "kind",
+        "Video kind",
+        &mut kind,
+        VideoKind::ALL,
+        VideoKind::label,
+    ) {
         ops.push(set("/kind", json!(kind)));
     }
 
@@ -370,7 +419,13 @@ fn project_inspector(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
 // ---------- items ----------
 
 fn item_inspector(
-    ui: &mut Ui, project: &Project, track: &Track, item: &Item, dir: &Path, ops: &mut Vec<Op>,
+    ui: &mut Ui,
+    project: &Project,
+    track: &Track,
+    item: &Item,
+    dir: &Path,
+    playhead: f64,
+    ops: &mut Vec<Op>,
 ) {
     let name = match &item.body {
         ItemBody::Clip(c) => asset_name(project, &c.asset).unwrap_or("Missing file".into()),
@@ -386,23 +441,415 @@ fn item_inspector(
         heading.on_hover_text(&item.id);
     }
     let fps = project.canvas.fps;
-    ui.weak(format!("{}: {} to {}", track.name, format_timecode(item.start, fps), format_timecode(item.end(), fps)));
+    ui.weak(format!(
+        "{}: {} to {}",
+        track.name,
+        format_timecode(item.start, fps),
+        format_timecode(item.end(), fps)
+    ));
     let mut edited = item.clone();
-    let changed = match &mut edited.body {
+    let mut changed = match &mut edited.body {
         ItemBody::Clip(c) => clip_fields(ui, project, item, track.kind, c),
         ItemBody::Text(t) => with_typography(project, dir, |fonts| {
             text_fields(ui, t, &fonts.families, project.canvas.height as f32)
         }),
         ItemBody::Caption(c) => caption_fields(ui, item.duration, c),
-        ItemBody::Shape(_) | ItemBody::Adjust(_) => false,
+        ItemBody::Shape(shape) => shape_fields(ui, shape, project.canvas.height as f32),
+        ItemBody::Adjust(_) => false,
     };
+    let adjust = matches!(item.body, ItemBody::Adjust(_));
+    let mega = matches!(&item.body, ItemBody::Text(text) if text.preset == TextPreset::Mega);
+    let overlay = track.kind == TrackKind::Overlay;
+    if overlay || track.kind == TrackKind::Text {
+        changed |= motion_fields(ui, item, &mut edited.motion, playhead, fps, adjust);
+    }
+    if overlay && !mega {
+        changed |= effects_fields(ui, &mut edited.effects);
+        if !adjust {
+            changed |= blend_field(ui, &mut edited.blend);
+        }
+    }
     if changed {
         ops.extend(patch_op(item, &edited));
     }
 }
 
+fn key_time(key: &Key, duration: f64) -> f64 {
+    if key.t < 0.0 { duration + key.t } else { key.t }
+}
+
+fn key_at_playhead(motion: Option<&Motion>, item: &Item, playhead: f64, fps: f64) -> Option<usize> {
+    let frame = (playhead * fps).round();
+    motion?
+        .keys
+        .iter()
+        .enumerate()
+        .filter_map(|(index, key)| {
+            let time = item.start + key_time(key, item.duration);
+            ((time * fps).round() == frame).then_some((index, (time - playhead).abs()))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+}
+
+fn insert_key(item: &Item, motion: &mut Motion, t: f64) -> usize {
+    let pose = pose_at(item, t);
+    let index = motion
+        .keys
+        .partition_point(|key| key_time(key, item.duration) < t);
+    motion.keys.insert(
+        index,
+        Key {
+            t,
+            x: pose.x,
+            y: pose.y,
+            scale: pose.scale,
+            scale_x: pose.scale_x,
+            rotate: pose.rotate,
+            opacity: pose.opacity,
+            reveal: pose.reveal,
+            ease: Ease::Linear,
+        },
+    );
+    index
+}
+
+fn motion_fields(
+    ui: &mut Ui,
+    item: &Item,
+    motion: &mut Option<Motion>,
+    playhead: f64,
+    fps: f64,
+    opacity_only: bool,
+) -> bool {
+    section(ui, "Motion keys", false, |ui| {
+        let key_here = key_at_playhead(motion.as_ref(), item, playhead, fps);
+        let inside = (item.start..=item.end()).contains(&playhead);
+        let mut added = None;
+        if let Some(index) = key_here {
+            if ui.button("Remove key at playhead").clicked() {
+                if let Some(keys) = motion.as_mut().map(|motion| &mut motion.keys) {
+                    keys.remove(index);
+                    if keys.is_empty() {
+                        *motion = None;
+                    }
+                }
+                return true;
+            }
+        } else if ui
+            .add_enabled(
+                inside && motion.as_ref().is_none_or(|motion| motion.keys.len() < 64),
+                egui::Button::new("Add key at playhead"),
+            )
+            .on_disabled_hover_text(if inside {
+                "An item can have up to 64 keys."
+            } else {
+                "Move the playhead onto this item to add a key."
+            })
+            .clicked()
+        {
+            let t = (playhead - item.start).clamp(0.0, item.duration);
+            added = Some(insert_key(
+                item,
+                motion.get_or_insert_with(Motion::default),
+                t,
+            ));
+        }
+        let Some(motion) = motion else { return false };
+        let mut changed = added.is_some();
+        let mut sort = false;
+        let len = motion.keys.len();
+        for index in 0..len {
+            let mut key = motion.keys[index];
+            let previous = key;
+            let title = format_timecode(item.start + key_time(&key, item.duration), fps);
+            ui.push_id(index, |ui| {
+                let mut header = egui::CollapsingHeader::new(title)
+                    .id_salt("motion-key")
+                    .default_open(len == 1 || key_here == Some(index));
+                if added == Some(index) {
+                    header = header.open(Some(true));
+                }
+                header.show(ui, |ui| {
+                    key_fields(ui, &mut key, item.duration, opacity_only)
+                });
+            });
+            if key.t != previous.t {
+                let t = key_time(&key, item.duration);
+                if motion
+                    .keys
+                    .iter()
+                    .enumerate()
+                    .any(|(i, other)| i != index && key_time(other, item.duration) == t)
+                {
+                    ui.weak("Another key is already at that time.");
+                    key.t = previous.t;
+                } else {
+                    sort = true;
+                }
+            }
+            changed |= key != previous;
+            motion.keys[index] = key;
+        }
+        if sort {
+            motion
+                .keys
+                .sort_by(|a, b| key_time(a, item.duration).total_cmp(&key_time(b, item.duration)));
+        }
+        changed
+    })
+}
+
+fn key_fields(ui: &mut Ui, key: &mut Key, duration: f64, opacity_only: bool) {
+    drag(
+        ui,
+        "Time (negative counts from end)",
+        &mut key.t,
+        -duration..=duration,
+        0.01,
+        " s",
+    );
+    if !opacity_only {
+        drag(ui, "Horizontal offset", &mut key.x, -4.0..=4.0, 0.005, "");
+        drag(ui, "Vertical offset", &mut key.y, -4.0..=4.0, 0.005, "");
+        drag(ui, "Scale", &mut key.scale, 0.001..=16.0, 0.01, "x");
+        drag(ui, "Width scale", &mut key.scale_x, 0.001..=16.0, 0.01, "x");
+        drag(ui, "Rotation", &mut key.rotate, -3600.0..=3600.0, 0.5, "°");
+        slider(ui, "Reveal", &mut key.reveal, 0.0..=1.0);
+    }
+    slider(ui, "Opacity", &mut key.opacity, 0.0..=1.0);
+    pick(
+        ui,
+        "ease",
+        "Ease in",
+        &mut key.ease,
+        &[
+            Ease::Linear,
+            Ease::In,
+            Ease::Out,
+            Ease::InOut,
+            Ease::Back,
+            Ease::Expo,
+            Ease::Step,
+        ],
+        |ease| match ease {
+            Ease::Linear => "Linear",
+            Ease::In => "Ease in",
+            Ease::Out => "Ease out",
+            Ease::InOut => "Ease in and out",
+            Ease::Back => "Overshoot",
+            Ease::Expo => "Exponential",
+            Ease::Step => "Hold",
+        },
+    );
+}
+
+fn effect_with_defaults(fx: Fx) -> Effect {
+    let mut effect = Effect {
+        fx,
+        amount: 1.0,
+        size: 0.0,
+        speed: 0.0,
+        color: None,
+        seed: 0,
+    };
+    for param in fx.params() {
+        match (param.field, param.default) {
+            (ParamField::Amount, ParamValue::Number(value)) => effect.amount = value as f32,
+            (ParamField::Size, ParamValue::Number(value)) => effect.size = value as f32,
+            (ParamField::Speed, ParamValue::Number(value)) => effect.speed = value as f32,
+            (ParamField::Seed, ParamValue::Number(value)) => effect.seed = value as u32,
+            (ParamField::Color, ParamValue::Color(value)) => effect.color = value,
+            _ => unreachable!("effect parameter type must match its field"),
+        }
+    }
+    effect
+}
+
+fn effects_fields(ui: &mut Ui, effects: &mut Vec<Effect>) -> bool {
+    section(ui, "Effects", false, |ui| {
+        let mut changed = false;
+        let mut remove = None;
+        for (index, effect) in effects.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                changed |= section(ui, effect.fx.label(), true, |ui| {
+                    let mut edit = false;
+                    for param in effect.fx.params() {
+                        edit |= effect_field(ui, effect, param);
+                    }
+                    if ui.small_button("Remove effect").clicked() {
+                        remove = Some(index);
+                    }
+                    edit
+                });
+            });
+        }
+        if let Some(index) = remove {
+            effects.remove(index);
+            changed = true;
+        }
+        ui.add_enabled_ui(effects.len() < 8, |ui| {
+            ui.menu_button("Add effect", |ui| {
+                for &fx in Fx::ALL {
+                    if ui.button(fx.label()).clicked() {
+                        effects.push(effect_with_defaults(fx));
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            });
+        })
+        .response
+        .on_disabled_hover_text("An item can have up to eight effects.");
+        changed
+    })
+}
+
+fn effect_field(ui: &mut Ui, effect: &mut Effect, param: &Param) -> bool {
+    let Param {
+        field,
+        label,
+        range,
+        default,
+    } = *param;
+    if let (ParamField::Color, ParamValue::Color(initial)) = (field, default) {
+        return optional(
+            ui,
+            label,
+            &mut effect.color,
+            initial.unwrap_or(Color::WHITE),
+            color_button,
+        );
+    }
+    let (min, max) = range.expect("numeric effect parameter has a range");
+    let value = match field {
+        ParamField::Amount => &mut effect.amount,
+        ParamField::Size => &mut effect.size,
+        ParamField::Speed => &mut effect.speed,
+        ParamField::Seed => {
+            return slider_field(ui, label, &mut effect.seed, 100.0, |v| {
+                Slider::new(v, min as u32..=max as u32)
+            });
+        }
+        ParamField::Color => unreachable!("color effect parameter has a color default"),
+    };
+    slider(ui, label, value, min as f32..=max as f32)
+}
+
+fn blend_field(ui: &mut Ui, blend: &mut Blend) -> bool {
+    section(ui, "Blend", false, |ui| {
+        pick(
+            ui,
+            "blend",
+            "Mode",
+            blend,
+            &[
+                Blend::Normal,
+                Blend::Multiply,
+                Blend::Screen,
+                Blend::Add,
+                Blend::Overlay,
+            ],
+            |blend| match blend {
+                Blend::Normal => "Normal",
+                Blend::Multiply => "Multiply",
+                Blend::Screen => "Screen",
+                Blend::Add => "Add",
+                Blend::Overlay => "Overlay",
+            },
+        )
+    })
+}
+
+fn shape_fields(ui: &mut Ui, shape: &mut Shape, height: f32) -> bool {
+    section(ui, "Shape", true, |ui| {
+        let mut changed = pick(
+            ui,
+            "shape-kind",
+            "Kind",
+            &mut shape.kind,
+            &[ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Line],
+            |kind| match kind {
+                ShapeKind::Rect => "Rectangle",
+                ShapeKind::Ellipse => "Ellipse",
+                ShapeKind::Line => "Line",
+            },
+        );
+        let mut fill_mode = match shape.fill {
+            None => "None",
+            Some(Fill::Color(_)) => "Solid",
+            Some(Fill::Gradient { radial: false, .. }) => "Linear gradient",
+            Some(Fill::Gradient { radial: true, .. }) => "Radial gradient",
+        };
+        if pick(
+            ui,
+            "fill",
+            "Fill",
+            &mut fill_mode,
+            &["None", "Solid", "Linear gradient", "Radial gradient"],
+            |mode| mode,
+        ) {
+            let (from, to, angle) = match shape.fill {
+                None => (Color::WHITE, Color::BLACK, 0.0),
+                Some(Fill::Color(from)) => (from, Color::BLACK, 0.0),
+                Some(Fill::Gradient {
+                    from, to, angle, ..
+                }) => (from, to, angle),
+            };
+            shape.fill = match fill_mode {
+                "None" => None,
+                "Solid" => Some(Fill::Color(from)),
+                _ => Some(Fill::Gradient {
+                    from,
+                    to,
+                    angle,
+                    radial: fill_mode == "Radial gradient",
+                }),
+            };
+            changed = true;
+        }
+        match &mut shape.fill {
+            Some(Fill::Color(fill)) => changed |= color(ui, "Fill color", fill),
+            Some(Fill::Gradient {
+                from,
+                to,
+                angle,
+                radial,
+            }) => {
+                changed |= color(ui, "Start color", from);
+                changed |= color(ui, "End color", to);
+                if !*radial {
+                    changed |= drag(ui, "Angle", angle, -360.0..=360.0, 0.5, "°");
+                }
+            }
+            None => {}
+        }
+        changed |= optional(
+            ui,
+            "Stroke",
+            &mut shape.stroke,
+            Stroke {
+                color: Color::WHITE,
+                width: 0.003,
+            },
+            |ui, stroke| color_button(ui, &mut stroke.color),
+        );
+        if let Some(stroke) = &mut shape.stroke {
+            changed |= size_slider(ui, "Stroke width", &mut stroke.width, 0.0..=0.5, height);
+        }
+        if shape.kind == ShapeKind::Rect {
+            changed |= size_slider(ui, "Corner radius", &mut shape.radius, 0.0..=1.0, height);
+        }
+        changed
+    })
+}
+
 fn asset_name<'a>(project: &'a Project, id: &str) -> Option<std::borrow::Cow<'a, str>> {
-    project.asset(id)?.path.file_name().map(|name| name.to_string_lossy())
+    project
+        .asset(id)?
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy())
 }
 
 fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: &mut Clip) -> bool {
@@ -413,10 +860,13 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
         .filter(|d| *d > 0.0)
         .unwrap_or(1e6);
     let visual = kind.is_visual() && asset.is_some_and(|a| a.kind != AssetKind::Audio);
-    let sound = asset.is_some_and(|a| a.kind == AssetKind::Audio || (a.kind == AssetKind::Video && a.has_audio));
+    let sound = asset
+        .is_some_and(|a| a.kind == AssetKind::Audio || (a.kind == AssetKind::Video && a.has_audio));
     let mut ch = false;
     if asset.is_some_and(|a| a.kind != AssetKind::Image) {
-        let fps = asset.filter(|a| a.fps > 0.0).map_or(project.canvas.fps, |a| a.fps);
+        let fps = asset
+            .filter(|a| a.fps > 0.0)
+            .map_or(project.canvas.fps, |a| a.fps);
         ui.weak(format!(
             "Source: {} to {}",
             format_timecode(c.src_in, fps),
@@ -433,7 +883,9 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
             let mut ch = slider(ui, "Volume", &mut c.volume, 0.0..=2.0);
             ch |= ui.checkbox(&mut c.muted, "Mute").changed();
             if kind == TrackKind::Audio {
-                ch |= ui.checkbox(&mut c.duck, "Lower while someone speaks").changed();
+                ch |= ui
+                    .checkbox(&mut c.duck, "Lower while someone speaks")
+                    .changed();
                 ch |= drag(ui, "Fade in", &mut c.fade_in, 0.0..=dur, 0.02, " s");
                 ch |= drag(ui, "Fade out", &mut c.fade_out, 0.0..=dur, 0.02, " s");
             }
@@ -454,7 +906,9 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
         let mut look = c.grade.as_ref().map(|grade| grade.look);
         ui.label("Look");
         let mut ch = combo(
-            ui, "grade", &mut look,
+            ui,
+            "grade",
+            &mut look,
             std::iter::once(None).chain(TreatLook::ALL.iter().copied().map(Some)),
             |look| look.map_or("None", TreatLook::label),
         );
@@ -561,7 +1015,13 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
             &mut c.transition,
             default,
             |ui, t| {
-                let mut ch = combo(ui, "transition", &mut t.kind, TransitionKind::ALL.iter().copied(), TransitionKind::label);
+                let mut ch = combo(
+                    ui,
+                    "transition",
+                    &mut t.kind,
+                    TransitionKind::ALL.iter().copied(),
+                    TransitionKind::label,
+                );
                 if ch {
                     t.duration = transition_default(t.kind, project.canvas.fps, dur);
                 }
@@ -581,7 +1041,14 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
         let mut ch = optional(ui, "Place in a frame", &mut c.frame, default, rect);
         if let Some(frame) = c.frame {
             let frame_width = frame.w * project.canvas.width as f32;
-            ch |= scaled_size_slider(ui, "Corner radius", &mut c.radius, 0.0..=0.5, frame_width, height);
+            ch |= scaled_size_slider(
+                ui,
+                "Corner radius",
+                &mut c.radius,
+                0.0..=0.5,
+                frame_width,
+                height,
+            );
         }
         ch
     });
@@ -602,12 +1069,21 @@ fn transition_default(kind: TransitionKind, fps: f64, duration: f64) -> f64 {
 fn text_fields(ui: &mut Ui, t: &mut Text, families: &[String], height: f32) -> bool {
     ui.label("Content");
     let mut ch = draft_widget(ui, &mut t.text, |ui, text| {
-        ui.add(TextEdit::multiline(text)
-            .desired_rows(3)
-            .desired_width(f32::INFINITY)
-            .hint_text("Put *asterisks* around words to use the accent color"))
+        ui.add(
+            TextEdit::multiline(text)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("Put *asterisks* around words to use the accent color"),
+        )
     });
-    ch |= pick(ui, "preset", "Preset", &mut t.preset, TextPreset::ALL, TextPreset::label);
+    ch |= pick(
+        ui,
+        "preset",
+        "Preset",
+        &mut t.preset,
+        TextPreset::ALL,
+        TextPreset::label,
+    );
     ch |= section(ui, "Style overrides", true, |ui| {
         let s = &mut t.style;
         let mut ch = false;
@@ -644,11 +1120,17 @@ fn text_fields(ui: &mut Ui, t: &mut Text, families: &[String], height: f32) -> b
             ui.checkbox(v, "on").changed()
         });
         ch |= optional(ui, "Align", &mut s.align, Align::Center, |ui, a| {
-            combo(ui, "align", a, [Align::Left, Align::Center, Align::Right], |a| match a {
-                Align::Left => "Left",
-                Align::Center => "Center",
-                Align::Right => "Right",
-            })
+            combo(
+                ui,
+                "align",
+                a,
+                [Align::Left, Align::Center, Align::Right],
+                |a| match a {
+                    Align::Left => "Left",
+                    Align::Center => "Center",
+                    Align::Right => "Right",
+                },
+            )
         });
         if ui.small_button("Reset all overrides").clicked() && *s != TextStyle::default() {
             *s = TextStyle::default();
@@ -661,8 +1143,22 @@ fn text_fields(ui: &mut Ui, t: &mut Text, families: &[String], height: f32) -> b
         if t.position.is_none() {
             ui.weak("Using the preset's place inside the safe area.");
         }
-        ch |= pick(ui, "anim_in", "Animate in", &mut t.anim_in, Anim::ALL, Anim::label);
-        ch |= pick(ui, "anim_out", "Animate out", &mut t.anim_out, Anim::ALL, Anim::label);
+        ch |= pick(
+            ui,
+            "anim_in",
+            "Animate in",
+            &mut t.anim_in,
+            Anim::ALL,
+            Anim::label,
+        );
+        ch |= pick(
+            ui,
+            "anim_out",
+            "Animate out",
+            &mut t.anim_out,
+            Anim::ALL,
+            Anim::label,
+        );
         ch
     });
     ch
@@ -761,14 +1257,22 @@ impl Gestures {
         let Some(signal) = self.signal.take() else {
             return ops;
         };
-        if self.pending.as_ref().is_some_and(|p| p.field == signal.field) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.field == signal.field)
+        {
             self.pending = None;
         }
         if !signal.holding || ops.is_empty() {
             return ops;
         }
         self.pending
-            .replace(PendingGesture { field: signal.field, seen_on: pass, ops })
+            .replace(PendingGesture {
+                field: signal.field,
+                seen_on: pass,
+                ops,
+            })
             .map_or_else(Vec::new, |p| p.ops)
     }
 }
@@ -811,12 +1315,20 @@ fn draft_widget<T: Clone + PartialEq + Send + Sync + 'static>(
 }
 
 fn draft_control<T: Clone + PartialEq + Send + Sync + 'static>(
-    ui: &mut Ui, value: &mut T, widget: impl FnOnce(&mut Ui, &mut T) -> bool,
+    ui: &mut Ui,
+    value: &mut T,
+    widget: impl FnOnce(&mut Ui, &mut T) -> bool,
 ) -> bool {
     let field = ui.next_auto_id().with("inspector-draft");
-    let pending = gestures(ui.ctx(), |g| g.pending.as_ref().is_some_and(|p| p.field == field));
-    let previous = ui.data_mut(|data| data.remove_temp::<Option<T>>(field)).flatten();
-    let mut draft = previous.filter(|_| pending).unwrap_or_else(|| value.clone());
+    let pending = gestures(ui.ctx(), |g| {
+        g.pending.as_ref().is_some_and(|p| p.field == field)
+    });
+    let previous = ui
+        .data_mut(|data| data.remove_temp::<Option<T>>(field))
+        .flatten();
+    let mut draft = previous
+        .filter(|_| pending)
+        .unwrap_or_else(|| value.clone());
     let holding = widget(ui, &mut draft);
     let changed = draft != *value;
     if pending || (changed && holding) {
@@ -848,7 +1360,13 @@ fn dv<T: Numeric + Send + Sync>(
     suffix: &str,
 ) -> bool {
     draft_widget(ui, v, |ui, v| {
-        ui.add(DragValue::new(v).range(range).clamp_existing_to_range(false).speed(speed).suffix(suffix))
+        ui.add(
+            DragValue::new(v)
+                .range(range)
+                .clamp_existing_to_range(false)
+                .speed(speed)
+                .suffix(suffix),
+        )
     })
 }
 
@@ -873,29 +1391,55 @@ fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>) -> 
     slider_field(ui, label, v, 68.0, |v| Slider::new(v, range))
 }
 
-fn size_slider(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, height: f32) -> bool {
+fn size_slider(
+    ui: &mut Ui,
+    label: &str,
+    v: &mut f32,
+    range: RangeInclusive<f32>,
+    height: f32,
+) -> bool {
     scaled_size_slider(ui, label, v, range, height, height)
 }
 
 fn scaled_size_slider(
-    ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, pixels_per_unit: f32, height: f32,
+    ui: &mut Ui,
+    label: &str,
+    v: &mut f32,
+    range: RangeInclusive<f32>,
+    pixels_per_unit: f32,
+    height: f32,
 ) -> bool {
     let percent = f64::from(100.0 * pixels_per_unit / height);
     slider_field(ui, label, v, 126.0, |v| {
         Slider::new(v, range)
             .custom_formatter(move |value, _| {
-                format!("{:.1}%, {:.0} px", value * percent, value * f64::from(pixels_per_unit))
+                format!(
+                    "{:.1}%, {:.0} px",
+                    value * percent,
+                    value * f64::from(pixels_per_unit)
+                )
             })
             .custom_parser(move |input| {
-                input.split(',').next()?.trim().trim_end_matches('%').trim().parse::<f64>()
-                    .ok().filter(|n| n.is_finite()).map(|n| n / percent)
+                input
+                    .split(',')
+                    .next()?
+                    .trim()
+                    .trim_end_matches('%')
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .map(|n| n / percent)
             })
     })
 }
 
-fn slider_field(
-    ui: &mut Ui, label: &str, value: &mut f32, reserved: f32,
-    slider: impl for<'v> FnOnce(&'v mut f32) -> Slider<'v>,
+fn slider_field<T: Numeric + Send + Sync>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    reserved: f32,
+    slider: impl for<'v> FnOnce(&'v mut T) -> Slider<'v>,
 ) -> bool {
     let label = (!label.is_empty()).then(|| ui.label(label).id);
     let width = (ui.available_width() - reserved).clamp(40.0, 260.0);
@@ -903,13 +1447,22 @@ fn slider_field(
         ui.spacing_mut().slider_width = width;
         draft_widget(ui, value, |ui, v| {
             let response = ui.add(slider(v).clamping(egui::SliderClamping::Edits));
-            if let Some(label) = label { response.labelled_by(label) } else { response }
+            if let Some(label) = label {
+                response.labelled_by(label)
+            } else {
+                response
+            }
         })
-    }).inner
+    })
+    .inner
 }
 
 fn combo<T: Copy + PartialEq>(
-    ui: &mut Ui, id: &str, value: &mut T, options: impl IntoIterator<Item = T>, label: impl Fn(T) -> &'static str,
+    ui: &mut Ui,
+    id: &str,
+    value: &mut T,
+    options: impl IntoIterator<Item = T>,
+    label: impl Fn(T) -> &'static str,
 ) -> bool {
     ComboBox::from_id_salt(id)
         .selected_text(label(*value))
@@ -984,12 +1537,14 @@ fn optional<T>(
 
 fn coordinate(ui: &mut Ui, value: &mut f32, min: f32, prefix: &str) -> bool {
     draft_widget(ui, value, |ui, v| {
-        ui.add(DragValue::new(v)
-            .range(min..=1.0)
-            .clamp_existing_to_range(false)
-            .speed(0.005)
-            .fixed_decimals(3)
-            .prefix(prefix))
+        ui.add(
+            DragValue::new(v)
+                .range(min..=1.0)
+                .clamp_existing_to_range(false)
+                .speed(0.005)
+                .fixed_decimals(3)
+                .prefix(prefix),
+        )
     })
 }
 
@@ -1010,29 +1565,132 @@ mod tests {
     use veecut_engine::ops;
 
     #[test]
+    fn playhead_keys_reuse_current_pose_and_resolve_end_offsets() {
+        let mut item = text_item();
+        item.start = 3.0;
+        let mut motion = Motion {
+            keys: vec![
+                Key::default(),
+                Key {
+                    t: -0.5,
+                    x: 0.6,
+                    opacity: 0.4,
+                    ease: Ease::Linear,
+                    ..Key::default()
+                },
+            ],
+            ..Motion::default()
+        };
+        item.motion = Some(motion.clone());
+        assert_eq!(key_at_playhead(Some(&motion), &item, 4.507, 30.0), Some(1));
+        assert_eq!(key_at_playhead(Some(&motion), &item, 3.75, 30.0), None);
+
+        assert_eq!(insert_key(&item, &mut motion, 0.75), 1);
+        assert_eq!(motion.keys[1].x, 0.3);
+        assert_eq!(motion.keys[1].opacity, 0.7);
+        assert_eq!(motion.keys[2].t, -0.5);
+        assert_eq!(key_at_playhead(Some(&motion), &item, 3.75, 30.0), Some(1));
+    }
+
+    #[test]
+    fn every_effect_on_the_menu_uses_its_declared_defaults() {
+        for &fx in Fx::ALL {
+            let effect = effect_with_defaults(fx);
+            assert_eq!(effect.fx, fx);
+            for param in fx.params() {
+                let actual = match param.field {
+                    ParamField::Amount => ParamValue::Number(f64::from(effect.amount)),
+                    ParamField::Size => ParamValue::Number(f64::from(effect.size)),
+                    ParamField::Speed => ParamValue::Number(f64::from(effect.speed)),
+                    ParamField::Seed => ParamValue::Number(f64::from(effect.seed)),
+                    ParamField::Color => ParamValue::Color(effect.color),
+                };
+                match (actual, param.default) {
+                    (ParamValue::Number(a), ParamValue::Number(b)) => {
+                        let expected = if param.field == ParamField::Seed {
+                            b
+                        } else {
+                            f64::from(b as f32)
+                        };
+                        assert_eq!(a, expected, "{}", param.label);
+                    }
+                    (a, b) => assert_eq!(a, b, "{}", param.label),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shape_patch_switches_fill_kind_and_clears_optional_fields() {
+        let old = Item::new(
+            "shape",
+            0.0,
+            2.0,
+            ItemBody::Shape(Shape {
+                kind: ShapeKind::Rect,
+                frame: None,
+                fill: Some(Fill::Color(Color::WHITE)),
+                stroke: Some(Stroke {
+                    color: Color::BLACK,
+                    width: 0.01,
+                }),
+                radius: 0.0,
+            }),
+        );
+        let mut project = Project::new("t", VideoKind::default(), Canvas::vertical());
+        let track = project
+            .tracks
+            .iter_mut()
+            .find(|track| track.kind == TrackKind::Overlay)
+            .unwrap();
+        track.items.push(old.clone());
+        let mut edited = old.clone();
+        let ItemBody::Shape(shape) = &mut edited.body else {
+            unreachable!()
+        };
+        shape.fill = Some(Fill::Gradient {
+            from: Color::WHITE,
+            to: Color::BLACK,
+            angle: 45.0,
+            radial: false,
+        });
+        shape.stroke = None;
+        shape.radius = 0.15;
+        ops::apply(&mut project, &patch_op(&old, &edited).unwrap()).unwrap();
+        let (track, item) = project.find(&edited.id).unwrap();
+        assert_eq!(project.tracks[track].items[item], edited);
+    }
+
+    #[test]
     fn caption_size_drag_emits_one_edit_on_release() {
         let mut project = Project::new("t", VideoKind::default(), Canvas::vertical());
         let ctx = egui::Context::default();
         let frame = |project: &Project, events| {
             let mut rect = egui::Rect::NOTHING;
             let mut edits = Vec::new();
-            let output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-                let mut size = project.captions.size;
-                let changed = draft_widget(ui, &mut size, |ui, size| {
-                    let response = ui.add(Slider::new(size, 0.01..=0.2).show_value(false));
-                    rect = response.rect;
-                    response
-                });
-                let staged = if changed {
-                    let mut captions = project.captions.clone();
-                    captions.size = size;
-                    vec![set("/captions", json!(captions))]
-                } else {
-                    Vec::new()
-                };
-                edits = finish_form(ui, staged);
-                assert!(finish_frame(ui.ctx()).is_empty());
-            });
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut size = project.captions.size;
+                    let changed = draft_widget(ui, &mut size, |ui, size| {
+                        let response = ui.add(Slider::new(size, 0.01..=0.2).show_value(false));
+                        rect = response.rect;
+                        response
+                    });
+                    let staged = if changed {
+                        let mut captions = project.captions.clone();
+                        captions.size = size;
+                        vec![set("/captions", json!(captions))]
+                    } else {
+                        Vec::new()
+                    };
+                    edits = finish_form(ui, staged);
+                    assert!(finish_frame(ui.ctx()).is_empty());
+                },
+            );
             output.drop_without_applying_deltas();
             (edits, rect)
         };
@@ -1041,10 +1699,24 @@ mod tests {
         let start = rect.center();
         let end = rect.right_center() - egui::vec2(2.0, 0.0);
         let button = |pos, pressed| egui::Event::PointerButton {
-            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
         };
-        assert!(frame(&project, vec![egui::Event::PointerMoved(start), button(start, true)]).0.is_empty());
-        assert!(frame(&project, vec![egui::Event::PointerMoved(end)]).0.is_empty());
+        assert!(
+            frame(
+                &project,
+                vec![egui::Event::PointerMoved(start), button(start, true)]
+            )
+            .0
+            .is_empty()
+        );
+        assert!(
+            frame(&project, vec![egui::Event::PointerMoved(end)])
+                .0
+                .is_empty()
+        );
         assert_eq!(project.captions.size, 0.045);
 
         let edits = frame(&project, vec![button(end, false)]).0;

@@ -1,0 +1,53 @@
+name: Package macOS
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    runs-on: macos-15 # Apple Silicon (arm64)
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install ffmpeg cmake
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p veecut --bin veecut
+      - run: bash scripts/package-macos.sh target/release/veecut target/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veecut-macos-arm64
+          path: target/dist/veecut-macos-arm64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: veecut-macos-arm64
+      - name: Attach package to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          archive=veecut-macos-arm64.zip
+          if has_asset=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets | any(.name == "veecut-macos-arm64.zip")'); then
+            if [ "$has_asset" = false ]; then
+              gh release upload "$GITHUB_REF_NAME" "$archive"
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" "$archive" --verify-tag --generate-notes
+          fi

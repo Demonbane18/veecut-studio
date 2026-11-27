@@ -13,25 +13,35 @@ VeeCut Studio is an open-source AI video editor written in Rust. You put a recor
 - Everything runs on your computer. Rust draws the picture (cuts, zooms, reframing, color, text, captions, transitions); ffmpeg only decodes, encodes and filters audio, so any ffmpeg build works, including ones without libass or drawtext.
 - Text and captions stay readable: when the footage behind them would make them hard to read, VeeCut puts a dark or light scrim behind them. Your colors are never changed.
 
-## Requirements
+## Install
 
-- Rust 1.95 or newer
-- ffmpeg and ffprobe on your PATH
-- cmake and a C++ compiler, for local transcription with whisper.cpp
+VeeCut is tested on macOS (Apple Silicon, arm64). CI builds and tests on macOS and Ubuntu. Windows is untested.
 
-VeeCut is developed and tested on macOS (Apple Silicon). Continuous integration builds and tests it on macOS and Linux; Windows builds are not tested yet.
+### Download for Apple Silicon
 
-## Install from source
+Get `veecut-macos-arm64.zip` from [Releases](https://github.com/Demonbane18/veecut-studio/releases). For the latest build from `main`, sign in to GitHub and download the `veecut-macos-arm64` artifact from a successful [Package macOS run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-macos.yml?query=branch%3Amain). The artifact contains the same zip.
 
-There are no prebuilt binaries yet. From a clone:
+1. Install FFmpeg and ffprobe with `brew install ffmpeg`.
+2. Unzip the package, move `VeeCut Studio.app` to Applications, and open it. The app uses `~/Movies/VeeCut` as its workspace.
+3. To use the CLI, run `./veecut --help` from the extracted folder or put `veecut` on your `PATH`. You don't need Rust to run the app or the CLI.
+
+The app is ad-hoc signed and not notarized. If macOS blocks it, right-click it in Finder and choose **Open** where available, or use **Open Anyway** in **System Settings > Privacy & Security**. If you trust the download, you can also clear quarantine from the extracted files before moving them:
+
+```sh
+xattr -dr com.apple.quarantine "VeeCut Studio.app" veecut
+```
+
+### Install from source
+
+Install Rust 1.95 or newer, FFmpeg and ffprobe on your `PATH`, and CMake and a C++ compiler for local transcription. On Ubuntu, install `clang`, `libclang-dev`, `pkg-config` and `libasound2-dev` as well.
 
 ```
 git clone https://github.com/Demonbane18/veecut-studio
 cd veecut-studio
-cargo install --path crates/veecut
+cargo install --path crates/veecut --locked
 ```
 
-To build without local transcription (no cmake or C++ compiler needed), use `cargo install --path crates/veecut --no-default-features --features studio`. Transcription then needs a free Groq key.
+To build without local transcription (no CMake or C++ compiler needed), use `cargo install --path crates/veecut --locked --no-default-features --features studio`. Transcription then needs a free Groq key.
 
 ## Quick start
 

@@ -1,50 +1,27 @@
-//! Keeps caption boxes off the speaker's eyes, mouth and chin.
-//!
-//! Faces come from the project (`Project::faces`, boxes in source coordinates over source time).
-//! For each caption page the eyes-to-chin zone is carried through the main-track clip's crop,
-//! focus and zooms into canvas space (the same math the compositor draws with) at the page's
-//! start, end, every zoom edge and every face sample inside it. The page's box is then tested
-//! against that zone and against the boxes of any text on screen (the hook): the requested
-//! position first, then the lowest spot of the safe area at full, 0.85 and 0.7 size, then the same
-//! in the upper slot. Text boxes come from the same layers and geometry `draw` uses, with room for
-//! a pop-in or slide. Face and text never give way: when no slot is clear of both, the page is
-//! not drawn, and the report says so.
-//!
-//! Limits: the detector only sees frontal faces, so a gap in the track means "not checked", never
-//! "clear". Pages are not split, so one-line pages are not a fallback. Overlays (B-roll) are not
-//! considered. The zone (`FACE_TOP`, `CHIN_MARGIN`) was checked by eye on the NASA test clips
-//! (talking heads cropped to 9:16) and has not been tested on other footage.
+//! Plans captions in one slot using the full detected face box and other on-screen text.
+//! If no slot works for every page, keep the slot with the fewest collisions and report the
+//! pages that need reframing. Missing detections are unchecked, not clear.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
-use std::ops::Range;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
-use super::timing::{active_caption, caption_pages, page_span, pop_peak};
-use super::{Graphics, Preset, caption_line_chars, layer_box, requested_y, safe_area, text_place};
+use super::raster::{self, Layout, Spec};
+use super::timing::{active_caption, page_span, pop_peak};
+use super::{
+    Graphics, Preset, caption_position, fraction, layer_box, requested_y, safe_area, text_place,
+};
+use crate::ops::Op;
 use crate::project::{
-    Anim, AssetKind, CaptionMode, CaptionStyle, FaceSample, Item, ItemBody, Point, Project, Rect,
-    TextPreset, TrackKind, Word,
+    Anim, Asset, AssetKind, Canvas, CaptionMode, CaptionStyle, Clip, FaceSample, Item, ItemBody,
+    Point, Project, Rect, TextPreset, Track, TrackKind, Zoom,
 };
 use crate::render::canvas_rect;
 
 /// A face detection speaks for this many source seconds on each side of it.
 const HOLD: f64 = 1.0;
-/// Captions first try to keep clear of the face from this far down the detected box (a fraction
-/// of its height), just below the eyebrows, so they may sit on the forehead but not the eyes ...
-const FACE_TOP: f32 = 0.2;
-/// ... and when no slot clears that, at least of the mouth, from this far down. Covering the
-/// eyes beats hiding the words.
-const MOUTH_TOP: f32 = 0.55;
-/// ... and ends this far below the box bottom.
-const CHIN_MARGIN: f32 = 0.12;
 /// Clear space kept between a caption box and the zone, as a fraction of the canvas height.
 const GAP: f32 = 0.006;
-/// Smaller caption text than this (a fraction of the canvas height) is not a placement fallback.
-const MIN_SIZE: f32 = 0.035;
-/// Fractions of the requested size a fallback may shrink the text to.
-const SCALES: [f32; 3] = [1.0, 0.85, 0.7];
 
 /// Where a caption page ended up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -66,11 +43,11 @@ pub enum FaceFit {
     Off,
     /// Face data exists, but no detection is within a second of this page: not checked.
     Unchecked,
-    /// The requested box is clear of the eyes to chin (or, when no slot clears that, the mouth and chin).
+    /// The chosen slot clears the full detected face.
     Clear,
-    /// Moved to another slot or shrunk to get clear of the face and any text.
+    /// A different slot was chosen for the whole edit to clear faces or text.
     Moved,
-    /// No slot was clear of the face and the text on screen, so the page is not drawn.
+    /// The stable slot would cover a face or text. Reframe the shot or move the text.
     Hidden,
 }
 
@@ -80,15 +57,15 @@ pub enum FaceFit {
 pub struct CaptionPlacement {
     /// The caption item's id.
     pub item: String,
-    /// Timeline seconds the page is on screen, including the two-frame lead and 300 ms tail.
+    /// Timeline seconds the page can be drawn, excluding time taken by the next page.
     pub start: f64,
     pub end: f64,
     /// Where `captions.position` aims, as a fraction of the height.
     pub requested: f32,
     /// The largest box drawn (a word-pop entrance's overshoot included). For a `hidden` page,
-    /// the box it would have at the requested position.
+    /// the box that collided in the chosen slot.
     pub bounds: Rect,
-    /// Text height actually drawn, a fraction of the canvas height (after fitting the box).
+    /// The track's font size, as a fraction of the canvas height (before word-pop motion).
     pub size: f32,
     pub slot: Slot,
     /// The safe area stopped the box from sitting where `requested` points.
@@ -114,29 +91,73 @@ pub struct CaptionReport {
     pub examples: Vec<CaptionPlacement>,
 }
 
-/// The decision `draw` needs: where to center the page and how much to shrink it.
-#[derive(Clone, Copy)]
-pub(super) struct Choice {
-    pub slot: Slot,
-    /// Center as a fraction of the height; 1 and 0 pin the box to the safe area's edges.
-    pub anchor: f32,
-    /// Fraction of `captions.size`.
-    pub scale: f32,
-    pub face: FaceFit,
-    pub gaps: bool,
+#[derive(Default)]
+pub(super) struct CaptionPlan {
+    input: Option<Inputs>,
+    pub(super) pages: HashMap<String, PlannedPage>,
 }
 
-/// Face zones of one page, united, in canvas space.
+/// Compare only layout inputs; look/color changes elsewhere in the project need no replan.
+struct Inputs {
+    canvas: Canvas,
+    style: CaptionStyle,
+    tracks: Vec<Track>,
+    assets: Vec<Asset>,
+    faces: BTreeMap<String, Vec<FaceSample>>,
+}
+
+fn tracked(project: &Project) -> impl Iterator<Item = &Track> {
+    project.tracks.iter().filter(|t| {
+        !t.hidden
+            && match t.kind {
+                TrackKind::Captions | TrackKind::Overlay | TrackKind::Text => true,
+                TrackKind::Main => !project.faces.is_empty(),
+                TrackKind::Audio => false,
+            }
+    })
+}
+
+impl Inputs {
+    fn new(project: &Project) -> Self {
+        Self {
+            canvas: project.canvas.clone(),
+            style: project.captions.clone(),
+            tracks: tracked(project).cloned().collect(),
+            assets: if project.faces.is_empty() {
+                Vec::new()
+            } else {
+                project.assets.clone()
+            },
+            faces: project.faces.clone(),
+        }
+    }
+
+    fn matches(&self, project: &Project) -> bool {
+        self.canvas == project.canvas
+            && self.style == project.captions
+            && self.faces == project.faces
+            && (self.faces.is_empty() || self.assets == project.assets)
+            && self.tracks.iter().eq(tracked(project))
+    }
+}
+
+pub(super) struct PlannedPage {
+    pub(super) anchor: f32,
+    pub(super) placement: CaptionPlacement,
+    pub(super) units: Vec<CaptionUnit>,
+}
+
+pub(super) struct CaptionUnit {
+    pub(super) spec: Spec,
+    pub(super) layout: Layout,
+}
+
 #[derive(Default)]
 struct Zone {
-    /// Eyes to chin: the preferred keep-out.
-    face: Option<Rect>,
-    /// Mouth and chin: the keep-out when nothing clears the face.
-    rect: Option<Rect>,
-    /// Some probe had no detection within `HOLD`.
+    faces: Vec<Rect>,
+    seen: bool,
     gaps: bool,
-    /// A clip under the page has face data at all.
-    data: bool,
+    center_outside: bool,
 }
 
 fn union(a: Rect, b: Rect) -> Rect {
@@ -165,146 +186,243 @@ fn nearest(faces: &[FaceSample], t: f64) -> Option<&FaceSample> {
         .filter(|s| (s.t - t).abs() <= HOLD)
 }
 
-/// The eyes-to-chin zone of every face the page can show between timeline seconds `a` and
-/// `b`, on the canvas.
+/// Face samples on the canvas during this page, using the picture's crop, focus and zoom.
 fn face_zone(project: &Project, a: f64, b: f64) -> Zone {
     let mut zone = Zone::default();
-    let canvas = (project.canvas.width, project.canvas.height);
+    if project.main().hidden {
+        return zone;
+    }
     for item in &project.main().items {
-        if item.end() <= a || item.start >= b {
-            continue;
-        }
-        let Some(clip) = item.clip() else { continue };
-        let Some(faces) = project.faces.get(&clip.asset).filter(|f| !f.is_empty()) else {
-            continue;
-        };
-        let Some(asset) = project.asset(&clip.asset) else {
-            continue;
-        };
-        if asset.kind != AssetKind::Video || asset.width == 0 || asset.height == 0 {
-            continue;
-        }
-        zone.data = true;
-        let (from, to) = (a.max(item.start), b.min(item.end()));
-        let source = |t: f64| clip.src_in + (t - item.start) * clip.speed;
-        let mut probe = |t: f64| {
-            let Some(s) = nearest(faces, source(t)) else {
-                zone.gaps = true;
-                return;
-            };
-            let zone_from = |top: f32| Rect {
-                x: s.x,
-                y: s.y + s.h * top,
-                w: s.w,
-                h: s.h * (1.0 - top + CHIN_MARGIN),
-            };
-            let on_canvas = |r: Rect| {
-                canvas_rect(
-                    clip,
-                    (asset.width, asset.height),
-                    canvas,
-                    t - item.start,
-                    item.duration,
-                    r,
-                )
-            };
-            let (face, mouth) = (
-                on_canvas(zone_from(FACE_TOP)),
-                on_canvas(zone_from(MOUTH_TOP)),
-            );
-            zone.face = Some(zone.face.map_or(face, |u| union(u, face)));
-            zone.rect = Some(zone.rect.map_or(mouth, |u| union(u, mouth)));
-        };
-        // The view changes at zoom edges, the face between samples: probe both.
-        probe(from);
-        probe(to);
-        for z in &clip.zooms {
-            for edge in [0.0, z.ease, z.duration - z.ease, z.duration] {
-                let t = item.start + z.at + edge;
-                if t > from && t < to {
-                    probe(t);
-                }
-            }
-        }
-        let first = faces.partition_point(|s| s.t < source(from));
-        for s in faces[first..].iter().take_while(|s| s.t <= source(to)) {
-            probe(item.start + (s.t - clip.src_in) / clip.speed);
+        if let Some(clip) = item.clip() {
+            sample_clip_faces(project, item, clip, (a, b), &mut zone);
         }
     }
     zone
 }
 
-/// What `draw` shows of a page: whole pages in word-pop, else each wrapped phrase. Each is
-/// (words shown, where line two starts, the word being spoken).
-fn units(
-    words: &[Word],
-    style: &CaptionStyle,
-    line_limit: usize,
-) -> Vec<(Range<usize>, usize, usize)> {
-    let mut out = Vec::new();
-    for (range, line_break) in caption_pages(words, line_limit, style.uppercase) {
-        if style.mode == CaptionMode::WordPop {
-            out.extend(range.map(|i| (i..i + 1, i + 1, i)));
-        } else {
-            out.push((range.clone(), line_break, range.start));
+fn sample_clip_faces(
+    project: &Project,
+    item: &Item,
+    clip: &Clip,
+    (a, b): (f64, f64),
+    zone: &mut Zone,
+) {
+    let (from, to) = (a.max(item.start), b.min(item.end()));
+    if to <= from {
+        return;
+    }
+    let Some(faces) = project.faces.get(&clip.asset).filter(|f| !f.is_empty()) else {
+        return;
+    };
+    let Some(asset) = project.asset(&clip.asset) else {
+        return;
+    };
+    if asset.kind != AssetKind::Video || asset.width == 0 || asset.height == 0 {
+        return;
+    }
+    let canvas = (project.canvas.width, project.canvas.height);
+    let source = |t: f64| clip.src_in + (t - item.start) * clip.speed;
+    let mut probe = |t: f64, s: Option<&FaceSample>| {
+        let Some(s) = s else {
+            zone.gaps = true;
+            return;
+        };
+        zone.seen = true;
+        let local = canvas_rect(
+            clip,
+            (asset.width, asset.height),
+            canvas,
+            t - item.start,
+            item.duration,
+            Rect {
+                x: s.x,
+                y: s.y,
+                w: s.w,
+                h: s.h,
+            },
+        );
+        zone.center_outside |= !(0.0..=1.0).contains(&(local.y + local.h / 2.0));
+        let x0 = local.x.clamp(0.0, 1.0);
+        let y0 = local.y.clamp(0.0, 1.0);
+        let x1 = (local.x + local.w).clamp(0.0, 1.0);
+        let y1 = (local.y + local.h).clamp(0.0, 1.0);
+        if x1 > x0 && y1 > y0 {
+            zone.faces.push(Rect {
+                x: x0,
+                y: y0,
+                w: x1 - x0,
+                h: y1 - y0,
+            });
+        }
+    };
+    probe(from, nearest(faces, source(from)));
+    probe(to.next_down(), nearest(faces, source(to.next_down())));
+    for z in &clip.zooms {
+        let ease = z.ease.clamp(0.0, z.duration * 0.5);
+        for edge in [0.0, ease, z.duration - ease, z.duration] {
+            let t = item.start + z.at + edge;
+            for t in [t - 1e-8, t] {
+                if t > from && t < to {
+                    probe(t, nearest(faces, source(t)));
+                }
+            }
         }
     }
-    out
+    let first = faces.partition_point(|s| s.t < source(from) - HOLD);
+    for (offset, s) in faces[first..]
+        .iter()
+        .enumerate()
+        .take_while(|(_, s)| s.t <= source(to) + HOLD)
+    {
+        let at = |time: f64| item.start + (time - clip.src_in) / clip.speed;
+        let t = at(s.t);
+        if (from..to).contains(&t) {
+            probe(t, Some(s));
+        }
+        if let Some(next) = faces.get(first + offset + 1) {
+            let mid = (s.t + next.t) * 0.5;
+            let t = at(mid);
+            if (from..to).contains(&t) {
+                if next.t - s.t <= 2.0 * HOLD {
+                    probe(t, Some(s));
+                    probe(t, Some(next));
+                } else {
+                    probe(t, None);
+                }
+            }
+        }
+    }
+}
+
+/// Keep the existing camera move if a vertical pan is enough. Next try gentler punch-ins;
+/// the final option is a steady crop with the lowest scale that makes room.
+fn reframe(
+    project: &Project,
+    item: &Item,
+    clip: &Clip,
+    pages: &[&CaptionPlacement],
+) -> Option<Clip> {
+    let mut zone = Zone::default();
+    let mut blocked = |candidate: &Clip, page: &CaptionPlacement| {
+        zone.faces.clear();
+        zone.center_outside = false;
+        sample_clip_faces(project, item, candidate, (page.start, page.end), &mut zone);
+        (
+            zone.faces.iter().any(|&face| touches(page.bounds, face)),
+            zone.center_outside,
+        )
+    };
+    let original: Vec<_> = pages.iter().map(|p| blocked(clip, p)).collect();
+    let mut best_count = original.iter().filter(|(collision, _)| *collision).count();
+    if best_count == 0 {
+        return None;
+    }
+    let toward_lower_slot = pages[0].bounds.y + pages[0].bounds.h / 2.0 >= 0.5;
+    let direction = if toward_lower_slot { 1.0 } else { -1.0 };
+    let mut best = None;
+    let mut trial = clip.clone();
+    // ponytail: bounded pan/scale grid for recipe shots, not a subject-tracking optimizer.
+    // Keep the speaker in frame; an extreme crop that loses them is not a fix.
+    'moves: for variant in 0..=63 {
+        for step in 0..=40 {
+            if variant == 0 && step == 0 {
+                continue;
+            }
+            let offset = (step + 1) / 2;
+            let dy = direction
+                * if step % 2 == 0 {
+                    -(offset as f32)
+                } else {
+                    offset as f32
+                }
+                * 0.05;
+            fn moved(mut p: Point, dy: f32) -> Point {
+                p.y = (p.y + dy).clamp(0.0, 1.0);
+                p
+            }
+            trial.clone_from(clip);
+            trial.focus = Some(moved(clip.focus.unwrap_or(Point::CENTER), dy));
+            if variant < 4 {
+                let punch = [1.0, 0.5, 0.25, 0.0][variant];
+                for zoom in &mut trial.zooms {
+                    zoom.focus = zoom.focus.map(|p| moved(p, dy));
+                    zoom.scale = 1.0 + (zoom.scale - 1.0) * punch;
+                }
+                if let Some(kb) = &mut trial.ken_burns {
+                    kb.from_focus = kb.from_focus.map(|p| moved(p, dy));
+                    kb.to_focus = kb.to_focus.map(|p| moved(p, dy));
+                }
+            } else {
+                trial.ken_burns = None;
+                trial.zooms.clear();
+                trial.zooms.push(Zoom {
+                    at: 0.0,
+                    duration: item.duration,
+                    scale: (1.0 + (variant - 3) as f32 * 0.05).min(4.0),
+                    focus: None,
+                    ease: 0.0,
+                });
+            }
+            let mut count = 0;
+            for (&page, &(was_blocked, was_outside)) in pages.iter().zip(&original) {
+                let (collides, outside) = blocked(&trial, page);
+                if (collides && !was_blocked) || (outside && !was_outside) {
+                    count = best_count;
+                    break;
+                }
+                count += usize::from(collides);
+            }
+            if count < best_count {
+                best_count = count;
+                best = Some(trial.clone());
+                if count == 0 {
+                    break 'moves;
+                }
+            }
+        }
+    }
+    best
+}
+
+struct DraftPage<'a> {
+    id: &'a str,
+    start: f64,
+    end: f64,
+    units: Vec<CaptionUnit>,
+    zone: Zone,
+    obstacles: Vec<Rect>,
+}
+
+impl DraftPage<'_> {
+    fn bounds(&self, mode: CaptionMode, anchor: f32, safe: Rect, w: u32, h: u32, pop: f32) -> Rect {
+        self.units
+            .iter()
+            .map(|unit| {
+                let g = unit.layout.geometry;
+                layer_box(
+                    g.width,
+                    g.height,
+                    w,
+                    h,
+                    caption_position(mode, anchor, g, safe, h),
+                    safe,
+                    pop,
+                )
+            })
+            .reduce(union)
+            .expect("each caption page has at least one layout")
+    }
+
+    fn blocked(&self, bounds: Rect) -> bool {
+        self.zone
+            .faces
+            .iter()
+            .chain(&self.obstacles)
+            .any(|r| touches(bounds, *r))
+    }
 }
 
 impl Graphics {
-    /// Boxes every phrase of the page fills when centered at `anchor` at `scale` times the
-    /// requested size, and the smallest text size drawn (fractions of the canvas height).
-    #[allow(clippy::too_many_arguments)]
-    fn measure(
-        &mut self,
-        style: &CaptionStyle,
-        words: &[Word],
-        anchor: f32,
-        scale: f32,
-        safe: Rect,
-        w: u32,
-        h: u32,
-    ) -> (Vec<Rect>, f32) {
-        let mut boxes = Vec::new();
-        let mut text = f32::MAX;
-        // A word pops in a little larger than at rest; that box must stay clear too.
-        let pop = if style.mode == CaptionMode::WordPop {
-            pop_peak()
-        } else {
-            1.0
-        };
-        for (shown, line_break, spoken) in
-            units(words, style, caption_line_chars(style, safe, w, h))
-        {
-            if let Some(layer) = self.caption_layer(
-                words,
-                shown,
-                line_break,
-                spoken,
-                style,
-                style.size * scale,
-                safe,
-                w,
-                h,
-                usize::MAX,
-                false,
-            ) {
-                boxes.push(layer_box(
-                    layer.width,
-                    layer.height,
-                    w,
-                    h,
-                    Point::new(safe.x + safe.w / 2.0, anchor),
-                    safe,
-                    pop,
-                ));
-                text = text.min(layer.size / h as f32);
-            }
-        }
-        (boxes, text)
-    }
-
     /// Calls `f` with the largest box (fractions of the canvas) of every text item on screen
     /// between timeline seconds `a` and `b`: the box `draw` fills, grown for a pop-in's overshoot
     /// and for the travel of a slide.
@@ -378,191 +496,235 @@ impl Graphics {
         }
     }
 
-    /// Where to draw `item`: the requested spot unless a face or a text box (the hook) is in the
-    /// way.
-    pub(super) fn choose(
-        &mut self,
-        project: &Project,
-        item: &Item,
-        words: &[Word],
-        safe: Rect,
-        w: u32,
-        h: u32,
-    ) -> Choice {
+    pub(super) fn ensure_caption_plan(&mut self, project: &Project) {
+        if self
+            .caption_plan
+            .input
+            .as_ref()
+            .is_some_and(|input| input.matches(project))
+        {
+            return;
+        }
+        self.caption_generation = self.caption_generation.wrapping_add(1);
         let style = &project.captions;
+        let mode = style.mode;
+        let canvas = (project.canvas.width, project.canvas.height);
+        let (w, h) = canvas;
+        let safe = safe_area(&project.canvas);
+        let fps = project.canvas.fps;
         let requested = requested_y(style, safe);
-        let home = Choice {
-            slot: Slot::Requested,
-            anchor: requested,
-            scale: 1.0,
-            face: FaceFit::Off,
-            gaps: false,
-        };
-        let Some((a, b)) = page_span(item, words, project.canvas.fps) else {
-            return home;
-        };
-        let zone = if project.faces.is_empty() {
-            Zone::default()
+        let mut size = fraction(style.size, 0.033) * h as f32;
+        if mode == CaptionMode::Subtitle {
+            size *= 0.72;
+        }
+        size = size.max(1.0);
+        let pop = if mode == CaptionMode::WordPop {
+            pop_peak()
         } else {
-            face_zone(project, a, b)
+            1.0
         };
-        // Hashed so a moved or edited hook replans the page.
-        let mut text_hash = DefaultHasher::new();
-        let mut texts = 0u32;
-        self.text_boxes(project, a, b, safe, w, h, &mut |r| {
-            texts += 1;
-            [r.x, r.y, r.w, r.h].map(f32::to_bits).hash(&mut text_hash);
-        });
-        let unchecked = if zone.data {
-            FaceFit::Unchecked
-        } else {
-            FaceFit::Off
-        };
-        if zone.rect.is_none() && texts == 0 {
-            return Choice {
-                face: unchecked,
-                gaps: zone.gaps,
-                ..home
-            };
+        let mut drafts = Vec::new();
+        for track in project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Captions && !t.hidden)
+        {
+            let mut pages: Vec<_> = track
+                .items
+                .iter()
+                .filter_map(|item| {
+                    let ItemBody::Caption(c) = &item.body else {
+                        return None;
+                    };
+                    let (start, end) = page_span(item, &c.words, fps, mode)?;
+                    Some((item.id.as_str(), &c.words, start, end))
+                })
+                .collect();
+            pages.sort_by(|a, b| a.2.total_cmp(&b.2));
+            for (i, &(id, words, start, end)) in pages.iter().enumerate() {
+                let end = pages.get(i + 1).map_or(end, |next| end.min(next.2));
+                let mut obstacles = Vec::new();
+                self.text_boxes(project, start, end, safe, w, h, &mut |r| obstacles.push(r));
+                let units = if mode == CaptionMode::WordPop {
+                    words.chunks(1)
+                } else {
+                    words.chunks(words.len())
+                };
+                let units = units
+                    .map(|words| {
+                        let spec = self.caption_spec(words, style, size, safe, canvas);
+                        let layout = raster::layout(&mut self.fonts, &spec);
+                        CaptionUnit { spec, layout }
+                    })
+                    .collect();
+                drafts.push(DraftPage {
+                    id,
+                    start,
+                    end,
+                    units,
+                    obstacles,
+                    zone: if project.faces.is_empty() {
+                        Zone::default()
+                    } else {
+                        face_zone(project, start, end)
+                    },
+                });
+            }
         }
 
-        let mut hash = DefaultHasher::new();
-        item.id.hash(&mut hash);
-        a.to_bits().hash(&mut hash);
-        b.to_bits().hash(&mut hash);
-        for word in words {
-            word.text.hash(&mut hash);
-            word.emphasis.hash(&mut hash);
-        }
-        (style.mode as u8).hash(&mut hash);
-        style.font.hash(&mut hash);
-        style.size.to_bits().hash(&mut hash);
-        style.stroke.to_bits().hash(&mut hash);
-        style.shadow.hash(&mut hash);
-        style.boxed.hash(&mut hash);
-        style.uppercase.hash(&mut hash);
-        style.max_chars.hash(&mut hash);
-        requested.to_bits().hash(&mut hash);
-        for r in [zone.face, zone.rect] {
-            r.map(|r| [r.x, r.y, r.w, r.h].map(f32::to_bits))
-                .hash(&mut hash);
-        }
-        (zone.gaps, text_hash.finish(), w, h).hash(&mut hash);
-        let key = hash.finish();
-        if let Some(choice) = self.placements.get(&key) {
-            return *choice;
-        }
-
-        let mut obstacles = Vec::new();
-        self.text_boxes(project, a, b, safe, w, h, &mut |r| obstacles.push(r));
-        let tries: Vec<_> = std::iter::once((Slot::Requested, requested, 1.0))
-            .chain(SCALES.map(|scale| (Slot::Lower, 1.0, scale)))
-            .chain(SCALES.map(|scale| (Slot::Upper, 0.0, scale)))
-            .collect();
-        // The first try clear of the eyes-to-chin zone and every text box wins; failing that, the
-        // first clear of the mouth and chin. With none, the page is not drawn.
-        let mut found = None;
-        'zones: for keep_out in [zone.face, zone.rect] {
-            for (k, &(slot, anchor, scale)) in tries.iter().enumerate() {
-                let (boxes, text) = self.measure(style, words, anchor, scale, safe, w, h);
-                if scale < 1.0 && text < MIN_SIZE {
-                    continue;
-                }
-                let blocked = keep_out.is_some_and(|f| boxes.iter().any(|b| touches(*b, f)))
-                    || boxes
-                        .iter()
-                        .any(|b| obstacles.iter().any(|o| touches(*b, *o)));
-                if !blocked {
-                    found = Some((k, slot, anchor, scale));
-                    break 'zones;
+        // Wrap normal pages. If an unbreakable word or unusually tall page forces a smaller
+        // size, use that size for every page, not just the one that needed it.
+        loop {
+            let fit = drafts
+                .iter()
+                .flat_map(|p| &p.units)
+                .map(|u| u.layout.geometry.size)
+                .fold(size, f32::min);
+            if fit == size {
+                break;
+            }
+            size = fit;
+            for unit in drafts.iter_mut().flat_map(|p| &mut p.units) {
+                if unit.layout.geometry.size != size {
+                    unit.spec.size = size;
+                    unit.layout = raster::layout(&mut self.fonts, &unit.spec);
                 }
             }
         }
-        let choice = match found {
-            Some((k, slot, anchor, scale)) => Choice {
-                slot,
-                anchor,
-                scale,
-                face: match zone.rect {
-                    Some(_) if k == 0 => FaceFit::Clear,
-                    Some(_) => FaceFit::Moved,
-                    None => unchecked,
-                },
-                gaps: zone.gaps,
-            },
-            None => Choice {
-                face: FaceFit::Hidden,
-                gaps: zone.gaps,
-                ..home
-            },
-        };
-        if self.placements.len() >= 512 {
-            self.placements.clear();
-        }
-        self.placements.insert(key, choice);
-        choice
-    }
 
-    /// The layout of one caption page as `draw` would make it.
-    fn placement(
-        &mut self,
-        project: &Project,
-        item: &Item,
-        words: &[Word],
-    ) -> Option<CaptionPlacement> {
-        let safe = safe_area(&project.canvas);
-        let (w, h) = (project.canvas.width, project.canvas.height);
-        let (start, mut end) = page_span(item, words, project.canvas.fps)?;
-        if project.captions.mode == CaptionMode::Reveal {
-            end = end.min(item.start + words.last()?.end);
-        }
-        let choice = self.choose(project, item, words, safe, w, h);
-        let style = &project.captions;
-        let requested = requested_y(style, safe);
-        let (home, home_text) = self.measure(style, words, requested, 1.0, safe, w, h);
-        let clamped = home
-            .iter()
-            .any(|b| (b.y + b.h / 2.0 - requested).abs() > 0.002);
-        let (boxes, size) = if choice.slot == Slot::Requested {
-            (home, home_text)
-        } else {
-            self.measure(style, words, choice.anchor, choice.scale, safe, w, h)
-        };
-        Some(CaptionPlacement {
-            item: item.id.clone(),
-            start,
-            end,
-            requested,
-            bounds: boxes.into_iter().reduce(union)?,
-            size,
-            slot: choice.slot,
-            clamped,
-            face: choice.face,
-            face_gaps: choice.gaps,
+        let (above, below) =
+            drafts
+                .iter()
+                .flat_map(|p| &p.units)
+                .fold((0.0_f32, 0.0_f32), |(above, below), u| {
+                    let g = u.layout.geometry;
+                    let height = g.height as f32 * pop;
+                    let top = if mode == CaptionMode::Reveal {
+                        g.baseline
+                    } else {
+                        height / 2.0
+                    };
+                    (
+                        above.max(top / h as f32),
+                        below.max((height - top) / h as f32),
+                    )
+                });
+        let upper = safe.y + above;
+        let lower = (safe.y + safe.h - below).max(upper);
+        let home = requested.clamp(upper, lower);
+        let (slot, anchor) = [
+            (Slot::Requested, home),
+            (Slot::Lower, lower),
+            (Slot::Upper, upper),
+        ]
+        .into_iter()
+        .min_by_key(|&(_, y)| {
+            drafts
+                .iter()
+                .filter(|p| p.blocked(p.bounds(mode, y, safe, w, h, pop)))
+                .count()
         })
+        .unwrap();
+
+        let pages = drafts
+            .into_iter()
+            .map(|page| {
+                let bounds = page.bounds(mode, anchor, safe, w, h, pop);
+                let face = if page.blocked(bounds) {
+                    FaceFit::Hidden
+                } else if page.zone.seen {
+                    if slot == Slot::Requested {
+                        FaceFit::Clear
+                    } else {
+                        FaceFit::Moved
+                    }
+                } else if page.zone.gaps {
+                    FaceFit::Unchecked
+                } else {
+                    FaceFit::Off
+                };
+                let placement = CaptionPlacement {
+                    item: page.id.to_owned(),
+                    start: page.start,
+                    end: page.end,
+                    requested,
+                    bounds,
+                    size: size / h as f32,
+                    slot,
+                    clamped: (home - requested).abs() > 0.002,
+                    face,
+                    face_gaps: page.zone.gaps,
+                };
+                (
+                    page.id.to_owned(),
+                    PlannedPage {
+                        anchor,
+                        placement,
+                        units: page.units,
+                    },
+                )
+            })
+            .collect();
+        self.caption_plan = CaptionPlan {
+            input: Some(Inputs::new(project)),
+            pages,
+        };
     }
 
     /// Every caption page as drawn, in time order. Pages are not drawn at all while captions
     /// are off.
     pub fn caption_placements(&mut self, project: &Project) -> Vec<CaptionPlacement> {
-        let mut out = Vec::new();
-        if project.captions.mode == CaptionMode::Off {
-            return out;
+        let mut pages: Vec<_> = self.caption_placements_iter(project).cloned().collect();
+        pages.sort_by(|a, b| {
+            a.start
+                .total_cmp(&b.start)
+                .then_with(|| a.item.cmp(&b.item))
+        });
+        pages
+    }
+
+    /// Placements from the cached plan, in no particular order.
+    pub fn caption_placements_iter<'a>(
+        &'a mut self,
+        project: &Project,
+    ) -> impl Iterator<Item = &'a CaptionPlacement> + 'a {
+        let enabled = project.captions.mode != CaptionMode::Off;
+        if enabled {
+            self.ensure_caption_plan(project);
         }
-        for track in &project.tracks {
-            if track.kind != TrackKind::Captions || track.hidden {
-                continue;
-            }
-            for item in &track.items {
-                if let ItemBody::Caption(c) = &item.body
-                    && let Some(p) = self.placement(project, item, &c.words)
-                {
-                    out.push(p);
-                }
-            }
+        self.caption_plan
+            .pages
+            .values()
+            .filter(move |_| enabled)
+            .map(|p| &p.placement)
+    }
+
+    /// Recipe-only edits to the speaker's crop. No change to the caption position or timings.
+    pub(crate) fn caption_reframes(&mut self, project: &Project) -> Vec<Op> {
+        if project.faces.is_empty() || project.main().hidden {
+            return Vec::new();
         }
-        out.sort_by(|a, b| a.start.total_cmp(&b.start));
-        out
+        let pages = self.caption_placements(project);
+        if !pages.iter().any(|p| p.face == FaceFit::Hidden) {
+            return Vec::new();
+        }
+        project.main().items.iter().filter_map(|item| {
+            let clip = item.clip()?;
+            if !project.faces.contains_key(&clip.asset) {
+                return None;
+            }
+            let during: Vec<_> = pages.iter().filter(|p| p.start < item.end() && item.start < p.end).collect();
+            if !during.iter().any(|p| p.face == FaceFit::Hidden) {
+                return None;
+            }
+            let candidate = reframe(project, item, clip, &during)?;
+            Some(Op::Patch {
+                item: item.id.clone(),
+                patch: serde_json::json!({
+                    "focus": candidate.focus, "ken_burns": candidate.ken_burns, "zooms": candidate.zooms,
+                }),
+            })
+        }).collect()
     }
 
     /// The caption page on screen at timeline second `t`, laid out as `draw` lays it out.
@@ -570,16 +732,19 @@ impl Graphics {
         if project.captions.mode == CaptionMode::Off {
             return None;
         }
+        self.ensure_caption_plan(project);
         for track in &project.tracks {
             if track.kind != TrackKind::Captions || track.hidden {
                 continue;
             }
-            if let Some((item, words)) = active_caption(&track.items, t, project.canvas.fps) {
-                let placement = self.placement(project, item, words)?;
-                if t >= placement.end {
-                    continue;
-                }
-                return Some(placement);
+            if let Some((item, _)) =
+                active_caption(&track.items, t, project.canvas.fps, project.captions.mode)
+            {
+                return self
+                    .caption_plan
+                    .pages
+                    .get(&item.id)
+                    .map(|p| p.placement.clone());
             }
         }
         None

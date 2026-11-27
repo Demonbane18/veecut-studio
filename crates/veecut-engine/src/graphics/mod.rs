@@ -16,8 +16,8 @@
 //! colours remain intact. Placement and caption reports use the same complete-page bounds.
 //! Run ignored `documentary_proof` for documentary PNGs and a warm draw benchmark.
 //! Run the ignored `visual_proof` test for PNG samples and a warm-frame draw benchmark.
-//! Caption pages keep off the speaker's eyes, mouth and chin when the project has face boxes; see
-//! `placement.rs` for the rule and `Graphics::caption_placements` for what was drawn where.
+//! Captions share one slot chosen against the full face track; see `placement.rs` for collision
+//! handling and `Graphics::caption_placements` for what was drawn where.
 //!
 //! Timings and sizes follow published measurements in Jad M.H's (NextPhase AI) Arcade Motion
 //! Graphics / Motion Graphics V3 skills; code written fresh. Press Start 2P is the upstream OFL
@@ -33,7 +33,6 @@ mod timing;
 use std::{
     collections::{BTreeSet, HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
-    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -43,14 +42,15 @@ use tiny_skia::{
     FillRule, FilterQuality, Mask, PathBuilder, PixmapMut, PixmapPaint, Stroke, Transform,
 };
 
+use crate::captions::{caption_text, word_lead};
 use crate::project::{
     Align, Anim, Canvas, CaptionMode, CaptionStyle, Color, Item, ItemBody, Point, Project, Rect,
     Text, TextPreset, TrackKind, Word,
 };
-use placement::Choice;
+use placement::CaptionPlan;
 pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_report};
-use raster::{ACCENT, DARK, Layer, Span, Spec};
-use timing::{Motion, accents, active_caption, active_word, caption_pages, motion};
+use raster::{ACCENT, DARK, Geometry, Layer, Span, Spec};
+use timing::{Motion, accents, active_caption, active_word, motion, spoken_word};
 
 const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Montserrat/Montserrat-ExtraBold.ttf"),
@@ -75,8 +75,8 @@ pub struct Graphics {
     /// Canonical paths already read, so a project font is parsed once.
     loaded_fonts: BTreeSet<PathBuf>,
     layers: HashMap<u64, Layer>,
-    pages: HashMap<u64, Vec<(Range<usize>, usize)>>,
-    placements: HashMap<u64, Choice>,
+    caption_plan: CaptionPlan,
+    caption_generation: u64,
     bytes: usize,
     mask: Option<Mask>,
 }
@@ -122,8 +122,8 @@ impl Graphics {
             families,
             loaded_fonts: BTreeSet::new(),
             layers: HashMap::new(),
-            pages: HashMap::new(),
-            placements: HashMap::new(),
+            caption_plan: CaptionPlan::default(),
+            caption_generation: 0,
             bytes: 0,
             mask: None,
         }
@@ -158,6 +158,7 @@ impl Graphics {
         }
         if added {
             self.families = family_list(&self.fonts);
+            self.caption_plan = CaptionPlan::default();
         }
     }
 
@@ -203,30 +204,20 @@ impl Graphics {
             }
             match track.kind {
                 TrackKind::Captions if project.captions.mode != CaptionMode::Off => {
-                    if let Some((item, words)) = active_caption(&track.items, t, project.canvas.fps)
+                    if let Some((item, words)) =
+                        active_caption(&track.items, t, project.canvas.fps, project.captions.mode)
                     {
-                        // Placement is planned at canvas size so preview and export agree.
-                        let choice = self.choose(
-                            project,
+                        self.ensure_caption_plan(project);
+                        self.caption(
                             item,
                             words,
+                            &project.captions,
+                            t,
+                            project.canvas.fps,
                             safe,
-                            project.canvas.width,
                             project.canvas.height,
+                            pixmap,
                         );
-                        if choice.face != FaceFit::Hidden {
-                            self.caption(
-                                item,
-                                words,
-                                &project.captions,
-                                choice,
-                                t,
-                                project.canvas.fps,
-                                safe,
-                                (project.canvas.width, project.canvas.height),
-                                pixmap,
-                            );
-                        }
                     }
                 }
                 TrackKind::Text | TrackKind::Overlay => {
@@ -283,109 +274,74 @@ impl Graphics {
         item: &Item,
         words: &[Word],
         style: &CaptionStyle,
-        choice: Choice,
         t: f64,
         fps: f64,
         safe: Rect,
-        canvas: (u32, u32),
+        canvas_height: u32,
         target: &mut PixmapMut<'_>,
     ) {
-        if words.is_empty() {
+        let Some(page) = self.caption_plan.pages.get(&item.id) else {
+            return;
+        };
+        if page.placement.face == FaceFit::Hidden {
             return;
         }
-        let mut hash = DefaultHasher::new();
-        item.id.hash(&mut hash);
-        // Paged at canvas size, as placement measures it, so previews and frames at any size
-        // page exactly like the export.
-        let line_limit = caption_line_chars(style, safe, canvas.0, canvas.1);
-        line_limit.hash(&mut hash);
-        style.uppercase.hash(&mut hash);
-        for w in words {
-            w.text.hash(&mut hash);
-            w.start.to_bits().hash(&mut hash);
-            w.end.to_bits().hash(&mut hash);
-            w.emphasis.hash(&mut hash);
-        }
-        let page_key = hash.finish();
-        if !self.pages.contains_key(&page_key) {
-            if self.pages.len() >= 256 {
-                self.pages.clear();
-            }
-            self.pages
-                .insert(page_key, caption_pages(words, line_limit, style.uppercase));
-        }
         let relative = t - item.start;
-        let pages = &self.pages[&page_key];
-        let (range, line_break) = pages
-            .iter()
-            .rev()
-            .find(|(r, _)| relative >= words[r.start].start - 2.0 / fps.max(1.0))
-            .unwrap_or(&pages[0]);
-        let (range, line_break) = (range.clone(), *line_break);
-        let spoken = active_word(&words[range.clone()], relative) + range.start;
-        let shown = if style.mode == CaptionMode::WordPop {
-            spoken..spoken + 1
+        let unit = if style.mode == CaptionMode::WordPop {
+            active_word(words, relative)
         } else {
-            range.clone()
+            0
+        };
+        let geometry = page.units[unit].layout.geometry;
+        let position = caption_position(style.mode, page.anchor, geometry, safe, canvas_height);
+        let spoken = if style.mode == CaptionMode::Highlight {
+            spoken_word(words, relative)
+        } else {
+            None
         };
         let visible = if style.mode == CaptionMode::Reveal {
-            if relative >= words[range.end - 1].end {
-                return;
-            }
-            words[range.clone()]
+            words
                 .iter()
-                .take_while(|word| relative >= word.start - 2.0 / fps.max(1.0))
+                .take_while(|word| relative >= word.start - word_lead(fps))
                 .count()
+                .max(1)
         } else {
             usize::MAX
         };
-        let Some(mut built) = self.caption_layer(
-            words,
-            shown.clone(),
-            line_break,
-            spoken,
-            style,
-            style.size * choice.scale,
-            safe,
-            target.width(),
-            target.height(),
-            visible,
-            false,
-        ) else {
+        let Some(mut key) = self.caption_layer(&item.id, unit, style, spoken, visible, false)
+        else {
             return;
         };
         let mut m = Motion::default();
         if style.mode == CaptionMode::WordPop {
             m = motion(
                 Anim::Pop,
-                ((relative - words[spoken].start) / 0.12) as f32,
+                ((relative - words[unit].start) / 0.12) as f32,
                 false,
             );
-            // The word is already readable during Herk's two-frame lead; only its size pops.
+            // The word is already readable during the lead; only its size pops.
             m.alpha = 1.0;
         }
-        let position = Point::new(safe.x + safe.w / 2.0, choice.anchor);
+        m.scale *= target.height() as f32 / canvas_height as f32;
         if style.ink_on_light
             && !style.boxed
             && style.mode != CaptionMode::Subtitle
-            && light_behind(target, built, position, safe, m.scale)
-            && let Some(ink) = self.caption_layer(
-                words,
-                shown,
-                line_break,
-                spoken,
-                style,
-                style.size * choice.scale,
+            && light_behind(
+                target,
+                Built {
+                    key,
+                    width: geometry.width,
+                    height: geometry.height,
+                },
+                position,
                 safe,
-                target.width(),
-                target.height(),
-                visible,
-                true,
+                m.scale,
             )
+            && let Some(ink) = self.caption_layer(&item.id, unit, style, spoken, visible, true)
         {
-            built = ink;
+            key = ink;
         }
-        if let Some(layer) = self.layers.get(&built.key) {
+        if let Some(layer) = self.layers.get(&key) {
             draw_layer(
                 layer,
                 target,
@@ -400,138 +356,119 @@ impl Graphics {
         }
     }
 
-    /// Finds or renders the layer for `words[shown]` at text size `size` (a fraction of the
-    /// canvas height) on a `w` x `h` px target. Placement measures candidates through this too,
-    /// so what it measures is what draws.
-    #[allow(clippy::too_many_arguments)]
     fn caption_layer(
         &mut self,
+        item: &str,
+        unit: usize,
+        style: &CaptionStyle,
+        spoken: Option<usize>,
+        visible: usize,
+        ink: bool,
+    ) -> Option<u64> {
+        let mut hash = DefaultHasher::new();
+        (
+            "caption",
+            self.caption_generation,
+            item,
+            unit,
+            visible,
+            spoken,
+            ink,
+        )
+            .hash(&mut hash);
+        let key = hash.finish();
+        if !self.layers.contains_key(&key) {
+            let unit = self.caption_plan.pages.get_mut(item)?.units.get_mut(unit)?;
+            let spec = &mut unit.spec;
+            spec.ink = ink;
+            spec.shadow = style.shadow || style.mode == CaptionMode::Reveal || ink;
+            spec.stroke = if style.mode == CaptionMode::Reveal || ink {
+                0.0
+            } else {
+                style.stroke
+            };
+            // Each word occupies an even span; spaces and hard line breaks are odd spans.
+            for (i, span) in spec.spans.iter_mut().step_by(2).enumerate() {
+                span.color = match style.mode {
+                    CaptionMode::Highlight if spoken == Some(i) => style.highlight,
+                    CaptionMode::Highlight if style.color == style.highlight => {
+                        if style.highlight == Color::WHITE {
+                            ACCENT
+                        } else {
+                            Color::WHITE
+                        }
+                    }
+                    CaptionMode::Reveal if i >= visible => style.color.with_alpha(0),
+                    CaptionMode::Pills if span.pill => DARK,
+                    _ => style.color,
+                };
+            }
+            let layer =
+                raster::render_layout(&mut self.fonts, &mut self.swash, spec, &unit.layout)?;
+            self.cache(key, layer);
+        }
+        Some(key)
+    }
+
+    fn caption_spec(
+        &self,
         words: &[Word],
-        shown: Range<usize>,
-        line_break: usize,
-        spoken: usize,
         style: &CaptionStyle,
         size: f32,
         safe: Rect,
-        w: u32,
-        h: u32,
-        visible: usize,
-        ink: bool,
-    ) -> Option<Built> {
-        let mut hash = DefaultHasher::new();
-        visible.hash(&mut hash);
-        ink.hash(&mut hash);
-        (style.mode as u8).hash(&mut hash);
-        style.uppercase.hash(&mut hash);
-        for word in &words[shown.clone()] {
-            word.text.hash(&mut hash);
-            word.emphasis.hash(&mut hash);
-        }
-        (line_break > shown.start && line_break < shown.end)
-            .then(|| line_break - shown.start)
-            .hash(&mut hash);
-        if style.mode == CaptionMode::Highlight {
-            (spoken - shown.start).hash(&mut hash);
-        }
-        style.font.hash(&mut hash);
-        size.to_bits().hash(&mut hash);
-        style.color.hash(&mut hash);
-        style.highlight.hash(&mut hash);
-        style.stroke.to_bits().hash(&mut hash);
-        style.shadow.hash(&mut hash);
-        style.boxed.hash(&mut hash);
-        w.hash(&mut hash);
-        h.hash(&mut hash);
-        let key = hash.finish();
-        if !self.layers.contains_key(&key) {
-            let mut spans = Vec::new();
-            for index in shown.clone() {
-                let word = &words[index];
-                if index > shown.start {
-                    spans.push(Span::new(
-                        if index == line_break { "\n" } else { " " }.into(),
-                        style.color,
-                    ));
-                }
-                let pill = style.mode == CaptionMode::Pills && word.emphasis;
-                let color = if style.mode == CaptionMode::Reveal && index - shown.start >= visible {
-                    Color::rgba(255, 255, 255, 0)
-                } else if pill {
-                    DARK
-                } else if style.mode != CaptionMode::Reveal
-                    && (word.emphasis || (style.mode == CaptionMode::Highlight && index == spoken))
-                {
-                    style.highlight
-                } else {
-                    style.color
-                };
-                let text = if style.uppercase {
-                    word.text.to_uppercase()
-                } else {
-                    word.text.clone()
-                };
-                spans.push(Span {
-                    text,
-                    color,
-                    scale: 1.0,
-                    pill,
-                    italic: style.mode == CaptionMode::Reveal && word.emphasis,
-                    chrome: false,
-                });
+        canvas: (u32, u32),
+    ) -> Spec {
+        let mut spans = Vec::with_capacity(words.len() * 2 - 1);
+        let mut chars = 0;
+        for w in words {
+            let mut word = Span::new(caption_text(&w.text, style.uppercase), style.color);
+            let length = word.text.chars().count();
+            if !spans.is_empty() {
+                let wrap = chars + 1 + length > usize::from(style.max_chars).max(1);
+                spans.push(Span::new(if wrap { "\n" } else { " " }.into(), style.color));
+                chars = if wrap { 0 } else { chars + 1 };
             }
-            let font = self
-                .family(
-                    if style.mode == CaptionMode::Reveal
-                        && style.font == CaptionStyle::default().font
-                    {
-                        "Inter"
-                    } else {
-                        &style.font
-                    },
-                )
-                .to_owned();
-            let subtitle = style.mode == CaptionMode::Subtitle;
-            let size = fraction(size, 0.033) * h as f32 * if subtitle { 0.72 } else { 1.0 };
-            let spec = Spec {
-                spans,
-                font: &font,
-                size,
-                width: safe.w * w as f32 / 1.08,
-                height: safe.h * h as f32 / 1.08,
-                max_lines: 2,
-                align: Align::Center,
-                stroke: if style.mode == CaptionMode::Reveal || ink {
-                    0.0
-                } else {
-                    style.stroke
-                },
-                shadow: style.shadow || style.mode == CaptionMode::Reveal || ink,
-                background: (style.boxed || subtitle).then_some(if style.boxed {
-                    DARK
-                } else {
-                    Color::rgba(10, 14, 20, 190)
-                }),
-                edge: style.boxed,
-                accent: style.highlight,
-                preset: None,
-                weight: if style.mode == CaptionMode::Reveal {
-                    600
-                } else {
-                    800
-                },
-                reveal: style.mode == CaptionMode::Reveal,
-                ink,
-            };
-            let layer = raster::render(&mut self.fonts, &mut self.swash, spec)?;
-            self.cache(key, layer);
+            chars += length;
+            word.pill = style.mode == CaptionMode::Pills && w.emphasis;
+            word.italic = style.mode == CaptionMode::Reveal && w.emphasis;
+            spans.push(word);
         }
-        let layer = self.layers.get(&key)?;
-        Some(Built {
-            key,
-            width: layer.image.width(),
-            height: layer.image.height(),
-            size: layer.size,
-        })
+        let reveal = style.mode == CaptionMode::Reveal;
+        let subtitle = style.mode == CaptionMode::Subtitle;
+        let font = if reveal && style.font == "Montserrat" {
+            "Inter"
+        } else {
+            &style.font
+        };
+        let pop = if style.mode == CaptionMode::WordPop {
+            timing::pop_peak()
+        } else {
+            1.0
+        };
+        Spec {
+            spans,
+            font: self.family(font).to_owned(),
+            size,
+            width: safe.w * canvas.0 as f32 / 1.08 / pop,
+            height: safe.h * canvas.1 as f32 / 1.08 / pop,
+            // Only an unbreakable word or a page taller than the safe area can force a
+            // smaller size. Placement then applies that size to the entire caption track.
+            max_lines: usize::MAX,
+            align: Align::Center,
+            stroke: if reveal { 0.0 } else { style.stroke },
+            shadow: style.shadow || reveal,
+            background: (style.boxed || subtitle).then_some(if style.boxed {
+                DARK
+            } else {
+                Color::rgba(10, 14, 20, 190)
+            }),
+            edge: style.boxed,
+            accent: style.highlight,
+            preset: None,
+            weight: if reveal { 600 } else { 800 },
+            reveal,
+            ink: false,
+        }
     }
 
     /// Finds or renders the layer for a text item on a `w` x `h` px target. Caption placement
@@ -614,7 +551,7 @@ impl Graphics {
             let size = fraction(text.style.size.unwrap_or(defaults.size), defaults.size) * h as f32;
             let spec = Spec {
                 spans,
-                font: &font,
+                font,
                 size,
                 width: safe.w * w as f32 / 1.08,
                 height: safe.h * h as f32 / 1.08,
@@ -651,7 +588,6 @@ impl Graphics {
             key,
             width: layer.image.width(),
             height: layer.image.height(),
-            size: layer.size,
         })
     }
 
@@ -969,19 +905,20 @@ fn fraction(value: f32, fallback: f32) -> f32 {
     }
 }
 
-/// Characters per caption line: the style's `max_chars`, lowered to what fits the safe width at
-/// the style's own size, so a long word starts the next page instead of shrinking the whole page.
-/// Draw and placement both page through this, so what placement measures is what draws.
-pub(super) fn caption_line_chars(style: &CaptionStyle, safe: Rect, w: u32, h: u32) -> usize {
-    let subtitle = style.mode == CaptionMode::Subtitle;
-    let size = fraction(style.size, 0.033) * h as f32 * if subtitle { 0.72 } else { 1.0 };
-    // The renderer pads each side by about half the size. Heavy capitals (Montserrat 800)
-    // advance ~0.73 to 0.83 em, lower case ~0.62 em. Overestimating pages sooner instead of
-    // shrinking; a single word wider than the line is still fitted by the renderer.
-    let room = safe.w * w as f32 / 1.08 - size;
-    let em = if style.uppercase { 0.80 } else { 0.62 };
-    let fit = (room / (size * em)).floor().max(1.0) as usize;
-    usize::from(style.max_chars).max(1).min(fit)
+/// For reveal, the anchor is the first baseline rather than the centre of the page.
+fn caption_position(
+    mode: CaptionMode,
+    anchor: f32,
+    geometry: Geometry,
+    safe: Rect,
+    h: u32,
+) -> Point {
+    let y = if mode == CaptionMode::Reveal {
+        anchor + (geometry.height as f32 / 2.0 - geometry.baseline) / h as f32
+    } else {
+        anchor
+    };
+    Point::new(safe.x + safe.w / 2.0, y)
 }
 
 /// Normalized safe region. Herk Edit Kit reserves x=90..930, y=200..1600 at 1080×1920.
@@ -1198,13 +1135,12 @@ fn center(
     )
 }
 
-/// A cached caption layer: its cache key, pixel size and the text size it was shrunk to fit.
+/// A cached layer's key and dimensions.
 #[derive(Clone, Copy)]
 struct Built {
     key: u64,
     width: u32,
     height: u32,
-    size: f32,
 }
 
 /// Where `captions.position` aims: subtitles keep their own low default until it is changed.

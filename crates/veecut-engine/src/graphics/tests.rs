@@ -121,7 +121,7 @@ fn marker_band_wipes_from_zero_to_padded_text_width_in_035_seconds() {
             false,
         )
         .unwrap();
-    let expected = built.width as f32 - built.size * 0.26;
+    let expected = built.width as f32 - graphics.layers[&built.key].size * 0.26;
     project.tracks[2].items.push(item);
     let mut widths = Vec::new();
     for t in [2.0, 2.175, 2.35] {
@@ -550,7 +550,7 @@ fn face_project(face: (f32, f32, f32, f32), zoom_at: f64) -> Project {
             })
             .collect(),
     );
-    p.captions.size = 0.06;
+    p.captions.size = 0.045;
     p.captions.position = 0.74;
     p
 }
@@ -576,14 +576,10 @@ fn page(id: &str, start: f64) -> Item {
     }
 }
 
-/// Canvas rows (top, bottom) of the mouth-to-chin zone of `face` in a punched-in `face_project`:
-/// from 55% of the box height to 12% below its bottom.
+/// Canvas rows (top, bottom) of the full face box in a punched-in `face_project`.
 fn punched_in_zone(face: (f32, f32, f32, f32)) -> (f32, f32) {
     let on_canvas = |y: f32| 1.15 * y - 0.0175;
-    (
-        on_canvas(face.1 + face.3 * 0.55),
-        on_canvas(face.1 + face.3 * 1.12),
-    )
+    (on_canvas(face.1), on_canvas(face.1 + face.3))
 }
 
 /// First and last pixel row with any paint.
@@ -600,8 +596,7 @@ fn painted_rows(frame: &Pixmap) -> Option<(u32, u32)> {
 
 #[test]
 fn captions_keep_off_the_eyes_not_only_the_mouth() {
-    // A 16:9 interview cropped to 9:16: the eyes (from 0.26 of the canvas) sit inside the default
-    // upper-third caption box, while the mouth and chin (from 0.365) are well clear of it.
+    // The default upper third touches the full face box, not just the mouth.
     let face = (0.40, 0.20, 0.20, 0.30);
     let mut project = face_project(face, 9.0);
     project.captions.size = 0.045;
@@ -609,38 +604,29 @@ fn captions_keep_off_the_eyes_not_only_the_mouth() {
     project.tracks[3].items.push(page("cap-1", 1.0));
     let placed = Graphics::new().caption_placement_at(&project, 1.3).unwrap();
     assert_eq!(placed.face, FaceFit::Moved, "{placed:?}");
-    // Eyes start just below the brows (20% down the box) on this unzoomed crop.
-    let eyes_top = face.1 + face.3 * 0.2;
-    let chin = face.1 + face.3 * 1.12;
+    let top = face.1;
+    let chin = face.1 + face.3;
     let b = placed.bounds;
     assert!(
-        b.y + b.h <= eyes_top || b.y >= chin,
-        "caption {b:?} overlaps the face band {eyes_top}..{chin}"
+        b.y + b.h <= top || b.y >= chin,
+        "caption {b:?} overlaps the face band {top}..{chin}"
     );
 }
 
 #[test]
-fn a_face_filling_the_frame_keeps_captions_off_the_mouth_instead_of_hiding_them() {
-    // Eyes to chin cover nearly the whole safe area, so no slot clears them. The words must
-    // still show, clear of the mouth and chin.
-    let face = (0.25, 0.05, 0.50, 0.70);
+fn a_face_filling_both_slots_is_reported_instead_of_covering_the_face() {
+    let face = (0.25, 0.0, 0.50, 0.94);
     let mut project = face_project(face, 9.0);
     project.captions.size = 0.045;
     project.captions.position = 0.25;
     project.tracks[3].items.push(page("cap-1", 1.0));
     let placed = Graphics::new().caption_placement_at(&project, 1.3).unwrap();
-    assert_ne!(placed.face, FaceFit::Hidden, "{placed:?}");
-    let mouth_top = face.1 + face.3 * 0.55;
-    assert!(
-        placed.bounds.y + placed.bounds.h <= mouth_top,
-        "caption {:?} reaches the mouth at {mouth_top}",
-        placed.bounds
-    );
+    assert_eq!(placed.face, FaceFit::Hidden, "{placed:?}");
 }
 
 #[test]
 fn large_face_moves_the_caption_off_mouth_and_chin_in_canvas_space() {
-    let face = (0.38, 0.22, 0.24, 0.43);
+    let face = (0.38, 0.29, 0.24, 0.39);
     let (top, bottom) = punched_in_zone(face);
     let mut project = face_project(face, 0.0);
     project.tracks[3].items.push(page("cap-1", 1.0));
@@ -704,19 +690,19 @@ fn a_punch_in_inside_a_page_counts_for_the_whole_page() {
     let mut blind = project.clone();
     blind.faces.clear();
     let home = g.caption_placement_at(&blind, 0.5).unwrap().bounds;
-    // Put the zone's bottom (y + 1.12 h at 1x) 0.04 above the requested box.
+    // Clear at 1x, but 1.15x enlarges the face into the requested slot.
     for s in project.faces.get_mut("a").unwrap() {
-        s.y = home.y - 0.04 - 1.12 * s.h;
+        s.y = home.y - 0.025 - s.h;
     }
     let early = g.caption_placement_at(&project, 0.5).unwrap();
-    assert_eq!(early.face, FaceFit::Clear, "{early:?}");
-    assert_eq!(early.bounds, home);
-    // The 1.15x punch-in at 2.0 s lifts the zone onto the box for the page that spans it ...
+    assert_eq!(early.face, FaceFit::Moved, "{early:?}");
+    assert_ne!(early.bounds, home);
     let straddle = g.caption_placement_at(&project, 2.5).unwrap();
-    assert_ne!(straddle.face, FaceFit::Clear, "{straddle:?}");
-    // ... and for the pages after it.
     let late = g.caption_placement_at(&project, 4.5).unwrap();
-    assert_ne!(late.face, FaceFit::Clear, "{late:?}");
+    assert_eq!(early.slot, straddle.slot);
+    assert_eq!(early.slot, late.slot);
+    assert_eq!(early.bounds, straddle.bounds);
+    assert_eq!(early.bounds, late.bounds);
 }
 
 #[test]
@@ -749,7 +735,7 @@ fn missing_detections_are_reported_and_never_counted_as_clear() {
 fn a_page_with_no_clear_slot_is_not_drawn_and_is_reported() {
     // The face is high in the frame for the first half of the page and low for the second, so
     // the zone spans both slots and nothing is clear.
-    let mut project = face_project((0.38, 0.22, 0.24, 0.43), 0.0);
+    let mut project = face_project((0.38, 0.34, 0.24, 0.48), 0.0);
     project.tracks[3].items.push(page("cap-1", 1.0));
     let low_only = project.clone();
     for s in project
@@ -792,7 +778,7 @@ fn captions_avoid_the_hook_box_where_it_really_is_and_hide_when_nothing_is_clear
         }
         item
     };
-    let mut project = face_project((0.38, 0.22, 0.24, 0.43), 0.0);
+    let mut project = face_project((0.38, 0.29, 0.24, 0.39), 0.0);
     project.tracks[3].items.push(page("cap-1", 1.0));
     project.tracks[2].items.push(hook_at(0.74));
     let at = 1.3;
@@ -975,35 +961,191 @@ fn reveal_keeps_final_slots_leads_each_word_and_clears_at_page_end() {
     assert_eq!(final_page.data(), draw(&mut g, 1.49).data());
     let clear = draw(&mut g, 1.5);
     assert!(clear.data().chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
-    let ItemBody::Caption(caption) = &p.tracks[3].items[0].body else {
-        unreachable!()
-    };
-    let mut dimensions = Vec::new();
-    let mut positions = Vec::new();
-    for visible in 0..=3 {
-        let layer = g
-            .caption_layer(
-                &caption.words,
-                0..3,
-                3,
-                0,
-                &p.captions,
-                p.captions.size,
-                safe_area(&p.canvas),
-                270,
-                480,
-                visible,
-                false,
-            )
-            .unwrap();
-        dimensions.push((layer.width, layer.height));
-        positions.push(g.layers[&layer.key].glyphs.clone());
-    }
-    assert!(dimensions.windows(2).all(|pair| pair[0] == pair[1]));
-    assert!(positions.windows(2).all(|pair| pair[0] == pair[1]));
     assert!(g.caption_placement_at(&p, 0.7).is_some());
     assert!(g.caption_placement_at(&p, 1.5).is_none());
     assert_eq!(g.caption_placements(&p)[0].end, 1.5);
+}
+
+#[test]
+fn reveal_keeps_words_in_place_and_shares_the_first_baseline() {
+    let mut p = documentary_caption(Canvas::vertical());
+    p.captions.size = 0.045;
+    let ItemBody::Caption(c) = &mut p.tracks[3].items[0].body else {
+        unreachable!()
+    };
+    c.words[0].text = "THE".into();
+    c.words[1].text = "MOON".into();
+    c.words[2].text = "WWWWWWWW".into();
+    c.words[2].emphasis = false;
+    let mut single = p.tracks[3].items[0].clone();
+    single.id = "single".into();
+    single.start = 2.0;
+    if let ItemBody::Caption(c) = &mut single.body {
+        c.words.truncate(1);
+    }
+    p.tracks[3].items.push(single);
+
+    let mut g = Graphics::new();
+    let mut frame = |t| {
+        let mut f = Pixmap::new(1080, 1920).unwrap();
+        g.draw(&p, t, &mut f.as_mut());
+        f
+    };
+    let first = frame(0.2);
+    let middle = frame(0.7);
+    let full = frame(1.2);
+    let one_line = frame(2.2);
+    let glyph = |px: &[u8]| px[0] >= 240 && px[3] >= 240;
+    let mut first_y = None;
+    let mut next_y = None;
+    for (i, (a, b)) in first
+        .data()
+        .chunks_exact(4)
+        .zip(one_line.data().chunks_exact(4))
+        .enumerate()
+    {
+        if glyph(a) {
+            assert!(glyph(&middle.data()[i * 4..i * 4 + 4]), "first word moved");
+            first_y.get_or_insert(i / 1080);
+        }
+        if glyph(b) {
+            next_y.get_or_insert(i / 1080);
+        }
+        if glyph(&middle.data()[i * 4..i * 4 + 4]) {
+            assert!(glyph(&full.data()[i * 4..i * 4 + 4]), "visible word moved");
+        }
+    }
+    assert_eq!(first_y.unwrap(), next_y.unwrap());
+}
+
+#[test]
+fn caption_font_size_is_identical_across_short_and_wide_pages() {
+    let mut p = Project::new("size", VideoKind::default(), Canvas::vertical());
+    p.tracks[3]
+        .items
+        .extend([page("short", 0.0), page("wide", 2.0)]);
+    if let ItemBody::Caption(c) = &mut p.tracks[3].items[0].body {
+        c.words.truncate(1);
+    }
+    if let ItemBody::Caption(c) = &mut p.tracks[3].items[1].body {
+        c.words[0].text = "XXXXXXX".into();
+        c.words[1].text = "XXXXXXX".into();
+    }
+    let mut graphics = Graphics::new();
+    let placements = graphics.caption_placements(&p);
+    assert_eq!(placements.len(), 2);
+    assert_eq!(placements[0].size, placements[1].size);
+    assert_eq!(placements[1].size, p.captions.size);
+    assert!(placements[1].bounds.h > placements[0].bounds.h);
+
+    // A single word wider than the canvas still picks one fitted size for both pages.
+    if let ItemBody::Caption(c) = &mut p.tracks[3].items[1].body {
+        c.words[0].text = "W".repeat(25);
+    }
+    let placements = graphics.caption_placements(&p);
+    assert_eq!(placements[0].size, placements[1].size);
+    assert!(placements[1].size < p.captions.size);
+}
+
+#[test]
+fn only_the_spoken_word_uses_the_highlight_color() {
+    let mut p = Project::new("accent", VideoKind::default(), Canvas::vertical());
+    p.tracks[3].items.push(page("words", 1.0));
+    if let ItemBody::Caption(c) = &mut p.tracks[3].items[0].body {
+        c.words[1].emphasis = true;
+    }
+    let mut g = Graphics::new();
+    let mut frame = |t| {
+        let mut image = Pixmap::new(1080, 1920).unwrap();
+        g.draw(&p, t, &mut image.as_mut());
+        image
+    };
+    let yellow = |px: &[u8]| px == [p.captions.highlight.r, p.captions.highlight.g, 0, 255];
+    let before = frame(0.95);
+    let speaking = frame(1.2);
+    let second = frame(1.6);
+    let after = frame(2.25);
+    assert!(!before.data().chunks_exact(4).any(yellow));
+    assert!(!after.data().chunks_exact(4).any(yellow));
+    let mut seen = (false, false);
+    for (a, b) in speaking
+        .data()
+        .chunks_exact(4)
+        .zip(second.data().chunks_exact(4))
+    {
+        assert!(
+            !(yellow(a) && yellow(b)),
+            "emphasis used the spoken-word color"
+        );
+        seen.0 |= yellow(a);
+        seen.1 |= yellow(b);
+    }
+    assert_eq!(seen, (true, true));
+}
+
+#[test]
+fn caption_slot_is_stable_and_clears_the_entire_face_track() {
+    let mut p = face_project((0.38, 0.05, 0.24, 0.22), 9.0);
+    p.captions.position = 0.25;
+    p.captions.size = 0.045;
+    let samples = p.faces.get_mut("a").unwrap();
+    for s in samples.iter_mut().filter(|s| s.t < 3.0) {
+        s.y = 0.24;
+    }
+    p.tracks[3]
+        .items
+        .extend([page("first", 1.0), page("second", 4.0)]);
+    let placed = Graphics::new().caption_placements(&p);
+    assert_eq!(placed.len(), 2);
+    assert!(
+        placed
+            .iter()
+            .all(|page| page.slot == Slot::Lower && page.face == FaceFit::Moved)
+    );
+    let center = |r: Rect| r.y + r.h / 2.0;
+    assert!((center(placed[0].bounds) - center(placed[1].bounds)).abs() < 0.02);
+    assert!(placed[0].bounds.y >= 0.56 && placed[1].bounds.y >= 0.27);
+
+    // Only the second shot needs a crop change. It cannot borrow the upper slot from another shot.
+    crate::ops::apply(
+        &mut p,
+        &crate::ops::Op::Split {
+            at: 6.0,
+            track: None,
+        },
+    )
+    .unwrap();
+    for s in p
+        .faces
+        .get_mut("a")
+        .unwrap()
+        .iter_mut()
+        .filter(|s| s.t >= 6.0)
+    {
+        (s.y, s.h) = (0.39, 0.35);
+    }
+    p.tracks[3].items.push(page("reframe", 7.0));
+    let first_shot = p.main().items[0].clone();
+    let mut g = Graphics::new();
+    assert_eq!(
+        g.caption_placement_at(&p, 7.5).unwrap().face,
+        FaceFit::Hidden
+    );
+    let reframes = g.caption_reframes(&p);
+    assert_eq!(reframes.len(), 1);
+    crate::ops::apply_all(&mut p, &reframes).unwrap();
+    assert_eq!(p.main().items[0], first_shot);
+    let after = g.caption_placements(&p);
+    assert!(
+        after
+            .iter()
+            .all(|page| page.slot == Slot::Lower && page.face == FaceFit::Moved)
+    );
+    assert!(
+        after
+            .iter()
+            .all(|p| (center(p.bounds) - center(placed[0].bounds)).abs() < 0.02)
+    );
 }
 
 #[test]

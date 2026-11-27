@@ -1,25 +1,38 @@
-use std::ops::Range;
+use crate::captions::{MIN_PAGE, word_lead};
+use crate::project::{Anim, CaptionMode, Item, ItemBody, Word};
 
-use crate::project::{Anim, Item, ItemBody, Word};
-
-/// When a caption page is on screen: two frames before its first word to 300 ms after its last.
-pub(super) fn page_span(item: &Item, words: &[Word], fps: f64) -> Option<(f64, f64)> {
-    let (first, last) = (words.first()?, words.last()?);
-    Some((
-        item.start + first.start - 2.0 / fps.max(1.0),
-        item.start + last.end + 0.3,
-    ))
+/// Two-frame lead, with 300 ms of tail outside reveal mode. Reveal holds short phrases long
+/// enough to read but clears longer phrases at the last word.
+pub(super) fn page_span(
+    item: &Item,
+    words: &[Word],
+    fps: f64,
+    mode: CaptionMode,
+) -> Option<(f64, f64)> {
+    let start = (item.start.min(item.start + words.first()?.start) - word_lead(fps)).max(0.0);
+    let tail = if mode == CaptionMode::Reveal {
+        0.0
+    } else {
+        0.3
+    };
+    let end = (item.start + words.last()?.end + tail).max(start + MIN_PAGE);
+    Some((start, end))
 }
 
 /// Herk Edit Kit's two-frame lead and hard page swaps, with a 300 ms tail.
-pub(super) fn active_caption(items: &[Item], t: f64, fps: f64) -> Option<(&Item, &[Word])> {
+pub(super) fn active_caption(
+    items: &[Item],
+    t: f64,
+    fps: f64,
+    mode: CaptionMode,
+) -> Option<(&Item, &[Word])> {
     items
         .iter()
         .filter_map(|item| {
             let ItemBody::Caption(caption) = &item.body else {
                 return None;
             };
-            let (start, end) = page_span(item, &caption.words, fps)?;
+            let (start, end) = page_span(item, &caption.words, fps, mode)?;
             (t >= start).then_some((item, caption.words.as_slice(), start, end))
         })
         .max_by(|a, b| a.2.total_cmp(&b.2))
@@ -30,40 +43,9 @@ pub(super) fn active_word(words: &[Word], t: f64) -> usize {
     words.iter().rposition(|word| word.start <= t).unwrap_or(0)
 }
 
-/// Keep words intact, wrap at the character limit, and paginate after two lines.
-/// A single word longer than the limit stays whole and is fitted by the renderer.
-pub(super) fn caption_pages(
-    words: &[Word],
-    max_chars: usize,
-    uppercase: bool,
-) -> Vec<(Range<usize>, usize)> {
-    let limit = max_chars.max(1);
-    let mut pages = Vec::new();
-    let (mut start, mut line_start, mut length, mut second) = (0, 0, 0, None);
-    for (i, word) in words.iter().enumerate() {
-        let n = if uppercase {
-            word.text.to_uppercase().chars().count()
-        } else {
-            word.text.chars().count()
-        };
-        if i > line_start && length + 1 + n > limit {
-            if second.is_some() {
-                pages.push((start..i, second.unwrap_or(i)));
-                start = i;
-                second = None;
-            } else {
-                second = Some(i);
-            }
-            line_start = i;
-            length = n;
-        } else {
-            length += n + usize::from(i > line_start);
-        }
-    }
-    if start < words.len() {
-        pages.push((start..words.len(), second.unwrap_or(words.len())));
-    }
-    pages
+/// Highlight follows the actual interval, not the previous word during a pause or tail.
+pub(super) fn spoken_word(words: &[Word], t: f64) -> Option<usize> {
+    words.iter().rposition(|w| w.start <= t && t < w.end)
 }
 
 /// Paired asterisks mark accent text. An unmatched asterisk remains literal.
@@ -203,16 +185,13 @@ mod tests {
                 }),
             },
         ];
-        assert!(active_caption(&items, 1.0 - 2.0 / 30.0 - 0.0001, 30.0).is_none());
-        assert_eq!(
-            active_caption(&items, 1.0 - 2.0 / 30.0, 30.0).unwrap().0.id,
-            "a"
-        );
-        assert_eq!(
-            active_caption(&items, 1.8 - 2.0 / 30.0, 30.0).unwrap().0.id,
-            "b"
-        );
-        assert!(active_caption(&items, 2.401, 30.0).is_none());
+        fn active(items: &[Item], t: f64) -> Option<(&Item, &[Word])> {
+            active_caption(items, t, 30.0, CaptionMode::Highlight)
+        }
+        assert!(active(&items, 1.0 - 2.0 / 30.0 - 0.0001).is_none());
+        assert_eq!(active(&items, 1.0 - 2.0 / 30.0).unwrap().0.id, "a");
+        assert_eq!(active(&items, 1.8 - 2.0 / 30.0).unwrap().0.id, "b");
+        assert!(active(&items, 2.401).is_none());
         let words = vec![word("one", 0.0), word("two", 0.4)];
         assert_eq!(active_word(&words, -0.05), 0);
         assert_eq!(active_word(&words, 0.4), 1);
@@ -220,24 +199,8 @@ mod tests {
             c.words.last_mut().unwrap().end = 10.0;
         }
         assert!(
-            active_caption(&items, 2.401, 30.0).is_none(),
+            active_caption(&items, 2.401, 30.0, CaptionMode::Highlight).is_none(),
             "an old page must never reappear"
-        );
-    }
-
-    #[test]
-    fn wraps_at_max_chars_and_paginates_at_two_lines() {
-        let words: Vec<_> = ["one", "two", "three", "four", "five", "six"]
-            .into_iter()
-            .map(|s| word(s, 0.0))
-            .collect();
-        assert_eq!(
-            caption_pages(&words, 7, false),
-            vec![(0..3, 2), (3..5, 4), (5..6, 6)]
-        );
-        assert_eq!(
-            caption_pages(&[word("ééé", 0.0), word("yes", 0.0)], 7, false),
-            vec![(0..2, 2)]
         );
     }
 

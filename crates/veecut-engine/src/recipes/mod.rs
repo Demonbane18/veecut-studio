@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::analyze::{self, CutSettings};
 use crate::config::Config;
-use crate::graphics::{self, FaceFit, Graphics};
+use crate::graphics::{self, FaceFit, Graphics, Slot};
 use crate::ops::{self, Op};
 use crate::project::{
     Anim, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, ItemBody, KenBurns, Point,
@@ -344,6 +344,7 @@ impl Job<'_> {
                 .summary
                 .push(format!("Applied look {name} ({n} changes)"));
         }
+        finalize_caption_placement(self, dir, project)?;
         project.normalize();
         project
             .validate()
@@ -862,7 +863,7 @@ pub(crate) fn track_face(
         },
     ) {
         Ok(_) => job.report.summary.push(format!(
-            "Face found at {found} checks over {:.0} s; captions keep off the eyes, mouth and chin where it was found",
+            "Face found at {found} checks over {:.0} s; captions are checked against the full detected boxes",
             range.1 - range.0
         )),
         Err(e) => job.report.review.push(format!(
@@ -872,18 +873,25 @@ pub(crate) fn track_face(
     focus
 }
 
-/// Adds what the caption placement did to the report: pages moved, hidden or not checked against
-/// the face.
-fn note_caption_placement(job: &mut Job, dir: &Path, project: &Project) {
+/// Finish after recipe framing and look operations so review notes describe the saved draft.
+fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) -> Result<()> {
     let text = project.tracks.iter().any(|t| {
         matches!(t.kind, TrackKind::Text | TrackKind::Overlay)
             && t.items.iter().any(|i| matches!(i.body, ItemBody::Text(_)))
     });
     if project.faces.is_empty() && !text {
-        return;
+        return Ok(());
     }
     let mut graphics = Graphics::new();
     graphics.load_project_fonts(project, dir);
+    let reframes = graphics.caption_reframes(project);
+    if !reframes.is_empty() {
+        ops::apply_all(project, &reframes)?;
+        job.report.summary.push(format!(
+            "Reframed {} shots to clear the fixed caption slot",
+            reframes.len()
+        ));
+    }
     let report = graphics::caption_report(&mut graphics, project, 8);
     let first = |fit: FaceFit| {
         report
@@ -894,13 +902,31 @@ fn note_caption_placement(job: &mut Job, dir: &Path, project: &Project) {
     };
     if report.moved > 0 {
         job.report.summary.push(format!(
-            "{} caption pages moved or shrunk to stay off the mouth, chin and hook",
+            "One caption slot chosen for the whole edit to stay clear of faces and text ({} pages)",
             report.moved
         ));
     }
-    if let Some(at) = first(FaceFit::Hidden) {
-        job.report.review.push(format!(
-            "{} caption pages are not shown because every slot would cover the mouth, the chin or other text such as the hook (first at timeline {at:.1} s). Zoom out there, move the hook or change the captions.",
+    if report.hidden > 0 {
+        let review: Vec<_> = graphics.caption_placements(project).into_iter()
+            .filter(|page| page.face == FaceFit::Hidden)
+            .map(|page| {
+                let crop = match page.slot {
+                    Slot::Lower => "lower the crop window",
+                    Slot::Upper => "raise the crop window",
+                    Slot::Requested => "pan the crop vertically",
+                };
+                Op::AddMarker {
+                    at: -1.0,
+                    note: format!(
+                        "Auto-edit review: Caption hidden at {:.2}-{:.2} s. Zoom out, {crop}, or move overlapping text to clear the fixed slot.",
+                        page.start, page.end,
+                    ),
+                }
+            })
+            .collect();
+        ops::apply_all(project, &review)?;
+        job.report.summary.push(format!(
+            "{} caption pages still need reframing or text changes; see Needs review",
             report.hidden
         ));
     }
@@ -913,12 +939,12 @@ fn note_caption_placement(job: &mut Job, dir: &Path, project: &Project) {
             report.gaps, report.unchecked
         ));
     }
+    Ok(())
 }
 
 /// Captions from a transcript, unless the style turns them off.
 pub(crate) fn add_captions(
     job: &mut Job,
-    dir: &Path,
     project: &mut Project,
     transcript: &Transcript,
 ) -> Result<()> {
@@ -930,7 +956,6 @@ pub(crate) fn add_captions(
         "{pages} caption pages ({:?})",
         project.captions.mode
     ));
-    note_caption_placement(job, dir, project);
     Ok(())
 }
 

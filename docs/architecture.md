@@ -71,7 +71,7 @@ Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
   interpolates phase before easing, preserving motion across splits, trims and cut-outs.
 - `Project::source_to_timeline(asset, t)` maps a source time through the cuts.
 - `faces` stores timestamped face boxes in source coordinates, keyed by asset id. Recipes set
-  it through ops. Caption layout maps the boxes through the same crop and zoom as the picture.
+  it through ops. Caption layout maps whole face boxes through the same crop and zoom as the picture.
   Old projects load without face data; rerun Auto-edit to analyze them.
 - Studio stores Auto-edit review items in `markers`, with `at = -1` and an
   `Auto-edit review: ` prefix. These unpinned notes survive ripple cuts. Dismiss sets `done`
@@ -179,17 +179,24 @@ impl Graphics {
     /// its maximum animated size. Hidden pages report the box that could not be placed.
     pub fn caption_placement_at(&mut self, project: &Project, t: f64) -> Option<CaptionPlacement>;
     pub fn caption_placements(&mut self, project: &Project) -> Vec<CaptionPlacement>;
+    /// Borrow the cached placements without sorting or cloning them.
+    pub fn caption_placements_iter<'a>(&'a mut self, project: &Project) -> impl Iterator<Item = &'a CaptionPlacement> + 'a;
 }
 /// Area clear of platform buttons and captions for this canvas, normalized.
 pub fn safe_area(canvas: &Canvas) -> Rect;
-/// Totals and at most `limit` examples: safe-area clamps, moved/shrunk pages, hidden pages,
+/// Totals and at most `limit` examples: safe-area clamps, fallback-slot pages, hidden pages,
 /// unchecked pages and detection gaps.
 pub fn caption_report(graphics: &mut Graphics, project: &Project, limit: usize) -> CaptionReport;
 ```
 
-Captions use one placement per page. The requested position is tried first, then a lower slot
-at smaller sizes, then an upper slot clear of text. Pages with no clear slot are hidden and
-reported for review. Missing face detections are reported as unchecked, never as clear.
+Captions choose one safe slot across the edit from the full detected face boxes and on-screen text.
+When a recipe's chosen slot collides with a face, finalization tries reframing the shot first.
+If a page still collides, it stays hidden in the fixed slot and the recipe saves a Needs review
+note with the time range and crop guidance. Missing detections are unchecked, never clear.
+
+Captions wrap at the same fitted font size across the edit. Highlight mode reserves its accent
+color for the current spoken word. Reveal mode shapes the full page once, holds its first baseline
+across pages, and shows each word in its final position.
 
 
 ### `transcribe`
@@ -230,10 +237,9 @@ pub fn emphasis(words: &[TranscriptWord]) -> Vec<bool>;
 ### `captions`
 
 ```rust
-/// Caption pages for every transcript word kept on the main track, grouped by the project's caption style.
-/// When drawn, a page is split into phrases of at most two lines; the line length is `max_chars`
-/// lowered to what fits the safe width at the caption size (`graphics::caption_line_chars`), so long
-/// words start the next phrase instead of shrinking the page. Placement measures the same phrases.
+/// Caption pages for the transcript words kept by the timeline. Cuts, pauses and punctuation
+/// guide the phrase boundaries; names and quantities stay together, and pages hold for 0.6 s
+/// where the available timeline permits. Rendering omits trailing commas and periods in uppercase.
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item>;
 /// Replaces the items on the first captions track with `build`.
 pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize>;

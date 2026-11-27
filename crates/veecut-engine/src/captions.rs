@@ -1,13 +1,21 @@
 //! Builds caption pages on the captions track from a transcript mapped through the timeline, and exports SRT/VTT.
 
+use std::collections::HashSet;
+
 use anyhow::Result;
 
 use crate::analyze;
-use crate::project::{Caption, Item, ItemBody, Project, Track, TrackKind, Word};
+use crate::ops::{self, Op};
+use crate::project::{Caption, Item, ItemBody, Project, TrackKind, Word};
 use crate::transcript::Transcript;
 
-/// A pause longer than this between two words starts a new page.
+/// Prefer a page break after a pause longer than this.
 const PAUSE: f64 = 0.4;
+pub(crate) const MIN_PAGE: f64 = 0.6;
+
+pub(crate) fn word_lead(fps: f64) -> f64 {
+    2.0 / fps.max(1.0)
+}
 
 /// One clip of the transcript's asset: where it sits on the timeline and which source it plays.
 pub(crate) struct Span {
@@ -24,8 +32,8 @@ struct Placed<'a> {
     start: f64,
     end: f64,
     span: usize,
-    src_start: f64,
-    src_end: f64,
+    sentence: usize,
+    single_sentence_word: bool,
     emphasis: bool,
 }
 
@@ -58,22 +66,255 @@ pub(crate) fn spans(project: &Project, asset: &str) -> Vec<Span> {
     }
 }
 
+fn initial(text: &str) -> bool {
+    let Some(stem) = text.strip_suffix('.') else {
+        return false;
+    };
+    stem.chars().count() == 1 && stem.starts_with(char::is_uppercase)
+}
+
+fn ends_sentence(text: &str) -> bool {
+    !initial(text)
+        && text
+            .trim_end_matches(['"', '”', ')'])
+            .ends_with(['.', '!', '?', '…'])
+}
+
 fn breaks_after(text: &str) -> bool {
-    text.trim_end()
-        .ends_with(['.', '!', '?', '…', ',', ';', ':'])
+    ends_sentence(text)
+        || text
+            .trim_end_matches(['"', '”', ')'])
+            .ends_with([',', ';', ':'])
+}
+
+pub(crate) fn caption_text(text: &str, uppercase: bool) -> String {
+    if uppercase {
+        let trimmed = text.trim_end_matches([',', '.']);
+        // Retain punctuation-only tokens and an ellipsis rather than creating empty words.
+        (if trimmed.is_empty() || text.ends_with("...") {
+            text
+        } else {
+            trimmed
+        })
+        .to_uppercase()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// A safe break before `i`, excluding a title-case name or a quantity and its unit.
+fn phrase_break(words: &[Placed<'_>], i: usize) -> bool {
+    let (left, right) = (&words[i - 1], &words[i]);
+    if left.sentence != right.sentence || breaks_after(left.text) || right.start - left.end > PAUSE
+    {
+        return true;
+    }
+    let name = |s: &str| {
+        s.starts_with(char::is_uppercase)
+            && !matches!(
+                s,
+                "A" | "An"
+                    | "And"
+                    | "But"
+                    | "Each"
+                    | "He"
+                    | "I"
+                    | "In"
+                    | "It"
+                    | "Its"
+                    | "On"
+                    | "She"
+                    | "The"
+                    | "They"
+                    | "This"
+                    | "Those"
+                    | "We"
+                    | "You"
+            )
+    };
+    let connector = |s| matches!(s, "of" | "de" | "van" | "von");
+    let name_join = name(left.text) && name(right.text)
+        || name(left.text)
+            && connector(right.text)
+            && words.get(i + 1).is_some_and(|next| name(next.text))
+        || name(right.text) && connector(left.text) && i > 1 && name(words[i - 2].text);
+    let numeric = |s: &str| {
+        let s = s.trim_start_matches(['+', '-', '−', '$', '£', '€']);
+        s.starts_with(|c: char| c.is_ascii_digit())
+            && s.chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '/'))
+    };
+    let unit = right.text.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let one_of =
+        |s: &str, choices: &[&str]| choices.iter().any(|choice| s.eq_ignore_ascii_case(choice));
+    let digits = numeric(left.text);
+    let number_word = || {
+        one_of(
+            left.text,
+            &[
+                "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+                "eleven", "twelve", "twenty", "thirty", "forty", "fifty", "hundred", "thousand",
+                "million", "billion",
+            ],
+        )
+    };
+    let measured = || {
+        right.text == "%"
+            || one_of(
+                unit,
+                &[
+                    "mm",
+                    "cm",
+                    "m",
+                    "km",
+                    "mg",
+                    "g",
+                    "kg",
+                    "lb",
+                    "lbs",
+                    "oz",
+                    "mi",
+                    "ms",
+                    "s",
+                    "min",
+                    "h",
+                    "hz",
+                    "khz",
+                    "mph",
+                    "kph",
+                    "percent",
+                    "degrees",
+                    "tons",
+                    "ton",
+                    "tonnes",
+                    "miles",
+                    "inches",
+                    "feet",
+                    "foot",
+                    "meters",
+                    "metres",
+                    "kilometers",
+                    "kilometres",
+                    "pounds",
+                    "seconds",
+                    "minutes",
+                    "hours",
+                    "days",
+                    "years",
+                    "dollars",
+                    "euros",
+                ],
+            )
+    };
+    // Digits also bind a counted noun ("10 segments") and a name's number ("Apollo 11").
+    !(name_join
+        || name(left.text) && numeric(right.text)
+        || digits
+            && (measured()
+                || unit.starts_with(char::is_lowercase)
+                    && !matches!(
+                        unit,
+                        "and"
+                            | "at"
+                            | "by"
+                            | "for"
+                            | "from"
+                            | "in"
+                            | "is"
+                            | "or"
+                            | "the"
+                            | "to"
+                            | "was"
+                            | "with"
+                    ))
+        || number_word() && measured())
+}
+
+/// Pick phrase boundaries with lookahead: a greedy split strands the last word or forces
+/// a fast page off screen. Length and cut preferences give way to complete readable phrases.
+fn page_ends(
+    words: &[Placed<'_>],
+    max_words: usize,
+    max_chars: usize,
+    end: f64,
+    lead: f64,
+) -> Vec<usize> {
+    let on_screen = |start: f64| (start - lead).max(0.0);
+    let n = words.len();
+    let breakable: Vec<_> = (1..n)
+        .map(|i| phrase_break(words, i))
+        .chain([true])
+        .collect();
+    let preferred: Vec<_> = words
+        .windows(2)
+        .map(|pair| {
+            let (a, b) = (&pair[0], &pair[1]);
+            breaks_after(a.text) || a.span != b.span || b.start - a.end > PAUSE
+        })
+        .chain([true])
+        .collect();
+    // Lexicographic costs: short pages, orphans, missed sentence boundaries, then style.
+    let mut scores = vec![[0usize; 4]; n + 1];
+    let mut next = vec![n; n];
+    for i in (0..n).rev().filter(|&i| i == 0 || breakable[i - 1]) {
+        let mut best = [usize::MAX; 4];
+        let (mut chars, mut sentences, mut missed) = (0, 0, 0);
+        for j in i..n {
+            if j > i {
+                sentences += usize::from(words[j - 1].sentence != words[j].sentence);
+                missed += usize::from(preferred[j - 1]);
+            }
+            chars += words[j].text.chars().count() + usize::from(j > i);
+            if !breakable[j] {
+                continue;
+            }
+            let count = j + 1 - i;
+            let next_word = words.get(j + 1);
+            let stored = next_word.map_or(end, |w| w.start) - words[i].start;
+            let visible = next_word.map_or(end, |w| on_screen(w.start)) - on_screen(words[i].start);
+            let cost = [
+                usize::from(stored.min(visible) + 1e-9 < MIN_PAGE),
+                usize::from(count == 1 && !words[i].single_sentence_word),
+                sentences,
+                1 + 4 * missed
+                    + 3 * count.saturating_sub(max_words)
+                    + chars.saturating_sub(max_chars)
+                    + usize::from(!preferred[j]) * 2,
+            ];
+            let score = std::array::from_fn(|k| cost[k] + scores[j + 1][k]);
+            if score <= best {
+                best = score;
+                next[i] = j + 1;
+            }
+            if count >= max_words + 4 && cost[0] == 0 {
+                break;
+            }
+        }
+        scores[i] = best;
+    }
+    next
 }
 
 /// Caption pages for every transcript word kept on the main track, grouped by the project's caption style.
 ///
-/// A word is kept when its midpoint plays on the timeline. Pages hold at most `max_words` words
-/// and `2 * max_chars` characters, and break after sentence ends and commas, at pauses over
-/// 0.4 s and at every clip boundary, so no page spans a cut. Each page lasts until its last
-/// word ends.
+/// A word is kept when its midpoint plays on the timeline. Prefer punctuation, pauses and
+/// clip boundaries, without bisecting names or quantities or stranding words.
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
     let spans = spans(project, &transcript.asset);
     let emphasis = analyze::emphasis(&transcript.words);
     let mut placed: Vec<Placed> = Vec::new();
-    for (w, &emphasis) in transcript.words.iter().zip(&emphasis) {
+    let mut sentence = 0;
+    let mut sentence_start = 0;
+    let mut sentence_end = 0;
+    for (i, (w, &emphasis)) in transcript.words.iter().zip(&emphasis).enumerate() {
+        if i == sentence_end {
+            sentence += 1;
+            sentence_start = i;
+            sentence_end = transcript.words[i..]
+                .iter()
+                .position(|word| ends_sentence(word.text.trim()))
+                .map_or(transcript.words.len(), |last| i + last + 1);
+        }
         let text = w.text.trim();
         let mid = (w.start + w.end) / 2.0;
         let Some((span, s)) = spans
@@ -92,102 +333,119 @@ pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
             start: at(w.start),
             end: at(w.end).max(at(w.start)),
             span,
-            src_start: w.start,
-            src_end: w.end,
+            sentence,
+            single_sentence_word: sentence_end - sentence_start == 1,
             emphasis,
         });
     }
     placed.sort_by(|a, b| a.start.total_cmp(&b.start));
 
-    let max_words = (project.captions.max_words as usize).max(1);
-    let max_chars = (project.captions.max_chars as usize * 2).max(1);
-    let mut pages: Vec<Vec<Placed>> = Vec::new();
-    for word in placed {
-        let fits = pages.last().is_some_and(|page| {
-            let prev = &page[page.len() - 1];
-            let chars: usize = page
-                .iter()
-                .map(|w| w.text.chars().count() + 1)
-                .sum::<usize>()
-                + word.text.chars().count();
-            page.len() < max_words
-                && chars <= max_chars
-                && prev.span == word.span
-                && !breaks_after(prev.text)
-                && word.src_start - prev.src_end <= PAUSE
-        });
-        match pages.last_mut() {
-            Some(page) if fits => page.push(word),
-            _ => pages.push(vec![word]),
-        }
+    if placed.is_empty() {
+        return Vec::new();
     }
-    pages
-        .into_iter()
-        .enumerate()
-        .map(|(k, page)| {
-            let start = page[0].start;
-            let end = page.iter().map(|w| w.end).fold(start, f64::max);
-            let words = page
-                .iter()
-                .map(|w| Word {
-                    text: w.text.to_string(),
-                    start: w.start - start,
-                    end: w.end - start,
-                    emphasis: w.emphasis,
-                })
-                .collect();
-            Item {
-                id: format!("cap-{}", k + 1),
-                start,
-                duration: end - start,
-                body: ItemBody::Caption(Caption { words }),
-            }
+    let timeline_end = project
+        .tracks
+        .iter()
+        .filter(|t| t.kind != TrackKind::Captions)
+        .flat_map(|t| &t.items)
+        .map(Item::end)
+        .fold(0.0, f64::max);
+    let next = page_ends(
+        &placed,
+        usize::from(project.captions.max_words).max(2),
+        usize::from(project.captions.max_chars).max(1) * 2,
+        timeline_end,
+        word_lead(project.canvas.fps),
+    );
+    let mut id = 0;
+    let mut previous_end = 0.0_f64;
+    let mut from = 0;
+    std::iter::from_fn(|| {
+        if from == placed.len() {
+            return None;
+        }
+        let to = next[from];
+        let page = &placed[from..to];
+        from = to;
+        let stop = placed.get(to).map_or(timeline_end, |w| w.start);
+        let start = page[0].start.min(stop - MIN_PAGE).max(previous_end);
+        let end = page
+            .iter()
+            .map(|w| w.end)
+            .fold(start + MIN_PAGE, f64::max)
+            .min(stop);
+        previous_end = end;
+        let words = page
+            .iter()
+            .map(|w| Word {
+                text: w.text.to_string(),
+                start: w.start - start,
+                end: w.end - start,
+                emphasis: w.emphasis,
+            })
+            .collect();
+        id += 1;
+        Some(Item {
+            id: format!("cap-{id}"),
+            start,
+            duration: (end - start).max(f64::EPSILON),
+            body: ItemBody::Caption(Caption { words }),
         })
-        .collect()
+    })
+    .collect()
 }
 
 /// Replaces the items on the first captions track with `build`, adding a captions track when
 /// the project has none. Returns the number of pages.
 pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize> {
     let mut items = build(project, transcript);
-    let ti = match project.track_of_kind(TrackKind::Captions) {
-        Some(ti) => ti,
-        None => {
-            let id = if project.track("captions").is_none() {
-                "captions".to_string()
-            } else {
-                project.new_id("captions")
-            };
-            let at = project
-                .tracks
-                .iter()
-                .position(|t| t.kind == TrackKind::Audio)
-                .unwrap_or(project.tracks.len());
-            let track = Track {
-                id,
-                kind: TrackKind::Captions,
-                name: "Captions".into(),
-                muted: false,
-                hidden: false,
-                items: Vec::new(),
-            };
-            project.tracks.insert(at, track);
-            at
+    let index = project
+        .track_of_kind(TrackKind::Captions)
+        .unwrap_or(project.tracks.len());
+    let used: HashSet<_> = project
+        .assets
+        .iter()
+        .map(|a| a.id.as_str())
+        .chain(project.tracks.iter().enumerate().flat_map(|(i, t)| {
+            std::iter::once(t.id.as_str()).chain(
+                t.items
+                    .iter()
+                    .filter(move |_| i != index)
+                    .map(|item| item.id.as_str()),
+            )
+        }))
+        .collect();
+    if items.iter().any(|item| used.contains(item.id.as_str())) {
+        let mut number = 0;
+        for item in &mut items {
+            loop {
+                number += 1;
+                item.id = format!("cap-{number}");
+                if !used.contains(item.id.as_str()) {
+                    break;
+                }
+            }
         }
-    };
-    project.tracks[ti].items.clear();
-    // Every number past the highest `cap-N` in use is free.
-    let first: u64 = project
-        .new_id("cap")
-        .rsplit('-')
-        .next()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(1);
-    for (k, item) in items.iter_mut().enumerate() {
-        item.id = format!("cap-{}", first + k as u64);
     }
     let count = items.len();
-    project.tracks[ti].items = items;
+    let replace = Op::Set {
+        path: format!("/tracks/{index}/items"),
+        value: serde_json::to_value(items)?,
+    };
+    if index == project.tracks.len() {
+        ops::apply_all(
+            project,
+            &[
+                Op::AddTrack {
+                    kind: TrackKind::Captions,
+                    name: None,
+                },
+                replace,
+            ],
+        )?;
+    } else {
+        ops::apply(project, &replace)?;
+    }
     Ok(count)
 }
 
@@ -310,6 +568,74 @@ mod tests {
     }
 
     #[test]
+    fn caption_pages_preserve_phrases_and_hold_for_at_least_six_tenths() {
+        let mut p = project_with("a");
+        apply_op(
+            &mut p,
+            &Op::AddClip {
+                asset: "a".into(),
+                track: None,
+                start: None,
+                index: None,
+                src_in: 0.0,
+                duration: Some(8.0),
+                frame: None,
+                volume: None,
+                duck: None,
+            },
+        )
+        .unwrap();
+        let t = transcript(&[
+            ("Head", 0.0, 0.3),
+            ("to", 0.3, 0.55),
+            ("Kennedy", 0.7, 0.85),
+            ("Space", 0.85, 1.0),
+            ("Center,", 1.0, 1.2),
+            ("carrying", 1.4, 1.6),
+            ("180", 1.6, 1.9),
+            ("tons.", 1.9, 2.05),
+            ("Go!", 2.3, 2.5),
+            ("Not", 3.0, 3.1),
+            ("today.", 3.1, 3.2),
+        ]);
+        let items = build(&p, &t);
+        assert_eq!(
+            pages(&items),
+            [
+                "Head to",
+                "Kennedy Space Center,",
+                "carrying 180 tons.",
+                "Go!",
+                "Not today.",
+            ]
+        );
+        assert!(items.iter().all(|page| page.duration + 1e-9 >= 0.6));
+        assert_eq!(caption_text("Center,", true), "CENTER");
+        assert_eq!(caption_text("tons.", true), "TONS");
+        assert_eq!(caption_text("Go!", true), "GO!");
+        let tight = transcript(&[
+            ("Stay", 0.0, 0.3),
+            ("here.", 0.3, 0.58),
+            ("Then", 0.6, 0.9),
+            ("go.", 0.9, 1.19),
+        ]);
+        apply(&mut p, &tight).unwrap();
+        let mut graphics = crate::graphics::Graphics::new();
+        assert!(
+            graphics
+                .caption_placements(&p)
+                .iter()
+                .all(|page| page.end - page.start + 1e-9 >= MIN_PAGE)
+        );
+        assert_eq!(caption_text("Center,", false), "Center,");
+        assert!(
+            items
+                .windows(2)
+                .all(|pair| pair[0].end() <= pair[1].start + 1e-9)
+        );
+    }
+
+    #[test]
     fn captions_follow_the_cuts() {
         let mut p = project_with("a");
         let add = Op::AddClip {
@@ -346,8 +672,7 @@ mod tests {
                 "Hello world.",
                 "This is",
                 "and this stays",
-                "here too",
-                "later"
+                "here too later"
             ]
         );
         let third = &items[2];
@@ -375,14 +700,14 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(apply(&mut p, &t).unwrap(), 5);
+        assert_eq!(apply(&mut p, &t).unwrap(), 4);
         assert_eq!(
             apply(&mut p, &t).unwrap(),
-            5,
+            4,
             "applying again replaces the pages"
         );
         let caps = &p.tracks[p.track_of_kind(TrackKind::Captions).unwrap()].items;
-        assert_eq!(caps.len(), 5);
+        assert_eq!(caps.len(), 4);
         assert!(caps.iter().all(|i| i.id.starts_with("cap-")));
         p.validate().unwrap();
     }
@@ -404,9 +729,10 @@ mod tests {
             ("two", 0.6, 0.9),
             ("gone", 2.2, 2.6),
             ("three", 3.2, 3.5),
+            ("four", 3.6, 3.9),
         ]);
         let items = build(&p, &t);
-        assert_eq!(pages(&items), ["One two", "three"]);
+        assert_eq!(pages(&items), ["One two", "three four"]);
         assert!((items[1].start - 2.2).abs() < 1e-9);
     }
 

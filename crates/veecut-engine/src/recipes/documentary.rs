@@ -1168,7 +1168,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             },
         )?;
     }
-    add_captions(job, &dir, &mut p, &transcript)?;
+    add_captions(job, &mut p, &transcript)?;
 
     // The bed: Editor V1 keeps it about 5.5 LU under the voice from frame 0, cuts it out under the
     // punchline and slams it back on the next line, and pulls it down under black cards.

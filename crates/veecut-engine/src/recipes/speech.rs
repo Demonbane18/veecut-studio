@@ -222,7 +222,7 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
         add_hook(job, &mut p, &transcript, face)?;
     }
     place_broll(job, &dir, &mut p, &transcript)?;
-    add_captions(job, &dir, &mut p, &transcript)?;
+    add_captions(job, &mut p, &transcript)?;
     music_bed(job, &dir, &mut p, true)?;
     text_sfx(job, &dir, &mut p)?;
     job.finish(&dir, &mut p, progress)
@@ -471,7 +471,7 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
     }
     cut_summary(job, &plan.removed, first.duration, p.duration());
     place_broll(job, &dir, &mut p, &transcript)?;
-    add_captions(job, &dir, &mut p, &transcript)?;
+    add_captions(job, &mut p, &transcript)?;
     music_bed(job, &dir, &mut p, true)?;
     text_sfx(job, &dir, &mut p)?;
     job.finish(&dir, &mut p, progress)
@@ -570,7 +570,7 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
             m.score,
             m.reason
         ));
-        add_captions(job, &dir, &mut p, &t)?;
+        add_captions(job, &mut p, &t)?;
         music_bed(job, &dir, &mut p, true)?;
         text_sfx(job, &dir, &mut p)?;
         job.finish(&dir, &mut p, progress)?;
@@ -715,7 +715,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             .extend(add_explainer_headings(&mut p, &transcript, copy)?);
     }
     cut_summary(job, &plan.removed, transcript.duration, total);
-    add_captions(job, &dir, &mut p, &transcript)?;
+    add_captions(job, &mut p, &transcript)?;
     music_bed(job, &dir, &mut p, true)?;
     text_sfx(job, &dir, &mut p)?;
     job.finish(&dir, &mut p, progress)

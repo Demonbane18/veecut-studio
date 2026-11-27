@@ -31,9 +31,9 @@ impl Span {
     }
 }
 
-pub(super) struct Spec<'a> {
+pub(super) struct Spec {
     pub spans: Vec<Span>,
-    pub font: &'a str,
+    pub font: String,
     pub size: f32,
     pub width: f32,
     pub height: f32,
@@ -48,6 +48,21 @@ pub(super) struct Spec<'a> {
     pub weight: u16,
     pub reveal: bool,
     pub ink: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Geometry {
+    pub width: u32,
+    pub height: u32,
+    pub baseline: f32,
+    pub size: f32,
+}
+
+pub(super) struct Layout {
+    pub geometry: Geometry,
+    buffer: Buffer,
+    padding: f32,
+    text_height: f32,
 }
 
 pub(super) struct Layer {
@@ -94,7 +109,7 @@ pub(super) fn rounded(pix: &mut Pixmap, rect: Rect, radius: f32, color: Color) {
     }
 }
 
-fn shape(fonts: &mut FontSystem, spec: &Spec<'_>, size: f32, width: f32) -> Buffer {
+fn shape(fonts: &mut FontSystem, spec: &Spec, size: f32, width: f32) -> Buffer {
     let mut b = Buffer::new(fonts, Metrics::new(size, size * 1.25));
     b.set_size(Some(width.max(1.0)), None);
     // Words stay whole; `render` shrinks the text until the widest word fits.
@@ -103,11 +118,11 @@ fn shape(fonts: &mut FontSystem, spec: &Spec<'_>, size: f32, width: f32) -> Buff
     let weight = fonts
         .db()
         .faces()
-        .filter(|f| f.families.iter().any(|(name, _)| name == spec.font))
+        .filter(|f| f.families.iter().any(|(name, _)| name == &spec.font))
         .min_by_key(|f| f.weight.0.abs_diff(spec.weight))
         .map_or(spec.weight, |f| f.weight.0);
     let attrs = Attrs::new()
-        .family(Family::Name(spec.font))
+        .family(Family::Name(&spec.font))
         .style(if spec.font == "Playfair Display" {
             Style::Italic
         } else {
@@ -143,15 +158,11 @@ fn shape(fonts: &mut FontSystem, spec: &Spec<'_>, size: f32, width: f32) -> Buff
     b
 }
 
-/// Cache this complete layer: shaping, glyph rasterization, outlines and cards are cold work.
-pub(super) fn render(
-    fonts: &mut FontSystem,
-    swash: &mut SwashCache,
-    spec: Spec<'_>,
-) -> Option<Layer> {
+/// Cache shaping independently of the colors or hidden words in a rendered layer.
+pub(super) fn layout(fonts: &mut FontSystem, spec: &Spec) -> Layout {
     let mut size = spec.size.max(1.0);
     let mut padding = size * 0.38 + size * spec.stroke.clamp(0.0, 0.5);
-    let mut b = shape(fonts, &spec, size, spec.width - 2.0 * padding);
+    let mut b = shape(fonts, spec, size, spec.width - 2.0 * padding);
     // Fit whole text, never crop it or split a word. Preset line limits include explicit newlines.
     // ponytail: a single unbreakable string wider than ~35 box widths still overflows after the
     // last step; add a glyph-wrap fallback if such text ever shows up.
@@ -170,7 +181,7 @@ pub(super) fn render(
         }
         size *= 0.88;
         padding = size * (0.38 + spec.stroke.clamp(0.0, 0.5));
-        b = shape(fonts, &spec, size, spec.width - 2.0 * padding);
+        b = shape(fonts, spec, size, spec.width - 2.0 * padding);
     }
     let text_width = b.layout_runs().map(|r| r.line_w).fold(1.0_f32, f32::max);
     // Re-layout at the measured width so cards hug text and alignment remains real.
@@ -180,8 +191,39 @@ pub(super) fn render(
         .layout_runs()
         .map(|r| r.line_top + r.line_height)
         .fold(size, f32::max);
-    let width = (text_width + padding * 2.0 + 1.0).ceil().max(1.0) as u32;
-    let height = (text_height + padding * 2.0).ceil().max(1.0) as u32;
+    // LayoutGlyph::physical truncates Y for hinting; anchor that raster baseline too.
+    let baseline = (b.layout_runs().next().map_or(0.0, |r| r.line_y) + padding).trunc();
+    Layout {
+        geometry: Geometry {
+            width: (text_width + padding * 2.0 + 1.0).ceil().max(1.0) as u32,
+            height: (text_height + padding * 2.0).ceil().max(1.0) as u32,
+            baseline,
+            size,
+        },
+        buffer: b,
+        padding,
+        text_height,
+    }
+}
+
+pub(super) fn render(fonts: &mut FontSystem, swash: &mut SwashCache, spec: Spec) -> Option<Layer> {
+    let layout = layout(fonts, &spec);
+    render_layout(fonts, swash, &spec, &layout)
+}
+
+pub(super) fn render_layout(
+    fonts: &mut FontSystem,
+    swash: &mut SwashCache,
+    spec: &Spec,
+    layout: &Layout,
+) -> Option<Layer> {
+    let Geometry {
+        width,
+        height,
+        size,
+        ..
+    } = layout.geometry;
+    let (b, padding, text_height) = (&layout.buffer, layout.padding, layout.text_height);
     let mut image = Pixmap::new(width, height)?;
     let outer = Rect {
         x: 1.0,
@@ -529,7 +571,7 @@ mod tests {
         ] {
             let spec = Spec {
                 spans: vec![Span::new("Story".into(), Color::WHITE)],
-                font,
+                font: font.into(),
                 size: 60.0,
                 width: 800.0,
                 height: 300.0,
@@ -569,7 +611,7 @@ mod tests {
         // A 9:16 caption at size 0.06: "OPPORTUNITY" alone is wider than the caption box.
         let spec = Spec {
             spans: vec![Span::new("OPPORTUNITY TO FLY".into(), Color::WHITE)],
-            font: "Montserrat",
+            font: "Montserrat".into(),
             size: 115.0,
             width: 778.0,
             height: 1296.0,

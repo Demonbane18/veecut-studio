@@ -2,11 +2,11 @@
 
 A skill is a folder containing `SKILL.md` with frontmatter `name` and `description`. Its instructions can guide an agent without changing VeeCut. An optional `veecut.toml` lets VeeCut apply the style through its own renderer. Imported scripts remain files for inspection: VeeCut never runs them.
 
-`veecut init` installs and refreshes four MIT built-ins in both `.agents/skills/` and `.claude/skills/`: the core `veecut` skill, `veecut-arcade`, `veecut-editorial` and `veecut-skylight`. Arcade uses pixel type, stepped pixel transitions, a progress meter and original synthesized game audio. Editorial uses paper, soft monochrome footage, terracotta highlights and whip cuts. Skylight turns podcasts into premium 9:16 clips with lowercase DM Sans captions, focus-in cuts and slow B-roll drift; DM Sans is bundled under the OFL. Built-ins cannot be removed.
+`veecut init` installs and refreshes the core `veecut` skill and four MIT looks in both `.agents/skills/` and `.claude/skills/`. `veecut-arcade` uses pixel graphics and game sounds. `veecut-editorial` uses soft monochrome footage, coral highlights and whip cuts. `veecut-skylight` gives vertical podcasts lowercase captions and focus-in cuts. `veecut-graphite` uses white phrases, red script and speech-timed graph-paper cards in portrait. Built-ins cannot be removed.
 
 ## Turn any skill into a native look
 
-1. Ask the user to import it through Studio's Manage skills window or `veecut skills add SOURCE`. Sources include a folder, ZIP, tar.gz, GitHub repo, Google Drive file or public folder link (the folder must hold exactly one ZIP or tar.gz) and HTTPS archive. Use `veecut skills add veecut:archive-cutout` for the first-party Archive Cutout pack. Installing outside content is a human action; MCP has no add tool.
+1. Ask the user to import it through Studio's Manage skills window or `veecut skills add SOURCE`. Sources include a folder, ZIP, tar.gz, GitHub repo, Google Drive file or public folder link (the folder must hold exactly one ZIP or tar.gz) and HTTPS archive. The first-party add-ons are `veecut:archive-cutout` and `veecut:eyeshine`. Installing outside content is a human action; MCP has no add tool.
 2. Read the installed `SKILL.md` and relevant reference files. Identify its colours, typography, timing, motion, sound and layout. Check the licence notes before reusing files. Importing a skill grants no rights to its art, code, fonts, music or sound files. When no licence is present, keep it for personal inspection and do not redistribute it.
 3. Map the style to the fields below. Write fresh instructions and look values. Use bundled fonts and synthesized kit sounds where possible. If a skill needs an effect VeeCut does not have, explain that limit; do not invent a field or run the skill's scripts. Import an authorised finished clip through the normal asset flow when needed.
 4. Put `veecut.toml` beside `SKILL.md`. Relative font and audio files must stay inside that folder. Use upstream fonts with their licence files, never fonts taken from an unlicensed pack. VeeCut does not execute shell commands or download media from TOML.
@@ -53,7 +53,7 @@ Every TransitionKind: `crossfade`, `dip`, `flash`, `negative`, `glitch`, `tiles`
 
 Every Anim: `none`, `fade`, `pop`, `slide_up`, `slide_down`, `slide_left`, `slide_right`, `typewriter`, `wipe`. Omitted animations use each preset's defaults: `none` for `shock`, `black_card`, `mega`, `marker`, `meter`; `fade` otherwise.
 
-Every kit slug: `click`, `tick`, `pane_click`, `swish`, `glitch`, `riser`, `sub_tone`, `sub_boom`, `impact`, `hit`, `outro`, `chiptune`, `coin`, `blip`. Slugs use underscores, unlike some WAV filenames. `chiptune` is a seamless sixteen-bar bed at 140 BPM, `coin` is a 0.25 s rising pickup and `blip` is a 45 ms pip. See `reference/sound.md` for levels, timing and voice safety. Keep cues sparse when words become hard to hear.
+Every kit slug: `click`, `tick`, `pane_click`, `swish`, `glitch`, `riser`, `sub_tone`, `sub_boom`, `impact`, `hit`, `outro`, `chiptune`, `coin`, `blip`, `tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out`, `twig_snap`. Slugs use underscores, unlike some WAV filenames. See `reference/sound.md` for levels, timing and voice safety. Keep cues sparse when words become hard to hear.
 
 ## Schema 2 templates
 
@@ -75,6 +75,8 @@ Use `{word}`, `{phrase}`, `{sentence}`, `{n}` (1-based firing number), a variabl
 Shape kinds: `rect`, `ellipse`, `line`. A shape can use `fill = "#RRGGBB"` or a `gradient` table under `fill`; `stroke` takes `color` and `width`. An `adjust` layer applies effects to the picture beneath it.
 
 Easing: `linear`, `in`, `out`, `in_out`, `back`, `expo`, `step`. Blend modes: `normal`, `multiply`, `screen`, `add`, `overlay`. Effect slugs: `blur`, `grain`, `tone`, `shake`, `flicker`, `glow`, `rgb_split`, `scanlines`, `sketch`, `posterize`. Effect records use `fx`, `amount`, `size`, `speed`, `color` and `seed`; the inspector lists which controls an effect uses.
+
+`glow` blooms bright pixels when `color` is omitted. Set `color` to make a halo from the layer's alpha instead, including around dark and saturated shapes or type.
 
 Run `veecut skills apply NAME -p PROJECT --dry-run` to see firing times without saving an edit. Applying writes regular timeline items and records the style inputs in one undo step.
 

@@ -153,13 +153,7 @@ pub(crate) fn apply_effect_at_height(
             map_rgb(img, |_, v| (f32::from(v) * gain).round() as u8);
         }
         Fx::Glow => ITEM_WORK.with_borrow_mut(|work| {
-            glow(
-                img,
-                work,
-                size(0.02),
-                a,
-                effect.color.unwrap_or(Color::WHITE),
-            );
+            glow(img, work, size(0.02), a, effect.color);
         }),
         Fx::RgbSplit => ITEM_WORK.with_borrow_mut(|work| {
             let dx = size(0.008).round().max(1.0) as i32;
@@ -282,7 +276,12 @@ fn effect_blur(img: &mut RgbaImage, work: &mut Work, radius: f32, a: f32) {
     work.edge = original;
 }
 
-fn glow(img: &mut RgbaImage, work: &mut Work, radius: f32, a: f32, tint: Color) {
+fn glow(img: &mut RgbaImage, work: &mut Work, radius: f32, a: f32, color: Option<Color>) {
+    let tint = color.unwrap_or(Color::WHITE);
+    let a = a * f32::from(tint.a) / 255.0;
+    if a == 0.0 {
+        return;
+    }
     let (w, h) = img.dimensions();
     let mut bright = std::mem::take(&mut work.edge);
     bright.resize(img.as_raw().len(), 0);
@@ -293,11 +292,15 @@ fn glow(img: &mut RgbaImage, work: &mut Work, radius: f32, a: f32, tint: Color) 
         .iter()
         .zip(bright.as_chunks_mut::<4>().0)
     {
-        let l = luma(p).saturating_sub(128).saturating_mul(2);
-        *mask = [mul255(u32::from(l), u32::from(p[3])); 4];
+        let seed = if color.is_some() {
+            p[3]
+        } else {
+            let l = luma(p).saturating_sub(128).saturating_mul(2);
+            mul255(u32::from(l), u32::from(p[3]))
+        };
+        *mask = [seed; 4];
     }
     work.blur(&mut bright, w, h, radius, false);
-    let a = a * f32::from(tint.a) / 255.0;
     let rgb = [tint.r, tint.g, tint.b];
     for (p, mask) in img
         .as_chunks_mut::<4>()
@@ -305,9 +308,22 @@ fn glow(img: &mut RgbaImage, work: &mut Work, radius: f32, a: f32, tint: Color) 
         .iter_mut()
         .zip(bright.as_chunks::<4>().0)
     {
-        let light = f32::from(mask[0]) * a;
+        let mut light = f32::from(mask[0]) * a;
+        if light == 0.0 {
+            continue;
+        }
         let alpha = f32::from(p[3]);
-        let weighted_alpha = alpha.max(light);
+        let weighted_alpha = if color.is_some() {
+            // Composite the original ink over the halo, keeping fully covered pixels intact.
+            if p[3] == 255 {
+                continue;
+            }
+            light *= 1.0 - alpha / 255.0;
+            alpha + light
+        } else {
+            // Untinted glow remains additive luma bloom.
+            alpha.max(light)
+        };
         if weighted_alpha > 0.0 {
             for c in 0..3 {
                 p[c] = ((f32::from(p[c]) * alpha + f32::from(rgb[c]) * light) / weighted_alpha)
@@ -1024,7 +1040,7 @@ mod tests {
                 amount: 0.82,
                 size: 0.055,
                 speed: 0.0,
-                color: Some(crate::project::Color::rgb(214, 109, 67)),
+                color: (kind != Fx::Glow).then_some(Color::rgb(214, 109, 67)),
                 seed: 37,
             };
             let render = |effect: &Effect, frame| {
@@ -1043,6 +1059,37 @@ mod tests {
                 assert_eq!(render(&effect, 10), render(&effect, 11));
             }
         }
+    }
+
+    #[test]
+    fn tinted_glow_wraps_dark_red_ink_without_recoloring_it() {
+        let ink = image::Rgba([255, 42, 36, 255]);
+        let tint = Color::rgb(255, 12, 8);
+        let source = RgbaImage::from_fn(64, 64, |x, y| {
+            if (24..40).contains(&x) && (28..36).contains(&y) {
+                ink
+            } else {
+                image::Rgba([0; 4])
+            }
+        });
+        let mut effect = Effect {
+            fx: Fx::Glow,
+            amount: 1.0,
+            size: 0.125,
+            speed: 0.0,
+            color: None,
+            seed: 0,
+        };
+        let mut image = source.clone();
+        apply_effect(&mut image, &effect, 0.0, 30.0, "ink");
+        assert_eq!(image, source, "untinted bloom still needs bright pixels");
+
+        effect.color = Some(tint);
+        apply_effect(&mut image, &effect, 0.0, 30.0, "ink");
+        let halo = image.get_pixel(32, 25);
+        assert_eq!(halo.0[..3], [tint.r, tint.g, tint.b]);
+        assert!(halo[3] > 0);
+        assert_eq!(*image.get_pixel(32, 32), ink);
     }
 
     const FPS: f64 = 30.0;

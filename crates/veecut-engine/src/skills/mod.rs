@@ -61,6 +61,7 @@ pub(crate) const BUILT_IN_SKILLS: &[&str] = &[
     "veecut-arcade",
     "veecut-editorial",
     "veecut-skylight",
+    "veecut-graphite",
 ];
 
 fn built_in(name: &str) -> bool {

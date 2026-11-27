@@ -4,7 +4,7 @@ VeeCut has its own sound-effects kit, made in code. The roles, the timing after 
 
 ## The built-in kit
 
-`veecut sfx` writes any missing kit file and lists each one with its length, the time of its hit and its role. The files are 48 kHz mono WAVs with a -3 dBFS peak in `.veecut/sfx/v2/`. They are made the same way every time, so a deleted file comes back unchanged; `veecut sfx --regenerate` writes them all again. `--json` gives each file's path; use that path instead of assuming a kit version.
+`veecut sfx` writes any missing kit file and lists each one with its length, the time of its hit and its role. The files are 48 kHz mono WAVs with a -3 dBFS peak in `.veecut/sfx/v3/`. They are made the same way every time, so a deleted file comes back unchanged; `veecut sfx --regenerate` writes them all again. `--json` gives each file's path; use that path instead of assuming a kit version.
 
 | File | Length | Role | Placed by the documentary recipe |
 | --- | --- | --- | --- |
@@ -22,6 +22,13 @@ VeeCut has its own sound-effects kit, made in code. The roles, the timing after 
 | `chiptune` | about 27.43 s, sixteen bars at 140 BPM | seamless square-lead and triangle-bass music bed with noise percussion | not placed; used by the arcade look |
 | `coin` | 0.25 s | two rising square blips for a pickup or text entrance | not placed; used by the arcade look |
 | `blip` | 45 ms | short square pip for a small cut or pop | not placed; used by the arcade look |
+| `tonal_pop` | 0.22 s | short rising tone for a card entrance | not placed; used by Graphite |
+| `shimmer` | 1.3 s | bright pulsing accent for a word | not placed; used by Graphite |
+| `forest_night` | 24 s | seamless wind and distant insect loop | not placed; used by Eyeshine |
+| `heart_thud` | 0.35 s | low heartbeat | not placed; used by Eyeshine |
+| `breath_in` | 1.8 s | close inhale | not placed; used by Eyeshine |
+| `breath_out` | 2.4 s | close exhale | not placed; used by Eyeshine |
+| `twig_snap` | 0.3 s | dry twig crack | not placed; used by Eyeshine |
 
 A `voice_only` style places none of them.
 

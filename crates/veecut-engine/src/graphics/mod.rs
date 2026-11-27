@@ -72,6 +72,8 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/PressStart2P/PressStart2P-Regular.ttf"),
     include_bytes!("../../assets/fonts/DMSans/DMSans-Bold.ttf"),
     include_bytes!("../../assets/fonts/DMSans/DMSans-Light.ttf"),
+    include_bytes!("../../assets/fonts/PlusJakartaSans/PlusJakartaSans[wght].ttf"),
+    include_bytes!("../../assets/fonts/KaushanScript/KaushanScript-Regular.ttf"),
 ];
 
 /// Shaping and raster caches shared across frames. Keep one instance per playback/export.
@@ -106,6 +108,8 @@ impl Graphics {
             "Bodoni Moda",
             "Press Start 2P",
             "DM Sans",
+            "Plus Jakarta Sans",
+            "Kaushan Script",
         ];
         let replaced: Vec<_> = fonts
             .db()

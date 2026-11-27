@@ -1,0 +1,199 @@
+schema = 2
+kinds = ["talking_head_short", "clips", "podcast"]
+aspect = "9:16"
+
+[pack]
+name = "Graphite"
+version = "1.0.0"
+author = "VeeCut"
+license = "MIT"
+genre = "editorial"
+tags = ["talking-head", "graph-paper", "word-cards"]
+requires = ["motion", "shape", "plain_text", "triggers", "trigger_timing", "fx.glow"]
+credits = "Style and timing adapted from Graphite (MIT, copyright 2026 Final Phase)."
+
+[vars]
+red = "#FF2A24"
+ink = "#4A4A4A"
+major = "#3F3F3FBF"
+minor = "#7D7D7D6B"
+dot = "#444444CC"
+
+[captions]
+# Keep word timing. The opaque card track draws over these replacement titles.
+mode = "off"
+
+[motions.face_emphasis]
+keys = [
+  { t = 0.0, scale = 0.62, y = 0.028, opacity = 0.0 },
+  { t = 0.20, ease = "back" },
+  # Opacity approximates the initial brightness pulse without keyframing the effect.
+  { t = 0.50, opacity = 0.94, ease = "linear" },
+]
+
+[motions.word_in]
+keys = [
+  { t = 0.0, opacity = 0.0, y = 0.011 },
+  { t = 0.07, y = 0.004, ease = "linear" },
+  { t = 0.24, ease = "out" },
+]
+
+[motions.card_push]
+canvas_origin = true
+keys = [{ t = 0.0 }, { t = 1.60, scale = 1.03, ease = "linear" }]
+
+[motions.swoosh]
+# ponytail: a single diagonal gesture stands in for the curved source path.
+canvas_origin = true
+origin = { x = 0.45, y = 0.615 }
+keys = [
+  { t = 0.0, rotate = -50.0, reveal = 0.0 },
+  { t = 0.08, rotate = -50.0, scale = 1.0015, reveal = 0.0 },
+  { t = 0.68, rotate = -50.0, scale = 1.01275, ease = "out" },
+  { t = 1.60, rotate = -50.0, scale = 1.03, ease = "linear" },
+]
+
+[motions.tile]
+canvas_origin = true
+keys = [
+  { t = 0.0, y = 0.040, rotate = -8.0, scale = 0.82, scale_x = 0.84 },
+  { t = 0.42, rotate = -3.0, ease = "back" },
+  { t = 1.60, y = -0.005, scale = 1.03, rotate = 0.0, ease = "in_out" },
+]
+
+[templates.face_line]
+span = "phrase"
+track = "Graphite Face"
+layers = [
+  { type = "text", preset = "plain", text = "{phrase}", position = { x = 0.5, y = 0.68 }, style = { font = "Plus Jakarta Sans", size = 0.056, weight = 800, color = "#FFFFFF", tracking = -0.035, uppercase = false }, effects = [{ fx = "glow", amount = 1.0, size = 0.012, color = "#000000C0" }] },
+]
+
+[templates.face_accent]
+span = "phrase"
+track = "Graphite Accent"
+sound = { ref = "kit:shimmer", gain_db = -24.0 }
+# The word repeats under the white phrase; schema 2 has no mixed word styles in one text item.
+layers = [
+  { type = "text", preset = "plain", text = "{word}", position = { x = 0.5, y = 0.755 }, style = { font = "Kaushan Script", size = 0.074, weight = 400, color = "{red}", uppercase = false }, motion = "face_emphasis", effects = [{ fx = "glow", amount = 0.9, size = 0.006, color = "#FF463C" }, { fx = "glow", amount = 0.72, size = 0.020, color = "#FF1414" }] },
+]
+
+[templates.grey_card]
+span = 1.60
+track = "Graphite Cards"
+sound = { ref = "kit:tonal_pop", gain_db = -13.0 }
+layers = [
+  { type = "shape", kind = "rect", fill = { gradient = { from = "#E8E8E8", to = "#CDCDCD", radial = true } }, motion = "card_push" },
+  { type = "shape", kind = "line", frame = [-0.216, 0.610, 1.332, 0.01], stroke = { color = "#A9A9A98C", width = 0.073 }, motion = "swoosh" },
+  # The grid is a .79W square on a 9:16 canvas, centred at (.5, .5).
+  # Minor rules divide each major cell into fifths.
+  { type = "shape", kind = "rect", frame = [0.105, 0.29976, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.32199, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.34421, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.36643, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.41086, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.43308, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.45530, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.47752, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.52196, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.54418, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.56640, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.58862, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.63305, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.65527, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.67749, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.105, 0.69971, 0.79, 0.00052], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.14404, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.18354, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.22304, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.26254, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.34154, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.38104, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.42054, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.46004, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.53904, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.57854, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.61804, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.65754, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.73654, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.77604, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.81554, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.85504, 0.27781, 0.00092, 0.44438], fill = "{minor}", motion = "card_push" },
+  # Major rules extend past the square to make the corner crosses.
+  { type = "shape", kind = "rect", frame = [0.08762, 0.27740, 0.82476, 0.00083], fill = "{major}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.08762, 0.38849, 0.82476, 0.00083], fill = "{major}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.08762, 0.49958, 0.82476, 0.00083], fill = "{major}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.08762, 0.61068, 0.82476, 0.00083], fill = "{major}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.08762, 0.72177, 0.82476, 0.00083], fill = "{major}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.10426, 0.26804, 0.00148, 0.46392], fill = "{major}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.30176, 0.26804, 0.00148, 0.46392], fill = "{major}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.49926, 0.26804, 0.00148, 0.46392], fill = "{major}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.69676, 0.26804, 0.00148, 0.46392], fill = "{major}", motion = "card_push" },
+  { type = "shape", kind = "rect", frame = [0.89426, 0.26804, 0.00148, 0.46392], fill = "{major}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.20170, 0.33220, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.39920, 0.33220, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.59670, 0.33220, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.79420, 0.33220, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.20170, 0.44330, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.39920, 0.44330, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.59670, 0.44330, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.79420, 0.44330, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.20170, 0.55439, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.39920, 0.55439, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.59670, 0.55439, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.79420, 0.55439, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.20170, 0.66549, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.39920, 0.66549, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.59670, 0.66549, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  { type = "shape", kind = "ellipse", frame = [0.79420, 0.66549, 0.00410, 0.00231], fill = "{dot}", motion = "card_push" },
+  # Original foil tile, without borrowed icons or claimed figures.
+  { type = "shape", kind = "ellipse", frame = [0.296, 0.454, 0.456, 0.200], fill = { gradient = { from = "#00000060", to = "#00000000", radial = true } }, motion = "tile" },
+  { type = "shape", kind = "rect", frame = [0.310, 0.405, 0.38, 0.19], radius = 0.029, fill = { gradient = { from = "#F3F3F3", to = "#777777", angle = 135.0 } }, stroke = { color = "#777777", width = 0.001 }, motion = "tile" },
+  { type = "shape", kind = "rect", frame = [0.344, 0.427, 0.312, 0.145], radius = 0.020, fill = { gradient = { from = "#D8D8D8", to = "#969696", angle = 305.0 } }, motion = "tile" },
+  # Each word gets its own onset and replaces the last rather than accumulating.
+  { type = "text", preset = "plain", each = "word", text = "{word}", position = { x = 0.5, y = 0.227 }, style = { font = "Plus Jakarta Sans", size = 0.05, weight = 700, color = "{ink}", tracking = -0.045, uppercase = false }, motion = "word_in" },
+]
+
+[templates.card_click]
+span = 0.10
+sound = { ref = "kit:click", gain_db = -15.0 }
+
+[[triggers]]
+on = "phrase"
+template = "face_line"
+
+[[triggers]]
+on = "keyword"
+words = "emphasis"
+template = "face_accent"
+min_word = 0.15
+limit = "phrase"
+
+[[triggers]]
+on = "keyword"
+words = "emphasis"
+template = "grey_card"
+min_word = 0.25
+min_gap = 3.4
+end_before = 2.2
+limit = "phrase"
+
+[[triggers]]
+# Keep the same card selection after each cue's offset.
+on = "keyword"
+words = "emphasis"
+template = "card_click"
+min_word = 0.25
+min_gap = 3.4
+end_before = 2.03
+limit = "phrase"
+offset = 0.17
+
+[[triggers]]
+on = "keyword"
+words = "emphasis"
+template = "card_click"
+min_word = 0.25
+min_gap = 3.4
+end_before = 1.96
+limit = "phrase"
+offset = 0.24

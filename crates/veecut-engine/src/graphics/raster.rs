@@ -110,18 +110,39 @@ pub(super) fn rounded(pix: &mut Pixmap, rect: Rect, radius: f32, color: Color) {
     }
 }
 
-fn shape(fonts: &mut FontSystem, spec: &Spec, size: f32, width: f32) -> Buffer {
-    let mut b = Buffer::new(fonts, Metrics::new(size, size * 1.25));
-    b.set_size(Some(width.max(1.0)), None);
-    // Words stay whole; `render` shrinks the text until the widest word fits.
-    b.set_wrap(Wrap::Word);
-    // cosmic-text requires an exact weight for named families, even for static faces.
-    let weight = fonts
+fn font_weight(fonts: &mut FontSystem, spec: &Spec) -> u16 {
+    // Named static faces need an exact match in cosmic-text. Variable faces can use
+    // any weight within their axis range instead of snapping to the default instance.
+    let Some((id, weight)) = fonts
         .db()
         .faces()
         .filter(|f| f.families.iter().any(|(name, _)| name == &spec.font))
         .min_by_key(|f| f.weight.0.abs_diff(spec.weight))
-        .map_or(spec.weight, |f| f.weight.0);
+        .map(|f| (f.id, f.weight))
+    else {
+        return spec.weight;
+    };
+    if weight.0 != spec.weight
+        && fonts.get_font(id, weight).is_some_and(|font| {
+            font.as_swash()
+                .variations()
+                .find_by_tag(u32::from_be_bytes(*b"wght"))
+                .is_some_and(|axis| {
+                    (axis.min_value()..=axis.max_value()).contains(&f32::from(spec.weight))
+                })
+        })
+    {
+        spec.weight
+    } else {
+        weight.0
+    }
+}
+
+fn shape(fonts: &mut FontSystem, spec: &Spec, size: f32, width: f32, weight: u16) -> Buffer {
+    let mut b = Buffer::new(fonts, Metrics::new(size, size * 1.25));
+    b.set_size(Some(width.max(1.0)), None);
+    // Words stay whole; `render` shrinks the text until the widest word fits.
+    b.set_wrap(Wrap::Word);
     let mut attrs = Attrs::new()
         .family(Family::Name(&spec.font))
         .style(if spec.font == "Playfair Display" {
@@ -165,8 +186,9 @@ fn shape(fonts: &mut FontSystem, spec: &Spec, size: f32, width: f32) -> Buffer {
 /// Cache shaping independently of the colors or hidden words in a rendered layer.
 pub(super) fn layout(fonts: &mut FontSystem, spec: &Spec) -> Layout {
     let mut size = spec.size.max(1.0);
+    let weight = font_weight(fonts, spec);
     let mut padding = size * 0.38 + size * spec.stroke.clamp(0.0, 0.5);
-    let mut b = shape(fonts, spec, size, spec.width - 2.0 * padding);
+    let mut b = shape(fonts, spec, size, spec.width - 2.0 * padding, weight);
     // Fit whole text, never crop it or split a word. Preset line limits include explicit newlines.
     // ponytail: a single unbreakable string wider than ~35 box widths still overflows after the
     // last step; add a glyph-wrap fallback if such text ever shows up.
@@ -185,7 +207,7 @@ pub(super) fn layout(fonts: &mut FontSystem, spec: &Spec) -> Layout {
         }
         size *= 0.88;
         padding = size * (0.38 + spec.stroke.clamp(0.0, 0.5));
-        b = shape(fonts, spec, size, spec.width - 2.0 * padding);
+        b = shape(fonts, spec, size, spec.width - 2.0 * padding, weight);
     }
     let text_width = b.layout_runs().map(|r| r.line_w).fold(1.0_f32, f32::max);
     // Re-layout at the measured width so cards hug text and alignment remains real.
@@ -573,6 +595,7 @@ mod tests {
             "Playfair Display",
             "Bodoni Moda",
             "Montserrat",
+            "Kaushan Script",
         ] {
             let spec = Spec {
                 spans: vec![Span::new("Story".into(), Color::WHITE)],
@@ -593,7 +616,8 @@ mod tests {
                 reveal: false,
                 ink: false,
             };
-            let buffer = shape(&mut graphics.fonts, &spec, 60.0, 800.0);
+            let weight = font_weight(&mut graphics.fonts, &spec);
+            let buffer = shape(&mut graphics.fonts, &spec, 60.0, 800.0, weight);
             for glyph in buffer.layout_runs().flat_map(|run| run.glyphs) {
                 let face = graphics.fonts.db().face(glyph.font_id).unwrap();
                 assert!(

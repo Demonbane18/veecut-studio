@@ -25,11 +25,11 @@ fn safe_areas_reserve_phone_controls() {
 }
 
 #[test]
-fn bundled_faces_are_static_true_type() {
+fn bundled_faces_are_true_type() {
+    // Variable faces are allowed since raster applies the requested weight on the wght axis
+    // (covered by the variable-weight regression); every bundled face must still be TrueType.
     for bytes in FONTS {
         assert_eq!(&bytes[..4], &[0, 1, 0, 0]);
-        let tables = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
-        assert!(!(0..tables).any(|i| &bytes[12 + i * 16..16 + i * 16] == b"fvar"));
     }
 }
 
@@ -195,6 +195,28 @@ fn text_weight_selects_a_different_bundled_face() {
     let black = draw_single_text(&mut graphics, &project, &item, 0.0);
     assert!(ink_size(&bold).0 > 0 && ink_size(&black).0 > 0);
     assert_ne!(bold.as_raw(), black.as_raw());
+}
+
+#[test]
+fn text_weight_uses_the_bundled_variable_font_axis() {
+    let mut graphics = Graphics::new();
+    let project = Project::new("variable-weight", VideoKind::Explainer, Canvas::landscape());
+    let mut item = sample(TextPreset::Plain, "Heavy");
+    let mut coverage = |weight| {
+        let ItemBody::Text(text) = &mut item.body else {
+            unreachable!()
+        };
+        text.style.font = Some("Plus Jakarta Sans".into());
+        text.style.weight = Some(weight);
+        draw_single_text(&mut graphics, &project, &item, 0.0)
+            .pixels()
+            .map(|p| u64::from(p[3]))
+            .sum::<u64>()
+    };
+    let regular = coverage(400);
+    let bold = coverage(700);
+    let extra_bold = coverage(800);
+    assert!(regular > 0 && bold > regular && extra_bold > bold);
 }
 
 #[test]

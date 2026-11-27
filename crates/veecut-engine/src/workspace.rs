@@ -77,6 +77,17 @@ const LOOK_SKILLS: &[(&str, &[(&str, &str)])] = &[
             ),
         ],
     ),
+    (
+        "veecut-graphite",
+        &[
+            ("SKILL.md", include_str!("../skill/looks/graphite/SKILL.md")),
+            (
+                "veecut.toml",
+                include_str!("../skill/looks/graphite/veecut.toml"),
+            ),
+            ("LICENSE", include_str!("../skill/looks/graphite/LICENSE")),
+        ],
+    ),
 ];
 
 const BLOCK_START: &str = "<!-- veecut:start -->";

@@ -1428,17 +1428,22 @@ mod tests {
     }
 
     #[test]
-    fn init_embeds_refreshes_and_protects_both_native_looks() {
+    fn init_embeds_refreshes_and_protects_native_looks() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = Workspace::init(tmp.path()).unwrap();
         for root in ws.skill_dirs() {
             assert!(root.join("veecut/reference/skills.md").is_file());
-            for name in ["veecut-arcade", "veecut-editorial", "veecut-skylight"] {
+            for name in BUILT_IN_SKILLS
+                .iter()
+                .copied()
+                .filter(|&name| name != "veecut")
+            {
                 let pack = crate::look::load(&root.join(name)).unwrap();
                 assert_eq!(pack.schema, 2);
                 assert!(!pack.kinds.is_empty());
                 assert!(root.join(name).join("SKILL.md").is_file());
             }
+            assert!(root.join("veecut-graphite/LICENSE").is_file());
         }
         let installed = installed_skills(&ws).unwrap();
         for name in BUILT_IN_SKILLS {

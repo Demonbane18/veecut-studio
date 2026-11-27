@@ -42,8 +42,8 @@ my-videos/
   my-sounds/music/, my-sounds/sfx/
   footage/                 found footage from `veecut fetch`, each file with <file>.source.json
   .veecut/find/            the last search (last.json) and its contact sheet (last.png)
-  .veecut/sfx/v2/          the generated sound kit
-  .agents/skills/          built-in skills veecut, veecut-arcade, veecut-editorial and veecut-skylight (copied from the binary)
+  .veecut/sfx/v3/          the generated sound kit
+  .agents/skills/          veecut and the built-in Arcade, Editorial, Skylight and Graphite looks
                            plus catalog, added and own skills
   .claude/skills/          the same skills for Claude Code
   AGENTS.md, CLAUDE.md     tell every agent to use the veecut skill
@@ -118,7 +118,8 @@ Text-track items and captions draw above it. The `mega` preset keeps its special
 it can sit behind a cut-out of the speaker.
 
 - Overlay clips, shapes and non-Mega text accept `motion` (keyed position, scale, rotation, opacity and
-  reveal), ordered `effects` and `blend`. Effects operate on the item's pixels before blending.
+  `reveal`), ordered `effects` and `blend`. Effects operate on the item's pixels before blending.
+  `glow` blooms bright pixels by default; setting `color` blurs the layer's alpha into a tinted halo behind it.
 - A shape is a rectangle, ellipse or line with a fill or stroke. An adjustment layer applies its
   effects to the picture beneath it, in an optional frame. It uses normal blend and only the opacity
   channel of motion as the effect mix. Both belong on Overlay tracks.
@@ -287,7 +288,7 @@ pub fn to_vtt(project: &Project) -> String;
 ```rust
 pub struct Workspace { pub root: PathBuf }
 impl Workspace {
-    pub fn init(root: &Path) -> Result<Workspace>;      // idempotent; rewrites the three built-in skills in both skill roots
+    pub fn init(root: &Path) -> Result<Workspace>;      // idempotent; refreshes built-ins in both skill roots
     pub fn open(start: &Path) -> Result<Workspace>;     // walks up to the folder holding .veecut/
     pub fn inbox(&self) -> PathBuf; pub fn outbox(&self) -> PathBuf; pub fn projects(&self) -> PathBuf;
     pub fn create_project(&self, name: &str, kind: VideoKind, canvas: Canvas) -> Result<(PathBuf, Project)>;
@@ -565,14 +566,17 @@ pub fn used_assets(project: &Project) -> BTreeSet<&str>;
 // that mention copyright, and Archive items with no licence outside Prelinger, are flagged too.
 
 // sfx: a synthesized sound kit and its placement grammar
-pub enum Sound { Click, Tick, PaneClick, Swish, Glitch, Riser, SubTone, SubBoom, Impact, Hit, Outro, Chiptune, Coin, Blip }
+pub enum Sound {
+    Click, Tick, PaneClick, Swish, Glitch, Riser, SubTone, SubBoom, Impact, Hit, Outro,
+    Chiptune, Coin, Blip, TonalPop, Shimmer, ForestNight, HeartThud, BreathIn, BreathOut, TwigSnap,
+}
 impl Sound { pub fn role(self) -> &'static str; }
 /// `transient` = seconds to the hit (the file's loudest sample); `level` = loudest 50 ms, K-weighted, LUFS scale.
 pub struct KitSound { pub name: String, pub sound: Sound, pub path: PathBuf, pub transient: f64, pub duration: f64, pub level: f32 }
 pub fn kit_dir(ws: &Workspace) -> PathBuf;   // <ws>/.veecut/sfx/v{KIT_VERSION}/
-pub fn kit(ws: &Workspace) -> Result<Vec<KitSound>>;   // 17 deterministic 48 kHz mono WAVs (click-1..4 and one of each other sound); missing files written
+pub fn kit(ws: &Workspace) -> Result<Vec<KitSound>>;   // 24 deterministic 48 kHz mono WAVs (four clicks and one per other sound); missing files written
 pub fn regenerate(ws: &Workspace) -> Result<Vec<KitSound>>;   // writes every file again
-// KIT_VERSION = 2 (folder vN), PEAK_DB = -3 dBFS sample peak, LAG = 0.008 s, DEFAULT_VOICE_LUFS = -20.
+// KIT_VERSION = 3 (folder vN), PEAK_DB = -3 dBFS sample peak, LAG = 0.008 s, DEFAULT_VOICE_LUFS = -20.
 // The synthesized samples and levels are made once per process (LazyLock), so repeated kit() calls
 // only write files that are missing.
 pub struct Cue { pub at: f64 /* the picture change it belongs to */, pub sound: Sound }
@@ -580,8 +584,8 @@ pub struct Cue { pub at: f64 /* the picture change it belongs to */, pub sound: 
 /// lands LAG after its cue (heads before 0 are trimmed, tails stop at the main track's end), clicks
 /// closer than a frame merge, the four click variants rotate, and each sound's loudest 50 ms sits a
 /// fixed distance under the voice (clicks 4.5 dB, panes 9, swish/glitch/tick 5.5, riser/impact/hit
-/// 1.5, outro 8, sub boom 15, sub tone 18, coin 5.5, blip 6, chiptune 18), capped so a sound's
-/// peak stays under -1 dBFS.
+/// 1.5, outro 8, sub boom 15, sub tone 18, coin 5.5, blip 6, chiptune 18, tonal pop 12,
+/// shimmer/forest night 24, heartbeat 15, breaths 16, twig snap 11), capped at a -1 dBFS sample peak.
 /// Returns the number placed.
 pub fn place(ws: &Workspace, project: &mut Project, project_dir: &Path, cues: &[Cue], voice_lufs: Option<f32>) -> Result<usize>;
 pub fn loudness(path: &Path, range: Option<(f64, f64)>) -> Result<f32>;   // integrated LUFS (ebur128); under 400 ms reads -70
@@ -618,7 +622,7 @@ pub fn check_words(project: &Project, project_dir: &Path, render: &Path, opts: &
 
 Workspace additions: `footage/` (`Workspace::footage()`, downloaded found material, never edited after
 download), `.veecut/find/` (`last.json` and the contact sheet `last.png` of the last search),
-`.veecut/sfx/v2/` (the generated kit). `veecut init` adds `footage/` and `.veecut/find/` to `.gitignore`
+`.veecut/sfx/v3/` (the generated kit). `veecut init` adds `footage/` and `.veecut/find/` to `.gitignore`
 and a commented `PEXELS_API_KEY=` line to the `.env` template.
 
 #### The documentary recipe (`recipes/documentary.rs`)
@@ -838,7 +842,7 @@ archive bytes, or a deterministic folder digest) and `notes`. All three default,
 `skills.lock.json` files still load. Non-GitHub entries use `repo = "local/<first skill name>"`
 and store the digest as `commit`.
 
-`veecut`, `veecut-arcade`, `veecut-editorial` and `veecut-skylight` are `BuiltIn`: noted "Licence: MIT (VeeCut)",
+The core `veecut` skill and the Arcade, Editorial, Skylight and Graphite looks are `BuiltIn`: noted "Licence: MIT (VeeCut)",
 never warned about a missing licence, reserved case-insensitively against imports, `new_skill` and
 lock entries, and never removed. A lock entry with a source is `Added`; one without is `Catalog`,
 which shows GitHub's SPDX licence when known. Any other folder is `Own`. `remove` takes a skill
@@ -866,7 +870,8 @@ Graphics V3 (see CREDITS.md); the code is new.
 - Marker and Meter default to no entrance or exit animation.
 - Press Start 2P (OFL, from upstream Google Fonts) is embedded and preferred over an installed copy.
 - Kit sounds `chiptune` (a seamless 27.4 s loop, 16 bars at 140 BPM), `coin` (0.25 s, 988 to
-  1319 Hz) and `blip` (a 45 ms pip). `KIT_VERSION` is 2, so the kit lives in `.veecut/sfx/v2/`.
+  1319 Hz) and `blip` (a 45 ms pip). Kit v3 adds `tonal_pop` and `shimmer` for Graphite,
+  plus `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap` for Eyeshine.
 
 ## Command line (`veecut`)
 
@@ -1047,11 +1052,11 @@ private checker expectations keep `invalid = true` across rechecks and require l
 `crates/veecut-engine/skill/` holds the agent skill copied into every workspace by
 `veecut init`: `SKILL.md` (router), `workflows/<kind>.md` (one per `VideoKind::slug()`) and
 `reference/{editor-api,notes-and-rules,style-setup,sourcing,sound,skills}.md`. `skills.md` tells
-agents how to turn any skill into a look pack. `skill/looks/arcade/`, `skill/looks/editorial/` and
-`skill/looks/skylight/` (`SKILL.md` and `veecut.toml` each) are installed as `veecut-arcade`,
-`veecut-editorial` and `veecut-skylight`; the Skylight look uses the bundled DM Sans. The
-workspace module embeds all of these with `include_str!` and rewrites them in both skill roots on
-every init. All workflow and reference paths resolve relative to the loaded `SKILL.md` directory
+agents how to turn any skill into a look pack. The workspace embeds `skill/looks/` packs as
+`veecut-arcade`, `veecut-editorial`, `veecut-skylight` and `veecut-graphite` with `include_str!`.
+Archive Cutout and Eyeshine are first-party add-ons in `looks/`, installed separately.
+`veecut init` rewrites the built-ins in both skill roots. All workflow and reference paths resolve
+relative to the loaded `SKILL.md` directory
 (`.agents/skills/veecut/` or `.claude/skills/veecut/`), never the workspace root.
 
 ## Credits
@@ -1061,7 +1066,7 @@ editor ideas from OpenCut (MIT, name and logo excluded), workflow ideas from the
 awesome-claude-video-skills (list CC0; each project under its own license), the documentary
 edit's ideas and measurements from NextPhase Editor V1 (no code, text, tokens or sounds copied),
 and the arcade and editorial looks' timings, sizes and colours from Jad M.H's Arcade Motion
-Graphics and Motion Graphics V3 (no licence, so nothing copied), and the Skylight look's style
-numbers from Final Phase's Skylight skill (MIT; no code, art, sounds or fonts copied). The cut-out
-model is MODNet (Apache-2.0), downloaded on first use; Press Start 2P and DM Sans are OFL from
-upstream Google Fonts.
+Graphics and Motion Graphics V3 (no licence, so nothing copied). Skylight, Graphite, Archive
+Cutout and Eyeshine adapt styles from Final Phase's MIT skills. Bundled fonts such as Press Start
+2P, DM Sans, Plus Jakarta Sans and Kaushan Script come from upstream Google Fonts under the OFL.
+The cut-out model is MODNet (Apache-2.0), downloaded on first use.

@@ -11,5 +11,18 @@
     "path": "looks/archive-cutout",
     "zip_url": "https://github.com/Demonbane18/veecut-studio/releases/download/look-archive-cutout-v1.0.0/archive-cutout.zip",
     "sha256": null
+  },
+  {
+    "name": "eyeshine",
+    "title": "Eyeshine",
+    "kinds": ["explainer"],
+    "genre": "horror",
+    "tags": ["faceless", "narration", "moonlight", "2d"],
+    "version": "1.0.0",
+    "requires": ["motion", "shape", "adjust", "blend", "plain_text", "triggers", "trigger_timing", "slots", "fx.tone", "fx.grain", "fx.blur", "fx.glow"],
+    "preview": "preview.jpg",
+    "path": "looks/eyeshine",
+    "zip_url": "https://github.com/Demonbane18/veecut-studio/releases/download/look-eyeshine-v1.0.0/eyeshine.zip",
+    "sha256": null
   }
 ]

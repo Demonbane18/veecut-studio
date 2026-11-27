@@ -288,7 +288,7 @@ A final render refuses flagged files you have not approved; drafts still render.
 
 ### The sound kit
 
-VeeCut makes its own sound effects in code: four clicks, a tick, a pane click, a swish, a glitch, a riser, a sub tone, a sub boom, an impact, a hit, an outro, a coin, a blip and a 27-second chiptune loop for music beds, written as WAV files to `.veecut/sfx/v2/`. `veecut sfx` lists them with their lengths and roles. The documentary edit places each hit 8 ms after its picture change at a fixed level under your voice (clicks 4.5 dB under). The other recipes play your files from `my-sounds/sfx/` when text lands, and the kit's tick when that folder is empty.
+VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veecut sfx` lists the files, including clicks, film cues, a chiptune loop, Graphite's `tonal_pop` and `shimmer`, and Eyeshine's `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap`. The documentary edit places each hit 8 ms after its picture change at a fixed level under your voice (clicks 4.5 dB under). Other recipes use your files from `my-sounds/sfx/` when text lands, or the kit's tick when that folder is empty.
 
 ### The words check
 
@@ -316,13 +316,14 @@ VeeCut copies and inspects an added skill but never runs the scripts inside it. 
 
 Use `--set KEY=VALUE` to override a style variable and `--slot NAME=VALUE1,VALUE2` to fill an input slot. Repeat the flags for more inputs. For image slots, use project asset IDs, absolute paths, or paths relative to the project folder.
 
-`veecut init` installs three looks:
+`veecut init` installs four looks:
 
 - `veecut-arcade`: pixel blocks on pictures, a pixelate transition on every cut, an HP meter across the whole video, Press Start 2P captions and a chiptune bed, with a coin on each text entrance and a blip on each cut. It also sets the canvas to 9:16.
 - `veecut-editorial`: soft black-and-white pictures on a paper background, Inter reveal captions, a coral `#D97757` accent and marker highlight, a whip on every second cut and a soft sub thump on cuts.
 - `veecut-skylight`: premium 9:16 podcast clips after the free Skylight skill by Final Phase. Lowercase DM Sans captions about 65% down with a pale `#CFE0F5` keyword and no box, a `#2A5CFF` marker band, a 0.17 s focus-in on every cut and a slow push on B-roll. No sounds or music. Use it with `--kind clips` or `--kind podcast`: `veecut edit inbox/podcast.mp4 --kind clips --clips 2 --skill veecut-skylight`.
+- `veecut-graphite`: a 9:16 talking-head look adapted from Final Phase's Graphite. White phrase captions and red script accents give way to grey graph-paper cards timed to marked words. It leaves the camera and music alone.
 
-First-party add-ons are installed separately from [the `looks/` catalog](looks/index.json). For example:
+First-party add-ons are installed separately from [the `looks/` catalog](looks/index.json). Use `veecut skills add veecut:eyeshine` for the moonlit, faceless horror look. For speech-timed paper cutouts:
 
 ```sh
 veecut skills add veecut:archive-cutout

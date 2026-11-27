@@ -1,0 +1,258 @@
+schema = 2
+kinds = ["explainer"]
+aspect = "9:16"
+background = "#05080E"
+
+[pack]
+name = "Eyeshine"
+version = "1.0.0"
+author = "VeeCut"
+license = "MIT"
+genre = "horror"
+tags = ["faceless", "narration", "moonlight", "2d"]
+preview = "preview.jpg"
+requires = ["motion", "shape", "adjust", "blend", "plain_text", "triggers", "trigger_timing", "slots", "fx.tone", "fx.grain", "fx.blur", "fx.glow"]
+credits = "2D adaptation of Eyeshine, copyright 2026 Final Phase (MIT)."
+
+[vars]
+yellow = "#F4EC1C"
+eye = "#E8F4FF"
+
+[slots.title]
+kind = "text"
+hint = "Optional story title for the last shot"
+
+[captions]
+mode = "off"
+max_words = 5
+max_chars = 30
+
+[clips]
+fit = "cover"
+still_motions = ["glide", "push", "hold", "push"]
+
+[clips.grade]
+look = "cold"
+vignette = 0.22
+
+[sound]
+music = "kit:forest_night"
+music_db = -22.0
+
+[motions.mist_drift]
+keys = [
+  { t = 0, x = -0.04, y = 0.015, opacity = 0.66 },
+  { t = -0.001, x = 0.04, y = -0.012, opacity = 0.84, ease = "in_out" },
+]
+
+[motions.blink]
+keys = [
+  { t = 0, opacity = 0.0 },
+  { t = 0.12 },
+  { t = 1.08 },
+  { t = 1.205, opacity = 0.06, ease = "in" },
+  { t = 1.330, opacity = 0.06 },
+  { t = 1.497, ease = "out" },
+  { t = -0.18 },
+  { t = -0.001, opacity = 0.0, ease = "in" },
+]
+
+[motions.caption_fade]
+keys = [
+  { t = 0, opacity = 0.0 },
+  { t = 0.08 },
+  { t = -0.08 },
+  { t = -0.001, opacity = 0.0 },
+]
+
+[templates.night]
+span = "to_next"
+track = "Night grade and mist"
+
+[[templates.night.layers]]
+type = "adjust"
+effects = [
+  { fx = "tone", color = "#121F35", amount = 0.20 },
+  { fx = "grain", amount = 0.09, size = 0.0012, speed = 24, seed = 9 },
+]
+
+[[templates.night.layers]]
+type = "shape"
+kind = "ellipse"
+frame = [-0.12, 0.52, 1.24, 0.32]
+fill = { gradient = { from = "#A9BBD140", to = "#A9BBD100", radial = true } }
+effects = [{ fx = "blur", amount = 1.0, size = 0.018 }]
+blend = "screen"
+motion = "mist_drift"
+
+[templates.eyes]
+span = 2.20
+track = "Eyes"
+sound = { ref = "kit:sub_boom", gain_db = -17.0 }
+
+[[templates.eyes.layers]]
+type = "shape"
+kind = "ellipse"
+# Readable on a phone: ~17 px pupils at 1080 wide, still small against the frame.
+frame = [0.4655, 0.4664, 0.016, 0.008]
+fill = "{eye}"
+effects = [{ fx = "glow", amount = 0.9, size = 0.012, color = "{eye}" }]
+blend = "screen"
+motion = "blink"
+
+[[templates.eyes.layers]]
+type = "shape"
+kind = "ellipse"
+frame = [0.5165, 0.4654, 0.016, 0.008]
+fill = "{eye}"
+effects = [{ fx = "glow", amount = 0.9, size = 0.012, color = "{eye}" }]
+blend = "screen"
+motion = "blink"
+
+[templates.near]
+span = 2.40
+track = "Eyes"
+
+[[templates.near.layers]]
+type = "shape"
+kind = "ellipse"
+frame = [0.445, 0.448, 0.026, 0.013]
+fill = "{eye}"
+effects = [{ fx = "glow", amount = 0.85, size = 0.018, color = "{eye}" }]
+blend = "screen"
+motion = "blink"
+
+[[templates.near.layers]]
+type = "shape"
+kind = "ellipse"
+frame = [0.525, 0.4455, 0.026, 0.013]
+fill = "{eye}"
+effects = [{ fx = "glow", amount = 0.85, size = 0.018, color = "{eye}" }]
+blend = "screen"
+motion = "blink"
+
+[templates.pulse]
+span = 0.35
+sound = { ref = "kit:heart_thud", gain_db = -17.0 }
+
+[templates.pulse_echo]
+span = 0.35
+sound = { ref = "kit:heart_thud", gain_db = -20.35 }
+
+[templates.inhale]
+span = 1.8
+sound = { ref = "kit:breath_in", gain_db = -21.0 }
+
+[templates.exhale]
+span = 2.4
+sound = { ref = "kit:breath_out", gain_db = -20.0 }
+
+[templates.snap]
+span = 0.3
+sound = { ref = "kit:twig_snap", gain_db = -16.0 }
+
+[templates.caption]
+span = "phrase"
+track = "Story captions"
+
+[[templates.caption.layers]]
+type = "text"
+preset = "plain"
+text = "{phrase}"
+position = { x = 0.50, y = 0.72656 }
+style = { font = "DM Sans", weight = 700, size = 0.028125, color = "{yellow}", uppercase = false }
+effects = [{ fx = "glow", amount = 0.8, size = 0.0045, color = "#000000" }]
+motion = "caption_fade"
+
+[templates.ending]
+span = 1.5
+track = "Ending"
+
+[[templates.ending.layers]]
+type = "shape"
+kind = "rect"
+fill = "#000000"
+
+[[templates.ending.layers]]
+type = "text"
+preset = "plain"
+text = "{title}"
+position = { x = 0.50, y = 0.47 }
+style = { font = "Bebas Neue", weight = 400, size = 0.078125, tracking = 0.05, color = "#F2E2BE", uppercase = true }
+
+[[templates.ending.layers]]
+type = "text"
+preset = "plain"
+text = "Fictional story"
+position = { x = 0.50, y = 0.565 }
+style = { font = "DM Sans", weight = 700, size = 0.021, color = "#D5D8DE" }
+
+[[triggers]]
+on = "start"
+template = "night"
+
+[[triggers]]
+on = "keyword"
+words = ["eyes"]
+template = "eyes"
+offset = -0.10
+end_before = 3.70
+max = 1
+
+[[triggers]]
+on = "keyword"
+words = ["closer", "nearer"]
+template = "near"
+offset = -0.04
+end_before = 6.09
+max = 1
+
+# Put the broken-rule word at the story's midpoint. Schema 2 has no fractional-time trigger.
+[[triggers]]
+on = "keyword"
+words = ["lit"]
+template = "pulse"
+offset = 0.18
+end_before = 2.40
+max = 1
+
+[[triggers]]
+on = "keyword"
+words = ["lit"]
+template = "pulse_echo"
+offset = 0.42
+end_before = 2.16
+max = 1
+
+[[triggers]]
+on = "keyword"
+words = ["closer", "nearer"]
+template = "inhale"
+offset = 0.65
+end_before = 5.40
+max = 1
+
+[[triggers]]
+on = "keyword"
+words = ["closer", "nearer"]
+template = "exhale"
+offset = 2.15
+end_before = 3.90
+max = 1
+
+[[triggers]]
+on = "keyword"
+words = ["snap", "snapped", "crack", "cracked"]
+template = "snap"
+offset = 0.12
+end_before = 1.8
+max = 2
+min_gap = 3.0
+
+[[triggers]]
+on = "phrase"
+template = "caption"
+
+[[triggers]]
+on = "end"
+template = "ending"

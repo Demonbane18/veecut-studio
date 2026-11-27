@@ -18,6 +18,12 @@ Arcade Motion Graphics and Motion Graphics V3 by Jad M.H (NextPhase AI), two fre
 
 Archive Cutout adapts card devices and timing from Papercut (MIT, copyright 2026 Final Phase) and redistributes its 22 synthesized WAVs with the original notice in [`looks/archive-cutout/sounds/LICENSE-Final-Phase.txt`](looks/archive-cutout/sounds/LICENSE-Final-Phase.txt). VeeCut made the grid textures and ships no scripts or reference media from the pack. [Patrick Hand Regular](https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/patrickhand) and [Barlow Condensed SemiBold](https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlowcondensed) are unmodified upstream Google Fonts under SIL OFL 1.1, with their own notices in `looks/archive-cutout/fonts/`.
 
+Graphite (MIT, copyright 2026 Final Phase) is the source for the typography, timing and graph-paper cutaways in `veecut-graphite`. The native look ships with [the original MIT notice](crates/veecut-engine/skill/looks/graphite/LICENSE) and uses VeeCut shapes and synthesized cues. It includes no Graphite scripts, reference media or brand art.
+
+Eyeshine (MIT, copyright 2026 Final Phase) is a Blender horror skill; the `eyeshine` add-on adapts its story rules, moonlit look, glowing eyes, captions and sound design for 2D narration over stills or footage, with the original notice in [`looks/eyeshine/LICENSE`](looks/eyeshine/LICENSE). No upstream scripts, models, fonts or footage are included. Reviewed archives: `graphite-skill.zip`, SHA-256 `49c908329a50d5fcb91a135d35bcc5c81f2a0592523185178f40c32d24e9f76b`, and `eyeshine-skill.zip`, SHA-256 `8d219cfffefcb88809a710f62da5c73239551918f67f7b03c9cc2810a261c392`.
+
+VeeCut synthesizes seven kit sounds in Rust (`tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out`, `twig_snap`) from Graphite's and Eyeshine's code recipes by Final Phase (MIT, copyright 2026 Final Phase). The [original MIT notice](crates/veecut-engine/src/sfx/LICENSE-Final-Phase.txt) is included; no recordings or pack scripts ship.
+
 [Final Phase Lite](https://github.com/Jadouminou/final-phase-lite) by Jadouminou (MIT), reviewed at `bf3114a` on 2026-11-27. Studio's agent panel follows its ideas: a live step feed with a clock and the agent's plan, a warning when the agent goes quiet, circling something on a paused frame to say what to change, a note history that brings back each note's moment and circle, and a cost line per run. VeeCut builds these natively in Rust on its own compositor and Editor API; no Final Phase Lite code or assets are included.
 
 ## Creator add-on skills
@@ -75,12 +81,16 @@ The caption and text fonts in `crates/veecut-engine/assets/fonts/` are under the
 | Poppins | Bold | The Poppins Project Authors |
 | Press Start 2P | Regular | The Press Start 2P Project Authors; Reserved Font Name "Press Start 2P" |
 | DM Sans | Light, Bold | The DM Sans Project Authors |
+| Plus Jakarta Sans | Upright variable | The Plus Jakarta Sans Project Authors |
+| Kaushan Script | Regular | Pablo Impallari and Igino Marini; Reserved Font Name "Kaushan Script" |
 
 The documentary fonts come from their upstream projects, not from any kit. Playfair Display Bold Italic is Google's static release at google/fonts commit `d08233f9c581786e8c834a1f0695a4f27869c119`. Bodoni Moda Bold is a static instance (weight 700, optical size 96, made with fontTools 4.68) of `ofl/bodonimoda` at google/fonts commit `634558fcbd9225a88591dec164f9fdb2716d0bf5`. Montserrat Black is the designer's static TTF from JulietaUla/Montserrat at commit `679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7`.
 
 Press Start 2P, by CodeMan38, is the upstream file from [google/fonts `ofl/pressstart2p`](https://github.com/google/fonts/tree/main/ofl/pressstart2p), TTF SHA-256 `034c77f1f05ec89421e4a63f0e3a4ca1ecf852cc6d2bf611f126f275728e017d`, with its licence in `assets/fonts/PressStart2P/OFL.txt`. It was not taken from any skill pack.
 
 DM Sans Light and Bold are static instances (optical size 14, weights 300 and 700, made with fontTools 4.68) of Google's variable `DMSans[opsz,wght].ttf` at [google/fonts commit `06bfe0d62a98375cb09c942fa18e68bd32cff057`](https://github.com/google/fonts/tree/06bfe0d62a98375cb09c942fa18e68bd32cff057/ofl/dmsans), with its licence in `assets/fonts/DMSans/OFL.txt`. They were not taken from the Skylight pack.
+
+Graphite uses the unmodified [Plus Jakarta Sans variable face](https://github.com/google/fonts/tree/25a276f3bd3151971e8af3d56f43c9f9a168ee07/ofl/plusjakartasans) at weights 700 and 800 and [Kaushan Script Regular](https://github.com/google/fonts/tree/9b91478f6de1e970b829614c356f6491b97f118d/ofl/kaushanscript), both from Google Fonts under SIL OFL 1.1.
 
 ## Face detection model
 

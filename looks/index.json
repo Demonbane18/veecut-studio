@@ -1,0 +1,15 @@
+[
+  {
+    "name": "archive-cutout",
+    "title": "Archive Cutout",
+    "kinds": ["talking_head_short", "clips", "podcast"],
+    "genre": "paper",
+    "tags": ["word-cards", "kinetic", "podcast"],
+    "version": "1.0.0",
+    "requires": ["motion", "shape", "blend", "plain_text", "triggers", "slots"],
+    "preview": "preview.jpg",
+    "path": "looks/archive-cutout",
+    "zip_url": "https://github.com/Demonbane18/veecut-studio/releases/download/look-archive-cutout-v1.0.0/archive-cutout.zip",
+    "sha256": null
+  }
+]

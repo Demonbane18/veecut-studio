@@ -21,3 +21,5 @@ developer-vault/
 *.wav
 *.mp3
 *.aiff
+# Exception: first-party style add-ons ship small licensed sound effects.
+!/looks/*/sounds/*.wav

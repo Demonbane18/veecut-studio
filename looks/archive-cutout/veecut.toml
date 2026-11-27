@@ -1,0 +1,138 @@
+schema = 2
+kinds = ["talking_head_short", "clips", "podcast"]
+aspect = "16:9"
+fonts = ["fonts/PatrickHand/PatrickHand-Regular.ttf", "fonts/BarlowCondensed/BarlowCondensed-SemiBold.ttf"]
+
+[pack]
+name = "Archive Cutout"
+version = "1.0.0"
+author = "VeeCut"
+license = "MIT"
+genre = "paper"
+tags = ["word-cards", "kinetic", "podcast"]
+preview = "preview.jpg"
+requires = ["motion", "shape", "blend", "plain_text", "triggers", "slots"]
+credits = "Card devices, timing and 22 synthesized WAVs from Papercut (MIT, copyright 2026 Final Phase)."
+
+[captions]
+mode = "off"
+
+[vars]
+accent = "#D22836"
+ink = "#0B0B0B"
+paper = "assets/paper.png"
+
+[slots.pictures]
+kind = "images"
+hint = "Stills that show the stressed nouns, in spoken order"
+on_empty = "skip"
+
+[motions.pop]
+keys = [
+  { t = 0, scale = 0.72, opacity = 0.8 },
+  { t = 0.067, scale = 1.12 },
+  { t = 0.133, scale = 0.97 },
+  { t = 0.2, scale = 1 },
+]
+
+[motions.deal]
+canvas_origin = true
+keys = [
+  { t = 0, x = 0.17, y = -0.12, scale = 1.18, rotate = 11, opacity = 0.7 },
+  { t = 0.17, scale = 1, rotate = -2 },
+]
+
+[motions.slide]
+keys = [
+  { t = 0, x = -0.054, reveal = 0 },
+  { t = 0.13, x = 0, reveal = 1 },
+]
+
+[motions.drop]
+keys = [
+  { t = 0, y = -0.038, rotate = -4, opacity = 0.8 },
+  { t = 0.10, rotate = -2 },
+  { t = 0.15, y = -0.012, rotate = -2 },
+  { t = 0.20, rotate = -2 },
+]
+
+[templates.word_card]
+span = "phrase"
+track = "cards"
+sound = { ref = ["sounds/thump.wav", "sounds/pop_2.wav", "sounds/pop_5.wav"], gain_db = -4 }
+
+[[templates.word_card.layers]]
+type = "clip"
+asset = "{paper}"
+motion = { canvas_origin = true, keys = [{ t = 0 }, { t = -0.001, scale = 1.05, ease = "linear" }] }
+
+# The light card holds the word even when there is no picture.
+[[templates.word_card.layers]]
+type = "shape"
+kind = "rect"
+frame = [0.28, 0.18, 0.44, 0.70]
+fill = "#F7F2E9"
+motion = "deal"
+
+[[templates.word_card.layers]]
+type = "clip"
+asset = "{pictures}"
+frame = [0.30, 0.22, 0.40, 0.41]
+fit = "cover"
+grade = { look = "mono" }
+blend = "multiply"
+motion = "deal"
+
+[[templates.word_card.layers]]
+type = "text"
+preset = "plain"
+text = "{word}"
+each = "word"
+position = { x = 0.5, y = 0.754 }
+style = { font = "Barlow Condensed", weight = 600, size = 0.18, color = "{ink}", tracking = -0.035 }
+motion = "pop"
+
+[templates.keyword_stamp]
+span = "phrase"
+track = "stamps"
+
+[[templates.keyword_stamp.layers]]
+type = "shape"
+kind = "rect"
+frame = [0.31, 0.047, 0.38, 0.103]
+fill = "#F7F2E9"
+end = 0.48
+motion = "drop"
+
+[[templates.keyword_stamp.layers]]
+type = "text"
+preset = "plain"
+text = "{word}"
+position = { x = 0.5, y = 0.0985 }
+style = { font = "Patrick Hand", size = 0.06, color = "{accent}", uppercase = true }
+end = 0.48
+motion = "drop"
+
+[[templates.keyword_stamp.layers]]
+type = "shape"
+kind = "line"
+frame = [0.38, 0.136, 0.24, 0.008]
+stroke = { color = "{accent}", width = 0.003 }
+end = 0.48
+motion = "slide"
+
+[[triggers]]
+on = "keyword"
+words = "emphasis"
+template = "word_card"
+min_gap = 0.4
+limit = "phrase"
+max = 40
+
+[[triggers]]
+on = "keyword"
+words = "emphasis"
+template = "keyword_stamp"
+min_gap = 0.4
+limit = "phrase"
+max = 40

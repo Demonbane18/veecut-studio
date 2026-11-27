@@ -209,6 +209,12 @@ impl Drop for Playback {
     }
 }
 
+pub(crate) fn paused_frame_time(project: &Project, at: f64) -> f64 {
+    let fps = project.canvas.fps;
+    let last = ((project.duration() * fps - 1e-7).ceil() - 1.0).max(0.0);
+    (at * fps).round().clamp(0.0, last) / fps
+}
+
 fn render_request(
     request: &Request,
     generation: &AtomicU64,
@@ -229,9 +235,7 @@ fn render_request(
     };
     let [width, height] = request.size;
     if !request.play {
-        let at = request
-            .at
-            .min((request.project.duration() - request.project.canvas.frame()).max(0.0));
+        let at = paused_frame_time(&request.project, request.at);
         publish(render::render_frame(
             &request.project,
             &request.dir,

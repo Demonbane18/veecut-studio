@@ -216,6 +216,33 @@ pub fn render_frame(
     )
 }
 
+/// Renders a review frame and returns item bounds in canvas fractions, back to front.
+pub fn render_review_frame(
+    project: &Project,
+    project_dir: &Path,
+    t: f64,
+    width: u32,
+    height: u32,
+) -> Result<(tiny_skia::Pixmap, Vec<(String, crate::project::Rect)>)> {
+    let mut guard = scrub().lock().unwrap_or_else(|e| e.into_inner());
+    let ScrubState { pool, scratch, gfx } = &mut *guard;
+    gfx.load_project_fonts(project, project_dir);
+    gfx.targets = Some(Vec::new());
+    let frame = compose::render_at(
+        project,
+        project_dir,
+        t,
+        width,
+        height,
+        pool,
+        scratch,
+        gfx,
+        &Grade::new(&project.look),
+    );
+    let targets = gfx.targets.take().unwrap_or_default();
+    Ok((frame?, targets))
+}
+
 struct ScrubState {
     pool: DecoderPool,
     scratch: Scratch,

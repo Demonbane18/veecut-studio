@@ -21,11 +21,12 @@ mod agent_panel;
 #[path = "styles_panel.rs"]
 mod styles_panel;
 
+use crate::notes::{Note, State};
 use crate::theme::{WARN, title};
 #[cfg(test)]
 use agent_panel::quiet_for;
-pub(crate) use styles_panel::style_title;
-use styles_panel::{StyleCard, StyleFilter};
+use styles_panel::{ApplyDialog, StyleCard, StyleFilter, StylePreviews};
+pub(crate) use styles_panel::{StyleAction, StyleShot, StyleTrial, style_title};
 
 enum Event {
     Catalog(Result<Option<skills::Catalog>, String>, HashSet<String>),
@@ -54,6 +55,8 @@ struct AgentTranscript {
     /// Time, tokens and cost of the finished run.
     summary: Option<String>,
     log: VecDeque<String>,
+    steps: VecDeque<agent_panel::StepRow>,
+    plan: Option<Vec<agent::PlanItem>>,
 }
 
 impl AgentTranscript {
@@ -74,6 +77,28 @@ impl AgentTranscript {
             }
             agent::Output::Usage(usage) => self.usage = Some(usage),
             agent::Output::Rendering(rendering) => self.rendering = rendering,
+            agent::Output::Step {
+                id,
+                label,
+                detail,
+                start,
+                end,
+                ok,
+                ..
+            } => {
+                agent_panel::record_step(
+                    &mut self.steps,
+                    agent_panel::StepRow {
+                        id,
+                        label,
+                        detail,
+                        start,
+                        end,
+                        ok,
+                    },
+                );
+            }
+            agent::Output::Plan(plan) => self.plan = Some(plan),
         }
     }
 }
@@ -143,6 +168,8 @@ pub(crate) struct Services {
     /// All installed skills; only styles also have a card.
     my_skills: Vec<skills::InstalledSkill>,
     style_cards: HashMap<String, StyleCard>,
+    style_previews: StylePreviews,
+    style_dialog: Option<ApplyDialog>,
     style_query: String,
     style_filter: StyleFilter,
     manage_skills: bool,
@@ -211,6 +238,8 @@ impl Services {
             skills_busy: true,
             my_skills: Vec::new(),
             style_cards: HashMap::new(),
+            style_previews: StylePreviews::default(),
+            style_dialog: None,
             style_query: String::new(),
             style_filter: StyleFilter::ForThisVideo,
             manage_skills: false,
@@ -320,38 +349,56 @@ impl Services {
         line
     }
 
-    pub fn send(
-        &mut self,
-        ws: &Workspace,
-        path: &Path,
-        project: &Project,
-        playhead: f64,
-        selected: &HashSet<String>,
-    ) -> bool {
-        if let Some(reason) = self.send_disabled_reason() {
-            self.notice = Some((reason.into(), false));
-            return false;
-        }
-        let context = self.anchor_agent.then_some((playhead, project.canvas.fps));
-        let items = if self.anchor_agent {
-            agent_panel::selected_items(project, selected)
-        } else {
-            Vec::new()
+    pub fn note_settings(&self) -> Selection {
+        self.picks.get(self.agent)
+    }
+
+    pub fn note_at_playhead(&self) -> bool {
+        self.anchor_agent
+    }
+
+    pub fn note_outcome(&self) -> (State, Option<f64>, Option<String>, bool) {
+        let stopped = self.transcript.stopped;
+        let failed = stopped || self.transcript.failed;
+        (
+            if failed { State::Failed } else { State::Done },
+            self.transcript
+                .usage
+                .as_ref()
+                .and_then(|usage| usage.cost_usd),
+            if failed {
+                self.transcript.result.clone()
+            } else {
+                None
+            },
+            stopped,
+        )
+    }
+
+    pub fn start_note(&mut self, ws: &Workspace, path: &Path, project: &Project, note: &Note) {
+        let selected = note.marker.items.iter().cloned().collect();
+        let mut items = agent_panel::selected_items(project, &selected);
+        items.sort_by_key(|item| note.marker.items.iter().position(|id| id == item.id));
+        let frame_path = note.attachment();
+        let context = note.anchored.then_some((note.marker.at, note.fps));
+        let annotation = agent::NoteAnnotation {
+            region: note.marker.region,
+            frame_path,
         };
-        let prompt = agent::studio_prompt(path, self.prompt.trim(), context, &items);
-        let selection = self.picks.get(self.agent);
+        let prompt =
+            agent::studio_prompt(path, &note.marker.note, context, &items, Some(annotation));
+        let kind = note.agent;
+        let selection = note.model.clone();
         self.transcript = AgentTranscript {
-            note: self.prompt.trim().into(),
-            kind: Some(self.agent),
+            note: note.marker.note.clone(),
+            kind: Some(kind),
             ..Default::default()
         };
-        self.prompt.clear();
         self.agent_busy = true;
         self.agent_started = Some(Instant::now());
         self.last_agent_output = None;
         let stop = agent::Stop::default();
         self.agent_stop = Some(stop.clone());
-        let kind = self.agent;
         let root = ws.root.clone();
         let tx = self.tx.clone();
         thread::spawn(move || {
@@ -376,7 +423,6 @@ impl Services {
             };
             let _ = tx.send(done);
         });
-        true
     }
 
     /// Ends the running agent and its helpers, and returns once they are killed. The worker
@@ -394,9 +440,11 @@ impl Services {
 
     /// Installed skills that carry a valid style, for the New edit picker.
     pub fn look_skills(&self) -> impl Iterator<Item = &skills::InstalledSkill> {
-        self.my_skills
-            .iter()
-            .filter(|skill| self.style_cards.contains_key(&skill.name))
+        self.my_skills.iter().filter(|skill| {
+            self.style_cards
+                .get(&skill.name)
+                .is_some_and(StyleCard::available)
+        })
     }
 
     pub fn open_manage_skills(&mut self) {
@@ -452,7 +500,9 @@ impl Services {
                         ui.strong(style_title(&skill.name))
                             .on_hover_text(&skill.name);
                         ui.small("Style");
-                        if !self.style_cards.contains_key(&skill.name) {
+                        if let Some(card) = self.style_cards.get(&skill.name) {
+                            card.show_unavailable(ui);
+                        } else {
                             ui.colored_label(WARN, "Style could not be loaded. Check for details.");
                         }
                     } else {
@@ -479,7 +529,10 @@ impl Services {
                 ui.add_enabled_ui(!self.skills_busy, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         if project.is_some()
-                            && self.style_cards.contains_key(&skill.name)
+                            && self
+                                .style_cards
+                                .get(&skill.name)
+                                .is_some_and(StyleCard::available)
                             && ui
                                 .button("Apply style")
                                 .on_hover_text("Restyle this project. Undo takes it back.")
@@ -507,6 +560,9 @@ impl Services {
                     ui.small(report);
                 }
             });
+        }
+        if let Some(install) = self.style_catalog_ui(ui, ws) {
+            job = Some(install);
         }
         ui.separator();
         ui.heading("Add a skill");

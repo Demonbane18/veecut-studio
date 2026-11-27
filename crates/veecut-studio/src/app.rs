@@ -27,8 +27,9 @@ use crate::{
     StudioOptions,
     capture::{self, Capture},
     inspector,
+    notes::{self, Draft, Notes, State as NoteState},
     playback::{self, Playback},
-    services::{Services, style_title},
+    services::{Services, StyleAction, StyleShot, StyleTrial, style_title},
     theme,
     timeline::Timeline,
 };
@@ -42,7 +43,7 @@ mod footage_panel;
 pub(crate) const AUTO_REVIEW_AT: f64 = -1.0;
 pub(crate) const AUTO_REVIEW_PREFIX: &str = "Auto-edit review: ";
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Media,
     Text,
@@ -124,6 +125,7 @@ impl Notices {
 }
 
 const AGENT_PROMPT_ID: &str = "agent_top_prompt";
+const NOTE_PROMPT_ID: &str = "agent_side_prompt";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
@@ -153,6 +155,11 @@ enum Command {
     ZoomIn,
     ZoomOut,
     Fit,
+    PreviousCut,
+    NextCut,
+    AddNote,
+    SendNote,
+    LeftTab(Tab),
     Shortcuts,
     Escape,
 }
@@ -235,6 +242,47 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
     ("Zoom out", Command::ZoomOut, &[(CMD, Key::Minus)]),
     ("Fit the timeline", Command::Fit, &[(SHIFT, Key::Z)]),
     (
+        "Previous cut",
+        Command::PreviousCut,
+        &[(PLAIN, Key::ArrowUp)],
+    ),
+    ("Next cut", Command::NextCut, &[(PLAIN, Key::ArrowDown)]),
+    (
+        "Add a note at the playhead",
+        Command::AddNote,
+        &[(PLAIN, Key::M)],
+    ),
+    (
+        "Send note from the prompt",
+        Command::SendNote,
+        &[(CMD, Key::Enter)],
+    ),
+    (
+        "Open Media",
+        Command::LeftTab(Tab::Media),
+        &[(CMD, Key::Num1)],
+    ),
+    (
+        "Open Text",
+        Command::LeftTab(Tab::Text),
+        &[(CMD, Key::Num2)],
+    ),
+    (
+        "Open Captions",
+        Command::LeftTab(Tab::Captions),
+        &[(CMD, Key::Num3)],
+    ),
+    (
+        "Open Styles",
+        Command::LeftTab(Tab::Styles),
+        &[(CMD, Key::Num4)],
+    ),
+    (
+        "Open Audio",
+        Command::LeftTab(Tab::Audio),
+        &[(CMD, Key::Num5)],
+    ),
+    (
         "Keyboard shortcuts",
         Command::Shortcuts,
         &[(PLAIN, Key::Questionmark), (CMD, Key::Slash)],
@@ -296,12 +344,28 @@ struct Document {
     path: PathBuf,
     modified: Option<SystemTime>,
     dirty: Option<Instant>,
+    revision: u64,
     undo: Vec<Project>,
     redo: Vec<Project>,
 }
 impl Document {
     fn dir(&self) -> &Path {
         self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    fn style_shot(&self, epoch: u64, at: f64) -> StyleShot<'_> {
+        StyleShot {
+            project: &self.project,
+            dir: self.dir(),
+            revision: (epoch, self.revision),
+            at,
+        }
+    }
+
+    fn preview_project<'a>(&'a self, trial: Option<&'a StyleTrial>) -> &'a Project {
+        trial
+            .filter(|trial| trial.revision == self.revision)
+            .map_or(&self.project, |trial| &trial.project)
     }
 
     fn apply(&mut self, changes: &[Op]) -> Result<bool> {
@@ -320,6 +384,7 @@ impl Document {
         self.undo.push(before);
         self.redo.clear();
         self.dirty = Some(Instant::now());
+        self.revision += 1;
         Ok(true)
     }
 
@@ -332,6 +397,17 @@ impl Document {
             })
             .collect();
         self.apply(&changes)
+    }
+
+    fn restore_note(&mut self, before: &Project, after: &Project) -> Result<()> {
+        if &self.project != after {
+            anyhow::bail!("The project changed after this note. Undo the newer edits first.");
+        }
+        self.apply(&[Op::Set {
+            path: "/".into(),
+            value: json!(before),
+        }])?;
+        Ok(())
     }
 
     fn undo(&mut self, redo: bool) -> bool {
@@ -350,6 +426,7 @@ impl Document {
             self.redo.push(current);
         }
         self.dirty = Some(Instant::now());
+        self.revision += 1;
         true
     }
 }
@@ -410,6 +487,8 @@ pub(crate) struct Studio {
     timecode: String,
     playback: Playback,
     texture: Option<egui::TextureHandle>,
+    style_trial: Option<StyleTrial>,
+    texture_generation: Option<u64>,
     preview_due: Option<Instant>,
     preview_size: [u32; 2],
     last_poll: Instant,
@@ -417,6 +496,10 @@ pub(crate) struct Studio {
     last_reload_error: Option<String>,
     autosave_failed: bool,
     services: Services,
+    notes: Notes,
+    note_draft: Draft,
+    shown_note: Option<u64>,
+    focus_note: bool,
     export: Export,
     waveforms: HashMap<String, Vec<f32>>,
     wave_pending: HashSet<String>,
@@ -508,6 +591,8 @@ impl Studio {
             timecode: String::new(),
             playback: Playback::new(),
             texture: None,
+            style_trial: None,
+            texture_generation: None,
             preview_due: None,
             preview_size: [270, 480],
             last_poll: Instant::now(),
@@ -515,6 +600,10 @@ impl Studio {
             last_reload_error: None,
             autosave_failed: false,
             services,
+            notes: Notes::default(),
+            note_draft: Draft::default(),
+            shown_note: None,
+            focus_note: false,
             export: Export::default(),
             waveforms: HashMap::new(),
             wave_pending: HashSet::new(),
@@ -639,14 +728,30 @@ impl Studio {
         self.autosave_failed = false;
         self.last_reload_error = None;
         self.playhead = 0.0;
+        self.style_trial = None;
         self.document = Some(Document {
             project,
             modified: mtime(&path),
             path,
             dirty: None,
+            revision: 0,
             undo: Vec::new(),
             redo: Vec::new(),
         });
+        self.notes = match Notes::open(self.document.as_ref().expect("project just opened").dir()) {
+            Ok(notes) => notes,
+            Err(error) => {
+                self.notice(format!("Could not open saved notes: {error:#}"));
+                Notes::unavailable()
+            }
+        };
+        if self.notes.paused {
+            self.right_tab = RightTab::Agent;
+        }
+        self.note_draft = Draft::default();
+        self.shown_note = None;
+        self.focus_note = false;
+        self.texture_generation = None;
         self.preview_due = Some(Instant::now());
         self.queue_waveforms();
         Ok(())
@@ -655,10 +760,18 @@ impl Studio {
     fn invalidate_preview(&mut self) {
         self.playback.stop();
         if let Some(doc) = &self.document {
-            if !playback::matches_canvas(&doc.project.canvas, self.preview_size.map(|n| n as usize))
+            if self
+                .style_trial
+                .as_ref()
+                .is_some_and(|trial| trial.revision != doc.revision)
             {
+                self.style_trial = None;
                 self.texture = None;
-                self.preview_size = playback::preview_size(&doc.project.canvas, 480);
+            }
+            let canvas = &doc.preview_project(self.style_trial.as_ref()).canvas;
+            if !playback::matches_canvas(canvas, self.preview_size.map(|n| n as usize)) {
+                self.texture = None;
+                self.preview_size = playback::preview_size(canvas, 480);
             }
         }
         self.preview_due = Some(Instant::now() + Duration::from_millis(100));
@@ -698,13 +811,66 @@ impl Studio {
         }
     }
 
+    fn configure_style(&mut self, name: String, dir: PathBuf) {
+        let Some(doc) = &self.document else { return };
+        if let Some((name, dir)) = self.services.configure_style(
+            &self.workspace,
+            doc.style_shot(self.epoch, self.playhead),
+            name,
+            dir,
+        ) {
+            self.apply_look(&name, &dir, &look::ApplyInput::default());
+        }
+    }
+
+    fn try_style(&mut self, name: &str, skill: &Path) {
+        let Some(doc) = &self.document else { return };
+        match StyleTrial::new(
+            &self.workspace,
+            &doc.project,
+            doc.dir(),
+            doc.revision,
+            name,
+            skill,
+        ) {
+            Ok(trial) => {
+                self.playhead = self.playhead.min(trial.project.duration());
+                self.style_trial = Some(trial);
+                self.texture = None;
+                self.invalidate_preview();
+            }
+            Err(error) => self.notice(format!("Could not try {name}: {error:#}")),
+        }
+    }
+
+    fn finish_style_trial(&mut self, apply: bool) {
+        if apply && let Err(error) = self.reload_external(false) {
+            self.notice(format!("Could not reload the project: {error:#}"));
+            return;
+        }
+        let Some(trial) = self.style_trial.take() else {
+            return;
+        };
+        if let Some(doc) = &self.document {
+            self.playhead = self.playhead.min(doc.project.duration());
+        }
+        self.texture = None;
+        self.invalidate_preview();
+        if apply {
+            self.apply(trial.changes);
+        }
+    }
+
     /// Applies an installed skill's look as ops, so it is one undo step like any other edit.
-    fn apply_look(&mut self, name: &str, skill_dir: &Path) {
+    fn apply_look(&mut self, name: &str, skill_dir: &Path, input: &look::ApplyInput) {
         let Some(doc) = &self.document else {
             return;
         };
-        match look_ops(&self.workspace, &doc.project, doc.dir(), skill_dir) {
-            Ok(changes) => self.apply(changes),
+        match look_ops(&self.workspace, &doc.project, doc.dir(), skill_dir, input) {
+            Ok(changes) => {
+                self.finish_style_trial(false);
+                self.apply(changes);
+            }
             Err(error) => self.notice(format!("Could not apply {name}: {error:#}")),
         }
     }
@@ -783,6 +949,7 @@ impl Studio {
         doc.undo.push(std::mem::replace(&mut doc.project, next));
         doc.redo.clear();
         doc.dirty = None;
+        doc.revision += 1;
         self.selection.retain(|id| doc.project.find(id).is_some());
         self.playhead = self.playhead.min(doc.project.duration());
         self.invalidate_preview();
@@ -799,12 +966,10 @@ impl Studio {
     }
 
     fn seek(&mut self, at: f64) {
+        self.note_draft.drag = None;
         if let Some(doc) = &self.document {
-            self.playhead = doc
-                .project
-                .canvas
-                .snap(at)
-                .clamp(0.0, doc.project.duration());
+            let project = doc.preview_project(self.style_trial.as_ref());
+            self.playhead = project.canvas.snap(at).clamp(0.0, project.duration());
             self.invalidate_preview();
         }
     }
@@ -816,15 +981,18 @@ impl Studio {
             }
             self.invalidate_preview();
         } else if let Some(doc) = &self.document {
-            if doc.project.duration() <= 0.0 {
+            self.note_draft.drag = None;
+            let project = doc.preview_project(self.style_trial.as_ref());
+            let duration = project.duration();
+            if duration <= 0.0 {
                 return;
             }
-            if self.playhead >= doc.project.duration() {
+            if self.playhead >= duration {
                 self.playhead = 0.0;
             }
             self.preview_due = None;
             self.playback.request(
-                &doc.project,
+                project,
                 doc.dir(),
                 self.playhead,
                 self.preview_size,
@@ -837,6 +1005,7 @@ impl Studio {
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_documentary();
         self.poll_inbox_copy();
+        self.note_draft.poll();
         let reload = self.services.poll();
         if let Some((message, error)) = self.services.notice.take() {
             if error {
@@ -846,9 +1015,11 @@ impl Studio {
             }
         }
         if reload {
-            if let Err(error) = self.reload_external(true) {
-                self.notice(format!("{error:#}"));
-            }
+            let reloaded = self.reload_external(true);
+            self.finish_note(reloaded);
+        }
+        if !self.services.agent_busy {
+            self.dispatch_note();
         }
         while let Ok((epoch, id, result)) = self.wave_rx.try_recv() {
             if epoch == self.epoch {
@@ -887,7 +1058,7 @@ impl Studio {
                     if generation == self.playback.generation() =>
                 {
                     self.playhead = at;
-                    self.playback.stop();
+                    self.invalidate_preview();
                 }
                 playback::Event::Error(generation, error)
                     if generation == self.playback.generation() =>
@@ -910,11 +1081,14 @@ impl Studio {
                 frame.pixels.height() as usize,
             ];
             if frame.generation == self.playback.generation()
-                && self
-                    .document
-                    .as_ref()
-                    .is_some_and(|doc| playback::matches_canvas(&doc.project.canvas, size))
+                && self.document.as_ref().is_some_and(|doc| {
+                    playback::matches_canvas(
+                        &doc.preview_project(self.style_trial.as_ref()).canvas,
+                        size,
+                    )
+                })
             {
+                self.texture_generation = Some(frame.generation);
                 let image = pixmap_image(&frame.pixels);
                 if let Some(texture) = &mut self.texture {
                     texture.set(image, egui::TextureOptions::LINEAR);
@@ -928,7 +1102,7 @@ impl Studio {
             self.playhead = self
                 .document
                 .as_ref()
-                .map(|doc| at.min(doc.project.duration()))
+                .map(|doc| at.min(doc.preview_project(self.style_trial.as_ref()).duration()))
                 .unwrap_or(at);
         }
         if self.last_poll.elapsed() >= Duration::from_millis(500) {
@@ -960,7 +1134,7 @@ impl Studio {
             self.preview_due = None;
             if let Some(doc) = &self.document {
                 self.playback.request(
-                    &doc.project,
+                    doc.preview_project(self.style_trial.as_ref()),
                     doc.dir(),
                     self.playhead,
                     self.preview_size,
@@ -1047,7 +1221,10 @@ impl Studio {
                 let mut send = false;
                 let mut export = false;
                 ui.horizontal(|ui| {
-                    back = ui.button("Projects").clicked();
+                    back = ui
+                        .add_enabled(!self.services.agent_busy, egui::Button::new("Projects"))
+                        .on_disabled_hover_text("Stop the agent or wait for this note to finish.")
+                        .clicked();
                     let Some(doc) = &self.document else { return };
                     ui.allocate_ui_with_layout(
                         egui::vec2(134.0, 0.0),
@@ -1149,8 +1326,12 @@ impl Studio {
                         Ok(()) => {
                             self.playback.stop();
                             self.document = None;
+                            self.style_trial = None;
                             self.preview_due = None;
                             self.texture = None;
+                            self.services.prompt.clear();
+                            self.notes = Notes::default();
+                            self.note_draft = Draft::default();
                             self.refresh_projects();
                             self.inbox = inbox_files(&self.workspace);
                         }
@@ -1269,7 +1450,9 @@ impl Studio {
                                 ui.painter()
                                     .rect_filled(rect, theme::CARD_RADIUS, theme::BG_APP);
                                 match &card.thumbnail {
-                                    Thumbnail::Ready(texture) => paint_texture(ui, rect, texture),
+                                    Thumbnail::Ready(texture) => {
+                                        paint_texture(ui, rect, texture);
+                                    }
                                     state => {
                                         let text = match state {
                                             Thumbnail::Unavailable => "No preview",
@@ -1906,11 +2089,19 @@ impl Studio {
                         }
                         Tab::Styles => {
                             if let Some(doc) = &self.document {
-                                if let Some((name, path)) =
-                                    self.services.styles_tab(ui, &doc.project)
-                                {
-                                    self.apply(inspector::take_draft(ui.ctx()));
-                                    self.apply_look(&name, &path);
+                                match self.services.styles_tab(
+                                    ui,
+                                    &self.workspace,
+                                    doc.style_shot(self.epoch, self.playhead),
+                                ) {
+                                    Some(StyleAction::Apply(name, dir)) => {
+                                        self.apply(inspector::take_draft(ui.ctx()));
+                                        self.configure_style(name, dir);
+                                    }
+                                    Some(StyleAction::Try(name, dir)) => {
+                                        self.try_style(&name, &dir)
+                                    }
+                                    None => {}
                                 }
                             }
                             egui::CollapsingHeader::new("Adjust")
@@ -1966,13 +2157,24 @@ impl Studio {
                                     self.cutout_ui(ui);
                                 }
                                 RightTab::Agent => {
-                                    if self.services.agent_panel(
+                                    if std::mem::take(&mut self.focus_note) {
+                                        ui.memory_mut(|memory| {
+                                            memory.request_focus(egui::Id::new(NOTE_PROMPT_ID))
+                                        });
+                                    }
+                                    let (send, action) = self.services.agent_panel(
                                         ui,
                                         &doc.project,
                                         self.playhead,
                                         &self.selection,
                                         self.export.running,
-                                    ) {
+                                        &self.notes,
+                                        &mut self.note_draft,
+                                    );
+                                    if let Some(action) = action {
+                                        self.note_action(action);
+                                    }
+                                    if send {
                                         self.run_agent(ui.ctx());
                                     }
                                 }
@@ -2059,13 +2261,32 @@ impl Studio {
         egui::CentralPanel::default()
             .frame(panel_frame(ui).fill(theme::BG_APP))
             .show(ui, |ui| {
+                if let Some(trial) = &self.style_trial {
+                    let (apply, cancel) = ui
+                        .horizontal_wrapped(|ui| {
+                            ui.colored_label(
+                                theme::ACCENT,
+                                format!("Trying {}. Apply or Cancel.", trial.title),
+                            );
+                            let apply = ui.add(theme::primary("Apply")).clicked();
+                            (apply, ui.button("Cancel").clicked())
+                        })
+                        .inner;
+                    if apply || cancel {
+                        if apply {
+                            self.apply(inspector::take_draft(&ctx));
+                        }
+                        self.finish_style_trial(apply);
+                    }
+                }
                 let Some(doc) = &self.document else { return };
-                let canvas = &doc.project.canvas;
+                let project = doc.preview_project(self.style_trial.as_ref());
+                let canvas = &project.canvas;
                 let fps = canvas.fps;
-                let duration = doc.project.duration();
+                let duration = project.duration();
                 let available = egui::vec2(
                     ui.available_width(),
-                    (ui.available_height() - 34.0).max(1.0),
+                    (ui.available_height() - 57.0).max(1.0),
                 );
                 let ratio = egui::vec2(canvas.width as f32, canvas.height as f32);
                 let size = ratio * (available.x / ratio.x).min(available.y / ratio.y);
@@ -2081,7 +2302,10 @@ impl Studio {
                     .as_ref()
                     .filter(|texture| playback::matches_canvas(canvas, texture.size()))
                 {
-                    paint_texture(ui, rect, texture);
+                    let picture = paint_texture(ui, rect, texture);
+                    if !self.playback.playing && self.style_trial.is_none() {
+                        self.preview_note(ui, picture);
+                    }
                 } else {
                     let mut placeholder =
                         ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
@@ -2128,15 +2352,27 @@ impl Studio {
                         ui.label("Preparing audio...");
                     }
                 });
+                if !self.playback.playing && self.style_trial.is_none() {
+                    ui.label(
+                        "Drag on the picture to circle what you mean, then say what to change.",
+                    )
+                    .on_hover_ui(|ui| {
+                        ui.label(shortcut_tip(ui.ctx(), Command::AddNote));
+                    });
+                }
             });
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         loop {
             let focused = ctx.memory(|memory| memory.focused());
+            let composer = focused.is_some_and(prompt_widget);
             let typing =
                 focused.is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
-            let in_dialog = self.shortcuts_open || self.export.open || self.close_error.is_some();
+            let in_dialog = self.shortcuts_open
+                || self.export.open
+                || self.close_error.is_some()
+                || self.services.style_dialog_open();
             let open = self.document.is_some();
             let command = ctx.input_mut(|input| {
                 let (index, command) =
@@ -2150,11 +2386,15 @@ impl Studio {
                                 pressed: true,
                                 ..
                             } => {
-                                if focused.is_some() && matches!(key, Key::Enter | Key::Space) {
+                                let command = command_for_key(*key, *modifiers)?;
+                                if focused.is_some()
+                                    && matches!(key, Key::Enter | Key::Space)
+                                    && command != Command::SendNote
+                                {
                                     // Let the focused widget handle keyboard activation.
                                     return None;
                                 }
-                                command_for_key(*key, *modifiers)?
+                                command
                             }
                             _ => return None,
                         };
@@ -2164,12 +2404,17 @@ impl Studio {
                         if !open && !matches!(command, Command::Shortcuts | Command::Escape) {
                             return None;
                         }
+                        if command == Command::SendNote && !composer {
+                            return None;
+                        }
                         if typing
                             && !matches!(
                                 command,
                                 Command::Save
                                     | Command::Export
                                     | Command::FocusAgent
+                                    | Command::SendNote
+                                    | Command::LeftTab(_)
                                     | Command::Escape
                             )
                         {
@@ -2213,6 +2458,17 @@ impl Studio {
                         self.seek(doc.project.duration());
                     }
                 }
+                Command::PreviousCut | Command::NextCut => {
+                    if let Some(doc) = &self.document
+                        && let Some(at) =
+                            adjacent_cut(&doc.project, self.playhead, command == Command::NextCut)
+                    {
+                        self.seek(at);
+                    }
+                }
+                Command::LeftTab(tab) => self.tab = tab,
+                Command::AddNote => self.begin_note(None, ctx),
+                Command::SendNote => self.run_agent(ctx),
                 Command::Split => self.split(None),
                 Command::DeleteBefore => self.split(Some(true)),
                 Command::DeleteAfter => self.split(Some(false)),
@@ -2271,21 +2527,27 @@ impl Studio {
                     }
                 }
                 Command::Escape => {
-                    if self.shortcuts_open {
+                    if self.services.style_dialog_open() {
+                        self.services.close_style_dialog();
+                    } else if self.shortcuts_open {
                         self.shortcuts_open = false;
                     } else if self.export.open {
                         self.export.open = false;
                     } else if self.close_error.is_some() {
                         self.close_error = None;
-                    } else if focused == Some(egui::Id::new(AGENT_PROMPT_ID))
-                        || self.focus_before_prompt.is_some()
-                    {
+                    } else if self.note_draft.drag.take().is_some() {
+                        // Escape cancels the active gesture without discarding the previous note.
+                    } else if composer || self.focus_before_prompt.is_some() {
                         ctx.memory_mut(|memory| {
-                            memory.surrender_focus(egui::Id::new(AGENT_PROMPT_ID));
+                            if let Some(id) = focused {
+                                memory.surrender_focus(id);
+                            }
                             if let Some(Some(id)) = self.focus_before_prompt.take() {
                                 memory.request_focus(id);
                             }
                         });
+                    } else if self.note_draft.at.is_some() {
+                        self.note_draft = Draft::default();
                     } else if !typing {
                         self.selection.clear();
                     }
@@ -2436,25 +2698,324 @@ impl Studio {
         self.apply(changes);
     }
 
-    fn run_agent(&mut self, ctx: &egui::Context) {
-        self.apply(inspector::take_draft(ctx));
-        if let Err(error) = self.save() {
-            self.notice(format!(
-                "Could not save before sending to the agent: {error:#}"
-            ));
+    fn preview_note(&mut self, ui: &egui::Ui, picture: egui::Rect) {
+        if self.texture_generation != Some(self.playback.generation()) || !picture.is_positive() {
+            self.note_draft.drag = None;
             return;
         }
-        if let Some(doc) = &self.document {
-            if self.services.send(
-                &self.workspace,
-                &doc.path,
-                &doc.project,
-                self.playhead,
-                &self.selection,
-            ) {
-                self.right_tab = RightTab::Agent;
+        let response = ui.interact(
+            picture,
+            ui.id().with("mark_preview"),
+            egui::Sense::click_and_drag(),
+        );
+        let (pointer, press, release) = ui.input(|input| {
+            (
+                input.pointer.interact_pos(),
+                input.pointer.primary_pressed(),
+                input.pointer.primary_released(),
+            )
+        });
+        if press && response.contains_pointer() {
+            self.note_draft.drag = pointer;
+        }
+        if let Some(start) = self.note_draft.drag {
+            if let Some(end) = pointer {
+                let region = notes::region(picture, start, end);
+                if release {
+                    self.begin_note(Some(region), ui.ctx());
+                } else {
+                    notes::draw(ui, picture, region, false);
+                }
+            }
+            if release {
+                self.note_draft.drag = None;
+            }
+            return;
+        }
+        let Some(doc) = &self.document else { return };
+        let same_frame = |at: f64| {
+            (at - playback::paused_frame_time(&doc.project, self.playhead)).abs()
+                < 0.5 / doc.project.canvas.fps
+        };
+        if self.note_draft.at.is_some_and(same_frame)
+            && let Some(region) = self.note_draft.region
+        {
+            notes::draw(ui, picture, region, false);
+        } else if let Some(note) = self.shown_note.and_then(|id| self.notes.get(id))
+            && same_frame(note.marker.at)
+            && let Some(region) = note.marker.region
+        {
+            notes::draw(ui, picture, region, true);
+        }
+    }
+
+    fn begin_note(&mut self, region: Option<Rect>, ctx: &egui::Context) {
+        if self.playback.playing {
+            self.toggle_play(ctx);
+        }
+        let Some(doc) = &self.document else { return };
+        let at = playback::paused_frame_time(&doc.project, self.playhead);
+        self.playhead = at;
+        if let Some(region) = region {
+            self.note_draft
+                .start(at, region, &doc.project, doc.dir(), ctx);
+        } else {
+            self.note_draft = Draft::default();
+            self.note_draft.at = Some(at);
+        }
+        self.note_draft.revision = notes::revision(&doc.project);
+        self.shown_note = None;
+        self.right_tab = RightTab::Agent;
+        let focused = ctx.memory(|memory| memory.focused());
+        if !focused.is_some_and(prompt_widget) {
+            self.focus_before_prompt = Some(focused);
+        }
+        self.focus_note = true;
+        ctx.request_repaint();
+    }
+
+    fn run_agent(&mut self, ctx: &egui::Context) {
+        self.apply(inspector::take_draft(ctx));
+        if let Err(error) = self.enqueue_note() {
+            self.notice(format!("Could not send note: {error:#}"));
+        }
+    }
+
+    fn enqueue_note(&mut self) -> Result<()> {
+        let text = self.services.prompt.trim();
+        if text.is_empty() {
+            anyhow::bail!("Tell the agent what to change first.");
+        }
+        if let Some(reason) = self.services.note_disabled_reason(self.services.agent) {
+            anyhow::bail!("{reason}");
+        }
+        let Some(doc) = &self.document else {
+            return Ok(());
+        };
+        let picture = self.note_draft.picture()?;
+        let anchored = self.note_draft.at.is_some() || self.services.note_at_playhead();
+        let at = self
+            .note_draft
+            .at
+            .unwrap_or_else(|| playback::paused_frame_time(&doc.project, self.playhead));
+        let region = self.note_draft.region;
+        let revision = notes::revision(&doc.project);
+        if region.is_some() && self.note_draft.revision != revision {
+            anyhow::bail!(
+                "The picture changed after you circled it. Clear the circle and mark it again."
+            );
+        }
+        let items: Vec<_> = if region.is_some() {
+            self.note_draft.items()
+        } else if anchored {
+            doc.project
+                .tracks
+                .iter()
+                .filter(|track| !track.hidden)
+                .flat_map(|track| &track.items)
+                .filter(|item| self.selection.contains(&item.id))
+                .map(|item| item.id.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let marker = Marker {
+            at,
+            note: text.into(),
+            done: false,
+            region,
+            items,
+        };
+        let id = self.notes.enqueue(
+            doc.dir(),
+            &doc.project,
+            marker,
+            self.note_draft.revision.or(revision),
+            anchored,
+            self.services.agent,
+            self.services.note_settings(),
+            picture,
+            self.note_draft.share,
+        )?;
+        self.services.prompt.clear();
+        self.note_draft = Draft::default();
+        self.shown_note = Some(id);
+        self.right_tab = RightTab::Agent;
+        self.dispatch_note();
+        Ok(())
+    }
+
+    fn dispatch_note(&mut self) {
+        if self.services.agent_busy {
+            return;
+        }
+        let Some(note) = self.notes.next().cloned() else {
+            return;
+        };
+        if let Err(error) = self.try_dispatch_note(&note) {
+            let message = format!("Could not send this note: {error:#}");
+            if let Some(doc) = &self.document
+                && let Err(storage) = self.notes.transition(
+                    doc.dir(),
+                    note.id,
+                    NoteState::Failed,
+                    None,
+                    Some(message.clone()),
+                )
+            {
+                self.notes.paused = true;
+                self.notice(format!("{message}; could not save its state: {storage:#}"));
+            } else {
+                self.notice(message);
             }
         }
+    }
+
+    fn try_dispatch_note(&mut self, note: &notes::Note) -> Result<()> {
+        if let Some(reason) = self.services.note_disabled_reason(note.agent) {
+            anyhow::bail!("{reason}");
+        }
+        self.save()?;
+        let doc = self.document.as_mut().context("no project is open")?;
+        if note.target_missing(&doc.project) {
+            anyhow::bail!(
+                "A target moved or was removed. Review the note before sending it again."
+            );
+        }
+        if note
+            .attachment()
+            .is_some_and(|path| !doc.dir().join(path).is_file())
+        {
+            anyhow::bail!("The shared frame is missing.");
+        }
+        doc.project.save(&note.before(doc.dir()))?;
+        if !doc.project.markers.contains(&note.marker) {
+            let (path, value) = if doc.project.markers.is_empty() {
+                ("/markers", json!([&note.marker]))
+            } else {
+                ("/markers/-", json!(&note.marker))
+            };
+            doc.apply(&[Op::Set {
+                path: path.into(),
+                value,
+            }])?;
+        }
+        self.save()?;
+        let doc = self.document.as_ref().context("no project is open")?;
+        if !doc.project.markers.contains(&note.marker) {
+            anyhow::bail!("The project changed while Studio saved the note.");
+        }
+        self.notes
+            .transition(doc.dir(), note.id, NoteState::Working, None, None)?;
+        self.services
+            .start_note(&self.workspace, &doc.path, &doc.project, note);
+        Ok(())
+    }
+
+    fn finish_note(&mut self, reloaded: Result<()>) {
+        let Some(doc) = &self.document else { return };
+        let Some(note) = self
+            .notes
+            .rows
+            .iter()
+            .find(|note| note.state == NoteState::Working)
+        else {
+            return;
+        };
+        let (mut state, cost, mut message, stopped) = self.services.note_outcome();
+        if stopped {
+            self.notes.paused = true;
+        }
+        if let Err(error) = reloaded.and_then(|()| doc.project.save(&note.after(doc.dir()))) {
+            self.notes.paused = true;
+            state = NoteState::Unknown;
+            message = Some(format!("Could not record the result: {error:#}"));
+        }
+        if let Err(error) = self
+            .notes
+            .transition(doc.dir(), note.id, state, cost, message)
+        {
+            self.notes.paused = true;
+            self.notice(format!("Could not save the note result: {error:#}"));
+        }
+    }
+
+    fn note_action(&mut self, action: notes::Action) {
+        let result = match action {
+            notes::Action::Seek(id) => {
+                if let Some(note) = self.notes.get(id) {
+                    let at = note.marker.at;
+                    let changed = note.revision.is_some_and(|captured| {
+                        self.document
+                            .as_ref()
+                            .and_then(|doc| notes::revision(&doc.project))
+                            .is_some_and(|current| current != captured)
+                    });
+                    self.note_draft = Draft::default();
+                    self.style_trial = None;
+                    self.seek(at);
+                    self.shown_note = Some(id);
+                    self.right_tab = RightTab::Agent;
+                    if changed {
+                        self.post_status(
+                            StatusKind::Warning,
+                            "This note was captured on an earlier edit.",
+                        );
+                    }
+                }
+                Ok(())
+            }
+            notes::Action::Undo(id) => self.undo_note(id),
+            notes::Action::Remove(id) => self
+                .document
+                .as_ref()
+                .map_or(Ok(()), |doc| self.notes.remove(doc.dir(), id)),
+            notes::Action::OpenFrame(id) => {
+                match self
+                    .document
+                    .as_ref()
+                    .zip(self.notes.get(id).and_then(notes::Note::local_frame))
+                {
+                    Some((doc, frame)) => open::that(doc.dir().join(frame))
+                        .context("Could not open the original frame"),
+                    None => Ok(()),
+                }
+            }
+            notes::Action::Resume => {
+                self.notes.paused = false;
+                self.dispatch_note();
+                Ok(())
+            }
+        };
+        if let Err(error) = result {
+            self.notice(format!("{error:#}"));
+        }
+    }
+
+    fn undo_note(&mut self, id: u64) -> Result<()> {
+        if self.services.agent_busy {
+            anyhow::bail!("Wait for the agent to finish before undoing a note.");
+        }
+        self.save()?;
+        let doc = self.document.as_mut().context("no project is open")?;
+        let note = self.notes.get(id).context("note no longer exists")?;
+        if !note.after(doc.dir()).is_file() {
+            anyhow::bail!("This note did not run, so there are no edits to undo.");
+        }
+        let after = Project::load(&note.after(doc.dir()))?;
+        let before = Project::load(&note.before(doc.dir()))?;
+        let cost = note.cost;
+        doc.restore_note(&before, &after)?;
+        self.save()?;
+        let doc = self.document.as_ref().context("no project is open")?;
+        self.notes
+            .transition(doc.dir(), id, NoteState::Undone, cost, None)?;
+        self.selection
+            .retain(|item| doc.project.find(item).is_some());
+        self.playhead = self.playhead.min(doc.project.duration());
+        self.invalidate_preview();
+        self.queue_waveforms();
+        Ok(())
     }
 
     fn open_export(&mut self) {
@@ -2682,12 +3243,16 @@ impl eframe::App for Studio {
                             &mut self.selection,
                             &mut self.playhead,
                             &self.waveforms,
+                            &self.notes,
                         );
                         if self.timeline.clicked_item() {
                             self.right_tab = RightTab::Inspector;
                         }
                         self.apply(changes);
-                        if self.playhead != before {
+                        if let Some(id) = self.timeline.take_clicked_note() {
+                            self.note_action(notes::Action::Seek(id));
+                        } else if self.playhead != before {
+                            self.note_draft.drag = None;
                             self.invalidate_preview();
                         }
                     }
@@ -2704,7 +3269,11 @@ impl eframe::App for Studio {
             &self.workspace,
             self.document.as_ref().map(|doc| &doc.project),
         ) {
-            self.apply_look(&name, &path);
+            self.configure_style(name, path);
+        }
+        let revision = self.document.as_ref().map(|doc| (self.epoch, doc.revision));
+        if let Some((name, path, input)) = self.services.style_dialog(&ctx, revision) {
+            self.apply_look(&name, &path, &input);
         }
         self.shortcut_sheet(&ctx);
         self.export_dialog(&ctx);
@@ -2761,7 +3330,7 @@ impl eframe::App for Studio {
                 }
             });
         }
-        if !ctx.memory(|memory| memory.has_focus(egui::Id::new(AGENT_PROMPT_ID))) {
+        if !self.focus_note && !ctx.memory(|memory| memory.focused().is_some_and(prompt_widget)) {
             self.focus_before_prompt = None;
         }
     }
@@ -2839,18 +3408,46 @@ fn transport_button(ui: &mut egui::Ui, kind: Transport) -> bool {
     response.clicked()
 }
 
-fn paint_texture(ui: &egui::Ui, rect: egui::Rect, texture: &egui::TextureHandle) {
+pub(crate) fn paint_texture(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    texture: &egui::TextureHandle,
+) -> egui::Rect {
     let size = texture.size_vec2();
     let scale = (rect.width() / size.x).min(rect.height() / size.y);
+    let picture = egui::Rect::from_center_size(rect.center(), size * scale);
     ui.painter().image(
         texture.id(),
-        egui::Rect::from_center_size(rect.center(), size * scale),
+        picture,
         egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
         theme::IMAGE_TINT,
     );
+    picture
 }
 
-fn pixmap_image(image: &tiny_skia::Pixmap) -> egui::ColorImage {
+fn prompt_widget(id: egui::Id) -> bool {
+    id == egui::Id::new(AGENT_PROMPT_ID) || id == egui::Id::new(NOTE_PROMPT_ID)
+}
+
+fn adjacent_cut(project: &Project, at: f64, forward: bool) -> Option<f64> {
+    let half_frame = 0.5 / project.canvas.fps;
+    let edges = project
+        .main()
+        .items
+        .iter()
+        .flat_map(|item| [item.start, item.end()]);
+    if forward {
+        edges
+            .filter(|&edge| edge > at + half_frame)
+            .min_by(f64::total_cmp)
+    } else {
+        edges
+            .filter(|&edge| edge < at - half_frame)
+            .max_by(f64::total_cmp)
+    }
+}
+
+pub(crate) fn pixmap_image(image: &tiny_skia::Pixmap) -> egui::ColorImage {
     egui::ColorImage::from_rgba_premultiplied(
         [image.width() as usize, image.height() as usize],
         image.data(),
@@ -2997,20 +3594,20 @@ fn copy_to_inbox(path: &Path, inbox: &Path) -> Result<(PathBuf, InboxKind)> {
 fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
-fn filename(path: &Path) -> String {
+pub(crate) fn filename(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InboxKind {
+pub(crate) enum InboxKind {
     Video,
     Audio,
     Image,
 }
 
-fn inbox_kind(path: &Path) -> Option<InboxKind> {
+pub(crate) fn inbox_kind(path: &Path) -> Option<InboxKind> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
         "mp4" | "mov" | "mkv" | "webm" | "m4v" => Some(InboxKind::Video),
@@ -3021,7 +3618,7 @@ fn inbox_kind(path: &Path) -> Option<InboxKind> {
 }
 
 /// Videos, audio and pictures in inbox/, sorted by name.
-fn inbox_files(workspace: &Workspace) -> Vec<PathBuf> {
+pub(crate) fn inbox_files(workspace: &Workspace) -> Vec<PathBuf> {
     let mut paths: Vec<_> = std::fs::read_dir(workspace.inbox())
         .into_iter()
         .flatten()
@@ -3106,9 +3703,10 @@ fn look_ops(
     project: &Project,
     project_dir: &Path,
     skill_dir: &Path,
+    input: &look::ApplyInput,
 ) -> Result<Vec<Op>> {
     let pack = look::load(skill_dir)?;
-    look::ops_for(ws, project, project_dir, skill_dir, &pack)
+    look::ops_for_with_input(ws, project, project_dir, skill_dir, &pack, input)
 }
 
 #[cfg(test)]
@@ -3125,6 +3723,50 @@ mod tests {
         assert_eq!(command_for_key(Key::Slash, SHIFT), Some(Command::Shortcuts));
         assert_eq!(command_for_key(Key::S, CMD), Some(Command::Save));
         assert_eq!(command_for_key(Key::S, PLAIN), Some(Command::Split));
+    }
+
+    #[test]
+    fn previous_and_next_cut_use_only_main_track_edges() {
+        let mut project = Project::new("Cuts", VideoKind::default(), Canvas::square());
+        let clip = |id, start, duration| {
+            Item::new(
+                id,
+                start,
+                duration,
+                ItemBody::Clip(Clip::new("source", 0.0)),
+            )
+        };
+        project.main_mut().items.push(clip("clip-1", 0.0, 2.0));
+        project.main_mut().items.push(clip("clip-2", 2.0, 2.0));
+        project.tracks[1].items.push(clip("overlay-1", 1.0, 2.0));
+        assert_eq!(adjacent_cut(&project, 1.5, false), Some(0.0));
+        assert_eq!(adjacent_cut(&project, 1.5, true), Some(2.0));
+        assert_eq!(adjacent_cut(&project, 2.0, true), Some(4.0));
+    }
+
+    #[test]
+    fn note_undo_restores_pre_run_edit_without_overwriting_later_edits() {
+        let before = Project::new("Before", VideoKind::default(), Canvas::square());
+        let after = Project::new("After", VideoKind::default(), Canvas::square());
+        let mut doc = Document {
+            project: after.clone(),
+            path: PathBuf::new(),
+            modified: None,
+            dirty: None,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        };
+        doc.apply(&[Op::Set {
+            path: "/name".into(),
+            value: json!("Newer"),
+        }])
+        .unwrap();
+        assert!(doc.restore_note(&before, &after).is_err());
+        assert_eq!(doc.project.name, "Newer");
+        assert!(doc.undo(false));
+        doc.restore_note(&before, &after).unwrap();
+        assert_eq!(doc.project, before);
     }
 
     #[test]
@@ -3210,6 +3852,7 @@ mod tests {
             path: path.clone(),
             modified: mtime(&path),
             dirty: None,
+            revision: 0,
             undo: Vec::new(),
             redo: Vec::new(),
         };
@@ -3287,10 +3930,18 @@ mod tests {
             path: dir.join(PROJECT_FILE),
             modified: None,
             dirty: None,
+            revision: 0,
             undo: Vec::new(),
             redo: Vec::new(),
         };
-        let ops = look_ops(&ws, &doc.project, &dir, &skill).unwrap();
+        let ops = look_ops(
+            &ws,
+            &doc.project,
+            &dir,
+            &skill,
+            &look::ApplyInput::default(),
+        )
+        .unwrap();
         assert!(doc.apply(&ops).unwrap());
         assert!(
             doc.project
@@ -3304,5 +3955,46 @@ mod tests {
         assert_eq!(doc.undo.len(), 1);
         assert!(doc.undo(false));
         assert_eq!(doc.project, before);
+    }
+
+    #[test]
+    fn trying_and_cancelling_a_style_leaves_project_json_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().into(),
+        };
+        let (dir, project) = ws
+            .create_project("trial", VideoKind::TalkingHeadShort, Canvas::vertical())
+            .unwrap();
+        let doc = Document {
+            project,
+            path: dir.join(PROJECT_FILE),
+            modified: None,
+            dirty: None,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        };
+        let bytes = std::fs::read(&doc.path).unwrap();
+        let pack = look::LookPack {
+            schema: 1,
+            aspect: Some("16:9".into()),
+            ..Default::default()
+        };
+        let skill = veecut_engine::skills::new_skill(&ws, "wide", "test look", Some(pack)).unwrap();
+        let mut trial = Some(StyleTrial::new(&ws, &doc.project, &dir, 0, "wide", &skill).unwrap());
+        assert_eq!(
+            doc.preview_project(trial.as_ref()).canvas.aspect_name(),
+            "16:9"
+        );
+        assert_eq!(std::fs::read(&doc.path).unwrap(), bytes);
+
+        drop(trial.take());
+        assert_eq!(
+            doc.preview_project(trial.as_ref()).canvas.aspect_name(),
+            "9:16"
+        );
+        assert_eq!(std::fs::read(&doc.path).unwrap(), bytes);
+        assert!(doc.dirty.is_none() && doc.undo.is_empty());
     }
 }

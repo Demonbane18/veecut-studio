@@ -457,6 +457,8 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 at: *at,
                 note: note.clone(),
                 done: false,
+                region: None,
+                items: Vec::new(),
             });
             Ok(applied(format!("marker at {at:.3}s"), Vec::new()))
         }
@@ -834,6 +836,58 @@ mod tests {
     };
     use crate::render::math::Pose;
 
+    #[test]
+    fn marker_context_is_optional_versioned_and_validated() {
+        let mut project = Project::new("review", VideoKind::default(), Canvas::vertical());
+        apply(
+            &mut project,
+            &Op::AddMarker {
+                at: 0.5,
+                note: "Move it".into(),
+            },
+        )
+        .unwrap();
+        let plain = serde_json::to_value(&project).unwrap();
+        assert_eq!(plain["version"], 1);
+        assert!(plain["markers"][0].get("region").is_none());
+        assert!(plain["markers"][0].get("items").is_none());
+        let set = |path: &str, value| Op::Set {
+            path: path.into(),
+            value,
+        };
+        apply_all(
+            &mut project,
+            &[
+                set(
+                    "/markers/0/region",
+                    serde_json::json!({"x": 0.2, "y": 0.6, "w": 0.4, "h": 0.2}),
+                ),
+                set("/markers/0/items", serde_json::json!(["caption-1"])),
+            ],
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(&project).unwrap()["version"], 3);
+        assert!(
+            apply(
+                &mut project,
+                &set(
+                    "/markers/0/region",
+                    serde_json::json!({"x": 0.9, "y": 0.6, "w": 0.4, "h": 0.2})
+                )
+            )
+            .is_err()
+        );
+        assert!(
+            apply(
+                &mut project,
+                &set("/markers/0/items", serde_json::json!(["", "caption-1"]))
+            )
+            .is_err()
+        );
+        apply(&mut project, &set("/markers", plain["markers"].clone())).unwrap();
+        assert_eq!(serde_json::to_value(&project).unwrap(), plain);
+    }
+
     fn add_shape(id: impl Into<String>, start: f64) -> Op {
         Op::AddItem {
             track: "broll".into(),
@@ -858,7 +912,7 @@ mod tests {
         let input = r#"{"op":"add_item","track":"broll","item":{"id":"rect","type":"shape","kind":"rect","start":0.0,"duration":8.0}}"#;
         let op = parse_ops(input).unwrap().remove(0);
         assert_eq!(apply(&mut p, &op).unwrap().items, ["rect"]);
-        assert_eq!(p.version, crate::project::PROJECT_VERSION);
+        assert_eq!(p.version, 2);
         assert!(matches!(p.item("rect").unwrap().body, ItemBody::Shape(_)));
         assert!(format!("{:#}", apply(&mut p, &op).unwrap_err()).contains("used twice"));
         let op = Op::AddItem {

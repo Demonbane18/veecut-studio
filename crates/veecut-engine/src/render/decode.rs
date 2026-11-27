@@ -321,6 +321,19 @@ impl DecoderPool {
         dest_h: u32,
         dest: &mut Vec<u8>,
     ) -> Result<bool> {
+        self.fill_with_bounds(req, scale, focus, dest_w, dest_h, dest, None)
+    }
+
+    pub(super) fn fill_with_bounds(
+        &mut self,
+        req: &FrameReq,
+        scale: f32,
+        focus: Point,
+        dest_w: u32,
+        dest_h: u32,
+        dest: &mut Vec<u8>,
+        bounds: Option<&std::cell::Cell<Option<Rect>>>,
+    ) -> Result<bool> {
         let key = slot_key(req);
         let idx = if let Some(i) = self.slots.iter().position(|s| s.key == key) {
             self.ensure_frame(i, req)?;
@@ -337,6 +350,24 @@ impl DecoderPool {
             math::zoom_window(req.dec_w as f64, req.dec_h as f64, scale as f64, fx, fy);
         let slot = &self.slots[idx];
         let alpha = slot.alpha || !slot.has_frame;
+        if let Some(bounds) = bounds {
+            let fitted = match slot.map {
+                FocusMap::Cover { .. } => Rect::FULL,
+                FocusMap::Contain {
+                    ox,
+                    oy,
+                    scale,
+                    src_w,
+                    src_h,
+                } => Rect {
+                    x: ((ox - x) / w) as f32,
+                    y: ((oy - y) / h) as f32,
+                    w: (src_w * scale / w) as f32,
+                    h: (src_h * scale / h) as f32,
+                },
+            };
+            bounds.set(slot.has_frame.then_some(fitted));
+        }
         self.blit_zoom(idx, x, y, w, h, dest_w, dest_h, dest)?;
         Ok(alpha)
     }

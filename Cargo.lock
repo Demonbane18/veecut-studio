@@ -5282,6 +5282,7 @@ dependencies = [
  "open",
  "rfd",
  "rodio",
+ "serde",
  "serde_json",
  "tempfile",
  "tiny-skia 0.12.0",

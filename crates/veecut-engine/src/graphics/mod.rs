@@ -82,6 +82,7 @@ pub struct Graphics {
     caption_generation: u64,
     bytes: usize,
     mask: Option<Mask>,
+    pub(crate) targets: Option<Vec<(String, Rect)>>,
 }
 
 impl Graphics {
@@ -129,6 +130,27 @@ impl Graphics {
             caption_generation: 0,
             bytes: 0,
             mask: None,
+            targets: None,
+        }
+    }
+
+    pub(crate) fn record_target(&mut self, item: &Item, frame: Rect, size: (u32, u32)) {
+        if let Some(targets) = &mut self.targets {
+            let l = (frame.x / size.0 as f32).max(0.0);
+            let t = (frame.y / size.1 as f32).max(0.0);
+            let r = ((frame.x + frame.w) / size.0 as f32).min(1.0);
+            let b = ((frame.y + frame.h) / size.1 as f32).min(1.0);
+            if l < r && t < b {
+                targets.push((
+                    item.id.clone(),
+                    Rect {
+                        x: l,
+                        y: t,
+                        w: r - l,
+                        h: b - t,
+                    },
+                ));
+            }
         }
     }
 
@@ -350,16 +372,25 @@ impl Graphics {
                 Some(safe),
                 m.scale,
             );
+            let transform = placed_transform(frame, scale);
+            let painted = self
+                .targets
+                .is_some()
+                .then(|| raster_bounds(layer, transform, (1.0, usize::MAX)))
+                .flatten();
             draw_layer(
                 layer,
                 target,
                 &mut self.mask,
-                placed_transform(frame, scale),
+                transform,
                 m,
                 Anim::None,
                 usize::MAX,
                 None,
             );
+            if let Some(frame) = painted {
+                self.record_target(item, frame, (target.width(), target.height()));
+            }
         }
     }
 
@@ -770,11 +801,24 @@ impl Graphics {
                 let (frame, scale) = placed(layer_size);
                 (frame, scale, item_transform(frame, size, item, m))
             };
+            let transform = placed_transform(frame, scale).post_concat(keyed);
+            let painted = self
+                .targets
+                .is_some()
+                .then(|| {
+                    let reveal = if anim == Anim::Typewriter {
+                        1.0
+                    } else {
+                        m.reveal
+                    };
+                    raster_bounds(layer, transform, (reveal, visible_lines))
+                })
+                .flatten();
             draw_layer(
                 layer,
                 target,
                 &mut self.mask,
-                placed_transform(frame, scale).post_concat(keyed),
+                transform,
                 m,
                 anim,
                 visible_lines,
@@ -792,6 +836,9 @@ impl Graphics {
                     (text.style.accent.unwrap_or(Color::rgb(217, 119, 87)), eased)
                 }),
             );
+            if let Some(frame) = painted {
+                self.record_target(item, frame, size);
+            }
         }
     }
 
@@ -821,6 +868,17 @@ impl Graphics {
         } else {
             f32::INFINITY
         };
+        if self.targets.is_some()
+            && let Some(frame) = transformed_region(
+                Rect {
+                    w: bar.w * m.reveal,
+                    ..bar
+                },
+                keyed,
+            )
+        {
+            self.record_target(item, frame, size);
+        }
         if !text.text.trim().is_empty() {
             let defaults = Preset::for_kind(TextPreset::Meter, safe);
             if let Some(built) = self.text_layer(
@@ -1369,7 +1427,7 @@ fn item_transform(frame: Rect, canvas: (u32, u32), item: &Item, m: Motion) -> Tr
     })
 }
 
-fn transformed_region(frame: Rect, transform: Transform) -> Option<Rect> {
+pub(crate) fn transformed_region(frame: Rect, transform: Transform) -> Option<Rect> {
     if !transform.is_finite() {
         return None;
     }
@@ -1381,6 +1439,48 @@ fn transformed_region(frame: Rect, transform: Transform) -> Option<Rect> {
         w: rect.width(),
         h: rect.height(),
     })
+}
+
+fn raster_bounds(
+    layer: &Layer,
+    transform: Transform,
+    (reveal, lines): (f32, usize),
+) -> Option<Rect> {
+    let width = layer.image.width() as usize;
+    let right = (width as f32 * reveal).ceil() as usize;
+    let bottom = layer
+        .line_bottoms
+        .get(lines.saturating_sub(1))
+        .map_or(layer.image.height() as usize, |y| y.ceil() as usize);
+    let (mut x0, mut y0, mut x1, mut y1) = (right, bottom, 0, 0);
+    for (y, row) in layer
+        .image
+        .data()
+        .chunks_exact(width * 4)
+        .take(bottom)
+        .enumerate()
+    {
+        for (x, px) in row.as_chunks::<4>().0.iter().take(right).enumerate() {
+            if px[3] > 0 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    transformed_region(
+        Rect {
+            x: x0 as f32,
+            y: y0 as f32,
+            w: (x1 - x0) as f32,
+            h: (y1 - y0) as f32,
+        },
+        transform,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

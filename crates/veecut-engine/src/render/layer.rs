@@ -7,6 +7,7 @@ use tiny_skia::{
     SpreadMode, Stroke, StrokeDash, Transform,
 };
 
+use crate::graphics::{Graphics, transformed_region};
 use crate::project::{self, Blend, Fill, Item, Motion, Shape, ShapeKind};
 
 use super::fx;
@@ -182,6 +183,7 @@ pub(super) fn draw_shape(
     wipe: &mut Option<Mask>,
     t: f64,
     fps: f64,
+    gfx: &mut Graphics,
 ) {
     if pose.opacity == 0.0 || pose.reveal == 0.0 {
         return;
@@ -201,6 +203,36 @@ pub(super) fn draw_shape(
     let Some(rect) = Rect::from_xywh(0.0, 0.0, w, h) else {
         return;
     };
+    if gfx.targets.is_some() {
+        let stroke = shape
+            .stroke
+            .filter(|s| s.color.a > 0)
+            .map_or(0.0, |s| s.width * ch as f32);
+        let fill = shape.fill.is_some_and(|fill| match fill {
+            Fill::Color(color) => color.a > 0,
+            Fill::Gradient { from, to, .. } => from.a > 0 || to.a > 0,
+        });
+        let local = if shape.kind == ShapeKind::Line {
+            project::Rect {
+                x: 0.0,
+                y: (h - stroke) * 0.5,
+                w: w * pose.reveal,
+                h: stroke,
+            }
+        } else {
+            project::Rect {
+                x: -stroke * 0.5,
+                y: -stroke * 0.5,
+                w: w * pose.reveal + stroke,
+                h: h + stroke,
+            }
+        };
+        if (stroke > 0.0 || (fill && shape.kind != ShapeKind::Line))
+            && let Some(frame) = transformed_region(local, transform)
+        {
+            gfx.record_target(item, frame, (cw, ch));
+        }
+    }
     let both = shape.kind != ShapeKind::Line && shape.fill.is_some() && shape.stroke.is_some();
     let grouped = item.effects.iter().any(|e| e.amount > 0.0)
         || (both && (item.blend != Blend::Normal || pose.opacity < 1.0));
@@ -389,6 +421,7 @@ pub(super) fn adjust(
     img: &mut RgbaImage,
     t: f64,
     fps: f64,
+    gfx: &mut Graphics,
 ) {
     if mix == 0.0 || !item.effects.iter().any(|e| e.amount > 0.0) {
         return;
@@ -401,6 +434,16 @@ pub(super) fn adjust(
         return;
     }
     let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+    gfx.record_target(
+        item,
+        project::Rect {
+            x: x0 as f32,
+            y: y0 as f32,
+            w: w as f32,
+            h: h as f32,
+        },
+        (cw, ch),
+    );
     prepare(img, w, h);
     let stride = cw as usize * 4;
     let cols = x0 as usize * 4..x1 as usize * 4;

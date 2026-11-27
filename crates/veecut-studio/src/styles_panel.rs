@@ -1,13 +1,24 @@
 use std::{
     cmp::Reverse,
-    path::PathBuf,
+    collections::{HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    thread,
     time::{Duration, SystemTime},
 };
 
-use veecut_engine::project::{CaptionMode, Color, LookPreset};
+use veecut_engine::{
+    ops::{self, Op},
+    project::{AssetKind, CaptionMode, Color, LookPreset},
+    render,
+    workspace::Workspace,
+};
 
-use super::{LookPack, Project, Services, VideoKind, egui, look, skills};
-use crate::theme::{ACCENT, BG_RAISED, CARD_RADIUS, LINE, OK, content_color, primary};
+use super::{LookPack, Project, Services, SkillJob, VideoKind, egui, look, skills};
+use crate::{
+    app::{InboxKind, filename, inbox_files, inbox_kind, paint_texture, pixmap_image},
+    theme::{ACCENT, BG_RAISED, CARD_RADIUS, LINE, OK, WARN, content_color, primary},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StyleFilter {
@@ -75,15 +86,36 @@ pub(super) struct StyleCard {
     colors: Vec<Color>,
     facts: String,
     installed: Option<SystemTime>,
+    pack: Option<Arc<LookPack>>,
+    unavailable: Option<String>,
 }
 
 impl StyleCard {
     pub(super) fn load(skill: &skills::InstalledSkill, lock: &skills::Lock) -> Option<Self> {
-        let pack = look::load(&skill.dir).ok()?;
-        let title = style_title(&skill.name);
-        let facts = facts(&pack);
-        let search = format!("{} {title} {facts} {}", skill.name, skill.description).to_lowercase();
-        let colors = palette(&pack);
+        let (pack, unavailable) = match look::load(&skill.dir) {
+            Ok(pack) => (Some(Arc::new(pack)), None),
+            Err(_) => (
+                None,
+                look::manifest(&skill.dir).ok()??.compatibility_error(),
+            ),
+        };
+        if pack.is_none() && unavailable.is_none() {
+            return None;
+        }
+        let manifest = pack.as_ref().and_then(|pack| pack.pack.as_ref());
+        let title = manifest
+            .and_then(|manifest| manifest.name.clone())
+            .unwrap_or_else(|| style_title(&skill.name));
+        let facts = pack.as_deref().map_or_else(String::new, facts);
+        let genre = manifest
+            .and_then(|manifest| manifest.genre.as_deref())
+            .unwrap_or("");
+        let search = format!(
+            "{} {title} {facts} {genre} {}",
+            skill.name, skill.description
+        )
+        .to_lowercase();
+        let colors = pack.as_deref().map_or_else(Vec::new, palette);
         let installed = lock
             .repos
             .iter()
@@ -95,11 +127,32 @@ impl StyleCard {
         Some(Self {
             title,
             search,
-            kinds: pack.kinds,
+            kinds: pack.as_ref().map_or_else(
+                || {
+                    skills::style_catalog()
+                        .iter()
+                        .find(|entry| entry.name == skill.name)
+                        .map_or_else(Vec::new, |entry| entry.kinds.clone())
+                },
+                |pack| pack.kinds.clone(),
+            ),
             colors,
             facts,
             installed,
+            pack,
+            unavailable,
         })
+    }
+
+    pub(super) fn available(&self) -> bool {
+        self.pack.is_some()
+    }
+
+    pub(super) fn show_unavailable(&self, ui: &mut egui::Ui) {
+        if let Some(reason) = &self.unavailable {
+            ui.colored_label(WARN, "Needs a newer VeeCut")
+                .on_hover_text(reason);
+        }
     }
 
     fn is_new(&self, now: SystemTime) -> bool {
@@ -107,6 +160,257 @@ impl StyleCard {
             .and_then(|installed| now.duration_since(installed).ok())
             .is_some_and(|age| age < NEW_FOR)
     }
+}
+
+pub(crate) enum StyleAction {
+    Apply(String, PathBuf),
+    Try(String, PathBuf),
+}
+
+pub(crate) type ProjectRevision = (u64, u64);
+
+pub(crate) struct StyleShot<'a> {
+    pub project: &'a Project,
+    pub dir: &'a Path,
+    pub revision: ProjectRevision,
+    pub at: f64,
+}
+
+pub(crate) struct StyleTrial {
+    pub title: String,
+    pub revision: u64,
+    pub project: Project,
+    pub changes: Vec<Op>,
+}
+
+impl StyleTrial {
+    pub fn new(
+        ws: &Workspace,
+        project: &Project,
+        dir: &Path,
+        revision: u64,
+        style: &str,
+        skill: &Path,
+    ) -> anyhow::Result<Self> {
+        let pack = look::load(skill)?;
+        let (project, changes) = scratch_style(ws, project, dir, skill, &pack)?;
+        let title = pack
+            .pack
+            .and_then(|manifest| manifest.name)
+            .unwrap_or_else(|| style_title(style));
+        Ok(Self {
+            title,
+            revision,
+            project,
+            changes,
+        })
+    }
+}
+
+fn scratch_style(
+    ws: &Workspace,
+    project: &Project,
+    dir: &Path,
+    skill: &Path,
+    pack: &LookPack,
+) -> anyhow::Result<(Project, Vec<Op>)> {
+    let changes =
+        look::ops_for_with_input(ws, project, dir, skill, pack, &look::ApplyInput::default())?;
+    let mut scratch = project.clone();
+    ops::apply_all(&mut scratch, &changes)?;
+    Ok((scratch, changes))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenderStamp {
+    revision: ProjectRevision,
+    half_second: i64,
+}
+
+impl RenderStamp {
+    fn new(revision: ProjectRevision, at: f64) -> Self {
+        Self {
+            revision,
+            half_second: (at * 2.0).round() as i64,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PreviewKey {
+    style: String,
+    frame: Option<RenderStamp>,
+}
+
+enum PreviewSource {
+    Live {
+        project: Arc<Project>,
+        dir: PathBuf,
+        skill: PathBuf,
+        pack: Arc<LookPack>,
+        at: f64,
+    },
+    Catalog(&'static skills::StyleEntry),
+}
+
+impl PreviewSource {
+    fn image(self, ws: &Workspace) -> Option<egui::ColorImage> {
+        match self {
+            Self::Live {
+                project,
+                dir,
+                skill,
+                pack,
+                at,
+            } => {
+                let (scratch, _) = scratch_style(ws, &project, &dir, &skill, &pack).ok()?;
+                let canvas = &scratch.canvas;
+                let scale = 320.0 / f64::from(canvas.width.max(canvas.height));
+                let side = |n| (f64::from(n) * scale).round().max(1.0) as u32;
+                let frame = render::render_frame(
+                    &scratch,
+                    &dir,
+                    at.min(scratch.duration()),
+                    side(canvas.width),
+                    side(canvas.height),
+                )
+                .ok()?;
+                Some(pixmap_image(&frame))
+            }
+            Self::Catalog(entry) => catalog_image(ws, entry),
+        }
+    }
+}
+
+type PreviewJob = (PreviewKey, PreviewSource);
+type PreviewResult = (PreviewKey, Option<egui::ColorImage>);
+
+struct PreviewWorker {
+    tx: mpsc::Sender<PreviewJob>,
+    rx: mpsc::Receiver<PreviewResult>,
+    busy: bool,
+}
+
+impl PreviewWorker {
+    fn new(ws: &Workspace, ctx: &egui::Context) -> Self {
+        let (tx, jobs) = mpsc::channel::<PreviewJob>();
+        let (results, rx) = mpsc::channel();
+        let ws = ws.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            while let Ok((key, source)) = jobs.recv() {
+                if results.send((key, source.image(&ws))).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self {
+            tx,
+            rx,
+            busy: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct StylePreviews {
+    worker: Option<PreviewWorker>,
+    cache: VecDeque<(PreviewKey, Option<egui::TextureHandle>)>,
+    project: Option<(ProjectRevision, Arc<Project>)>,
+}
+
+impl StylePreviews {
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(worker) = &mut self.worker else {
+            return;
+        };
+        if let Ok((key, image)) = worker.rx.try_recv() {
+            worker.busy = false;
+            let image = image
+                .map(|image| ctx.load_texture(&key.style, image, egui::TextureOptions::LINEAR));
+            // ponytail: recent thumbnails only; use an LRU if revisiting distant times is common.
+            if self.cache.len() == 48 {
+                self.cache.pop_front();
+            }
+            self.cache.push_back((key, image));
+        }
+    }
+
+    fn image(
+        &mut self,
+        ui: &egui::Ui,
+        area: egui::Rect,
+        ws: &Workspace,
+        name: &str,
+        frame: Option<RenderStamp>,
+        source: impl FnOnce(&mut Self) -> PreviewSource,
+    ) -> bool {
+        if ui.is_sizing_pass() || !ui.is_rect_visible(area) {
+            return false;
+        }
+        if let Some((_, image)) = self
+            .cache
+            .iter()
+            .find(|(key, _)| key.style == name && key.frame == frame)
+        {
+            if let Some(image) = image {
+                paint_texture(ui, area, image);
+                return true;
+            }
+            return false;
+        }
+        if self.worker.as_ref().is_some_and(|worker| worker.busy) {
+            return false;
+        }
+        let source = source(self);
+        let worker = self
+            .worker
+            .get_or_insert_with(|| PreviewWorker::new(ws, ui.ctx()));
+        let key = PreviewKey {
+            style: name.into(),
+            frame,
+        };
+        worker.busy = worker.tx.send((key, source)).is_ok();
+        false
+    }
+
+    fn project(&mut self, shot: &StyleShot<'_>) -> Arc<Project> {
+        if let Some((revision, project)) = &self.project
+            && *revision == shot.revision
+        {
+            return Arc::clone(project);
+        }
+        let project = Arc::new(shot.project.clone());
+        self.project = Some((shot.revision, Arc::clone(&project)));
+        project
+    }
+}
+
+fn catalog_image(ws: &Workspace, entry: &skills::StyleEntry) -> Option<egui::ColorImage> {
+    let here = std::env::current_dir().ok();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let path = entry.path.join(&entry.preview);
+    let image = ws
+        .root
+        .ancestors()
+        .chain(here.as_deref().into_iter().flat_map(Path::ancestors))
+        .chain(std::iter::once(source.as_path()))
+        .filter(|root| root.join("looks/index.json").is_file())
+        .find_map(|root| image::open(root.join(&path)).ok())
+        // Keep the bundled catalog card available when Studio runs outside a checkout.
+        .or_else(|| match path.to_str()? {
+            "looks/archive-cutout/preview.jpg" => {
+                image::load_from_memory(include_bytes!("../../../looks/archive-cutout/preview.jpg"))
+                    .ok()
+            }
+            _ => None,
+        })?;
+    let image = image.thumbnail(320, 320).into_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.as_raw(),
+    ))
 }
 
 fn palette(pack: &LookPack) -> Vec<Color> {
@@ -189,12 +493,12 @@ fn facts(pack: &LookPack) -> String {
     }
 }
 
-fn paint_palette(ui: &mut egui::Ui, width: f32, colors: &[Color]) {
+fn paint_palette(ui: &egui::Ui, area: egui::Rect, colors: &[Color]) {
+    let strip = egui::Rect::from_center_size(area.center(), egui::vec2(area.width(), 12.0));
     if colors.is_empty() {
-        ui.weak("No colours set");
+        ui.painter().rect_filled(strip, 0, LINE);
         return;
     }
-    let (strip, _) = ui.allocate_exact_size(egui::vec2(width, 12.0), egui::Sense::hover());
     let segment = strip.width() / colors.len() as f32;
     for (index, color) in colors.iter().enumerate() {
         let left = strip.left() + segment * index as f32;
@@ -210,8 +514,12 @@ impl Services {
     pub fn styles_tab(
         &mut self,
         ui: &mut egui::Ui,
-        project: &Project,
-    ) -> Option<(String, PathBuf)> {
+        ws: &Workspace,
+        shot: StyleShot<'_>,
+    ) -> Option<StyleAction> {
+        let project = shot.project;
+        let has_footage = project.duration() > 0.0;
+        self.style_previews.poll(ui.ctx());
         let applied = project.style.as_ref().map(|style| style.name.as_str());
         if let Some(name) = applied {
             let title = self.style_cards.get(name).map_or_else(
@@ -230,7 +538,10 @@ impl Services {
                     ui.label("Checking installed styles…");
                 });
             } else {
-                ui.label("No styles installed. Add one or open the catalog.");
+                ui.label("No styles installed yet.");
+            }
+            if let Some(job) = self.style_catalog_ui(ui, ws) {
+                self.skill_job(ws, job);
             }
             return None;
         }
@@ -251,7 +562,8 @@ impl Services {
             let Some(card) = self.style_cards.get(&skill.name) else {
                 continue;
             };
-            if !self.style_filter.includes(&card.kinds, project.kind)
+            if ((card.available() || !card.kinds.is_empty())
+                && !self.style_filter.includes(&card.kinds, project.kind))
                 || !query
                     .split_whitespace()
                     .all(|word| card.search.contains(word))
@@ -281,10 +593,12 @@ impl Services {
                 self.style_query.clear();
                 self.style_filter = StyleFilter::All;
             }
-            return None;
         }
         let now = SystemTime::now();
-        let mut apply = None;
+        let mut action = None;
+        let stamp = RenderStamp::new(shot.revision, shot.at);
+        let ready = !self.skills_busy;
+        let previews = &mut self.style_previews;
         for row in matches.chunks(2) {
             ui.columns(2, |columns| {
                 for (ui, (skill, card, is_applied)) in columns.iter_mut().zip(row) {
@@ -301,7 +615,28 @@ impl Services {
                                     .truncate(),
                             )
                             .on_hover_text(&card.title);
-                            paint_palette(ui, width, &card.colors);
+                            let (area, _) = ui
+                                .allocate_exact_size(egui::vec2(width, 54.0), egui::Sense::hover());
+                            let displayed = card.pack.as_ref().is_some_and(|pack| {
+                                has_footage
+                                    && previews.image(
+                                        ui,
+                                        area,
+                                        ws,
+                                        &skill.name,
+                                        Some(stamp),
+                                        |previews| PreviewSource::Live {
+                                            project: previews.project(&shot),
+                                            dir: shot.dir.to_path_buf(),
+                                            skill: skill.dir.clone(),
+                                            pack: Arc::clone(pack),
+                                            at: shot.at,
+                                        },
+                                    )
+                            });
+                            if !displayed {
+                                paint_palette(ui, area, &card.colors);
+                            }
                             ui.add_sized(
                                 [width, 17.0],
                                 egui::Label::new(egui::RichText::new(&card.facts).small())
@@ -316,19 +651,347 @@ impl Services {
                                     ui.colored_label(ACCENT, "New");
                                 }
                             });
-                            if !*is_applied
-                                && ui
-                                    .add_enabled(!self.skills_busy, primary("Apply style"))
-                                    .on_disabled_hover_text("Wait for the skills check to finish.")
-                                    .clicked()
-                            {
-                                apply = Some((skill.name.clone(), skill.dir.clone()));
+                            if card.available() {
+                                ui.horizontal_wrapped(|ui| {
+                                    let label = if *is_applied { "Reapply" } else { "Apply" };
+                                    if ui.add_enabled(ready, primary(label)).clicked() {
+                                        action = Some(StyleAction::Apply(
+                                            skill.name.clone(),
+                                            skill.dir.clone(),
+                                        ));
+                                    }
+                                    if ui.add_enabled(ready, egui::Button::new("Try")).clicked() {
+                                        action = Some(StyleAction::Try(
+                                            skill.name.clone(),
+                                            skill.dir.clone(),
+                                        ));
+                                    }
+                                });
+                            } else {
+                                card.show_unavailable(ui);
                             }
                         });
                 }
             });
         }
-        apply
+        if let Some(job) = self.style_catalog_ui(ui, ws) {
+            self.skill_job(ws, job);
+        }
+        action
+    }
+
+    pub(super) fn style_catalog_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ws: &Workspace,
+    ) -> Option<SkillJob> {
+        self.style_previews.poll(ui.ctx());
+        let mut any = false;
+        let mut install = None;
+        for entry in skills::style_catalog() {
+            if self.my_skills.iter().any(|skill| {
+                skill.has_look
+                    && (skill.name == entry.name
+                        || matches!(&skill.origin, skills::Origin::Catalog(repo)
+                     if repo.strip_prefix("veecut/") == Some(entry.name.as_str())))
+            }) {
+                continue;
+            }
+            if !any {
+                ui.separator();
+                ui.heading("Styles from VeeCut");
+                any = true;
+            }
+            ui.group(|ui| {
+                ui.strong(&entry.title);
+                if !entry.preview.is_empty() {
+                    let (area, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 96.0),
+                        egui::Sense::hover(),
+                    );
+                    self.style_previews
+                        .image(ui, area, ws, &entry.name, None, |_| {
+                            PreviewSource::Catalog(entry)
+                        });
+                }
+                if !entry.genre.is_empty() {
+                    ui.small(style_title(&entry.genre));
+                }
+                if entry.kinds.is_empty() {
+                    ui.small("Any video");
+                } else {
+                    ui.small(
+                        entry
+                            .kinds
+                            .iter()
+                            .map(|kind| kind.label())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                }
+                if entry
+                    .requires
+                    .iter()
+                    .any(|cap| !look::CAPS.contains(&cap.as_str()))
+                {
+                    ui.colored_label(WARN, "Needs a newer VeeCut");
+                } else if ui
+                    .add_enabled(!self.skills_busy, primary("Install"))
+                    .clicked()
+                {
+                    install = Some(SkillJob::Add(format!("veecut:{}", entry.name)));
+                }
+            });
+        }
+        install
+    }
+
+    pub(crate) fn configure_style(
+        &mut self,
+        ws: &Workspace,
+        shot: StyleShot<'_>,
+        name: String,
+        dir: PathBuf,
+    ) -> Option<(String, PathBuf)> {
+        let card = self.style_cards.get(&name)?;
+        let pack = card.pack.as_ref()?;
+        let colors: Vec<_> = pack
+            .vars
+            .iter()
+            .filter_map(|(key, value)| {
+                let c = Color::parse(value).ok()?;
+                Some((key.clone(), [c.r, c.g, c.b, c.a]))
+            })
+            .collect();
+        if colors.is_empty() && pack.slots.is_empty() {
+            return Some((name, dir));
+        }
+        self.style_dialog = Some(ApplyDialog::new(
+            ws,
+            shot,
+            (name, dir),
+            card.title.clone(),
+            &pack.slots,
+            colors,
+        ));
+        None
+    }
+
+    pub(crate) fn style_dialog_open(&self) -> bool {
+        self.style_dialog.is_some()
+    }
+
+    pub(crate) fn close_style_dialog(&mut self) {
+        self.style_dialog = None;
+    }
+
+    pub(crate) fn style_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        revision: Option<ProjectRevision>,
+    ) -> Option<(String, PathBuf, look::ApplyInput)> {
+        let dialog = self.style_dialog.as_mut()?;
+        if revision != Some(dialog.revision) {
+            self.style_dialog = None;
+            return None;
+        }
+        let response = egui::Modal::new(egui::Id::new("apply_style")).show(ctx, |ui| {
+            ui.heading(format!("Apply {}", dialog.title));
+            egui::ScrollArea::vertical()
+                .max_height(360.0)
+                .show(ui, |ui| dialog.edit(ui));
+            ui.horizontal(|ui| {
+                (
+                    ui.add(primary("Apply")).clicked(),
+                    ui.button("Cancel").clicked(),
+                )
+            })
+            .inner
+        });
+        let (apply, cancel) = response.inner;
+        if apply {
+            let dialog = self.style_dialog.take()?;
+            let input = dialog.input();
+            return Some((dialog.style.0, dialog.style.1, input));
+        }
+        if cancel || response.should_close() {
+            self.style_dialog = None;
+        }
+        None
+    }
+}
+
+struct Picture {
+    label: String,
+    value: String,
+}
+
+enum SlotEdit {
+    Pictures { one: bool, selected: Vec<bool> },
+    Text(String),
+    Words(String),
+}
+
+pub(super) struct ApplyDialog {
+    style: (String, PathBuf),
+    revision: ProjectRevision,
+    title: String,
+    colors: Vec<(String, [u8; 4])>,
+    slots: Vec<(String, String, SlotEdit)>,
+    pictures: Vec<Picture>,
+}
+
+impl ApplyDialog {
+    fn new(
+        ws: &Workspace,
+        shot: StyleShot<'_>,
+        style: (String, PathBuf),
+        title: String,
+        slots: &std::collections::BTreeMap<String, look::Slot>,
+        colors: Vec<(String, [u8; 4])>,
+    ) -> Self {
+        let mut pictures = Vec::new();
+        let mut project_count = 0;
+        if slots
+            .values()
+            .any(|slot| matches!(slot.kind, look::SlotKind::Image | look::SlotKind::Images))
+        {
+            let mut project_paths = HashSet::new();
+            for asset in &shot.project.assets {
+                if asset.kind == AssetKind::Image && !asset.id.starts_with("look-asset-") {
+                    if let Ok(path) = shot.dir.join(&asset.path).canonicalize() {
+                        project_paths.insert(path);
+                    }
+                    pictures.push(Picture {
+                        label: filename(&asset.path),
+                        value: asset.id.clone(),
+                    });
+                }
+            }
+            project_count = pictures.len();
+            for path in inbox_files(ws) {
+                if inbox_kind(&path) == Some(InboxKind::Image)
+                    && let Ok(path) = path.canonicalize()
+                    && !project_paths.contains(&path)
+                    && let Some(value) = path.to_str()
+                {
+                    pictures.push(Picture {
+                        label: format!("{} (inbox)", filename(&path)),
+                        value: value.into(),
+                    });
+                }
+            }
+        }
+        let slots = slots
+            .iter()
+            .map(|(name, slot)| {
+                let edit = match slot.kind {
+                    look::SlotKind::Images | look::SlotKind::Image => {
+                        let one = slot.kind == look::SlotKind::Image;
+                        let count = if one {
+                            project_count.min(1)
+                        } else {
+                            project_count
+                        };
+                        SlotEdit::Pictures {
+                            one,
+                            selected: (0..pictures.len()).map(|index| index < count).collect(),
+                        }
+                    }
+                    look::SlotKind::Text => SlotEdit::Text(String::new()),
+                    look::SlotKind::Words => SlotEdit::Words(String::new()),
+                };
+                (name.clone(), slot.hint.clone(), edit)
+            })
+            .collect();
+        Self {
+            style,
+            revision: shot.revision,
+            title,
+            colors,
+            slots,
+            pictures,
+        }
+    }
+
+    fn edit(&mut self, ui: &mut egui::Ui) {
+        for (name, color) in &mut self.colors {
+            ui.push_id(name.as_str(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(style_title(name));
+                    ui.color_edit_button_srgba_unmultiplied(color);
+                });
+            });
+        }
+        for (name, hint, edit) in &mut self.slots {
+            ui.push_id(name.as_str(), |ui| {
+                ui.strong(style_title(name));
+                if !hint.is_empty() {
+                    ui.label(hint.as_str());
+                }
+                match edit {
+                    SlotEdit::Pictures { one, selected } => {
+                        if self.pictures.is_empty() {
+                            ui.weak("No pictures in this project or the inbox.");
+                        }
+                        for (index, picture) in self.pictures.iter().enumerate() {
+                            if ui.checkbox(&mut selected[index], &picture.label).changed()
+                                && *one
+                                && selected[index]
+                            {
+                                selected.fill(false);
+                                selected[index] = true;
+                            }
+                        }
+                    }
+                    SlotEdit::Text(value) => {
+                        ui.text_edit_singleline(value);
+                    }
+                    SlotEdit::Words(value) => {
+                        ui.add(egui::TextEdit::multiline(value).hint_text("One word per line"));
+                    }
+                }
+            });
+        }
+    }
+
+    fn input(&self) -> look::ApplyInput {
+        look::ApplyInput {
+            vars: self
+                .colors
+                .iter()
+                .map(|(name, rgba)| {
+                    let [r, g, b, a] = *rgba;
+                    (name.clone(), Color::rgba(r, g, b, a).into())
+                })
+                .collect(),
+            slots: self
+                .slots
+                .iter()
+                .map(|(name, _, edit)| {
+                    let values = match edit {
+                        SlotEdit::Pictures { selected, .. } => self
+                            .pictures
+                            .iter()
+                            .zip(selected)
+                            .filter(|(_, chosen)| **chosen)
+                            .map(|(picture, _)| picture.value.clone())
+                            .collect(),
+                        SlotEdit::Text(value) => (!value.trim().is_empty())
+                            .then(|| value.clone())
+                            .into_iter()
+                            .collect(),
+                        SlotEdit::Words(value) => value
+                            .lines()
+                            .map(str::trim)
+                            .filter(|word| !word.is_empty())
+                            .map(str::to_owned)
+                            .collect(),
+                    };
+                    (name.clone(), values)
+                })
+                .collect(),
+        }
     }
 }
 
@@ -355,9 +1018,88 @@ mod tests {
             kinds: Vec::new(),
             colors: Vec::new(),
             installed: Some(installed),
+            pack: None,
+            unavailable: None,
         };
         assert!(card.is_new(installed));
         assert!(card.is_new(installed + Duration::from_secs(604_799)));
         assert!(!card.is_new(installed + Duration::from_secs(604_800)));
+    }
+
+    #[test]
+    fn live_cache_separates_styles_revisions_and_half_seconds() {
+        let key = |style: &str, revision, at| PreviewKey {
+            style: style.into(),
+            frame: Some(RenderStamp::new(revision, at)),
+        };
+        let base = key("archive", (1, 3), 2.30);
+        assert_eq!(base, key("archive", (1, 3), 2.74));
+        assert_ne!(base, key("archive", (1, 3), 2.75));
+        assert_ne!(base, key("archive", (1, 4), 2.30));
+        assert_ne!(base, key("archive", (2, 3), 2.30));
+        assert_ne!(base, key("arcade", (1, 3), 2.30));
+    }
+
+    #[test]
+    fn dialog_defaults_to_project_pictures_and_preserves_picker_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().into(),
+        };
+        std::fs::create_dir(ws.inbox()).unwrap();
+        std::fs::write(ws.inbox().join("fresh.jpg"), []).unwrap();
+        let (dir, mut project) = ws
+            .create_project(
+                "picker",
+                VideoKind::Clips,
+                veecut_engine::project::Canvas::vertical(),
+            )
+            .unwrap();
+        for (id, path) in [("asset-z", "z.jpg"), ("asset-a", "a.jpg")] {
+            project.assets.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id,
+                    "path": path,
+                    "kind": "image",
+                }))
+                .unwrap(),
+            );
+        }
+        let slots = [(
+            "pictures".into(),
+            look::Slot {
+                kind: look::SlotKind::Images,
+                hint: String::new(),
+                on_empty: look::OnEmpty::Skip,
+            },
+        )]
+        .into();
+        let mut dialog = ApplyDialog::new(
+            &ws,
+            StyleShot {
+                project: &project,
+                dir: &dir,
+                revision: (1, 0),
+                at: 0.0,
+            },
+            ("style".into(), PathBuf::new()),
+            "Style".into(),
+            &slots,
+            vec![("ink".into(), [0x12, 0x34, 0x56, 0x78])],
+        );
+        assert_eq!(dialog.input().slots["pictures"], ["asset-z", "asset-a"]);
+
+        let SlotEdit::Pictures { selected, .. } = &mut dialog.slots[0].2 else {
+            panic!("expected a picture slot");
+        };
+        selected[0] = false;
+        selected[2] = true;
+        let input = dialog.input();
+        assert_eq!(input.vars["ink"], "#12345678");
+        let inbox = ws.inbox().join("fresh.jpg").canonicalize().unwrap();
+        assert_eq!(
+            input.slots["pictures"],
+            ["asset-a", inbox.to_str().unwrap()]
+        );
     }
 }

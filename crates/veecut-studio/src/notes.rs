@@ -1,0 +1,905 @@
+//! Project-local review notes. Project markers remain the portable editorial record.
+use std::{
+    collections::hash_map::DefaultHasher,
+    fs,
+    hash::Hasher,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, bail};
+use eframe::egui::{self, Pos2};
+use image::RgbaImage;
+use serde::{Deserialize, Serialize};
+use veecut_engine::{
+    agent::{AgentKind, Selection},
+    project::{ItemBody, Marker, Project, Rect},
+    render,
+};
+
+use crate::{playback, theme};
+
+const DIR: &str = ".veecut/notes";
+const LIMIT: usize = 64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum State {
+    Queued,
+    Working,
+    Done,
+    Failed,
+    Undone,
+    Unknown,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Note {
+    pub id: u64,
+    project: String,
+    pub marker: Marker,
+    pub frame: u64,
+    pub fps: f64,
+    pub revision: Option<u64>,
+    pub anchored: bool,
+    pub agent: AgentKind,
+    pub model: Selection,
+    pub state: State,
+    pub cost: Option<f64>,
+    pub message: Option<String>,
+    frame_path: Option<PathBuf>,
+    targets: Vec<(String, f64, f64)>,
+    can_undo: bool,
+    share_frame: bool,
+}
+
+impl Note {
+    pub fn target_missing(&self, project: &Project) -> bool {
+        self.marker
+            .items
+            .iter()
+            .zip(&self.targets)
+            .any(|(id, (track, start, end))| {
+                project.find(id).is_none_or(|(ti, ii)| {
+                    let now = &project.tracks[ti];
+                    let item = &now.items[ii];
+                    now.hidden
+                        || &now.id != track
+                        || (self.marker.region.is_some()
+                            && ((item.start - start).abs() > 1e-7
+                                || (item.end() - end).abs() > 1e-7))
+                })
+            })
+    }
+
+    fn path(&self, suffix: &str) -> PathBuf {
+        Path::new(DIR).join(format!("{}.{suffix}", self.id))
+    }
+
+    pub fn attachment(&self) -> Option<&Path> {
+        self.frame_path.as_deref().filter(|_| self.share_frame)
+    }
+
+    pub fn local_frame(&self) -> Option<&Path> {
+        self.frame_path.as_deref()
+    }
+
+    pub fn before(&self, dir: &Path) -> PathBuf {
+        dir.join(self.path("before.json"))
+    }
+
+    pub fn after(&self, dir: &Path) -> PathBuf {
+        dir.join(self.path("after.json"))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Notes {
+    version: u32,
+    pub rows: Vec<Note>,
+    #[serde(skip)]
+    pub paused: bool,
+    #[serde(skip)]
+    storage_error: bool,
+}
+
+impl Default for Notes {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            rows: Vec::new(),
+            paused: false,
+            storage_error: false,
+        }
+    }
+}
+
+impl Notes {
+    pub fn unavailable() -> Self {
+        Self {
+            storage_error: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn open(dir: &Path) -> Result<Self> {
+        let path = dir.join(DIR).join("index.json");
+        let mut notes: Self = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).context("reading saved notes")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(error).context("reading saved notes"),
+        };
+        if notes.version != 1 {
+            bail!("this version of Studio cannot read the saved notes");
+        }
+        if notes.rows.iter().any(|note| {
+            note.targets.len() != note.marker.items.len()
+                || note
+                    .frame_path
+                    .as_ref()
+                    .is_some_and(|path| *path != note.path("png"))
+        }) {
+            bail!("a saved note has invalid targets or a frame path");
+        }
+        if notes.recover() {
+            notes.save(dir)?;
+        }
+        Ok(notes)
+    }
+
+    fn recover(&mut self) -> bool {
+        let mut changed = false;
+        for note in &mut self.rows {
+            if note.state == State::Working {
+                note.state = State::Unknown;
+                note.message = Some("Studio closed before this run reported its result.".into());
+                changed = true;
+            }
+        }
+        self.paused = self.rows.iter().any(|note| note.state == State::Queued);
+        changed
+    }
+
+    fn save(&self, dir: &Path) -> Result<()> {
+        let root = self.root(dir)?;
+        let tmp = root.join("index.tmp");
+        fs::write(&tmp, serde_json::to_vec(self)?)?;
+        fs::rename(tmp, root.join("index.json")).context("saving note history")
+    }
+
+    fn root(&self, dir: &Path) -> Result<PathBuf> {
+        if self.storage_error {
+            bail!("saved notes could not be read; their files were not changed");
+        }
+        let root = dir.join(DIR);
+        fs::create_dir_all(&root)?;
+        let ignore = root.join(".gitignore");
+        if !ignore.exists() {
+            fs::write(ignore, "*\n")?;
+        }
+        Ok(root)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue(
+        &mut self,
+        dir: &Path,
+        project: &Project,
+        marker: Marker,
+        revision: Option<u64>,
+        anchored: bool,
+        agent: AgentKind,
+        model: Selection,
+        picture: Option<&RgbaImage>,
+        share_frame: bool,
+    ) -> Result<u64> {
+        self.root(dir)?;
+        if self.rows.len() >= LIMIT {
+            bail!("remove an old note before adding another (64 notes maximum)");
+        }
+        let id = (SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros() as u64)
+            .max(self.rows.iter().map(|n| n.id + 1).max().unwrap_or(0));
+        let fps = project.canvas.fps;
+        let targets = marker
+            .items
+            .iter()
+            .map(|id| {
+                let (ti, ii) = project
+                    .find(id)
+                    .with_context(|| format!("target {id} no longer exists"))?;
+                let track = &project.tracks[ti];
+                let item = &track.items[ii];
+                Ok((track.id.clone(), item.start, item.end()))
+            })
+            .collect::<Result<_>>()?;
+        let note = Note {
+            id,
+            project: project.name.clone(),
+            frame: (marker.at * fps).round().max(0.0) as u64,
+            marker,
+            fps,
+            revision,
+            anchored,
+            agent,
+            model,
+            state: State::Queued,
+            cost: None,
+            message: None,
+            frame_path: picture
+                .is_some()
+                .then(|| Path::new(DIR).join(format!("{id}.png"))),
+            share_frame,
+            targets,
+            can_undo: false,
+        };
+        if let Some(picture) = picture {
+            let path = dir.join(note.path("png"));
+            let tmp = dir.join(note.path("tmp.png"));
+            picture.save(&tmp).context("encoding the review frame")?;
+            fs::rename(tmp, path).context("saving the review frame")?;
+        }
+        self.rows.push(note);
+        if let Err(error) = self.save(dir) {
+            if let Some(note) = self.rows.pop() {
+                purge(dir, &note)?;
+            }
+            return Err(error);
+        }
+        Ok(id)
+    }
+
+    pub fn next(&self) -> Option<&Note> {
+        if self.paused || self.rows.iter().any(|note| note.state == State::Working) {
+            return None;
+        }
+        self.rows.iter().find(|note| note.state == State::Queued)
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Note> {
+        self.rows.iter().find(|note| note.id == id)
+    }
+
+    pub fn transition(
+        &mut self,
+        dir: &Path,
+        id: u64,
+        state: State,
+        cost: Option<f64>,
+        message: Option<String>,
+    ) -> Result<()> {
+        let index = self
+            .rows
+            .iter()
+            .position(|note| note.id == id)
+            .context("note no longer exists")?;
+        let next = &mut self.rows[index];
+        if !matches!(
+            (next.state, state),
+            (State::Queued, State::Working | State::Failed)
+                | (State::Working, State::Done | State::Failed | State::Unknown)
+                | (State::Done | State::Failed, State::Undone)
+        ) {
+            bail!("that note cannot change from {:?} to {state:?}", next.state);
+        }
+        let previous_state = std::mem::replace(&mut next.state, state);
+        let previous_cost = std::mem::replace(&mut next.cost, cost);
+        let previous_message = std::mem::replace(&mut next.message, message);
+        let can_undo =
+            previous_state == State::Working && matches!(state, State::Done | State::Failed);
+        let previous_undo = std::mem::replace(&mut next.can_undo, can_undo);
+        if let Err(error) = self.save(dir) {
+            let next = &mut self.rows[index];
+            next.state = previous_state;
+            next.cost = previous_cost;
+            next.message = previous_message;
+            next.can_undo = previous_undo;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, dir: &Path, id: u64) -> Result<()> {
+        let index = self
+            .rows
+            .iter()
+            .position(|note| note.id == id)
+            .context("note no longer exists")?;
+        if self.rows[index].state == State::Working {
+            bail!("stop the agent before removing this note");
+        }
+        purge(dir, &self.rows[index])?;
+        let note = self.rows.remove(index);
+        if let Err(error) = self.save(dir) {
+            self.rows.insert(index, note);
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+fn purge(dir: &Path, note: &Note) -> Result<()> {
+    for suffix in ["png", "before.json", "after.json"] {
+        match fs::remove_file(dir.join(note.path(suffix))) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error).context("removing note files"),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) enum Action {
+    Seek(u64),
+    Undo(u64),
+    Remove(u64),
+    OpenFrame(u64),
+    Resume,
+}
+
+pub(crate) fn ui(ui: &mut egui::Ui, notes: &Notes, project: &Project) -> Option<Action> {
+    if notes.rows.is_empty() {
+        return None;
+    }
+    let mut action = None;
+    ui.heading("Notes");
+    if notes.paused && notes.rows.iter().any(|note| note.state == State::Queued) {
+        ui.label("Queued notes are paused.");
+        if ui.small_button("Send queued notes").clicked() {
+            action = Some(Action::Resume);
+        }
+    }
+    egui::ScrollArea::vertical().id_salt("review_notes").max_height(166.0).show(ui, |ui| {
+        for note in notes.rows.iter().rev() {
+            ui.push_id(note.id, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button(time_label(note.marker.at)).clicked() { action = Some(Action::Seek(note.id)); }
+                    if ui.add(egui::Label::new(&note.marker.note).sense(egui::Sense::click())).clicked() {
+                        action = Some(Action::Seek(note.id));
+                    }
+                });
+                let (state, color) = match note.state {
+                    State::Queued => ("Queued", theme::TEXT_MUTED),
+                    State::Working => ("Working", theme::ACCENT),
+                    State::Done => ("Done", theme::OK),
+                    State::Failed => ("Failed", theme::BAD),
+                    State::Undone => ("Undone", theme::TEXT_MUTED),
+                    State::Unknown => ("Unknown", theme::WARN),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(color, state);
+                    match note.cost {
+                        Some(cost) if note.agent == AgentKind::Claude => ui.weak(format!("${cost:.4} API equivalent")),
+                        Some(0.0) => ui.weak("Free"),
+                        Some(cost) => ui.weak(format!("${cost:.4} reported")),
+                        None => ui.weak("Cost not reported"),
+                    };
+                });
+                if let Some(message) = &note.message { ui.label(message); }
+                if note.target_missing(project) { ui.colored_label(theme::WARN, "A target was moved or removed."); }
+                ui.horizontal_wrapped(|ui| {
+                    if note.local_frame().is_some() && ui.small_button("Open original frame").clicked() {
+                        action = Some(Action::OpenFrame(note.id));
+                    }
+                    if note.can_undo
+                        && ui.small_button("Undo this note").on_hover_text("Restore the project before this run, if no other edits followed.").clicked() {
+                        action = Some(Action::Undo(note.id));
+                    }
+                    if note.state != State::Working && ui.small_button(if note.state == State::Queued { "Cancel" } else { "Remove" }).clicked() {
+                        action = Some(Action::Remove(note.id));
+                    }
+                });
+                ui.separator();
+            });
+        }
+    });
+    action
+}
+
+#[derive(Default)]
+pub(crate) struct Draft {
+    pub at: Option<f64>,
+    pub region: Option<Rect>,
+    pub revision: Option<u64>,
+    pub drag: Option<Pos2>,
+    capture: Option<mpsc::Receiver<Result<Capture>>>,
+    picture: Option<RgbaImage>,
+    candidates: Vec<Candidate>,
+    capture_error: Option<String>,
+    pub share: bool,
+}
+
+struct Capture {
+    picture: RgbaImage,
+    candidates: Vec<Candidate>,
+}
+
+struct Candidate {
+    id: String,
+    label: String,
+    selected: bool,
+}
+
+impl Draft {
+    pub fn start(&mut self, at: f64, r: Rect, project: &Project, dir: &Path, ctx: &egui::Context) {
+        *self = Self {
+            at: Some(at),
+            region: Some(r),
+            ..Self::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        self.capture = Some(rx);
+        let (project, dir, ctx) = (project.clone(), dir.to_owned(), ctx.clone());
+        thread::spawn(move || {
+            let [w, h] = playback::preview_size(&project.canvas, 640);
+            let result =
+                render::render_review_frame(&project, &dir, at, w, h).map(|(frame, bounds)| {
+                    let mut picture = RgbaImage::from_raw(w, h, frame.take())
+                        .expect("compositor dimensions match");
+                    annotate(&mut picture, r);
+                    Capture {
+                        picture,
+                        candidates: rank(&project, r, bounds),
+                    }
+                });
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn poll(&mut self) {
+        let Some(rx) = &self.capture else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("review frame worker stopped"))
+            }
+        };
+        self.capture = None;
+        match result {
+            Ok(capture) => {
+                self.picture = Some(capture.picture);
+                self.candidates = capture.candidates;
+            }
+            Err(error) => {
+                self.capture_error = Some(format!("Could not capture the marked frame: {error:#}"))
+            }
+        }
+    }
+
+    pub fn picture(&self) -> Result<Option<&RgbaImage>> {
+        if self.capture.is_some() {
+            bail!("Wait for the marked frame to finish.");
+        }
+        if let Some(error) = &self.capture_error {
+            bail!("{error}");
+        }
+        Ok(self.picture.as_ref())
+    }
+
+    pub fn items(&self) -> Vec<String> {
+        self.candidates
+            .iter()
+            .filter(|candidate| candidate.selected)
+            .map(|candidate| candidate.id.clone())
+            .collect()
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let Some(at) = self.at else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(format!(
+                "At {}{}",
+                time_label(at),
+                if self.region.is_some() {
+                    ", circled:"
+                } else {
+                    ""
+                }
+            ));
+            for candidate in self
+                .candidates
+                .iter_mut()
+                .filter(|candidate| candidate.selected)
+            {
+                if ui
+                    .small_button(&candidate.label)
+                    .on_hover_text("Remove this target")
+                    .clicked()
+                {
+                    candidate.selected = false;
+                }
+            }
+            if !self.candidates.is_empty() {
+                ui.menu_button("Pick targets", |ui| {
+                    for candidate in &mut self.candidates {
+                        ui.checkbox(&mut candidate.selected, &candidate.label)
+                            .on_hover_text(&candidate.id);
+                    }
+                });
+            }
+            if ui.small_button("Clear").clicked() {
+                *self = Self::default();
+            }
+        });
+        if self.capture.is_some() {
+            ui.weak("Capturing the frame…");
+        }
+        if let Some(error) = &self.capture_error {
+            ui.colored_label(theme::BAD, error);
+        }
+        if self.picture.is_some() {
+            ui.checkbox(&mut self.share, "Share this frame with the agent")
+                .on_hover_text("The agent may send the frame to its model provider. The frame stays local unless you share it.");
+        }
+    }
+}
+
+fn time_label(at: f64) -> String {
+    let tenths = (at.max(0.0) * 10.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// Visual revision of the source project, excluding note markers and unrelated workflow state.
+pub(crate) fn revision(project: &Project) -> Option<u64> {
+    struct Sink(DefaultHasher);
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut hash = Sink(DefaultHasher::new());
+    serde_json::to_writer(
+        &mut hash,
+        &(
+            &project.canvas,
+            &project.look,
+            &project.captions,
+            &project.assets,
+            &project.tracks,
+            &project.faces,
+            &project.fonts,
+        ),
+    )
+    .ok()?;
+    Some(hash.0.finish())
+}
+
+fn rank(project: &Project, region: Rect, painted: Vec<(String, Rect)>) -> Vec<Candidate> {
+    let mut hits: Vec<_> = painted
+        .into_iter()
+        .rev()
+        .filter_map(|(id, bounds)| {
+            let width = (region.x + region.w).min(bounds.x + bounds.w) - region.x.max(bounds.x);
+            let height = (region.y + region.h).min(bounds.y + bounds.h) - region.y.max(bounds.y);
+            let area = bounds.w * bounds.h;
+            if width <= 0.0 || height <= 0.0 {
+                return None;
+            }
+            let overlap = ((width * height) / area.min(region.w * region.h)).clamp(0.0, 1.0);
+            let item = project.item(&id)?;
+            let label = match &item.body {
+                ItemBody::Caption(_) => "Caption".into(),
+                ItemBody::Text(text) => text.text.chars().take(28).collect(),
+                ItemBody::Clip(clip) => project
+                    .asset(&clip.asset)
+                    .and_then(|asset| asset.path.file_name())
+                    .map_or_else(|| "Clip".into(), |name| name.to_string_lossy().into_owned()),
+                ItemBody::Shape(_) => "Shape".into(),
+                ItemBody::Adjust(_) => "Adjustment".into(),
+            };
+            Some((
+                Candidate {
+                    id,
+                    label,
+                    selected: false,
+                },
+                (overlap * 1000.0).round() as u16,
+                area,
+            ))
+        })
+        .collect();
+    hits.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.total_cmp(&b.2)));
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for (mut hit, score, area) in hits {
+        if candidates.iter().any(|candidate| candidate.id == hit.id) {
+            continue;
+        }
+        hit.selected = candidates.is_empty() || (score >= 750 && area < 0.85);
+        candidates.push(hit);
+    }
+    candidates
+}
+
+/// Drag/click mapped through the actual picture, never through its surrounding panel.
+pub(crate) fn region(picture: egui::Rect, from: Pos2, to: Pos2) -> Rect {
+    let inside = |p: Pos2| picture.clamp(p);
+    let (from, to) = (inside(from), inside(to));
+    let (a, b) = if from.distance(to) < 4.0 {
+        let r = picture.width().min(picture.height()) * 0.045;
+        let d = egui::vec2(r, r);
+        (inside(from - d), inside(from + d))
+    } else {
+        let a = from.min(to);
+        let b = from.max(to).max(a + egui::vec2(2.0, 2.0));
+        (inside(a.min(b - egui::vec2(2.0, 2.0))), inside(b))
+    };
+    let x = (a.x - picture.left()) / picture.width();
+    let y = (a.y - picture.top()) / picture.height();
+    Rect {
+        x,
+        y,
+        w: ((b.x - a.x) / picture.width()).min(1.0 - x),
+        h: ((b.y - a.y) / picture.height()).min(1.0 - y),
+    }
+}
+
+fn curve(r: Rect, angle: f32) -> (f32, f32) {
+    (
+        r.x + 0.5 * r.w * (1.0 + angle.cos()),
+        r.y + 0.5 * r.h * (1.0 + angle.sin()),
+    )
+}
+
+pub(crate) fn draw(ui: &egui::Ui, picture: egui::Rect, r: Rect, dashed: bool) {
+    let painter = ui.painter().with_clip_rect(picture);
+    let pt = |angle| {
+        let (x, y) = curve(r, angle);
+        picture.min + egui::vec2(x * picture.width(), y * picture.height())
+    };
+    let step = std::f32::consts::TAU / 72.0;
+    for i in 0..72 {
+        if dashed && i % 6 >= 4 {
+            continue;
+        }
+        painter.line_segment(
+            [pt(i as f32 * step), pt((i + 1) as f32 * step)],
+            egui::Stroke::new(2.0, theme::PLAYHEAD),
+        );
+    }
+}
+
+fn annotate(picture: &mut RgbaImage, r: Rect) {
+    let (w, h) = picture.dimensions();
+    let rgb = theme::PLAYHEAD;
+    let color = image::Rgba([rgb.r(), rgb.g(), rgb.b(), 255]);
+    let steps = ((r.w * w as f32 + r.h * h as f32) * 3.2).ceil().max(36.0) as usize;
+    for i in 0..steps {
+        let (x, y) = curve(r, i as f32 / steps as f32 * std::f32::consts::TAU);
+        let (x, y) = ((x * w as f32).round() as i32, (y * h as f32).round() as i32);
+        for (dx, dy) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+            if let Some(pixel) = picture.get_pixel_mut_checked((x + dx) as u32, (y + dy) as u32) {
+                *pixel = color;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use veecut_engine::{
+        ops::{self, Op},
+        project::{Asset, AssetKind, AssetRole, Canvas, Caption, Item, VideoKind, Word},
+    };
+
+    #[test]
+    fn maps_the_picture_inside_letterbox() {
+        let picture = egui::Rect::from_min_max(egui::pos2(250.0, 0.0), egui::pos2(550.0, 600.0));
+        let r = region(picture, egui::pos2(325.0, 150.0), egui::pos2(700.0, 450.0));
+        assert_eq!(
+            r,
+            Rect {
+                x: 0.25,
+                y: 0.25,
+                w: 0.75,
+                h: 0.5
+            }
+        );
+    }
+
+    #[test]
+    fn caption_ranks_ahead_of_full_frame_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = dir.path().join("source.png");
+        RgbaImage::from_pixel(192, 96, image::Rgba([20, 40, 70, 255]))
+            .save(&picture)
+            .unwrap();
+        let mut project = Project::new("note", VideoKind::default(), Canvas::square());
+        project.assets.push(Asset {
+            id: "photo".into(),
+            path: picture,
+            kind: AssetKind::Image,
+            role: AssetRole::Source,
+            duration: 0.0,
+            width: 192,
+            height: 96,
+            fps: 0.0,
+            has_audio: false,
+        });
+        ops::apply_all(
+            &mut project,
+            &[
+                Op::AddClip {
+                    asset: "photo".into(),
+                    track: Some("main".into()),
+                    start: None,
+                    index: None,
+                    src_in: 0.0,
+                    duration: Some(2.0),
+                    frame: None,
+                    volume: None,
+                    duck: None,
+                },
+                Op::AddItem {
+                    track: "captions".into(),
+                    item: Item::new(
+                        "caption-1",
+                        0.0,
+                        2.0,
+                        ItemBody::Caption(Caption {
+                            words: vec![Word {
+                                text: "Bigger".into(),
+                                start: 0.0,
+                                end: 2.0,
+                                emphasis: false,
+                            }],
+                        }),
+                    ),
+                },
+            ],
+        )
+        .unwrap();
+        let (_, painted) =
+            render::render_review_frame(&project, dir.path(), 1.0, 320, 320).unwrap();
+        let hits = rank(&project, Rect::FULL, painted);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].id, "caption-1");
+        assert!(hits[0].selected && !hits[1].selected);
+
+        let clip = project.main().items[0].id.clone();
+        ops::apply(
+            &mut project,
+            &Op::Patch {
+                item: clip.clone(),
+                patch: serde_json::json!({"fit": "contain"}),
+            },
+        )
+        .unwrap();
+        let (_, painted) =
+            render::render_review_frame(&project, dir.path(), 1.0, 320, 320).unwrap();
+        let (_, fitted) = painted.iter().find(|(id, _)| *id == clip).unwrap();
+        assert!((fitted.y - 0.25).abs() < 0.01);
+        assert!((fitted.h - 0.5).abs() < 0.01);
+        assert!(
+            rank(
+                &project,
+                Rect {
+                    x: 0.48,
+                    y: 0.02,
+                    w: 0.04,
+                    h: 0.04
+                },
+                painted
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn original_frame_is_annotated_but_not_shared_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let project = Project::new("review", VideoKind::default(), Canvas::square());
+        let mut notes = Notes::default();
+        let mut picture = RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 255]));
+        let region = Rect {
+            x: 0.25,
+            y: 0.25,
+            w: 0.5,
+            h: 0.5,
+        };
+        annotate(&mut picture, region);
+        let marker = Marker {
+            at: 0.0,
+            note: "Move this".into(),
+            done: false,
+            region: Some(region),
+            items: Vec::new(),
+        };
+        let id = notes
+            .enqueue(
+                dir,
+                &project,
+                marker,
+                None,
+                true,
+                AgentKind::OpenCode,
+                Selection::default(),
+                Some(&picture),
+                false,
+            )
+            .unwrap();
+        let notes = Notes::open(dir).unwrap();
+        let note = notes.get(id).unwrap();
+        assert!(note.attachment().is_none());
+        let saved = image::open(dir.join(note.local_frame().unwrap()))
+            .unwrap()
+            .to_rgba8();
+        assert_ne!(saved[(48, 32)], image::Rgba([0, 0, 0, 255]));
+        assert_eq!(saved[(32, 32)], image::Rgba([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn queue_serializes_runs_and_never_replays_interrupted_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut notes = Notes::default();
+        let project = Project::new("queue", VideoKind::default(), Canvas::vertical());
+        let add = |notes: &mut Notes, text: &str| {
+            notes
+                .enqueue(
+                    dir,
+                    &project,
+                    Marker {
+                        at: 6.0,
+                        note: text.into(),
+                        done: false,
+                        region: None,
+                        items: Vec::new(),
+                    },
+                    None,
+                    true,
+                    AgentKind::OpenCode,
+                    Selection::default(),
+                    None,
+                    false,
+                )
+                .unwrap()
+        };
+        let first = add(&mut notes, "First");
+        let second = add(&mut notes, "Second");
+        assert_eq!(notes.next().unwrap().id, first);
+        notes
+            .transition(dir, first, State::Working, None, None)
+            .unwrap();
+        assert!(notes.next().is_none());
+        let mut reopened = Notes::open(dir).unwrap();
+        assert_eq!(reopened.get(first).unwrap().state, State::Unknown);
+        assert!(reopened.next().is_none());
+        reopened.paused = false;
+        assert_eq!(reopened.next().unwrap().id, second);
+        reopened
+            .transition(dir, second, State::Working, None, None)
+            .unwrap();
+        reopened
+            .transition(dir, second, State::Done, Some(0.01), None)
+            .unwrap();
+        reopened
+            .transition(dir, second, State::Undone, Some(0.01), None)
+            .unwrap();
+        assert_eq!(
+            Notes::open(dir).unwrap().get(second).unwrap().cost,
+            Some(0.01)
+        );
+        assert!(reopened.next().is_none());
+        assert!(
+            reopened
+                .transition(dir, first, State::Working, None, None)
+                .is_err()
+        );
+    }
+}

@@ -1,12 +1,13 @@
 //! One output frame: background, main track, mega text, overlays, cut effects, look, graphics.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 use image::RgbaImage;
 use tiny_skia::{Color, Pixmap};
 
-use crate::graphics::Graphics;
+use crate::graphics::{Graphics, transformed_region};
 use crate::project::{
     Asset, Blend, Clip, Item, ItemBody, Look, Mask, Point, Project, Rect, Text, TextPreset,
     TrackKind, TransitionKind,
@@ -73,6 +74,7 @@ struct Frame<'a> {
     h: u32,
     /// One frame, in seconds.
     step: f64,
+    clip_bounds: Option<Cell<Option<Rect>>>,
 }
 
 pub(crate) fn render_at(
@@ -100,6 +102,7 @@ pub(crate) fn render_at(
         w: width,
         h: height,
         step: 1.0 / project.canvas.fps.max(1.0),
+        clip_bounds: gfx.targets.is_some().then(|| Cell::new(None)),
     };
 
     if let Some(main) = project
@@ -107,7 +110,7 @@ pub(crate) fn render_at(
         .iter()
         .find(|tr| tr.kind == TrackKind::Main && !tr.hidden)
     {
-        draw_main(&mut pixmap, &f, &main.items, pool, scratch)?;
+        draw_main(&mut pixmap, &f, &main.items, pool, scratch, gfx)?;
     }
     // Mega text goes right under the first overlay track with a cut-out, so the speaker stands
     // in front of it over the world below; with no cut-out it goes over every overlay.
@@ -135,7 +138,9 @@ pub(crate) fn render_at(
                 continue;
             }
             match &item.body {
-                ItemBody::Clip(_) => draw_overlay(&mut pixmap, &f, &track.items, i, pool, scratch)?,
+                ItemBody::Clip(_) => {
+                    draw_overlay(&mut pixmap, &f, &track.items, i, pool, scratch, gfx)?
+                }
                 ItemBody::Shape(shape) => layer::draw_shape(
                     &mut pixmap,
                     item,
@@ -145,6 +150,7 @@ pub(crate) fn render_at(
                     &mut scratch.wipe,
                     f.t,
                     fps,
+                    gfx,
                 ),
                 ItemBody::Adjust(adjust) => layer::adjust(
                     &mut pixmap,
@@ -154,6 +160,7 @@ pub(crate) fn render_at(
                     &mut scratch.rgba,
                     f.t,
                     fps,
+                    gfx,
                 ),
                 ItemBody::Text(text) if text.preset != TextPreset::Mega => {
                     draw_overlay_text(&mut pixmap, &f, gfx, item, text, &mut scratch.rgba);
@@ -170,6 +177,80 @@ pub(crate) fn render_at(
     gfx.draw(project, f.t, &mut pixmap.as_mut());
     pool.end_frame();
     Ok(pixmap)
+}
+
+/// Capture geometry from the same decoded/masked layer that is being composited.
+fn record_clip(
+    f: &Frame,
+    gfx: &mut Graphics,
+    item: &Item,
+    data: &[u8],
+    alpha: bool,
+    gain: f32,
+    (x, y, w, h): (i32, i32, u32, u32),
+    pose: Option<math::Pose>,
+) {
+    let Some(bounds) = f.clip_bounds.as_ref().and_then(Cell::get) else {
+        return;
+    };
+    if gain <= 0.001 {
+        return;
+    }
+    let mut left = (bounds.x * w as f32).max(0.0);
+    let mut top = (bounds.y * h as f32).max(0.0);
+    let mut right = ((bounds.x + bounds.w) * w as f32).min(w as f32);
+    let mut bottom = ((bounds.y + bounds.h) * h as f32).min(h as f32);
+    if let Some(pose) = pose {
+        right = right.min(pose.reveal * w as f32);
+    }
+    // ponytail: alpha's visible envelope supplies a box; exact mask coverage is not a target shape.
+    if alpha {
+        let (l, t, r, b) = (
+            left.floor() as u32,
+            top.floor() as u32,
+            right.ceil() as u32,
+            bottom.ceil() as u32,
+        );
+        let (mut x0, mut y0, mut x1, mut y1) = (r, b, l, t);
+        for py in t..b {
+            let row = py as usize * w as usize * 4;
+            for px in l..r {
+                if data[row + px as usize * 4 + 3] > 0 {
+                    x0 = x0.min(px);
+                    x1 = x1.max(px + 1);
+                    y0 = y0.min(py);
+                    y1 = y1.max(py + 1);
+                }
+            }
+        }
+        left = left.max(x0 as f32);
+        right = right.min(x1 as f32);
+        top = top.max(y0 as f32);
+        bottom = bottom.min(y1 as f32);
+    }
+    if left >= right || top >= bottom {
+        return;
+    }
+    let local = Rect {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top,
+    };
+    let size = (f.w, f.h);
+    let transform = if let Some(pose) = pose {
+        layer::affine(
+            (x as f32, y as f32, w as f32, h as f32),
+            size,
+            item.motion.as_ref(),
+            pose,
+        )
+    } else {
+        tiny_skia::Transform::from_translate(x as f32, y as f32)
+    };
+    if let Some(frame) = transformed_region(local, transform) {
+        gfx.record_target(item, frame, size);
+    }
 }
 
 fn draw_overlay_text(
@@ -210,13 +291,14 @@ fn draw_main(
     items: &[Item],
     pool: &mut DecoderPool,
     s: &mut Scratch,
+    gfx: &mut Graphics,
 ) -> Result<()> {
     let visible: Vec<usize> = (0..items.len())
         .filter(|&i| items[i].contains(f.t) && items[i].clip().is_some())
         .collect();
     let (first, last) = match visible.as_slice() {
         [] => return Ok(()),
-        [i] => return draw_main_clip(pixmap, f, items, *i, pool, s),
+        [i] => return draw_main_clip(pixmap, f, items, *i, pool, s, gfx),
         [first, .., last] => (&items[*first], &items[*last]),
     };
     // A crossfade: the clips overlap.
@@ -229,10 +311,21 @@ fn draw_main(
         a, b, mask, work, ..
     } = s;
     let full = (f.w, f.h);
-    layer(
+    let out_alpha = layer(
         f, first, out_clip, f.t, 1.0, full, full, pool, a, mask, work,
     )?;
-    layer(f, last, in_clip, f.t, 1.0, full, full, pool, b, mask, work)?;
+    record_clip(
+        f,
+        gfx,
+        first,
+        a,
+        out_alpha,
+        out_gain,
+        (0, 0, f.w, f.h),
+        None,
+    );
+    let in_alpha = layer(f, last, in_clip, f.t, 1.0, full, full, pool, b, mask, work)?;
+    record_clip(f, gfx, last, b, in_alpha, in_gain, (0, 0, f.w, f.h), None);
     mix2(pixmap.data_mut(), a, out_gain, b, in_gain);
     Ok(())
 }
@@ -244,6 +337,7 @@ fn draw_main_clip(
     i: usize,
     pool: &mut DecoderPool,
     s: &mut Scratch,
+    gfx: &mut Graphics,
 ) -> Result<()> {
     let item = &items[i];
     let clip = item.clip().expect("visible main items are clips");
@@ -259,17 +353,16 @@ fn draw_main_clip(
             let hold = prev.end() - f.step * 0.5;
             let full = (f.w, f.h);
             let alpha = layer(f, prev, pc, hold, 1.0, full, full, pool, b, mask, work)?;
-            put(pixmap, b, alpha, fade_gain(prev, pc, hold) * opacity(pc));
+            let gain = fade_gain(prev, pc, hold) * opacity(pc);
+            put(pixmap, b, alpha, gain);
+            record_clip(f, gfx, prev, b, alpha, gain, (0, 0, f.w, f.h), None);
         }
     }
     let mut alpha = clip_layer(f, item, clip, whip, f.w, f.h, pool, a, b, mask, work)?;
     let gain = layer_transition(f, item, a, f.w, f.h, &mut alpha, enter, false, work)?;
-    put(
-        pixmap,
-        a,
-        alpha,
-        gain * fade_gain(item, clip, f.t) * opacity(clip),
-    );
+    let gain = gain * fade_gain(item, clip, f.t) * opacity(clip);
+    put(pixmap, a, alpha, gain);
+    record_clip(f, gfx, item, a, alpha, gain, (0, 0, f.w, f.h), None);
     Ok(())
 }
 
@@ -280,6 +373,7 @@ fn draw_overlay(
     i: usize,
     pool: &mut DecoderPool,
     s: &mut Scratch,
+    gfx: &mut Graphics,
 ) -> Result<()> {
     let item = &items[i];
     let clip = item.clip().expect("caller checked for a clip");
@@ -302,6 +396,16 @@ fn draw_overlay(
         * fade_gain(item, clip, f.t)
         * opacity(clip);
     if gain > 0.001 {
+        record_clip(
+            f,
+            gfx,
+            item,
+            a,
+            alpha,
+            gain * pose.map_or(1.0, |p| p.opacity),
+            (x, y, w, h),
+            pose,
+        );
         let radius = clip.radius * f.w as f32;
         if let Some(pose) = pose {
             let mut img = RgbaImage::from_raw(w, h, std::mem::take(a))
@@ -380,7 +484,7 @@ fn layer(
     let canvas_h = f.h as f32 * w as f32 / size.0.max(1) as f32;
     let (req, scale, focus) = clip_req(f, item, clip, t, size.0, size.1, pool)?;
     let scale = scale * zoom;
-    let alpha = pool.fill(&req, scale, focus, w, h, dest)?;
+    let alpha = pool.fill_with_bounds(&req, scale, focus, w, h, dest, f.clip_bounds.as_ref())?;
     if let Some(g) = &clip.grade {
         Treat::new(g).apply(dest, w, h, canvas_h.round() as u32);
     }

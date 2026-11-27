@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use veecut_engine::{agent::format_timecode, ops::Op, project::*};
 
+use crate::notes::{Notes, State};
 use crate::theme::*;
 
 const GUTTER: f32 = 176.0;
@@ -26,6 +27,7 @@ pub(crate) struct Timeline {
     scrubbing: bool,
     expanded_looks: HashSet<String>,
     rows: Vec<TrackRows>,
+    clicked_note: Option<u64>,
 }
 
 impl Default for Timeline {
@@ -41,6 +43,7 @@ impl Default for Timeline {
             scrubbing: false,
             expanded_looks: HashSet::new(),
             rows: Vec::new(),
+            clicked_note: None,
         }
     }
 }
@@ -89,6 +92,10 @@ impl Timeline {
         self.clicked_item
     }
 
+    pub fn take_clicked_note(&mut self) -> Option<u64> {
+        self.clicked_note.take()
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -96,9 +103,11 @@ impl Timeline {
         selection: &mut HashSet<String>,
         playhead: &mut f64,
         waveforms: &HashMap<String, Vec<f32>>,
+        notes: &Notes,
     ) -> Vec<Op> {
         let mut ops = Vec::new();
         self.clicked_item = false;
+        self.clicked_note = None;
         let old_zoom = self.zoom;
         let fps = project.canvas.fps;
         ui.horizontal_wrapped(|ui| {
@@ -336,11 +345,33 @@ impl Timeline {
                     top += height;
                 }
 
-                paint_ruler(&painter, canvas, origin, pps, project);
+                paint_ruler(&painter, canvas, origin, pps, project, notes);
+                let pin = pointer
+                    .filter(|p| inside && (p.y - canvas.top() - 26.0).abs() <= 7.0)
+                    .and_then(|pos| {
+                        notes
+                            .rows
+                            .iter()
+                            .rev()
+                            .map(|note| {
+                                (note, (pos.x - time_to_x(note.marker.at, origin, pps)).abs())
+                            })
+                            .filter(|(_, distance)| *distance <= 6.0)
+                            .min_by(|a, b| a.1.total_cmp(&b.1))
+                            .map(|(note, _)| note)
+                    });
+                if let Some(note) = pin {
+                    response.clone().on_hover_text(&note.marker.note);
+                }
                 if pressed && inside && !over_group && payload.is_none() {
                     if pointer.is_some_and(|p| p.y < canvas.top() + RULER) {
-                        self.scrubbing = true;
                         self.gesture = None;
+                        if let Some(note) = pin {
+                            self.clicked_note = Some(note.id);
+                            self.scrubbing = false;
+                        } else {
+                            self.scrubbing = true;
+                        }
                     } else if !self.scrubbing {
                         if let (Some((_, item, rect, row_offset)), Some(pos)) =
                             (hovered_item, pointer)
@@ -967,7 +998,14 @@ fn paint_item(
     }
 }
 
-fn paint_ruler(painter: &egui::Painter, canvas: Rect, origin: f32, pps: f32, project: &Project) {
+fn paint_ruler(
+    painter: &egui::Painter,
+    canvas: Rect,
+    origin: f32,
+    pps: f32,
+    project: &Project,
+    notes: &Notes,
+) {
     let ruler = Rect::from_min_max(canvas.min, Pos2::new(canvas.right(), canvas.top() + RULER));
     painter.rect_filled(ruler, 0.0, BG_HOVER);
     let desired = 90.0 / f64::from(pps);
@@ -1001,6 +1039,16 @@ fn paint_ruler(painter: &egui::Painter, canvas: Rect, origin: f32, pps: f32, pro
         );
     }
     for marker in &project.markers {
+        if marker.at < 0.0
+            || notes.rows.iter().any(|note| {
+                let original = &note.marker;
+                marker.note == original.note
+                    && marker.region == original.region
+                    && marker.items == original.items
+            })
+        {
+            continue;
+        }
         let x = time_to_x(marker.at, origin, pps);
         if x < painter.clip_rect().left() || x > painter.clip_rect().right() {
             continue;
@@ -1027,6 +1075,20 @@ fn paint_ruler(painter: &egui::Painter, canvas: Rect, origin: f32, pps: f32, pro
                 FontId::proportional(11.0),
                 color,
             );
+    }
+    for note in &notes.rows {
+        let x = time_to_x(note.marker.at, origin, pps);
+        if x < painter.clip_rect().left() || x > painter.clip_rect().right() {
+            continue;
+        }
+        let color = match note.state {
+            State::Working => ACCENT,
+            State::Done => OK,
+            State::Failed => BAD,
+            State::Undone => TEXT_MUTED,
+            State::Queued | State::Unknown => WARN,
+        };
+        painter.circle_filled(Pos2::new(x, canvas.top() + 26.0), 4.5, color);
     }
 }
 

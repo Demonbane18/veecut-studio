@@ -63,10 +63,11 @@ Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
 - Other tracks keep absolute starts. See [Primitives](#primitives) for visual track order.
 - Item bodies: `Clip` (an asset with its timing and treatment), `Text` (preset, style and
   position), `Caption` (words timed from item start), `Shape` and `Adjust`.
-- Project files load as version 1 or 2. Saving writes version 2 only if the project stores an
-  applied style, `Shape` or `Adjust`, non-default item motion, effects or blend, or text using
-  `plain`, `tracking` or `weight`. With none of those features it writes version 1, even after an
-  edit removes the last version 2 feature. Older readers reject version 2 instead of dropping data.
+- Project files load as versions 1 through 3. Saving writes version 3 only if a marker has a
+  region or target IDs. Otherwise version 2 is used for applied styles, `Shape` or `Adjust`,
+  non-default item motion, effects or blend, or text using `plain`, `tracking` or `weight`.
+  With none of those fields the file saves as version 1. Older readers reject unfamiliar
+  versions instead of dropping data.
 - `KenBurns.smooth: bool` defaults to false for existing projects (linear interpolation).
   True applies clamped quintic smootherstep to both scale and focus in the shared transform.
   `KenBurns.phase: [f32; 2]` defaults to `[0, 1]`, with finite ordered values within 0..1.
@@ -311,9 +312,34 @@ pub struct Stop; // Clone + Default; one per run. stop() ends the process group/
 pub enum Outcome { Finished(std::process::ExitStatus), Stopped }
 pub struct Selection { pub model: Option<String>, pub effort: Option<String> }
 pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub turns: Option<u64> }
-pub enum Output { Answer(String), Log(String), Usage(Usage) }
+pub enum StepKind { Command, Edit, Frame, Read, Render, Search, Tool, Error }
+pub enum PlanState { Pending, InProgress, Done, Cancelled }
+pub struct PlanItem { pub text: String, pub state: PlanState }
+pub enum Output {
+    Answer(String),
+    Log(String),
+    Usage(Usage),
+    Rendering(bool),
+    Step {
+        id: String,
+        kind: StepKind,
+        label: String,
+        detail: String,
+        start: Option<Instant>,
+        end: Option<Instant>,
+        ok: Option<bool>,
+    },
+    Plan(Vec<PlanItem>),
+}
 pub fn run(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
-pub fn studio_prompt(project: &Path, note: &str) -> String;
+pub struct NoteAnnotation<'a> { pub region: Option<Rect>, pub frame_path: Option<&'a Path> }
+pub fn studio_prompt(
+    project: &Path,
+    note: &str,
+    playhead: Option<(f64, f64)>,
+    selected: &[SelectedItem<'_>],
+    annotation: Option<NoteAnnotation<'_>>,
+) -> String;
 pub fn known_models(kind: AgentKind) -> Vec<ModelChoice>;
 pub fn models(kind: AgentKind) -> Result<Vec<ModelChoice>>; // adds bounded `opencode models` discovery
 pub fn efforts(kind: AgentKind, model: Option<&str>) -> Vec<EffortChoice>;
@@ -325,12 +351,17 @@ also stops its agent on exit. Unix helpers that deliberately create a new sessio
 escape group termination; ordinary inherited hooks and MCP children remain in the group.
 Studio and the evaluation harness share `agent::studio_prompt`: phrase cuts use `cut-phrase`
 with optional `--occurrence` and `transcript-search` to list matches (MCP `cut_phrase` and
-`transcript_search`); other edits use ops. The prompt allows an optional cached frame,
-asks for a short reply, and forbids render or open unless a video is requested.
+`transcript_search`); other edits use ops. The prompt asks for a short reply and forbids render
+or opening a video unless requested. A note can include the playhead, selected item IDs and
+a normalized region. If the user includes a check frame, the prompt gives its project-relative
+PNG path, not the image bytes.
 Tool discovery and the agent's PATH prepend the executable's directory only for `veecut`
 and `veecut-studio` product binaries. Evaluator and test binaries leave the usual search
 order intact, so a neighbouring stale `target/debug/veecut` does not shadow the installed CLI.
 Codex, OpenCode and Claude structured output separates answers, tool logs and cumulative usage.
+It also reports tool activity and checklist updates when the CLI emits them. Plain-output
+drivers and custom commands do not produce steps or plans. A running step has no `end` or
+`ok` value. Studio keeps the last 140 step rows and shows their duration when known.
 Input tokens exclude cached tokens; `Usage::total_tokens` adds input, output and cached once.
 `first_request_input_tokens` is the first model request's input, including cache reads and
 writes once, not the run's cumulative input or total. It is `None` when unreported and
@@ -630,6 +661,17 @@ only `00-paused.png` of that tab and quits; `VEECUT_STUDIO_SELECT` selects an it
 `VEECUT_STUDIO_AT` seeks (seconds), `VEECUT_STUDIO_QUERY` is the Footage search (default `moon`) and
 the capture waits for its thumbnails.
 
+### Notes and circles
+
+Studio stores note text, time and optional region and target IDs in project markers. The project's
+self-ignoring `.veecut/notes/` folder holds the original annotated PNG, queue state, reported cost,
+and the project snapshots used for note undo. Only sharing the frame explicitly includes its path
+in the agent prompt; the selected agent may send the picture to its model provider.
+
+Notes run one at a time. Reopening Studio or stopping the agent pauses the queue. Interrupted
+notes are marked Unknown and never sent again automatically. Undo this note restores the project
+from before that run if no newer edits remain. Undo newer edits first if the project has changed.
+
 ## Skills and look packs
 
 Modules `look/` and `skills/` (`mod.rs` for the catalog, `add.rs` for imports). A skill is a
@@ -685,12 +727,14 @@ inputs), `[motions]` (named keyframes), `[templates]` (layers and timing) and `[
 the manifest describe the style itself.
 
 - `look::CAPS` lists the binary's capabilities, such as `motion`, `shape` and `fx.grain`.
-  `skills check` shows the manifest, slots and capabilities derived from a compatible pack.
+  `skills check` shows style details, input slots and capabilities derived from a compatible pack.
   A manifest requiring an unsupported feature reports `This style needs a newer VeeCut
   (missing: fx.future)` before VeeCut parses the rest of the pack.
-- A look is one batch. Triggers expand templates into ordinary items with `add_track` and
-  `add_item`. Nothing resolves templates at render time. Apply records the style name,
-  variables and slots in `Project.style` in the same batch; the caller saves one undo step.
+- A look is one batch. Triggers expand templates into ordinary timeline items. A template reuses
+  an overlay track with its `track` name or ID, or creates one with that name and uses it as the ID
+  when available. `{word}` strips edge punctuation; `{phrase}` and `{sentence}` preserve it.
+  Nothing resolves templates at render time. Apply records the style name, variables and slots
+  in `Project.style` in the same batch; the caller saves one undo step.
 - Sound refs are a file inside the skill folder (`sounds/pop.wav`) or `kit:<slug>`, an
   `sfx::Sound` in snake_case. `load` refuses absolute paths, `..` and missing files. `text` cues
   land on text entrances and `cut` cues on main-track cuts, both placed by `sfx::place` on a
@@ -726,6 +770,17 @@ the manifest describe the style itself.
 | Built-in | Embedded and installed by `veecut init`. First-party MIT text and settings, no third-party assets, no required slots, suitable for at least two video kinds, under about 100 KB per style, and covered by the pack tests. Keep the list to about six styles. |
 | First-party add-on | Stored under `looks/<name>/`; the binary embeds the `looks/index.json` catalog, not the packs. The index describes the style, its requirements and preview, and where to fetch it. Install with `veecut skills add veecut:<name>`; the importer checks the digest. |
 | Third-party | Installed explicitly with `veecut skills add SOURCE`. Never embedded or included in the first-party style index. The importer reports licence notes and does not run scripts. |
+
+Studio lists uninstalled first-party add-ons in Styles and Manage skills, with a preview image
+when available. Install runs the same importer in the background. Styles whose requirements
+are missing show "Needs a newer VeeCut." Apply opens a picker for slots and colours when the
+style offers them. Picture slots start with the project's pictures in asset order and also
+offer pictures from the workspace inbox.
+
+Visible installed styles use the same compositor as the main preview. One background worker
+draws thumbnails at 320 pixels on the long side, cached by style, project revision and playhead
+rounded to half a second. Try plays the style on a scratch copy. Apply commits the planned
+ops as one undo step; Cancel leaves `project.json` unchanged.
 
 ### Importing skills (`skills/add.rs`)
 
@@ -845,6 +900,7 @@ veecut skills new NAME [--description T] [--from-project] [-p P]   own skill: SK
 veecut skills check NAME              inspect the manifest, slots, derived capabilities, files and fonts
 veecut skills apply NAME [-p P] [--set KEY=VALUE]... [--slot NAME=VALUE,...]... [--dry-run]
                                       apply in one undo step, or list trigger times without saving
+                                      image paths start at the current directory (MCP: project folder)
 veecut edit --skill NAME              style a recipe edit with an installed skill's look
 veecut qa FILE [--words]              --words re-transcribes the render (local unless the config picked Groq) and
                                       lists missing or changed words, with a cut within 0.25 s or a sound

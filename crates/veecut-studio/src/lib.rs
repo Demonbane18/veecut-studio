@@ -3,6 +3,7 @@
 mod app;
 mod capture;
 mod inspector;
+mod notes;
 mod playback;
 mod services;
 mod theme;

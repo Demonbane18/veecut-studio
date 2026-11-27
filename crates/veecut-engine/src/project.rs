@@ -13,7 +13,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
 const LEGACY_PROJECT_VERSION: u32 = 1;
-pub const PROJECT_VERSION: u32 = 2;
+const COMPOSITING_PROJECT_VERSION: u32 = 2;
+pub const PROJECT_VERSION: u32 = 3;
 pub const PROJECT_FILE: &str = "project.json";
 pub(crate) const MAX_MOTION_KEYS: usize = 64;
 
@@ -1514,6 +1515,12 @@ pub struct Marker {
     pub note: String,
     #[serde(default)]
     pub done: bool,
+    /// Canvas fractions of the original annotation, if it marked a region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<Rect>,
+    /// Targets at capture time. IDs may no longer resolve after subsequent edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
 }
 
 /// The largest face found in a source picture at one moment, as a box in fractions of the picture.
@@ -1711,6 +1718,13 @@ impl Project {
     }
 
     pub(crate) fn save_version(&self) -> u32 {
+        if self
+            .markers
+            .iter()
+            .any(|m| m.region.is_some() || !m.items.is_empty())
+        {
+            return PROJECT_VERSION;
+        }
         if self.style.is_some()
             || self
                 .tracks
@@ -1729,7 +1743,7 @@ impl Project {
                         }
                 })
         {
-            PROJECT_VERSION
+            COMPOSITING_PROJECT_VERSION
         } else {
             LEGACY_PROJECT_VERSION
         }
@@ -1955,6 +1969,26 @@ impl Project {
                 }
                 item.validate_compositing(track.kind)?;
                 self.validate_body(track, item)?;
+            }
+        }
+        for marker in &self.markers {
+            if !marker.at.is_finite() {
+                bail!("a marker needs a finite time");
+            }
+            if let Some(r) = marker.region
+                && (!(0.0..=1.0).contains(&r.x)
+                    || !(0.0..=1.0).contains(&r.y)
+                    || !(r.w > 0.0 && r.h > 0.0 && r.x + r.w <= 1.0 && r.y + r.h <= 1.0))
+            {
+                bail!("a marker region must fit inside the canvas and have a positive size");
+            }
+            let mut unique = std::collections::HashSet::new();
+            if marker
+                .items
+                .iter()
+                .any(|id| id.trim().is_empty() || !unique.insert(id))
+            {
+                bail!("marker target ids must be nonempty and unique");
             }
         }
         Ok(())
@@ -2291,7 +2325,10 @@ mod tests {
         };
         text.style.tracking = Some(-0.035);
         project.save(&path).unwrap();
-        assert_eq!(Project::load(&path).unwrap().version, PROJECT_VERSION);
+        assert_eq!(
+            Project::load(&path).unwrap().version,
+            COMPOSITING_PROJECT_VERSION
+        );
         project.tracks[1].items[0].motion = Some(Motion::default());
         project.save(&path).unwrap();
         project = Project::load(&path).unwrap();

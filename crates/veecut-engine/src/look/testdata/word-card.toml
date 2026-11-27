@@ -1,0 +1,46 @@
+schema = 2
+
+[pack]
+name = "Word card"
+requires = ["motion", "shape", "plain_text", "triggers", "slots"]
+
+[vars]
+ink = "#FFFFFF"
+
+[slots.title]
+kind = "text"
+
+[slots.pictures]
+kind = "images"
+on_empty = "reuse"
+
+[motions.lean]
+keys = [{ t = 0, rotate = -8 }]
+
+[templates.card]
+span = "word"
+track = "Word cards"
+
+[[templates.card.layers]]
+type = "shape"
+kind = "rect"
+frame = [0.25, 0.3, 0.5, 0.4]
+fill = "#39415C"
+motion = "lean"
+
+[[templates.card.layers]]
+type = "clip"
+asset = "{pictures}"
+frame = [0.3, 0.33, 0.4, 0.2]
+motion = "lean"
+
+[[templates.card.layers]]
+type = "text"
+text = "{title}: {word} ({n})"
+position = { x = 0.5, y = 0.58 }
+style.color = "{ink}"
+motion = "lean"
+
+[[triggers]]
+on = "keyword"
+template = "card"

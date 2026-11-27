@@ -339,7 +339,13 @@ impl Job<'_> {
         aim_clips_at_faces(project);
         if let Some(name) = self.req.skill.clone() {
             let skill_dir = skill_look_dir(self.ws, &name)?;
-            let n = crate::look::apply(self.ws, project, dir, &skill_dir)?;
+            let n = crate::look::apply(
+                self.ws,
+                project,
+                dir,
+                &skill_dir,
+                &crate::look::ApplyInput::default(),
+            )?;
             self.report
                 .summary
                 .push(format!("Applied look {name} ({n} changes)"));

@@ -30,6 +30,30 @@ pub const LOCK_FILE: &str = "skills.lock.json";
 const MAX_ARCHIVE: u64 = 200 * 1024 * 1024;
 const MAX_FILE: u64 = 25 * 1024 * 1024;
 
+/// An add-on shipped in the VeeCut repository, not embedded in the binary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StyleEntry {
+    pub name: String,
+    pub title: String,
+    pub kinds: Vec<VideoKind>,
+    pub genre: String,
+    pub tags: Vec<String>,
+    pub version: String,
+    pub requires: Vec<String>,
+    pub preview: String,
+    pub path: PathBuf,
+    pub zip_url: String,
+    pub sha256: Option<String>,
+}
+
+pub fn style_catalog() -> &'static [StyleEntry] {
+    static INDEX: LazyLock<Vec<StyleEntry>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../looks/index.json"))
+            .expect("valid embedded look catalog")
+    });
+    &INDEX
+}
+
 pub(crate) const BUILT_IN_SKILLS: &[&str] = &["veecut", "veecut-arcade", "veecut-editorial"];
 
 fn built_in(name: &str) -> bool {
@@ -105,7 +129,7 @@ pub struct LockedRepo {
     pub license: Option<String>,
     pub security: String,
     pub installed_at: DateTime<Utc>,
-    /// None for GitHub, otherwise `path:/absolute/path` or `url:https://...`.
+    /// None for community GitHub repos; added sources use `path:`, `url:` or `veecut:`.
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
@@ -405,6 +429,7 @@ fn update_where(ws: &Workspace, repo: Option<&str>, safe_only: bool) -> Result<V
                 let source = source
                     .strip_prefix("path:")
                     .or_else(|| source.strip_prefix("url:"))
+                    .or_else(|| source.starts_with("veecut:").then_some(source.as_str()))
                     .ok_or_else(|| anyhow!("unknown skill source {source:?}"))?;
                 let added = add(ws, source)?;
                 report.to = added.commit;

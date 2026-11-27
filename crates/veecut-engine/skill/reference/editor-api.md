@@ -100,6 +100,75 @@ Puts part of an asset on a track. Without `track` it picks one by the asset's ro
 
 The first example puts a cut part back: the recording `asset-1` from 31.2 s for 2.4 s, as the sixth clip.
 
+### add_item
+
+Places a complete item on an existing track. Use a new `id` and put the body's fields next to `type`, `start` and `duration` inside `item`. Get track IDs from `veecut status --json`. Do not start a manual item ID with `look-`: applying a style replaces items with that prefix.
+
+Use `veecut ops --file ops.json` for this example, or send the same array as `{"ops":[...]}` to the MCP `ops` tool:
+
+```json
+[
+  {
+    "op": "add_item", "track": "broll",
+    "item": {
+      "id": "paper-card", "type": "shape", "kind": "rect", "start": 4, "duration": 1.5,
+      "frame": {"x": 0.2, "y": 0.3, "w": 0.6, "h": 0.35},
+      "radius": 0.02, "fill": {"color": "#F2E6CB"},
+      "motion": {"keys": [{"t": 0, "rotate": -8, "opacity": 0}, {"t": 0.2, "ease": "back"}]},
+      "effects": [{"fx": "grain", "amount": 0.2, "size": 0.003, "seed": 11}],
+      "blend": "multiply"
+    }
+  },
+  {
+    "op": "add_item", "track": "broll",
+    "item": {
+      "id": "warm-cut", "type": "adjust", "start": 6, "duration": 2,
+      "effects": [{"fx": "tone", "amount": 0.3, "color": "#CC8A62"}],
+      "motion": {"keys": [{"t": 0, "opacity": 0}, {"t": 0.3}]}
+    }
+  }
+]
+```
+
+Overlay clips, shapes and non-Mega text can use `motion`, `effects` and `blend`. Text-track items and `mega` text can use `motion` only. Main clips use the existing zoom, Ken Burns and grade fields; main clips, captions and audio do not accept the new fields.
+
+- Shapes (`type: "shape"`) take `kind`: `rect`, `ellipse` or `line`. `frame` is `{"x":0,"y":0,"w":1,"h":1}` by default. For paint, use `fill: {"color":"#F2E6CB"}` or `fill: {"gradient":{"from":"#101820","to":"#F2E6CB","angle":90,"radial":false}}`. `stroke` is `{"color":"#101820","width":0.005}`. The stroke width and rectangle corner `radius` are fractions of canvas height.
+  A `line` runs horizontally through the frame's center. `reveal` draws it left to right. On
+  a `rect` or `ellipse`, `reveal` traces the stroke perimeter and wipes the fill left to right.
+- Adjustment layers (`type: "adjust"`) apply effects to the picture beneath them. Omit `frame` to cover the full picture. They use normal blend and only the `opacity` channel of motion to set the mix. Shapes and adjustment layers go on Overlay tracks.
+- `blend` takes `normal` (default), `multiply` (darken), `screen` (lighten), `add` (add channel values) or `overlay` (multiply or screen based on the base picture).
+
+#### Motion keys
+
+`motion.keys` holds up to 64 keys sorted by resolved time with no duplicates. The pose holds before the first key and after the last. `motion.origin` is a pivot in the item box (`{"x":0.5,"y":0.5}` by default); `canvas_origin: true` puts that pivot in canvas coordinates instead.
+
+| Key field | Meaning |
+| --- | --- |
+| `t` | Required. Seconds from item start. Negative values count back from item end. |
+| `x`, `y` | Offsets as fractions of canvas width and height. Default `0`. |
+| `scale`, `scale_x` | Uniform scale and extra horizontal scale. Both must be positive and default to `1`. |
+| `rotate` | Rotation in degrees. Default `0`. |
+| `opacity` | `0` to `1`; on adjustments, effect mix. Default `1`. |
+| `reveal` | `0` to `1`: how much of a shape or text is shown, or progress of a left-to-right clip wipe. Default `1`. |
+| `ease` | Interpolation from the previous key into this one: `linear`, `in`, `out` (default), `in_out` (cubic curves), `back` (overshoot), `expo` (exponential ease out), or `step` (hold, then jump). |
+
+#### Effects
+
+`effects` is an array of up to eight objects, run in order. Each takes an `fx` slug. `amount` defaults to `1` (range `0` to `1`); `size`, `speed` and `seed` default to `0`. Sizes are fractions of canvas height; `speed` is in updates per second (up to `120`, with `0` using the effect's default). `seed` is an unsigned 32-bit integer for reproducible variation. Optional `color` is `#RRGGBB` or `#RRGGBBAA`.
+
+| `fx` | Parameters |
+| --- | --- |
+| `blur` | `amount` mixes in the blur; `size` sets the radius (up to `0.1`). |
+| `grain` | `amount` sets noise strength; `size` sets grain spacing (up to `0.05`); `speed` sets refresh rate; `seed` sets the pattern. |
+| `tone` | `amount` mixes in a tint set by `color`. |
+| `shake` | `amount` scales the jitter; `size` sets its offset (up to `0.1`); `speed` sets refresh rate; `seed` sets the pattern. |
+| `flicker` | `amount` sets exposure variation; `speed` sets refresh rate; `seed` sets the pattern. |
+| `glow` | `amount` sets bloom strength; `size` sets the radius (up to `0.1`); `color` tints the glow. |
+| `rgb_split` | `amount` mixes in separated channels; `size` sets their offset (up to `0.1`). |
+| `scanlines` | `amount` sets contrast; `size` sets line pitch (up to `0.05`). |
+| `sketch` | `amount` mixes in edges and hatching; `size` sets line weight (up to `0.02`); `speed` sets the rate of the line animation. |
+| `posterize` | `amount` sets how far to reduce tonal levels; higher values leave fewer levels. |
+
 ### add_text
 
 Adds on-screen text. Wrap words in `*asterisks*` to draw them in the accent color.
@@ -112,9 +181,10 @@ Adds on-screen text. Wrap words in `*asterisks*` to draw them in the accent colo
 - `preset`: `hook` (big text in the first seconds), `title`, `card` (the default, a rounded card with a line or two), `lower_third` (name and role), `callout` (a label pointing at something), `counter` (a big number or step count like "STEP 2/5"), `label` (a small pill), `quote`, `list` (one line per `\n`, revealed one by one), `kinetic` (one or two words slammed full screen) and `cta` (end card).
 - Documentary presets, sized from NextPhase Editor V1's measurements: `keyword` (the stressed word, big white sans at 0.14 of the height that blurs in), `chapter` (a chapter name or proper title in italic serif, 0.126), `shock` (one word in red serif capitals, 0.163, once or twice a minute at most), `black_card` (a small word alone on a black frame) and `mega` (a huge red word at 0.52, drawn under the overlay tracks so a cut-out of the speaker stands in front of it; see `veecut cutout`).
 - `marker` puts a terracotta highlight band behind dark text and wipes the band left to right over 0.35 s. `meter` draws a twelve-segment story-progress bar with an optional label; its fill follows the item's own start/end. It defaults to the top-left safe area.
-- `anim_in` and `anim_out`: `none`, `fade`, `pop`, `slide_up`, `slide_down`, `slide_left`, `slide_right`, `typewriter`, `wipe`. Without them each preset uses its default: `none` for `shock`, `black_card`, `mega`, `marker` and `meter`, and `fade` for the rest. Marker and meter animate within the preset; the keyword's blur-in is also part of its look.
+- `plain` draws glyphs without a box, shadow or default animation, and respects an explicit `position` without a safe-area clamp.
+- `anim_in` and `anim_out`: `none`, `fade`, `pop`, `slide_up`, `slide_down`, `slide_left`, `slide_right`, `typewriter`, `wipe`. Without them each preset uses its default: `none` for `shock`, `black_card`, `mega`, `marker`, `meter` and `plain`, and `fade` for the rest. Marker and meter animate within the preset; the keyword's blur-in is also part of its look.
 - `position`: the center of the text, like `{"x":0.5,"y":0.3}`. Without it the preset picks a place inside the platform safe zones.
-- `style` overrides the preset: `font`, `size` (fraction of the height), `color`, `accent`, `background`, `stroke` (outline width as a fraction of the font size), `uppercase`, `align` (`left`, `center`, `right`). Colors are `#RRGGBB` or `#RRGGBBAA`.
+- `style` overrides the preset: `font`, `size` (fraction of the height), `color`, `accent`, `background`, `stroke` (outline width as a fraction of the font size), `uppercase`, `align` (`left`, `center`, `right`), `tracking` (spacing between glyphs in em) and `weight` (1 to 1000). Colors are `#RRGGBB` or `#RRGGBBAA`.
 - `track`: a text track id. Without it the text goes on the first text track.
 
 ### add_zoom
@@ -128,7 +198,7 @@ Zooms the main-track picture at a time. `scale` defaults to 1.12; 1.0 is no zoom
 
 ### patch
 
-A JSON merge patch on one item: the fields you give replace the old ones, and a list replaces the whole list. Item fields are `start` (not on the main track), `duration` and the fields of its body.
+A JSON merge patch on one item: the fields you give replace the old ones, and a list replaces the whole list. Item fields are `start` (not on the main track), `duration`, the fields of its body and supported `motion`, `effects` and `blend` fields. See [`add_item`](#add_item) for track restrictions.
 
 ```json
 {"op":"patch","item":"clip-3","patch":{"volume":0.5}}

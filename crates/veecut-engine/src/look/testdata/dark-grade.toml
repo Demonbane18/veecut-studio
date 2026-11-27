@@ -1,0 +1,18 @@
+schema = 2
+
+[pack]
+requires = ["adjust", "triggers", "fx.tone", "fx.grain"]
+
+[templates.grade]
+span = "to_next"
+
+[[templates.grade.layers]]
+type = "adjust"
+effects = [
+    { fx = "tone", amount = 0.45, color = "#101623" },
+    { fx = "grain", amount = 0.1, seed = 7 },
+]
+
+[[triggers]]
+on = "start"
+template = "grade"

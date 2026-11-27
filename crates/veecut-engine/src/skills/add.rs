@@ -30,6 +30,10 @@ pub struct CheckReport {
     pub kinds: Vec<VideoKind>,
     pub fonts: Vec<String>,
     pub notes: Vec<String>,
+    pub manifest: Option<crate::look::Manifest>,
+    pub slots: std::collections::BTreeMap<String, crate::look::Slot>,
+    pub capabilities: Vec<String>,
+    pub compatibility_error: Option<String>,
 }
 
 pub(super) fn validate_name(name: &str) -> Result<()> {
@@ -63,8 +67,17 @@ pub(super) fn validate_roots(ws: &Workspace) -> Result<()> {
 /// Adds a folder, archive, Drive file, GitHub repo or HTTPS archive. No code is run.
 pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
     let source = source.trim();
+    let first_party = source
+        .strip_prefix("veecut:")
+        .map(|name| {
+            style_catalog()
+                .iter()
+                .find(|entry| entry.name == name)
+                .ok_or_else(|| anyhow!("unknown first-party style {name:?}"))
+        })
+        .transpose()?;
     let path = Path::new(source);
-    if !path.exists() {
+    if first_party.is_none() && !path.exists() {
         if source.starts_with("https://github.com/")
             || source.starts_with("github.com/")
             || (!source.contains("://")
@@ -86,7 +99,10 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
     fs::create_dir(&content)?;
     let mut skipped = Vec::new();
     let mut total = 0;
-    let (source, digest) = if path.exists() {
+    let (source, digest) = if let Some(entry) = first_party {
+        let digest = stage_first_party(ws, entry, &content, &mut total, &mut skipped)?;
+        (source.to_owned(), digest)
+    } else if path.exists() {
         let meta = fs::symlink_metadata(path)?;
         if meta.file_type().is_symlink() {
             bail!("skill source must not be a link");
@@ -125,6 +141,15 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
                 .with_context(|| format!("reading {}", rel.display()))?;
             skills.push((rel.parent().unwrap_or(Path::new("")).to_path_buf(), text));
         }
+    }
+    if let Some(entry) = first_party {
+        anyhow::ensure!(
+            skills.len() == 1
+                && frontmatter_name(&skills[0].1).as_deref() == Some(entry.name.as_str()),
+            "first-party style archive does not contain exactly {}",
+            entry.name
+        );
+        crate::look::load(&content.join(&skills[0].0))?;
     }
     if skills.is_empty() {
         bail!("source has no SKILL.md; add a folder or archive containing an agent skill");
@@ -186,7 +211,12 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
         .iter()
         .find(|r| r.source.as_deref() == Some(source.as_str()))
         .map(|r| r.repo.clone())
-        .unwrap_or_else(|| format!("local/{}", names[0]));
+        .unwrap_or_else(|| {
+            first_party.map_or_else(
+                || format!("local/{}", names[0]),
+                |entry| format!("veecut/{}", entry.name),
+            )
+        });
     lock.repos
         .retain(|r| r.source.as_deref() != Some(source.as_str()));
     lock.repos.push(LockedRepo {
@@ -194,7 +224,7 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
         commit: digest.clone(),
         skills: names.clone(),
         license: license.clone(),
-        security: String::new(),
+        security: first_party.map_or_else(String::new, |_| "SAFE".into()),
         installed_at: Utc::now(),
         source: Some(source),
         sha256: Some(digest.clone()),
@@ -209,6 +239,93 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
         skipped,
         notes,
     })
+}
+
+const MAIN_LOOKS_ZIP: &str =
+    "https://codeload.github.com/Demonbane18/veecut-studio/zip/refs/heads/main";
+
+fn stage_first_party(
+    ws: &Workspace,
+    entry: &StyleEntry,
+    content: &Path,
+    total: &mut u64,
+    skipped: &mut Vec<String>,
+) -> Result<String> {
+    let here = std::env::current_dir()?;
+    for root in ws.root.ancestors().chain(here.ancestors()) {
+        let path = root.join(&entry.path);
+        if path.join("SKILL.md").is_file() && root.join("looks/index.json").is_file() {
+            anyhow::ensure!(
+                path.canonicalize()?.starts_with(root.canonicalize()?)
+                    && !path.symlink_metadata()?.file_type().is_symlink(),
+                "style checkout path escapes its repository"
+            );
+            copy_source(&path, content, total, skipped)?;
+            return folder_digest(content);
+        }
+    }
+    let url = if entry.sha256.is_some() {
+        &entry.zip_url
+    } else {
+        MAIN_LOOKS_ZIP
+    };
+    let bytes = read_archive(
+        fetch(url, "application/octet-stream")?
+            .into_body()
+            .into_reader(),
+    )?;
+    let digest = checked_digest(&bytes, entry.sha256.as_deref())?;
+    if entry.sha256.is_some() {
+        unpack(&bytes, content, total, skipped)?;
+    } else {
+        unpack_main_style(&bytes, &entry.path, content, total, skipped)?;
+    }
+    Ok(digest)
+}
+
+fn checked_digest(bytes: &[u8], expected: Option<&str>) -> Result<String> {
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    if let Some(expected) = expected {
+        anyhow::ensure!(
+            actual.eq_ignore_ascii_case(expected),
+            "style archive SHA-256 mismatch: expected {expected}, got {actual}"
+        );
+    }
+    Ok(actual)
+}
+
+fn unpack_main_style(
+    bytes: &[u8],
+    style: &Path,
+    content: &Path,
+    total: &mut u64,
+    skipped: &mut Vec<String>,
+) -> Result<()> {
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(bytes)).context("reading VeeCut checkout zip")?;
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        let name = Path::new(file.name());
+        let mut rooted = name.components();
+        let Some(Component::Normal(_)) = rooted.next() else {
+            continue;
+        };
+        let Ok(rel) = rooted.as_path().strip_prefix(style) else {
+            continue;
+        };
+        if file.is_dir() {
+            continue;
+        }
+        anyhow::ensure!(
+            file.unix_mode()
+                .is_none_or(|mode| matches!(mode & 0o170000, 0 | 0o100000)),
+            "links and special files are not allowed: {}",
+            rel.display()
+        );
+        let rel = rel.to_path_buf();
+        write_entry(&rel, file.size(), &mut file, content, total, skipped)?;
+    }
+    Ok(())
 }
 
 /// Parses both Drive sharing URL shapes without making a request.
@@ -520,8 +637,8 @@ pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>> {
             Origin::BuiltIn
         } else if let Some(repo) = locked {
             match &repo.source {
-                Some(source) => Origin::Added(source.clone()),
-                None => Origin::Catalog(repo.repo.clone()),
+                Some(source) if !source.starts_with("veecut:") => Origin::Added(source.clone()),
+                _ => Origin::Catalog(repo.repo.clone()),
             }
         } else {
             Origin::Own
@@ -588,8 +705,10 @@ pub fn new_skill(
             serde_json::to_string(description)?
         ),
     )?;
-    let toml = match look { Some(look) => toml::to_string_pretty(&look)?, None =>
-        "# VeeCut native look. Set optional fields to match your style.\nschema = 1\n# kinds = [\"talking_head_short\"]\n# aspect = \"9:16\"\n\n# [captions]\n# font = \"Inter\"\n".to_string() };
+    let toml = match look {
+        Some(look) => toml::to_string_pretty(&LookPack { schema: 2, ..look })?,
+        None => "# VeeCut native look. Set optional fields to match your style.\nschema = 2\n# kinds = [\"talking_head_short\"]\n# aspect = \"9:16\"\n\n# [captions]\n# font = \"Inter\"\n".to_string(),
+    };
     fs::write(staging.path().join(LOOK_FILE), toml)?;
     // Validate supplied looks (including their file references) before installing anything.
     crate::look::load(staging.path())?;
@@ -610,10 +729,24 @@ pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport> {
         has_look: skill.has_look,
         kinds: Vec::new(),
         fonts: Vec::new(),
+        manifest: None,
+        slots: Default::default(),
+        capabilities: Vec::new(),
+        compatibility_error: None,
         notes,
     };
     if skill.has_look {
-        let pack = crate::look::load(&skill.dir)?;
+        let pack = match crate::look::load_for_check(&skill.dir)? {
+            Ok(pack) => pack,
+            Err(manifest) => {
+                report.compatibility_error = manifest.compatibility_error();
+                report.manifest = Some(manifest);
+                return Ok(report);
+            }
+        };
+        report.capabilities = pack.capabilities().into_iter().map(str::to_owned).collect();
+        report.manifest = pack.pack;
+        report.slots = pack.slots;
         let mut db = cosmic_text::fontdb::Database::new();
         for font in &pack.fonts {
             let before = db.faces().count();
@@ -710,6 +843,71 @@ mod tests {
             zip.write_all(text.as_bytes()).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn first_party_add_installs_only_catalog_pack_from_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let checkout = tmp.path().join("checkout");
+        let dir = checkout.join("looks/archive-cutout");
+        skill(&dir, "archive-cutout");
+        fs::write(checkout.join("looks/index.json"), "[]").unwrap();
+        fs::write(
+            dir.join(LOOK_FILE),
+            "schema = 2\n[pack]\nname = 'Checkout copy'\n",
+        )
+        .unwrap();
+        let ws = workspace(&checkout);
+        let report = add(&ws, "veecut:archive-cutout").unwrap();
+        assert_eq!(report.skills, ["archive-cutout"]);
+        assert_eq!(report.commit.len(), 64);
+        for root in ws.skill_dirs() {
+            assert!(root.join("archive-cutout").join(LOOK_FILE).is_file());
+        }
+        let info = check(&ws, "archive-cutout").unwrap();
+        assert_eq!(
+            info.manifest.unwrap().name.as_deref(),
+            Some("Checkout copy")
+        );
+        assert_eq!(
+            installed_skills(&ws).unwrap()[0].origin,
+            Origin::Catalog("veecut/archive-cutout".into())
+        );
+        assert!(
+            format!("{:#}", add(&ws, "veecut:not-a-style").unwrap_err())
+                .contains("unknown first-party style")
+        );
+    }
+
+    #[test]
+    fn first_party_zip_checks_digest_and_extracts_only_named_style() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("main.zip");
+        zip_file(
+            &archive,
+            &[
+                ("veecut-studio-main/looks/archive-cutout/SKILL.md", "target"),
+                ("veecut-studio-main/elsewhere/SKILL.md", "unrelated"),
+            ],
+        );
+        let bytes = fs::read(&archive).unwrap();
+        let sha = format!("{:x}", Sha256::digest(&bytes));
+        assert_eq!(checked_digest(&bytes, Some(&sha)).unwrap(), sha);
+        assert!(checked_digest(&bytes, Some(&"0".repeat(64))).is_err());
+        let content = tmp.path().join("content");
+        unpack_main_style(
+            &bytes,
+            Path::new("looks/archive-cutout"),
+            &content,
+            &mut 0,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(content.join("SKILL.md")).unwrap(),
+            "target"
+        );
+        assert_eq!(files_in(&content).unwrap(), [PathBuf::from("SKILL.md")]);
     }
 
     #[test]
@@ -943,7 +1141,7 @@ mod tests {
             assert!(root.join("veecut/reference/skills.md").is_file());
             for name in ["veecut-arcade", "veecut-editorial"] {
                 let pack = crate::look::load(&root.join(name)).unwrap();
-                assert_eq!(pack.schema, 1);
+                assert_eq!(pack.schema, 2);
                 assert!(!pack.kinds.is_empty());
                 assert!(root.join(name).join("SKILL.md").is_file());
             }

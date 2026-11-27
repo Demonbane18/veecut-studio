@@ -1,7 +1,15 @@
-schema = 1
+schema = 2
 kinds = ["explainer", "promo", "talking_head_short"]
 aspect = "9:16"
 background = "#12102A"
+
+[pack]
+name = "Arcade"
+version = "1.0.0"
+author = "VeeCut"
+license = "MIT"
+genre = "arcade"
+tags = ["pixel", "chiptune"]
 
 [captions]
 mode = "word_pop"

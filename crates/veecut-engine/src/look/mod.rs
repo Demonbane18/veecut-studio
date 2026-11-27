@@ -1,4 +1,4 @@
-//! Look packs (`veecut.toml`, schema 1). `apply` plans Editor API ops and runs them as one batch.
+//! Look packs (`veecut.toml`, schemas 1 and 2) compile to one Editor API batch.
 //!
 //! Text overrides patch every existing text item of that preset. They are not stored on the
 //! project, so a text item added later keeps the preset default until the look is applied again.
@@ -17,253 +17,42 @@
 //! Graphics / Motion Graphics V3 skills; code written fresh.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
-use anyhow::{Context, Result, bail};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use anyhow::{Context, Result};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AppliedStyle, Asset, AssetKind, AssetRole, Canvas, Clip, Color, Fit, Item, ItemBody,
-    KenBurns, Look, Point, Project, TextPreset, TextStyle, Track, TrackKind, Transition,
-    TransitionKind, Treatment, VideoKind,
+    AppliedStyle, Asset, AssetKind, AssetRole, Canvas, Clip, Item, ItemBody, KenBurns, Point,
+    Project, Text, TextStyle, Track, TrackKind, Transition, VideoKind,
 };
 use crate::recipes::ExplainerMotion;
+#[cfg(test)]
 use crate::sfx;
 use crate::transcript::Transcript;
 use crate::workspace::Workspace;
 
-pub const LOOK_FILE: &str = "veecut.toml";
+mod expand;
+mod manifest;
+mod sound;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LookPack {
-    pub schema: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub kinds: Vec<VideoKind>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub aspect: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub captions: Option<CaptionPatch>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub look: Option<Look>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub background: Option<Color>,
-    #[serde(
-        default,
-        skip_serializing_if = "BTreeMap::is_empty",
-        serialize_with = "text_overrides::serialize",
-        deserialize_with = "text_overrides::deserialize"
-    )]
-    #[schemars(with = "BTreeMap<String, crate::project::TextStyle>")]
-    pub text: BTreeMap<TextPreset, TextStyle>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub overlays: Vec<OverlayLook>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clips: Option<ClipLook>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transitions: Option<TransitionLook>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sound: Option<SoundLook>,
-    /// Files relative to the skill folder. Empty means every `fonts/*.{ttf,otf}`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub fonts: Vec<String>,
-}
+pub use expand::{
+    ApplyInput, Context as ExpansionContext, Each, Expansion, Layer, LayerKind, MotionRef, On,
+    OnEmpty, PlanReport, Planned, Slot, SlotKind, Span, SpanUnit, Template, Trigger, TriggerReport,
+    Unit, Words, expand,
+};
+pub(crate) use manifest::load_for_check;
+pub use manifest::{
+    CAPS, CaptionPatch, ClipLook, LOOK_FILE, LookPack, Manifest, OverlayLook, SoundLook,
+    TransitionLook, load, manifest,
+};
+pub use sound::{Refs as SoundRefs, SoundCue};
 
-/// Text decoration added by a look. An omitted end follows the project's end on each apply.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct OverlayLook {
-    pub preset: TextPreset,
-    #[serde(default)]
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub position: Option<Point>,
-    #[serde(default)]
-    pub style: TextStyle,
-    #[serde(default)]
-    pub start: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anim_in: Option<Anim>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anim_out: Option<Anim>,
-}
+use sound::sound_ops;
 
-/// Every `CaptionStyle` field, all optional, so a pack can change one without resetting the rest.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CaptionPatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<crate::project::CaptionMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub font: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<Color>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub highlight: Option<Color>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stroke: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shadow: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub boxed: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ink_on_light: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uppercase: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub position: Option<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_words: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_chars: Option<u16>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ClipLook {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grade: Option<Treatment>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub motion: Option<ExplainerMotion>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fit: Option<Fit>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TransitionLook {
-    pub kind: TransitionKind,
-    pub duration: f64,
-    #[serde(default = "one_usize")]
-    pub every: usize,
-}
-
-fn one_usize() -> usize {
-    1
-}
-
-/// Sound refs are a file inside the skill folder or `kit:<sound id>` (`sfx::Sound` snake_case slug).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SoundLook {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cut: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub music: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub music_db: Option<f32>,
-}
-
-mod text_overrides {
-    use std::collections::BTreeMap;
-
-    use serde::ser::SerializeMap;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    use crate::project::{TextPreset, TextStyle};
-
-    pub fn serialize<S: Serializer>(
-        map: &BTreeMap<TextPreset, TextStyle>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        let mut out = serializer.serialize_map(Some(map.len()))?;
-        for (preset, style) in map {
-            let key = serde_json::to_value(preset).map_err(serde::ser::Error::custom)?;
-            let key = key
-                .as_str()
-                .ok_or_else(|| serde::ser::Error::custom("text preset"))?;
-            out.serialize_entry(key, style)?;
-        }
-        out.end()
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<BTreeMap<TextPreset, TextStyle>, D::Error> {
-        let raw = BTreeMap::<String, TextStyle>::deserialize(deserializer)?;
-        raw.into_iter()
-            .map(|(key, style)| {
-                let preset = serde_json::from_value(serde_json::Value::String(key.clone()))
-                    .map_err(|_| {
-                        serde::de::Error::custom(format!("unknown text preset {key:?}"))
-                    })?;
-                Ok((preset, style))
-            })
-            .collect()
-    }
-}
-
-/// Parses `veecut.toml` and checks schema 1, unknown keys, and refs that stay inside the folder.
-pub fn load(skill_dir: &Path) -> Result<LookPack> {
-    let skill_dir = std::path::absolute(skill_dir)
-        .with_context(|| format!("resolving {}", skill_dir.display()))?;
-    let file = skill_dir.join(LOOK_FILE);
-    let text = std::fs::read_to_string(&file)
-        .with_context(|| format!("skill folder has no {LOOK_FILE}"))?;
-    reject_unknown_look(&text)?;
-    let mut pack: LookPack = toml::from_str(&text)
-        .with_context(|| format!("{} is not a valid look pack", file.display()))?;
-    if pack.schema != 1 {
-        bail!(
-            "{LOOK_FILE} schema is {}; this VeeCut reads schema 1",
-            pack.schema
-        );
-    }
-    if let Some(aspect) = &pack.aspect
-        && Canvas::from_aspect(aspect).is_none()
-    {
-        bail!("aspect {aspect:?} must be 9:16, 16:9, 4:5 or 1:1");
-    }
-    if let Some(tr) = &pack.transitions {
-        if !tr.duration.is_finite() || tr.duration <= 0.0 {
-            bail!("transition duration must be a positive number of seconds");
-        }
-        if tr.every == 0 {
-            bail!("transitions.every must be at least 1");
-        }
-    }
-    for overlay in &pack.overlays {
-        if !overlay.start.is_finite()
-            || overlay.start < 0.0
-            || overlay
-                .end
-                .is_some_and(|end| !end.is_finite() || end <= overlay.start)
-        {
-            bail!("overlay times must be finite, with 0 <= start < end");
-        }
-    }
-    if let Some(sound) = &pack.sound {
-        for spec in [&sound.text, &sound.cut, &sound.music]
-            .into_iter()
-            .flatten()
-        {
-            check_sound_ref(&skill_dir, spec)?;
-        }
-        if sound.music_db.is_some_and(|db| !db.is_finite()) {
-            bail!("music_db must be a finite number of dB");
-        }
-    }
-    if pack.fonts.is_empty() {
-        pack.fonts = scan_fonts(&skill_dir)?;
-    } else {
-        for rel in &pack.fonts {
-            contained_file(&skill_dir, rel)?;
-        }
-    }
-    Ok(pack)
-}
-
-/// Editor API ops for `pack`. Does not change `project`. Kit cues go through `sfx::place` on a
-/// scratch copy; music gain uses `sfx::bed_volume` unless `music_db` is set.
+/// Editor API ops with default pack inputs. Does not change `project`.
 pub fn ops_for(
     ws: &Workspace,
     project: &Project,
@@ -271,6 +60,54 @@ pub fn ops_for(
     skill_dir: &Path,
     pack: &LookPack,
 ) -> Result<Vec<Op>> {
+    ops_for_with_input(
+        ws,
+        project,
+        project_dir,
+        skill_dir,
+        pack,
+        &ApplyInput::default(),
+    )
+}
+
+pub fn ops_for_with_input(
+    ws: &Workspace,
+    project: &Project,
+    project_dir: &Path,
+    skill_dir: &Path,
+    pack: &LookPack,
+    input: &ApplyInput,
+) -> Result<Vec<Op>> {
+    Ok(plan(ws, project, project_dir, skill_dir, pack, input)?.0)
+}
+
+pub fn plan_report(
+    ws: &Workspace,
+    project: &Project,
+    project_dir: &Path,
+    skill_dir: &Path,
+    input: &ApplyInput,
+) -> Result<PlanReport> {
+    let (ops, report) = plan(
+        ws,
+        project,
+        project_dir,
+        skill_dir,
+        &load(skill_dir)?,
+        input,
+    )?;
+    ops::apply_all(&mut project.clone(), &ops)?;
+    Ok(report)
+}
+
+fn plan(
+    ws: &Workspace,
+    project: &Project,
+    project_dir: &Path,
+    skill_dir: &Path,
+    pack: &LookPack,
+    input: &ApplyInput,
+) -> Result<(Vec<Op>, PlanReport)> {
     let skill_dir = std::path::absolute(skill_dir)
         .with_context(|| format!("resolving {}", skill_dir.display()))?;
     let mut ops = Vec::new();
@@ -317,18 +154,28 @@ pub fn ops_for(
     }
     if let Some(clips) = &pack.clips {
         let patch = clip_patch(clips)?;
-        if patch != json!({}) {
-            for track in &project.tracks {
-                for item in &track.items {
-                    let Some(clip) = item.clip() else {
-                        continue;
-                    };
-                    if takes_clip_look(project, project_dir, track, clip) {
-                        ops.push(Op::Patch {
-                            item: item.id.clone(),
-                            patch: patch.clone(),
-                        });
-                    }
+        let mut still_index = 0;
+        for track in &project.tracks {
+            for item in &track.items {
+                let Some(clip) = item.clip() else { continue };
+                if !takes_clip_look(project, project_dir, track, clip) {
+                    continue;
+                }
+                let mut patch = patch.clone();
+                if !clips.still_motions.is_empty()
+                    && project
+                        .asset(&clip.asset)
+                        .is_some_and(|a| a.kind == AssetKind::Image)
+                {
+                    let motion = clips.still_motions[still_index % clips.still_motions.len()];
+                    patch.insert("ken_burns".into(), serde_json::to_value(burns_for(motion))?);
+                    still_index += 1;
+                }
+                if !patch.is_empty() {
+                    ops.push(Op::Patch {
+                        item: item.id.clone(),
+                        patch: Value::Object(patch),
+                    });
                 }
             }
         }
@@ -359,17 +206,14 @@ pub fn ops_for(
             ops.push(set("/fonts", &fonts)?);
         }
     }
+    let input = expand::inputs(project, pack, input)?;
     let mut decorated = clean;
     ops::apply_all(&mut decorated, &ops)?;
     let end = decorated.duration();
     for overlay in &pack.overlays {
-        let until = overlay.end.unwrap_or(end);
-        if !overlay.start.is_finite()
-            || overlay.start < 0.0
-            || !until.is_finite()
-            || until <= overlay.start
-        {
-            bail!("overlay times must be finite, with 0 <= start < end");
+        let until = overlay.end.unwrap_or(end).min(end);
+        if until <= overlay.start {
+            continue;
         }
         let mut style =
             serde_json::to_value(pack.text.get(&overlay.preset).cloned().unwrap_or_default())?;
@@ -379,40 +223,70 @@ pub fn ops_for(
                 .expect("text style is an object")
                 .extend(overrides);
         }
-        let add = Op::AddText {
-            text: overlay.text.clone(),
-            start: overlay.start,
-            duration: until - overlay.start,
-            preset: overlay.preset,
-            position: overlay.position,
-            style: Some(serde_json::from_value(style)?),
-            anim_in: overlay.anim_in,
-            anim_out: overlay.anim_out,
-            track: None,
-        };
-        let added = ops::apply(&mut decorated, &add)?;
+        let track = decorated
+            .track_of_kind(TrackKind::Text)
+            .map(|i| decorated.tracks[i].id.clone())
+            .map_or_else(
+                || expand::ensure_track(&mut decorated, &mut ops, TrackKind::Text, "Text"),
+                Ok,
+            )?;
+        let item = Item::new(
+            decorated.new_id("look-overlay"),
+            overlay.start,
+            until - overlay.start,
+            ItemBody::Text(Text {
+                text: overlay.text.clone(),
+                preset: overlay.preset,
+                position: overlay.position,
+                style: serde_json::from_value(style)?,
+                anim_in: overlay.anim_in.unwrap_or(overlay.preset.default_anim()),
+                anim_out: overlay.anim_out.unwrap_or(overlay.preset.default_anim()),
+            }),
+        );
+        let add = Op::AddItem { track, item };
+        ops::apply(&mut decorated, &add)?;
         ops.push(add);
-        let id = &added.items[0];
-        let (ti, ii) = decorated
-            .tracks
-            .iter()
-            .enumerate()
-            .find_map(|(ti, track)| {
-                track
-                    .items
-                    .iter()
-                    .position(|item| &item.id == id)
-                    .map(|ii| (ti, ii))
-            })
-            .expect("add_text returned its item");
-        let tag = set(
-            &format!("/tracks/{ti}/items/{ii}/id"),
-            &decorated.new_id("look-overlay"),
-        )?;
-        ops::apply(&mut decorated, &tag)?;
-        ops.push(tag);
     }
-    ops.extend(sound_ops(ws, &decorated, project_dir, &skill_dir, pack)?);
+    let legacy_sound = sound_ops(ws, &decorated, project_dir, &skill_dir, pack)?;
+    let mut triggers = Vec::new();
+    if pack.triggers.is_empty() {
+        ops.extend(legacy_sound);
+    } else {
+        if !legacy_sound.is_empty() {
+            ops::apply_all(&mut decorated, &legacy_sound)?;
+            ops.extend(legacy_sound);
+        }
+        let beats = if pack.triggers.iter().any(|t| t.on == On::Beat) {
+            expand::music_beats(&decorated, project_dir)?
+        } else {
+            Vec::new()
+        };
+        let planned = expand::expand_resolved(
+            pack,
+            &ExpansionContext {
+                project: &decorated,
+                input: &input,
+                beats: &beats,
+            },
+        )?;
+        triggers = planned.triggers;
+        expand::materialize(
+            ws,
+            &mut decorated,
+            project_dir,
+            &skill_dir,
+            planned.items,
+            &mut ops,
+        )?;
+        sound::cue_ops(
+            ws,
+            &mut decorated,
+            project_dir,
+            &skill_dir,
+            planned.cues,
+            &mut ops,
+        )?;
+    }
     let name = skill_dir
         .file_name()
         .context("style needs a named folder")?;
@@ -420,10 +294,15 @@ pub fn ops_for(
         "/style",
         &AppliedStyle {
             name: name.to_string_lossy().into_owned(),
-            ..AppliedStyle::default()
+            vars: input.vars,
+            slots: input.slots,
         },
     )?);
-    Ok(ops)
+    let report = PlanReport {
+        triggers,
+        ops: ops.len(),
+    };
+    Ok((ops, report))
 }
 
 /// Loads the pack, plans ops, and applies them atomically. Returns the op count.
@@ -432,9 +311,10 @@ pub fn apply(
     project: &mut Project,
     project_dir: &Path,
     skill_dir: &Path,
+    input: &ApplyInput,
 ) -> Result<usize> {
     let pack = load(skill_dir)?;
-    let ops = ops_for(ws, project, project_dir, skill_dir, &pack)?;
+    let ops = ops_for_with_input(ws, project, project_dir, skill_dir, &pack, input)?;
     let n = ops.len();
     ops::apply_all(project, &ops)?;
     Ok(n)
@@ -461,7 +341,7 @@ pub fn capture(project: &Project) -> LookPack {
         })
     });
     LookPack {
-        schema: 1,
+        schema: 2,
         kinds: Vec::new(),
         aspect: None,
         captions: Some(caption_patch(&project.captions)),
@@ -492,10 +372,12 @@ pub fn capture(project: &Project) -> LookPack {
             grade: clip.grade.clone(),
             motion: Some(motion_of(clip)),
             fit: Some(clip.fit),
+            still_motions: Vec::new(),
         }),
         transitions: capture_transition(project),
         sound: None,
         fonts: Vec::new(),
+        ..LookPack::default()
     }
 }
 
@@ -543,7 +425,7 @@ fn caption_ops(patch: &CaptionPatch, ops: &mut Vec<Op>) -> Result<()> {
     Ok(())
 }
 
-fn clip_patch(clips: &ClipLook) -> Result<Value> {
+fn clip_patch(clips: &ClipLook) -> Result<serde_json::Map<String, Value>> {
     let mut patch = serde_json::Map::new();
     if let Some(grade) = &clips.grade {
         patch.insert("grade".into(), serde_json::to_value(grade)?);
@@ -554,7 +436,7 @@ fn clip_patch(clips: &ClipLook) -> Result<Value> {
     if let Some(motion) = clips.motion {
         patch.insert("ken_burns".into(), serde_json::to_value(burns_for(motion))?);
     }
-    Ok(Value::Object(patch))
+    Ok(patch)
 }
 
 fn set(path: &str, value: &impl Serialize) -> Result<Op> {
@@ -685,380 +567,20 @@ fn capture_transition(project: &Project) -> Option<TransitionLook> {
     })
 }
 
-fn reject_unknown_look(text: &str) -> Result<()> {
-    let table: toml::Table = toml::from_str(text)?;
-    let Some(look) = table.get("look").and_then(|v| v.as_table()) else {
-        return Ok(());
-    };
-    for key in look.keys() {
-        if !matches!(
-            key.as_str(),
-            "preset" | "brightness" | "contrast" | "saturation" | "temperature" | "vignette"
-        ) {
-            bail!("{LOOK_FILE} has unknown look field {key:?}");
-        }
-    }
-    Ok(())
-}
-
-fn scan_fonts(skill_dir: &Path) -> Result<Vec<String>> {
-    let dir = skill_dir.join("fonts");
-    let Ok(read) = std::fs::read_dir(&dir) else {
-        return Ok(Vec::new());
-    };
-    let mut names = Vec::new();
-    for entry in read {
-        let entry = entry?;
-        let path = entry.path();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") {
-            names.push(format!("fonts/{}", entry.file_name().to_string_lossy()));
-        }
-    }
-    names.sort();
-    Ok(names)
-}
-
-fn contained_file(skill_dir: &Path, rel: &str) -> Result<PathBuf> {
-    let rel_path = Path::new(rel);
-    if rel.is_empty()
-        || rel_path.is_absolute()
-        || rel_path.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::Prefix(_) | Component::RootDir
-            )
-        })
-    {
-        bail!("{rel} escapes the skill folder");
-    }
-    let full = skill_dir.join(rel_path);
-    let root = skill_dir
-        .canonicalize()
-        .unwrap_or_else(|_| skill_dir.to_path_buf());
-    if let Ok(real) = full.canonicalize()
-        && !real.starts_with(&root)
-    {
-        bail!("{rel} escapes the skill folder");
-    }
-    if !full.is_file() {
-        bail!("{rel} is missing from the skill folder");
-    }
-    Ok(full)
-}
-
-enum SoundRef {
-    Kit(sfx::Sound),
-    File(String),
-}
-
-fn parse_sound_ref(spec: &str) -> Result<SoundRef> {
-    if let Some(id) = spec.strip_prefix("kit:") {
-        if id.is_empty() {
-            bail!("kit sound id is empty");
-        }
-        let sound: sfx::Sound = serde_json::from_value(serde_json::Value::String(id.to_string()))
-            .with_context(|| format!("unknown kit sound {id:?}"))?;
-        return Ok(SoundRef::Kit(sound));
-    }
-    if spec.is_empty() {
-        bail!("sound ref is empty");
-    }
-    Ok(SoundRef::File(spec.to_string()))
-}
-
-fn check_sound_ref(skill_dir: &Path, spec: &str) -> Result<()> {
-    if let SoundRef::File(rel) = parse_sound_ref(spec)? {
-        contained_file(skill_dir, &rel)?;
-    }
-    Ok(())
-}
-
-fn sound_ops(
-    ws: &Workspace,
-    project: &Project,
-    project_dir: &Path,
-    skill_dir: &Path,
-    pack: &LookPack,
-) -> Result<Vec<Op>> {
-    let Some(sound) = &pack.sound else {
-        return Ok(Vec::new());
-    };
-    if sound.text.is_none() && sound.cut.is_none() && sound.music.is_none() {
-        return Ok(Vec::new());
-    }
-    let mut scratch = project.clone();
-    let mut cues = Vec::new();
-    if let Some(spec) = &sound.text {
-        let times = text_starts(project);
-        push_cues(
-            ws,
-            &mut scratch,
-            project_dir,
-            skill_dir,
-            spec,
-            &times,
-            &mut cues,
-        )?;
-    }
-    if let Some(spec) = &sound.cut {
-        let times = cut_times(project);
-        push_cues(
-            ws,
-            &mut scratch,
-            project_dir,
-            skill_dir,
-            spec,
-            &times,
-            &mut cues,
-        )?;
-    }
-    if !cues.is_empty() {
-        sfx::place(ws, &mut scratch, project_dir, &cues, None)?;
-    }
-    if let Some(spec) = &sound.music {
-        add_music(
-            ws,
-            &mut scratch,
-            project_dir,
-            skill_dir,
-            spec,
-            sound.music_db,
-        )?;
-    }
-    for ti in 0..scratch.tracks.len() {
-        for ii in 0..scratch.tracks[ti].items.len() {
-            let item = &scratch.tracks[ti].items[ii];
-            if project.item(&item.id).is_none() {
-                scratch.tracks[ti].items[ii].id = scratch.new_id("look-sound");
-            }
-        }
-    }
-    Ok(audio_diff(project, &scratch))
-}
-
-fn text_starts(project: &Project) -> Vec<f64> {
-    project
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Text && !t.hidden)
-        .flat_map(|t| t.items.iter())
-        .filter(|i| matches!(i.body, ItemBody::Text(_)))
-        .map(|i| i.start)
-        .filter(|t| t.is_finite())
-        .collect()
-}
-
-fn cut_times(project: &Project) -> Vec<f64> {
-    project
-        .main()
-        .items
-        .iter()
-        .skip(1)
-        .filter(|i| i.clip().is_some())
-        .map(|i| i.start)
-        .filter(|t| t.is_finite())
-        .collect()
-}
-
-fn push_cues(
-    ws: &Workspace,
-    scratch: &mut Project,
-    project_dir: &Path,
-    skill_dir: &Path,
-    spec: &str,
-    times: &[f64],
-    cues: &mut Vec<sfx::Cue>,
-) -> Result<()> {
-    if times.is_empty() {
-        return Ok(());
-    }
-    match parse_sound_ref(spec)? {
-        SoundRef::Kit(sound) => {
-            cues.extend(times.iter().map(|&at| sfx::Cue { at, sound }));
-        }
-        SoundRef::File(rel) => {
-            let file = skill_dir.join(rel);
-            let id = asset_for_file(ws, scratch, project_dir, &file, AssetRole::Sfx)?;
-            let len = scratch.asset(&id).map(|a| a.duration).unwrap_or(0.0);
-            let track = ensure_audio(scratch, "sfx", "Sound effects");
-            let end = scratch.duration();
-            for &at in times {
-                let start = at.max(0.0);
-                let duration = len.min(end - start);
-                if duration >= 0.001 {
-                    push_clip(
-                        scratch, &track, &id, start, 0.0, duration, 1.0, false, 0.0, 0.0,
-                    );
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn add_music(
-    ws: &Workspace,
-    scratch: &mut Project,
-    project_dir: &Path,
-    skill_dir: &Path,
-    spec: &str,
-    music_db: Option<f32>,
-) -> Result<()> {
-    let file = match parse_sound_ref(spec)? {
-        SoundRef::File(rel) => skill_dir.join(rel),
-        SoundRef::Kit(sound) => sfx::kit(ws)?
-            .into_iter()
-            .find(|k| k.sound == sound)
-            .map(|k| k.path)
-            .with_context(|| format!("kit has no file for {sound:?}"))?,
-    };
-    let id = asset_for_file(ws, scratch, project_dir, &file, AssetRole::Music)?;
-    let len = scratch.asset(&id).map(|a| a.duration).unwrap_or(0.0);
-    let total = scratch.duration();
-    if len < 1.0 || total <= 0.0 {
-        return Ok(());
-    }
-    let volume = if let Some(db) = music_db {
-        10f32.powf(db / 20.0).max(0.0)
-    } else {
-        let music_lufs = sfx::loudness(&file, None).unwrap_or(-14.0);
-        sfx::bed_volume(sfx::DEFAULT_VOICE_LUFS, music_lufs, 11.0)
-    };
-    let track = ensure_audio(scratch, "music", "Music");
-    let mut t = 0.0;
-    let mut ids = Vec::new();
-    while total - t > 0.05 {
-        let piece = len.min(total - t);
-        ids.push(push_clip(
-            scratch, &track, &id, t, 0.0, piece, volume, false, 0.0, 0.0,
-        ));
-        t += piece;
-    }
-    if let Some(id) = ids.first()
-        && let Some(clip) = scratch.item_mut(id).and_then(|i| i.clip_mut())
-    {
-        clip.fade_in = 1.5;
-    }
-    if let Some(id) = ids.last()
-        && let Some(clip) = scratch.item_mut(id).and_then(|i| i.clip_mut())
-    {
-        clip.fade_out = 1.5;
-    }
-    Ok(())
-}
-
-fn asset_for_file(
-    ws: &Workspace,
-    project: &mut Project,
-    project_dir: &Path,
-    file: &Path,
-    role: AssetRole,
-) -> Result<String> {
-    let real = std::fs::canonicalize(file).ok();
-    if let Some(existing) = project.assets.iter().find(|asset| {
-        real.is_some() && std::fs::canonicalize(project.asset_path(project_dir, asset)).ok() == real
-    }) {
-        return Ok(existing.id.clone());
-    }
-    ws.add_asset(project, project_dir, file, role)
-}
-
-fn ensure_audio(project: &mut Project, id: &str, name: &str) -> String {
-    if let Some(track) = project
-        .tracks
-        .iter()
-        .find(|t| t.kind == TrackKind::Audio && (t.id == id || t.name == name))
-    {
-        return track.id.clone();
-    }
-    let id = if project.tracks.iter().any(|t| t.id == id) {
-        project.new_id("track")
-    } else {
-        id.to_string()
-    };
-    project.tracks.push(Track {
-        id: id.clone(),
-        kind: TrackKind::Audio,
-        name: name.into(),
-        muted: false,
-        hidden: false,
-        items: Vec::new(),
-    });
-    id
-}
-
-fn push_clip(
-    project: &mut Project,
-    track_id: &str,
-    asset: &str,
-    start: f64,
-    src_in: f64,
-    duration: f64,
-    volume: f32,
-    duck: bool,
-    fade_in: f64,
-    fade_out: f64,
-) -> String {
-    let id = project.new_id("clip");
-    let mut clip = Clip::new(asset, src_in);
-    clip.volume = volume;
-    clip.duck = duck;
-    clip.fade_in = fade_in;
-    clip.fade_out = fade_out;
-    let item = Item::new(id.clone(), start, duration, ItemBody::Clip(clip));
-    if let Some(track) = project.tracks.iter_mut().find(|t| t.id == track_id) {
-        track.items.push(item);
-    }
-    id
-}
-
-fn audio_diff(before: &Project, after: &Project) -> Vec<Op> {
-    let mut ops = Vec::new();
-    if before.assets != after.assets
-        && let Ok(value) = serde_json::to_value(&after.assets)
-    {
-        ops.push(Op::Set {
-            path: "/assets".into(),
-            value,
-        });
-    }
-    if before.sources != after.sources
-        && let Ok(value) = serde_json::to_value(&after.sources)
-    {
-        ops.push(Op::Set {
-            path: "/sources".into(),
-            value,
-        });
-    }
-    let shared = before.tracks.len().min(after.tracks.len());
-    for i in 0..shared {
-        if after.tracks[i].kind == TrackKind::Audio
-            && before.tracks[i].items != after.tracks[i].items
-            && let Ok(value) = serde_json::to_value(&after.tracks[i].items)
-        {
-            ops.push(Op::Set {
-                path: format!("/tracks/{i}/items"),
-                value,
-            });
-        }
-    }
-    for track in after.tracks.iter().skip(before.tracks.len()) {
-        if let Ok(value) = serde_json::to_value(track) {
-            ops.push(Op::Set {
-                path: "/tracks/-".into(),
-                value,
-            });
-        }
-    }
-    ops
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{Text, TreatLook};
+    use crate::project::{Anim, Color, Fit, TextPreset, TransitionKind, TreatLook, Treatment};
     use crate::transcript::TranscriptWord;
+
+    fn apply(
+        ws: &Workspace,
+        project: &mut Project,
+        project_dir: &Path,
+        skill_dir: &Path,
+    ) -> Result<usize> {
+        super::apply(ws, project, project_dir, skill_dir, &ApplyInput::default())
+    }
 
     fn ws(root: &Path) -> Workspace {
         Workspace {
@@ -1131,7 +653,7 @@ mod tests {
     fn load_rejects_schema_unknown_keys_and_escaping_refs() {
         let tmp = tempfile::tempdir().unwrap();
         let skill = tmp.path().join("skill");
-        write_pack(&skill, "schema = 2\n");
+        write_pack(&skill, "schema = 3\n");
         let err = load(&skill).unwrap_err().to_string();
         assert!(err.contains("schema"), "{err}");
 
@@ -1326,7 +848,7 @@ look = "mono"
         )
         .unwrap();
         let loaded = load(&skill).unwrap();
-        assert_eq!(loaded.schema, 1);
+        assert_eq!(loaded.schema, 2);
         assert!(loaded.fonts.is_empty());
         assert!(loaded.sound.is_none());
 
@@ -1448,7 +970,7 @@ text = "HP"
         let tmp = tempfile::tempdir().unwrap();
         let workspace = ws(tmp.path());
         let skill = tmp.path().join("look");
-        write_pack(&skill, include_str!("../skill/looks/arcade/veecut.toml"));
+        write_pack(&skill, include_str!("../../skill/looks/arcade/veecut.toml"));
         let mut project = Project::new("test", VideoKind::Explainer, Canvas::vertical());
         let mut pic = asset("pic", AssetKind::Image, AssetRole::Image);
         pic.duration = 40.0;
@@ -1525,5 +1047,381 @@ text = "HP"
                 .all(|item| !item.id.starts_with("look-"))
         );
         assert_eq!(project.item("manual-audio"), Some(&manual));
+    }
+
+    fn synthetic_speech() -> Project {
+        use crate::project::{Caption, Word};
+        let mut project = Project::new("style fixture", VideoKind::Explainer, Canvas::landscape());
+        for id in ["pic-a", "pic-b"] {
+            project
+                .assets
+                .push(asset(id, AssetKind::Image, AssetRole::Image));
+            project
+                .main_mut()
+                .items
+                .push(clip(id.replace("pic", "main").as_str(), id, 2.0));
+        }
+        let ti = project.track_of_kind(TrackKind::Captions).unwrap();
+        for (i, (at, first, emphasized, second, also_emphasized)) in [
+            (0.5, "Moon", true, "rose", false),
+            (1.3, "over", false, "2026.", true),
+            (2.2, "again", true, "and stars!", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let words = [(first, emphasized), (second, also_emphasized)]
+                .into_iter()
+                .enumerate()
+                .map(|(n, (text, emphasis))| Word {
+                    text: text.into(),
+                    start: n as f64 * 0.4,
+                    end: n as f64 * 0.4 + 0.3,
+                    emphasis,
+                })
+                .collect();
+            project.tracks[ti].items.push(Item::new(
+                format!("cap-{i}"),
+                at,
+                0.7,
+                ItemBody::Caption(Caption { words }),
+            ));
+        }
+        project.normalize();
+        project
+    }
+
+    fn generated(project: &Project) -> impl Iterator<Item = &Item> {
+        project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter(|i| i.id.starts_with("look-"))
+    }
+
+    fn register_pack_media(project: &mut Project, dir: &Path) {
+        for folder in ["assets", "sounds"] {
+            let Ok(entries) = std::fs::read_dir(dir.join(folder)) else {
+                continue;
+            };
+            let mut paths: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
+            paths.sort();
+            for path in paths {
+                let id = format!("look-asset-{}", project.assets.len());
+                let (kind, role, duration) = match path.extension().and_then(|s| s.to_str()) {
+                    Some("png") => (AssetKind::Image, AssetRole::Broll, 0.0),
+                    Some("wav") => {
+                        let wav = hound::WavReader::open(&path).unwrap();
+                        (
+                            AssetKind::Audio,
+                            AssetRole::Sfx,
+                            f64::from(wav.duration()) / f64::from(wav.spec().sample_rate),
+                        )
+                    }
+                    _ => continue,
+                };
+                let mut a = asset(&id, kind, role);
+                a.path = path;
+                a.duration = duration;
+                a.has_audio = kind == AssetKind::Audio;
+                project.assets.push(a);
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_packs_and_frozen_schema_one_apply_twice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ws(tmp.path());
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut dirs = Vec::new();
+        for root in [engine.join("skill/looks"), engine.join("../../looks")] {
+            for entry in std::fs::read_dir(root).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    dirs.push((2, entry.path()));
+                }
+            }
+        }
+        for (name, text) in [
+            ("arcade", include_str!("testdata/arcade-v1.toml")),
+            ("editorial", include_str!("testdata/editorial-v1.toml")),
+        ] {
+            let dir = tmp.path().join(name);
+            write_pack(&dir, text);
+            dirs.push((1, dir));
+        }
+        let kit = sfx::kit(&workspace).unwrap();
+        let mut arcade_items = None;
+        for (schema, dir) in dirs {
+            let pack = load(&dir).unwrap_or_else(|err| panic!("{}: {err:#}", dir.display()));
+            assert_eq!(pack.schema, schema);
+            assert!(
+                pack.pack
+                    .as_ref()
+                    .is_none_or(|m| m.missing_capabilities().is_empty())
+            );
+            let mut project = synthetic_speech();
+            register_pack_media(&mut project, &dir);
+            for (i, k) in kit.iter().enumerate() {
+                let mut a = asset(&format!("kit-{i}"), AssetKind::Audio, AssetRole::Music);
+                a.path = k.path.clone();
+                a.duration = k.duration;
+                a.has_audio = true;
+                project.assets.push(a);
+            }
+            let end = project.duration();
+            let input = ApplyInput::default();
+            let ops =
+                ops_for_with_input(&workspace, &project, tmp.path(), &dir, &pack, &input).unwrap();
+            let repeat_ops =
+                ops_for_with_input(&workspace, &project, tmp.path(), &dir, &pack, &input).unwrap();
+            assert_eq!(
+                serde_json::to_vec(&ops).unwrap(),
+                serde_json::to_vec(&repeat_ops).unwrap()
+            );
+            apply(&workspace, &mut project, tmp.path(), &dir)
+                .unwrap_or_else(|err| panic!("{}: {err:#}", dir.display()));
+            assert!(generated(&project).all(|i| i.end() <= end + 1e-9));
+            let first = project.clone();
+            apply(&workspace, &mut project, tmp.path(), &dir).unwrap();
+            assert_eq!(project, first, "reapply changed {}", dir.display());
+            if dir.ends_with("arcade") {
+                let items = generated(&project).cloned().collect::<Vec<_>>();
+                if let Some(previous) = &arcade_items {
+                    assert_eq!(&items, previous);
+                }
+                arcade_items = Some(items);
+            }
+            if schema == 2 && dir.ends_with("editorial") {
+                let stills = &project.main().items;
+                assert_ne!(
+                    stills[0].clip().unwrap().ken_burns,
+                    stills[1].clip().unwrap().ken_burns
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn manifest_reads_future_sections_before_capability_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pack(
+            tmp.path(),
+            "schema = 99\n[pack]\nname = 'Future'\nrequires = ['fx.future']\nfuture_key = true\n[future_renderer]\nchanged = true\n",
+        );
+        let header = manifest(tmp.path()).unwrap().unwrap();
+        assert_eq!(header.name.as_deref(), Some("Future"));
+        assert_eq!(
+            load(tmp.path()).unwrap_err().to_string(),
+            "This style needs a newer VeeCut (missing: fx.future)"
+        );
+    }
+
+    #[test]
+    fn unknown_tokens_and_malformed_colors_fail_at_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let text = include_str!("testdata/word-card.toml");
+        write_pack(tmp.path(), &text.replace("{word}", "{missing}"));
+        assert!(format!("{:#}", load(tmp.path()).unwrap_err()).contains("unknown token {missing}"));
+        write_pack(tmp.path(), &text.replace("#39415C", "#ééé"));
+        assert!(format!("{:#}", load(tmp.path()).unwrap_err()).contains("hexadecimal"));
+    }
+
+    #[test]
+    fn data_only_rotated_word_cards_use_slots_and_inputs_in_one_undo_step() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill = tmp.path().join("cards");
+        write_pack(&skill, include_str!("testdata/word-card.toml"));
+        let mut project = synthetic_speech();
+        let initial = project.clone();
+        let workspace = ws(tmp.path());
+        workspace.save_project(tmp.path(), &project).unwrap();
+        let input = ApplyInput {
+            vars: BTreeMap::from([("ink".into(), "#CC4422".into())]),
+            slots: BTreeMap::from([("title".into(), vec!["Index".into()])]),
+        };
+        let report = plan_report(&workspace, &project, tmp.path(), &skill, &input).unwrap();
+        assert!((report.triggers[0].firings[1] - 1.7).abs() < 1e-9);
+        assert_eq!(report.triggers[0].firings.len(), 3);
+        assert_eq!(
+            (report.triggers[0].firings[0], report.triggers[0].firings[2]),
+            (0.5, 2.2)
+        );
+        assert_eq!(project, initial);
+        let n = super::apply(&workspace, &mut project, tmp.path(), &skill, &input).unwrap();
+        assert_eq!(n, report.ops);
+        let generated: Vec<_> = generated(&project).collect();
+        assert_eq!(generated.len(), 9);
+        for (i, items) in generated.chunks_exact(3).enumerate() {
+            assert!(matches!(items[0].body, ItemBody::Shape(_)));
+            assert_eq!(items[0].motion.as_ref().unwrap().keys[0].rotate, -8.0);
+            assert_eq!(
+                items[1].clip().unwrap().asset,
+                ["pic-a", "pic-b", "pic-a"][i]
+            );
+            let ItemBody::Text(t) = &items[2].body else {
+                panic!("word card needs a word")
+            };
+            assert_eq!(
+                t.text,
+                ["Index: Moon (1)", "Index: 2026. (2)", "Index: again (3)"][i]
+            );
+            assert_eq!(t.style.color, Some(Color::rgb(0xCC, 0x44, 0x22)));
+        }
+        let style = project.style.as_ref().unwrap();
+        assert_eq!(style.name, "cards");
+        assert_eq!(style.vars, input.vars);
+        assert_eq!(style.slots["pictures"], ["pic-a", "pic-b"]);
+        workspace.save_project(tmp.path(), &project).unwrap();
+        assert_eq!(workspace.undo(tmp.path()).unwrap(), initial);
+    }
+
+    #[test]
+    fn data_only_grade_covers_the_whole_project() {
+        use crate::project::Fx;
+        let tmp = tempfile::tempdir().unwrap();
+        write_pack(tmp.path(), include_str!("testdata/dark-grade.toml"));
+        let mut project = synthetic_speech();
+        let end = project.duration();
+        apply(&ws(tmp.path()), &mut project, tmp.path(), tmp.path()).unwrap();
+        let items: Vec<_> = generated(&project).collect();
+        assert_eq!(items.len(), 1);
+        assert!(matches!(items[0].body, ItemBody::Adjust(_)));
+        assert_eq!((items[0].start, items[0].end()), (0.0, end));
+        assert_eq!(
+            items[0].effects.iter().map(|e| e.fx).collect::<Vec<_>>(),
+            [Fx::Tone, Fx::Grain]
+        );
+    }
+
+    #[test]
+    fn sound_cues_rotate_and_align_file_peaks_to_markers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill = tmp.path().join("look");
+        write_pack(
+            &skill,
+            r#"
+schema = 2
+[templates.hit]
+span = 0.3
+sound = { ref = ["sounds/a.wav", "sounds/b.wav"], gain_db = -4 }
+[[triggers]]
+on = "marker"
+template = "hit"
+"#,
+        );
+        std::fs::create_dir(skill.join("sounds")).unwrap();
+        for (name, peak) in [("a", 1000), ("b", 2000)] {
+            let mut wav = hound::WavWriter::create(
+                skill.join(format!("sounds/{name}.wav")),
+                hound::WavSpec {
+                    channels: 1,
+                    sample_rate: 10_000,
+                    bits_per_sample: 16,
+                    sample_format: hound::SampleFormat::Int,
+                },
+            )
+            .unwrap();
+            for i in 0..3000 {
+                wav.write_sample(if i == peak { 30_000i16 } else { 0 })
+                    .unwrap();
+            }
+            wav.finalize().unwrap();
+        }
+        let mut project = synthetic_speech();
+        register_pack_media(&mut project, &skill);
+        for at in [0.4, 1.1, 2.5] {
+            ops::apply(
+                &mut project,
+                &Op::AddMarker {
+                    at,
+                    note: "Cue".into(),
+                },
+            )
+            .unwrap();
+        }
+        apply(&ws(tmp.path()), &mut project, tmp.path(), &skill).unwrap();
+        let items: Vec<_> = generated(&project).collect();
+        assert_eq!(items.len(), 3);
+        for (i, (item, target)) in items.iter().zip([0.4, 1.1, 2.5]).enumerate() {
+            let clip = item.clip().unwrap();
+            let a = project.asset(&clip.asset).unwrap();
+            let (name, peak) = [("a.wav", 0.1), ("b.wav", 0.2), ("a.wav", 0.1)][i];
+            assert!(a.path.ends_with(name));
+            assert!((item.start + peak - clip.src_in - target).abs() < 1e-9);
+            assert!((0.0..=1.0).contains(&clip.volume));
+        }
+    }
+
+    #[test]
+    fn trigger_report_covers_timeline_events_and_speech_filters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let selectors: [(&str, &[f64]); 12] = [
+            ("on = 'start'", &[0.0]),
+            ("on = 'end'", &[4.0]),
+            (
+                "on = 'word'\nwords = 'rest'\nevery = 2\noffset = 0.1",
+                &[1.0, 2.7],
+            ),
+            ("on = 'word'\nwords = 'numbers'", &[1.7]),
+            ("on = 'word'\nwords = 'terms'", &[2.2]),
+            (
+                "on = 'keyword'\nwords = ['moon', '2026']\nlimit = 'sentence'",
+                &[0.5],
+            ),
+            ("on = 'phrase'", &[0.5, 1.3, 2.2]),
+            ("on = 'sentence'", &[0.5, 2.2]),
+            ("on = 'cut'", &[2.0]),
+            ("on = 'beat'", &[0.25, 1.25]),
+            (
+                "on = 'interval'\nseconds = 0.25\nmin_gap = 0.6\nmax = 3",
+                &[0.0, 0.75, 1.5],
+            ),
+            ("on = 'marker'", &[0.8]),
+        ];
+        let mut raw = "schema = 2\n[slots.terms]\nkind = 'words'\n[templates.adjust]\nspan = 0.4\n[[templates.adjust.layers]]\ntype = 'adjust'\n".to_owned();
+        use std::fmt::Write;
+        for (selector, _) in selectors {
+            writeln!(raw, "\n[[triggers]]\n{selector}\ntemplate = 'adjust'").unwrap();
+        }
+        write_pack(tmp.path(), &raw);
+        let pack = load(tmp.path()).unwrap();
+        let mut project = synthetic_speech();
+        ops::apply(
+            &mut project,
+            &Op::AddMarker {
+                at: 0.8,
+                note: "Marked".into(),
+            },
+        )
+        .unwrap();
+        let input = ApplyInput {
+            slots: BTreeMap::from([("terms".into(), vec!["again".into()])]),
+            ..ApplyInput::default()
+        };
+        let plan = expand(
+            &pack,
+            &ExpansionContext {
+                project: &project,
+                input: &input,
+                beats: &[0.25, 1.25],
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.triggers.len(), selectors.len());
+        for (report, (_, expected)) in plan.triggers.iter().zip(selectors) {
+            assert_eq!(report.firings.len(), expected.len(), "{:?}", report.on);
+            assert!(
+                report
+                    .firings
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| (a - b).abs() < 1e-9),
+                "{report:?}"
+            );
+        }
+        assert!((plan.items[1].item.start - 3.6).abs() < 1e-9);
+        assert_eq!(plan.items[1].item.end(), 4.0);
     }
 }

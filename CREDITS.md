@@ -18,6 +18,8 @@ Arcade Motion Graphics and Motion Graphics V3 by Jad M.H (NextPhase AI), two fre
 
 Archive Cutout adapts card devices and timing from Papercut (MIT, copyright 2026 Final Phase) and redistributes its 22 synthesized WAVs with the original notice in [`looks/archive-cutout/sounds/LICENSE-Final-Phase.txt`](looks/archive-cutout/sounds/LICENSE-Final-Phase.txt). VeeCut made the grid textures and ships no scripts or reference media from the pack. [Patrick Hand Regular](https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/patrickhand) and [Barlow Condensed SemiBold](https://github.com/google/fonts/tree/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlowcondensed) are unmodified upstream Google Fonts under SIL OFL 1.1, with their own notices in `looks/archive-cutout/fonts/`.
 
+[Final Phase Lite](https://github.com/Jadouminou/final-phase-lite) by Jadouminou (MIT), reviewed at `bf3114a` on 2026-11-27. Studio's agent panel follows its ideas: a live step feed with a clock and the agent's plan, a warning when the agent goes quiet, circling something on a paused frame to say what to change, a note history that brings back each note's moment and circle, and a cost line per run. VeeCut builds these natively in Rust on its own compositor and Editor API; no Final Phase Lite code or assets are included.
+
 ## Creator add-on skills
 
 Two free skills shared on Google Drive, reviewed and tested on 2026-11-24. Users add them with `veecut skills add`; this repository bundles neither.

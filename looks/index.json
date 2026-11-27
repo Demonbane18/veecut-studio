@@ -6,7 +6,7 @@
     "genre": "paper",
     "tags": ["word-cards", "kinetic", "podcast"],
     "version": "1.0.0",
-    "requires": ["motion", "shape", "blend", "plain_text", "triggers", "slots"],
+    "requires": ["motion", "shape", "blend", "plain_text", "triggers", "trigger_timing", "slots"],
     "preview": "preview.jpg",
     "path": "looks/archive-cutout",
     "zip_url": "https://github.com/Demonbane18/veecut-studio/releases/download/look-archive-cutout-v1.0.0/archive-cutout.zip",

@@ -19,7 +19,7 @@ veecut skills apply archive-cutout -p PROJECT --slot pictures=asset-4,asset-5 --
 veecut skills apply archive-cutout -p PROJECT --slot pictures=asset-4,asset-5
 ```
 
-The look fires on stressed words, at most once per phrase. The stamp marks the trigger word; the words pop in as they are spoken on the card. If the pictures run out, the remaining cards carry words only. VeeCut turns off its regular on-screen captions for this look but keeps the caption track for SRT and VTT export. The cue lands with the stamp and the pack adds no music.
+Each card holds one stressed word for 0.7 seconds and gets a numbered archive stamp. The speaker returns for at least one second between cards and stays on screen for the final second. If there are fewer pictures than cards, the look goes back to the first picture. With no pictures at all, the cards carry words only. VeeCut hides its usual on-screen captions for this look but keeps the caption track for SRT and VTT export. The cue lands with the card, and the pack adds no music.
 
 Graph paper is the default. For the dark grid, add `--set paper=assets/black-grid.png` to the apply command. `accent` sets the stamp colour and `ink` sets the main word colour. Keep both readable against the light card.
 

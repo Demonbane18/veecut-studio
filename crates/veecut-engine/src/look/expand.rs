@@ -47,8 +47,8 @@ pub enum SlotKind {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OnEmpty {
-    #[default]
     Skip,
+    #[default]
     Reuse,
 }
 
@@ -128,6 +128,9 @@ pub struct Trigger {
     pub on: On,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<Words>,
+    /// Minimum spoken duration for emphasis and implicit keyword matches, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_word: Option<f64>,
     pub template: String,
     #[serde(default = "one_usize")]
     pub every: usize,
@@ -135,6 +138,9 @@ pub struct Trigger {
     pub offset: f64,
     #[serde(default)]
     pub min_gap: f64,
+    /// Minimum time between the firing (after offset) and project end, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_before: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<Unit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -448,6 +454,16 @@ pub(super) fn validate(pack: &LookPack, dir: &Path) -> Result<()> {
             "trigger {}: every must be positive, with finite offset and nonnegative min_gap",
             i + 1
         );
+        for (field, seconds) in [
+            ("min_word", trigger.min_word),
+            ("end_before", trigger.end_before),
+        ] {
+            ensure!(
+                seconds.is_none_or(|s| s.is_finite() && s >= 0.0),
+                "trigger {}: {field} must be finite and nonnegative",
+                i + 1
+            );
+        }
         if trigger.on == On::Interval {
             ensure!(
                 trigger.seconds.is_some_and(|s| s.is_finite() && s > 0.0),
@@ -684,6 +700,28 @@ fn normalized_word(text: &str) -> String {
         .to_lowercase()
 }
 
+fn content_word(text: &str) -> bool {
+    // Sorted for an allocation-free, case-insensitive lookup.
+    const STOP_WORDS: &[&str] = &[
+        "a", "about", "after", "all", "am", "an", "and", "any", "are", "as", "at", "be", "because",
+        "been", "before", "being", "between", "both", "but", "by", "can", "could", "did", "do",
+        "does", "during", "each", "for", "from", "had", "has", "have", "he", "her", "here", "him",
+        "his", "how", "i", "if", "in", "into", "is", "it", "its", "me", "my", "of", "on", "or",
+        "our", "over", "she", "so", "some", "than", "that", "the", "their", "them", "then",
+        "there", "these", "they", "this", "those", "through", "to", "too", "under", "until", "up",
+        "us", "was", "we", "were", "what", "when", "where", "which", "while", "who", "will",
+        "with", "would", "you", "your",
+    ];
+    let token = text.trim_matches(|c: char| !c.is_alphanumeric());
+    !token.is_empty()
+        && STOP_WORDS
+            .binary_search_by(|word| {
+                word.bytes()
+                    .cmp(token.bytes().map(|b| b.to_ascii_lowercase()))
+            })
+            .is_err()
+}
+
 fn event_times(
     trigger: &Trigger,
     project: &Project,
@@ -693,6 +731,7 @@ fn event_times(
     end: f64,
 ) -> Result<Vec<Event>> {
     ensure!(trigger.every > 0, "trigger every must be positive");
+    let cutoff = end - trigger.end_before.unwrap_or(0.0);
     let on = trigger.on;
     let mut events = match on {
         On::Start | On::End => vec![Event {
@@ -751,14 +790,21 @@ fn event_times(
         .map(|s| normalized_word(s))
         .filter(|s| !s.is_empty())
         .collect();
+    let min_word = trigger.min_word.unwrap_or(0.25);
+    let eligible_emphasis = |spoken: &Spoken<'_>| {
+        spoken.word.emphasis
+            && spoken.end - spoken.start + 1e-9 >= min_word
+            && content_word(&spoken.word.text)
+    };
     let passes = |word: Option<usize>| match filter {
         Some(Words::Filter(s)) if s == "all" => true,
         None if on != On::Keyword => true,
         _ => word.is_some_and(|i| {
-            let word = speech.words[i].word;
+            let spoken = &speech.words[i];
+            let word = spoken.word;
             match filter {
-                None => word.emphasis,
-                Some(Words::Filter(s)) if s == "emphasis" => word.emphasis,
+                None => eligible_emphasis(spoken),
+                Some(Words::Filter(s)) if s == "emphasis" => eligible_emphasis(spoken),
                 Some(Words::Filter(s)) if s == "rest" => !word.emphasis,
                 Some(Words::Filter(s)) if s == "numbers" => word.text.chars().any(char::is_numeric),
                 _ => list.contains(&normalized_word(&word.text)),
@@ -775,7 +821,7 @@ fn event_times(
     while result.len() < trigger.max.unwrap_or(usize::MAX) {
         let mut event = if on == On::Interval {
             let at = i as f64 * step;
-            if at >= end || at + trigger.offset > end {
+            if at >= end || at + trigger.offset > cutoff {
                 break;
             }
             ensure!(
@@ -813,7 +859,7 @@ fn event_times(
         event.at += trigger.offset;
         if !event.at.is_finite()
             || event.at < 0.0
-            || event.at > end
+            || event.at > cutoff
             || result
                 .last()
                 .is_some_and(|last| event.at - last.at < trigger.min_gap - 1e-9)

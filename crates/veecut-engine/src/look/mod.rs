@@ -1184,11 +1184,32 @@ text = "HP"
                 .unwrap_or_else(|err| panic!("{}: {err:#}", dir.display()));
             assert!(generated(&project).all(|i| i.end() <= end + 1e-9));
             if dir.ends_with("archive-cutout") {
-                for name in ["cards", "stamps"] {
-                    let track = project.track(name).expect("named template track");
-                    assert_eq!(track.name, name);
-                    assert!(!track.items.is_empty());
+                let cards = project.track("cards").expect("card track");
+                let stamps = project.track("stamps").expect("stamp track");
+                fn text_items(track: &Track) -> impl Iterator<Item = (&Item, &str)> {
+                    track.items.iter().filter_map(|item| match &item.body {
+                        ItemBody::Text(text) => Some((item, text.text.as_str())),
+                        _ => None,
+                    })
                 }
+                let mut words = text_items(cards);
+                let mut tags = text_items(stamps);
+                for (word, tag, picture) in [
+                    ("Moon", "Archive 1", "pic-a"),
+                    ("again", "Archive 2", "pic-b"),
+                ] {
+                    let (card, card_word) = words.next().expect("card word");
+                    let (stamp, stamp_text) = tags.next().expect("archive stamp");
+                    assert_eq!((card_word, stamp_text), (word, tag));
+                    assert_eq!((stamp.start, stamp.end()), (card.start, card.end()));
+                    assert!((card.duration - 0.7).abs() < 1e-9);
+                    assert!(end - card.end() >= 1.0);
+                    assert!(cards.items.iter().any(|item| {
+                        item.start == card.start
+                            && item.clip().is_some_and(|clip| clip.asset == picture)
+                    }));
+                }
+                assert!(words.next().is_none() && tags.next().is_none());
             }
             let first = project.clone();
             apply(&workspace, &mut project, tmp.path(), &dir).unwrap();
@@ -1282,6 +1303,136 @@ text = "HP"
         assert_eq!(style.slots["pictures"], ["pic-a", "pic-b"]);
         workspace.save_project(tmp.path(), &project).unwrap();
         assert_eq!(workspace.undo(tmp.path()).unwrap(), initial);
+    }
+
+    #[test]
+    fn picture_slots_cycle_when_exhausted_unless_the_pack_opts_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = synthetic_speech();
+        let cx = ExpansionContext {
+            project: &project,
+            input: &ApplyInput::default(),
+            beats: &[],
+        };
+        for (policy, expected) in [
+            ("", &["pic-a", "pic-b", "pic-a"][..]),
+            ("on_empty = \"skip\"", &["pic-a", "pic-b"][..]),
+        ] {
+            let raw =
+                include_str!("testdata/word-card.toml").replace("on_empty = \"reuse\"", policy);
+            write_pack(tmp.path(), &raw);
+            let plan = expand(&load(tmp.path()).unwrap(), &cx).unwrap();
+            let pictures: Vec<_> = plan
+                .items
+                .iter()
+                .filter_map(|layer| layer.item.clip().map(|clip| clip.asset.as_str()))
+                .collect();
+            assert_eq!(pictures, expected, "{policy}");
+        }
+    }
+
+    #[test]
+    fn keyword_and_emphasis_require_a_content_word_with_enough_spoken_time() {
+        use crate::project::{Caption, Word};
+
+        let tmp = tempfile::tempdir().unwrap();
+        write_pack(
+            tmp.path(),
+            r#"
+schema = 2
+[templates.card]
+span = 0.6
+[[templates.card.layers]]
+type = "text"
+text = "{word}"
+[[triggers]]
+on = "keyword"
+template = "card"
+[[triggers]]
+on = "word"
+words = "emphasis"
+template = "card"
+[[triggers]]
+on = "keyword"
+min_word = 0.35
+template = "card"
+"#,
+        );
+        let mut project = synthetic_speech();
+        let captions = project.track_of_kind(TrackKind::Captions).unwrap();
+        let words = [
+            ("“BY,”", 0.0, 0.4),
+            ("To", 0.5, 0.9),
+            ("flash", 1.0, 1.2),
+            ("Moon", 1.5, 1.75),
+            ("landing", 2.0, 2.4),
+        ]
+        .into_iter()
+        .map(|(text, start, end)| Word {
+            text: text.into(),
+            start,
+            end,
+            emphasis: true,
+        })
+        .collect();
+        project.tracks[captions].items = vec![Item::new(
+            "cap",
+            0.0,
+            2.4,
+            ItemBody::Caption(Caption { words }),
+        )];
+        let plan = expand(
+            &load(tmp.path()).unwrap(),
+            &ExpansionContext {
+                project: &project,
+                input: &ApplyInput::default(),
+                beats: &[],
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.triggers[0].firings, [1.5, 2.0]);
+        assert_eq!(plan.triggers[1].firings, [1.5, 2.0]);
+        assert_eq!(plan.triggers[2].firings, [2.0]);
+    }
+
+    #[test]
+    fn end_before_limits_shifted_firings_relative_to_project_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_pack(
+            tmp.path(),
+            r#"
+schema = 2
+[templates.card]
+span = 0.3
+[[templates.card.layers]]
+type = "adjust"
+[[triggers]]
+on = "interval"
+seconds = 0.5
+offset = 0.25
+end_before = 1.25
+template = "card"
+[[triggers]]
+on = "end"
+offset = -1.0
+end_before = 1.25
+template = "card"
+"#,
+        );
+        let plan = expand(
+            &load(tmp.path()).unwrap(),
+            &ExpansionContext {
+                project: &synthetic_speech(),
+                input: &ApplyInput::default(),
+                beats: &[],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            plan.triggers[0].firings,
+            [0.25, 0.75, 1.25, 1.75, 2.25, 2.75]
+        );
+        assert!(plan.triggers[1].firings.is_empty());
     }
 
     #[test]

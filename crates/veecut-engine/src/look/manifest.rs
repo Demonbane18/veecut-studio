@@ -21,6 +21,7 @@ pub const CAPS: &[&str] = &[
     "blend",
     "plain_text",
     "triggers",
+    "trigger_timing",
     "slots",
     "fx.blur",
     "fx.grain",
@@ -161,6 +162,10 @@ impl LookPack {
                         || layers().any(|l| expand::uses_plain(l, &self.vars))
                 }
                 "triggers" => !self.triggers.is_empty() || !self.templates.is_empty(),
+                "trigger_timing" => self
+                    .triggers
+                    .iter()
+                    .any(|t| t.min_word.is_some() || t.end_before.is_some()),
                 "slots" => !self.slots.is_empty(),
                 name => name
                     .strip_prefix("fx.")

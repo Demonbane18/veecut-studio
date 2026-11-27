@@ -11,7 +11,7 @@ license = "MIT"
 genre = "paper"
 tags = ["word-cards", "kinetic", "podcast"]
 preview = "preview.jpg"
-requires = ["motion", "shape", "blend", "plain_text", "triggers", "slots"]
+requires = ["motion", "shape", "blend", "plain_text", "triggers", "trigger_timing", "slots"]
 credits = "Card devices, timing and 22 synthesized WAVs from Papercut (MIT, copyright 2026 Final Phase)."
 
 [captions]
@@ -25,7 +25,7 @@ paper = "assets/paper.png"
 [slots.pictures]
 kind = "images"
 hint = "Stills that show the stressed nouns, in spoken order"
-on_empty = "skip"
+on_empty = "reuse"
 
 [motions.pop]
 keys = [
@@ -57,7 +57,7 @@ keys = [
 ]
 
 [templates.word_card]
-span = "phrase"
+span = 0.7
 track = "cards"
 sound = { ref = ["sounds/thump.wav", "sounds/pop_2.wav", "sounds/pop_5.wav"], gain_db = -4 }
 
@@ -87,52 +87,52 @@ motion = "deal"
 type = "text"
 preset = "plain"
 text = "{word}"
-each = "word"
 position = { x = 0.5, y = 0.754 }
 style = { font = "Barlow Condensed", weight = 600, size = 0.18, color = "{ink}", tracking = -0.035 }
 motion = "pop"
 
-[templates.keyword_stamp]
-span = "phrase"
+[templates.archive_stamp]
+span = 0.7
 track = "stamps"
 
-[[templates.keyword_stamp.layers]]
+[[templates.archive_stamp.layers]]
 type = "shape"
 kind = "rect"
 frame = [0.31, 0.047, 0.38, 0.103]
 fill = "#F7F2E9"
-end = 0.48
 motion = "drop"
 
-[[templates.keyword_stamp.layers]]
+[[templates.archive_stamp.layers]]
 type = "text"
 preset = "plain"
-text = "{word}"
+text = "Archive {n}"
 position = { x = 0.5, y = 0.0985 }
 style = { font = "Patrick Hand", size = 0.06, color = "{accent}", uppercase = true }
-end = 0.48
 motion = "drop"
 
-[[templates.keyword_stamp.layers]]
+[[templates.archive_stamp.layers]]
 type = "shape"
 kind = "line"
 frame = [0.38, 0.136, 0.24, 0.008]
 stroke = { color = "{accent}", width = 0.003 }
-end = 0.48
 motion = "slide"
 
 [[triggers]]
 on = "keyword"
 words = "emphasis"
 template = "word_card"
-min_gap = 0.4
+min_word = 0.3
+min_gap = 1.7
+end_before = 1.7 # 0.7 s card, then at least 1 s on the speaker.
 limit = "phrase"
 max = 40
 
 [[triggers]]
 on = "keyword"
 words = "emphasis"
-template = "keyword_stamp"
-min_gap = 0.4
+template = "archive_stamp"
+min_word = 0.3
+min_gap = 1.7
+end_before = 1.7
 limit = "phrase"
 max = 40

@@ -2583,7 +2583,7 @@ fill = "#FFFFEE"
             "Style: Checked pack 1.0.0 by VeeCut (MIT)",
             "Genre: paper; tags: kinetic, podcast",
             "Needs: motion, shapes, triggers, slots",
-            "Slot pictures (images): Stills in spoken order; empty: skip",
+            "Slot pictures (images): Stills in spoken order; empty: reuse",
             "Credits: Synthetic fixture",
             "- Scripts found: setup.py. VeeCut never runs these",
             "- Licence files: LICENSE",

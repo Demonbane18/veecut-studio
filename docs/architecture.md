@@ -60,16 +60,13 @@ Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
 - Times are seconds (f64) on the timeline; positions and sizes are fractions of the canvas.
 - `tracks[0]` is the magnetic main track: clips play back to back, `normalize()` recomputes
   their starts, crossfades overlap the previous clip.
-- Other tracks keep absolute starts. Visual tracks draw in order (later on top).
-- Item bodies: `Clip` (asset piece with speed, volume, fit, focus, zooms, frame, fades,
-  transition, Ken Burns, duck), `Text` (preset, style overrides, position, animations;
-  `*word*` = accent color), `Caption` (words timed from item start), and overlay-only `Shape`
-  and `Adjust`. The model accepts keyframed motion, ordered effects and blend modes on visual
-  items other than captions. These settings and the two new bodies are not drawn yet.
-  The `plain` text preset has no decoration or default entrance and accepts an exact position.
-  Text style overrides include tracking in em and font weight.
-- Projects with an applied style record its name in `style` in the same undo step as the edit.
-  Legacy-only projects still save as version 1. New model fields and bodies require version 2.
+- Other tracks keep absolute starts. See [Primitives](#primitives) for visual track order.
+- Item bodies: `Clip` (an asset with its timing and treatment), `Text` (preset, style and
+  position), `Caption` (words timed from item start), `Shape` and `Adjust`.
+- Project files load as version 1 or 2. Saving writes version 2 only if the project stores an
+  applied style, `Shape` or `Adjust`, non-default item motion, effects or blend, or text using
+  `plain`, `tracking` or `weight`. With none of those features it writes version 1, even after an
+  edit removes the last version 2 feature. Older readers reject version 2 instead of dropping data.
 - `KenBurns.smooth: bool` defaults to false for existing projects (linear interpolation).
   True applies clamped quintic smootherstep to both scale and focus in the shared transform.
   `KenBurns.phase: [f32; 2]` defaults to `[0, 1]`, with finite ordered values within 0..1.
@@ -111,6 +108,28 @@ Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
     `ops` refuse approving, changing `flag`/`flag_reason`, deleting or replacing a record, replacing
     `/sources` or replacing the whole project: approval is the user's step, through Studio's Sources
     tab or `veecut sources --approve` with an interactive terminal on stdin.
+
+## Primitives
+
+The timeline stays flat. Overlay tracks draw bottom to top above the main picture. Each overlay
+item can be a clip, text, shape or adjustment layer. The project look runs on that picture, then
+Text-track items and captions draw above it. The `mega` preset keeps its special draw order so
+it can sit behind a cut-out of the speaker.
+
+- Overlay clips, shapes and non-Mega text accept `motion` (keyed position, scale, rotation, opacity and
+  reveal), ordered `effects` and `blend`. Effects operate on the item's pixels before blending.
+- A shape is a rectangle, ellipse or line with a fill or stroke. An adjustment layer applies its
+  effects to the picture beneath it, in an optional frame. It uses normal blend and only the opacity
+  channel of motion as the effect mix. Both belong on Overlay tracks.
+- Text tracks and `mega` items can use keyframed motion but not effects or blend. Use the `plain`
+  preset for glyphs without decoration or default animation; add `tracking` (em) and `weight` in
+  the text style.
+- Main-track clips keep their existing zoom, Ken Burns and treatment fields. Main-track clips,
+  captions and audio do not accept the new motion, effects or blend fields.
+
+One pose evaluator supplies both preview and export. Use `add_item` to place a complete primitive
+on an existing track. See the [Editor API reference](../crates/veecut-engine/skill/reference/editor-api.md#add_item)
+for JSON examples, parameter ranges and enum values.
 
 ## Editor API (`ops.rs`, done)
 
@@ -178,9 +197,13 @@ impl Graphics {
     /// Loads each new file in `project.fonts` once; missing files are skipped. Call it before
     /// drawing or measuring a project that may use look-pack fonts.
     pub fn load_project_fonts(&mut self, project: &Project, project_dir: &Path);
-    /// Draws every visible text and caption item at timeline time `t`. The pixmap has the
-    /// canvas aspect ratio at any size; drawing scales to it.
+    /// Draws visible Text-track items (except Mega) and captions above the graded picture.
     pub fn draw(&mut self, project: &Project, t: f64, pixmap: &mut tiny_skia::PixmapMut);
+    /// Draws Mega separately so a masked overlay can cover it.
+    pub fn draw_behind(&mut self, project: &Project, t: f64, pixmap: &mut tiny_skia::PixmapMut);
+    /// Draws one item into a premultiplied RGBA layer. Without a pose, evaluates the item's keys.
+    pub fn draw_text_item(&mut self, canvas: &mut image::RgbaImage, project: &Project,
+                          item: &Item, text: &Text, t: f64, pose: Option<Pose>);
     pub fn font_families(&self) -> Vec<String>;
     /// Caption page bounds and placement decisions, shared with draw. Word-pop bounds include
     /// its maximum animated size. Hidden pages report the box that could not be placed.
@@ -609,7 +632,7 @@ the capture waits for its thumbnails.
 
 ## Skills and look packs
 
-Modules `look.rs` and `skills/` (`mod.rs` for the catalog, `add.rs` for imports). A skill is a
+Modules `look/` and `skills/` (`mod.rs` for the catalog, `add.rs` for imports). A skill is a
 folder holding `SKILL.md` (frontmatter `name` and `description`; YAML folded `>-` and literal `|`
 descriptions are read as joined text) with instructions for agents. It may also hold
 `veecut.toml`, a look pack VeeCut applies with its own renderer, and `fonts/` (`.ttf`/`.otf` with
@@ -617,13 +640,13 @@ their licence), `sounds/` and `music/` files the pack refers to. Anything else, 
 is kept for reading and never run. Each skill lives in both `.agents/skills/<name>/` and
 `.claude/skills/<name>/`.
 
-### Look packs (`look.rs`)
+### Look schema 2
 
 ```rust
 pub const LOOK_FILE: &str = "veecut.toml";
-/// Schema 1. Unknown keys are errors; every field except `schema` is optional.
+/// Readers accept schemas 1 and 2. New and captured packs use schema 2.
 pub struct LookPack {
-    pub schema: u32,                            // must be 1
+    pub schema: u32,
     pub kinds: Vec<VideoKind>,                  // recipes it suits; Studio's New edit switches to the first
     pub aspect: Option<String>,                 // 9:16, 16:9, 4:5 or 1:1; sets the canvas size
     pub captions: Option<CaptionPatch>,         // every CaptionStyle field, each optional
@@ -635,22 +658,39 @@ pub struct LookPack {
     pub transitions: Option<TransitionLook>,    // kind, duration, every (each Nth main-track cut; default 1)
     pub sound: Option<SoundLook>,               // text and cut cues, music bed, music_db
     pub fonts: Vec<String>,                     // relative to the skill folder; empty = every fonts/*.ttf|otf
+    // Schema 2 also supports pack metadata, variables, slots, named motions, templates and triggers.
 }
 pub struct OverlayLook { pub preset: TextPreset, pub text: String, pub position: Option<Point>, pub style: TextStyle,
                          pub start: f64, pub end: Option<f64> /* None = project end */,
                          pub anim_in: Option<Anim>, pub anim_out: Option<Anim> }
-/// Parses and validates: schema 1, aspect, transition and overlay times, refs inside the folder.
+/// Reads the manifest even if the pack requires a newer VeeCut.
+pub fn manifest(skill_dir: &Path) -> Result<Option<Manifest>>;
+/// Checks capabilities, then parses and validates the full pack.
 pub fn load(skill_dir: &Path) -> Result<LookPack>;
-/// Plans Editor API ops without changing `project`.
-pub fn ops_for(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, pack: &LookPack) -> Result<Vec<Op>>;
-/// load, ops_for, then one ops::apply_all. Returns the op count.
-pub fn apply(ws: &Workspace, project: &mut Project, project_dir: &Path, skill_dir: &Path) -> Result<usize>;
-/// The project's look as a pack, for `skills new --from-project`.
+pub struct ApplyInput {
+    pub vars: BTreeMap<String, String>,
+    pub slots: BTreeMap<String, Vec<String>>,
+}
+/// Plans without saving. Returns each trigger's firing times and the planned op count.
+pub fn plan_report(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, input: &ApplyInput) -> Result<PlanReport>;
+/// Loads, plans and runs one ops::apply_all. Returns the op count.
+pub fn apply(ws: &Workspace, project: &mut Project, project_dir: &Path, skill_dir: &Path, input: &ApplyInput) -> Result<usize>;
+/// The project's static look settings as a new schema 2 pack.
 pub fn capture(project: &Project) -> LookPack;
 ```
 
-- A look is one batch. `ops_for` plans set, patch and `add_text` ops and `apply` runs them through
-  a single `ops::apply_all`, so applying is atomic and the caller saves it as one undo step.
+Schema 2 adds `[pack]` (manifest), `[vars]` (default values), `[slots]` (ordered user
+inputs), `[motions]` (named keyframes), `[templates]` (layers and timing) and `[[triggers]]`
+(timeline events). `kinds` still groups styles by the videos they suit. `genre` and `tags` in
+the manifest describe the style itself.
+
+- `look::CAPS` lists the binary's capabilities, such as `motion`, `shape` and `fx.grain`.
+  `skills check` shows the manifest, slots and capabilities derived from a compatible pack.
+  A manifest requiring an unsupported feature reports `This style needs a newer VeeCut
+  (missing: fx.future)` before VeeCut parses the rest of the pack.
+- A look is one batch. Triggers expand templates into ordinary items with `add_track` and
+  `add_item`. Nothing resolves templates at render time. Apply records the style name,
+  variables and slots in `Project.style` in the same batch; the caller saves one undo step.
 - Sound refs are a file inside the skill folder (`sounds/pop.wav`) or `kit:<slug>`, an
   `sfx::Sound` in snake_case. `load` refuses absolute paths, `..` and missing files. `text` cues
   land on text entrances and `cut` cues on main-track cuts, both placed by `sfx::place` on a
@@ -679,6 +719,14 @@ pub fn capture(project: &Project) -> LookPack;
   built and aimed the project, then validates, saves and renders; the summary gains
   "Applied look NAME (N changes)". A missing skill or `veecut.toml` is an error.
 
+### Style catalog policy
+
+| Source | Policy |
+| --- | --- |
+| Built-in | Embedded and installed by `veecut init`. First-party MIT text and settings, no third-party assets, no required slots, suitable for at least two video kinds, under about 100 KB per style, and covered by the pack tests. Keep the list to about six styles. |
+| First-party add-on | Stored under `looks/<name>/`; the binary embeds the `looks/index.json` catalog, not the packs. The index describes the style, its requirements and preview, and where to fetch it. Install with `veecut skills add veecut:<name>`; the importer checks the digest. |
+| Third-party | Installed explicitly with `veecut skills add SOURCE`. Never embedded or included in the first-party style index. The importer reports licence notes and does not run scripts. |
+
 ### Importing skills (`skills/add.rs`)
 
 ```rust
@@ -687,11 +735,11 @@ pub enum Origin { BuiltIn, Catalog(String /* repo */), Added(String /* source */
 pub struct InstalledSkill { pub name: String, pub description: String, pub dir: PathBuf, pub origin: Origin,
                             pub has_look: bool, pub notes: Vec<String> }
 pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>>;   // folders in .agents/skills with a SKILL.md
-/// SKILL.md plus the given look or a commented schema-1 template, written to both roots.
+/// SKILL.md plus the given look or a commented schema 2 template, written to both roots.
 /// Refuses existing, unsafe or built-in names.
 pub fn new_skill(ws: &Workspace, name: &str, description: &str, look: Option<LookPack>) -> Result<PathBuf>;
-pub struct CheckReport { pub name: String, pub has_look: bool, pub kinds: Vec<VideoKind>, pub fonts: Vec<String>, pub notes: Vec<String> }
-/// The look loads, every pack font parses, and one fresh scan gives the script and licence notes.
+/// Includes name, kinds, fonts, script/licence notes, manifest, slots, derived capabilities
+/// and a compatibility error if the manifest requires a newer VeeCut.
 pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport>;
 ```
 
@@ -794,8 +842,9 @@ veecut skills [sync|list [--installed]|search Q|show REPO|install REPO [--force]
 veecut skills add SOURCE             a folder, .zip, .tar.gz, GitHub owner/repo, Google Drive or https link; copied and
                                       inspected, never run; notes list scripts and licence
 veecut skills new NAME [--description T] [--from-project] [-p P]   own skill: SKILL.md + veecut.toml look
-veecut skills check NAME              look parses, files exist, fonts load, script and licence notes
-veecut skills apply NAME [-p P]       apply the look to a project: one undo step
+veecut skills check NAME              inspect the manifest, slots, derived capabilities, files and fonts
+veecut skills apply NAME [-p P] [--set KEY=VALUE]... [--slot NAME=VALUE,...]... [--dry-run]
+                                      apply in one undo step, or list trigger times without saving
 veecut edit --skill NAME              style a recipe edit with an installed skill's look
 veecut qa FILE [--words]              --words re-transcribes the render (local unless the config picked Groq) and
                                       lists missing or changed words, with a cut within 0.25 s or a sound
@@ -826,7 +875,12 @@ MCP tools: `status`, `add`, `edit`, `ops`, `schema`, `render`, `frame`, `frames`
 `transcript_search`, `cut_phrase`, `captions`, `note`, `undo`, `redo`, `skills_search`,
 `skills_install`, `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
 `fetch_footage`, `sources`, `cutout`, `verify_words`. There is no MCP `skills add`: installing outside
-content stays a human action. `skills_apply` takes `project` and an installed skill `name`; `edit` takes `skill`.
+content stays a human action. `skills_apply` takes an installed skill `name`, optional `project`,
+`vars` (string values keyed by name), `slots` (ordered arrays of strings keyed by name), and
+`dry_run` (defaults to `false`). Image slot values can be project asset IDs or paths; new file
+paths must resolve inside the workspace for MCP. Relative paths are from the project folder.
+Dry runs return `triggers` (each with `on`, `template` and `firings` in seconds) and `ops` (count).
+`edit` takes `skill`.
 `project` accepts the same selectors as CLI `-p`; `frame` and `frames`
 also return the PNG as an image. `transcript_search` takes `phrase`; `cut_phrase` adds
 optional 1-based `occurrence`.

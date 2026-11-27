@@ -298,7 +298,7 @@ pub enum SkillsCommand {
         #[arg(long)]
         force: bool,
     },
-    /// Add a skill from a folder, .zip, .tar.gz, GitHub repo, Google Drive link or https link. Nothing is run.
+    /// Add a skill from a veecut:NAME add-on, folder, archive, GitHub repo or HTTPS link. Nothing is run.
     Add { source: String },
     /// Start your own skill: SKILL.md plus a veecut.toml look, blank or from a project's look.
     New {
@@ -311,11 +311,20 @@ pub enum SkillsCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
-    /// Check a skill's look pack: it parses, its files exist, fonts load; lists scripts and licence notes.
+    /// Check a skill's look pack, including its manifest, input slots and required features.
     Check { name: String },
     /// Apply a skill's look to a project as one undo step.
     Apply {
         name: String,
+        /// Override a style variable: key=value. Repeat for multiple variables.
+        #[arg(long, value_name = "KEY=VALUE", value_parser = parse_skill_assignment)]
+        set: Vec<(String, String)>,
+        /// Fill a slot: name=value1,value2. Relative image paths start at the project folder.
+        #[arg(long, value_name = "NAME=VALUE,...", value_parser = parse_skill_slot)]
+        slot: Vec<(String, Vec<String>)>,
+        /// List trigger times without changing the project.
+        #[arg(long)]
+        dry_run: bool,
         #[command(flatten)]
         project: ProjectArg,
     },
@@ -350,10 +359,36 @@ pub struct SkillsCheckArgs {
     pub name: String,
 }
 
+fn parse_skill_assignment(value: &str) -> Result<(String, String), String> {
+    let (name, value) = value
+        .split_once('=')
+        .filter(|(name, _)| !name.is_empty())
+        .ok_or_else(|| "expected name=value".to_string())?;
+    Ok((name.to_owned(), value.to_owned()))
+}
+
+fn parse_skill_slot(value: &str) -> Result<(String, Vec<String>), String> {
+    let (name, values) = parse_skill_assignment(value)?;
+    let values: Vec<String> = values.split(',').map(str::to_owned).collect();
+    if values.iter().any(String::is_empty) {
+        return Err("slot values must not be empty; use name=value1,value2".into());
+    }
+    Ok((name, values))
+}
+
 #[derive(Deserialize, JsonSchema, Default)]
 pub struct SkillsApplyArgs {
     /// Name of an installed skill that has a veecut.toml look.
     pub name: String,
+    /// Style variable overrides, keyed by name.
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+    /// Ordered inputs per slot. Use asset IDs or project-relative paths for images.
+    #[serde(default)]
+    pub slots: BTreeMap<String, Vec<String>>,
+    /// List trigger times without changing the project.
+    #[serde(default)]
+    pub dry_run: bool,
     #[serde(flatten)]
     pub project: ProjectArg,
 }
@@ -590,6 +625,18 @@ impl Ctx {
         let dir = self.ws.resolve_project(arg.project.as_deref())?;
         let project = Project::load(&dir.join(PROJECT_FILE))?;
         Ok((dir, project))
+    }
+
+    /// MCP files must resolve inside the workspace, including symlink targets.
+    pub(crate) fn workspace_path(&self, path: &Path) -> Result<PathBuf> {
+        let file = resolved(path)?;
+        if !file.starts_with(resolved(&self.ws.root)?) {
+            bail!(
+                "{} is outside this workspace; MCP tools only use files inside it",
+                path.display()
+            );
+        }
+        Ok(file)
     }
 
     /// An input file: a path as given, or a name inside inbox/ or the workspace.
@@ -1022,23 +1069,61 @@ impl Ctx {
             })
     }
 
-    /// Applies an installed skill's look to a project: one atomic change, one undo step.
-    pub fn skill_apply(&self, name: &str, project: &ProjectArg) -> Result<Out> {
-        let skill = self.installed_skill(name)?;
+    /// Plans or applies an installed skill's look. Applying saves one undo step.
+    pub fn skill_apply(&self, args: SkillsApplyArgs, confine_slot_paths: bool) -> Result<Out> {
+        let SkillsApplyArgs {
+            name,
+            vars,
+            slots,
+            dry_run,
+            project,
+        } = args;
+        let skill = self.installed_skill(&name)?;
         if !skill.has_look {
             bail!(
                 "{name} has no {} look pack: it is an agent-only skill. Read its SKILL.md and use `veecut ops`",
                 look::LOOK_FILE
             );
         }
-        let (dir, mut p) = self.project(project)?;
+        let (dir, mut p) = self.project(&project)?;
+        let input = look::ApplyInput { vars, slots };
+        if confine_slot_paths && !input.slots.is_empty() {
+            let pack = look::load(&skill.dir)?;
+            for (name, values) in &input.slots {
+                if pack.slots.get(name).is_some_and(|slot| {
+                    matches!(slot.kind, look::SlotKind::Image | look::SlotKind::Images)
+                }) {
+                    for value in values {
+                        if p.asset(value).is_none() {
+                            self.workspace_path(&dir.join(value))?;
+                        }
+                    }
+                }
+            }
+        }
+        if dry_run {
+            let report = look::plan_report(&self.ws, &p, &dir, &skill.dir, &input)?;
+            let json = serde_json::to_value(&report)?;
+            let mut text = format!("Dry run for {name}: {} planned changes.", report.ops);
+            for (index, trigger) in report.triggers.iter().enumerate() {
+                let on = json["triggers"][index]["on"].as_str().unwrap_or("trigger");
+                let count = trigger.firings.len();
+                let unit = if count == 1 { "firing" } else { "firings" };
+                let _ = write!(text, "\n  {on} / {}: {count} {unit}", trigger.template);
+                for (index, at) in trigger.firings.iter().enumerate() {
+                    let separator = if index == 0 { " at " } else { ", " };
+                    let _ = write!(text, "{separator}{at:.3}s");
+                }
+            }
+            return Ok(Out::new(text, json));
+        }
         let before = p.sources.clone();
         let files = if before.is_empty() {
             Vec::new()
         } else {
             asset_files(&dir, &p)?
         };
-        let changes = look::apply(&self.ws, &mut p, &dir, &skill.dir)?;
+        let changes = look::apply(&self.ws, &mut p, &dir, &skill.dir, &input)?;
         check_rights(&dir, &before, &files, &[], &p)?;
         self.ws.save_project(&dir, &p)?;
         Ok(Out::new(
@@ -1813,7 +1898,9 @@ pub fn skills(
             let mut text = format!(
                 "{}: {}",
                 r.name,
-                if r.has_look {
+                if let Some(error) = &r.compatibility_error {
+                    error
+                } else if r.has_look {
                     "look pack is valid"
                 } else {
                     "agent-only skill (no veecut.toml)"
@@ -1826,12 +1913,47 @@ pub fn skills(
             if !r.fonts.is_empty() {
                 let _ = write!(text, "\n  fonts: {}", r.fonts.join(", "));
             }
+            if let Some(manifest) = &r.manifest {
+                let _ = write!(text, "\n  Manifest: {}", serde_json::to_string(manifest)?);
+            } else if r.has_look {
+                let _ = write!(text, "\n  Manifest: none");
+            }
+            if r.has_look && r.compatibility_error.is_none() {
+                let _ = write!(text, "\n  Slots: {}", serde_json::to_string(&r.slots)?);
+                let capabilities = if r.capabilities.is_empty() {
+                    "none".to_string()
+                } else {
+                    r.capabilities.join(", ")
+                };
+                let _ = write!(text, "\n  Derived capabilities: {capabilities}");
+            }
             for note in &r.notes {
                 let _ = write!(text, "\n- {note}");
             }
             Ok(Out::new(text, serde_json::to_value(&r)?))
         }
-        SkillsCommand::Apply { name, project } => need_ctx()?.skill_apply(&name, &project),
+        SkillsCommand::Apply {
+            name,
+            set,
+            slot,
+            dry_run,
+            project,
+        } => {
+            let mut slots: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (name, values) in slot {
+                slots.entry(name).or_default().extend(values);
+            }
+            need_ctx()?.skill_apply(
+                SkillsApplyArgs {
+                    name,
+                    vars: set.into_iter().collect(),
+                    slots,
+                    dry_run,
+                    project,
+                },
+                false,
+            )
+        }
         SkillsCommand::Update { repo } => {
             let reports = skills::update(need_ws()?, repo.as_deref())?;
             let text = if reports.is_empty() {
@@ -2255,6 +2377,120 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn cli_skills_dry_run_reports_firings_without_saving() {
+        use clap::Parser as _;
+
+        let (_temp, ctx, dir) = speech_project();
+        let skill = ctx.ws.skill_dirs()[0].join("dry-run");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: dry-run\ndescription: Dry-run test\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            skill.join(look::LOOK_FILE),
+            r##"schema = 2
+[pack]
+name = "Dry-run test"
+requires = ["triggers", "shape", "slots"]
+[vars]
+accent = "#AA0000"
+[slots.words]
+kind = "words"
+[templates.card]
+span = 1.0
+[[templates.card.layers]]
+type = "shape"
+kind = "rect"
+fill = "{accent}"
+[[triggers]]
+on = "start"
+template = "card"
+[[triggers]]
+on = "interval"
+template = "card"
+seconds = 3.0
+max = 2
+"##,
+        )
+        .unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let before = std::fs::read(&file).unwrap();
+        let cli = crate::Cli::try_parse_from([
+            "veecut",
+            "skills",
+            "apply",
+            "dry-run",
+            "-p",
+            "my-edit",
+            "--set",
+            "accent=#00AA00",
+            "--slot",
+            "words=one,two",
+            "--slot",
+            "words=three",
+            "--dry-run",
+        ])
+        .unwrap();
+        let crate::Command::Skills { command } = cli.command else {
+            panic!("expected skills");
+        };
+        let out = skills(Some(ctx.ws.root.as_path()), command, &mut |_| {}).unwrap();
+        assert!(out.text.contains("start") && out.text.contains("card"));
+        assert_eq!(out.json["triggers"][0]["firings"], json!([0.0]));
+        assert_eq!(out.json["triggers"][1]["firings"], json!([0.0, 3.0]));
+        assert_eq!(before, std::fs::read(&file).unwrap());
+        assert!(!dir.join(".history").exists());
+    }
+
+    #[test]
+    fn skills_check_reports_compatible_inputs_and_missing_capabilities() {
+        let (_temp, ctx, _) = speech_project();
+        let skill = ctx.ws.skill_dirs()[0].join("checked");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: checked\ndescription: Check test\n---\n",
+        )
+        .unwrap();
+        let file = skill.join(look::LOOK_FILE);
+        std::fs::write(
+            &file,
+            "schema = 2\n[pack]\nname = 'Checked pack'\n[slots.pictures]\nkind = 'images'\n",
+        )
+        .unwrap();
+        let check = || {
+            skills(
+                Some(ctx.ws.root.as_path()),
+                Some(SkillsCommand::Check {
+                    name: "checked".into(),
+                }),
+                &mut |_| {},
+            )
+            .unwrap()
+        };
+        let report = check();
+        assert_eq!(report.json["manifest"]["name"], "Checked pack");
+        assert_eq!(report.json["slots"]["pictures"]["kind"], "images");
+        assert_eq!(report.json["capabilities"], json!(["slots"]));
+        assert!(
+            report.text.contains("Slots:") && report.text.contains("Derived capabilities: slots")
+        );
+
+        std::fs::write(
+            &file,
+            "schema = 2\n[pack]\nname = 'Checked pack'\nrequires = ['fx.future']\n",
+        )
+        .unwrap();
+        let report = check();
+        let message = "This style needs a newer VeeCut (missing: fx.future)";
+        assert_eq!(report.json["manifest"]["name"], "Checked pack");
+        assert_eq!(report.json["compatibility_error"], message);
+        assert!(report.text.contains(message));
+    }
+
+    #[test]
     fn skills_new_then_apply_changes_the_project_and_undo_restores_it() {
         let (_temp, ctx, dir) = speech_project();
         let root = ctx.ws.root.clone();
@@ -2287,6 +2523,9 @@ pub(crate) mod tests {
             Some(SkillsCommand::Apply {
                 name: "mine".into(),
                 project: project.clone(),
+                set: Vec::new(),
+                slot: Vec::new(),
+                dry_run: false,
             }),
             &mut |_| {},
         )

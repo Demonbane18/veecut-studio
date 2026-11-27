@@ -49,7 +49,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "ops",
-                description: "Apply Editor API operations atomically, for example {\"op\":\"cut_range\",\"from\":2.0,\"to\":3.5} or {\"op\":\"set\",\"path\":\"/captions/size\",\"value\":0.055}. `ops` is one op, an array, or JSON lines. Times are timeline seconds. Call `schema` for every op.",
+                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. `ops` is one op, an array or JSON lines. Times are timeline seconds. Call `schema` for every op.",
                 schema: input_schema::<OpsArgs>(),
             },
             Tool {
@@ -134,12 +134,12 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_check",
-                description: "Check an installed skill's look pack: it parses, its files exist, fonts load; returns scripts and licence notes.",
+                description: "Check an installed skill's look pack. Reports its manifest, input slots, required engine features, file and font checks, and script and licence notes.",
                 schema: input_schema::<SkillsCheckArgs>(),
             },
             Tool {
                 name: "skills_apply",
-                description: "Apply an installed skill's veecut.toml look (captions, look, text styles, clip grade, transitions, sounds, fonts) to a project as one atomic change and one undo step. Errors for unknown or agent-only skills. Adding skills from outside content is a human action: tell the user to run `veecut skills add` or use Studio's Skills tab.",
+                description: "Apply an installed skill's veecut.toml look to a project as one undo step. Pass vars to override style variables and slots to supply ordered inputs. Set dry_run=true to report trigger times without changing the project. Errors for unknown or agent-only skills. Installing outside content stays a human action.",
                 schema: input_schema::<SkillsApplyArgs>(),
             },
             Tool {
@@ -190,22 +190,9 @@ fn project_call<T: DeserializeOwned>(
     run(&Ctx::open(workspace)?, args)
 }
 
-/// Rooted MCP authority: a file a tool reads as text must resolve, symlinks included, inside the
-/// workspace. The command line keeps its explicit-path freedom.
-fn mcp_read_path(ctx: &Ctx, path: &Path) -> Result<PathBuf> {
-    let file = resolved(path)?;
-    if !file.starts_with(resolved(&ctx.ws.root)?) {
-        bail!(
-            "{} is outside this workspace; MCP tools only use files inside it",
-            path.display()
-        );
-    }
-    Ok(file)
-}
-
 /// A file a tool writes: inside the workspace and never in inbox/, where originals stay unchanged.
 fn mcp_write_path(ctx: &Ctx, path: &Path) -> Result<PathBuf> {
-    let out = mcp_read_path(ctx, path)?;
+    let out = ctx.workspace_path(path)?;
     if out.starts_with(resolved(&ctx.ws.inbox())?) {
         bail!("MCP tools never write into inbox/; omit out to use the default place");
     }
@@ -270,7 +257,7 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
                 .copy
                 .as_deref()
                 .filter(|copy| Path::new(copy).is_file())
-                .map(|copy| mcp_read_path(ctx, Path::new(copy)))
+                .map(|copy| ctx.workspace_path(Path::new(copy)))
                 .transpose()?;
             if let Some(file) = copy {
                 args.copy = Some(file.display().to_string());
@@ -351,9 +338,9 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
                 &mut progress,
             )
         }
-        "skills_apply" => project_call(ws, args, |ctx, a: SkillsApplyArgs| {
-            ctx.skill_apply(&a.name, &a.project)
-        }),
+        "skills_apply" => {
+            project_call(ws, args, |ctx, a: SkillsApplyArgs| ctx.skill_apply(a, true))
+        }
         "skills_new" => project_call(ws, args, |ctx, a: SkillsNewArgs| {
             ctx.skill_new(
                 &a.name,
@@ -878,6 +865,22 @@ mod tests {
             !names.contains(&"skills_add"),
             "installing outside content stays a human action: {names:?}"
         );
+        let apply = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "skills_apply")
+            .unwrap();
+        let input = &apply["inputSchema"];
+        let fields = &input["properties"];
+        assert_eq!(fields["vars"]["additionalProperties"]["type"], "string");
+        assert_eq!(fields["slots"]["additionalProperties"]["type"], "array");
+        assert_eq!(
+            fields["slots"]["additionalProperties"]["items"]["type"],
+            "string"
+        );
+        assert_eq!(fields["dry_run"]["type"], "boolean");
+        assert_eq!(input["required"], json!(["name"]));
         let (_temp, ctx, dir) = crate::commands::tests::speech_project();
         let before = std::fs::read(dir.join("project.json")).unwrap();
         let result = handle(
@@ -893,6 +896,47 @@ mod tests {
             "{text}"
         );
         assert_eq!(before, std::fs::read(dir.join("project.json")).unwrap());
+        assert!(!dir.join(".history").exists());
+    }
+
+    #[test]
+    fn skills_apply_confines_new_image_slot_paths() {
+        let (_temp, ctx, dir) = crate::commands::tests::speech_project();
+        let skill = ctx.ws.skill_dirs()[0].join("slot-test");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: slot-test\ndescription: MCP slot test\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            skill.join("veecut.toml"),
+            "schema = 2\n[slots.pictures]\nkind = 'images'\n",
+        )
+        .unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let picture = outside.path().join("picture.png");
+        std::fs::write(&picture, b"not read").unwrap();
+        let result = handle(
+            &Some(ctx.ws.root.clone()),
+            "tools/call",
+            &json!({
+                "name": "skills_apply",
+                "arguments": {
+                    "project": "my-edit", "name": "slot-test",
+                    "slots": {"pictures": [picture]}, "dry_run": true
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("is outside this workspace"),
+            "{result}"
+        );
         assert!(!dir.join(".history").exists());
     }
 }

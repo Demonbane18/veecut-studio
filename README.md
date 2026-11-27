@@ -290,14 +290,18 @@ VeeCut makes its own sound effects in code: four clicks, a tick, a pane click, a
 
 `veecut qa outbox/<slug>-v1.mp4 --words` transcribes the render again and compares it with your transcript. It lists words that went missing or came back different, and says whether a cut sits within 0.25 s or a sound or music clip starts within 0.15 s of each. Run it before a final: a click or the bed can mask a short word. It runs locally unless your config picked Groq.
 
-## Skills
+## Styles
 
-A skill is a folder with a `SKILL.md` that tells agents how to edit. If it also holds a `veecut.toml` look pack, VeeCut applies the look itself: captions, text styles, clip grades and motion, transitions, overlays, fonts and sounds, all in one undo step.
+A skill is a folder with a `SKILL.md` that tells agents how to edit. A skill with a `veecut.toml` look pack also appears as a style. Applying it changes the project in one undo step.
+
+In Studio's Styles tab, use **For this video** to show styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. These groups come from the video kinds each pack lists. Use **Manage skills** to add, check, remove or create a skill.
+
+Schema 2 styles can take inputs such as pictures or an accent colour and place keyed layers and sounds at events such as spoken words, cuts or beats. Older schema 1 styles still load. Run `skills apply --dry-run` to see when each trigger fires before changing the project.
 
 ```sh
 veecut skills add ~/Downloads/a-skill.zip        # or a folder, .tar.gz, GitHub owner/repo, Google Drive or https link
 veecut skills list --installed                   # every skill here, marked look or agent-only, with licence warnings
-veecut skills check NAME                         # the look parses, its files exist, its fonts load
+veecut skills check NAME                         # manifest, slots, engine requirements, files and fonts
 veecut skills apply NAME -p SLUG                 # restyle a project; veecut undo takes it back
 veecut edit --skill NAME                         # run the recipe, then apply the look before the draft renders
 veecut skills new my-look --from-project -p SLUG # save this project's look as your own skill
@@ -306,14 +310,25 @@ veecut skills remove NAME
 
 VeeCut copies and inspects an added skill but never runs the scripts inside it. `skills add` and `skills check` list any scripts and licence files they find, and warn "No licence file: personal use only; do not redistribute" when there is none.
 
-In Studio, the Skills tab lists your skills with Apply look, Check, Remove and Open folder. "Add a skill" takes a path or link, or Choose folder and Choose zip. "Make your own" saves the open project's look or starts a blank skill. New edit has a Look menu that applies an installed look to the auto-edit.
+Use `--set KEY=VALUE` to override a style variable and `--slot NAME=VALUE1,VALUE2` to fill an input slot. Repeat the flags for more inputs. For image slots, use project asset IDs, absolute paths, or paths relative to the project folder.
 
 `veecut init` installs two looks:
 
 - `veecut-arcade`: pixel blocks on pictures, a pixelate transition on every cut, an HP meter across the whole video, Press Start 2P captions and a chiptune bed, with a coin on each text entrance and a blip on each cut. It also sets the canvas to 9:16.
 - `veecut-editorial`: soft black-and-white pictures on a paper background, Inter reveal captions, a coral `#D97757` accent and marker highlight, a whip on every second cut and a soft sub thump on cuts.
 
-Grades and motion change pictures and B-roll, never your own camera. `veecut init` rewrites the built-in looks, so save changes under a new name. To turn someone else's skill into a look pack, point your agent at [`reference/skills.md`](crates/veecut-engine/skill/reference/skills.md); each workspace has a copy in `.agents/skills/veecut/reference/`.
+First-party add-ons are installed separately from [the `looks/` catalog](looks/index.json). For example:
+
+```sh
+veecut skills add veecut:archive-cutout
+veecut skills check archive-cutout
+veecut skills apply archive-cutout -p SLUG --set 'accent=#D22836' \
+  --slot pictures=asset-3,asset-4 --dry-run
+```
+
+Replace the example asset IDs with image IDs from `veecut status --json`. Remove `--dry-run` to apply. Third-party styles can also be added from a folder or an archive.
+
+The built-in styles' clip grades and camera motion change pictures and B-roll, not your own camera. `veecut init` rewrites the built-in looks, so save changes under a new name. To turn someone else's skill into a look pack, point your agent at [`reference/skills.md`](crates/veecut-engine/skill/reference/skills.md); each workspace has a copy in `.agents/skills/veecut/reference/`.
 
 ## Skills catalog
 

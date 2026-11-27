@@ -8,6 +8,26 @@ use super::{
 };
 use crate::theme::{BAD, BG_RAISED, CARD_RADIUS, LINE, TEXT_MUTED, WARN, primary};
 
+pub(super) struct StepRow {
+    pub(super) id: String,
+    pub(super) label: String,
+    pub(super) detail: String,
+    pub(super) start: Option<Instant>,
+    pub(super) end: Option<Instant>,
+    pub(super) ok: Option<bool>,
+}
+
+pub(super) fn record_step(steps: &mut std::collections::VecDeque<StepRow>, step: StepRow) {
+    if let Some(current) = steps.iter_mut().rev().find(|row| row.id == step.id) {
+        *current = step;
+    } else {
+        if steps.len() == 140 {
+            steps.pop_front();
+        }
+        steps.push_back(step);
+    }
+}
+
 pub(super) fn quiet_for(
     started: Instant,
     last_output: Option<Instant>,
@@ -99,27 +119,30 @@ fn model_tooltip(choice: &ModelChoice) -> String {
 }
 
 impl Services {
-    fn readiness(&self) -> Option<&AgentStatus> {
-        self.agents.iter().find(|status| status.kind == self.agent)
+    fn readiness(&self, kind: AgentKind) -> Option<&AgentStatus> {
+        self.agents.iter().find(|status| status.kind == kind)
     }
 
-    pub(super) fn send_disabled_reason(&self) -> Option<&str> {
-        if self.agent_busy {
-            return Some("Wait for this run to finish, or stop it in Agent.");
-        }
+    pub(crate) fn note_disabled_reason(&self, kind: AgentKind) -> Option<&str> {
         if self.agents_busy {
             return Some("Checking which agents are ready.");
         }
-        match self.readiness() {
+        match self.readiness(kind) {
             Some(status) if !status.can_run() => {
                 Some(status.fix.as_deref().unwrap_or(&status.detail))
             }
             None => Some("No agent is ready. Open Agent to check again."),
-            Some(_) if self.prompt.trim().is_empty() => {
-                Some("Tell the agent what to change first.")
-            }
             Some(_) => None,
         }
+    }
+
+    pub(super) fn send_disabled_reason(&self) -> Option<&str> {
+        self.note_disabled_reason(self.agent).or_else(|| {
+            self.prompt
+                .trim()
+                .is_empty()
+                .then_some("Tell the agent what to change first.")
+        })
     }
 
     fn quiet(&self, now: Instant, rendering: bool) -> Option<u64> {
@@ -249,6 +272,54 @@ impl Services {
             });
     }
 
+    fn activity_ui(&self, ui: &mut egui::Ui) {
+        if let Some(plan) = &self.transcript.plan {
+            use agent::PlanState;
+            let done = plan
+                .iter()
+                .filter(|item| item.state == PlanState::Done)
+                .count();
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Plan");
+                ui.small(format!("{done} of {} done", plan.len()));
+            });
+            for item in plan {
+                ui.horizontal(|ui| {
+                    let mut done = item.state == PlanState::Done;
+                    ui.add_enabled(false, egui::Checkbox::without_text(&mut done));
+                    ui.vertical(|ui| {
+                        ui.label(&item.text);
+                        match item.state {
+                            PlanState::InProgress => {
+                                ui.small("In progress");
+                            }
+                            PlanState::Cancelled => {
+                                ui.small("Cancelled");
+                            }
+                            _ => {}
+                        }
+                    });
+                });
+            }
+        }
+        if self.agent_busy || !self.transcript.steps.is_empty() {
+            ui.strong("Steps");
+            egui::ScrollArea::vertical()
+                .id_salt("agent_steps")
+                .auto_shrink([false, true])
+                .max_height(220.0)
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    if self.transcript.steps.is_empty() {
+                        ui.small("No steps reported yet.");
+                    }
+                    for step in &self.transcript.steps {
+                        step.ui(ui, self.agent_busy);
+                    }
+                });
+        }
+    }
+
     fn scope_preview(
         &mut self,
         ui: &mut egui::Ui,
@@ -346,10 +417,11 @@ impl Services {
 
     fn send_button(&self, ui: &mut egui::Ui, filled: bool) -> bool {
         let reason = self.send_disabled_reason();
+        let label = if self.agent_busy { "Queue" } else { "Send" };
         let button = if filled {
-            primary("Send")
+            primary(label)
         } else {
-            egui::Button::new("Send")
+            egui::Button::new(label)
         };
         let response = ui.add_enabled(reason.is_none(), button);
         match reason {
@@ -358,6 +430,7 @@ impl Services {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn agent_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -365,18 +438,20 @@ impl Services {
         playhead: f64,
         selected: &HashSet<String>,
         rendering: bool,
-    ) -> bool {
+        notes: &crate::notes::Notes,
+        draft: &mut crate::notes::Draft,
+    ) -> (bool, Option<crate::notes::Action>) {
         self.now_card(ui, rendering);
+        self.activity_ui(ui);
+        let action = crate::notes::ui(ui, notes, project);
         if !self.transcript.note.is_empty() {
             egui::ScrollArea::vertical()
                 .id_salt("agent_conversation")
                 .auto_shrink([false, true])
-                .max_height((ui.available_height() - 235.0).clamp(76.0, 320.0))
+                .max_height(140.0)
                 .show(ui, |ui| {
-                    ui.strong("Your note");
-                    ui.label(&self.transcript.note);
                     if !self.transcript.answer.is_empty() {
-                        ui.strong("Agent reply");
+                        ui.strong("Latest reply");
                         ui.label(&self.transcript.answer);
                     }
                     egui::CollapsingHeader::new("Details")
@@ -410,23 +485,29 @@ impl Services {
                 ui.spinner();
             }
         });
-        let status = self.readiness();
+        let status = self.readiness(self.agent);
         let custom_command = status.is_some_and(|status| status.command_override);
         if let Some(status) = status.filter(|status| !status.can_run()) {
             ui.label(status.fix.as_deref().unwrap_or(&status.detail));
         }
         self.pick_ui(ui, custom_command);
-        ui.checkbox(&mut self.anchor_agent, "At playhead")
-            .on_hover_text("Include this time and the selected items with your note.");
-        let width = ui.available_width();
-        self.scope_preview(ui, width, project, playhead, selected, false);
-        ui.add(
+        if draft.at.is_none() {
+            ui.checkbox(&mut self.anchor_agent, "At playhead")
+                .on_hover_text("Include this time and the selected items with your note.");
+            self.scope_preview(ui, ui.available_width(), project, playhead, selected, false);
+        }
+        draft.ui(ui);
+        let response = ui.add(
             egui::TextEdit::multiline(&mut self.prompt)
+                .id(egui::Id::new("agent_side_prompt"))
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
                 .hint_text("Tell the agent what to change..."),
         );
-        self.send_button(ui, true)
+        if response.gained_focus() {
+            response.scroll_to_me(Some(egui::Align::BOTTOM));
+        }
+        (self.send_button(ui, true), action)
     }
 
     fn pick_ui(&mut self, ui: &mut egui::Ui, custom_command: bool) {
@@ -559,5 +640,75 @@ impl Services {
                 ));
             }
         }
+    }
+}
+
+impl StepRow {
+    fn ui(&self, ui: &mut egui::Ui, running: bool) {
+        let elapsed = self.start.map(|start| {
+            self.end
+                .unwrap_or_else(Instant::now)
+                .saturating_duration_since(start)
+        });
+        let failed = self.ok == Some(false);
+        let mut heading = if failed {
+            format!("Failed: {}", self.label)
+        } else {
+            self.label.clone()
+        };
+        if self.end.is_none() && !running {
+            heading.push_str(" (interrupted)");
+        } else if let Some(elapsed) = elapsed {
+            use std::fmt::Write as _;
+            let _ = write!(heading, " · {:.1} s", elapsed.as_secs_f64());
+        }
+        let heading = if failed {
+            egui::RichText::new(heading).color(BAD)
+        } else {
+            heading.into()
+        };
+        egui::CollapsingHeader::new(heading)
+            .id_salt((&self.id, self.start.or(self.end)))
+            .show(ui, |ui| {
+                if !self.detail.is_empty() {
+                    ui.add(egui::Label::new(&self.detail).wrap().selectable(true));
+                }
+            });
+        if failed {
+            let mut lines = self.detail.lines();
+            let error = lines
+                .clone()
+                .find(|line| line.trim_start().starts_with("Error:"))
+                .or_else(|| lines.find(|line| !line.trim().is_empty()))
+                .unwrap_or("The agent reported that this step failed.");
+            ui.colored_label(BAD, error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn step_feed_updates_rows_in_place_and_keeps_only_the_last_140() {
+        let row = |index: usize, ok| StepRow {
+            id: index.to_string(),
+            label: "Read a file".into(),
+            detail: String::new(),
+            start: None,
+            end: None,
+            ok,
+        };
+        let mut steps = VecDeque::new();
+        for index in 0..145 {
+            record_step(&mut steps, row(index, None));
+        }
+        record_step(&mut steps, row(50, Some(false)));
+        assert_eq!(steps.len(), 140);
+        assert_eq!(steps[0].id, "5");
+        assert_eq!(steps[45].ok, Some(false));
+        assert_eq!(steps[139].id, "144");
     }
 }

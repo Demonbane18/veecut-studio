@@ -488,6 +488,7 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
                 &task.prompt,
                 None,
                 &[],
+                None,
             )
         };
         fs::write(&row.prompt_path, &prompt)?;
@@ -558,7 +559,7 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
                     }
                 }
                 Output::Usage(snapshot) => usage = Some(snapshot),
-                Output::Rendering(_) => {}
+                Output::Rendering(_) | Output::Step { .. } | Output::Plan(_) => {}
             },
         );
         let _ = cancel.send(());
@@ -762,7 +763,7 @@ fn probe(root: &Path, model: &str, seconds: u64) -> Result<Option<Probe>> {
                 logs.push('\n');
                 keep_tail(&mut logs, 65536);
             }
-            Output::Usage(_) | Output::Rendering(_) => {}
+            Output::Usage(_) | Output::Rendering(_) | Output::Step { .. } | Output::Plan(_) => {}
         },
     );
     let _ = cancel.send(());

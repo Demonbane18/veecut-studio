@@ -692,6 +692,12 @@ pub fn format_timecode(seconds: f64, fps: f64) -> String {
     )
 }
 
+/// Optional evidence attached to a Studio note. Frame paths are relative to the project folder.
+pub struct NoteAnnotation<'a> {
+    pub region: Option<crate::project::Rect>,
+    pub frame_path: Option<&'a Path>,
+}
+
 /// The prompt for a note typed in Studio. The editor previews every change as it lands, so the
 /// agent has no reason to render or open a video unless the note asks for one.
 pub fn studio_prompt(
@@ -699,7 +705,19 @@ pub fn studio_prompt(
     note: &str,
     playhead: Option<(f64, f64)>,
     selected: &[SelectedItem<'_>],
+    annotation: Option<NoteAnnotation<'_>>,
 ) -> String {
+    let frame = annotation
+        .as_ref()
+        .and_then(|annotation| annotation.frame_path)
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                && path
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+        });
+    let region = annotation.and_then(|annotation| annotation.region);
     let mut prompt = format!(
         "This note comes from VeeCut Studio. The editor is open on this project and previews every change as soon as you apply it.\n\
          Apply the note with veecut commands. To remove spoken words, run veecut cut-phrase \"exact words\" (add --occurrence N when the words repeat; veecut transcript-search \"exact words\" lists the matches; the MCP tools are cut_phrase and transcript_search). Use veecut ops for every other edit. To check the result you may run veecut frame, which saves a PNG in the project's .cache folder.\n\
@@ -711,7 +729,7 @@ pub fn studio_prompt(
     if let Some((seconds, fps)) = playhead {
         let tc = format_timecode(seconds, fps);
         let _ = writeln!(prompt, "Playhead: {tc} ({seconds:.3} seconds).");
-    } else if selected.is_empty() {
+    } else if selected.is_empty() && region.is_none() && frame.is_none() {
         prompt.push_str("Scope: Whole project.\n");
     }
     if !selected.is_empty() {
@@ -723,6 +741,19 @@ pub fn studio_prompt(
                 item.id, item.track_id, item.track, item.label
             );
         }
+    }
+    if let Some(region) = region {
+        let _ = writeln!(
+            prompt,
+            "Circled region (fractions of the canvas from its top-left): x={:.4}, y={:.4}, width={:.4}, height={:.4}.",
+            region.x, region.y, region.w, region.h,
+        );
+    }
+    if let Some(frame) = frame {
+        let _ = writeln!(
+            prompt,
+            "The note includes a check frame at {frame:?}, relative to the project folder. You may open this PNG to see the marked area.",
+        );
     }
     prompt.push_str("\nNote: ");
     prompt.push_str(note);
@@ -1009,6 +1040,45 @@ pub enum Output {
     Usage(Usage),
     /// The CLI reported an active render tool, or reported the last such tool finished.
     Rendering(bool),
+    /// A tool started or finished. Updates for the same tool carry the same id.
+    Step {
+        id: String,
+        kind: StepKind,
+        label: String,
+        detail: String,
+        start: Option<Instant>,
+        end: Option<Instant>,
+        /// None while the step is running.
+        ok: Option<bool>,
+    },
+    /// The latest checklist reported by the agent.
+    Plan(Vec<PlanItem>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    Command,
+    Edit,
+    Frame,
+    Read,
+    Render,
+    Search,
+    Tool,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanItem {
+    pub text: String,
+    pub state: PlanState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanState {
+    Pending,
+    InProgress,
+    Done,
+    Cancelled,
 }
 
 impl Output {
@@ -1016,7 +1086,7 @@ impl Output {
     pub fn text(&self) -> &str {
         match self {
             Self::Answer(text) | Self::Log(text) => text,
-            Self::Usage(_) | Self::Rendering(_) => "",
+            Self::Usage(_) | Self::Rendering(_) | Self::Step { .. } | Self::Plan(_) => "",
         }
     }
 }
@@ -1035,35 +1105,296 @@ enum OutputFormat {
     Claude,
 }
 
-fn is_render_command(command: &str) -> bool {
-    fn command_words(segment: &str) -> Option<(&str, &str)> {
+fn command_parts(command: &str) -> impl Iterator<Item = (&str, &str)> {
+    fn words(segment: &str) -> Option<(&str, &str)> {
         let (exe, args) = segment.trim().split_once(char::is_whitespace)?;
         let exe = exe.trim_matches(['\'', '"']).rsplit(['/', '\\']).next()?;
         Some((exe, args.trim_start()))
     }
-
-    command.split([';', '&', '|', '\n']).any(|segment| {
-        let Some((mut exe, mut args)) = command_words(segment) else {
-            return false;
-        };
+    command.split([';', '&', '|', '\n']).filter_map(|segment| {
+        let (exe, args) = words(segment)?;
         if matches!(exe, "sh" | "bash" | "zsh") {
-            let Some((flag, body)) = args.split_once(char::is_whitespace) else {
-                return false;
-            };
-            if !matches!(flag, "-c" | "-lc" | "-cl") {
-                return false;
+            let (flag, body) = args.split_once(char::is_whitespace)?;
+            if matches!(flag, "-c" | "-lc" | "-cl") {
+                return words(body.trim().trim_start_matches(['\'', '"']));
             }
-            let Some(inner) = command_words(body.trim().trim_start_matches(['\'', '"'])) else {
-                return false;
-            };
-            (exe, args) = inner;
         }
-        matches!(exe, "veecut" | "veecut.exe")
-            && args
-                .split_whitespace()
-                .next()
-                .is_some_and(|arg| arg.trim_matches(['\'', '"']) == "render")
+        Some((exe, args))
     })
+}
+
+fn veecut_action<'a>(exe: &str, args: &'a str) -> Option<&'a str> {
+    if matches!(exe, "veecut" | "veecut.exe") {
+        Some(args.split_whitespace().next()?.trim_matches(['\'', '"']))
+    } else {
+        None
+    }
+}
+
+fn is_render_command(command: &str) -> bool {
+    command_parts(command).any(|(exe, args)| veecut_action(exe, args) == Some("render"))
+}
+
+struct StepDescription {
+    kind: StepKind,
+    running: &'static str,
+    done: &'static str,
+    count_ops: bool,
+    input: String,
+}
+
+impl StepDescription {
+    fn new(kind: StepKind, running: &'static str, done: &'static str, input: &str) -> Self {
+        let mut excerpt = String::new();
+        append_step_excerpt(&mut excerpt, input);
+        Self {
+            kind,
+            running,
+            done,
+            count_ops: false,
+            input: excerpt,
+        }
+    }
+
+    fn output(
+        &self,
+        id: String,
+        start: Option<Instant>,
+        end: Option<Instant>,
+        ok: Option<bool>,
+        result: &str,
+    ) -> Output {
+        let label = if ok == Some(true)
+            && self.count_ops
+            && let Some(changes) = ops_count(result)
+        {
+            let unit = if changes == 1 { "change" } else { "changes" };
+            format!("{}, {changes} {unit}", self.done)
+        } else {
+            if end.is_some() {
+                self.done
+            } else {
+                self.running
+            }
+            .into()
+        };
+        let mut detail = String::new();
+        if ok == Some(false) {
+            append_step_excerpt(&mut detail, result);
+            append_step_excerpt(&mut detail, &self.input);
+        } else {
+            append_step_excerpt(&mut detail, &self.input);
+            append_step_excerpt(&mut detail, result);
+        }
+        Output::Step {
+            id,
+            kind: self.kind,
+            label,
+            detail,
+            start,
+            end,
+            ok,
+        }
+    }
+}
+
+// ponytail: keep readable excerpts; the agent's existing raw log has full records.
+fn append_step_excerpt(detail: &mut String, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    if !detail.is_empty() {
+        detail.push_str("\n\n");
+    }
+    let end = text.floor_char_boundary(4_000);
+    detail.push_str(&text[..end]);
+    if end < text.len() {
+        detail.push_str("\n…");
+    }
+}
+
+fn ops_count(result: &str) -> Option<usize> {
+    if result.trim_start().starts_with('{') {
+        let report: serde_json::Value = serde_json::from_str(result).ok()?;
+        return Some(report["applied"].as_array()?.len());
+    }
+    // The text receipt starts with one bullet per applied operation.
+    let count = result
+        .lines()
+        .take_while(|line| line.starts_with("- "))
+        .count();
+    (count > 0).then_some(count)
+}
+
+fn describe_veecut(action: &str, input: &str) -> Option<StepDescription> {
+    use StepKind::*;
+    let (kind, running, done) = match action {
+        "ops" => (Edit, "Running veecut ops", "Ran veecut ops"),
+        "cut-phrase" | "cut_phrase" => (Edit, "Cutting spoken words", "Cut spoken words"),
+        "transcript-search" | "transcript_search" => {
+            (Read, "Searching the transcript", "Searched the transcript")
+        }
+        "frame" | "frames" => (Frame, "Making a check frame", "Made a check frame"),
+        "render" => (Render, "Rendering the video", "Rendered the video"),
+        "status" => (Read, "Checking the project", "Checked the project"),
+        _ => return None,
+    };
+    let mut step = StepDescription::new(kind, running, done, input);
+    step.count_ops = action == "ops";
+    Some(step)
+}
+
+fn describe_command(command: &str) -> StepDescription {
+    use StepKind::*;
+    for (exe, args) in command_parts(command) {
+        if let Some(step) =
+            veecut_action(exe, args).and_then(|action| describe_veecut(action, command))
+        {
+            return step;
+        }
+        if matches!(exe, "cat" | "head" | "tail" | "sed" | "jq" | "rg" | "grep")
+            && args.contains("transcript.json")
+        {
+            return StepDescription::new(
+                Read,
+                "Reading the transcript",
+                "Read the transcript",
+                command,
+            );
+        }
+    }
+    StepDescription::new(Command, "Running a command", "Ran a command", command)
+}
+
+fn describe_tool(tool: &str, input: &serde_json::Value) -> StepDescription {
+    use StepKind::*;
+    if let Some(command) = input["command"].as_str() {
+        return describe_command(command);
+    }
+    let path = input["file_path"]
+        .as_str()
+        .or(input["filePath"].as_str())
+        .or(input["path"].as_str());
+    if let Some(action) = tool
+        .strip_prefix("mcp__veecut__")
+        .or_else(|| tool.strip_prefix("veecut_"))
+        && let Some(step) = describe_veecut(action, path.unwrap_or(tool))
+    {
+        return step;
+    }
+    let (kind, running, done) = match tool {
+        "Read" | "read" if path.is_some_and(|path| path.ends_with("transcript.json")) => {
+            (Read, "Reading the transcript", "Read the transcript")
+        }
+        "Read" | "read"
+            if path.is_some_and(|path| {
+                [".png", ".jpg", ".jpeg", ".webp"]
+                    .iter()
+                    .any(|ext| path.ends_with(ext))
+            }) =>
+        {
+            (Frame, "Looking at a frame", "Looked at a frame")
+        }
+        "view_image" => (Frame, "Looking at a frame", "Looked at a frame"),
+        "Read" | "read" => (Read, "Reading a file", "Read a file"),
+        "Edit" | "edit" | "Write" | "write" => (Edit, "Updating a file", "Updated a file"),
+        "Grep" | "grep" | "Glob" | "glob" => {
+            (Search, "Searching project files", "Searched project files")
+        }
+        "WebSearch" | "websearch" => (Search, "Searching the web", "Searched the web"),
+        "Bash" | "bash" => (Command, "Running a command", "Ran a command"),
+        "TodoWrite" | "todowrite" => (Tool, "Updating the plan", "Updated the plan"),
+        _ => (Tool, "Using a tool", "Used a tool"),
+    };
+    StepDescription::new(kind, running, done, path.unwrap_or(tool))
+}
+
+fn emit_plan(items: &serde_json::Value, emit: &mut dyn FnMut(Output)) {
+    let Some(items) = items.as_array() else {
+        return;
+    };
+    emit(Output::Plan(
+        items
+            .iter()
+            .filter_map(|item| {
+                let text = item["content"]
+                    .as_str()
+                    .or(item["text"].as_str())?
+                    .to_owned();
+                let state = match item["status"].as_str() {
+                    Some("completed") => PlanState::Done,
+                    Some("in_progress") => PlanState::InProgress,
+                    Some("cancelled" | "canceled") => PlanState::Cancelled,
+                    _ if item["completed"] == true => PlanState::Done,
+                    _ => PlanState::Pending,
+                };
+                Some(PlanItem { text, state })
+            })
+            .collect(),
+    ));
+}
+
+fn result_text(value: &serde_json::Value) -> &str {
+    value
+        .as_str()
+        .or_else(|| {
+            value
+                .as_array()?
+                .iter()
+                .find_map(|block| block["text"].as_str())
+        })
+        .unwrap_or("")
+}
+
+fn describe_codex_item(item: &serde_json::Value) -> Option<StepDescription> {
+    use StepKind::*;
+    let step = match item["type"].as_str()? {
+        "command_execution" => describe_command(item["command"].as_str().unwrap_or_default()),
+        "mcp_tool_call" => {
+            let tool = item["tool"].as_str()?;
+            if item["server"] == "veecut"
+                && let Some(step) = describe_veecut(tool, tool)
+            {
+                return Some(step);
+            }
+            describe_tool(tool, &item["arguments"])
+        }
+        "file_change" => {
+            let paths = item["changes"]
+                .as_array()?
+                .iter()
+                .filter_map(|change| change["path"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            StepDescription::new(Edit, "Updating files", "Updated files", &paths)
+        }
+        "web_search" => StepDescription::new(
+            Search,
+            "Searching the web",
+            "Searched the web",
+            item["query"].as_str().unwrap_or_default(),
+        ),
+        "collab_tool_call" => StepDescription::new(
+            Tool,
+            "Working with another agent",
+            "Worked with another agent",
+            item["tool"].as_str().unwrap_or_default(),
+        ),
+        "error" => StepDescription::new(Error, "Agent hit an error", "Agent hit an error", ""),
+        _ => return None,
+    };
+    Some(step)
+}
+
+fn command_error(exit: Option<i64>, status: &str) -> String {
+    if status == "declined" {
+        "Command was declined.".into()
+    } else if let Some(code) = exit {
+        format!("Command exited with code {code}.")
+    } else {
+        "The agent reported that this step failed.".into()
+    }
 }
 
 /// Turns an agent's output lines into [`Output`] and keeps the run's running usage.
@@ -1077,6 +1408,7 @@ struct Decoder {
     /// Codex: the thread id from `thread.started`.
     codex_thread: Option<String>,
     render_tools: HashSet<String>,
+    pending_steps: HashMap<String, (Instant, StepDescription)>,
 }
 
 fn count(value: &serde_json::Value) -> u64 {
@@ -1103,6 +1435,7 @@ impl Decoder {
             claude_done: false,
             codex_thread: None,
             render_tools: HashSet::new(),
+            pending_steps: HashMap::new(),
         }
     }
 
@@ -1157,6 +1490,170 @@ impl Decoder {
         if rendering != was_rendering {
             emit(Output::Rendering(rendering));
         }
+        self.activity(&json, emit);
+    }
+
+    fn activity(&mut self, event: &serde_json::Value, emit: &mut dyn FnMut(Output)) {
+        let event_type = event["type"].as_str().unwrap_or_default();
+        match self.format {
+            OutputFormat::Claude if matches!(event_type, "assistant" | "user") => {
+                for block in event["message"]["content"].as_array().into_iter().flatten() {
+                    match block["type"].as_str() {
+                        Some("tool_use") => {
+                            let (Some(id), Some(tool)) =
+                                (block["id"].as_str(), block["name"].as_str())
+                            else {
+                                continue;
+                            };
+                            if tool == "TodoWrite" && event["parent_tool_use_id"].is_null() {
+                                emit_plan(&block["input"]["todos"], emit);
+                            }
+                            self.begin_step(
+                                id,
+                                describe_tool(tool, &block["input"]),
+                                Instant::now(),
+                                emit,
+                            );
+                        }
+                        Some("tool_result") => {
+                            let Some(id) = block["tool_use_id"].as_str() else {
+                                continue;
+                            };
+                            let Some((start, step)) = self.pending_steps.remove(id) else {
+                                continue;
+                            };
+                            let ok = block["is_error"] != true;
+                            let mut result = result_text(&block["content"]);
+                            if !ok && result.trim().is_empty() {
+                                result = "The agent reported that this step failed.";
+                            }
+                            emit(step.output(
+                                id.into(),
+                                Some(start),
+                                Some(Instant::now()),
+                                Some(ok),
+                                result,
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            OutputFormat::OpenCode if event_type == "tool_use" => {
+                let part = &event["part"];
+                let state = &part["state"];
+                let (Some(tool), Some(status)) = (part["tool"].as_str(), state["status"].as_str())
+                else {
+                    return;
+                };
+                if tool == "todowrite" && status == "completed" {
+                    emit_plan(&state["input"]["todos"], emit);
+                }
+                let Some(id) = part["id"].as_str().or(part["callID"].as_str()) else {
+                    return;
+                };
+                let now = Instant::now();
+                match status {
+                    "running" => {
+                        self.begin_step(id, describe_tool(tool, &state["input"]), now, emit);
+                    }
+                    "completed" | "error" => {
+                        let exit = if tool == "bash" {
+                            state["metadata"].get("exit")
+                        } else {
+                            None
+                        };
+                        let ok = status == "completed"
+                            && exit.is_none_or(|code| code.as_i64() == Some(0));
+                        let output = if status == "error" {
+                            &state["error"]
+                        } else {
+                            &state["output"]
+                        };
+                        let start = state["time"]["end"]
+                            .as_u64()
+                            .zip(state["time"]["start"].as_u64())
+                            .and_then(|(end, start)| {
+                                now.checked_sub(Duration::from_millis(end.checked_sub(start)?))
+                            });
+                        let fallback;
+                        let mut result = result_text(output);
+                        if !ok && result.trim().is_empty() {
+                            fallback =
+                                command_error(exit.and_then(serde_json::Value::as_i64), status);
+                            result = &fallback;
+                        }
+                        let (start, step) = match self.pending_steps.remove(id) {
+                            Some((observed, step)) => (start.or(Some(observed)), step),
+                            None => (start, describe_tool(tool, &state["input"])),
+                        };
+                        emit(step.output(id.into(), start, Some(now), Some(ok), result));
+                    }
+                    _ => {}
+                }
+            }
+            OutputFormat::Codex
+                if matches!(
+                    event_type,
+                    "item.started" | "item.updated" | "item.completed"
+                ) =>
+            {
+                let item = &event["item"];
+                if item["type"] == "todo_list" {
+                    return emit_plan(&item["items"], emit);
+                }
+                let Some(id) = item["id"].as_str() else {
+                    return;
+                };
+                let now = Instant::now();
+                if event_type == "item.started" {
+                    if let Some(step) = describe_codex_item(item) {
+                        self.begin_step(id, step, now, emit);
+                    }
+                } else if event_type == "item.completed" {
+                    let (start, step) = match self.pending_steps.remove(id) {
+                        Some((start, step)) => (Some(start), step),
+                        None => {
+                            let Some(step) = describe_codex_item(item) else {
+                                return;
+                            };
+                            (None, step)
+                        }
+                    };
+                    let status = item["status"].as_str().unwrap_or_default();
+                    let exit = item["exit_code"].as_i64();
+                    let ok = step.kind != StepKind::Error
+                        && !matches!(status, "failed" | "declined")
+                        && exit.unwrap_or(0) == 0;
+                    let fallback;
+                    let mut result = item["error"]["message"]
+                        .as_str()
+                        .or(item["message"].as_str())
+                        .or(item["aggregated_output"].as_str())
+                        .unwrap_or_else(|| result_text(&item["result"]["content"]));
+                    if !ok && result.trim().is_empty() {
+                        fallback = command_error(exit, status);
+                        result = &fallback;
+                    }
+                    emit(step.output(id.into(), start, Some(now), Some(ok), result));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn begin_step(
+        &mut self,
+        id: &str,
+        step: StepDescription,
+        now: Instant,
+        emit: &mut dyn FnMut(Output),
+    ) {
+        if self.pending_steps.contains_key(id) {
+            return;
+        }
+        emit(step.output(id.into(), Some(now), None, None, ""));
+        self.pending_steps.insert(id.into(), (now, step));
     }
 
     /// ponytail: only explicit VeeCut render commands and reported tool lifecycles. A CLI
@@ -2205,6 +2702,102 @@ mod output_tests {
     }
 
     #[test]
+    fn claude_tool_use_results_and_todo_write_make_a_live_feed() {
+        let out = decode_all(
+            OutputFormat::Claude,
+            &[
+                r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"todo1","name":"TodoWrite","input":{"todos":[{"content":"Read captions","status":"completed","activeForm":"Reading captions"},{"content":"Check the result","status":"in_progress","activeForm":"Checking the result"}]}},{"type":"tool_use","id":"read1","name":"Read","input":{"file_path":"projects/edit/transcript.json"}},{"type":"tool_use","id":"frame1","name":"Read","input":{"file_path":"projects/edit/.cache/frame.png"}}]}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read1","content":[{"type":"text","text":"Caption transcript"}]},{"type":"tool_result","tool_use_id":"frame1","content":[{"type":"text","text":"File not found"}],"is_error":true}]}}"#,
+                r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"frame2","name":"Read","input":{"file_path":"projects/edit/.cache/check.png"}}]}}"#,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"frame2","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"sample"}}]}]}}"#,
+            ],
+        );
+        assert!(out.contains(&Output::Plan(vec![
+            PlanItem {
+                text: "Read captions".into(),
+                state: PlanState::Done
+            },
+            PlanItem {
+                text: "Check the result".into(),
+                state: PlanState::InProgress
+            },
+        ])));
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Output::Step { id, kind: StepKind::Read, label, start: Some(_), end: None, ok: None, .. }
+                if id == "read1" && label == "Reading the transcript"
+        )));
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Output::Step { id, label, start: Some(start), end: Some(end), ok: Some(true), .. }
+                if id == "read1" && label == "Read the transcript" && end >= start
+        )));
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Output::Step { id, kind: StepKind::Frame, detail, ok: Some(false), .. }
+                if id == "frame1" && detail.starts_with("File not found\n\n")
+        )));
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Output::Step { id, kind: StepKind::Frame, label, detail, ok: Some(true), .. }
+                if id == "frame2" && label == "Looked at a frame" && !detail.contains("sample")
+        )));
+    }
+
+    #[test]
+    fn opencode_reports_tool_duration_exit_and_todos() {
+        let out = decode_all(
+            OutputFormat::OpenCode,
+            &[
+                r#"{"type":"tool_use","timestamp":1793200001000,"sessionID":"ses_1","part":{"id":"prt_todo","type":"tool","tool":"todowrite","state":{"status":"completed","input":{"todos":[{"content":"Check captions","status":"pending","priority":"high"}]},"output":"[]","time":{"start":1793200000900,"end":1793200001000}}}}"#,
+                r#"{"type":"tool_use","timestamp":1793200002250,"sessionID":"ses_1","part":{"id":"prt_bash","type":"tool","tool":"bash","state":{"status":"completed","input":{"command":"veecut ops --file edits.json"},"output":"Error: clip was not found","metadata":{"exit":1},"time":{"start":1793200001000,"end":1793200002250}}}}"#,
+            ],
+        );
+        assert!(out.contains(&Output::Plan(vec![PlanItem {
+            text: "Check captions".into(),
+            state: PlanState::Pending
+        },])));
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Output::Step { id, kind: StepKind::Edit, detail, start: Some(start), end: Some(end), ok: Some(false), .. }
+                if id == "prt_bash" && detail.starts_with("Error: clip was not found\n\n")
+                    && end.duration_since(*start) == Duration::from_millis(1250)
+        )));
+    }
+
+    #[test]
+    fn codex_reports_command_and_updated_checklist() {
+        let out = decode_all(
+            OutputFormat::Codex,
+            &[
+                r#"{"type":"item.started","item":{"id":"item_1","type":"todo_list","items":[{"text":"Apply edits","completed":false}]}}"#,
+                r#"{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc 'veecut ops --json --file edits.json'","aggregated_output":"","exit_code":null,"status":"in_progress"}}"#,
+                r#"{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/zsh -lc 'veecut ops --json --file edits.json'","aggregated_output":"{\"applied\":[{},{},{}]}","exit_code":0,"status":"completed"}}"#,
+                r#"{"type":"item.updated","item":{"id":"item_1","type":"todo_list","items":[{"text":"Apply edits","completed":true}]}}"#,
+                r#"{"type":"item.completed","item":{"id":"item_3","type":"error","message":"Could not reconnect"}}"#,
+            ],
+        );
+        assert!(out.contains(&Output::Plan(vec![PlanItem {
+            text: "Apply edits".into(),
+            state: PlanState::Pending
+        },])));
+        assert!(out.contains(&Output::Plan(vec![PlanItem {
+            text: "Apply edits".into(),
+            state: PlanState::Done
+        },])));
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Output::Step { id, kind: StepKind::Edit, label, start: Some(start), end: Some(end), ok: Some(true), .. }
+                if id == "item_2" && label == "Ran veecut ops, 3 changes" && end >= start
+        )));
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Output::Step { id, kind: StepKind::Error, detail, ok: Some(false), .. }
+                if id == "item_3" && detail == "Could not reconnect"
+        )));
+    }
+
+    #[test]
     fn render_activity_tracks_overlapping_cli_tools_until_the_last_result() {
         let output = decode_all(
             OutputFormat::Codex,
@@ -2258,13 +2851,17 @@ mod output_tests {
             r#"{"type":"turn.completed","usage":{"input_tokens":1200,"cached_input_tokens":1000,"output_tokens":20}}"#,
         ];
         let output = decode_all(OutputFormat::Codex, &records);
-        assert_eq!(output.len(), 6);
+        assert_eq!(output.len(), 7);
+        assert!(matches!(&output[2], Output::Step { id, .. } if id == "item_1"));
         assert_eq!(
-            output[3],
+            output[4],
             Output::Answer("Captions are bigger. Review them in Studio.".into())
         );
-        assert!(output[..3].iter().all(|out| matches!(out, Output::Log(_))));
-        assert!(matches!(&output[4], Output::Log(_)));
+        assert!(
+            [0, 1, 3, 5]
+                .into_iter()
+                .all(|i| matches!(output[i], Output::Log(_)))
+        );
         // Codex counts cached tokens inside input_tokens; the total counts them once.
         let usage = last_usage(&output);
         assert_eq!(
@@ -2396,6 +2993,7 @@ mod output_tests {
         for line in [
             "Applied the note.",
             r#"{"type":"text","part":{"text":"literal JSON"}}"#,
+            r#"{"type":"item.started","item":{"type":"command_execution","id":"item_1","command":"veecut ops"}}"#,
         ] {
             assert_eq!(
                 decode_all(OutputFormat::Plain, &[line]),
@@ -2665,6 +3263,7 @@ mod output_tests {
             "cut the part about pricing",
             None,
             &[],
+            None,
         );
         for needle in [
             "veecut cut-phrase \"exact words\"",
@@ -2701,6 +3300,7 @@ mod output_tests {
                     label: "Welcome",
                 },
             ],
+            None,
         );
         for needle in [
             "00:00:05:03 (5.100 seconds)",
@@ -2714,9 +3314,54 @@ mod output_tests {
         ] {
             assert!(prompt.contains(needle), "missing {needle:?} in {prompt}");
         }
-        let wide = studio_prompt(Path::new("/work/projects/talk"), "Tighten this", None, &[]);
+        let wide = studio_prompt(
+            Path::new("/work/projects/talk"),
+            "Tighten this",
+            None,
+            &[],
+            None,
+        );
         assert!(wide.contains("Scope: Whole project."));
         assert!(!wide.contains("Playhead:"));
+    }
+
+    #[test]
+    fn studio_note_prompt_names_the_region_and_only_includes_a_project_relative_frame() {
+        let prompt = |frame_path| {
+            studio_prompt(
+                Path::new("/work/projects/talk"),
+                "Make this bigger",
+                Some((6.0, 30.0)),
+                &[],
+                Some(NoteAnnotation {
+                    region: Some(crate::project::Rect {
+                        x: 0.125,
+                        y: 0.5,
+                        w: 0.25,
+                        h: 0.25,
+                    }),
+                    frame_path: Some(Path::new(frame_path)),
+                }),
+            )
+        };
+        let anchored = prompt(".cache/notes/frame.png");
+        assert!(anchored.contains("00:00:06:00 (6.000 seconds)"));
+        assert!(anchored.contains("x=0.1250, y=0.5000, width=0.2500, height=0.2500"));
+        assert!(anchored.contains(r#"check frame at ".cache/notes/frame.png""#));
+        assert!(!prompt("../secret.png").contains("secret.png"));
+        assert!(!prompt("/tmp/secret.png").contains("secret.png"));
+        assert!(!prompt("notes.txt").contains("notes.txt"));
+        let wide = studio_prompt(
+            Path::new("/work/projects/talk"),
+            "Tighten this",
+            None,
+            &[],
+            Some(NoteAnnotation {
+                region: None,
+                frame_path: None,
+            }),
+        );
+        assert!(wide.contains("Scope: Whole project."));
     }
 
     #[test]

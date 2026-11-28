@@ -1681,7 +1681,13 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
         };
         let mut line = format!("{label} {}: {}", status.kind.label(), status.detail);
         if let Some(fix) = &status.fix {
-            let _ = write!(line, " Fix: {fix}");
+            // Details can be raw CLI errors without a full stop.
+            let stop = if status.detail.ends_with('.') {
+                ""
+            } else {
+                "."
+            };
+            let _ = write!(line, "{stop} Fix: {fix}");
         }
         lines.push(line);
         checks.push(json!({

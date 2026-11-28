@@ -681,7 +681,8 @@ fn check_antigravity_models(program: &Path) -> Result<CheckOutput> {
         program,
         &["models".into()],
         &root,
-        Duration::from_secs(5),
+        // A first launch after an agy update took over 5 s on a MacBook Air; warm runs take 1-2 s.
+        Duration::from_secs(15),
         64 * 1024,
     )
 }

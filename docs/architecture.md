@@ -309,14 +309,14 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // Config::agent_selection(kind) resolves per-agent defaults; set_agent_selection(kind, selection) changes the saved choice.
 pub fn load_dotenv(root: &Path); // sets variables from <root>/.env that are not already set
 // agent.rs
-pub enum AgentKind { OpenCode, Claude, Codex, Gemini }
+pub enum AgentKind { OpenCode, Claude, Codex, Antigravity, Gemini }
 pub enum Readiness { Ready, NotInstalled, SignedOut, CheckFailed, Unverified }
 pub struct AgentStatus { pub kind: AgentKind, pub readiness: Readiness, pub detail: String, pub fix: Option<String>, pub command_override: bool }
 pub fn detect() -> Vec<AgentStatus>; // bounded, read-only sign-in/config probes
 pub struct Stop; // Clone + Default; one per run. stop() ends the process group/job.
 pub enum Outcome { Finished(std::process::ExitStatus), Stopped }
 pub struct Selection { pub model: Option<String>, pub effort: Option<String> }
-pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub turns: Option<u64> }
+pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub free_plan_quota: bool, pub turns: Option<u64> }
 pub enum StepKind { Command, Edit, Frame, Read, Render, Search, Tool, Error }
 pub enum PlanState { Pending, InProgress, Done, Cancelled }
 pub struct PlanItem { pub text: String, pub state: PlanState }
@@ -346,7 +346,7 @@ pub fn studio_prompt(
     annotation: Option<NoteAnnotation<'_>>,
 ) -> String;
 pub fn known_models(kind: AgentKind) -> Vec<ModelChoice>;
-pub fn models(kind: AgentKind) -> Result<Vec<ModelChoice>>; // adds bounded `opencode models` discovery
+pub fn models(kind: AgentKind) -> Result<Vec<ModelChoice>>; // bounded `opencode models` or `agy models` discovery
 pub fn efforts(kind: AgentKind, model: Option<&str>) -> Vec<EffortChoice>;
 ```
 
@@ -363,38 +363,43 @@ PNG path, not the image bytes.
 Tool discovery and the agent's PATH prepend the executable's directory only for `veecut`
 and `veecut-studio` product binaries. Evaluator and test binaries leave the usual search
 order intact, so a neighbouring stale `target/debug/veecut` does not shadow the installed CLI.
-Codex, OpenCode and Claude structured output separates answers, tool logs and cumulative usage.
-It also reports tool activity and checklist updates when the CLI emits them. Plain-output
-drivers and custom commands do not produce steps or plans. A running step has no `end` or
-`ok` value. Studio keeps the last 140 step rows and shows their duration when known.
+Codex, OpenCode, Claude and Antigravity structured output separates answers, tool logs and
+usage. It also reports tool activity and checklist updates when emitted by the CLI.
+Antigravity streams answer fragments verbatim and reads token totals from the final result.
+Plain-output drivers and custom commands do not produce steps or plans. A running step
+has no `end` or `ok` value. Studio keeps the last 140 step rows, with duration when known.
 Input tokens exclude cached tokens; `Usage::total_tokens` adds input, output and cached once.
 `first_request_input_tokens` is the first model request's input, including cache reads and
 writes once, not the run's cumulative input or total. It is `None` when unreported and
 omitted from serialized output. Claude uses the first main-thread assistant usage event;
 OpenCode uses the first `step_finish`; Codex reads the first `token_count` event's
 `last_token_usage.input_tokens` from the native rollout identified by `thread.started`.
-Codex's value already includes cached input. Gemini does not report this field.
-Missing usage or cost stays unknown. Studio keeps the latest note, reply, usage and result
-outside the folded log.
-Claude and Codex readiness includes their read-only login checks; failures retain the fix.
-Other providers and custom command overrides disclose what was not checked. Refresh reruns
-the checks without changing agent settings.
+Codex's value already includes cached input. Gemini CLI and Antigravity do not report first-request
+input through these integrations. Missing usage or cost stays unknown. For Antigravity Hydrogen,
+the usage line notes that a free plan quota is available without claiming the user's run was free.
+Studio keeps the latest note, reply, usage and result outside the folded log.
+Claude, Codex and Antigravity readiness includes read-only sign-in checks. Antigravity uses
+`agy models` with a five-second timeout and reads the user's `permissions.allow` for
+`command(veecut)` coverage. Refresh reruns the checks without changing settings.
 Model and effort choices live in `[agent.selection.<agent>]` in `config.toml`. Callers resolve
 the config selection and apply per-run overrides before calling `run`; an absent effort in
 `Selection` means the agent's default. OpenCode defaults to `opencode/hy4-flash-free`; a saved
 OpenCode model listed in `OPENCODE_RETIRED_MODELS` (`opencode/glm-5.3-flash-free`) resolves to the
 default, dropping a saved effort the default does not offer. OpenCode readiness runs
 `opencode models` (5 s bound) and reports `check failed` when the configured model is not listed;
-a slow, failing or empty list keeps the unverified ready text. The
-other agents use their CLI defaults after the per-run restrictions below. A custom command
-vector takes precedence and runs unchanged, without added context, model, effort or output flags.
+a slow, failing or empty list keeps the unverified ready text. Antigravity defaults to
+`gemini-4-hydrogen-medium`; other agents use their CLI defaults. A custom command vector takes
+precedence and runs unchanged, without added context, model, effort or output flags.
 The default OpenCode driver stops on reported free-allowance exhaustion and unavailable-model
 errors, preserves usage received so far and returns an actionable error to CLI and Studio.
 Only emitted stdout/stderr errors are observable; private OpenCode log entries are not read.
+Antigravity surfaces errors from its final `result` event. It also reports a soft-denied
+`veecut` command as an unsuccessful run, with the allow-rule fix, even if `agy` exits zero.
 
 Claude `ultracode` maps to `--effort max --settings '{"ultracode":true}'` and adds `Workflow`
-to the allowed tools. The picker labels its roughly fivefold token cost. Gemini has no
-effort flag. Model lists are suggestions; custom model IDs remain accepted.
+to the allowed tools. The picker labels its roughly fivefold token cost. Antigravity passes
+`--effort` for a per-run override or uses the model's suffix. Gemini CLI has no effort flag.
+Custom model IDs remain accepted.
 
 #### Per-run agent context
 
@@ -407,6 +412,7 @@ credentials are not changed. Custom command overrides bypass these restrictions.
 | Claude | `--setting-sources project,local --strict-mcp-config`, explicit VeeCut-only `--mcp-config`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | VeeCut MCP tools are allowed in headless runs. User settings, plugins, hooks, skills and `CLAUDE.md` are excluded. User-level `apiKeyHelper`, environment and provider settings are also excluded. OAuth login stays available; VeeCut does not use API-key-only `--bare`. |
 | OpenCode | `--pure --print-logs --log-level ERROR`, `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, workspace `.agents/skills` through `OPENCODE_CONFIG_CONTENT`, `XDG_CONFIG_HOME=<workspace>/.veecut/agent-config` | The per-run config location excludes inherited global config, plugins and MCP servers. Workspace `opencode.json` supplies VeeCut MCP. Sign-in data stays in its original data directory; credentials are not copied. Providers defined only in global config are unavailable. |
 | Codex | `--ignore-user-config`, `-c skills.include_instructions=false`, `-c 'mcp_servers.veecut={command="veecut",args=["mcp"],default_tools_approval_mode="approve"}'` | Authentication remains available. The global skill catalog is omitted; workspace `AGENTS.md` points to the VeeCut skill by path. User config defaults, including model, network access and service tier, do not apply; `~/.codex/AGENTS.md` still loads. |
+| Antigravity | `--mode accept-edits` | Keeps global settings. Headless shell commands that require approval are skipped. Add `"command(veecut)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`. VeeCut does not change this file. |
 | Gemini | `-e none --allowed-mcp-server-names veecut` | No equivalent flag disables user skills, `GEMINI.md` or settings hooks. Signed-in execution has not been verified. |
 
 
@@ -944,8 +950,8 @@ veecut sfx [--regenerate]             the built-in synthesized sound kit: each f
 veecut cutout --at T --dur D [--outline W] [--mega WORD] [--world FILE|ASSET]
                                       cut the speaker out of one main-track clip there, with an optional mega
                                       word and picture behind; downloads MODNet (about 26 MB) on first use
-veecut agent "PROMPT" [--with opencode|claude|codex|gemini] [--model M] [--effort E]
-veecut agent --models [--with AGENT]    built-in model and effort choices; OpenCode also queries its installed CLI
+veecut agent "PROMPT" [--with opencode|claude|codex|antigravity|gemini] [--model M] [--effort E]
+veecut agent --models [--with AGENT]    list models and efforts; OpenCode and Antigravity query the CLI
 veecut mcp                            MCP server on stdio (tools below)
 veecut studio                         open the desktop editor
 veecut fonts                          list caption and text fonts

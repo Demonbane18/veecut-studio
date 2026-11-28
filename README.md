@@ -100,6 +100,8 @@ Transcription runs locally with whisper.cpp; the first run downloads a model to 
 
 `veecut init` copies the VeeCut skill into `.agents/skills/veecut/` and `.claude/skills/veecut/`, writes `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` so agents use it, and registers `veecut mcp` as an MCP server in `opencode.json`. Workflow and reference paths are relative to the loaded `SKILL.md` directory, never the workspace root.
 
+### Edit for $0
+
 OpenCode with a free model (no account needed):
 
 1. Run `veecut init` in your videos folder and put a recording in `inbox/`.
@@ -111,13 +113,17 @@ OpenCode's free models change. On 2026-11-24 the free list had Hy4 flash Free, D
 
 If every free model answers "Invalid credential", OpenCode has an old OpenCode Console key stored. Run `opencode auth list`, then `opencode auth logout` for that provider (or reconnect it with `/connect`).
 
+Antigravity CLI with a free Google account: [install Antigravity CLI](https://antigravity.google/download) and run `agy` once to sign in. Add `"command(veecut)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`. Without that rule, a headless run can finish without running the edit. Then select Antigravity in Studio or run `veecut agent "edit this" --with antigravity` in the workspace. VeeCut defaults to Gemini 4 Hydrogen (Medium), which has a [weekly quota on the free plan](https://antigravity.google/pricing). `veecut doctor` checks sign-in and the allow rule without changing your settings.
+
+### Other agents
+
 Claude Code: run `claude` in the workspace and say "edit this". It reads `CLAUDE.md` and the skill in `.claude/skills/veecut/`.
 
 Codex: run `codex` in the workspace and say "edit this". It reads `AGENTS.md`, which points at the skill in `.agents/skills/veecut/`. Codex runs commands in a macOS sandbox that blocks the GPU, so inside Codex VeeCut transcribes on the CPU (slower, same result).
 
-Gemini CLI: run `gemini` in the workspace and say "edit this". It reads `GEMINI.md`, which imports `AGENTS.md`.
+Gemini CLI is the older route. Google [announced the move to Antigravity in May 2026](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) and ended Gemini CLI access for AI Pro and Ultra subscribers and free individual Code Assist users on June 18. If you still have Gemini CLI access, run `gemini` in the workspace. It reads `GEMINI.md`, which imports `AGENTS.md`.
 
-To hand a request to an agent without opening it, run `veecut agent "edit this"`. It uses OpenCode with the free model by default; `--with claude`, `--with codex` or `--with gemini` picks another one.
+To hand a request to an agent without opening it, run `veecut agent "edit this"`. It uses OpenCode with a free model by default. Use `--with claude`, `--with codex`, `--with antigravity` or `--with gemini` to pick another agent.
 
 Choose a model and effort for one run:
 
@@ -125,15 +131,16 @@ Choose a model and effort for one run:
 veecut agent "bigger captions" --with opencode --model opencode/hy4-flash-free --effort high
 veecut agent "bigger captions" --with claude --model haiku --effort low
 veecut agent "bigger captions" --with codex --model gpt-5.6-luna --effort low
+veecut agent "bigger captions" --with antigravity --effort high
 veecut agent "bigger captions" --with gemini --model gemini-2.5-flash
 veecut agent --models --with opencode
 ```
 
-`--models` without `--with` lists all four agents. OpenCode's list combines built-in choices
-with `opencode models`. `--model default` uses VeeCut's default: Hy4 flash Free for OpenCode,
-or the CLI's own model for other agents. `--effort default` uses the agent's own effort.
-Gemini has no effort setting. Usage appears after a run when reported by the agent;
-unknown token counts or cost are not treated as zero.
+`--models` without `--with` lists all five agents. OpenCode and Antigravity query their
+installed CLIs for models. If discovery fails, VeeCut shows the built-in list. `--model default`
+uses Hy4 flash Free for OpenCode, Gemini 4 Hydrogen (Medium) for Antigravity, and the CLI's
+choice for other agents. `--effort default` uses the CLI's effort for that model; Gemini CLI
+has no effort flag. Antigravity reports tokens, not account plan or actual charges.
 Reported first-request input counts the first model request's input, including cache reads
 and writes once. It is separate from cumulative run tokens and stays unknown when unreported.
 
@@ -149,17 +156,16 @@ model = "haiku"
 effort = "low"
 ```
 
-Omit `effort` to use the agent's default. OpenCode defaults to Hy4 flash Free, and a saved model OpenCode has retired (such as `opencode/glm-5.3-flash-free`) falls back to it; the other
-agents use their CLI defaults after the per-run context restrictions below. Existing custom
-command overrides take precedence and run as written.
+Omit `effort` to use the agent's default. If OpenCode retires your saved model, VeeCut
+falls back to Hy4 flash Free. Custom command overrides take precedence and run as written.
 
 VeeCut-started runs keep workspace instructions and skills while suppressing unrelated
 user context where each CLI supports it. Existing OAuth sign-ins stay intact; VeeCut does
 not rewrite global agent settings. Claude and Codex skip user settings/config while explicitly
 registering VeeCut MCP; Codex omits the global skill catalog. OpenCode uses a workspace-local
 config location with workspace skills and VeeCut MCP, leaving sign-in data untouched.
-User-configured model/provider defaults may not apply. Codex and Gemini retain some global
-instructions their flags cannot disable. See [per-run context limits](docs/architecture.md#per-run-agent-context)
+User-configured model and provider defaults may not apply. Antigravity keeps global settings
+for its shell allow rules. See [per-run context limits](docs/architecture.md#per-run-agent-context)
 for details. These restrictions do not change an agent you start yourself.
 
 Claude's `ultracode` effort enables its workflow planner, uses `max` effort and allows
@@ -373,6 +379,8 @@ veecut skills apply archive-cutout -p SLUG --set 'accent=#D22836' \
 
 Replace the example asset IDs with image IDs from `veecut status --json`. Remove `--dry-run` to apply. Third-party styles can also be added from a folder or an archive.
 
+Use `veecut skills add veecut:gallery` for a 9:16 or 16:9 talking-head style with paper cutaways, spoken-word cues and a blue quote card.
+
 The built-in styles' clip grades and camera motion change pictures and B-roll, not your own camera. `veecut init` rewrites the built-in looks, so save changes under a new name. To turn someone else's skill into a look pack, point your agent at [`reference/skills.md`](crates/veecut-engine/skill/reference/skills.md); each workspace has a copy in `.agents/skills/veecut/reference/`.
 
 ### Add-on skills from creators
@@ -428,6 +436,8 @@ Runs are sequential. Each gets independent input copies under `work/runs/`; fail
 workspaces and agent logs remain for inspection. Ordinary `run` also accepts `--task`,
 `--level`, `--effort` and `--trials`. `--timeout` overrides the 600-second deadline
 (1,200 seconds for level 1 on L/XL fixtures); the deadline uses the engine's Stop handle.
+Use `run --agent antigravity --allow-paid` for an explicit Antigravity evaluation.
+The harness cannot verify your Google plan, so it does not run Antigravity automatically.
 
 Results append to `results/YYYY-MM-DD.jsonl`. Existing cells are skipped; `--rerun`
 starts a new generation without overwriting prior evidence. `ladder` requires two

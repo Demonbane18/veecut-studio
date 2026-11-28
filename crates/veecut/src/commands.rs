@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
@@ -413,12 +414,12 @@ pub struct AgentArgs {
     /// What to ask the agent. Not needed with --models.
     #[arg(required_unless_present = "models")]
     pub prompt: Option<String>,
-    /// opencode (default), claude, codex or gemini.
+    /// opencode (default), claude, codex, antigravity or gemini.
     #[arg(long = "with")]
     #[serde(rename = "with")]
     pub with: Option<String>,
     /// Model for this run: an id from --models, any id the agent accepts, or `default` for
-    /// VeeCut's default (a free model for OpenCode, the agent's own choice for the rest).
+    /// VeeCut's default (a free model for OpenCode and Antigravity, the agent's choice otherwise).
     /// Without it, the model saved in config.toml.
     #[arg(long)]
     pub model: Option<String>,
@@ -1507,9 +1508,17 @@ impl Ctx {
         let signal_stop = stop.clone();
         ctrlc::set_handler(move || signal_stop.stop()).context("installing agent stop handler")?;
         let started = Instant::now();
+        let streamed_answer = kind == AgentKind::Antigravity && !custom;
+        let mut needs_newline = false;
         let mut usage = None;
         let outcome = agent::run(&self.ws, kind, prompt, &selection, &stop, &mut |output| {
             match output {
+                agent::Output::Answer(text) if streamed_answer => {
+                    print!("{text}");
+                    let _ = std::io::stdout().flush();
+                    needs_newline = !text.ends_with('\n');
+                }
+                agent::Output::Log(text) if streamed_answer => eprintln!("{text}"),
                 agent::Output::Answer(text) | agent::Output::Log(text) => println!("{text}"),
                 // Cumulative: the last snapshot is the run's total.
                 agent::Output::Usage(total) => usage = Some(total),
@@ -1517,7 +1526,11 @@ impl Ctx {
                 | agent::Output::Step { .. }
                 | agent::Output::Plan(_) => {}
             }
-        })?;
+        });
+        if needs_newline {
+            println!();
+        }
+        let outcome = outcome?;
         let seconds = started.elapsed().as_secs_f64();
         let line = usage_line(usage.as_ref(), seconds);
         let usage = usage_json(usage.as_ref(), seconds);
@@ -2112,6 +2125,7 @@ fn usage_json(usage: Option<&agent::Usage>, seconds: f64) -> Value {
             "cached_tokens": u.cached_tokens,
             "total_tokens": u.total_tokens(),
             "cost_usd": u.cost_usd,
+            "free_plan_quota": u.free_plan_quota,
             "turns": u.turns,
         }),
         None => json!({ "seconds": seconds }),
@@ -2132,7 +2146,8 @@ fn agent_named(args: &AgentArgs) -> Result<Option<AgentKind>> {
         .as_deref()
         .map(|w| {
             AgentKind::from_name(w).ok_or_else(|| {
-                anyhow!("unknown agent {w:?}; use opencode, claude, codex or gemini")
+                let names = AgentKind::ALL.map(AgentKind::name).join(", ");
+                anyhow!("unknown agent {w:?}; use one of: {names}")
             })
         })
         .transpose()
@@ -2143,7 +2158,7 @@ fn agent_models_for(args: &AgentArgs) -> Result<Out> {
     agent_models(&kinds)
 }
 
-/// The built-in models, plus what OpenCode lists on this machine, and the efforts per agent.
+/// Built-in or live models, and the efforts for each agent.
 fn agent_models(kinds: &[AgentKind]) -> Result<Out> {
     let mut text = String::new();
     let mut all = Vec::new();

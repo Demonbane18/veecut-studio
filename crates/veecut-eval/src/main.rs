@@ -90,7 +90,7 @@ impl TaskFilter {
 struct RunArgs {
     #[command(flatten)]
     filter: TaskFilter,
-    #[arg(long,default_value="opencode",value_parser=["opencode","claude","codex","gemini"])]
+    #[arg(long, visible_alias = "with", default_value = "opencode", value_parser = clap::builder::PossibleValuesParser::new(AgentKind::ALL.map(AgentKind::name)))]
     agent: String,
     #[arg(long)]
     model: Option<String>,
@@ -240,11 +240,11 @@ fn main() -> Result<()> {
                     }
                 }
             } else {
-                let agent = parse_agent(&args.agent);
+                let agent = AgentKind::from_name(&args.agent).context("Unknown agent")?;
                 let selection = Selection {
-                    model: args.model.or_else(|| {
-                        (agent == AgentKind::OpenCode).then(|| ladder::FREE_MODELS[0].into())
-                    }),
+                    model: args
+                        .model
+                        .or_else(|| agent.default_model().map(str::to_owned)),
                     effort: args.effort,
                 };
                 paid_guard(agent, &selection, args.allow_paid)?;
@@ -471,14 +471,6 @@ fn safe_output(path: &Path, home: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-fn parse_agent(agent: &str) -> AgentKind {
-    match agent {
-        "claude" => AgentKind::Claude,
-        "codex" => AgentKind::Codex,
-        "gemini" => AgentKind::Gemini,
-        _ => AgentKind::OpenCode,
-    }
-}
 fn paid_guard(agent: AgentKind, selection: &Selection, allow_paid: bool) -> Result<()> {
     ensure!(
         allow_paid

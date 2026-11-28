@@ -48,6 +48,7 @@ struct AgentTranscript {
     failed: bool,
     stopped: bool,
     rendering: bool,
+    streamed_answer: bool,
     answer: String,
     result: Option<String>,
     /// The latest cumulative usage the agent reported during this run.
@@ -63,7 +64,7 @@ impl AgentTranscript {
     fn record(&mut self, output: agent::Output) {
         match output {
             agent::Output::Answer(text) => {
-                if !self.answer.is_empty() {
+                if !self.streamed_answer && !self.answer.is_empty() {
                     self.answer.push('\n');
                 }
                 self.answer.push_str(&text);
@@ -391,6 +392,11 @@ impl Services {
         let selection = note.model.clone();
         self.transcript = AgentTranscript {
             note: note.marker.note.clone(),
+            streamed_answer: kind == AgentKind::Antigravity
+                && !self
+                    .agents
+                    .iter()
+                    .any(|status| status.kind == kind && status.command_override),
             kind: Some(kind),
             ..Default::default()
         };
@@ -929,6 +935,17 @@ mod tests {
         assert_eq!(transcript.result.as_deref(), Some("stopped"));
         transcript.record(agent::Output::Answer("Review in Studio.".into()));
         assert_eq!(transcript.answer, "Updated captions.\nReview in Studio.");
+    }
+
+    #[test]
+    fn streamed_replies_join_fragments_without_added_line_breaks() {
+        let mut transcript = AgentTranscript {
+            streamed_answer: true,
+            ..Default::default()
+        };
+        transcript.record(agent::Output::Answer("Updated ".into()));
+        transcript.record(agent::Output::Answer("captions.\n".into()));
+        assert_eq!(transcript.answer, "Updated captions.\n");
     }
 
     #[test]

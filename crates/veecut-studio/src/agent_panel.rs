@@ -97,6 +97,7 @@ fn model_label(choice: &ModelChoice) -> String {
         ModelCost::Free => "FREE".into(),
         ModelCost::Local => "LOCAL".into(),
         ModelCost::Paid { input, output } => format!("PAID ${input}/${output}").into(),
+        ModelCost::GoogleAiPro => "Google AI Pro".into(),
         ModelCost::Unknown => "COST UNKNOWN".into(),
     };
     format!("{} · {badge}", choice.name)
@@ -490,7 +491,7 @@ impl Services {
         });
         let status = self.readiness(self.agent);
         let custom_command = status.is_some_and(|status| status.command_override);
-        if let Some(status) = status.filter(|status| !status.can_run()) {
+        if let Some(status) = status.filter(|status| status.fix.is_some() || !status.can_run()) {
             ui.label(status.fix.as_deref().unwrap_or(&status.detail));
         }
         self.pick_ui(ui, custom_command);
@@ -516,12 +517,10 @@ impl Services {
     fn pick_ui(&mut self, ui: &mut egui::Ui, custom_command: bool) {
         let kind = self.agent;
         let before = self.picks.get(kind);
+        let default_model = kind.default_model();
         let mut selection = before.clone();
         let models = self.models.get(&kind).map_or(&[][..], Vec::as_slice);
-        let selected_id = selection
-            .model
-            .as_deref()
-            .or((kind == AgentKind::OpenCode).then_some(agent::OPENCODE_DEFAULT_MODEL));
+        let selected_id = selection.model.as_deref().or(default_model);
         let selected = selected_id.and_then(|id| models.iter().find(|choice| choice.id == id));
         let selected_label = selected.map_or_else(
             || {
@@ -549,7 +548,7 @@ impl Services {
                 .truncate()
                 .selected_text(selected_label)
                 .show_ui(ui, |ui| {
-                    if kind != AgentKind::OpenCode {
+                    if default_model.is_none() {
                         ui.selectable_value(
                             &mut selection.model,
                             None,
@@ -561,9 +560,7 @@ impl Services {
                         if choice.sees_pictures {
                             label.push_str(" · Sees pictures");
                         }
-                        let current =
-                            selection.model.as_deref().or((kind == AgentKind::OpenCode)
-                                .then_some(agent::OPENCODE_DEFAULT_MODEL));
+                        let current = selection.model.as_deref().or(default_model);
                         if ui
                             .selectable_label(current == Some(choice.id.as_str()), label)
                             .on_hover_text(model_tooltip(choice))
@@ -713,5 +710,18 @@ mod tests {
         assert_eq!(steps[0].id, "5");
         assert_eq!(steps[45].ok, Some(false));
         assert_eq!(steps[139].id, "144");
+    }
+
+    #[test]
+    fn antigravity_picker_labels_free_and_subscription_models() {
+        let models = agent::known_models(AgentKind::Antigravity);
+        assert_eq!(models[0].id, "gemini-4-hydrogen-medium");
+        assert!(model_label(&models[0]).ends_with(" · FREE"));
+        assert!(model_tooltip(&models[0]).contains("free Google account, weekly limit"));
+        let paid = models
+            .iter()
+            .find(|m| m.id == "gemini-4-neon-medium")
+            .unwrap();
+        assert!(model_label(paid).ends_with(" · Google AI Pro"));
     }
 }

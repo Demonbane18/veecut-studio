@@ -1,4 +1,4 @@
-//! Runs a coding agent (OpenCode, Claude Code, Codex, Gemini CLI) headless inside a workspace.
+//! Runs a coding agent headless inside a workspace.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -40,6 +40,7 @@ pub enum AgentKind {
     OpenCode,
     Claude,
     Codex,
+    Antigravity,
     Gemini,
 }
 
@@ -59,6 +60,20 @@ const CODEX_VEECUT_MCP: &str =
 /// OpenCode's free model, used when no model is chosen so a run never spends money by accident.
 pub const OPENCODE_DEFAULT_MODEL: &str = "opencode/hy4-flash-free";
 
+/// The Antigravity model available on a free Google account.
+pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "gemini-4-hydrogen-medium";
+
+const ANTIGRAVITY_HYDROGEN: [&str; 4] = [
+    ANTIGRAVITY_DEFAULT_MODEL,
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh",
+];
+const ANTIGRAVITY_SETTINGS: &str = ".gemini/antigravity-cli/settings.json";
+const ANTIGRAVITY_ALLOW_FIX: &str =
+    r#"Add "command(veecut)" to permissions.allow in ~/.gemini/antigravity-cli/settings.json."#;
+const ANTIGRAVITY_SIGN_IN: &str = "Run agy once to sign in.";
+
 /// Models OpenCode no longer serves. A saved choice naming one falls back to
 /// [`OPENCODE_DEFAULT_MODEL`] (see `AgentConfig::selection`), so older installs keep working.
 pub const OPENCODE_RETIRED_MODELS: [&str; 1] = ["opencode/glm-5.3-flash-free"];
@@ -67,10 +82,10 @@ pub const OPENCODE_RETIRED_MODELS: [&str; 1] = ["opencode/glm-5.3-flash-free"];
 /// setting, and `Workflow` among the allowed tools.
 pub const ULTRACODE: &str = "ultracode";
 
-/// Which model and effort an agent runs with. `None` leaves the choice to the agent's CLI
-/// (except OpenCode, whose model falls back to [`OPENCODE_DEFAULT_MODEL`]). Callers resolve it
-/// (usually `Config::agent_selection`) and pass it to [`run`]; [`run`] never reads it from the
-/// config. A custom command override ignores it. Gemini has no effort control.
+/// Which model and effort an agent runs with. `None` leaves the choice to the agent's CLI,
+/// except for models VeeCut pins in [`AgentKind::default_model`]. Callers resolve the selection
+/// (usually via `Config::agent_selection`) and pass it to [`run`]. A custom command override
+/// ignores it. Gemini CLI has no effort control.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Selection {
@@ -97,6 +112,7 @@ pub enum ModelCost {
     Free,
     Local,
     Paid { input: f64, output: f64 },
+    GoogleAiPro,
     Unknown,
 }
 
@@ -139,6 +155,9 @@ pub struct Usage {
     pub cached_tokens: u64,
     /// Reported or API-equivalent cost in US dollars; `Some(0.0)` is free, `None` unreported.
     pub cost_usd: Option<f64>,
+    /// The selected model is available on a free plan quota, not an actual billing report.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub free_plan_quota: bool,
     /// Model turns (OpenCode steps, Codex turns, Claude `num_turns`) when reported.
     pub turns: Option<u64>,
     /// Prompt size of the run's first model request: fresh plus cached input tokens, counted
@@ -180,6 +199,7 @@ impl Usage {
             Some(cost) if cost <= 0.0 => parts.push("free".into()),
             Some(cost) if cost < 0.01 => parts.push(format!("${cost:.3}")),
             Some(cost) => parts.push(format!("${cost:.2}")),
+            None if self.free_plan_quota => parts.push("free plan quota available".into()),
             None => {}
         }
         parts.join(", ")
@@ -187,10 +207,11 @@ impl Usage {
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 4] = [
+    pub const ALL: [AgentKind; 5] = [
         AgentKind::OpenCode,
         AgentKind::Claude,
         AgentKind::Codex,
+        AgentKind::Antigravity,
         AgentKind::Gemini,
     ];
 
@@ -200,6 +221,7 @@ impl AgentKind {
             AgentKind::OpenCode => "opencode",
             AgentKind::Claude => "claude",
             AgentKind::Codex => "codex",
+            AgentKind::Antigravity => "antigravity",
             AgentKind::Gemini => "gemini",
         }
     }
@@ -209,6 +231,7 @@ impl AgentKind {
             AgentKind::OpenCode => "OpenCode",
             AgentKind::Claude => "Claude Code",
             AgentKind::Codex => "Codex",
+            AgentKind::Antigravity => "Antigravity CLI",
             AgentKind::Gemini => "Gemini CLI",
         }
     }
@@ -223,12 +246,30 @@ impl AgentKind {
         Self::ALL.into_iter().find(|k| k.name() == s)
     }
 
+    fn program(self) -> &'static str {
+        match self {
+            Self::Antigravity => "agy",
+            _ => self.name(),
+        }
+    }
+
+    pub fn default_model(self) -> Option<&'static str> {
+        match self {
+            Self::OpenCode => Some(OPENCODE_DEFAULT_MODEL),
+            Self::Antigravity => Some(ANTIGRAVITY_DEFAULT_MODEL),
+            _ => None,
+        }
+    }
+
     /// How to install the agent.
     pub fn install_hint(self) -> &'static str {
         match self {
             AgentKind::OpenCode => "curl -fsSL https://opencode.ai/install | bash",
             AgentKind::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
             AgentKind::Codex => "npm install -g @openai/codex",
+            AgentKind::Antigravity => {
+                "Install Antigravity CLI from https://antigravity.google/download (or brew), then run `agy` once to sign in with a Google account."
+            }
             AgentKind::Gemini => "npm install -g @google/gemini-cli",
         }
     }
@@ -309,6 +350,24 @@ impl AgentKind {
                 }
                 add(&["--", PROMPT]);
             }
+            AgentKind::Antigravity => {
+                add(&[
+                    self.program(),
+                    "-p",
+                    PROMPT,
+                    "--output-format",
+                    "stream-json",
+                    "--mode",
+                    "accept-edits",
+                    "--print-timeout",
+                    "0s",
+                    "--model",
+                    model.as_deref().unwrap_or(ANTIGRAVITY_DEFAULT_MODEL),
+                ]);
+                if let Some(effort) = &effort {
+                    add(&["--effort", effort]);
+                }
+            }
             // --skip-trust: Gemini resets the approval mode in folders it has not been told to trust.
             // ponytail: --allowed-tools is deprecated for policy files (--policy); switch before Gemini CLI 1.0 drops it.
             // Gemini has no effort setting; the effort is ignored.
@@ -353,6 +412,7 @@ impl AgentKind {
     ///   `~/.codex/AGENTS.md` still loads.
     /// - Gemini: no extensions, and only a server named `veecut` may start. Needs no sign-in.
     ///   ponytail: Gemini has no flag for its own skills or hooks.
+    /// - Antigravity: retains global settings, which hold its shell allow rules.
     fn lean_args(self) -> &'static [&'static str] {
         match self {
             AgentKind::OpenCode => &["--pure", "--print-logs", "--log-level", "ERROR"],
@@ -371,6 +431,7 @@ impl AgentKind {
                 CODEX_VEECUT_MCP,
             ],
             AgentKind::Gemini => &["-e", "none", "--allowed-mcp-server-names", "veecut"],
+            AgentKind::Antigravity => &[],
         }
     }
 
@@ -408,7 +469,7 @@ impl AgentKind {
                 ),
             ],
             AgentKind::Claude => vec![("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".into())],
-            AgentKind::Codex | AgentKind::Gemini => Vec::new(),
+            AgentKind::Codex | AgentKind::Gemini | AgentKind::Antigravity => Vec::new(),
         }
     }
 }
@@ -419,8 +480,8 @@ impl fmt::Display for AgentKind {
     }
 }
 
-/// Models VeeCut knows for `kind`, best starting point first. Instant and offline; for the full
-/// OpenCode list use [`models`].
+/// Models VeeCut knows for `kind`, best starting point first. Instant and offline; for live
+/// OpenCode and Antigravity lists, use [`models`].
 pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
     let list: &[(&str, &str)] = match kind {
         AgentKind::OpenCode => &[
@@ -478,6 +539,24 @@ pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
             ("gpt-5.6-sol", "Workhorse"),
             ("gpt-6-astra", "Frontier"),
         ],
+        AgentKind::Antigravity => {
+            return ANTIGRAVITY_HYDROGEN
+                .into_iter()
+                .chain([
+                    "gemini-4-neon-medium",
+                    "gemini-4-neon-low",
+                    "gemini-4-neon-high",
+                    "gemini-4-neon-xhigh",
+                    "gemini-4-carbon-medium",
+                    "gemini-4-carbon-low",
+                    "gemini-4-carbon-high",
+                    "gemini-pro-orchestrator",
+                    "gemini-pro-orchestrator-neon",
+                    "gemini-pro-orchestrator-argon",
+                ])
+                .map(|id| antigravity_model(id, ""))
+                .collect();
+        }
         AgentKind::Gemini => &[
             ("gemini-2.5-pro", "Most capable"),
             ("gemini-2.5-flash", "Fast"),
@@ -501,15 +580,36 @@ pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
                 AgentKind::OpenCode => note.contains("reads images"),
                 AgentKind::Claude | AgentKind::Gemini => true,
                 AgentKind::Codex => false, // The CLI does not report modalities for these choices.
+                AgentKind::Antigravity => false, // Built separately above.
             },
             note: (*note).into(),
         })
         .collect()
 }
 
-/// [`known_models`] plus, for OpenCode, every model `opencode models` lists. Runs the CLI for
-/// up to 15 seconds, so call it off the UI thread; fall back to [`known_models`] on error.
+/// Local model discovery for OpenCode and Antigravity, built-in lists for the rest. Runs the
+/// CLI for up to 15 seconds, so call it off the UI thread; use [`known_models`] on error.
 pub fn models(kind: AgentKind) -> Result<Vec<ModelChoice>> {
+    if kind == AgentKind::Antigravity {
+        let program = find_program(kind.program()).ok_or_else(|| anyhow!(kind.install_hint()))?;
+        let output = check_antigravity_models(&program)?;
+        if antigravity_signed_out(&output.stdout) || antigravity_signed_out(&output.stderr) {
+            anyhow::bail!(ANTIGRAVITY_SIGN_IN);
+        }
+        let mut list: Vec<_> = parse_antigravity_models(&output.stdout)
+            .map(|(id, label)| antigravity_model(id, label))
+            .collect();
+        if !output.success || list.is_empty() {
+            anyhow::bail!("{}", antigravity_model_error(&output));
+        }
+        if let Some(index) = list
+            .iter()
+            .position(|model| model.id == ANTIGRAVITY_DEFAULT_MODEL)
+        {
+            list[..=index].rotate_right(1);
+        }
+        return Ok(list);
+    }
     let mut list = known_models(kind);
     if kind == AgentKind::OpenCode {
         for choice in parse_models(&opencode_model_output()?) {
@@ -523,6 +623,82 @@ pub fn models(kind: AgentKind) -> Result<Vec<ModelChoice>> {
         }
     }
     Ok(list)
+}
+
+fn antigravity_model(id: &str, label: &str) -> ModelChoice {
+    let (cost, note) = if ANTIGRAVITY_HYDROGEN.contains(&id) {
+        (ModelCost::Free, "free Google account, weekly limit")
+    } else if [
+        "gemini-4-neon-",
+        "gemini-4-carbon-",
+        "gemini-pro-orchestrator",
+    ]
+    .iter()
+    .any(|prefix| id.starts_with(prefix))
+    {
+        (ModelCost::GoogleAiPro, "Google AI Pro or Ultra")
+    } else {
+        (ModelCost::Unknown, "")
+    };
+    ModelChoice {
+        id: id.into(),
+        name: if label.is_empty() {
+            if id == "gemini-pro-orchestrator" {
+                "Orchestrator (Carbon)".into()
+            } else if let Some(planner) = id.strip_prefix("gemini-pro-orchestrator-") {
+                format!("Orchestrator ({})", model_name(planner))
+            } else {
+                model_name(id)
+            }
+        } else {
+            label.into()
+        },
+        sees_pictures: cost != ModelCost::Unknown,
+        cost,
+        note: note.into(),
+    }
+}
+
+fn parse_antigravity_models(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines().filter_map(|line| {
+        let line = line.trim();
+        let (id, column) = line.split_at(line.find(char::is_whitespace)?);
+        let label = column.trim_start();
+        // Padding or a tab separates columns; a single space usually starts diagnostics.
+        (column.starts_with('\t') || column.len() > label.len() + 1).then_some(())?;
+        (!label.is_empty()
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
+            && !id.starts_with("gemini-3.8-flash"))
+        .then_some((id, label))
+    })
+}
+
+fn check_antigravity_models(program: &Path) -> Result<CheckOutput> {
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    check_command(
+        program,
+        &["models".into()],
+        &root,
+        Duration::from_secs(5),
+        64 * 1024,
+    )
+}
+
+fn antigravity_signed_out(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.contains("please sign in to view available models")
+        || text.contains("authentication required")
+}
+
+fn antigravity_model_error(output: &CheckOutput) -> String {
+    let diagnostic = output.stderr.trim();
+    if diagnostic.is_empty() {
+        "agy models did not return a model list.".into()
+    } else {
+        diagnostic.chars().take(600).collect()
+    }
 }
 
 fn opencode_model_output() -> Result<String> {
@@ -654,6 +830,11 @@ pub fn efforts(kind: AgentKind, model: Option<&str>) -> Vec<EffortChoice> {
     let levels = |ids: &[&'static str]| ids.iter().copied().map(level).collect::<Vec<_>>();
     match kind {
         AgentKind::Gemini => Vec::new(),
+        AgentKind::Antigravity => match model.unwrap_or(ANTIGRAVITY_DEFAULT_MODEL) {
+            id if id.starts_with("gemini-pro-orchestrator") => Vec::new(),
+            id if id.starts_with("gemini-4-carbon-") => levels(&["low", "medium", "high"]),
+            _ => levels(&["low", "medium", "high", "xhigh"]),
+        },
         AgentKind::Claude => {
             // The plan lists these levels for every Claude model; a model that rejects one makes
             // the CLI say so. Ultracode needs a model that supports xhigh.
@@ -870,7 +1051,7 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
         status.command_override = true;
         return status;
     }
-    let Some(program) = find_program(kind.name()) else {
+    let Some(program) = find_program(kind.program()) else {
         let mut status = AgentStatus::new(kind, Readiness::NotInstalled, "Not installed.");
         status.fix = Some(kind.install_hint().into());
         return status;
@@ -895,6 +1076,10 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
                 })
                 .filter(|ids| !ids.is_empty());
             return opencode_status(&model, listed.as_deref());
+        }
+        AgentKind::Antigravity => {
+            let settings = dirs::home_dir().map(|home| home.join(ANTIGRAVITY_SETTINGS));
+            return antigravity_status(check_antigravity_models(&program), settings.as_deref());
         }
         _ => {
             return AgentStatus::new(
@@ -945,6 +1130,78 @@ fn opencode_status(model: &str, listed: Option<&[String]>) -> AgentStatus {
         Readiness::Ready,
         "Default free model needs no sign-in. Provider availability is not checked.",
     )
+}
+
+fn antigravity_status(output: Result<CheckOutput>, settings: Option<&Path>) -> AgentStatus {
+    let kind = AgentKind::Antigravity;
+    let mut status = match output {
+        Ok(output)
+            if antigravity_signed_out(&output.stdout) || antigravity_signed_out(&output.stderr) =>
+        {
+            let mut status = AgentStatus::new(kind, Readiness::SignedOut, "Signed out.");
+            status.fix = Some(ANTIGRAVITY_SIGN_IN.into());
+            status
+        }
+        Ok(output)
+            if output.success && parse_antigravity_models(&output.stdout).next().is_some() =>
+        {
+            AgentStatus::new(
+                kind,
+                Readiness::Ready,
+                "Signed in. Usage limits are not checked.",
+            )
+        }
+        other => {
+            let detail = match other {
+                Ok(output) => antigravity_model_error(&output),
+                Err(error) => format!("{error:#}"),
+            };
+            let mut status = AgentStatus::new(kind, Readiness::CheckFailed, detail);
+            status.fix = Some("Run agy models to inspect the error.".into());
+            status
+        }
+    };
+    if !settings.is_some_and(antigravity_allows_veecut) {
+        let fix = status.fix.get_or_insert_with(String::new);
+        if !fix.is_empty() {
+            fix.push(' ');
+        }
+        fix.push_str(ANTIGRAVITY_ALLOW_FIX);
+    }
+    status
+}
+
+fn antigravity_allows_veecut(settings: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(settings) else {
+        return false;
+    };
+    let settings: serde_json::Value =
+        serde_json::from_reader(BufReader::new(file)).unwrap_or_default();
+    settings["permissions"]["allow"]
+        .as_array()
+        .is_some_and(|rules| {
+            rules
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|rule| {
+                    let Some(target) = rule
+                        .trim()
+                        .strip_prefix("command(")
+                        .and_then(|rule| rule.strip_suffix(')'))
+                    else {
+                        return false;
+                    };
+                    let target = target.trim();
+                    if let Some(pattern) = target.strip_prefix("regex:")
+                        && !pattern.contains(char::is_whitespace)
+                    {
+                        return regex::Regex::new(&format!("^(?:{pattern})$"))
+                            .is_ok_and(|regex| regex.is_match("veecut"));
+                    }
+                    // A subcommand rule does not cover all VeeCut commands.
+                    matches!(target, "veecut" | "*")
+                })
+        })
 }
 
 #[derive(Debug)]
@@ -1151,6 +1408,7 @@ enum OutputFormat {
     Codex,
     OpenCode,
     Claude,
+    Antigravity,
 }
 
 fn command_parts(command: &str) -> impl Iterator<Item = (&str, &str)> {
@@ -1455,6 +1713,9 @@ struct Decoder {
     claude_done: bool,
     /// Codex: the thread id from `thread.started`.
     codex_thread: Option<String>,
+    antigravity_sent_answer: bool,
+    antigravity_denied_veecut: bool,
+    antigravity_failure: Option<String>,
     render_tools: HashSet<String>,
     pending_steps: HashMap<String, (Instant, StepDescription)>,
 }
@@ -1482,6 +1743,9 @@ impl Decoder {
             claude_messages: HashMap::new(),
             claude_done: false,
             codex_thread: None,
+            antigravity_sent_answer: false,
+            antigravity_denied_veecut: false,
+            antigravity_failure: None,
             render_tools: HashSet::new(),
             pending_steps: HashMap::new(),
         }
@@ -1491,6 +1755,12 @@ impl Decoder {
     /// when the line reported any.
     fn decode(&mut self, stream: Stream, line: String, emit: &mut dyn FnMut(Output)) {
         if stream == Stream::Stderr {
+            if self.format == OutputFormat::Antigravity {
+                self.antigravity_denied_veecut |= antigravity_veecut_denied(&line);
+                if antigravity_signed_out(&line) {
+                    self.antigravity_failure = Some(ANTIGRAVITY_SIGN_IN.into());
+                }
+            }
             return emit(Output::Log(line));
         }
         if self.format == OutputFormat::Plain {
@@ -1499,6 +1769,9 @@ impl Decoder {
         let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&line) else {
             return emit(Output::Log(line));
         };
+        if self.format == OutputFormat::Antigravity {
+            return self.decode_antigravity(&mut json, line, emit);
+        }
         let reported = self.record(&json);
         let was_rendering = !self.render_tools.is_empty();
         self.track_render(&json);
@@ -1539,6 +1812,141 @@ impl Decoder {
             emit(Output::Rendering(rendering));
         }
         self.activity(&json, emit);
+    }
+
+    fn decode_antigravity(
+        &mut self,
+        event: &mut serde_json::Value,
+        line: String,
+        emit: &mut dyn FnMut(Output),
+    ) {
+        let answer = match event["event"].as_str() {
+            Some("init") => {
+                self.usage.free_plan_quota = event["init"]["model"]
+                    .as_str()
+                    .is_some_and(|model| ANTIGRAVITY_HYDROGEN.contains(&model));
+                None
+            }
+            Some("step_update") if event["step_update"]["step_type"] == "agent_response" => {
+                event.pointer_mut("/step_update/text_delta")
+            }
+            Some("result")
+                if !self.antigravity_sent_answer && event["result"]["status"] == "SUCCESS" =>
+            {
+                event.pointer_mut("/result/response")
+            }
+            _ => None,
+        };
+        if let Some(serde_json::Value::String(text)) = answer.map(serde_json::Value::take)
+            && !text.is_empty()
+        {
+            self.antigravity_sent_answer = true;
+            emit(Output::Answer(text));
+        } else {
+            emit(Output::Log(line));
+        }
+        match event["event"].as_str() {
+            Some("step_update") if event["step_update"]["step_type"] == "tool" => {
+                self.antigravity_step(&event["step_update"], emit);
+            }
+            Some("result") => {
+                let result = &event["result"];
+                if let Some(status) = result["status"]
+                    .as_str()
+                    .filter(|status| *status != "SUCCESS")
+                {
+                    let error = result["error"].as_str().unwrap_or_default().trim();
+                    self.antigravity_failure = Some(if antigravity_signed_out(error) {
+                        ANTIGRAVITY_SIGN_IN.into()
+                    } else if error.is_empty() {
+                        format!("Antigravity ended with status {status}.")
+                    } else {
+                        error.into()
+                    });
+                }
+                let reported = &result["usage"];
+                if reported.is_object() {
+                    // Google's totals include cache reads in input and thinking in output.
+                    self.usage.cached_tokens = count(&reported["cache_read_tokens"]);
+                    self.usage.input_tokens =
+                        count(&reported["input_tokens"]).saturating_sub(self.usage.cached_tokens);
+                    self.usage.output_tokens = count(&reported["output_tokens"]);
+                    self.usage.turns = result["num_turns"].as_u64();
+                    emit(Output::Usage(self.usage.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn antigravity_step(&mut self, update: &serde_json::Value, emit: &mut dyn FnMut(Output)) {
+        let Some(index) = update["step_index"].as_u64() else {
+            return;
+        };
+        let id = index.to_string();
+        let info = &update["tool_info"];
+        let describe = || {
+            let tool = info["name"]
+                .as_str()
+                .or(update["tool_name"].as_str())
+                .unwrap_or_default();
+            let inputs = &info["parameters"];
+            match tool {
+                "run_command" => describe_command(
+                    inputs["CommandLine"]
+                        .as_str()
+                        .or(inputs["command"].as_str())
+                        .unwrap_or_default(),
+                ),
+                "view_file" => describe_tool("read", inputs),
+                "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
+                    describe_tool("edit", inputs)
+                }
+                _ => describe_tool(tool, inputs),
+            }
+        };
+        let now = Instant::now();
+        let was_rendering = !self.render_tools.is_empty();
+        match update["state"].as_str() {
+            Some("ACTIVE") if !self.pending_steps.contains_key(&id) => {
+                let step = describe();
+                // An ACTIVE event may announce the tool before supplying its command.
+                if step.kind == StepKind::Command && info["parameters"].is_null() {
+                    return;
+                }
+                let rendering = step.kind == StepKind::Render;
+                self.begin_step(&id, step, now, emit);
+                if rendering {
+                    self.render_tools.insert(id);
+                }
+            }
+            Some("DONE") => {
+                self.render_tools.remove(&id);
+                let (observed, step) = self
+                    .pending_steps
+                    .remove(&id)
+                    .map_or_else(|| (None, describe()), |(start, step)| (Some(start), step));
+                let start = update["duration_seconds"]
+                    .as_f64()
+                    .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+                    .and_then(|duration| now.checked_sub(duration))
+                    .or(observed);
+                let ok = info["error"].is_null();
+                let result = if ok {
+                    result_text(&info["output"])
+                } else {
+                    info["error"]["message"]
+                        .as_str()
+                        .unwrap_or("The agent reported that this step failed.")
+                };
+                emit(step.output(id, start, Some(now), Some(ok), result));
+            }
+            _ => {}
+        }
+        let rendering = !self.render_tools.is_empty();
+        if rendering != was_rendering {
+            emit(Output::Rendering(rendering));
+        }
     }
 
     fn activity(&mut self, event: &serde_json::Value, emit: &mut dyn FnMut(Output)) {
@@ -1896,6 +2304,7 @@ fn build_command(
                 AgentKind::Codex => OutputFormat::Codex,
                 AgentKind::OpenCode => OutputFormat::OpenCode,
                 AgentKind::Claude => OutputFormat::Claude,
+                AgentKind::Antigravity => OutputFormat::Antigravity,
                 AgentKind::Gemini => OutputFormat::Plain,
             },
         ),
@@ -1912,9 +2321,8 @@ fn build_command(
 /// as the reply without assuming a JSON format. [`Output::Usage`] reports tokens and cost as the
 /// agent gives them. Blocks until exit or Stop; call from a worker thread in a UI.
 ///
-/// The default commands load only VeeCut's context (see [`AgentKind::lean_args`]): the global
-/// skills, plugins and MCP servers of the person's agent setup stay out of every request, and
-/// their sign-in is untouched. A custom command gets none of that and runs as written.
+/// Default commands limit unrelated context where supported (see [`AgentKind::lean_args`])
+/// and leave sign-in untouched. A custom command gets none of that and runs as written.
 ///
 /// The default OpenCode command also stops at once with an error when OpenCode says its free
 /// allowance is used up or the model is unavailable. It runs with `--print-logs --log-level
@@ -2000,10 +2408,35 @@ fn drive(
         decoder.usage.first_request_input_tokens = Some(first);
         on_output(Output::Usage(decoder.usage.clone()));
     }
+    if matches!(&outcome, Ok(Outcome::Finished(_))) {
+        if decoder.antigravity_denied_veecut {
+            anyhow::bail!("Antigravity did not run a veecut command. {ANTIGRAVITY_ALLOW_FIX}");
+        }
+        if let Some(message) = decoder.antigravity_failure {
+            anyhow::bail!(message);
+        }
+    }
     match failure {
         Some(message) => Err(anyhow!(message)),
         None => outcome,
     }
+}
+
+fn antigravity_veecut_denied(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    (line.contains("command") || line.contains("headless"))
+        && (line.contains("denied")
+            || line.contains("requires approval")
+            || line.contains("requires confirmation")
+            || line.contains("permission required"))
+        && line
+            .split(|c: char| c.is_whitespace() || "'\"`():,;=".contains(c))
+            .any(|word| {
+                matches!(
+                    word.rsplit(['/', '\\']).next(),
+                    Some("veecut" | "veecut.exe")
+                )
+            })
 }
 
 /// `$CODEX_HOME/sessions` (`~/.codex/sessions` unless `CODEX_HOME` is set), where Codex writes
@@ -2586,6 +3019,29 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_errors_and_soft_denials_reach_the_run_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = |script| {
+            drive_sh(
+                tmp.path(),
+                script,
+                OutputFormat::Antigravity,
+                None,
+                &mut |_| {},
+            )
+        };
+        let error = run(r#"printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"invalid model selection"}}'; exit 1"#)
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid model selection"));
+        let denied = run(r#"printf '%s\n' 'Permission denied in headless mode for run_command: veecut ops. Add command(veecut) to permissions.allow.' >&2; printf '%s\n' '{"event":"result","result":{"status":"SUCCESS"}}'"#)
+            .unwrap_err();
+        assert!(denied.to_string().contains(ANTIGRAVITY_ALLOW_FIX));
+        let other = run(r#"printf '%s\n' 'Permission denied in headless mode for run_command: git status.' >&2; printf '%s\n' '{"event":"result","result":{"status":"SUCCESS"}}'"#)
+            .unwrap();
+        assert!(matches!(other, Outcome::Finished(status) if status.success()));
+    }
+
+    #[test]
     fn the_run_environment_reaches_the_agent_and_stderr_error_logs_stop_opencode() {
         let tmp = tempfile::tempdir().unwrap();
         let args = ["-c".to_string(), r#"echo "$LEAN_PROBE""#.to_string()];
@@ -2747,6 +3203,114 @@ mod output_tests {
                 _ => None,
             })
             .expect("a usage snapshot")
+    }
+
+    #[test]
+    fn antigravity_stream_preserves_deltas_tools_and_final_usage() {
+        let out = decode_all(
+            OutputFormat::Antigravity,
+            &[
+                r#"{"event":"init","init":{"model":"gemini-4-hydrogen-medium"}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"veecut ops --json"}}}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"tool","tool_name":"run_command","duration_seconds":0.07,"tool_info":{"name":"run_command","output":"{\"applied\":[{}]}"}}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":5,"state":"ACTIVE","step_type":"agent_response","text_delta":"Captions "}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":5,"state":"DONE","step_type":"agent_response","text_delta":"updated.\n","usage":{"input_tokens":10302,"output_tokens":582,"thinking_tokens":551,"cache_read_tokens":8113,"total_tokens":10884}}}"#,
+                r#"{"event":"result","result":{"status":"SUCCESS","response":"Captions updated.\n","num_turns":1,"usage":{"input_tokens":10418,"output_tokens":589,"thinking_tokens":551,"cache_read_tokens":8113,"total_tokens":11007}}}"#,
+            ],
+        );
+        let labels = out
+            .iter()
+            .filter_map(|event| match event {
+                Output::Step {
+                    kind: StepKind::Edit,
+                    label,
+                    ok,
+                    ..
+                } => Some((label.as_str(), *ok)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                ("Running veecut ops", None),
+                ("Ran veecut ops, 1 change", Some(true))
+            ]
+        );
+        let answer: String = out
+            .iter()
+            .filter_map(|event| match event {
+                Output::Answer(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answer, "Captions updated.\n");
+        let usage = last_usage(&out);
+        assert_eq!(
+            (usage.input_tokens, usage.output_tokens, usage.cached_tokens),
+            (2305, 589, 8113)
+        );
+        assert_eq!(usage.total_tokens(), 11007);
+        assert_eq!(usage.turns, Some(1));
+        assert!(usage.summary(7.0).contains("free plan quota"));
+    }
+
+    #[test]
+    fn antigravity_model_choices_include_live_labels_and_the_free_badge() {
+        let list = parse_antigravity_models(
+            "Available models:\ngemini-4-hydrogen-medium  Gemini 4 Hydrogen (Medium)\n\
+             gemini-4-neon-xhigh  Gemini 4 Neon (XHigh)\n\
+             gemini-3.8-flash-high  Gemini 3.8 Flash (High)\n",
+        )
+        .collect::<Vec<_>>();
+        assert_eq!(list.len(), 2);
+        let free = antigravity_model(list[0].0, list[0].1);
+        assert_eq!(free.cost, ModelCost::Free);
+        assert_eq!(free.note, "free Google account, weekly limit");
+        assert!(free.sees_pictures);
+        assert_eq!(free.name, "Gemini 4 Hydrogen (Medium)");
+        assert_eq!(
+            antigravity_model(list[1].0, list[1].1).cost,
+            ModelCost::GoogleAiPro
+        );
+    }
+
+    #[test]
+    fn antigravity_doctor_checks_the_users_veecut_allow_rule_read_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = tmp.path().join("settings.json");
+        let status = |signed_in| {
+            antigravity_status(
+                Ok(if signed_in {
+                    CheckOutput {
+                        success: true,
+                        stdout: "gemini-4-hydrogen-medium  Gemini 4 Hydrogen (Medium)".into(),
+                        stderr: String::new(),
+                    }
+                } else {
+                    CheckOutput { success: false, stdout: String::new(), stderr: "Error: Please sign in to view available models. Launch the CLI without arguments to sign in.".into() }
+                }),
+                Some(&settings),
+            )
+        };
+        assert_eq!(status(true).fix.as_deref(), Some(ANTIGRAVITY_ALLOW_FIX));
+        let signed_out = status(false);
+        assert_eq!(signed_out.readiness, Readiness::SignedOut);
+        assert!(signed_out.fix.unwrap().contains("Run agy once to sign in"));
+        let rule = r#"{"permissions":{"allow":["command(veecut-extra)","command(git)"]}}"#;
+        std::fs::write(&settings, rule).unwrap();
+        assert_eq!(status(true).fix.as_deref(), Some(ANTIGRAVITY_ALLOW_FIX));
+        std::fs::write(
+            &settings,
+            r#"{"permissions":{"allow":["command(regex:veecut)"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(status(true).fix, None);
+        let rule = r#"{"permissions":{"allow":["command(veecut)"]}}"#;
+        std::fs::write(&settings, rule).unwrap();
+        assert_eq!(status(true).readiness, Readiness::Ready);
+        assert_eq!(status(true).fix, None);
+        assert_eq!(std::fs::read_to_string(settings).unwrap(), rule);
     }
 
     #[test]
@@ -2922,6 +3486,7 @@ mod output_tests {
                 turns: Some(1),
                 // Codex's stream sums the turn; the first request is read from its session file.
                 first_request_input_tokens: None,
+                ..Usage::default()
             }
         );
         assert_eq!(usage.total_tokens(), 1220);
@@ -2975,6 +3540,7 @@ mod output_tests {
                 turns: Some(2),
                 // The first step only: 100 fresh + 50 read + 0 written.
                 first_request_input_tokens: Some(150),
+                ..Usage::default()
             }
         );
     }
@@ -3021,6 +3587,7 @@ mod output_tests {
                 turns: Some(2),
                 // The first message: 10 fresh + 20 written + 30 read.
                 first_request_input_tokens: Some(60),
+                ..Usage::default()
             }
         );
     }
@@ -3083,6 +3650,48 @@ mod output_tests {
             effort: effort.map(Into::into),
         };
         build_command(kind, None, &selection, "go").0
+    }
+
+    #[test]
+    fn antigravity_command_pins_the_free_model_and_accepts_workspace_edits_only() {
+        assert_eq!(
+            argv(AgentKind::Antigravity, None, None),
+            [
+                "agy",
+                "-p",
+                "go",
+                "--output-format",
+                "stream-json",
+                "--mode",
+                "accept-edits",
+                "--print-timeout",
+                "0s",
+                "--model",
+                "gemini-4-hydrogen-medium"
+            ]
+        );
+        assert_eq!(
+            argv(
+                AgentKind::Antigravity,
+                Some("gemini-4-neon-medium"),
+                Some("xhigh")
+            ),
+            [
+                "agy",
+                "-p",
+                "go",
+                "--output-format",
+                "stream-json",
+                "--mode",
+                "accept-edits",
+                "--print-timeout",
+                "0s",
+                "--model",
+                "gemini-4-neon-medium",
+                "--effort",
+                "xhigh"
+            ]
+        );
     }
 
     #[test]

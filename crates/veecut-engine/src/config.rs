@@ -7,9 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
-use crate::agent::{
-    AgentKind, OPENCODE_DEFAULT_MODEL, OPENCODE_RETIRED_MODELS, Selection, efforts,
-};
+use crate::agent::{AgentKind, OPENCODE_RETIRED_MODELS, Selection, efforts};
 
 /// VeeCut's global folder: `VEECUT_HOME`, else `~/.veecut`.
 pub fn home() -> PathBuf {
@@ -68,6 +66,8 @@ pub struct AgentConfig {
     pub codex: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gemini: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub antigravity: Option<Vec<String>>,
     /// `[agent.selection.<name>]` tables with `model` and `effort`, keyed by [`AgentKind::name`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub selection: BTreeMap<String, Selection>,
@@ -81,6 +81,7 @@ impl Default for AgentConfig {
             claude: None,
             codex: None,
             gemini: None,
+            antigravity: None,
             selection: BTreeMap::new(),
         }
     }
@@ -94,28 +95,27 @@ impl AgentConfig {
             AgentKind::Claude => self.claude.as_deref(),
             AgentKind::Codex => self.codex.as_deref(),
             AgentKind::Gemini => self.gemini.as_deref(),
+            AgentKind::Antigravity => self.antigravity.as_deref(),
         }
     }
 
-    /// The saved model and effort for an agent. OpenCode without a saved model, or with one
-    /// OpenCode has retired, gets its free default (and drops an effort that default lacks);
-    /// the other agents leave the choice to their CLI.
+    /// The saved model and effort, falling back to VeeCut's default when it pins a model.
+    /// A retired OpenCode model falls back to the default and drops unsupported effort.
     pub fn selection(&self, kind: AgentKind) -> Selection {
         let mut selection = self.selection.get(kind.name()).cloned().unwrap_or_default();
-        if kind == AgentKind::OpenCode {
-            if selection
+        if kind == AgentKind::OpenCode
+            && selection
                 .model
                 .as_deref()
                 .is_some_and(|model| OPENCODE_RETIRED_MODELS.contains(&model))
-            {
-                selection.model = None;
-                selection.effort = selection
-                    .effort
-                    .filter(|effort| efforts(kind, None).iter().any(|choice| choice.id == effort));
-            }
-            if selection.model.is_none() {
-                selection.model = Some(OPENCODE_DEFAULT_MODEL.into());
-            }
+        {
+            selection.model = None;
+            selection.effort = selection
+                .effort
+                .filter(|effort| efforts(kind, None).iter().any(|choice| choice.id == effort));
+        }
+        if selection.model.is_none() {
+            selection.model = kind.default_model().map(str::to_owned);
         }
         selection
     }
@@ -257,6 +257,7 @@ fn parse_dotenv(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::OPENCODE_DEFAULT_MODEL;
 
     #[test]
     fn selections_default_by_agent_and_persist_in_agent_tables() {
@@ -271,6 +272,13 @@ mod tests {
         for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Gemini] {
             assert_eq!(config.agent_selection(kind), Selection::default());
         }
+        assert_eq!(
+            config
+                .agent_selection(AgentKind::Antigravity)
+                .model
+                .as_deref(),
+            Some("gemini-4-hydrogen-medium")
+        );
 
         let claude = Selection {
             model: Some("opus".into()),

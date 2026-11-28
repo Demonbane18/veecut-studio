@@ -1681,7 +1681,7 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
         };
         let mut line = format!("{label} {}: {}", status.kind.label(), status.detail);
         if let Some(fix) = &status.fix {
-            let _ = write!(line, "; {fix}");
+            let _ = write!(line, " Fix: {fix}");
         }
         lines.push(line);
         checks.push(json!({

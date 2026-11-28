@@ -138,3 +138,7 @@ VeeCut bundles no footage. `veecut fetch`, `veecut edit --find` and Studio's Foo
 - Pexels: the Pexels License (https://www.pexels.com/license/).
 
 Each downloaded file keeps its own licence. VeeCut records it with the source page, author and credit line in the project's `sources` and in a `.source.json` file beside the download.
+
+Gallery is original MIT work after the free Canvas skill. Canvas is free to use for making videos, but it provides no open-source licence for redistribution. Gallery uses only published measurements and techniques for its pacing, typography and scene design. No Canvas code, text, CSS, fonts, icons, images, sounds or example renders are included. Reviewed archive SHA-256: `d644fae944ec978567cc7103a493743b0a4011076ec38e51a2bc4a5119064253`.
+
+Gallery's Inter Black is the unmodified TrueType face from the [official Inter 4.1 release](https://github.com/rsms/inter/releases/tag/v4.1), under SIL OFL 1.1. Its notice is in [`looks/gallery/fonts/Inter/OFL.txt`](looks/gallery/fonts/Inter/OFL.txt). Font SHA-256: `6342d3ea6dc088b43867f615e807d898adf100c93edb978b8e52c5eb71a264da`.

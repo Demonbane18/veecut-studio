@@ -1,0 +1,189 @@
+schema = 2
+kinds = ["talking_head_short", "talking_head_long"]
+# Keep the recipe's canvas. Normalized positions work in 9:16 and 16:9.
+fonts = ["fonts/Inter/Inter-Black.ttf"]
+
+[pack]
+name = "Gallery"
+version = "1.0.0"
+author = "VeeCut"
+license = "MIT"
+genre = "editorial"
+tags = ["talking-head", "paper", "word-cards"]
+preview = "preview.jpg"
+requires = ["motion", "shape", "plain_text", "triggers", "trigger_timing", "trigger_phase", "slots", "fx.grain", "fx.glow"]
+credits = "Original VeeCut look after the free Canvas skill. Measurements and techniques only."
+
+[look]
+preset = "natural"
+
+[captions]
+mode = "off"
+
+[vars]
+blue = "#1859D1"
+ink = "#1C1B27"
+paper = "#F7F4EF"
+paper_edge = "#DAD9E4"
+white = "#FFFCF6"
+
+[slots.pictures]
+kind = "images"
+hint = "Public-domain art or your own photographs, in cue order"
+on_empty = "reuse"
+
+[motions.word_in]
+keys = [{ t = 0, opacity = 0, scale = 1.065, y = 0.006 }, { t = 0.16, ease = "out" }]
+
+[motions.small_in]
+keys = [{ t = 0, opacity = 0, y = 0.003 }, { t = 0.085, ease = "out" }]
+
+[motions.draw_left]
+keys = [{ t = 0, reveal = 0 }, { t = 0.36, ease = "out" }]
+
+[motions.draw_right]
+keys = [{ t = 0, reveal = 0 }, { t = 0.48, reveal = 0 }, { t = 0.98, ease = "out" }]
+
+[motions.deal]
+canvas_origin = true
+origin = { x = 0.5, y = 0.35 }
+keys = [
+  { t = 0, x = -0.065, y = 0.023, rotate = -4, scale = 0.98, opacity = 0.15 },
+  { t = 0.18, rotate = -0.8, ease = "out" },
+]
+
+[motions.climb]
+# ponytail: retime these three keys to the spoken words in the finished project's graph scene.
+keys = [
+  { t = 0 },
+  { t = 0.42, x = 0.19, y = -0.099, ease = "step" },
+  { t = 0.91, x = 0.38, y = -0.198, ease = "step" },
+  { t = 1.47, x = 0.57, y = -0.297, ease = "step" },
+]
+
+[motions.quote_drift]
+canvas_origin = true
+keys = [{ t = 0 }, { t = 3.2, scale = 1.069, ease = "linear" }]
+
+[templates.face_small]
+span = "word"
+track = "Gallery captions"
+layers = [
+  { type = "text", text = "{word}", position = { x = 0.40, y = 0.604 }, style = { font = "Inter", size = 0.027, weight = 600, color = "{white}" }, motion = "small_in", effects = [{ fx = "glow", color = "#141117CD", amount = 1.0, size = 0.005 }] },
+]
+
+[templates.face_key]
+span = "phrase"
+track = "Gallery captions"
+layers = [
+  { type = "text", text = "{word}", position = { x = 0.5, y = 0.669 }, style = { font = "Inter", size = 0.073, weight = 900, tracking = -0.034, color = "{white}" }, motion = "word_in", effects = [{ fx = "glow", color = "#141117CD", amount = 1.0, size = 0.007 }] },
+]
+
+[templates.line]
+span = 3.2
+track = "Gallery scenes"
+sound = { ref = "kit:tick", gain_db = -25 }
+layers = [
+  { type = "shape", kind = "rect", fill = { gradient = { from = "{paper}", to = "{paper_edge}", radial = true } }, effects = [{ fx = "grain", amount = 0.10, size = 0.0016, speed = 0.06, seed = 41 }] },
+  # The word breaks the line: short ends leave a ~0.73 wide gap so long words stay clear of it.
+  { type = "shape", kind = "rect", frame = [-0.025, 0.495, 0.162, 0.013], radius = 0.007, fill = "{blue}", motion = "draw_left" },
+  { type = "shape", kind = "rect", frame = [0.863, 0.495, 0.162, 0.013], radius = 0.007, fill = "{blue}", motion = "draw_right" },
+  { type = "text", text = "{word}", position = { x = 0.5, y = 0.5 }, style = { font = "Inter", size = 0.055, weight = 900, tracking = -0.033, color = "{blue}" }, motion = "word_in" },
+  { type = "text", each = "word", text = "{word}", position = { x = 0.59, y = 0.572 }, style = { font = "Inter", size = 0.028, weight = 600, color = "{ink}" }, motion = "small_in" },
+]
+
+[templates.pictures]
+span = 3.2
+track = "Gallery scenes"
+sound = { ref = "kit:click", gain_db = -26 }
+layers = [
+  { type = "shape", kind = "rect", fill = { gradient = { from = "{paper}", to = "{paper_edge}", radial = true } }, effects = [{ fx = "grain", amount = 0.10, size = 0.0016, speed = 0.06, seed = 41 }] },
+  { type = "clip", asset = "{pictures}", frame = [0.145, 0.11, 0.71, 0.48], fit = "contain", motion = "deal" },
+  { type = "text", text = "{word}", position = { x = 0.5, y = 0.688 }, style = { font = "Inter", size = 0.067, weight = 900, tracking = -0.034, color = "{ink}" }, motion = "word_in" },
+  { type = "text", each = "word", text = "{word}", position = { x = 0.62, y = 0.749 }, style = { font = "Inter", size = 0.026, weight = 600, color = "{ink}" }, motion = "small_in" },
+]
+
+[templates.graph]
+span = 3.2
+track = "Gallery scenes"
+sound = { ref = "kit:click", gain_db = -26 }
+layers = [
+  { type = "shape", kind = "rect", fill = { gradient = { from = "#252D37", to = "#11151B", radial = true } }, effects = [{ fx = "grain", amount = 0.076, size = 0.0016, speed = 0.05, seed = 71 }] },
+  { type = "shape", kind = "rect", frame = [0.151, 0.312, 0.002, 0.424], fill = "#D0D9EB5C" },
+  { type = "shape", kind = "rect", frame = [0.151, 0.735, 0.685, 0.0014], fill = "#D0D9EB5C" },
+  { type = "shape", kind = "rect", frame = [0.153, 0.636, 0.683, 0.001], fill = "#C3D3E51D" },
+  { type = "shape", kind = "rect", frame = [0.153, 0.537, 0.683, 0.001], fill = "#C3D3E51D" },
+  { type = "shape", kind = "rect", frame = [0.153, 0.438, 0.683, 0.001], fill = "#C3D3E51D" },
+  { type = "shape", kind = "rect", frame = [0.16, 0.725, 0.19, 0.002], fill = "#BECCE4A0" },
+  { type = "shape", kind = "rect", frame = [0.349, 0.626, 0.002, 0.101], fill = "#BECCE4A0" },
+  { type = "shape", kind = "rect", frame = [0.35, 0.626, 0.19, 0.002], fill = "#BECCE4A0" },
+  { type = "shape", kind = "rect", frame = [0.539, 0.527, 0.002, 0.101], fill = "#BECCE4A0" },
+  { type = "shape", kind = "rect", frame = [0.54, 0.527, 0.19, 0.002], fill = "#BECCE4A0" },
+  { type = "shape", kind = "rect", frame = [0.729, 0.428, 0.002, 0.101], fill = "#BECCE4A0" },
+  { type = "shape", kind = "ellipse", frame = [0.159, 0.725, 0.002, 0.002], fill = "#93BCFF", stroke = { color = "#93BCFF", width = 0.012 }, effects = [{ fx = "glow", color = "#327DFF", amount = 1.0, size = 0.016 }], motion = "climb" },
+  { type = "text", text = "{word}", position = { x = 0.5, y = 0.225 }, style = { font = "Inter", size = 0.062, weight = 900, tracking = -0.034, color = "{white}" }, motion = "word_in" },
+  { type = "text", each = "word", text = "{word}", position = { x = 0.61, y = 0.29 }, style = { font = "Inter", size = 0.026, weight = 600, color = "{white}" }, motion = "small_in" },
+]
+
+[templates.quote]
+span = 3.2
+track = "Gallery scenes"
+sound = { ref = "kit:tonal_pop", gain_db = -29 }
+layers = [
+  { type = "shape", kind = "rect", fill = { gradient = { from = "#2856CF", to = "#111D51", radial = true } }, effects = [{ fx = "grain", amount = 0.08, size = 0.0016, speed = 0.06, seed = 53 }], motion = "quote_drift" },
+  { type = "text", text = "“{phrase}”", position = { x = 0.5, y = 0.5 }, style = { font = "Playfair Display", size = 0.079, weight = 700, tracking = -0.014, color = "{white}" }, motion = "word_in" },
+]
+
+[[triggers]]
+on = "word"
+words = "all"
+template = "face_small"
+
+[[triggers]]
+on = "keyword"
+words = "emphasis"
+min_word = 0.0
+limit = "phrase"
+template = "face_key"
+
+# Space the accepted words before rotating. Phase 0 leaves room for the speaker
+# at the start of the edit and each time the sequence comes around again.
+[[triggers]]
+on = "keyword"
+words = "content"
+template = "line"
+every = 5
+phase = 1
+min_gap = 3.8
+limit = "phrase"
+end_before = 3.2
+
+[[triggers]]
+on = "keyword"
+words = "content"
+template = "graph"
+every = 5
+phase = 2
+min_gap = 3.8
+limit = "phrase"
+end_before = 3.2
+
+[[triggers]]
+on = "keyword"
+words = "content"
+template = "pictures"
+every = 5
+phase = 3
+min_gap = 3.8
+limit = "phrase"
+end_before = 3.2
+
+[[triggers]]
+on = "keyword"
+words = "content"
+template = "quote"
+every = 5
+phase = 4
+min_gap = 3.8
+limit = "phrase"
+end_before = 3.2

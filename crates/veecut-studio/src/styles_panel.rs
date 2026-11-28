@@ -409,6 +409,12 @@ fn catalog_image(ws: &Workspace, entry: &skills::StyleEntry) -> Option<egui::Col
                 image::load_from_memory(include_bytes!("../../../looks/archive-cutout/preview.jpg"))
                     .ok()
             }
+            "looks/eyeshine/preview.jpg" => {
+                image::load_from_memory(include_bytes!("../../../looks/eyeshine/preview.jpg")).ok()
+            }
+            "looks/gallery/preview.jpg" => {
+                image::load_from_memory(include_bytes!("../../../looks/gallery/preview.jpg")).ok()
+            }
             _ => None,
         })?;
     let image = image.thumbnail(320, 320).into_rgba8();

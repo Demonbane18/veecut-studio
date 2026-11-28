@@ -24,5 +24,18 @@
     "path": "looks/eyeshine",
     "zip_url": "https://github.com/Demonbane18/veecut-studio/releases/download/look-eyeshine-v1.0.0/eyeshine.zip",
     "sha256": null
+  },
+  {
+    "name": "gallery",
+    "title": "Gallery",
+    "kinds": ["talking_head_short", "talking_head_long"],
+    "genre": "editorial",
+    "tags": ["talking-head", "paper", "word-cards"],
+    "version": "1.0.0",
+    "requires": ["motion", "shape", "plain_text", "triggers", "trigger_timing", "trigger_phase", "slots", "fx.grain", "fx.glow"],
+    "preview": "preview.jpg",
+    "path": "looks/gallery",
+    "zip_url": "https://github.com/Demonbane18/veecut-studio/releases/download/look-gallery-v1.0.0/gallery.zip",
+    "sha256": null
   }
 ]

@@ -134,6 +134,11 @@ pub struct Trigger {
     pub template: String,
     #[serde(default = "one_usize")]
     pub every: usize,
+    /// Rotation slot from 0, below `every`. When set, `min_gap`, `limit` and `end_before` are
+    /// judged on the shared stream of matches first and then every `every`-th eligible match
+    /// fires, so triggers with phases 0..every rotate templates without overlapping.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<usize>,
     #[serde(default)]
     pub offset: f64,
     #[serde(default)]
@@ -448,10 +453,11 @@ pub(super) fn validate(pack: &LookPack, dir: &Path) -> Result<()> {
         );
         ensure!(
             trigger.every != 0
+                && trigger.phase.is_none_or(|phase| phase < trigger.every)
                 && trigger.offset.is_finite()
                 && trigger.min_gap.is_finite()
                 && trigger.min_gap >= 0.0,
-            "trigger {}: every must be positive, with finite offset and nonnegative min_gap",
+            "trigger {}: every must be positive, phase below every, with finite offset and nonnegative min_gap",
             i + 1
         );
         for (field, seconds) in [
@@ -477,11 +483,13 @@ pub(super) fn validate(pack: &LookPack, dir: &Path) -> Result<()> {
         }
         if let Some(Words::Filter(filter)) = &trigger.words {
             ensure!(
-                matches!(filter.as_str(), "all" | "emphasis" | "rest" | "numbers")
-                    || pack
-                        .slots
-                        .get(filter)
-                        .is_some_and(|s| matches!(s.kind, SlotKind::Text | SlotKind::Words)),
+                matches!(
+                    filter.as_str(),
+                    "all" | "emphasis" | "content" | "rest" | "numbers"
+                ) || pack
+                    .slots
+                    .get(filter)
+                    .is_some_and(|s| matches!(s.kind, SlotKind::Text | SlotKind::Words)),
                 "unknown words filter {filter:?}"
             );
         }
@@ -700,26 +708,45 @@ fn normalized_word(text: &str) -> String {
         .to_lowercase()
 }
 
+/// Function words and fillers that never head a card. Sorted byte-wise (apostrophe before
+/// letters) for a binary search; a test checks the order.
+const STOP_WORDS: &[&str] = &[
+    "a", "about", "actually", "after", "all", "also", "am", "an", "and", "any", "are", "as", "at",
+    "be", "because", "been", "before", "being", "between", "both", "but", "by", "can", "could",
+    "did", "do", "does", "don't", "during", "each", "for", "from", "gonna", "had", "has", "have",
+    "he", "her", "here", "him", "his", "how", "i", "i'm", "if", "in", "into", "is", "it", "it's",
+    "its", "just", "me", "my", "of", "okay", "on", "or", "our", "over", "really", "she", "so",
+    "some", "than", "that", "that's", "the", "their", "them", "then", "there", "there's", "these",
+    "they", "they're", "this", "those", "through", "to", "too", "under", "until", "up", "us",
+    "very", "was", "we", "we're", "well", "were", "what", "when", "where", "which", "while", "who",
+    "will", "with", "would", "yeah", "you", "you're", "your",
+];
+
 fn content_word(text: &str) -> bool {
-    // Sorted for an allocation-free, case-insensitive lookup.
-    const STOP_WORDS: &[&str] = &[
-        "a", "about", "after", "all", "am", "an", "and", "any", "are", "as", "at", "be", "because",
-        "been", "before", "being", "between", "both", "but", "by", "can", "could", "did", "do",
-        "does", "during", "each", "for", "from", "had", "has", "have", "he", "her", "here", "him",
-        "his", "how", "i", "if", "in", "into", "is", "it", "its", "me", "my", "of", "on", "or",
-        "our", "over", "she", "so", "some", "than", "that", "the", "their", "them", "then",
-        "there", "these", "they", "this", "those", "through", "to", "too", "under", "until", "up",
-        "us", "was", "we", "were", "what", "when", "where", "which", "while", "who", "will",
-        "with", "would", "you", "your",
-    ];
     let token = text.trim_matches(|c: char| !c.is_alphanumeric());
-    !token.is_empty()
-        && STOP_WORDS
-            .binary_search_by(|word| {
-                word.bytes()
-                    .cmp(token.bytes().map(|b| b.to_ascii_lowercase()))
-            })
-            .is_err()
+    // Transcripts use both ’ and '.
+    let token: String = token
+        .chars()
+        .map(|c| {
+            if c == '\u{2019}' {
+                '\''
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    !token.is_empty() && STOP_WORDS.binary_search(&token.as_str()).is_err()
+}
+
+#[cfg(test)]
+#[test]
+fn content_words_skip_fillers_and_keep_meaning() {
+    assert!(
+        STOP_WORDS.windows(2).all(|w| w[0] < w[1]),
+        "STOP_WORDS must stay sorted"
+    );
+    assert!(content_word("thermosphere,") && content_word("Storms"));
+    assert!(!content_word("That's") && !content_word("that\u{2019}s") && !content_word("really"));
 }
 
 fn event_times(
@@ -805,6 +832,10 @@ fn event_times(
             match filter {
                 None => eligible_emphasis(spoken),
                 Some(Words::Filter(s)) if s == "emphasis" => eligible_emphasis(spoken),
+                // Any spoken word that carries meaning: no function words, long enough to read.
+                Some(Words::Filter(s)) if s == "content" => {
+                    spoken.end - spoken.start + 1e-9 >= min_word && content_word(&word.text)
+                }
                 Some(Words::Filter(s)) if s == "rest" => !word.emphasis,
                 Some(Words::Filter(s)) if s == "numbers" => word.text.chars().any(char::is_numeric),
                 _ => list.contains(&normalized_word(&word.text)),
@@ -818,6 +849,8 @@ fn event_times(
     let step = trigger.seconds.unwrap_or(1.0);
     let mut i = 0usize;
     let mut matched = 0usize;
+    let mut eligible = 0usize;
+    let mut last_eligible: Option<f64> = None;
     while result.len() < trigger.max.unwrap_or(usize::MAX) {
         let mut event = if on == On::Interval {
             let at = i as f64 * step;
@@ -853,16 +886,19 @@ fn event_times(
             continue;
         }
         matched += 1;
-        if (matched - 1) % trigger.every != 0 {
+        if trigger.phase.is_none() && (matched - 1) % trigger.every != 0 {
             continue;
         }
         event.at += trigger.offset;
+        let previous = if trigger.phase.is_some() {
+            last_eligible
+        } else {
+            result.last().map(|last| last.at)
+        };
         if !event.at.is_finite()
             || event.at < 0.0
             || event.at > cutoff
-            || result
-                .last()
-                .is_some_and(|last| event.at - last.at < trigger.min_gap - 1e-9)
+            || previous.is_some_and(|last| event.at - last < trigger.min_gap - 1e-9)
         {
             continue;
         }
@@ -873,6 +909,13 @@ fn event_times(
                 Unit::Sentence => word.sentence,
             };
             if !limited.insert(group) {
+                continue;
+            }
+        }
+        if let Some(phase) = trigger.phase {
+            eligible += 1;
+            last_eligible = Some(event.at);
+            if (eligible - 1) % trigger.every != phase {
                 continue;
             }
         }

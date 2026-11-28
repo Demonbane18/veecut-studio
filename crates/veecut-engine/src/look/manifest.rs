@@ -22,6 +22,7 @@ pub const CAPS: &[&str] = &[
     "plain_text",
     "triggers",
     "trigger_timing",
+    "trigger_phase",
     "slots",
     "fx.blur",
     "fx.grain",
@@ -166,6 +167,7 @@ impl LookPack {
                     .triggers
                     .iter()
                     .any(|t| t.min_word.is_some() || t.end_before.is_some()),
+                "trigger_phase" => self.triggers.iter().any(|t| t.phase.is_some()),
                 "slots" => !self.slots.is_empty(),
                 name => name
                     .strip_prefix("fx.")

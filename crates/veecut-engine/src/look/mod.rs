@@ -1622,4 +1622,42 @@ template = "hit"
         assert!((plan.items[1].item.start - 3.6).abs() < 1e-9);
         assert_eq!(plan.items[1].item.end(), 4.0);
     }
+
+    #[test]
+    fn trigger_phases_rotate_templates_across_successive_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut raw = "schema = 2\n[templates.adjust]\nspan = 0.1\n[[templates.adjust.layers]]\ntype = 'adjust'\n".to_owned();
+        // Each rotating trigger shares the same gate, so the phases split one eligible stream.
+        for selector in ["", "every = 2\nphase = 0", "every = 2\nphase = 1"] {
+            raw.push_str(&format!(
+                "\n[[triggers]]\non = 'word'\nwords = 'rest'\nmin_gap = 0.6\n{selector}\ntemplate = 'adjust'\n"
+            ));
+        }
+        write_pack(tmp.path(), &raw);
+        let pack = load(tmp.path()).unwrap();
+        let project = synthetic_speech();
+        let input = ApplyInput::default();
+        let plan = expand(
+            &pack,
+            &ExpansionContext {
+                project: &project,
+                input: &input,
+                beats: &[],
+            },
+        )
+        .unwrap();
+        let [all, even, odd] = [0, 1, 2].map(|i| plan.triggers[i].firings.clone());
+        assert!(all.len() >= 2, "{all:?}");
+        // Every eligible match fires exactly once across the two phases, alternating, and no
+        // two firings of the rotation sit closer than the shared min_gap.
+        assert_eq!(even, all.iter().copied().step_by(2).collect::<Vec<_>>());
+        assert_eq!(
+            odd,
+            all.iter().copied().skip(1).step_by(2).collect::<Vec<_>>()
+        );
+        assert!(all.windows(2).all(|w| w[1] - w[0] >= 0.6 - 1e-9), "{all:?}");
+        let bad = raw.replace("phase = 1", "phase = 2");
+        write_pack(tmp.path(), &bad);
+        assert!(format!("{:#}", load(tmp.path()).unwrap_err()).contains("phase below every"));
+    }
 }

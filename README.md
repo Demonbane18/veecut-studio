@@ -15,7 +15,7 @@ VeeCut Studio is an open-source AI video editor written in Rust. You put a recor
 
 ## Install
 
-VeeCut is tested on macOS (Apple Silicon, arm64). CI builds and tests on macOS and Ubuntu. Windows is untested.
+VeeCut is tested on macOS (Apple Silicon, arm64). CI builds it and runs every test on macOS, Ubuntu and Windows (x64). On Windows the desktop editor and real coding agents are not tested yet.
 
 ### Install with a coding agent
 
@@ -81,6 +81,14 @@ cargo install --path crates/veecut --locked
 ```
 
 To build without local transcription (no CMake or C++ compiler needed), use `cargo install --path crates/veecut --locked --no-default-features --features studio`. Transcription then needs a free Groq key.
+
+### Windows
+
+Sign in to GitHub and download the `veecut-windows-x64` artifact from a successful [Package Windows run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-windows.yml?query=branch%3Amain). It contains `veecut-windows-x64.zip` with `veecut.exe` and install notes. `veecut.exe` isn't signed, so SmartScreen may warn the first time you run it.
+
+To build from source instead, install Rust 1.95 or newer, Visual Studio Build Tools with the C++ workload, CMake, and LLVM (bindgen uses its clang to build local transcription), then run the `cargo install` command above. If the build can't find clang, set `LIBCLANG_PATH` to LLVM's `bin` folder.
+
+Either way, put FFmpeg and ffprobe on your `PATH` with `winget install Gyan.FFmpeg` and open a new terminal. `veecut doctor` then shows what is ready and what is missing. Coding agents installed with npm (Codex, Gemini CLI, OpenCode) work through their `.cmd` shims: VeeCut runs the program each shim points to, so multi-line prompts arrive intact.
 
 ## Quick start
 

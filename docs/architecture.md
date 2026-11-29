@@ -1065,6 +1065,24 @@ Archive Cutout and Eyeshine are first-party add-ons in `looks/`, installed separ
 relative to the loaded `SKILL.md` directory
 (`.agents/skills/veecut/` or `.claude/skills/veecut/`), never the workspace root.
 
+## Windows
+
+CI runs every test on Windows (x64) as well as macOS and Ubuntu; `Package Windows` builds
+`veecut-windows-x64.zip` on each push to `main`. Where Windows differs:
+
+- Agents run in a Job Object that kills every process in it when Stop terminates the job or its
+  last handle closes. `launch` starts the agent suspended and resumes it only after it joins the
+  job, so it cannot start a helper outside the job.
+- Program lookup tries `.exe`, `.cmd` and `.bat` before the bare name. npm installs agents
+  (Codex, Gemini CLI, OpenCode) as `.cmd` shims, and cmd.exe refuses a multi-line prompt, so
+  `launch` reads the shim's last line and runs what it runs: the shim's `node.exe` (or `node`
+  from the PATH) with the script, or the native binary.
+- `render` compares files by volume serial number and file index instead of device and inode.
+  Export flushes its temp file through a handle opened for writing, which Windows requires.
+- The CLI's `resolved` looks up only names, never a bare prefix: `\\?\C:` opens the volume
+  device, not a folder, and fails with "Incorrect function".
+- Skill notes write file paths with `/` on every system.
+
 ## Credits
 
 See [CREDITS.md](../CREDITS.md). Code ideas come from free247editor and Herk Edit Kit (MIT),

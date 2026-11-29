@@ -1,6 +1,8 @@
 name: Package Windows
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
   pull_request: # proves a changed packaging workflow before it reaches main
     paths: [.github/workflows/package-windows.yml]

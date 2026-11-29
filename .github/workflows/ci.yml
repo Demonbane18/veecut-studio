@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +29,12 @@ jobs:
       - name: Install system packages (macOS)
         if: runner.os == 'macOS'
         run: brew install ffmpeg cmake
+      - name: Install system packages (Windows)
+        if: runner.os == 'Windows'
+        # cmake, MSVC and LLVM (libclang for whisper.cpp's bindings) come with the image.
+        run: |
+          choco install ffmpeg --no-progress -y
+          echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt

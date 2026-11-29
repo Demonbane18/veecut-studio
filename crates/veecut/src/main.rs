@@ -287,9 +287,7 @@ mod tests {
             before,
             std::fs::read(other_dir.join("project.json")).unwrap()
         );
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&other_dir, ctx.ws.projects().join("foreign")).unwrap();
+        if commands::tests::symlink(&other_dir, &ctx.ws.projects().join("foreign")) {
             let error = ctx
                 .status(ProjectArg {
                     project: Some("foreign".into()),

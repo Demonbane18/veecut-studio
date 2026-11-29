@@ -264,7 +264,9 @@ impl AgentKind {
     /// How to install the agent.
     pub fn install_hint(self) -> &'static str {
         match self {
+            AgentKind::OpenCode if cfg!(windows) => "npm install -g opencode-ai",
             AgentKind::OpenCode => "curl -fsSL https://opencode.ai/install | bash",
+            AgentKind::Claude if cfg!(windows) => "irm https://claude.ai/install.ps1 | iex",
             AgentKind::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
             AgentKind::Codex => "npm install -g @openai/codex",
             AgentKind::Antigravity => {
@@ -2535,7 +2537,21 @@ fn launch(spawn: &Spawn, stop: &Stop, on_line: &mut dyn FnMut(Stream, String)) -
         root,
         env,
     } = *spawn;
-    let mut command = Command::new(program);
+    // npm's `.cmd` shims (Codex, Gemini, OpenCode from npm) would run through cmd.exe, which
+    // refuses a multi-line prompt; run what the shim runs instead.
+    let unwrapped = if cfg!(windows) {
+        npm_shim(program)
+    } else {
+        None
+    };
+    let mut command = match &unwrapped {
+        Some((exe, lead)) => {
+            let mut command = Command::new(exe);
+            command.args(lead);
+            command
+        }
+        None => Command::new(program),
+    };
     command
         .args(args)
         .current_dir(root)
@@ -2857,6 +2873,43 @@ pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// The program and leading arguments an npm `.cmd` shim at `shim` runs, if it is one.
+fn npm_shim(shim: &Path) -> Option<(PathBuf, Vec<String>)> {
+    if !shim
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd"))
+    {
+        return None;
+    }
+    parse_npm_shim(shim.parent()?, &std::fs::read_to_string(shim).ok()?)
+}
+
+/// Reads npm cmd-shim's last line: `... "%_prog%" ARGS "%dp0%\TARGET" %*` runs TARGET with the
+/// shebang program (`%dp0%\node.exe` when present, else `node` from the PATH), and a shim
+/// without `%_prog%` runs `"%dp0%\TARGET" %*` directly.
+fn parse_npm_shim(dir: &Path, text: &str) -> Option<(PathBuf, Vec<String>)> {
+    let line = text.lines().rev().find(|l| l.trim_end().ends_with("%*"))?;
+    let (before, rest) = line.split_once("\"%dp0%\\")?;
+    let target = dir.join(rest.split_once('"')?.0);
+    let Some((_, args)) = before.split_once("\"%_prog%\"") else {
+        return Some((target, Vec::new()));
+    };
+    let prog = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("SET \"_prog="))
+        .last()?
+        .trim_end_matches('"');
+    let bundled = dir.join(format!("{prog}.exe"));
+    let program = if bundled.is_file() {
+        bundled
+    } else {
+        find_program(prog)?
+    };
+    let mut lead: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
+    lead.push(target.to_string_lossy().into_owned());
+    Some((program, lead))
+}
+
 #[cfg(test)]
 mod search_tests {
     use super::*;
@@ -2875,6 +2928,32 @@ mod search_tests {
             assert!(!dirs.iter().any(|dir| dir == build), "{helper}: {dirs:?}");
         }
         assert!(!search_dirs_for(None).iter().any(|dir| dir == build));
+    }
+
+    /// The shims `npm install -g` writes (npm/cmd-shim), for a node script and a native binary.
+    #[test]
+    fn npm_shims_resolve_to_the_program_they_run() {
+        const HEAD: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n";
+        let dir = tempfile::tempdir().unwrap();
+        let node = dir.path().join("node.exe");
+        std::fs::write(&node, b"").unwrap();
+        let script = format!(
+            "{HEAD}\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & \"%_prog%\" --no-warnings \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"
+        );
+        let (program, lead) = parse_npm_shim(dir.path(), &script).unwrap();
+        assert_eq!(program, node);
+        let target = dir.path().join(r"node_modules\@openai\codex\bin\codex.js");
+        assert_eq!(
+            lead,
+            ["--no-warnings".to_string(), target.display().to_string()]
+        );
+
+        let native = format!("{HEAD}\"%dp0%\\node_modules\\tool\\bin\\tool.exe\"   %*\r\n");
+        let (program, lead) = parse_npm_shim(dir.path(), &native).unwrap();
+        assert_eq!(program, dir.path().join(r"node_modules\tool\bin\tool.exe"));
+        assert!(lead.is_empty());
+
+        assert!(parse_npm_shim(dir.path(), "@echo off\r\nnode tool.js %*\r\n").is_none());
     }
 }
 
@@ -3159,6 +3238,181 @@ mod tests {
             move |line| note_helper(&seen, line),
         );
         assert!(matches!(outcome, Outcome::Finished(status) if status.success()));
+    }
+}
+
+/// The Unix tests above, on Windows: PowerShell is the fake agent, `ping` the helper it leaves.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    /// Starts a helper that outlives the script unless its job is killed, and prints its pid.
+    /// Single quotes only: PowerShell 5.1 mangles escaped double quotes in `-Command`.
+    const HELPER: &str = "$p = Start-Process ping.exe -ArgumentList '-n','300','127.0.0.1' -NoNewWindow -PassThru; 'helper ' + $p.Id";
+
+    fn run_ps(
+        root: &Path,
+        script: &str,
+        stop: &Stop,
+        mut on_line: impl FnMut(&str) + Send + 'static,
+    ) -> Outcome {
+        let (root, script, stop) = (root.to_owned(), script.to_owned(), stop.clone());
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let args = ["-NoProfile", "-NonInteractive", "-Command", &script].map(String::from);
+            let spawn = Spawn {
+                program: Path::new("powershell.exe"),
+                args: &args,
+                root: &root,
+                env: &[],
+            };
+            let result = launch(&spawn, &stop, &mut |_, line| on_line(&line));
+            let _ = tx.send(result);
+        });
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("run did not return")
+            .unwrap()
+    }
+
+    fn note_helper(pid: &AtomicU32, line: &str) {
+        if let Some(n) = line.strip_prefix("helper ") {
+            pid.store(n.trim().parse().unwrap(), Ordering::SeqCst);
+        }
+    }
+
+    fn assert_gone(pid: u32) {
+        assert_ne!(pid, 0, "the agent printed no helper pid");
+        // SAFETY: plain Win32 calls; the handle is closed here.
+        unsafe {
+            let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if process.is_null() {
+                return; // already gone
+            }
+            let waited = WaitForSingleObject(process, 5_000);
+            CloseHandle(process);
+            assert_ne!(waited, WAIT_TIMEOUT, "helper {pid} is still running");
+        }
+    }
+
+    #[test]
+    fn stop_ends_the_agent_and_its_helpers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stop = Stop::default();
+        let pid = Arc::new(AtomicU32::new(0));
+        let (stopper, seen) = (stop.clone(), pid.clone());
+        let outcome = run_ps(
+            tmp.path(),
+            &format!("{HELPER}; Wait-Process -Id $p.Id"),
+            &stop,
+            move |line| {
+                note_helper(&seen, line);
+                if seen.load(Ordering::SeqCst) != 0 {
+                    stopper.stop();
+                }
+            },
+        );
+        assert!(matches!(outcome, Outcome::Stopped));
+        assert_gone(pid.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn stop_from_another_thread_ends_a_silent_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stop = Stop::default();
+        let stopper = stop.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            stopper.stop();
+        });
+        let outcome = run_ps(tmp.path(), "Start-Sleep 300", &stop, |_| {});
+        assert!(matches!(outcome, Outcome::Stopped));
+    }
+
+    #[test]
+    fn stop_before_the_agent_starts_means_it_never_starts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let marker = tmp.path().join("ran");
+        let stop = Stop::default();
+        stop.stop();
+        let script = format!("New-Item -ItemType File '{}'", marker.display());
+        let outcome = run_ps(tmp.path(), &script, &stop, |_| {});
+        assert!(matches!(outcome, Outcome::Stopped));
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn an_agent_that_exits_cannot_leave_helpers_holding_its_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid = Arc::new(AtomicU32::new(0));
+        let seen = pid.clone();
+        let outcome = run_ps(tmp.path(), HELPER, &Stop::default(), move |line| {
+            note_helper(&seen, line)
+        });
+        assert!(matches!(outcome, Outcome::Finished(status) if status.success()));
+        assert_gone(pid.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_run_environment_reaches_the_agent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = ["-NoProfile", "-Command", "$env:LEAN_PROBE"].map(String::from);
+        let env = [("LEAN_PROBE", "on".to_string())];
+        let spawn = Spawn {
+            program: Path::new("powershell.exe"),
+            args: &args,
+            root: tmp.path(),
+            env: &env,
+        };
+        let mut seen = Vec::new();
+        drive(
+            &spawn,
+            &Stop::default(),
+            OutputFormat::Plain,
+            None,
+            &mut |output| seen.push(output),
+        )
+        .unwrap();
+        assert_eq!(seen, [Output::Answer("on".into())]);
+    }
+
+    /// A multi-line prompt reaches an agent installed by npm, whose `.cmd` shim cmd.exe would
+    /// refuse to pass it to.
+    #[test]
+    fn a_multi_line_prompt_reaches_an_npm_installed_agent() {
+        // The shim's other branch, node from the PATH; the bundled node.exe is unit-tested.
+        if find_program("node").is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("npm");
+        std::fs::create_dir_all(bin.join("node_modules/fake/bin")).unwrap();
+        std::fs::write(
+            bin.join("node_modules/fake/bin/fake.js"),
+            "console.log(process.argv[2])\n",
+        )
+        .unwrap();
+        let shim = bin.join("fake.cmd");
+        std::fs::write(
+            &shim,
+            "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & \"%_prog%\"  \"%dp0%\\node_modules\\fake\\bin\\fake.js\" %*\r\n",
+        )
+        .unwrap();
+        let args = ["first line\nsecond \"line\" 100%".to_string()];
+        let spawn = Spawn {
+            program: &shim,
+            args: &args,
+            root: tmp.path(),
+            env: &[],
+        };
+        let mut lines = Vec::new();
+        let outcome = launch(&spawn, &Stop::default(), &mut |_, line| lines.push(line)).unwrap();
+        assert!(matches!(outcome, Outcome::Finished(status) if status.success()));
+        assert_eq!(lines, ["first line", "second \"line\" 100%"]);
     }
 }
 

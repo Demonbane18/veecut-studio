@@ -354,25 +354,13 @@ fn refuse_asset_overwrite(project: &Project, project_dir: &Path, out: &Path) -> 
     let Ok(out_canon) = out.canonicalize() else {
         return Ok(()); // does not exist yet, so it cannot be an existing asset
     };
-    #[cfg(unix)]
-    let out_id = {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(&out_canon)
-            .map(|m| (m.dev(), m.ino()))
-            .ok()
-    };
+    let out_id = file_id(&out_canon);
     for asset in &project.assets {
         let path = project.asset_path(project_dir, asset);
         let Ok(canon) = path.canonicalize() else {
             continue;
         };
-        #[cfg(unix)]
-        let same_inode = {
-            use std::os::unix::fs::MetadataExt;
-            out_id.is_some() && out_id == std::fs::metadata(&canon).map(|m| (m.dev(), m.ino())).ok()
-        };
-        #[cfg(not(unix))]
-        let same_inode = false;
+        let same_inode = out_id.is_some() && out_id == file_id(&canon);
         if canon == out_canon || same_inode {
             bail!(
                 "refusing to render over {}: it is the project's asset {:?}. Choose another output path.",
@@ -382,6 +370,32 @@ fn refuse_asset_overwrite(project: &Project, project_dir: &Path, out: &Path) -> 
         }
     }
     Ok(())
+}
+
+/// What every name of one file (hard links included) shares: device and inode, or on Windows
+/// the volume serial number and file index.
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let file = std::fs::File::open(path).ok()?;
+        // SAFETY: the handle belongs to `file`, which outlives the call; `info` is plain data.
+        unsafe {
+            let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            (GetFileInformationByHandle(file.as_raw_handle(), &mut info) != 0).then(|| {
+                let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+                (u64::from(info.dwVolumeSerialNumber), index)
+            })
+        }
+    }
 }
 
 /// A fresh empty file next to `out`, removed on drop unless [`publish`]ed.
@@ -914,16 +928,12 @@ mod smoke {
         let project = asset_project(dir.path(), &asset);
         let opts = RenderOptions::for_canvas(&project.canvas, Quality::Draft);
         let mut go = |_: &Progress| true;
-        // Same path, a `..` spelling of it, and (unix) a hard link all name the asset.
+        // Same path, a `..` spelling of it, and a hard link all name the asset.
         let dotted = dir.path().join("sub/../src.mp4");
         std::fs::create_dir(dir.path().join("sub")).unwrap();
-        let mut outs = vec![asset.clone(), dotted];
-        #[cfg(unix)]
-        {
-            let link = dir.path().join("link.mp4");
-            std::fs::hard_link(&asset, &link).unwrap();
-            outs.push(link);
-        }
+        let link = dir.path().join("link.mp4");
+        std::fs::hard_link(&asset, &link).unwrap();
+        let outs = [asset.clone(), dotted, link];
         for out in outs {
             let err = export(&project, dir.path(), &out, &opts, &mut go).unwrap_err();
             assert!(err.to_string().contains("refusing to render over"), "{err}");

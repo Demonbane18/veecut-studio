@@ -1,0 +1,50 @@
+name: Package Windows
+
+on:
+  workflow_dispatch:
+  pull_request: # proves a changed packaging workflow before it reaches main
+    paths: [.github/workflows/package-windows.yml]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    runs-on: windows-latest # x86_64; also runs on Windows 11 ARM through emulation
+    steps:
+      - uses: actions/checkout@v4
+      - name: Point bindgen at the image's LLVM
+        run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p veecut --bin veecut
+      - name: Zip veecut.exe, licence and install notes
+        run: |
+          $dir = "target/dist/veecut-windows-x64"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/veecut.exe, LICENSE $dir
+          $version = (& target/release/veecut.exe --version) -replace '^veecut ', ''
+          $notes = @'
+          1. Install FFmpeg and ffprobe and put them on your PATH, for example:
+               winget install Gyan.FFmpeg
+             Open a new terminal afterwards so the PATH change applies.
+          2. Copy veecut.exe to a folder on your PATH, or run .\veecut.exe from this folder.
+          3. In PowerShell, make a workspace and open the editor:
+               veecut init "$HOME\Videos\VeeCut"
+               veecut --workspace "$HOME\Videos\VeeCut" studio
+          4. veecut doctor shows what is ready and what is missing.
+
+          veecut.exe is not signed, so SmartScreen may warn the first time.
+          Rust is not needed to run it.
+          '@
+          "VeeCut $version for Windows (x64)`n`n$notes" | Set-Content "$dir/README.txt"
+          Compress-Archive -Path "$dir/*" -DestinationPath target/dist/veecut-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veecut-windows-x64
+          path: target/dist/veecut-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0

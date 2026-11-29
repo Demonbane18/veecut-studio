@@ -459,6 +459,10 @@ pub(crate) fn rel(ws: &Workspace, path: &Path) -> String {
 /// `path` made absolute with every existing part resolved, so a symlink cannot hide where a file
 /// lands; parts that do not exist yet stay as given.
 pub(crate) fn resolved(path: &Path) -> Result<PathBuf> {
+    resolve_within(path, 0)
+}
+
+fn resolve_within(path: &Path, hops: u32) -> Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let mut out = PathBuf::new();
     for part in absolute.components() {
@@ -469,9 +473,26 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf> {
             }
             _ => {
                 out.push(part);
-                match std::fs::symlink_metadata(&out) {
-                    Ok(_) => out = out.canonicalize()?,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                let meta = match std::fs::symlink_metadata(&out) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.into()),
+                };
+                match out.canonicalize() {
+                    Ok(canonical) => out = canonical,
+                    // Some Windows volumes (GitHub's runner drive, RAM disks) cannot report a
+                    // final path, so `canonicalize` fails with "Incorrect function". Follow
+                    // symlinks by hand there, resolving each target the same way.
+                    Err(error) if cfg!(windows) && error.raw_os_error() == Some(1) => {
+                        if meta.file_type().is_symlink() {
+                            if hops >= 40 {
+                                bail!("too many symbolic links in {}", path.display());
+                            }
+                            let target = std::fs::read_link(&out)?;
+                            let base = out.parent().unwrap_or(Path::new("")).to_path_buf();
+                            out = resolve_within(&base.join(target), hops + 1)?;
+                        }
+                    }
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -2218,6 +2239,24 @@ fn describe_models(
 pub(crate) mod tests {
     use super::*;
 
+    /// Links `link` to `target`, or returns false when Windows withholds the symlink privilege
+    /// (no Developer Mode or administrator); CI runs as administrator.
+    pub(crate) fn symlink(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, link);
+        #[cfg(windows)]
+        let made = if target.is_dir() {
+            std::os::windows::fs::symlink_dir(target, link)
+        } else {
+            std::os::windows::fs::symlink_file(target, link)
+        };
+        match made {
+            Ok(()) => true,
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(1314) => false,
+            Err(error) => panic!("linking {}: {error}", link.display()),
+        }
+    }
+
     pub(crate) fn speech_project() -> (tempfile::TempDir, Ctx, PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let ws = Workspace {
@@ -2366,11 +2405,7 @@ pub(crate) mod tests {
         for folder in ["inbox", "outbox", "projects/check/.cache"] {
             std::fs::create_dir_all(ws.root.join(folder)).unwrap();
         }
-        let cache = ws
-            .root
-            .join("projects/check/.cache")
-            .canonicalize()
-            .unwrap();
+        let cache = resolved(&ws.root.join("projects/check/.cache")).unwrap();
         assert_eq!(
             frame_output_path(&ws, &cache.join("check.png")).unwrap(),
             cache.join("check.png")
@@ -2382,13 +2417,12 @@ pub(crate) mod tests {
         ] {
             assert!(frame_output_path(&ws, &ws.root.join(path)).is_err());
         }
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(ws.outbox(), cache.join("alias")).unwrap();
+        if symlink(&ws.outbox(), &cache.join("alias")) {
             assert!(frame_output_path(&ws, &cache.join("alias/new/check.png")).is_err());
-            let source = ws.inbox().join("source");
-            std::fs::write(&source, b"original").unwrap();
-            std::os::unix::fs::symlink(&source, cache.join("check.png")).unwrap();
+        }
+        let source = ws.inbox().join("source");
+        std::fs::write(&source, b"original").unwrap();
+        if symlink(&source, &cache.join("check.png")) {
             assert!(frame_output_path(&ws, &cache.join("check.png")).is_err());
         }
     }

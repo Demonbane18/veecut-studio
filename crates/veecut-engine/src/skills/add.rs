@@ -489,9 +489,10 @@ fn read_archive(reader: impl Read) -> Result<Vec<u8>> {
 }
 
 pub(super) fn safe_rel(path: &Path) -> Result<bool> {
-    let text = path.to_string_lossy();
+    // Archive entries use `/`; a directory walk on Windows uses `\`. Both are the same path.
+    let text = path.to_string_lossy().replace('\\', "/");
+    let path = Path::new(&text);
     if path.as_os_str().is_empty()
-        || text.contains('\\')
         || text.split('/').any(|part| part == "..")
         || text.as_bytes().get(1) == Some(&b':')
         || path
@@ -1373,12 +1374,19 @@ mod tests {
             .unwrap();
         tar.into_inner().unwrap().finish().unwrap();
         assert!(add(&ws, archive.to_str().unwrap()).is_err());
+        let source = tmp.path().join("source");
+        skill(&source, "link-skill");
         #[cfg(unix)]
-        {
-            let source = tmp.path().join("source");
-            skill(&source, "link-skill");
-            std::os::unix::fs::symlink(tmp.path(), source.join("link")).unwrap();
-            assert!(add(&ws, source.to_str().unwrap()).is_err());
+        let linked = std::os::unix::fs::symlink(tmp.path(), source.join("link"));
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(tmp.path(), source.join("link"));
+        match linked {
+            Ok(()) => assert!(add(&ws, source.to_str().unwrap()).is_err()),
+            // Windows withholds symlinks without Developer Mode or administrator rights.
+            Err(error) => assert!(
+                cfg!(windows) && error.raw_os_error() == Some(1314),
+                "{error}"
+            ),
         }
         assert!(!ws.root.join(LOCK_FILE).exists());
     }

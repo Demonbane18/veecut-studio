@@ -659,10 +659,18 @@ mod tests {
         assert!(safe_output(&home.join("veecut-test/new"), home).is_err());
         assert!(safe_output(&home.join("veecut-eval/media/new"), home).is_err());
         assert!(safe_output(&home.join("veecut-eval/work"), home).is_ok());
+        let (media, alias) = (home.join("veecut-eval/media"), home.join("alias"));
         #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(home.join("veecut-eval/media"), home.join("alias")).unwrap();
-            assert!(safe_output(&home.join("alias/new"), home).is_err());
+        let linked = std::os::unix::fs::symlink(&media, &alias);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&media, &alias);
+        match linked {
+            Ok(()) => assert!(safe_output(&home.join("alias/new"), home).is_err()),
+            // Windows withholds symlinks without Developer Mode or administrator rights.
+            Err(error) => assert!(
+                cfg!(windows) && error.raw_os_error() == Some(1314),
+                "{error}"
+            ),
         }
     }
 }

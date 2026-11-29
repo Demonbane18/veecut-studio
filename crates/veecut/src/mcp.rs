@@ -738,9 +738,7 @@ mod tests {
         std::fs::write(&victim, b"{}").unwrap();
         let workspace = Some(ctx.ws.root.clone());
         let mut outs = vec![victim.clone()];
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(other.path(), dir.join(".cache/escape")).unwrap();
+        if crate::commands::tests::symlink(other.path(), &dir.join(".cache/escape")) {
             outs.push(dir.join(".cache/escape/project.json"));
         }
         for out in outs {

@@ -176,14 +176,16 @@ mod tests {
         let other = ctx.ws.projects().join("other");
         fs::create_dir_all(&other).unwrap();
         project.save(&other.join(PROJECT_FILE)).unwrap();
-        File::open(dir.join(PROJECT_FILE))
-            .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(10))
-            .unwrap();
-        File::open(other.join(PROJECT_FILE))
-            .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(20))
-            .unwrap();
+        let touch = |path: &Path, secs| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        };
+        touch(&dir.join(PROJECT_FILE), 10);
+        touch(&other.join(PROJECT_FILE), 20);
         assert_eq!(
             ctx.project(&ProjectArg::default()).unwrap().0,
             other.canonicalize().unwrap(),

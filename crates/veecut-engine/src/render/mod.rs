@@ -418,7 +418,10 @@ fn temp_sibling(out: &Path) -> Result<tempfile::TempPath> {
 
 /// Flushes `tmp` to disk and renames it onto `out`, keeping `out`'s permissions if it existed.
 fn publish(tmp: tempfile::TempPath, out: &Path) -> Result<()> {
-    std::fs::File::open(&tmp)
+    // Windows flushes only through a handle with write access.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&tmp)
         .and_then(|f| f.sync_all())
         .with_context(|| format!("flushing {}", tmp.display()))?;
     let perms = match std::fs::metadata(out) {

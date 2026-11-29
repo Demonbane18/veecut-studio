@@ -687,8 +687,10 @@ pub(super) fn notes_for_files(files: impl IntoIterator<Item = PathBuf>) -> Vec<S
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();
+        // Skills name their files with `/` on every system, so notes do too.
+        let shown = rel.to_string_lossy().replace('\\', "/");
         if is_script(&rel) {
-            scripts.push(rel.display().to_string());
+            scripts.push(shown.clone());
         }
         if name == "license"
             || name == "licence"
@@ -700,7 +702,7 @@ pub(super) fn notes_for_files(files: impl IntoIterator<Item = PathBuf>) -> Vec<S
             || name.starts_with("license-")
             || name.starts_with("licence-")
         {
-            licenses.push(rel.display().to_string());
+            licenses.push(shown);
         }
     }
     vec![

@@ -459,40 +459,20 @@ pub(crate) fn rel(ws: &Workspace, path: &Path) -> String {
 /// `path` made absolute with every existing part resolved, so a symlink cannot hide where a file
 /// lands; parts that do not exist yet stay as given.
 pub(crate) fn resolved(path: &Path) -> Result<PathBuf> {
-    resolve_within(path, 0)
-}
-
-fn resolve_within(path: &Path, hops: u32) -> Result<PathBuf> {
-    let absolute = std::path::absolute(path)?;
     let mut out = PathBuf::new();
-    for part in absolute.components() {
+    for part in std::path::absolute(path)?.components() {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
                 out.pop();
             }
-            _ => {
+            // A bare prefix such as `\\?\C:` names the volume device, so only names are looked up.
+            Component::Prefix(_) | Component::RootDir => out.push(part),
+            Component::Normal(_) => {
                 out.push(part);
-                let meta = match std::fs::symlink_metadata(&out) {
-                    Ok(meta) => meta,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error.into()),
-                };
-                match out.canonicalize() {
-                    Ok(canonical) => out = canonical,
-                    // Some Windows volumes (GitHub's runner drive, RAM disks) cannot report a
-                    // final path, so `canonicalize` fails with "Incorrect function". Follow
-                    // symlinks by hand there, resolving each target the same way.
-                    Err(error) if cfg!(windows) && error.raw_os_error() == Some(1) => {
-                        if meta.file_type().is_symlink() {
-                            if hops >= 40 {
-                                bail!("too many symbolic links in {}", path.display());
-                            }
-                            let target = std::fs::read_link(&out)?;
-                            let base = out.parent().unwrap_or(Path::new("")).to_path_buf();
-                            out = resolve_within(&base.join(target), hops + 1)?;
-                        }
-                    }
+                match std::fs::symlink_metadata(&out) {
+                    Ok(_) => out = out.canonicalize()?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -2425,6 +2405,16 @@ pub(crate) mod tests {
         if symlink(&source, &cache.join("check.png")) {
             assert!(frame_output_path(&ws, &cache.join("check.png")).is_err());
         }
+    }
+
+    #[test]
+    fn resolved_keeps_canonical_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        // On Windows this is the verbatim `\\?\C:\...` form.
+        let canonical = temp.path().canonicalize().unwrap();
+        assert_eq!(resolved(&canonical).unwrap(), canonical);
+        let missing = canonical.join("new/frame.png");
+        assert_eq!(resolved(&missing).unwrap(), missing);
     }
 
     #[test]

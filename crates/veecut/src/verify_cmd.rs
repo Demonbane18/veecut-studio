@@ -128,7 +128,7 @@ fn clock(t: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::{self, File};
+    use std::fs;
     use std::time::{Duration, SystemTime};
     use veecut_engine::ops;
     use veecut_engine::project::{ItemBody, PROJECT_FILE};

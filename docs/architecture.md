@@ -892,7 +892,9 @@ the selected workspace, including symlink escapes. Rooted MCP also confines what
 (`frame`/`frames`/`render` `out`) and text files it reads (`edit` `copy`) to the workspace, and
 never writes into `inbox/`; MCP `ops` takes JSON only. Parse errors give the line number and
 reason without echoing input. CLI `render --out` refuses paths inside `inbox/`. Every command
-accepts `--json` for machine-readable output.
+accepts `--json` for machine-readable output. `veecut --version` prints the package version and
+the git commit it was built from (`0.1.0 (e6425bc)`, stamped by `crates/veecut/build.rs`;
+`unknown` outside a git checkout), so installs on different machines can be compared.
 
 ```
 veecut init [DIR]                     set up a workspace (folders, built-in skill, agent config)

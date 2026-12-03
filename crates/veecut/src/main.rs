@@ -19,7 +19,7 @@ use commands::*;
 #[derive(Parser)]
 #[command(
     name = "veecut",
-    version,
+    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("VEECUT_COMMIT"), ")"),
     about = "VeeCut Studio: an AI video editor. Coding agents and a desktop editor share one timeline.",
     after_help = "Start with `veecut init` in your videos folder, put a recording in inbox/, then `veecut edit`."
 )]

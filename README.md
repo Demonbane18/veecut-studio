@@ -15,7 +15,7 @@ VeeCut Studio is an open-source AI video editor written in Rust. You put a recor
 
 ## Install
 
-VeeCut is tested on macOS (Apple Silicon, arm64). CI builds it and runs every test on macOS, Ubuntu and Windows (x64). On Windows the desktop editor and real coding agents are not tested yet.
+VeeCut is tested on macOS (Apple Silicon, arm64). CI builds it and runs every test on macOS, Ubuntu and Windows (x64). On Windows 10 x64, the v0.1.0 package passed Studio playback, CLI trim with Undo/Redo, and 720p MP4 export. Live coding-agent edits and Whisper transcription remain unverified on Windows.
 
 ### Install with a coding agent
 
@@ -29,10 +29,10 @@ Install VeeCut Studio (https://github.com/Demonbane18/veecut-studio) on this Mac
 2. FFMPEG. Run `ffmpeg -version` and `ffprobe -version`. If either is missing, install it with
    `brew install ffmpeg`. If Homebrew isn't installed, tell me how to install it and wait for me.
 3. GET THE APP, first option that works:
-   a. Latest release: download veecut-macos-arm64.zip from
-      https://github.com/Demonbane18/veecut-studio/releases/latest
-      (or `gh release download -R Demonbane18/veecut-studio -p veecut-macos-arm64.zip`).
-   b. No release yet and the GitHub CLI is signed in: download the `veecut-macos-arm64` artifact
+   a. If a release includes veecut-macos-arm64.zip, download it from
+      https://github.com/Demonbane18/veecut-studio/releases
+      (or `gh release download <tag> -R Demonbane18/veecut-studio -p veecut-macos-arm64.zip`).
+   b. If the macOS ZIP is missing and the GitHub CLI is signed in, download the `veecut-macos-arm64` artifact
       from the newest successful "Package macOS" run on main
       (`gh run list -R Demonbane18/veecut-studio -w package-macos.yml -b main -s success -L 1`,
       then `gh run download <id> -R Demonbane18/veecut-studio`).
@@ -58,7 +58,7 @@ them. Don't post, publish or upload anything.
 
 ### Download for Apple Silicon
 
-Get `veecut-macos-arm64.zip` from [Releases](https://github.com/Demonbane18/veecut-studio/releases). For the latest build from `main`, sign in to GitHub and download the `veecut-macos-arm64` artifact from a successful [Package macOS run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-macos.yml?query=branch%3Amain). The artifact contains the same zip.
+Look for `veecut-macos-arm64.zip` in [Releases](https://github.com/Demonbane18/veecut-studio/releases). If the macOS ZIP is missing, including when the release only has Windows assets, sign in to GitHub and download the `veecut-macos-arm64` artifact from a successful [Package macOS run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-macos.yml?query=branch%3Amain) on `main`. The artifact contains the macOS ZIP.
 
 1. Install FFmpeg and ffprobe with `brew install ffmpeg`.
 2. Unzip the package, move `VeeCut Studio.app` to Applications, and open it. The app uses `~/Movies/VeeCut` as its workspace.
@@ -84,11 +84,13 @@ To build without local transcription (no CMake or C++ compiler needed), use `car
 
 ### Windows
 
-Sign in to GitHub and download the `veecut-windows-x64` artifact from a successful [Package Windows run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-windows.yml?query=branch%3Amain). It contains `veecut-windows-x64.zip` with `veecut.exe` and install notes. `veecut.exe` isn't signed, so SmartScreen may warn the first time you run it.
+[Download the Windows x64 ZIP](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-windows-x64.zip) ([release notes](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0) and [SHA-256 checksum](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-windows-x64.zip.sha256)). Extract it and run `veecut.exe`. The prebuilt ZIP requires neither a GitHub sign-in nor Rust. The executable is unsigned, so SmartScreen may warn the first time you run it.
+
+For development builds, sign in to GitHub and download the `veecut-windows-x64` artifact from a successful [Package Windows run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-windows.yml?query=branch%3Amain) on `main`.
 
 To build from source instead, install Rust 1.95 or newer, Visual Studio Build Tools with the C++ workload, CMake, and LLVM (bindgen uses its clang to build local transcription), then run the `cargo install` command above. If the build can't find clang, set `LIBCLANG_PATH` to LLVM's `bin` folder.
 
-Either way, put FFmpeg and ffprobe on your `PATH` with `winget install Gyan.FFmpeg` and open a new terminal. `veecut doctor` then shows what is ready and what is missing. Coding agents installed with npm (Codex, Gemini CLI, OpenCode) work through their `.cmd` shims: VeeCut runs the program each shim points to, so multi-line prompts arrive intact.
+FFmpeg and ffprobe are required. Install them with `winget install Gyan.FFmpeg`, then open a new terminal so they are on your `PATH`. Run `.\veecut.exe doctor` from the extracted folder or `veecut doctor` if VeeCut is on your `PATH`. For npm-installed coding agents, VeeCut resolves Windows `.cmd` shims to the underlying executable.
 
 ## Quick start
 

@@ -58,11 +58,13 @@ them. Don't post, publish or upload anything.
 
 ### Download for Apple Silicon
 
-Look for `veecut-macos-arm64.zip` in [Releases](https://github.com/Demonbane18/veecut-studio/releases). If the macOS ZIP is missing, including when the release only has Windows assets, sign in to GitHub and download the `veecut-macos-arm64` artifact from a successful [Package macOS run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-macos.yml?query=branch%3Amain) on `main`. The artifact contains the macOS ZIP.
+[Download the macOS Apple Silicon ZIP](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-macos-arm64.zip) from [VeeCut Studio v0.1.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0). The public ZIP includes the app and CLI. For development builds, sign in to GitHub and download the `veecut-macos-arm64` artifact from a successful [Package macOS run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-macos.yml?query=branch%3Amain) on `main`.
 
 1. Install FFmpeg and ffprobe with `brew install ffmpeg`.
 2. Unzip the package, move `VeeCut Studio.app` to Applications, and open it. The app uses `~/Movies/VeeCut` as its workspace.
 3. To use the CLI, run `./veecut --help` from the extracted folder or put `veecut` on your `PATH`. You don't need Rust to run the app or the CLI.
+
+The v0.1.0 arm64 CLI passed a synthetic 1080p MP4 export on an Apple Silicon Mac mini. The exported video decoded to 120 frames. Desktop launch and live agent edits remain unverified.
 
 The app is ad-hoc signed and not notarized. If macOS blocks it, right-click it in Finder and choose **Open** where available, or use **Open Anyway** in **System Settings > Privacy & Security**. If you trust the download, you can also clear quarantine from the extracted files before moving them:
 

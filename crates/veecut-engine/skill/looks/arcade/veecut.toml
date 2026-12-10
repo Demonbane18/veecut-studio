@@ -10,6 +10,7 @@ author = "VeeCut"
 license = "MIT"
 genre = "arcade"
 tags = ["pixel", "chiptune"]
+requires = ["text.meter", "grade.pixelate", "transition.pixelate", "kit.chiptune", "kit.coin", "kit.blip"]
 
 [captions]
 mode = "word_pop"

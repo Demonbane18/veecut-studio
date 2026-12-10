@@ -1,12 +1,14 @@
 //! Installed agent skills and native looks, plus the synced community catalog.
 //!
 //! Imports copy folders containing `SKILL.md` into both workspace skill roots; scripts are never
-//! run. GitHub installs pin a commit; folder/archive imports record their source, SHA-256 and
-//! script/licence notes in `skills.lock.json`. Updates re-fetch the recorded source.
-//! Lock-file names must be safe direct children other than built-in skills; the entire lock
-//! is checked before removal or replacement can delete any directory.
+//! run. GitHub installs pin a commit and the branch it came from; folder/archive imports record
+//! their source, SHA-256 and script/licence notes in `skills.lock.json`, and every install records
+//! a digest of each folder as installed. Updates ask GitHub once per repository and stop at its
+//! rate limit, re-read a path or link source only when it shows a change, and keep a skill changed
+//! on this computer. Lock-file names must be safe direct children other than built-in skills; the
+//! entire lock is checked before removal or replacement can delete any directory.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek};
 use std::path::{Component, Path, PathBuf};
@@ -14,7 +16,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{self, Config};
@@ -120,10 +122,30 @@ pub struct SyncReport {
     pub categories: usize,
 }
 
+/// The `skills.lock.json` format this build writes. Raise it with a field an older VeeCut must not
+/// drop on rewrite: a build refuses to rewrite a lock newer than it knows.
+pub const LOCK_VERSION: u32 = 1;
+
 /// Installed catalog skills, saved as `skills.lock.json` in the workspace.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lock {
+    /// The format version; files from before it was written read as 1.
+    #[serde(default = "first_lock_version")]
+    pub version: u32,
     pub repos: Vec<LockedRepo>,
+}
+
+fn first_lock_version() -> u32 {
+    1
+}
+
+impl Default for Lock {
+    fn default() -> Self {
+        Lock {
+            version: LOCK_VERSION,
+            repos: Vec::new(),
+        }
+    }
 }
 
 /// A repo installed at a pinned commit and the skill folders it added.
@@ -144,6 +166,20 @@ pub struct LockedRepo {
     pub sha256: Option<String>,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The GitHub branch the commit came from (the default branch at install); an update asks
+    /// only for its head. None in older locks: the next update asks GitHub once and records it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// SHA-256 of each skill folder as installed, after the script note, so an update can tell
+    /// a local edit from a fresh install. Empty in older locks, which update as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub installed_sha256: BTreeMap<String, String>,
+    /// `ETag` and `Last-Modified` of a link source's download, sent back on update so an
+    /// unchanged file is not downloaded again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<String>,
 }
 
 impl Lock {
@@ -177,8 +213,31 @@ impl Lock {
         }
     }
 
+    /// Refuses a lock written by a newer VeeCut: rewriting it could drop what that version
+    /// added. Reading it for listing still works.
+    fn writable(&self) -> Result<()> {
+        if self.version > LOCK_VERSION {
+            bail!(
+                "{LOCK_FILE} was written by a newer VeeCut (lock version {}; this one knows {LOCK_VERSION}). Update VeeCut to install, update or remove skills; listing them still works.",
+                self.version
+            );
+        }
+        Ok(())
+    }
+
+    /// Writes the lock in this build's format; a lock from a newer VeeCut is refused.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let json = serde_json::to_string_pretty(self)? + "\n";
+        self.writable()?;
+        #[derive(Serialize)]
+        struct Saved<'a> {
+            version: u32,
+            repos: &'a [LockedRepo],
+        }
+        let saved = Saved {
+            version: LOCK_VERSION,
+            repos: &self.repos,
+        };
+        let json = serde_json::to_string_pretty(&saved)? + "\n";
         crate::fsutil::write_atomic(path, json.as_bytes())
     }
 
@@ -210,11 +269,15 @@ pub struct UpdateReport {
     pub updated: bool,
     /// Why this repo could not be checked or updated; the others still were.
     pub error: Option<String>,
+    /// Why this entry was left as it is, and what to do: GitHub's rate limit was reached before
+    /// it was checked, or one of its skills changed on this computer and was kept.
+    #[serde(default)]
+    pub skipped: Option<String>,
 }
 
 /// Fetches the awesome list at its newest commit and writes `~/.veecut/catalog.json`.
 pub fn sync() -> Result<SyncReport> {
-    let commit = head_commit(LIST_REPO, "main")?;
+    let commit = head_commit(&mut fetch, LIST_REPO, "main")?;
     let url = format!("https://raw.githubusercontent.com/{LIST_REPO}/{commit}/README.md");
     let readme = fetch(&url, "text/plain")?
         .body_mut()
@@ -282,7 +345,7 @@ pub fn auto_sync_and_update(
     let synced = auto_sync_if_stale(config)?;
     Some(synced.and_then(|report| {
         let updates = if config.skills.auto_update {
-            update_where(ws, None, true)?
+            update_where(ws, None, true, &mut fetch)?
         } else {
             Vec::new()
         };
@@ -372,24 +435,42 @@ pub fn install(ws: &Workspace, repo: &str, force: bool) -> Result<InstallReport>
             ),
         }
     }
-    let info = repo_info(&repo)?;
-    let commit = head_commit(&info.full_name, &info.default_branch)?;
+    let info = repo_info(&mut fetch, &repo)?;
+    let commit = head_commit(&mut fetch, &info.full_name, &info.default_branch)?;
     install_at(
+        &mut fetch,
         ws,
         &info.full_name,
         &commit,
+        &info.default_branch,
         info.license.map(|l| l.spdx_id),
         security,
     )
 }
 
-/// Reinstalls installed repos (all, or one) whose default branch moved past the locked commit.
+/// Brings installed entries (all, or one) up to date with their sources. A GitHub repo costs one
+/// request on its recorded branch unless it moved; see [`UpdateReport`] for what is skipped.
 pub fn update(ws: &Workspace, repo: Option<&str>) -> Result<Vec<UpdateReport>> {
-    update_where(ws, repo, false)
+    update_where(ws, repo, false, &mut fetch)
 }
 
-fn update_where(ws: &Workspace, repo: Option<&str>, safe_only: bool) -> Result<Vec<UpdateReport>> {
+/// What an update did with one lock entry.
+enum Step {
+    /// The source shows no change.
+    Same,
+    /// Left as it is, with the reason and what to do.
+    Skipped(String),
+    Installed(InstallReport),
+}
+
+fn update_where(
+    ws: &Workspace,
+    repo: Option<&str>,
+    safe_only: bool,
+    get: &mut Get<'_>,
+) -> Result<Vec<UpdateReport>> {
     let lock = installed(ws)?;
+    lock.writable()?;
     let wanted: Vec<LockedRepo> = match repo {
         Some(r) => {
             let r = match lock.repos.iter().find(|entry| {
@@ -410,6 +491,9 @@ fn update_where(ws: &Workspace, repo: Option<&str>, safe_only: bool) -> Result<V
     };
     let catalog = load_catalog().ok().flatten();
     let mut reports = Vec::new();
+    // After GitHub's first rate-limit answer the remaining repos are not asked.
+    let mut limited: Option<String> = None;
+    let mut learned = Vec::new();
     for locked in wanted {
         let security = catalog
             .as_ref()
@@ -428,42 +512,148 @@ fn update_where(ws: &Workspace, repo: Option<&str>, safe_only: bool) -> Result<V
             to: locked.commit.clone(),
             updated: false,
             error: None,
+            skipped: None,
         };
-        let result = (|| -> Result<()> {
-            if let Some(source) = &locked.source {
-                let source = source
-                    .strip_prefix("path:")
-                    .or_else(|| source.strip_prefix("url:"))
-                    .or_else(|| source.starts_with("veecut:").then_some(source.as_str()))
-                    .ok_or_else(|| anyhow!("unknown skill source {source:?}"))?;
-                let added = add(ws, source)?;
-                report.to = added.commit;
-                report.updated = report.to != locked.commit;
-                return Ok(());
+        let step = match (&locked.source, &limited) {
+            (Some(source), _) => source
+                .strip_prefix("path:")
+                .or_else(|| source.strip_prefix("url:"))
+                .or_else(|| source.starts_with("veecut:").then_some(source.as_str()))
+                .ok_or_else(|| anyhow!("unknown skill source {source:?}"))
+                .and_then(|source| add::import(ws, source, Some(&locked))),
+            (None, Some(reason)) => Ok(Step::Skipped(reason.clone())),
+            (None, None) => github_step(ws, &locked, security, get, &mut learned),
+        };
+        match step {
+            Ok(Step::Same) => {}
+            // One named update that did not happen is an error, like any failure.
+            Ok(Step::Skipped(reason)) if repo.is_some() => bail!("{reason}"),
+            Ok(Step::Skipped(reason)) => report.skipped = Some(reason),
+            Ok(Step::Installed(done)) => {
+                report.updated = done.commit != locked.commit;
+                report.to = done.commit;
             }
-            let info = repo_info(&locked.repo)?;
-            report.to = head_commit(&locked.repo, &info.default_branch)?;
-            if report.to != locked.commit {
-                install_at(
-                    ws,
-                    &locked.repo,
-                    &report.to,
-                    info.license.map(|l| l.spdx_id),
-                    security,
-                )?;
-                report.updated = true;
-            }
-            Ok(())
-        })();
-        if let Err(e) = result {
-            if repo.is_some() {
-                return Err(e);
-            }
-            report.error = Some(format!("{e:#}"));
+            Err(e) if repo.is_some() => return Err(e),
+            Err(e) => match e.downcast_ref::<RateLimited>() {
+                Some(limit) => {
+                    let reason = format!("Not checked: {limit}");
+                    report.skipped = Some(reason.clone());
+                    limited = Some(reason);
+                }
+                None => report.error = Some(format!("{e:#}")),
+            },
         }
         reports.push(report);
     }
+    record_branches(ws, &learned)?;
     Ok(reports)
+}
+
+/// One GitHub entry: a head lookup on its recorded branch, and the repository details only when
+/// the branch is not recorded yet or the update is installed.
+fn github_step(
+    ws: &Workspace,
+    locked: &LockedRepo,
+    security: String,
+    get: &mut Get<'_>,
+    learned: &mut Vec<(String, String)>,
+) -> Result<Step> {
+    let mut info = None;
+    let branch = match &locked.branch {
+        Some(branch) => branch.clone(),
+        None => {
+            let details = repo_info(get, &locked.repo)?;
+            let branch = details.default_branch.clone();
+            learned.push((locked.repo.clone(), branch.clone()));
+            info = Some(details);
+            branch
+        }
+    };
+    // ponytail: a renamed default branch reads as not found until the repo is installed again;
+    // re-learn it through repo_info on a 404 if that turns up.
+    let head = head_commit(get, &locked.repo, &branch)?;
+    if head == locked.commit {
+        return Ok(Step::Same);
+    }
+    if let Some(reason) = kept(ws, locked) {
+        return Ok(Step::Skipped(reason));
+    }
+    let info = match info {
+        Some(info) => info,
+        None => repo_info(get, &locked.repo)?,
+    };
+    install_at(
+        get,
+        ws,
+        &locked.repo,
+        &head,
+        &branch,
+        info.license.map(|l| l.spdx_id),
+        security,
+    )
+    .map(Step::Installed)
+}
+
+/// The skipped reason for an entry whose skills changed on this computer since VeeCut installed
+/// them: a copy in either root differs from the digest recorded at install. None when nothing
+/// changed, or for an entry from a lock without that record, which updates as before.
+fn kept(ws: &Workspace, locked: &LockedRepo) -> Option<String> {
+    let changed: Vec<&str> = locked
+        .skills
+        .iter()
+        .filter(|name| {
+            locked
+                .installed_sha256
+                .get(name.as_str())
+                .is_some_and(|digest| {
+                    ws.skill_dirs().iter().any(|root| {
+                        let dir = root.join(name.as_str());
+                        // A folder that cannot be read counts as changed: keeping it loses nothing.
+                        dir.exists() && add::folder_digest(&dir).ok().as_ref() != Some(digest)
+                    })
+                })
+        })
+        .map(String::as_str)
+        .collect();
+    match changed.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "{one} changed on this computer; kept. Remove it and add it again to take the new version."
+        )),
+        many => Some(format!(
+            "{} changed on this computer; kept. Remove them and add them again to take the new version.",
+            many.join(", ")
+        )),
+    }
+}
+
+/// Saves the branches learned for entries from before branches were recorded, so the next
+/// update asks GitHub once per repository.
+fn record_branches(ws: &Workspace, learned: &[(String, String)]) -> Result<()> {
+    if learned.is_empty() {
+        return Ok(());
+    }
+    let _guard = lock_skills(ws)?;
+    let path = ws.root.join(LOCK_FILE);
+    let mut lock = Lock::load(&path)?;
+    let mut changed = false;
+    for entry in lock
+        .repos
+        .iter_mut()
+        .filter(|entry| entry.source.is_none() && entry.branch.is_none())
+    {
+        if let Some((_, branch)) = learned
+            .iter()
+            .find(|(repo, _)| entry.repo.eq_ignore_ascii_case(repo))
+        {
+            entry.branch = Some(branch.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        lock.save(&path)?;
+    }
+    Ok(())
 }
 
 /// Removes a catalog repo, an added source, or one installed skill by name. The lock file is
@@ -494,6 +684,7 @@ pub fn remove(ws: &Workspace, target: &str) -> Result<()> {
         }
         for entry in &mut lock.repos {
             entry.skills.retain(|name| name != target);
+            entry.installed_sha256.remove(target);
         }
         lock.repos.retain(|entry| !entry.skills.is_empty());
         vec![target.to_string()]
@@ -526,17 +717,20 @@ fn remove_skill_dirs(ws: &Workspace, names: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Downloads `repo` at `commit`, swaps in its skill folders and records it in the lock file.
+/// Downloads `repo` at `commit`, swaps in its skill folders and records it in the lock file with
+/// the branch it follows and a digest of each folder as installed.
 fn install_at(
+    get: &mut Get<'_>,
     ws: &Workspace,
     repo: &str,
     commit: &str,
+    branch: &str,
     license: Option<String>,
     security: String,
 ) -> Result<InstallReport> {
     let mut archive = tempfile::tempfile().context("creating a temporary file for the download")?;
     let url = format!("https://codeload.github.com/{repo}/tar.gz/{commit}");
-    let mut body = fetch(&url, "application/octet-stream")?
+    let mut body = get(&url, "application/octet-stream")?
         .into_body()
         .into_reader()
         .take(MAX_ARCHIVE + 1);
@@ -570,6 +764,7 @@ fn install_at(
     let _guard = lock_skills(ws)?;
     let lock_path = ws.root.join(LOCK_FILE);
     let mut lock = Lock::load(&lock_path)?;
+    lock.writable()?;
     let mine: HashSet<String> = lock
         .get(repo)
         .map(|r| r.skills.iter().cloned().collect())
@@ -644,8 +839,11 @@ fn install_at(
         }
         Ok(())
     })?;
+    let mut installed_sha256 = BTreeMap::new();
     for name in &names {
-        add::mark_scripts(&staging.path().join(name))?;
+        let dir = staging.path().join(name);
+        add::mark_scripts(&dir)?;
+        installed_sha256.insert(name.clone(), add::folder_digest(&dir)?);
     }
     let mut notes = add::notes_for_files(source_files);
     add::license_note(&mut notes, license.as_deref());
@@ -668,6 +866,10 @@ fn install_at(
         source: None,
         sha256: None,
         notes: notes.clone(),
+        branch: Some(branch.to_string()),
+        installed_sha256,
+        etag: None,
+        last_modified: None,
     });
     lock.save(&lock_path)?;
     Ok(InstallReport {
@@ -830,13 +1032,30 @@ static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_per_read(Some(Duration::from_secs(60)))
+        // Every status reaches `answer`, so a rate limit's headers can be read.
+        .http_status_as_error(false)
         .build()
         .into()
 });
 
+/// One GET with readable errors: [`fetch`] in use; tests answer from memory.
+type Get<'a> = dyn FnMut(&str, &str) -> Result<ureq::http::Response<ureq::Body>> + 'a;
+
 /// GET with readable errors. Sends `GITHUB_TOKEN` to api.github.com when it is set.
 fn fetch(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>> {
+    fetch_with(url, accept, &[])
+}
+
+/// [`fetch`] with more request headers, such as the validators of a conditional download.
+fn fetch_with(
+    url: &str,
+    accept: &str,
+    headers: &[(&str, &str)],
+) -> Result<ureq::http::Response<ureq::Body>> {
     let mut req = HTTP.get(url).header("Accept", accept);
+    for &(name, value) in headers {
+        req = req.header(name, value);
+    }
     if url.starts_with("https://api.github.com/")
         && let Some(token) = std::env::var("GITHUB_TOKEN")
             .ok()
@@ -844,20 +1063,96 @@ fn fetch(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>> {
     {
         req = req.header("Authorization", format!("Bearer {}", token.trim()));
     }
-    req.call().map_err(|e| match e {
-        ureq::Error::StatusCode(403 | 429) => anyhow!(
-            "GitHub refused {url}, most likely its hourly rate limit. Add GITHUB_TOKEN=<a token> to .env, or try again in an hour."
+    let response = req
+        .call()
+        .map_err(|e| anyhow!("could not reach {url}: {e}. Check the internet connection."))?;
+    answer(url, response)
+}
+
+/// Passes success through, and 304 for a conditional download; any other answer becomes a
+/// readable error. GitHub's API rate limit becomes [`RateLimited`], so an update can stop asking.
+fn answer(
+    url: &str,
+    mut response: ureq::http::Response<ureq::Body>,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    match response.status().as_u16() {
+        200..=299 | 304 => Ok(response),
+        code @ (403 | 429) if url.starts_with("https://api.github.com/") => {
+            match rate_limit(&mut response) {
+                Some(limit) => Err(limit.into()),
+                None => bail!("GitHub refused {url} (HTTP {code})"),
+            }
+        }
+        code @ (403 | 429) => bail!(
+            "{url} refused the request (HTTP {code}); check that it is shared publicly, or try again later"
         ),
-        ureq::Error::StatusCode(404) => anyhow!("{url} was not found; check the repository name"),
-        ureq::Error::StatusCode(code) => anyhow!("{url} answered HTTP {code}"),
-        e => anyhow!("could not reach {url}: {e}. Check the internet connection."),
-    })
+        404 => bail!("{url} was not found; check the repository name"),
+        code => bail!("{url} answered HTTP {code}"),
+    }
+}
+
+/// GitHub refused an API request for its rate limit; `until` is when GitHub said it lifts.
+#[derive(Debug)]
+struct RateLimited {
+    until: Option<DateTime<Utc>>,
+}
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitHub's limit on requests was reached. Add GITHUB_TOKEN=<a token> to the workspace .env, or try again ")?;
+        match self.until {
+            Some(until) => write!(
+                f,
+                "after {}.",
+                until.with_timezone(&chrono::Local).format("%H:%M")
+            ),
+            None => f.write_str("in an hour."),
+        }
+    }
+}
+
+impl std::error::Error for RateLimited {}
+
+/// GitHub's rate limit in a 403 or 429 answer, with the time it lifts when GitHub gives one:
+/// `retry-after` seconds, or `x-ratelimit-reset` once no requests remain. Another refusal is None.
+fn rate_limit(response: &mut ureq::http::Response<ureq::Body>) -> Option<RateLimited> {
+    let number = |name: &str| -> Option<i64> {
+        response
+            .headers()
+            .get(name)?
+            .to_str()
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    let (retry, remaining, reset) = (
+        number("retry-after"),
+        number("x-ratelimit-remaining"),
+        number("x-ratelimit-reset"),
+    );
+    if let Some(seconds) = retry {
+        let until =
+            TimeDelta::try_seconds(seconds).and_then(|wait| Utc::now().checked_add_signed(wait));
+        return Some(RateLimited { until });
+    }
+    if remaining == Some(0) {
+        let until = reset.and_then(|at| DateTime::from_timestamp(at, 0));
+        return Some(RateLimited { until });
+    }
+    // A secondary limit can come without either header; GitHub's message names it.
+    let limited = response.status().as_u16() == 429
+        || response
+            .body_mut()
+            .read_to_string()
+            .is_ok_and(|text| text.contains("rate limit"));
+    limited.then_some(RateLimited { until: None })
 }
 
 /// The commit sha a branch or tag points to.
-fn head_commit(repo: &str, git_ref: &str) -> Result<String> {
+fn head_commit(get: &mut Get<'_>, repo: &str, git_ref: &str) -> Result<String> {
     let url = format!("https://api.github.com/repos/{repo}/commits/{git_ref}");
-    let sha = fetch(&url, "application/vnd.github.sha")?
+    let sha = get(&url, "application/vnd.github.sha")?
         .body_mut()
         .read_to_string()?;
     let sha = sha.trim();
@@ -879,9 +1174,9 @@ struct License {
     spdx_id: String,
 }
 
-fn repo_info(repo: &str) -> Result<RepoInfo> {
+fn repo_info(get: &mut Get<'_>, repo: &str) -> Result<RepoInfo> {
     let url = format!("https://api.github.com/repos/{repo}");
-    fetch(&url, "application/vnd.github+json")?
+    get(&url, "application/vnd.github+json")?
         .body_mut()
         .read_json()
         .with_context(|| format!("unexpected answer from {url}"))
@@ -1194,9 +1489,19 @@ mod tests {
                 source: None,
                 sha256: None,
                 notes: Vec::new(),
+                branch: Some("main".into()),
+                installed_sha256: BTreeMap::from([("remotion".into(), "0".repeat(64))]),
+                etag: None,
+                last_modified: None,
             }],
+            ..Lock::default()
         };
         lock.save(&path).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("{\n  \"version\": 1,")
+        );
         let loaded = Lock::load(&path).unwrap();
         assert_eq!(loaded, lock);
         assert!(loaded.get("Remotion-Dev/Skills").is_some());
@@ -1218,17 +1523,8 @@ mod tests {
             fs::create_dir_all(base.parent().unwrap().join("outside")).unwrap();
         }
         let mut lock = Lock {
-            repos: vec![LockedRepo {
-                repo: "owner/repo".into(),
-                commit: "0123456789abcdef0123456789abcdef01234567".into(),
-                skills: Vec::new(),
-                license: None,
-                security: "SAFE".into(),
-                installed_at: Utc::now(),
-                source: None,
-                sha256: None,
-                notes: Vec::new(),
-            }],
+            repos: vec![github_entry("repo", 1, None)],
+            ..Lock::default()
         };
         let lock_path = ws.root.join(LOCK_FILE);
         for unsafe_name in [
@@ -1285,5 +1581,332 @@ mod tests {
         assert_eq!(normalize_repo("github.com/a/b/tree/main").unwrap(), "a/b");
         assert!(normalize_repo("../etc").is_err());
         assert!(normalize_repo("justone").is_err());
+    }
+
+    /// A GitHub entry for skill `name`, pinned to commit `n`.
+    fn github_entry(name: &str, n: u64, branch: Option<&str>) -> LockedRepo {
+        LockedRepo {
+            repo: format!("owner/{name}"),
+            commit: format!("{n:040x}"),
+            skills: vec![name.to_string()],
+            license: None,
+            security: "SAFE".into(),
+            installed_at: Utc::now(),
+            source: None,
+            sha256: None,
+            notes: Vec::new(),
+            branch: branch.map(str::to_owned),
+            installed_sha256: BTreeMap::new(),
+            etag: None,
+            last_modified: None,
+        }
+    }
+
+    /// An HTTP answer as GitHub would send it.
+    fn reply(
+        status: u16,
+        headers: &[(&str, &str)],
+        body: impl Into<Vec<u8>>,
+    ) -> ureq::http::Response<ureq::Body> {
+        let mut builder = ureq::http::Response::builder().status(status);
+        for &(name, value) in headers {
+            builder = builder.header(name, value);
+        }
+        builder.body(ureq::Body::builder().data(body)).unwrap()
+    }
+
+    /// A gzipped tar of `files`, as codeload.github.com serves a commit.
+    fn tarball(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        for (name, text) in files {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(text.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, name, text.as_bytes()).unwrap();
+        }
+        tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    /// `update` of every entry with `answers` standing in for the network; returns the reports
+    /// and every URL asked, in order. `answers` also gets the number of the request.
+    fn update_offline(
+        ws: &Workspace,
+        answers: impl Fn(&str, usize) -> ureq::http::Response<ureq::Body>,
+    ) -> (Vec<UpdateReport>, Vec<String>) {
+        let mut asked = Vec::new();
+        let reports = update_where(ws, None, false, &mut |url: &str, _: &str| {
+            asked.push(url.to_string());
+            answer(url, answers(url, asked.len()))
+        })
+        .unwrap();
+        (reports, asked)
+    }
+
+    #[test]
+    fn update_asks_github_once_per_repo_and_stops_at_its_rate_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().to_path_buf(),
+        };
+        let lock = Lock {
+            repos: (0..40)
+                .map(|n| github_entry(&format!("skill-{n}"), n, Some("main")))
+                .collect(),
+            ..Lock::default()
+        };
+        lock.save(&ws.root.join(LOCK_FILE)).unwrap();
+        let reset = (Utc::now() + TimeDelta::minutes(20))
+            .timestamp()
+            .to_string();
+        let (reports, asked) = update_offline(&ws, |url, n| {
+            if n > 25 {
+                return reply(
+                    403,
+                    &[
+                        ("x-ratelimit-remaining", "0"),
+                        ("x-ratelimit-reset", reset.as_str()),
+                    ],
+                    r#"{"message":"API rate limit exceeded"}"#,
+                );
+            }
+            let n: u64 = url
+                .split("skill-")
+                .nth(1)
+                .unwrap()
+                .split('/')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            reply(200, &[], format!("{n:040x}"))
+        });
+        assert_eq!(asked.len(), 26, "{asked:#?}");
+        assert!(
+            asked.iter().all(
+                |url| url.starts_with("https://api.github.com/repos/owner/skill-")
+                    && url.ends_with("/commits/main")
+            ),
+            "only head lookups: {asked:#?}"
+        );
+        assert_eq!(reports.len(), 40);
+        for report in &reports[..25] {
+            assert!(
+                !report.updated && report.skipped.is_none() && report.error.is_none(),
+                "{report:?}"
+            );
+        }
+        for report in &reports[25..] {
+            let reason = report.skipped.as_deref().unwrap_or_default();
+            assert!(
+                reason.starts_with("Not checked: ")
+                    && reason.contains("GITHUB_TOKEN=<a token> to the workspace .env")
+                    && reason.contains("try again after "),
+                "{report:?}"
+            );
+            assert!(!report.updated && report.error.is_none() && report.to == report.from);
+        }
+    }
+
+    #[test]
+    fn old_lock_learns_its_branch_and_update_keeps_local_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().to_path_buf(),
+        };
+        for root in ws.skill_dirs() {
+            for name in ["tool", "still"] {
+                fs::create_dir_all(root.join(name)).unwrap();
+                fs::write(
+                    root.join(name).join("SKILL.md"),
+                    format!("---\nname: {name}\n---\nold\n"),
+                )
+                .unwrap();
+            }
+        }
+        // Written before the lock had a version, branches or folder digests.
+        let old = |name: &str, n: u64| {
+            format!(
+                r#"{{"repo":"owner/{name}","commit":"{n:040x}","skills":["{name}"],"license":null,"security":"SAFE","installed_at":"2026-11-05T00:00:00Z"}}"#
+            )
+        };
+        fs::write(
+            ws.root.join(LOCK_FILE),
+            format!(r#"{{"repos":[{},{}]}}"#, old("tool", 1), old("still", 7)),
+        )
+        .unwrap();
+        let new = "---\nname: tool\n---\nnew\n";
+        let archive = tarball(&[("tool-0002/SKILL.md", new)]);
+        let tool_head = std::cell::Cell::new(2u64);
+        let answers = |url: &str, _: usize| {
+            let body: Vec<u8> = match url {
+                "https://api.github.com/repos/owner/tool" => {
+                    r#"{"full_name":"owner/tool","default_branch":"trunk","license":{"spdx_id":"MIT"}}"#.into()
+                }
+                "https://api.github.com/repos/owner/still" => {
+                    r#"{"full_name":"owner/still","default_branch":"main","license":null}"#.into()
+                }
+                "https://api.github.com/repos/owner/tool/commits/trunk" => {
+                    format!("{:040x}", tool_head.get()).into_bytes()
+                }
+                "https://api.github.com/repos/owner/still/commits/main" => {
+                    format!("{:040x}", 7).into_bytes()
+                }
+                _ if url.starts_with("https://codeload.github.com/owner/tool/tar.gz/") => {
+                    archive.clone()
+                }
+                _ => panic!("unexpected request {url}"),
+            };
+            reply(200, &[], body)
+        };
+        let heads = [
+            "https://api.github.com/repos/owner/tool/commits/trunk",
+            "https://api.github.com/repos/owner/still/commits/main",
+        ];
+
+        // Repository details once for each entry without a branch, reused for the install.
+        let (reports, asked) = update_offline(&ws, answers);
+        let download = format!("https://codeload.github.com/owner/tool/tar.gz/{:040x}", 2);
+        assert_eq!(
+            asked,
+            [
+                "https://api.github.com/repos/owner/tool",
+                heads[0],
+                download.as_str(),
+                "https://api.github.com/repos/owner/still",
+                heads[1],
+            ]
+        );
+        assert!(reports[0].updated && reports[0].to == format!("{:040x}", 2));
+        assert!(!reports[1].updated && reports[1].skipped.is_none() && reports[1].error.is_none());
+        let lock = installed(&ws).unwrap();
+        let tool = lock.get("owner/tool").unwrap();
+        assert_eq!(
+            (tool.branch.as_deref(), tool.license.as_deref()),
+            (Some("trunk"), Some("MIT"))
+        );
+        assert!(tool.installed_sha256.contains_key("tool"));
+        assert_eq!(
+            lock.get("owner/still").unwrap().branch.as_deref(),
+            Some("main")
+        );
+        for root in ws.skill_dirs() {
+            assert_eq!(fs::read_to_string(root.join("tool/SKILL.md")).unwrap(), new);
+        }
+
+        // With branches recorded, one head lookup each. An update moves its entry to the end of
+        // the lock, so the order of the lookups is not part of the promise.
+        let mut sorted_heads = heads;
+        sorted_heads.sort_unstable();
+        let (reports, mut asked) = update_offline(&ws, answers);
+        asked.sort_unstable();
+        assert_eq!(asked, sorted_heads);
+        assert!(
+            reports
+                .iter()
+                .all(|r| !r.updated && r.skipped.is_none() && r.error.is_none())
+        );
+
+        // A skill edited on this computer is kept: no details, no download, same bytes.
+        let mine = ws.skill_dirs()[1].join("tool/SKILL.md");
+        let edited = "---\nname: tool\n---\nmy own steps\n";
+        fs::write(&mine, edited).unwrap();
+        tool_head.set(3);
+        let (reports, mut asked) = update_offline(&ws, answers);
+        asked.sort_unstable();
+        assert_eq!(asked, sorted_heads);
+        let kept = reports
+            .iter()
+            .find(|report| report.repo == "owner/tool")
+            .unwrap();
+        assert!(
+            kept.skipped
+                .as_deref()
+                .is_some_and(|why| why.contains("changed on this computer")),
+            "{:?}",
+            kept.skipped
+        );
+        assert!(!kept.updated);
+        assert_eq!(fs::read_to_string(&mine).unwrap(), edited);
+        assert_eq!(
+            fs::read_to_string(ws.skill_dirs()[0].join("tool/SKILL.md")).unwrap(),
+            new
+        );
+        assert_eq!(
+            installed(&ws).unwrap().get("owner/tool").unwrap().commit,
+            format!("{:040x}", 2)
+        );
+    }
+
+    #[test]
+    fn lock_from_a_newer_veecut_is_listed_but_never_rewritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().join("workspace"),
+        };
+        for root in ws.skill_dirs() {
+            fs::create_dir_all(root.join("kept")).unwrap();
+            fs::write(root.join("kept/SKILL.md"), "---\nname: kept\n---\n").unwrap();
+        }
+        let path = ws.root.join(LOCK_FILE);
+        let newer = format!(
+            r#"{{"version":{},"repos":[{{"repo":"local/kept","commit":"abc","skills":["kept"],"license":null,"security":"","installed_at":"2026-12-01T00:00:00Z","source":"path:/nowhere","added_later":true}}]}}"#,
+            LOCK_VERSION + 1
+        );
+        fs::write(&path, &newer).unwrap();
+        let lock = installed(&ws).unwrap();
+        assert_eq!(lock.version, LOCK_VERSION + 1);
+        assert_eq!(
+            installed_skills(&ws).unwrap()[0].origin,
+            Origin::Added("path:/nowhere".into())
+        );
+        let source = tmp.path().join("other");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "---\nname: other\n---\n").unwrap();
+        for error in [
+            remove(&ws, "kept").unwrap_err(),
+            update(&ws, None).unwrap_err(),
+            add(&ws, source.to_str().unwrap()).unwrap_err(),
+            lock.save(&path).unwrap_err(),
+        ] {
+            assert!(
+                error.to_string().contains("written by a newer VeeCut"),
+                "{error:#}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+        for root in ws.skill_dirs() {
+            assert!(root.join("kept/SKILL.md").is_file());
+            assert!(!root.join("other").exists());
+        }
+    }
+
+    #[test]
+    fn rate_limit_answers_are_told_from_other_refusals() {
+        let api = "https://api.github.com/repos/owner/x/commits/main";
+        // Some(true): rate limit with a time to try again; Some(false): without one.
+        let limited = |result: Result<ureq::http::Response<ureq::Body>>| {
+            result
+                .err()
+                .unwrap()
+                .downcast_ref::<RateLimited>()
+                .map(|limit| limit.until.is_some())
+        };
+        assert_eq!(
+            limited(answer(api, reply(429, &[("retry-after", "60")], ""))),
+            Some(true)
+        );
+        let secondary = r#"{"message":"You have exceeded a secondary rate limit"}"#;
+        assert_eq!(
+            limited(answer(api, reply(403, &[], secondary))),
+            Some(false)
+        );
+        let blocked = r#"{"message":"Repository access blocked"}"#;
+        assert_eq!(limited(answer(api, reply(403, &[], blocked))), None);
+        let drive = "https://drive.usercontent.google.com/download?id=x";
+        assert_eq!(limited(answer(drive, reply(429, &[], ""))), None);
+        assert!(answer(drive, reply(304, &[], "")).is_ok());
     }
 }

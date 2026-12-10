@@ -13,7 +13,7 @@ A skill is a folder containing `SKILL.md` with frontmatter `name` and `descripti
 5. Run `veecut skills check NAME`. Fix every parse, reference or font error. Run `veecut skills apply NAME -p PROJECT`, then `veecut frame -p PROJECT --at T` at representative moments. Check narrow frames, captions over faces, entrances and cuts. Applying saves one undo step. In Studio, export only when asked.
 6. Iterate using the same file and commands. Reapplying removes the previous look's generated overlays and audio before adding replacements. Ordinary text and manually added sound remain. The `look-` item ID prefix is reserved for generated look items; do not assign it to manual items.
 
-List installed skills with `veecut skills list`. `skills check` reports the manifest, slots, capabilities, kinds, fonts and licence notes. `skills remove NAME` removes added or own skills; `skills update` re-fetches added sources and catalog installs.
+List installed skills with `veecut skills list`. `skills check` reports the manifest, slots, capabilities, kinds, fonts and licence notes. `skills remove NAME` removes added or own skills; `skills update` brings added sources and catalog installs up to date: GitHub is asked once per repository, an unchanged source is not copied again, and a skill you changed is kept (remove it and add it again to take the new version).
 
 ## Save this project's look
 
@@ -57,7 +57,7 @@ Every kit slug: `click`, `tick`, `pane_click`, `swish`, `glitch`, `riser`, `sub_
 
 ## Schema 2 templates
 
-`[pack]` holds optional `name`, `version`, `author`, `license`, `genre`, `tags`, `preview`, `credits` and `requires`. Use capability IDs `motion`, `shape`, `adjust`, `blend`, `plain_text`, `triggers`, `slots` and `fx.<effect>` to tell older builds what they need. Add `trigger_timing` if you set `min_word` or `end_before`.
+`[pack]` holds optional `name`, `version`, `author`, `license`, `genre`, `tags`, `preview`, `credits` and `requires`. `requires` lists the capability IDs the pack uses, so an older VeeCut says it needs an update instead of failing to read the pack: `motion`, `shape`, `adjust`, `blend`, `plain_text`, `triggers`, `trigger_timing` (`min_word` or `end_before`), `trigger_phase`, `slots`, `words.content`, `fx.<effect>`, `text.marker`, `text.meter`, `grade.soft_mono`, `grade.pixelate`, `transition.<kind>`, and `kit.<sound>` for `chiptune`, `coin`, `blip`, `tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap`. `veecut skills new` writes it, and `skills check` lists any left out.
 
 | Field | Meaning |
 | --- | --- |

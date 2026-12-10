@@ -7,13 +7,22 @@ use crate::recipes::ExplainerMotion;
 use anyhow::{Context, Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
-use super::expand::{self, LayerKind, Slot, Template, Trigger};
+use super::expand::{self, Layer, LayerKind, Slot, Template, Trigger, Words};
 use super::sound::check_sound_ref;
 pub const LOOK_FILE: &str = "veecut.toml";
 
+/// Features a pack may use that an older VeeCut lacks. A pack lists the ones it uses in
+/// `[pack] requires`, and a VeeCut missing one says the style needs a newer VeeCut instead of
+/// failing to parse it. Every effect and transition has an entry, as do the native devices
+/// (Marker, Meter, the soft mono and pixelate grades and their kit sounds) and everything added
+/// after look schema 2. Text presets, grade looks and kit sounds older than look packs need none:
+/// every VeeCut that reads looks has them. A new variant, field, kit sound or words filter gets
+/// an entry here and a rule in [`LookPack::capabilities`].
 pub const CAPS: &[&str] = &[
     "motion",
     "shape",
@@ -24,6 +33,7 @@ pub const CAPS: &[&str] = &[
     "trigger_timing",
     "trigger_phase",
     "slots",
+    "words.content",
     "fx.blur",
     "fx.grain",
     "fx.tone",
@@ -34,6 +44,29 @@ pub const CAPS: &[&str] = &[
     "fx.scanlines",
     "fx.sketch",
     "fx.posterize",
+    "text.marker",
+    "text.meter",
+    "grade.soft_mono",
+    "grade.pixelate",
+    "transition.crossfade",
+    "transition.dip",
+    "transition.flash",
+    "transition.negative",
+    "transition.glitch",
+    "transition.tiles",
+    "transition.focus",
+    "transition.whip",
+    "transition.pixelate",
+    "kit.chiptune",
+    "kit.coin",
+    "kit.blip",
+    "kit.tonal_pop",
+    "kit.shimmer",
+    "kit.forest_night",
+    "kit.heart_thud",
+    "kit.breath_in",
+    "kit.breath_out",
+    "kit.twig_snap",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -54,6 +87,8 @@ pub struct Manifest {
     pub credits: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Capabilities from [`CAPS`] the pack needs. `new_skill` and `capture` write every one the
+    /// content uses, and `skills check` warns about any left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
 }
@@ -148,8 +183,28 @@ pub struct LookPack {
 }
 
 impl LookPack {
+    /// The [`CAPS`] entries the content uses, in table order. A `{var}` token that makes up a
+    /// whole value counts as its default; a preset, grade, transition or sound that a slot fills
+    /// in at apply time is not seen.
     pub fn capabilities(&self) -> Vec<&'static str> {
         let layers = || self.templates.values().flat_map(|t| &t.layers);
+        let layer_uses = |kind: LayerKind, path: &[&str], slug: &str| {
+            layers().any(|l| l.kind == kind && layer_text(l, path, &self.vars) == Some(slug))
+        };
+        let grade = self.clips.as_ref().and_then(|clips| clips.grade.as_ref());
+        let sounds = || {
+            let pack = self
+                .sound
+                .iter()
+                .flat_map(|s| [&s.text, &s.cut, &s.music])
+                .flatten();
+            let templates = self
+                .templates
+                .values()
+                .filter_map(|t| t.sound.as_ref())
+                .flat_map(|s| s.refs());
+            pack.chain(templates).map(|spec| resolved(spec, &self.vars))
+        };
         CAPS.iter()
             .copied()
             .filter(|cap| match *cap {
@@ -169,11 +224,98 @@ impl LookPack {
                     .any(|t| t.min_word.is_some() || t.end_before.is_some()),
                 "trigger_phase" => self.triggers.iter().any(|t| t.phase.is_some()),
                 "slots" => !self.slots.is_empty(),
-                name => name
-                    .strip_prefix("fx.")
-                    .is_some_and(|slug| layers().any(|l| expand::fx_used(l, slug, &self.vars))),
+                "words.content" => self.triggers.iter().any(
+                    |t| matches!(&t.words, Some(Words::Filter(filter)) if filter == "content"),
+                ),
+                "grade.pixelate" => {
+                    grade.is_some_and(|g| g.pixelate > 0.0)
+                        || layers().any(|l| {
+                            l.kind == LayerKind::Clip
+                                && l.fields
+                                    .get("grade")
+                                    .and_then(|g| g.get("pixelate"))
+                                    .and_then(Value::as_f64)
+                                    .is_some_and(|amount| amount > 0.0)
+                        })
+                }
+                name => match name.split_once('.') {
+                    Some(("fx", slug)) => layers().any(|l| expand::fx_used(l, slug, &self.vars)),
+                    Some(("text", slug)) => {
+                        self.text.keys().any(|preset| slug_of(preset) == slug)
+                            || self.overlays.iter().any(|o| slug_of(o.preset) == slug)
+                            || layer_uses(LayerKind::Text, &["preset"], slug)
+                    }
+                    Some(("grade", slug)) => {
+                        grade.is_some_and(|g| slug_of(g.look) == slug)
+                            || layer_uses(LayerKind::Clip, &["grade", "look"], slug)
+                    }
+                    Some(("transition", slug)) => {
+                        self.transitions
+                            .as_ref()
+                            .is_some_and(|t| slug_of(t.kind) == slug)
+                            || layer_uses(LayerKind::Clip, &["transition", "kind"], slug)
+                    }
+                    Some(("kit", slug)) => {
+                        sounds().any(|spec| spec.strip_prefix("kit:") == Some(slug))
+                    }
+                    _ => false,
+                },
             })
             .collect()
+    }
+
+    /// Capabilities the content uses that `[pack] requires` does not list.
+    pub fn undeclared_capabilities(&self) -> Vec<&'static str> {
+        let declared = self
+            .pack
+            .as_ref()
+            .map_or(&[][..], |pack| pack.requires.as_slice());
+        self.capabilities()
+            .into_iter()
+            .filter(|cap| !declared.iter().any(|have| have == cap))
+            .collect()
+    }
+
+    /// Adds every capability the content uses to `[pack] requires`, after what it already
+    /// declares, so an older VeeCut says what it lacks instead of failing to read the pack.
+    pub fn declare_capabilities(&mut self) {
+        let missing = self.undeclared_capabilities();
+        if !missing.is_empty() {
+            self.pack
+                .get_or_insert_default()
+                .requires
+                .extend(missing.into_iter().map(str::to_owned));
+        }
+    }
+}
+
+/// A string at `path` in a template layer's fields, through a whole-value `{var}` token.
+fn layer_text<'a>(
+    layer: &'a Layer,
+    path: &[&str],
+    vars: &'a BTreeMap<String, String>,
+) -> Option<&'a str> {
+    let (first, rest) = path.split_first()?;
+    let mut value = layer.fields.get(*first)?;
+    for key in rest {
+        value = value.get(*key)?;
+    }
+    Some(resolved(value.as_str()?, vars))
+}
+
+/// `text`, or the variable's default when `text` is one whole `{var}` token.
+fn resolved<'a>(text: &'a str, vars: &'a BTreeMap<String, String>) -> &'a str {
+    text.strip_prefix('{')
+        .and_then(|name| name.strip_suffix('}'))
+        .and_then(|name| vars.get(name))
+        .map_or(text, String::as_str)
+}
+
+/// The snake_case name serde writes for a schema value, such as `soft_mono`.
+fn slug_of(value: impl Serialize) -> String {
+    match serde_json::to_value(value) {
+        Ok(Value::String(slug)) => slug,
+        _ => String::new(),
     }
 }
 
@@ -332,8 +474,37 @@ pub(crate) fn load_for_check(skill_dir: &Path) -> Result<std::result::Result<Loo
     {
         return Ok(Err(pack));
     }
-    reject_unknown_look(&text)?;
-    let mut pack: LookPack = toml::from_str(&text)
+    // A pack that uses something newer without declaring it still gets a plain answer.
+    parse(&skill_dir, &file, &text)
+        .map(Ok)
+        .map_err(|error| match unrecognised(&error) {
+            Some(name) => error.context(format!(
+                "{} uses {name:?}, which this VeeCut does not recognise. The style may need a newer VeeCut: update VeeCut and try again, or correct the name if it is a typo",
+                file.display()
+            )),
+            None => error,
+        })
+}
+
+/// The name in an "unknown variant or field" error, which a newer VeeCut may know: serde's
+/// backquoted form, or this crate's quoted one for look fields, text presets, layer fields, kit
+/// sounds and words filters.
+fn unrecognised(error: &anyhow::Error) -> Option<String> {
+    static NAME: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"unknown (?:variant|field|look field|text preset|layer field|kit sound|words filter) [`"]([^`"]+)[`"]"#,
+        )
+        .expect("valid pattern")
+    });
+    error
+        .chain()
+        .find_map(|cause| Some(NAME.captures(&cause.to_string())?[1].to_owned()))
+}
+
+/// The strict parse and every check after it.
+fn parse(skill_dir: &Path, file: &Path, text: &str) -> Result<LookPack> {
+    reject_unknown_look(text)?;
+    let mut pack: LookPack = toml::from_str(text)
         .with_context(|| format!("{} is not a valid look pack", file.display()))?;
     if !matches!(pack.schema, 1 | 2) {
         bail!(
@@ -383,21 +554,22 @@ pub(crate) fn load_for_check(skill_dir: &Path) -> Result<std::result::Result<Loo
             .into_iter()
             .flatten()
         {
-            check_sound_ref(&skill_dir, spec)?;
+            check_sound_ref(skill_dir, spec)?;
         }
         if sound.music_db.is_some_and(|db| !db.is_finite()) {
             bail!("music_db must be a finite number of dB");
         }
     }
     if pack.fonts.is_empty() {
-        pack.fonts = scan_fonts(&skill_dir)?;
+        pack.fonts = scan_fonts(skill_dir)?;
     }
     for rel in &pack.fonts {
-        contained_file(&skill_dir, rel)?;
+        contained_file(skill_dir, rel)?;
     }
-    expand::validate(&pack, &skill_dir)?;
-    Ok(Ok(pack))
+    expand::validate(&pack, skill_dir)?;
+    Ok(pack)
 }
+
 fn reject_unknown_look(text: &str) -> Result<()> {
     let table: toml::Table = toml::from_str(text)?;
     let Some(look) = table.get("look").and_then(|v| v.as_table()) else {

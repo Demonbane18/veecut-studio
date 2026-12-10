@@ -9,7 +9,7 @@ author = "VeeCut"
 license = "MIT"
 genre = "editorial"
 tags = ["talking-head", "graph-paper", "word-cards"]
-requires = ["motion", "shape", "plain_text", "triggers", "trigger_timing", "fx.glow"]
+requires = ["motion", "shape", "plain_text", "triggers", "trigger_timing", "fx.glow", "kit.tonal_pop", "kit.shimmer"]
 credits = "Style and timing adapted from Graphite (MIT, copyright 2026 Final Phase)."
 
 [vars]

@@ -66,6 +66,20 @@ pub(super) fn validate_roots(ws: &Workspace) -> Result<()> {
 
 /// Adds a folder, archive, Drive file, GitHub repo or HTTPS archive. No code is run.
 pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
+    match import(ws, source, None)? {
+        Step::Installed(report) => Ok(report),
+        Step::Same | Step::Skipped(_) => {
+            unreachable!("only an update compares a source with what is installed")
+        }
+    }
+}
+
+/// [`add`]. An update passes the source's lock entry as `previous`: a source that shows no
+/// change is not copied again, and a skill changed on this computer is kept. The signs of a
+/// change: a folder's digest read in place (exact, and nothing is copied), a link's `ETag` or
+/// `Last-Modified` sent back (304 means unchanged), a first-party pin equal to the lock, and the
+/// SHA-256 of anything fetched.
+pub(super) fn import(ws: &Workspace, source: &str, previous: Option<&LockedRepo>) -> Result<Step> {
     let source = source.trim();
     let first_party = source
         .strip_prefix("veecut:")
@@ -86,19 +100,28 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
                     .iter()
                     .any(|ext| source.ends_with(*ext)))
         {
-            return install(ws, source, false);
+            return install(ws, source, false).map(Step::Installed);
         }
         if !source.starts_with("https://") {
             bail!("{source:?} is not an existing folder/archive, GitHub repository or HTTPS URL");
         }
     }
     validate_roots(ws)?;
+    let old = previous.and_then(|entry| entry.sha256.as_deref());
     let staging = tempfile::tempdir().context("creating a skill import staging folder")?;
     let content = staging.path().join("content");
     fs::create_dir(&content)?;
     let mut skipped = Vec::new();
     let mut total = 0;
+    let (mut etag, mut last_modified) = (None, None);
+    // Archive bytes, unpacked only once the source shows a change.
+    let mut archive = None;
     let (source, digest) = if let Some(entry) = first_party {
+        if let (Some(pin), Some(old)) = (&entry.sha256, old)
+            && pin.eq_ignore_ascii_case(old)
+        {
+            return Ok(Step::Same);
+        }
         let digest = stage_first_party(ws, entry, &content, &mut total, &mut skipped)?;
         (source.to_owned(), digest)
     } else if path.exists() {
@@ -111,12 +134,17 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
         }
         let path = path.canonicalize()?;
         let digest = if meta.is_dir() {
+            if let Some(old) = old
+                && folder_digest(&path)? == old
+            {
+                return Ok(Step::Same);
+            }
             copy_source(&path, &content, &mut total, &mut skipped)?;
             folder_digest(&content)?
         } else {
             let bytes = read_archive(fs::File::open(&path)?)?;
             let digest = format!("{:x}", Sha256::digest(&bytes));
-            unpack(&bytes, &content, &mut total, &mut skipped)?;
+            archive = Some(bytes);
             digest
         };
         (format!("path:{}", path.display()), digest)
@@ -125,15 +153,41 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
             Some(folder) => drive_folder_archive_url(folder)?,
             None => drive_download_url(source).unwrap_or_else(|| source.to_string()),
         };
-        let bytes = read_archive(
-            fetch(&url, "application/octet-stream")?
-                .into_body()
-                .into_reader(),
-        )?;
+        // ponytail: a link added before validators were recorded has none to send, so it is
+        // downloaded on each update until its content changes once; save the validators from an
+        // unchanged download if that matters.
+        let mut validators = Vec::new();
+        if let Some(entry) = previous {
+            if let Some(tag) = &entry.etag {
+                validators.push(("If-None-Match", tag.as_str()));
+            }
+            if let Some(date) = &entry.last_modified {
+                validators.push(("If-Modified-Since", date.as_str()));
+            }
+        }
+        let response = fetch_with(&url, "application/octet-stream", &validators)?;
+        if response.status().as_u16() == 304 {
+            return Ok(Step::Same);
+        }
+        let header = |name: &str| Some(response.headers().get(name)?.to_str().ok()?.to_owned());
+        (etag, last_modified) = (header("etag"), header("last-modified"));
+        let bytes = read_archive(response.into_body().into_reader())?;
         let digest = format!("{:x}", Sha256::digest(&bytes));
-        unpack(&bytes, &content, &mut total, &mut skipped)?;
+        archive = Some(bytes);
         (format!("url:{source}"), digest)
     };
+    // The same bytes as installed, or a local edit to keep: the installed folders stay as they are.
+    if let Some(entry) = previous {
+        if old == Some(digest.as_str()) {
+            return Ok(Step::Same);
+        }
+        if let Some(reason) = kept(ws, entry) {
+            return Ok(Step::Skipped(reason));
+        }
+    }
+    if let Some(bytes) = archive {
+        unpack(&bytes, &content, &mut total, &mut skipped)?;
+    }
     expand_nested(&content, &mut total, &mut skipped, 0)?;
     let files = files_in(&content)?;
     let mut skills = Vec::new();
@@ -160,6 +214,7 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
     // install or removal cannot drop this entry.
     let _guard = super::lock_skills(ws)?;
     let mut lock = installed(ws)?;
+    lock.writable()?;
     let mine: HashSet<String> = lock
         .repos
         .iter()
@@ -202,10 +257,14 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
         .iter()
         .find_map(|note| note.strip_prefix("Licence files: ").map(str::to_string));
     let prepared = staging.path().join("skills");
-    // The digest and lock notes above describe the source; the note below only changes installed copies.
+    // The digest and lock notes above describe the source; the note below only changes installed
+    // copies, which get a digest of their own.
+    let mut installed_sha256 = BTreeMap::new();
     for ((dir, _), name) in skills.iter().zip(&names) {
-        copy_dir(&content.join(dir), &prepared.join(name))?;
-        mark_scripts(&prepared.join(name))?;
+        let target = prepared.join(name);
+        copy_dir(&content.join(dir), &target)?;
+        mark_scripts(&target)?;
+        installed_sha256.insert(name.clone(), folder_digest(&target)?);
     }
     // All untrusted content has passed validation before touching installed folders.
     remove_skill_dirs(ws, &mine.into_iter().collect::<Vec<_>>())?;
@@ -237,16 +296,20 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
         source: Some(source),
         sha256: Some(digest.clone()),
         notes: notes.clone(),
+        branch: None,
+        installed_sha256,
+        etag,
+        last_modified,
     });
     lock.save(&ws.root.join(LOCK_FILE))?;
-    Ok(InstallReport {
+    Ok(Step::Installed(InstallReport {
         repo,
         commit: digest,
         skills: names,
         license,
         skipped,
         notes,
-    })
+    }))
 }
 
 const MAIN_LOOKS_ZIP: &str =
@@ -631,9 +694,19 @@ fn copy_source(
     Ok(())
 }
 
-fn folder_digest(root: &Path) -> Result<String> {
+/// SHA-256 over each file's relative path, size and bytes. Desktop metadata (`.DS_Store`,
+/// `Thumbs.db`, `desktop.ini`) is left out: Finder writes one when a person opens the folder,
+/// which changes neither a source nor an installed skill.
+pub(super) fn folder_digest(root: &Path) -> Result<String> {
     let mut hash = Sha256::new();
     for rel in files_in(root)? {
+        if rel.file_name().is_some_and(|name| {
+            [".DS_Store", "Thumbs.db", "desktop.ini"]
+                .iter()
+                .any(|junk| name.eq_ignore_ascii_case(junk))
+        }) {
+            continue;
+        }
         let name = rel.to_string_lossy();
         hash.update((name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
@@ -861,6 +934,8 @@ fn description(text: &str) -> String {
     frontmatter_value(text, "description").unwrap_or_default()
 }
 
+/// A new skill in both roots: `SKILL.md` and the given look, with `[pack] requires` filled in
+/// from what it uses, or a commented schema 2 template. Refuses existing, unsafe or built-in names.
 pub fn new_skill(
     ws: &Workspace,
     name: &str,
@@ -890,7 +965,11 @@ pub fn new_skill(
         ),
     )?;
     let toml = match look {
-        Some(look) => toml::to_string_pretty(&LookPack { schema: 2, ..look })?,
+        Some(look) => {
+            let mut look = LookPack { schema: 2, ..look };
+            look.declare_capabilities();
+            toml::to_string_pretty(&look)?
+        }
         None => "# VeeCut native look. Set optional fields to match your style.\nschema = 2\n# kinds = [\"talking_head_short\"]\n# aspect = \"9:16\"\n\n# [captions]\n# font = \"Inter\"\n".to_string(),
     };
     fs::write(staging.path().join(LOOK_FILE), toml)?;
@@ -929,6 +1008,27 @@ pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport> {
             }
         };
         report.capabilities = pack.capabilities().into_iter().map(str::to_owned).collect();
+        let undeclared = pack.undeclared_capabilities();
+        if !undeclared.is_empty() {
+            let requires: Vec<String> = pack
+                .pack
+                .iter()
+                .flat_map(|manifest| &manifest.requires)
+                .map(String::as_str)
+                .chain(undeclared.iter().copied())
+                .map(|cap| format!("{cap:?}"))
+                .collect();
+            // Only schema 2 has a [pack] table.
+            let set = match pack.schema {
+                1 => "set schema = 2 and, under [pack], requires",
+                _ => "set requires",
+            };
+            report.notes.push(format!(
+                "Not listed in [pack] requires: {}. An older VeeCut would fail to read this style instead of asking for an update; {set} = [{}]",
+                undeclared.join(", "),
+                requires.join(", ")
+            ));
+        }
         report.manifest = pack.pack;
         report.slots = pack.slots;
         let mut db = cosmic_text::fontdb::Database::new();
@@ -1357,6 +1457,10 @@ mod tests {
         assert_eq!(lock.repos[0].source, None);
         assert_eq!(lock.repos[0].sha256, None);
         assert!(lock.repos[0].notes.is_empty());
+        assert_eq!(lock.version, 1);
+        assert_eq!(lock.repos[0].branch, None);
+        assert!(lock.repos[0].installed_sha256.is_empty());
+        assert_eq!(lock.repos[0].etag, None);
     }
 
     #[test]
@@ -1656,5 +1760,141 @@ mod tests {
         for root in ws.skill_dirs() {
             assert_eq!(fs::read(root.join("plain/SKILL.md")).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn unchanged_path_sources_are_not_copied_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let folder = tmp.path().join("bundle");
+        skill(&folder.join("steady"), "steady");
+        let archive = tmp.path().join("packed.zip");
+        zip_file(&archive, &[("packed/SKILL.md", "---\nname: packed\n---\n")]);
+        add(&ws, folder.to_str().unwrap()).unwrap();
+        add(&ws, archive.to_str().unwrap()).unwrap();
+        // Finder leaves this behind when someone opens the folder; it is not a change.
+        fs::write(folder.join("steady/.DS_Store"), "view settings").unwrap();
+        let lock = fs::read(ws.root.join(LOCK_FILE)).unwrap();
+        let reports = update(&ws, None).unwrap();
+        assert_eq!(reports.len(), 2);
+        assert!(
+            reports
+                .iter()
+                .all(|r| !r.updated && r.skipped.is_none() && r.error.is_none()),
+            "{reports:?}"
+        );
+        // Adding a source again rewrites the lock with a new install time.
+        assert_eq!(fs::read(ws.root.join(LOCK_FILE)).unwrap(), lock);
+        for root in ws.skill_dirs() {
+            assert!(!root.join("steady/.DS_Store").exists());
+        }
+    }
+
+    #[test]
+    fn update_keeps_a_skill_edited_on_this_computer_and_updates_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let edited = tmp.path().join("edited");
+        let plain = tmp.path().join("plain");
+        skill(&edited, "edited");
+        skill(&plain, "plain");
+        add(&ws, edited.to_str().unwrap()).unwrap();
+        add(&ws, plain.to_str().unwrap()).unwrap();
+        let mine = ws.skill_dirs()[1].join("edited/SKILL.md");
+        fs::write(&mine, "---\nname: edited\n---\nMy own steps\n").unwrap();
+        let before: Vec<Vec<u8>> = ws
+            .skill_dirs()
+            .iter()
+            .map(|root| fs::read(root.join("edited/SKILL.md")).unwrap())
+            .collect();
+        for source in [&edited, &plain] {
+            fs::write(source.join("extra.txt"), "new").unwrap();
+        }
+        let reports = update(&ws, None).unwrap();
+        let report = |name: &str| {
+            reports
+                .iter()
+                .find(|r| r.repo == format!("local/{name}"))
+                .unwrap()
+        };
+        assert_eq!(
+            report("edited").skipped.as_deref(),
+            Some(
+                "edited changed on this computer; kept. Remove it and add it again to take the new version."
+            )
+        );
+        assert!(!report("edited").updated && report("plain").updated);
+        for (root, bytes) in ws.skill_dirs().iter().zip(&before) {
+            assert_eq!(&fs::read(root.join("edited/SKILL.md")).unwrap(), bytes);
+            assert!(!root.join("edited/extra.txt").exists());
+            assert!(root.join("plain/extra.txt").is_file());
+        }
+        // Removing it and adding it again takes the new version.
+        remove(&ws, "edited").unwrap();
+        add(&ws, edited.to_str().unwrap()).unwrap();
+        for root in ws.skill_dirs() {
+            assert!(root.join("edited/extra.txt").is_file());
+        }
+    }
+
+    #[test]
+    fn check_warns_about_capabilities_a_pack_does_not_declare() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let source = tmp.path().join("pixel");
+        skill(&source, "pixel");
+        let pack = |requires: &str| {
+            format!(
+                "schema = 2\n[pack]\nrequires = {requires}\n[transitions]\nkind = \"pixelate\"\nduration = 0.4\n[sound]\ncut = \"kit:coin\"\n"
+            )
+        };
+        fs::write(source.join(LOOK_FILE), pack(r#"["fx.blur"]"#)).unwrap();
+        add(&ws, source.to_str().unwrap()).unwrap();
+        let notes = check(&ws, "pixel").unwrap().notes;
+        assert!(
+            notes.iter().any(|note| note
+                == "Not listed in [pack] requires: transition.pixelate, kit.coin. An older VeeCut would fail to read this style instead of asking for an update; set requires = [\"fx.blur\", \"transition.pixelate\", \"kit.coin\"]"),
+            "{notes:#?}"
+        );
+        fs::write(
+            ws.skill_dirs()[0].join("pixel").join(LOOK_FILE),
+            pack(r#"["transition.pixelate", "kit.coin"]"#),
+        )
+        .unwrap();
+        assert!(
+            !check(&ws, "pixel")
+                .unwrap()
+                .notes
+                .iter()
+                .any(|note| note.contains("requires"))
+        );
+    }
+
+    #[test]
+    fn new_skill_writes_requires_from_what_the_look_uses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let look: LookPack = toml::from_str(
+            "schema = 2\n[clips.grade]\nlook = \"soft_mono\"\n[transitions]\nkind = \"whip\"\nduration = 0.2\n[text.marker]\nfont = \"Inter\"\n[sound]\ncut = \"kit:coin\"\n",
+        )
+        .unwrap();
+        let dir = new_skill(&ws, "mine", "Mine", Some(look)).unwrap();
+        let written = crate::look::load(&dir).unwrap();
+        assert_eq!(
+            written.pack.map(|pack| pack.requires).unwrap_or_default(),
+            [
+                "text.marker",
+                "grade.soft_mono",
+                "transition.whip",
+                "kit.coin"
+            ]
+        );
+        assert!(
+            !check(&ws, "mine")
+                .unwrap()
+                .notes
+                .iter()
+                .any(|note| note.contains("requires"))
+        );
     }
 }

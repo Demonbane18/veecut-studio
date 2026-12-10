@@ -9,6 +9,7 @@ author = "VeeCut"
 license = "MIT"
 genre = "podcast"
 tags = ["clean", "lowercase", "premium"]
+requires = ["text.marker", "transition.focus"]
 credits = "Style numbers from Final Phase's free Skylight skill (MIT, copyright 2026 Final Phase)."
 
 [captions]

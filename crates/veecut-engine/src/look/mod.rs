@@ -320,8 +320,9 @@ pub fn apply(
     Ok(n)
 }
 
-/// The project's look, reversed into a pack. No font or sound refs (those files may not live in
-/// a skill folder). Motion is the nearest Hold / Push / Glide, taken from the first visual clip.
+/// The project's look, reversed into a pack that declares the capabilities it uses. No font or
+/// sound refs (those files may not live in a skill folder). Motion is the nearest Hold / Push /
+/// Glide, taken from the first visual clip.
 pub fn capture(project: &Project) -> LookPack {
     let mut text = BTreeMap::new();
     for track in &project.tracks {
@@ -340,7 +341,7 @@ pub fn capture(project: &Project) -> LookPack {
             takes_clip_look(project, Path::new(""), track, clip).then_some(clip)
         })
     });
-    LookPack {
+    let mut pack = LookPack {
         schema: 2,
         kinds: Vec::new(),
         aspect: None,
@@ -378,7 +379,9 @@ pub fn capture(project: &Project) -> LookPack {
         sound: None,
         fonts: Vec::new(),
         ..LookPack::default()
-    }
+    };
+    pack.declare_capabilities();
+    pack
 }
 
 fn caption_patch(style: &crate::project::CaptionStyle) -> CaptionPatch {
@@ -662,7 +665,7 @@ mod tests {
         assert!(err.contains("unknown") || err.contains("nope"), "{err}");
 
         write_pack(&skill, "schema = 1\n[look]\nnope = 1\n");
-        let err = load(&skill).unwrap_err().to_string();
+        let err = format!("{:#}", load(&skill).unwrap_err());
         assert!(err.contains("unknown look field"), "{err}");
 
         write_pack(&skill, "schema = 1\nfonts = [\"../secret.ttf\"]\n");
@@ -1161,6 +1164,18 @@ text = "HP"
                     .as_ref()
                     .is_none_or(|m| m.missing_capabilities().is_empty())
             );
+            // Each build ships its own copy of the built-in packs, so they declare all they use.
+            // The add-ons in `looks/` are downloaded by every released VeeCut, and the older
+            // ones do not know the newer capability names: their lists grow only after a
+            // release that knows them.
+            if schema == 2 && dir.starts_with(engine.join("skill/looks")) {
+                assert_eq!(
+                    pack.undeclared_capabilities(),
+                    Vec::<&str>::new(),
+                    "{}",
+                    dir.display()
+                );
+            }
             let mut project = synthetic_speech();
             register_pack_media(&mut project, &dir);
             for (i, k) in kit.iter().enumerate() {
@@ -1243,6 +1258,215 @@ text = "HP"
         assert_eq!(
             load(tmp.path()).unwrap_err().to_string(),
             "This style needs a newer VeeCut (missing: fx.future)"
+        );
+    }
+
+    #[test]
+    fn capability_table_covers_every_effect_transition_and_native_device() {
+        let has = |cap: String| assert!(CAPS.contains(&cap.as_str()), "CAPS lacks {cap}");
+        let slug = |value: Value| value.as_str().unwrap().to_owned();
+        for fx in crate::project::Fx::ALL {
+            has(format!("fx.{}", slug(json!(fx))));
+        }
+        for kind in TransitionKind::ALL {
+            has(format!("transition.{}", slug(json!(kind))));
+        }
+        // Presets and grade looks from before look packs need none; every later one does.
+        let older = [
+            TextPreset::Hook,
+            TextPreset::Title,
+            TextPreset::Card,
+            TextPreset::LowerThird,
+            TextPreset::Callout,
+            TextPreset::Counter,
+            TextPreset::Label,
+            TextPreset::Quote,
+            TextPreset::List,
+            TextPreset::Kinetic,
+            TextPreset::Cta,
+            TextPreset::Keyword,
+            TextPreset::Chapter,
+            TextPreset::Shock,
+            TextPreset::BlackCard,
+            TextPreset::Mega,
+        ];
+        for preset in TextPreset::ALL.iter().filter(|p| !older.contains(p)) {
+            has(match preset {
+                TextPreset::Plain => "plain_text".into(),
+                _ => format!("text.{}", slug(json!(preset))),
+            });
+        }
+        let older = [
+            TreatLook::Natural,
+            TreatLook::Teal,
+            TreatLook::Mono,
+            TreatLook::Warm,
+            TreatLook::Cold,
+            TreatLook::Invert,
+        ];
+        for look in TreatLook::ALL.iter().filter(|l| !older.contains(l)) {
+            has(format!("grade.{}", slug(json!(look))));
+        }
+    }
+
+    #[test]
+    fn every_capability_is_derived_from_what_the_pack_uses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut text = String::from(
+            r##"schema = 2
+[pack]
+name = "Every capability"
+[slots.pictures]
+kind = "images"
+[motions.rise]
+keys = [{ t = 0 }]
+[text.marker]
+font = "Inter"
+[[overlays]]
+preset = "meter"
+text = "HP"
+[clips.grade]
+look = "soft_mono"
+pixelate = 0.012
+[transitions]
+kind = "pixelate"
+duration = 0.4
+[sound]
+text = "kit:coin"
+cut = "kit:blip"
+music = "kit:chiptune"
+[templates.beat]
+span = 0.5
+sound = { ref = ["kit:tonal_pop", "kit:shimmer", "kit:forest_night", "kit:heart_thud", "kit:breath_in", "kit:breath_out", "kit:twig_snap"] }
+[[templates.beat.layers]]
+type = "shape"
+kind = "rect"
+fill = "#000000"
+blend = "multiply"
+motion = "rise"
+effects = [
+    { fx = "blur" }, { fx = "grain" }, { fx = "tone" }, { fx = "shake" }, { fx = "flicker" },
+    { fx = "glow" }, { fx = "rgb_split" }, { fx = "scanlines" }, { fx = "sketch" }, { fx = "posterize" },
+]
+[[templates.beat.layers]]
+type = "adjust"
+[[templates.beat.layers]]
+type = "text"
+text = "{word}"
+"##,
+        );
+        for kind in [
+            "crossfade",
+            "dip",
+            "flash",
+            "negative",
+            "glitch",
+            "tiles",
+            "focus",
+            "whip",
+        ] {
+            text += &format!(
+                "[[templates.beat.layers]]\ntype = \"clip\"\nasset = \"{{pictures}}\"\ntransition = {{ kind = \"{kind}\", duration = 0.2 }}\n"
+            );
+        }
+        text += "[[triggers]]\non = \"keyword\"\nwords = \"content\"\nmin_word = 0.2\nevery = 2\nphase = 1\ntemplate = \"beat\"\n";
+        write_pack(tmp.path(), &text);
+        let mut pack = load(tmp.path()).unwrap();
+        assert_eq!(pack.capabilities(), CAPS);
+        assert_eq!(pack.undeclared_capabilities(), CAPS);
+        pack.declare_capabilities();
+        let manifest = pack.pack.as_ref().unwrap();
+        assert_eq!(manifest.requires, CAPS);
+        assert_eq!(manifest.name.as_deref(), Some("Every capability"));
+        assert!(pack.undeclared_capabilities().is_empty());
+    }
+
+    #[test]
+    fn captured_packs_declare_the_native_devices_they_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill = tmp.path().join("look");
+        write_pack(
+            &skill,
+            r##"
+schema = 1
+[clips.grade]
+look = "soft_mono"
+pixelate = 0.012
+[transitions]
+kind = "pixelate"
+duration = 0.4
+[[overlays]]
+preset = "marker"
+text = "Evidence"
+[[overlays]]
+preset = "meter"
+text = "HP"
+"##,
+        );
+        let mut project = Project::new("test", VideoKind::Explainer, Canvas::vertical());
+        project
+            .assets
+            .push(asset("pic", AssetKind::Image, AssetRole::Image));
+        project.main_mut().items.push(clip("c1", "pic", 2.0));
+        project.main_mut().items.push(clip("c2", "pic", 2.0));
+        apply(&ws(tmp.path()), &mut project, tmp.path(), &skill).unwrap();
+        let captured = capture(&project);
+        assert_eq!(
+            captured.pack.as_ref().map(|pack| pack.requires.as_slice()),
+            Some(
+                &[
+                    "text.marker",
+                    "text.meter",
+                    "grade.soft_mono",
+                    "grade.pixelate",
+                    "transition.pixelate",
+                ]
+                .map(String::from)[..]
+            )
+        );
+        let saved = tmp.path().join("saved");
+        write_pack(&saved, &toml::to_string_pretty(&captured).unwrap());
+        assert!(load(&saved).unwrap().undeclared_capabilities().is_empty());
+    }
+
+    #[test]
+    fn names_this_veecut_does_not_know_ask_for_a_newer_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (body, name) in [
+            (
+                "[transitions]\nkind = \"sparkle\"\nduration = 0.4\n",
+                "sparkle",
+            ),
+            ("sparkle = 1\n", "sparkle"),
+            ("[text.sticker]\nfont = \"Inter\"\n", "sticker"),
+            ("[[overlays]]\npreset = \"sticker\"\n", "sticker"),
+            ("[look]\ngrain = 0.2\n", "grain"),
+            ("[sound]\ntext = \"kit:thunder\"\n", "thunder"),
+            (
+                "[templates.t]\nspan = 1.0\n[[templates.t.layers]]\ntype = \"text\"\ntext = \"hi\"\nglitter = 1\n[[triggers]]\non = \"start\"\ntemplate = \"t\"\n",
+                "glitter",
+            ),
+            (
+                "[templates.t]\nspan = 1.0\n[[templates.t.layers]]\ntype = \"text\"\ntext = \"hi\"\npreset = \"sticker\"\n[[triggers]]\non = \"start\"\ntemplate = \"t\"\n",
+                "sticker",
+            ),
+        ] {
+            write_pack(tmp.path(), &format!("schema = 2\n{body}"));
+            let err = load(tmp.path()).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("uses {name:?}")) && err.contains("may need a newer VeeCut"),
+                "{err}"
+            );
+        }
+        // Other mistakes keep their own message.
+        write_pack(
+            tmp.path(),
+            "schema = 2\n[transitions]\nkind = \"dip\"\nduration = -1.0\n",
+        );
+        let err = load(tmp.path()).unwrap_err().to_string();
+        assert!(
+            err.contains("positive number of seconds") && !err.contains("newer VeeCut"),
+            "{err}"
         );
     }
 

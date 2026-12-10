@@ -9,6 +9,7 @@ author = "VeeCut"
 license = "MIT"
 genre = "editorial"
 tags = ["paper", "monochrome"]
+requires = ["text.marker", "grade.soft_mono", "transition.whip"]
 
 [captions]
 mode = "reveal"

@@ -137,7 +137,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Init { dir } => init(dir.as_deref()),
         Command::Doctor => doctor(ws),
-        Command::Connect(args) => connect_cmd::connect(args, cli.json),
+        Command::Connect(args) => connect_cmd::connect(args, cli.json, ws),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),
         Command::Edit(args) => Ctx::open(ws).and_then(|c| c.edit(args, &mut progress)),
         Command::Status(args) => open_project().and_then(|c| c.status(args)),
@@ -174,24 +174,53 @@ fn main() -> ExitCode {
         Command::Studio(args) => open_project().and_then(|c| c.studio(args)),
         Command::Fonts => fonts(),
     };
-    match result {
-        Ok(out) => {
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&out.json).unwrap_or_default()
-                );
+    print_result(
+        &result,
+        cli.json,
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+    )
+}
+
+/// A downstream command may stop reading once it has enough output.
+fn print_result(
+    result: &anyhow::Result<Out>,
+    json: bool,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> ExitCode {
+    let (written, status) = match result {
+        Ok(out) => (
+            if json {
+                writeln!(stdout, "{:#}", out.json)
             } else if !out.text.is_empty() {
-                println!("{}", out.text.trim_end());
-            }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            if cli.json {
-                println!("{}", serde_json::json!({ "error": format!("{e:#}") }));
+                writeln!(stdout, "{}", out.text.trim_end())
             } else {
-                eprintln!("error: {e:#}");
-            }
+                Ok(())
+            },
+            ExitCode::SUCCESS,
+        ),
+        Err(error) => (
+            if json {
+                writeln!(
+                    stdout,
+                    "{}",
+                    serde_json::json!({ "error": format!("{error:#}") })
+                )
+            } else {
+                writeln!(stderr, "error: {error:#}")
+            },
+            ExitCode::FAILURE,
+        ),
+    };
+    match written
+        .and_then(|()| stdout.flush())
+        .and_then(|()| stderr.flush())
+    {
+        Ok(()) => status,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(stderr, "error: writing command output: {error}");
             ExitCode::FAILURE
         }
     }
@@ -200,6 +229,32 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn render_results_accept_a_closed_pipe_in_text_and_json() {
+        let Some((_temp, ctx, _)) = commands::tests::sample_project() else {
+            return;
+        };
+        let result = ctx.render(
+            RenderArgs {
+                range: Some("0-1".into()),
+                ..Default::default()
+            },
+            &mut |_| {},
+        );
+        assert!(result.is_ok(), "{}", result.as_ref().err().unwrap());
+        for json in [false, true] {
+            let (mut writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+            drop(reader);
+            let mut errors = Vec::new();
+            assert_eq!(
+                print_result(&result, json, &mut writer, &mut errors),
+                ExitCode::SUCCESS
+            );
+            assert!(errors.is_empty());
+        }
+    }
 
     #[test]
     fn cli_explainer_motion_is_optional_and_validated() {

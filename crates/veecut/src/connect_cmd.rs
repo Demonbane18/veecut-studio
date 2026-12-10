@@ -1,14 +1,15 @@
-//! `veecut connect`: whether each coding agent can run, and signing one in from this terminal.
-//! It never installs anything and opens no workspace, so a sign-in sees the user's own
-//! environment without a workspace `.env`.
+//! `veecut connect`: coding-agent readiness, workspace wiring and sign-in from this terminal.
+//! It never installs anything or loads the workspace `.env`.
 
 use std::io::IsTerminal;
+use std::path::Path;
 
 use anyhow::{Result, bail};
 use clap::Args;
 use serde_json::{Value, json};
 use veecut_engine::agent::{self, AgentKind, AgentStatus, Readiness};
 use veecut_engine::config::Config;
+use veecut_engine::workspace::{Workspace, harness};
 
 use crate::commands::{Out, agent_kind, agent_line, refuse_in_agent_run};
 
@@ -22,15 +23,21 @@ pub struct ConnectArgs {
 }
 
 /// `veecut connect [AGENT] [--login]`. With `json` (the global --json flag) it only reports.
-pub fn connect(args: ConnectArgs, json: bool) -> Result<Out> {
+pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Result<Out> {
     refuse_in_agent_run("connect", std::env::var_os(agent::AGENT_RUN_ENV).as_deref())?;
+    let start = workspace
+        .map(Path::to_path_buf)
+        .unwrap_or(std::env::current_dir()?);
+    let wiring = Workspace::open(&start)
+        .map(|ws| harness::check(&ws))
+        .unwrap_or_default();
     let Some(name) = args.agent.as_deref() else {
-        return Ok(report(&agent::detect()));
+        return Ok(report(&agent::detect(), &wiring));
     };
     let kind = agent_kind(name)?;
     let status = check(kind);
     if json {
-        return Ok(report(std::slice::from_ref(&status)));
+        return Ok(report(std::slice::from_ref(&status), &wiring));
     }
     let line = agent_line(&status);
     if status.command_override {
@@ -42,7 +49,7 @@ pub fn connect(args: ConnectArgs, json: bool) -> Result<Out> {
                 Config::path().display()
             );
         }
-        return done(&status, line);
+        return done(&status, line, &wiring);
     }
     match status.readiness {
         // Install hints pipe remote scripts into a shell; running one stays the user's call.
@@ -58,7 +65,7 @@ pub fn connect(args: ConnectArgs, json: bool) -> Result<Out> {
                 kind.check_covers(),
                 kind.name()
             );
-            return done(&status, text);
+            return done(&status, text, &wiring);
         }
     }
     let command = kind.sign_in_command();
@@ -77,7 +84,7 @@ pub fn connect(args: ConnectArgs, json: bool) -> Result<Out> {
         // sign-in that failed.
         bail!("`{command}` exited with {exit}.\n{text}");
     }
-    done(&after, text)
+    done(&after, text, &wiring)
 }
 
 /// One agent's readiness.
@@ -92,16 +99,25 @@ fn check(kind: AgentKind) -> AgentStatus {
 
 /// `text` as the result when the agent can run, else as the error, so the exit code says
 /// whether the agent is usable.
-fn done(status: &AgentStatus, text: String) -> Result<Out> {
+fn done(status: &AgentStatus, mut text: String, wiring: &[harness::Wiring]) -> Result<Out> {
+    if !wiring.is_empty() {
+        text.push('\n');
+        text.push_str(&harness::summary(wiring));
+    }
     if !status.can_run() {
         bail!("{text}");
     }
-    Ok(Out::new(text, Value::Null))
+    let mut out = report(std::slice::from_ref(status), wiring);
+    out.text = text;
+    Ok(out)
 }
 
-/// Each agent's readiness line, and the `{"agents": [...]}` document.
-fn report(statuses: &[AgentStatus]) -> Out {
+/// Each agent's readiness followed by the same wiring data in text and JSON.
+fn report(statuses: &[AgentStatus], wiring: &[harness::Wiring]) -> Out {
     let mut lines: Vec<String> = statuses.iter().map(agent_line).collect();
+    if !wiring.is_empty() {
+        lines.push(harness::summary(wiring));
+    }
     lines.push("Connect an agent: veecut connect <agent>".into());
     let agents: Vec<Value> = statuses
         .iter()
@@ -120,7 +136,10 @@ fn report(statuses: &[AgentStatus]) -> Out {
             })
         })
         .collect();
-    Out::new(lines.join("\n"), json!({ "agents": agents }))
+    Out::new(
+        lines.join("\n"),
+        json!({ "agents": agents, "wiring": (!wiring.is_empty()).then_some(wiring) }),
+    )
 }
 
 #[cfg(test)]
@@ -145,7 +164,7 @@ mod tests {
                 command_override: true,
             },
         ];
-        let out = report(&statuses);
+        let out = report(&statuses, &[]);
         assert_eq!(
             out.text,
             "signed out Claude Code: Signed out. Fix: claude auth login\n\
@@ -175,7 +194,25 @@ mod tests {
                     "install": null,
                     "command_override": true,
                 },
-            ]})
+            ], "wiring": null})
+        );
+    }
+
+    #[test]
+    fn report_includes_workspace_wiring_in_text_and_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let wiring = harness::check(&ws);
+        let out = report(&[], &wiring);
+        // The section is there: it is the only place the text names a wiring file.
+        assert!(out.text.contains(".mcp.json: current"));
+        assert_eq!(out.json["wiring"], serde_json::to_value(&wiring).unwrap());
+        assert!(
+            out.json["wiring"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| { row["file_present"] == true && row["state"] == "current" })
         );
     }
 }

@@ -132,14 +132,19 @@ impl Ctx {
 
     /// A path as given, or a name inside outbox/ or the workspace.
     fn render_file(&self, path: &Path) -> Result<PathBuf> {
-        for candidate in [
+        let candidates = [
             path.to_path_buf(),
             self.ws.outbox().join(path),
             self.ws.root.join(path),
-        ] {
-            if candidate.is_file() {
-                return Ok(std::path::absolute(candidate)?);
-            }
+        ];
+        if let Some(file) = candidates.iter().find(|candidate| candidate.is_file()) {
+            return Ok(std::path::absolute(file)?);
+        }
+        if let Some(folder) = candidates.iter().find(|candidate| candidate.is_dir()) {
+            bail!(
+                "{} is a folder; give a video file name to check",
+                folder.display()
+            );
         }
         bail!("{} not found (also looked in outbox/)", path.display())
     }

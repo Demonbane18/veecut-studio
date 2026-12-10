@@ -28,7 +28,7 @@ use veecut_engine::skills;
 use veecut_engine::style::{self, Format, Style};
 use veecut_engine::transcript::Transcript;
 use veecut_engine::workspace::{Conflict, ReadOnly, Workspace};
-use veecut_engine::{captions, look, media, qa, transcribe};
+use veecut_engine::{captions, fsutil, look, media, qa, transcribe};
 
 /// A command's result.
 pub struct Out {
@@ -184,9 +184,9 @@ pub struct RenderArgs {
     #[arg(long)]
     pub aspect: Option<String>,
     /// Part of the timeline in seconds, like 0-5.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub range: Option<String>,
-    /// Output file; default outbox/. Never inside inbox/; MCP keeps it inside the workspace.
+    /// Output .mp4, .mov or .mkv file; default outbox/. Protected workspace files cannot be replaced.
     #[arg(long)]
     pub out: Option<PathBuf>,
     #[command(flatten)]
@@ -198,9 +198,9 @@ pub struct RenderArgs {
 #[serde(default)]
 pub struct FrameArgs {
     /// Timeline time in seconds. Default: 0.
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
     pub at: f64,
-    /// Width in pixels (default 540).
+    /// Preferred width in pixels (default 540); previews fit within 3840 pixels on either side.
     #[arg(long)]
     pub width: Option<u32>,
     /// Check PNG destination; default project .cache. inbox/ and outbox/ are protected; MCP keeps
@@ -216,7 +216,7 @@ pub struct FrameArgs {
 #[serde(default)]
 pub struct FramesArgs {
     /// Seconds between frames. Default: about 12 frames across the edit.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub every: Option<f64>,
     /// Check PNG destination; default project .cache. inbox/ and outbox/ are protected; MCP keeps
     /// it inside the workspace.
@@ -246,7 +246,7 @@ pub struct NoteArgs {
     /// The note, in the user's words.
     pub note: String,
     /// Timeline time the note is about.
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub at: Option<f64>,
     /// Also save it as a lasting rule in my-rules.md.
     #[arg(long)]
@@ -465,7 +465,10 @@ pub(crate) fn rel(ws: &Workspace, path: &Path) -> String {
 /// lands; parts that do not exist yet stay as given.
 pub(crate) fn resolved(path: &Path) -> Result<PathBuf> {
     let mut out = PathBuf::new();
-    for part in std::path::absolute(path)?.components() {
+    for part in std::path::absolute(path)
+        .with_context(|| format!("resolving {}", path.display()))?
+        .components()
+    {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
@@ -476,9 +479,19 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf> {
             Component::Normal(_) => {
                 out.push(part);
                 match std::fs::symlink_metadata(&out) {
-                    Ok(_) => out = out.canonicalize()?,
+                    Ok(_) => {
+                        out = out.canonicalize().with_context(|| {
+                            format!(
+                                "resolving {}; check that the path and any linked target exist and are readable",
+                                out.display()
+                            )
+                        })?;
+                    }
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("checking path {}", out.display()));
+                    }
                 }
             }
         }
@@ -486,24 +499,18 @@ pub(crate) fn resolved(path: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
-fn frame_output_path(ws: &Workspace, path: &Path) -> Result<PathBuf> {
-    let out = resolved(path)?;
-    for protected in [ws.inbox(), ws.outbox()] {
-        if out.starts_with(resolved(&protected)?) {
-            bail!(
-                "check frames cannot be saved in inbox/ or outbox/; omit --out to use the project's .cache"
-            );
-        }
-    }
-    Ok(out)
+/// All command outputs pass the workspace guard, including automatically chosen destinations.
+fn output_path(ws: &Workspace, path: &Path) -> Result<PathBuf> {
+    ws.check_output(path)?;
+    resolved(path).with_context(|| format!("resolving output {}", path.display()))
 }
 
-/// The original recordings in inbox/ are never changed, so no render lands there.
-fn render_output_path(ws: &Workspace, path: &Path) -> Result<PathBuf> {
-    let out = resolved(path)?;
-    if out.starts_with(resolved(&ws.inbox())?) {
+fn frame_output_path(ws: &Workspace, path: &Path) -> Result<PathBuf> {
+    let out = output_path(ws, path)?;
+    if out.starts_with(resolved(&ws.outbox())?) {
         bail!(
-            "renders cannot be saved in inbox/, where the original recordings stay unchanged; omit --out to render into outbox/"
+            "check frames cannot be saved in outbox/ ({}); omit --out to use the project's .cache",
+            path.display()
         );
     }
     Ok(out)
@@ -586,8 +593,21 @@ pub(crate) fn project_error(error: anyhow::Error) -> anyhow::Error {
         )
     } else if let Some(read_only) = error.downcast_ref::<ReadOnly>() {
         anyhow!(
-            "This project was saved by a newer VeeCut (it uses {}). Update VeeCut to change it.",
+            "Project {} was saved by a newer VeeCut (it uses {}). Update VeeCut to change it.",
+            read_only.path.display(),
             read_only.field
+        )
+    } else {
+        error
+    }
+}
+
+fn project_load_error(error: anyhow::Error, arg: &ProjectArg) -> anyhow::Error {
+    let error = project_error(error);
+    if arg.project.is_none() {
+        // The cause that follows names the file.
+        error.context(
+            "The most recently changed project cannot be read (run `veecut undo` to go back to the version before its last change, or use `-p NAME` to pick another project)",
         )
     } else {
         error
@@ -672,6 +692,29 @@ pub(crate) fn media_ops(base: &Project, next: &Project) -> Vec<Op> {
     list
 }
 
+/// The model has validated the canvas; previews still need a bounded allocation at extreme aspects.
+fn preview_size(canvas: &Canvas, width: u32) -> Result<(u32, u32)> {
+    if width == 0 {
+        bail!("frame width must be greater than 0; omit --width to use 540 pixels");
+    }
+    let scale =
+        (width.clamp(64, 3840) as f64 / canvas.width as f64).min(3840.0 / canvas.height as f64);
+    Ok((
+        (canvas.width as f64 * scale).round().max(1.0) as u32,
+        (canvas.height as f64 * scale).round().max(1.0) as u32,
+    ))
+}
+
+/// Timeline positions share one boundary across CLI and MCP commands.
+fn timeline_time(t: f64, length: f64) -> Result<f64> {
+    if !t.is_finite() || t < 0.0 || t > length {
+        bail!(
+            "invalid time {t}; the project is {length:.3} s long. Choose a finite time from 0 to {length:.3} s."
+        );
+    }
+    Ok(t)
+}
+
 fn time(t: f64) -> String {
     let t = t.max(0.0);
     format!("{}:{:04.1}", (t / 60.0) as u64, t % 60.0)
@@ -724,14 +767,18 @@ impl Ctx {
 
     pub fn project(&self, arg: &ProjectArg) -> Result<(PathBuf, Project)> {
         let dir = self.ws.resolve_project(arg.project.as_deref())?;
-        let project = Project::load(&dir.join(PROJECT_FILE))?;
+        let project = Project::load(&dir.join(PROJECT_FILE))
+            .map_err(|error| project_load_error(error, arg))?;
         Ok((dir, project))
     }
 
     /// Rejects a newer format before a command starts downloads or rendering.
     pub(crate) fn writable_project(&self, arg: &ProjectArg) -> Result<(PathBuf, Project)> {
         let dir = self.ws.resolve_project(arg.project.as_deref())?;
-        let loaded = self.ws.load_project(&dir).map_err(project_error)?;
+        let loaded = self
+            .ws
+            .load_project(&dir)
+            .map_err(|error| project_load_error(error, arg))?;
         if let Access::ReadOnly { field } = loaded.access {
             return Err(project_error(
                 ReadOnly {
@@ -792,7 +839,11 @@ impl Ctx {
         req.voice = args.voice.as_deref().map(|f| self.input(f)).transpose()?;
         req.motion = args.motion;
         req.copy = match args.copy {
-            Some(c) if Path::new(&c).is_file() => Some(std::fs::read_to_string(&c)?),
+            Some(c) if Path::new(&c).is_file() => {
+                Some(std::fs::read_to_string(&c).with_context(|| {
+                    format!("reading copy text {c}; it must be a UTF-8 text file")
+                })?)
+            }
             // A shell passes "Line one\nLine two" with a literal backslash-n.
             Some(c) if !c.contains('\n') => Some(c.replace("\\n", "\n")),
             other => other,
@@ -1093,6 +1144,9 @@ impl Ctx {
     /// Applies ops given as JSON text; MCP calls this directly, so it never reads files or stdin.
     pub(crate) fn apply_ops(&self, input: &str, project: &ProjectArg) -> Result<Out> {
         let list = ops::parse_ops(input)?;
+        if list.is_empty() {
+            bail!("no operations were given; `veecut schema` shows the available operations");
+        }
         let layout_changed = list.iter().any(|op| match op {
             Op::Set { path, .. } => {
                 ["/captions", "/canvas", "/tracks", "/faces"]
@@ -1108,20 +1162,32 @@ impl Ctx {
             _ => true,
         });
         let dir = self.ws.resolve_project(project.project.as_deref())?;
-        let (done, duration, layout_project) = self
+        let (done, duration, changed, layout_project) = self
             .ws
             .edit_project(&dir, |p| {
-                let before = p.sources.clone();
-                let files = if before.is_empty() {
+                let before = p.clone();
+                let files = if before.sources.is_empty() {
                     Vec::new()
                 } else {
                     asset_files(&dir, p)?
                 };
                 let done = ops::apply_all(p, &list)?;
-                check_rights(&dir, &before, &files, &list, p)?;
-                Ok((done, p.duration(), layout_changed.then(|| p.clone())))
+                check_rights(&dir, &before.sources, &files, &list, p)?;
+                let changed = *p != before;
+                Ok((
+                    done,
+                    p.duration(),
+                    changed,
+                    (changed && layout_changed).then(|| p.clone()),
+                ))
             })
             .map_err(project_error)?;
+        if !changed {
+            return Ok(Out::new(
+                "Nothing changed.",
+                json!({ "applied": [], "duration": duration, "changed": false, "caption_layout": null }),
+            ));
+        }
         let mut text = String::new();
         for d in &done {
             let _ = writeln!(text, "- {}", d.summary);
@@ -1170,10 +1236,11 @@ impl Ctx {
         );
         Ok(Out::new(
             text,
-            json!({ "applied": done, "duration": duration, "caption_layout": layout }),
+            json!({ "applied": done, "duration": duration, "changed": true, "caption_layout": layout }),
         ))
     }
 
+    /// Recovery must resolve the folder without parsing the damaged current project.
     pub fn undo(&self, args: ProjectArg, redo: bool) -> Result<Out> {
         let dir = self.ws.resolve_project(args.project.as_deref())?;
         let p = if redo {
@@ -1353,14 +1420,22 @@ impl Ctx {
         };
         let mut opts = RenderOptions::for_canvas(&p.canvas, quality);
         if let Some(r) = &args.range {
-            let (a, b) = r.split_once('-').context("--range looks like 0-5")?;
+            let (a, b) = r
+                .match_indices('-')
+                .find_map(|(i, _)| {
+                    Some((
+                        r[..i].trim().parse::<f64>().ok()?,
+                        r[i + 1..].trim().parse::<f64>().ok()?,
+                    ))
+                })
+                .with_context(|| format!("invalid --range {r:?}; use START-END in seconds, like 0-5 (project length {:.3} s)", p.duration()))?;
             opts.range = Some((
-                a.trim().parse().context("--range start")?,
-                b.trim().parse().context("--range end")?,
+                timeline_time(a, p.duration())?,
+                timeline_time(b, p.duration())?,
             ));
         }
         let out = match args.out {
-            Some(o) => render_output_path(&self.ws, &o)?,
+            Some(o) => o,
             None if args.final_ => self.ws.outbox().join(format!("{slug}-final{suffix}.mp4")),
             None => {
                 let next = self.ws.next_draft_path(&slug);
@@ -1372,6 +1447,17 @@ impl Ctx {
                 next.with_file_name(format!("{stem}{suffix}.mp4"))
             }
         };
+        let out = output_path(&self.ws, &out)?;
+        if !out.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+            ["mp4", "mov", "mkv"]
+                .iter()
+                .any(|supported| ext.eq_ignore_ascii_case(supported))
+        }) {
+            bail!(
+                "cannot render to {}; choose a file name ending in .mp4, .mov or .mkv",
+                out.display()
+            );
+        }
         let mut last = -1.0;
         let report = render::export(&p, &dir, &out, &opts, &mut |pr| {
             if pr.total > 0.0 && pr.done - last >= pr.total / 10.0 {
@@ -1379,8 +1465,10 @@ impl Ctx {
                 progress(&format!("{} {:.0}%", pr.stage, 100.0 * pr.done / pr.total));
             }
             true
-        })?;
-        let check = qa::check(&out)?;
+        })
+        .with_context(|| format!("writing render {}", out.display()))?;
+        // Export measured the sound already; this decodes only the picture.
+        let check = qa::check_with(&out, report.loudness)?;
         let mut text = format!(
             "Rendered {} ({:.1} s, {}x{}) in {:.1} s.",
             rel(&self.ws, &out),
@@ -1400,22 +1488,22 @@ impl Ctx {
 
     pub fn frame(&self, args: FrameArgs) -> Result<Out> {
         let (dir, p) = self.project(&args.project)?;
+        timeline_time(args.at, p.duration())?;
+        let (width, height) = preview_size(&p.canvas, args.width.unwrap_or(540))?;
         let out = frame_output_path(
             &self.ws,
             &args
                 .out
                 .unwrap_or_else(|| dir.join(".cache").join(format!("frame-{:.2}.png", args.at))),
         )?;
-        let width = args.width.unwrap_or(540).clamp(64, 3840) & !1;
-        let height =
-            ((width as f64 * p.canvas.height as f64 / p.canvas.width as f64).round() as u32).max(2)
-                & !1;
         let pixmap = render::render_frame(&p, &dir, args.at, width, height)?;
         let png = pixmap.encode_png().context("encoding the frame")?;
         if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating output folder {}", parent.display()))?;
         }
-        std::fs::write(&out, &png)?;
+        fsutil::write_atomic(&out, &png)
+            .with_context(|| format!("writing frame {}; choose a writable file", out.display()))?;
         let mut graphics = Graphics::new();
         graphics.load_project_fonts(&p, &dir);
         let placement = graphics.caption_placement_at(&p, args.at);
@@ -1464,9 +1552,16 @@ impl Ctx {
         if length <= 0.0 {
             bail!("the project is empty");
         }
-        let every = args.every.unwrap_or((length / 12.0).max(0.5)).max(0.1);
+        let every = args.every.unwrap_or((length / 12.0).max(0.5));
+        if !every.is_finite() || every <= 0.0 {
+            bail!(
+                "invalid --every {every}; choose a finite interval greater than 0 (project length {length:.3} s)"
+            );
+        }
+        let every = every.max(0.1);
+        let first = if every >= length { 0.0 } else { every / 2.0 };
         let times: Vec<f64> = (0..36)
-            .map(|i| every / 2.0 + i as f64 * every)
+            .map(|i| first + i as f64 * every)
             .take_while(|t| *t < length)
             .collect();
         let vertical = p.canvas.height > p.canvas.width;
@@ -1475,7 +1570,7 @@ impl Ctx {
         } else {
             (320u32, 4usize)
         };
-        let h = ((w as f64 * p.canvas.height as f64 / p.canvas.width as f64).round() as u32) & !1;
+        let (w, h) = preview_size(&p.canvas, w)?;
         let rows = times.len().div_ceil(cols);
         let gap = 4u32;
         let mut sheet = image::RgbaImage::from_pixel(
@@ -1494,12 +1589,20 @@ impl Ctx {
             image::imageops::overlay(&mut sheet, &tile, x as i64, y as i64);
         }
         if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating output folder {}", parent.display()))?;
         }
+        let mut encoded = std::io::Cursor::new(Vec::new());
         sheet
-            .save(&out)
-            .with_context(|| format!("writing {}", out.display()))?;
-        let png = std::fs::read(&out)?;
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .context("encoding the contact sheet")?;
+        let png = encoded.into_inner();
+        fsutil::write_atomic(&out, &png).with_context(|| {
+            format!(
+                "writing contact sheet {}; choose a writable file",
+                out.display()
+            )
+        })?;
         let legend: Vec<String> = times.iter().map(|t| time(*t)).collect();
         let mut o = Out::new(
             format!(
@@ -1551,6 +1654,7 @@ impl Ctx {
         let dir = self.ws.resolve_project(args.project.project.as_deref())?;
         self.ws
             .edit_project(&dir, |p| {
+                timeline_time(args.at.unwrap_or(0.0), p.duration())?;
                 ops::apply(
                     p,
                     &Op::AddMarker {
@@ -1792,7 +1896,7 @@ pub fn init(dir: Option<&Path>) -> Result<Out> {
     };
     let ws = Workspace::init(&dir)?;
     let text = format!(
-        "Workspace ready at {}\n  inbox/     put raw recordings here (never changed)\n  outbox/    drafts and finals\n  projects/  one folder per edit\n  my-style.toml, my-rules.md, my-sounds/\n  AGENTS.md, opencode.json and the veecut skill for your coding agent\nNext: put a video in inbox/ and run `veecut edit`, or open your agent here and say \"edit this\".",
+        "Workspace ready at {}\n  inbox/     put raw recordings here (never changed)\n  outbox/    drafts and finals\n  projects/  one folder per edit\n  my-style.toml, my-rules.md, my-sounds/\n  AGENTS.md, agent settings and the veecut skill, so your coding agent finds VeeCut (check with `veecut connect`)\nNext: put a video in inbox/ and run `veecut edit`, or open your agent here and say \"edit this\".",
         ws.root.display()
     );
     Ok(Out::new(text, json!({ "root": ws.root })))
@@ -1852,10 +1956,12 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
     let ws = workspace
         .map(Path::to_path_buf)
         .unwrap_or(std::env::current_dir()?);
+    let mut wiring = Vec::new();
     match Workspace::open(&ws) {
         Ok(w) => {
             config::load_dotenv(&w.root);
             check("workspace", true, w.root.display().to_string());
+            wiring = veecut_engine::workspace::harness::check(&w);
         }
         Err(_) => check(
             "workspace",
@@ -1894,8 +2000,14 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
             "readiness": status.readiness, "fix": status.fix, "command_override": status.command_override
         }));
     }
+    if !wiring.is_empty() {
+        lines.push(veecut_engine::workspace::harness::summary(&wiring));
+    }
     lines.push("Connect an agent: veecut connect <agent>".into());
-    Ok(Out::new(lines.join("\n"), json!({ "checks": checks })))
+    Ok(Out::new(
+        lines.join("\n"),
+        json!({ "checks": checks, "wiring": (!wiring.is_empty()).then_some(&wiring) }),
+    ))
 }
 
 /// One agent's readiness as `veecut doctor` and `veecut connect` print it, e.g.
@@ -1928,6 +2040,12 @@ pub fn schema() -> Result<Out> {
 }
 
 pub fn qa(file: &Path) -> Result<Out> {
+    if file.is_dir() {
+        bail!(
+            "{} is a folder; give a video file name to check",
+            file.display()
+        );
+    }
     let r = qa::check(file)?;
     let mut text = format!(
         "{}: {:.2} s, {}x{} at {:.2} fps, audio {}",
@@ -2544,6 +2662,396 @@ pub(crate) mod tests {
         (temp, Ctx { ws }, dir)
     }
 
+    pub(crate) fn sample_project() -> Option<(tempfile::TempDir, Ctx, PathBuf)> {
+        if media::ffmpeg().is_err() {
+            return None;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(&temp.path().join("ws")).unwrap();
+        let sample = recipes::sample::install(&ws, &mut |_| {}).unwrap();
+        let source = ws.root.join("recording.mp4");
+        std::fs::copy(sample, &source).unwrap();
+        let request = EditRequest {
+            sources: vec![source],
+            render: false,
+            ..EditRequest::new(VideoKind::TalkingHeadShort)
+        };
+        let report = recipes::edit(&ws, &request, &mut |_| {}).unwrap();
+        Some((temp, Ctx { ws }, report.projects[0].clone()))
+    }
+
+    #[test]
+    fn damaged_default_project_reports_recovery_without_selecting_another_project() {
+        let Some((_temp, ctx, dir)) = sample_project() else {
+            return;
+        };
+        let file = dir.join(PROJECT_FILE);
+        let before = std::fs::read(&file).unwrap();
+        let older = ctx.ws.projects().join("older");
+        std::fs::create_dir(&older).unwrap();
+        let older_file = older.join(PROJECT_FILE);
+        std::fs::copy(&file, &older_file).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&older_file)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
+            .unwrap();
+        ctx.apply_ops(
+            r#"{"op":"add_marker","at":1,"note":"recover newest"}"#,
+            &ProjectArg {
+                project: Some(file.display().to_string()),
+            },
+        )
+        .unwrap();
+        std::fs::write(&file, b"{").unwrap();
+        let error = ctx.status(ProjectArg::default()).err().unwrap();
+        let error = format!("{error:#}");
+        for detail in [
+            file.display().to_string(),
+            "most recently changed project".into(),
+            "veecut undo".into(),
+            "-p NAME".into(),
+        ] {
+            assert!(error.contains(&detail), "{error}");
+        }
+        assert!(!error.contains(&older.display().to_string()), "{error}");
+        ctx.undo(ProjectArg::default(), false).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(std::fs::read(older_file).unwrap(), before);
+    }
+
+    #[test]
+    fn frame_sizes_are_positive_bounded_and_validated_before_rendering() {
+        let Some((_temp, ctx, dir)) = sample_project() else {
+            return;
+        };
+        let out = dir.join(".cache/zero-width.png");
+        let error = ctx
+            .frame(FrameArgs {
+                width: Some(0),
+                out: Some(out.clone()),
+                ..Default::default()
+            })
+            .err()
+            .expect("zero width was accepted");
+        assert!(error.to_string().contains("width"), "{error:#}");
+        assert!(!out.exists());
+        ctx.apply_ops(
+            r#"[{"op":"set","path":"/canvas/width","value":16},{"op":"set","path":"/canvas/height","value":8192}]"#,
+            &ProjectArg::default(),
+        )
+        .unwrap();
+        let frame = ctx.frame(FrameArgs::default()).unwrap();
+        let picture = image::load_from_memory(frame.png.as_ref().unwrap()).unwrap();
+        assert_eq!((picture.width(), picture.height()), (8, 3840));
+        let length = ctx.project(&ProjectArg::default()).unwrap().1.duration();
+        let sheet = ctx
+            .frames(FramesArgs {
+                every: Some(length + 1.0),
+                ..Default::default()
+            })
+            .unwrap();
+        let picture = image::load_from_memory(sheet.png.as_ref().unwrap()).unwrap();
+        assert_eq!((picture.width(), picture.height()), (76, 3848));
+
+        let file = dir.join(PROJECT_FILE);
+        let mut damaged: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        damaged["canvas"]["width"] = json!(0);
+        std::fs::write(&file, serde_json::to_vec(&damaged).unwrap()).unwrap();
+        for result in [
+            ctx.frame(FrameArgs::default()),
+            ctx.frames(FramesArgs::default()),
+        ] {
+            let error = format!(
+                "{:#}",
+                result.err().expect("zero canvas width reached rendering")
+            );
+            assert!(error.contains("/canvas/width"), "{error}");
+        }
+    }
+
+    #[test]
+    fn file_errors_name_the_path_and_refuse_bad_render_outputs_before_work() {
+        let Some((_temp, ctx, dir)) = sample_project() else {
+            return;
+        };
+        let folder = dir.join("destination");
+        std::fs::create_dir(&folder).unwrap();
+        for result in [
+            ctx.frame(FrameArgs {
+                out: Some(folder.clone()),
+                ..Default::default()
+            }),
+            ctx.frames(FramesArgs {
+                out: Some(folder.clone()),
+                ..Default::default()
+            }),
+            ctx.render(
+                RenderArgs {
+                    out: Some(folder.clone()),
+                    ..Default::default()
+                },
+                &mut |_| panic!("a folder output reached the renderer"),
+            ),
+            qa(&folder),
+        ] {
+            let error = format!("{:#}", result.err().unwrap());
+            assert!(error.contains(&folder.display().to_string()), "{error}");
+            assert!(error.contains("folder"), "{error}");
+            assert!(error.contains("file name"), "{error}");
+        }
+        for name in ["draft.txt", "draft.webm", "draft"] {
+            let path = dir.join(name);
+            let error = ctx
+                .render(
+                    RenderArgs {
+                        out: Some(path.clone()),
+                        ..Default::default()
+                    },
+                    &mut |_| panic!("an unsupported extension reached the renderer"),
+                )
+                .err()
+                .unwrap();
+            let error = format!("{error:#}");
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(
+                error.contains(".mp4") && error.contains(".mov") && error.contains(".mkv"),
+                "{error}"
+            );
+            assert!(!path.exists());
+        }
+        let locked = folder.join("locked.png");
+        std::fs::write(&locked, b"keep this file").unwrap();
+        let original = std::fs::metadata(&locked).unwrap().permissions();
+        let mut permissions = original.clone();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&locked, permissions).unwrap();
+        let result = ctx.frame(FrameArgs {
+            width: Some(64),
+            out: Some(locked.clone()),
+            ..Default::default()
+        });
+        std::fs::set_permissions(&locked, original).unwrap();
+        let error = format!("{:#}", result.err().unwrap());
+        assert!(error.contains(&locked.display().to_string()), "{error}");
+        assert_eq!(std::fs::read(&locked).unwrap(), b"keep this file");
+    }
+
+    #[test]
+    fn command_times_are_bounded_and_long_intervals_show_the_first_frame() {
+        let Some((_temp, ctx, dir)) = sample_project() else {
+            return;
+        };
+        let length = ctx.project(&ProjectArg::default()).unwrap().1.duration();
+        let duration = format!("{length:.3}");
+        let output = dir.join(".cache/time.png");
+        for at in [
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            length + 1.0,
+        ] {
+            let result = ctx.frame(FrameArgs {
+                at,
+                out: Some(output.clone()),
+                ..Default::default()
+            });
+            let error = format!(
+                "{:#}",
+                result.err().expect("invalid frame time was accepted")
+            );
+            assert!(error.contains(&duration), "{error}");
+            let result = ctx.note(NoteArgs {
+                note: "outside timeline".into(),
+                at: Some(at),
+                ..Default::default()
+            });
+            let error = format!(
+                "{:#}",
+                result.err().expect("invalid note time was accepted")
+            );
+            assert!(error.contains(&duration), "{error}");
+        }
+        for every in [-1.0, 0.0, f64::NAN, f64::INFINITY] {
+            let result = ctx.frames(FramesArgs {
+                every: Some(every),
+                out: Some(output.clone()),
+                ..Default::default()
+            });
+            let error = format!("{:#}", result.err().expect("invalid interval was accepted"));
+            assert!(error.contains(&duration), "{error}");
+        }
+        for range in [
+            "-1-1".into(),
+            "0-nan".into(),
+            "0-inf".into(),
+            format!("0-{}", length + 1.0),
+        ] {
+            let result = ctx.render(
+                RenderArgs {
+                    range: Some(range),
+                    ..Default::default()
+                },
+                &mut |_| panic!("invalid range reached the renderer"),
+            );
+            let error = format!(
+                "{:#}",
+                result.err().expect("invalid render time was accepted")
+            );
+            assert!(error.contains(&duration), "{error}");
+        }
+        assert!(!output.exists());
+        let out = ctx
+            .frames(FramesArgs {
+                every: Some(length + 1.0),
+                out: Some(output),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(out.json["times"], json!([0.0]));
+        let picture = image::load_from_memory(out.png.as_ref().unwrap()).unwrap();
+        assert!(picture.height() > 4);
+    }
+
+    #[test]
+    fn empty_ops_are_errors_and_no_op_batches_leave_no_history() {
+        let Some((_temp, ctx, dir)) = sample_project() else {
+            return;
+        };
+        let file = dir.join(PROJECT_FILE);
+        let before = std::fs::read(&file).unwrap();
+        let history = || {
+            std::fs::read_dir(dir.join(".history"))
+                .map(|entries| entries.count())
+                .unwrap_or(0)
+        };
+        let steps = history();
+        let project = ProjectArg::default();
+        for input in ["[]", "", " \n\t"] {
+            let error = ctx.apply_ops(input, &project).err().unwrap().to_string();
+            assert!(error.contains("no operations"), "{error}");
+        }
+        let loaded = Project::load(&file).unwrap();
+        let error = ctx
+            .apply_ops(r#"{"op":"cut_range","from":100,"to":200}"#, &project)
+            .err()
+            .unwrap();
+        assert!(
+            format!("{error:#}").contains(&format!("{:.3}", loaded.duration())),
+            "{error:#}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(history(), steps);
+        let name = loaded.name;
+        for input in [
+            json!({"op": "set", "path": "/name", "value": name}),
+            json!([
+                {"op": "set", "path": "/name", "value": "temporary name"},
+                {"op": "set", "path": "/name", "value": name}
+            ]),
+        ] {
+            let out = ctx.apply_ops(&input.to_string(), &project).unwrap();
+            assert_eq!(out.text, "Nothing changed.");
+            assert_eq!(out.json["changed"], false);
+            assert_eq!(out.json["applied"], json!([]));
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+            assert_eq!(history(), steps);
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_restore_snapshots_when_current_project_is_damaged() {
+        let Some((_temp, ctx, dir)) = sample_project() else {
+            return;
+        };
+        let file = dir.join(PROJECT_FILE);
+        for project in [
+            ProjectArg::default(),
+            ProjectArg {
+                project: Some(file.display().to_string()),
+            },
+        ] {
+            let before = std::fs::read(&file).unwrap();
+            let marker = r#"{"op":"add_marker","at":1,"note":"recover me"}"#;
+            ctx.apply_ops(marker, &project).unwrap();
+            std::fs::write(&file, b"{").unwrap();
+            ctx.undo(project.clone(), false).unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+
+            ctx.apply_ops(marker, &project).unwrap();
+            let changed = std::fs::read(&file).unwrap();
+            ctx.undo(project.clone(), false).unwrap();
+            std::fs::write(&file, b"{").unwrap();
+            ctx.undo(project, true).unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), changed);
+        }
+    }
+
+    #[test]
+    fn output_commands_preserve_projects_style_and_source_files() {
+        let Some((_temp, ctx, dir)) = sample_project() else {
+            return;
+        };
+        for path in [
+            dir.join(PROJECT_FILE),
+            ctx.ws.root.join("my-style.toml"),
+            ctx.ws.root.join("recording.mp4"),
+        ] {
+            let before = std::fs::read(&path).unwrap();
+            let frame = ctx.frame(FrameArgs {
+                out: Some(path.clone()),
+                ..Default::default()
+            });
+            let frames = ctx.frames(FramesArgs {
+                out: Some(path.clone()),
+                ..Default::default()
+            });
+            let mut rendered = false;
+            let render = ctx.render(
+                RenderArgs {
+                    out: Some(path.clone()),
+                    range: Some("0-1".into()),
+                    ..Default::default()
+                },
+                &mut |_| rendered = true,
+            );
+            for result in [frame, frames, render] {
+                let error = format!("{:#}", result.err().expect("protected output was accepted"));
+                assert!(error.contains(&path.display().to_string()), "{error}");
+            }
+            assert!(!rendered, "protected output reached the renderer");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        let cache = dir.join(".cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let file = dir.join(PROJECT_FILE);
+        if symlink(&file, &cache.join("frame-0.00.png")) {
+            assert!(ctx.frame(FrameArgs::default()).is_err());
+        }
+        if symlink(&file, &cache.join("frames.png")) {
+            assert!(ctx.frames(FramesArgs::default()).is_err());
+        }
+        let final_path = ctx.ws.outbox().join(format!(
+            "{}-final.mp4",
+            dir.file_name().unwrap().to_string_lossy()
+        ));
+        if symlink(&file, &final_path) {
+            assert!(
+                ctx.render(
+                    RenderArgs {
+                        final_: true,
+                        range: Some("0-1".into()),
+                        ..Default::default()
+                    },
+                    &mut |_| panic!("protected default output reached the renderer"),
+                )
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn transcript_reports_both_sentence_edges_at_millisecond_precision() {
         let (_temp, ctx, _) = speech_project();
@@ -2745,10 +3253,7 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             let error = ctx.render(args, &mut |_: &str| {}).err().unwrap();
-            assert!(
-                format!("{error:#}").contains("cannot be saved in inbox/"),
-                "{error:#}"
-            );
+            assert!(format!("{error:#}").contains("inbox"), "{error:#}");
         }
         assert_eq!(std::fs::read(&source).unwrap(), b"original");
     }

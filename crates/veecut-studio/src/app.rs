@@ -58,7 +58,7 @@ mod welcome;
 use bars::{Notices, StatusKind};
 use document::{Document, mtime};
 use export::Export;
-use welcome::{AutoEdit, AutoMessage, ProjectCard, Thumbnail, project_cards};
+use welcome::{AutoEdit, ProjectCard, Thumbnail, project_cards};
 
 // Unpinned review records stay off the timeline and survive ripple cuts.
 pub(crate) const AUTO_REVIEW_AT: f64 = -1.0;

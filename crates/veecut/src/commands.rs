@@ -2,8 +2,8 @@
 //! for people, JSON for agents, and a PNG when the command made a picture.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
@@ -429,6 +429,9 @@ pub struct AgentArgs {
     /// List the models and efforts known for the agent (all agents without --with), then stop.
     #[arg(long)]
     pub models: bool,
+    /// Run only this agent, even when config.toml lists agents to try next (`[agent] fallback`).
+    #[arg(long)]
+    pub no_fallback: bool,
 }
 
 fn kind_of(s: &str) -> Result<VideoKind> {
@@ -1481,10 +1484,13 @@ impl Ctx {
         ))
     }
 
-    pub fn agent(&self, args: AgentArgs) -> Result<Out> {
+    /// `json` is the global --json flag: replies and logs then go to stderr, so stdout holds
+    /// only the result document.
+    pub fn agent(&self, args: AgentArgs, json: bool) -> Result<Out> {
         if args.models {
             return agent_models_for(&args);
         }
+        refuse_in_agent_run("agent", std::env::var_os(agent::AGENT_RUN_ENV).as_deref())?;
         let config = Config::load()?;
         let kind = match agent_named(&args)? {
             Some(kind) => kind,
@@ -1498,55 +1504,105 @@ impl Ctx {
             model: pick(saved.model, args.model.as_deref(), "--model")?,
             effort: pick(saved.effort, args.effort.as_deref(), "--effort")?,
         };
-        let custom = config.agent.command(kind).is_some_and(|c| !c.is_empty());
-        if custom && (args.model.is_some() || args.effort.is_some()) {
+        let custom = |kind| config.agent.command(kind).is_some_and(|c| !c.is_empty());
+        if custom(kind) && (args.model.is_some() || args.effort.is_some()) {
             eprintln!(
                 "note: config.toml has a custom command for {}; it runs as written and --model/--effort are ignored.",
                 kind.label()
             );
         }
+        let fallback = if args.no_fallback {
+            Vec::new()
+        } else {
+            config.agent.fallback_for(kind)
+        };
         let stop = agent::Stop::default();
         let signal_stop = stop.clone();
         ctrlc::set_handler(move || signal_stop.stop()).context("installing agent stop handler")?;
         let started = Instant::now();
-        let streamed_answer = kind == AgentKind::Antigravity && !custom;
+        let (mut stdout, mut stderr) = (std::io::stdout(), std::io::stderr());
+        let replies: &mut dyn std::io::Write = if json { &mut stderr } else { &mut stdout };
+        // The agent doing the work. A switch hands it the call and, for Antigravity, the
+        // verbatim fragment handling.
+        let mut current = kind;
+        let mut streamed_answer = kind == AgentKind::Antigravity && !custom(kind);
         let mut needs_newline = false;
+        let mut answer = String::new();
+        let mut switched = Vec::new();
         let mut usage = None;
-        let outcome = agent::run(&self.ws, kind, prompt, &selection, &stop, &mut |output| {
-            match output {
+        let outcome = agent::run_with_fallback(
+            &self.ws,
+            kind,
+            prompt,
+            &selection,
+            &fallback,
+            &stop,
+            &mut |output| match output {
                 agent::Output::Answer(text) if streamed_answer => {
-                    print!("{text}");
-                    let _ = std::io::stdout().flush();
+                    let _ = write!(replies, "{text}");
+                    let _ = replies.flush();
                     needs_newline = !text.ends_with('\n');
+                    answer.push_str(&text);
                 }
                 agent::Output::Log(text) if streamed_answer => eprintln!("{text}"),
-                agent::Output::Answer(text) | agent::Output::Log(text) => println!("{text}"),
-                // Cumulative: the last snapshot is the run's total.
+                agent::Output::Answer(text) => {
+                    let _ = writeln!(replies, "{text}");
+                    if !answer.is_empty() && !answer.ends_with('\n') {
+                        answer.push('\n');
+                    }
+                    answer.push_str(&text);
+                }
+                agent::Output::Log(text) => {
+                    let _ = writeln!(replies, "{text}");
+                }
+                // Cumulative over every attempt: the last snapshot is the call's total.
                 agent::Output::Usage(total) => usage = Some(total),
+                agent::Output::Switched { to, after } => {
+                    if needs_newline {
+                        let _ = writeln!(replies);
+                        needs_newline = false;
+                    }
+                    eprintln!(
+                        "{} could not run: {}{} Continuing with {}.",
+                        after.agent.label(),
+                        after.message,
+                        full_stop(&after.message),
+                        to.label()
+                    );
+                    current = to;
+                    streamed_answer = to == AgentKind::Antigravity && !custom(to);
+                    answer.clear();
+                    switched.push((to, after));
+                }
                 agent::Output::Rendering(_)
                 | agent::Output::Step { .. }
                 | agent::Output::Plan(_) => {}
-            }
-        });
+            },
+        );
         if needs_newline {
-            println!();
+            let _ = writeln!(replies);
         }
         let outcome = outcome?;
         let seconds = started.elapsed().as_secs_f64();
-        let line = usage_line(usage.as_ref(), seconds);
-        let usage = usage_json(usage.as_ref(), seconds);
-        match outcome {
-            agent::Outcome::Finished(status) if status.success() => {
-                Ok(Out::new(line, json!({ "usage": usage })))
-            }
+        let mut line = usage_line(usage.as_ref(), seconds);
+        let stopped = match outcome {
+            agent::Outcome::Finished(status) if status.success() => false,
             agent::Outcome::Finished(status) => {
-                bail!("{} exited with {status} ({line})", kind.label())
+                bail!("{} exited with {status} ({line})", current.label())
             }
-            agent::Outcome::Stopped => Ok(Out::new(
-                format!("Stopped. {line}"),
-                json!({ "stopped": true, "usage": usage }),
-            )),
+            agent::Outcome::Stopped => true,
+        };
+        if !switched.is_empty() {
+            line = format!("{}: {line}", current.label());
         }
+        if stopped {
+            line = format!("Stopped. {line}");
+        }
+        let usage = usage_json(usage.as_ref(), seconds);
+        Ok(Out::new(
+            line,
+            agent_json(current, &answer, &switched, usage, stopped),
+        ))
     }
 
     pub fn studio(&self, args: ProjectArg) -> Result<Out> {
@@ -1673,30 +1729,37 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
         Err(e) => check("skills catalog", false, format!("{e:#}")),
     }
     for status in agent::detect() {
-        let label = match status.readiness {
-            agent::Readiness::Ready => "ready",
-            agent::Readiness::NotInstalled => "missing",
-            agent::Readiness::SignedOut => "signed out",
-            agent::Readiness::CheckFailed => "check failed",
-            agent::Readiness::Unverified => "unchecked",
-        };
-        let mut line = format!("{label} {}: {}", status.kind.label(), status.detail);
-        if let Some(fix) = &status.fix {
-            // Details can be raw CLI errors without a full stop.
-            let stop = if status.detail.ends_with('.') {
-                ""
-            } else {
-                "."
-            };
-            let _ = write!(line, "{stop} Fix: {fix}");
-        }
-        lines.push(line);
+        lines.push(agent_line(&status));
         checks.push(json!({
             "name": status.kind.name(), "ok": status.can_run(), "detail": status.detail,
             "readiness": status.readiness, "fix": status.fix, "command_override": status.command_override
         }));
     }
+    lines.push("Connect an agent: veecut connect <agent>".into());
     Ok(Out::new(lines.join("\n"), json!({ "checks": checks })))
+}
+
+/// One agent's readiness as `veecut doctor` and `veecut connect` print it, e.g.
+/// "signed out Claude Code: Signed out. Fix: claude auth login".
+pub(crate) fn agent_line(status: &agent::AgentStatus) -> String {
+    let readiness = match status.readiness {
+        agent::Readiness::Ready => "ready",
+        agent::Readiness::NotInstalled => "missing",
+        agent::Readiness::SignedOut => "signed out",
+        agent::Readiness::CheckFailed => "check failed",
+        agent::Readiness::Unverified => "unchecked",
+    };
+    let mut line = format!("{readiness} {}: {}", status.kind.label(), status.detail);
+    if let Some(fix) = &status.fix {
+        let _ = write!(line, "{} Fix: {fix}", full_stop(&status.detail));
+    }
+    line
+}
+
+/// "." unless `text` already ends with one: details and agent messages can be raw CLI errors
+/// without a full stop.
+fn full_stop(text: &str) -> &'static str {
+    if text.ends_with('.') { "" } else { "." }
 }
 
 pub fn schema() -> Result<Out> {
@@ -2139,25 +2202,71 @@ fn usage_json(usage: Option<&agent::Usage>, seconds: f64) -> Value {
     }
 }
 
-/// `veecut agent`: listing models needs no workspace; a run does.
-pub fn agent_command(workspace: Option<&Path>, args: AgentArgs) -> Result<Out> {
+/// The `veecut agent --json` document: the agent that did the work (`kind`), its reply, each
+/// switch on the way there and the usage of the whole call.
+fn agent_json(
+    kind: AgentKind,
+    answer: &str,
+    switched: &[(AgentKind, agent::Unavailable)],
+    usage: Value,
+    stopped: bool,
+) -> Value {
+    let switched: Vec<_> = switched
+        .iter()
+        .map(|(to, after)| {
+            json!({
+                "from": after.agent.name(),
+                "to": to.name(),
+                "kind": after.kind,
+                "message": after.message,
+            })
+        })
+        .collect();
+    let mut document = json!({
+        "agent": kind.name(),
+        "answer": answer,
+        "switched": switched,
+        "usage": usage,
+    });
+    if stopped {
+        document["stopped"] = json!(true);
+    }
+    document
+}
+
+/// An agent may run `veecut` commands, but one VeeCut started must not start another agent or a
+/// sign-in nobody can answer, so `veecut agent` and `veecut connect` refuse while `marker` (the
+/// value of [`agent::AGENT_RUN_ENV`]) is set.
+pub(crate) fn refuse_in_agent_run(command: &str, marker: Option<&OsStr>) -> Result<()> {
+    if marker.is_some_and(|value| !value.is_empty()) {
+        bail!(
+            "`veecut {command}` does not run inside an agent run ({} is set); the user can run it in their own terminal.",
+            agent::AGENT_RUN_ENV
+        );
+    }
+    Ok(())
+}
+
+/// `veecut agent`: listing models needs no workspace; a run does. `json` is the global --json
+/// flag.
+pub fn agent_command(workspace: Option<&Path>, args: AgentArgs, json: bool) -> Result<Out> {
     if args.models {
         agent_models_for(&args)
     } else {
-        Ctx::open(workspace).and_then(|ctx| ctx.agent(args))
+        Ctx::open(workspace).and_then(|ctx| ctx.agent(args, json))
     }
 }
 
+/// An agent by short name or label, for `--with` and `veecut connect`.
+pub(crate) fn agent_kind(name: &str) -> Result<AgentKind> {
+    AgentKind::from_name(name).ok_or_else(|| {
+        let names = AgentKind::ALL.map(AgentKind::name).join(", ");
+        anyhow!("unknown agent {name:?}; use one of: {names}")
+    })
+}
+
 fn agent_named(args: &AgentArgs) -> Result<Option<AgentKind>> {
-    args.with
-        .as_deref()
-        .map(|w| {
-            AgentKind::from_name(w).ok_or_else(|| {
-                let names = AgentKind::ALL.map(AgentKind::name).join(", ");
-                anyhow!("unknown agent {w:?}; use one of: {names}")
-            })
-        })
-        .transpose()
+    args.with.as_deref().map(agent_kind).transpose()
 }
 
 fn agent_models_for(args: &AgentArgs) -> Result<Out> {
@@ -2358,6 +2467,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn agent_json_names_the_agent_that_did_the_work_and_each_switch() {
+        let after = agent::Unavailable {
+            agent: AgentKind::Claude,
+            kind: agent::FailureKind::Limit,
+            message: "Claude Code has hit a usage or rate limit.".into(),
+        };
+        let document = agent_json(
+            AgentKind::Codex,
+            "Cut the pause.",
+            &[(AgentKind::Codex, after)],
+            json!({ "seconds": 3.0 }),
+            false,
+        );
+        assert_eq!(
+            document,
+            json!({
+                "agent": "codex",
+                "answer": "Cut the pause.",
+                "switched": [{
+                    "from": "claude",
+                    "to": "codex",
+                    "kind": "limit",
+                    "message": "Claude Code has hit a usage or rate limit.",
+                }],
+                "usage": { "seconds": 3.0 },
+            })
+        );
+        let stopped = agent_json(AgentKind::Codex, "", &[], json!({ "seconds": 1.0 }), true);
+        assert_eq!(stopped["stopped"], true);
+    }
+
+    #[test]
+    fn agent_and_connect_refuse_inside_an_agent_run() {
+        assert!(refuse_in_agent_run("agent", None).is_ok());
+        assert!(refuse_in_agent_run("agent", Some(OsStr::new(""))).is_ok());
+        let error = refuse_in_agent_run("connect", Some(OsStr::new("1")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("`veecut connect`") && error.contains(agent::AGENT_RUN_ENV),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn model_listing_needs_no_workspace_but_a_run_does() {
         let empty = tempfile::tempdir().unwrap();
         let listing = AgentArgs {
@@ -2365,14 +2519,14 @@ pub(crate) mod tests {
             with: Some("gemini".into()),
             ..Default::default()
         };
-        let out = agent_command(Some(empty.path()), listing).unwrap();
+        let out = agent_command(Some(empty.path()), listing, false).unwrap();
         assert!(out.text.starts_with("Gemini CLI (gemini)"), "{}", out.text);
         let run = AgentArgs {
             prompt: Some("tighter cuts".into()),
             with: Some("gemini".into()),
             ..Default::default()
         };
-        let error = agent_command(Some(empty.path()), run).err().unwrap();
+        let error = agent_command(Some(empty.path()), run, false).err().unwrap();
         assert!(format!("{error:#}").contains("not a VeeCut workspace"));
     }
 

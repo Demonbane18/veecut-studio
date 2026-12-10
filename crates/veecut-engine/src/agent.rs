@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fmt::Write as _;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -31,6 +31,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
+use crate::project::PROJECT_FILE;
 use crate::workspace::Workspace;
 
 /// A coding agent VeeCut can drive.
@@ -144,7 +145,7 @@ pub struct EffortChoice {
 
 /// Tokens and cost one run reported. `input_tokens` leaves out cached tokens, so
 /// [`Usage::total_tokens`] counts every token once. [`Output::Usage`] carries running totals
-/// for the run so far.
+/// for the call so far.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     /// Fresh input tokens (not read from or written to the prompt cache).
@@ -203,6 +204,33 @@ impl Usage {
             None => {}
         }
         parts.join(", ")
+    }
+
+    /// Two attempts of one call added up, `later` last, for the running total of
+    /// [`run_with_fallback`]. An attempt that used no tokens failed at its first request and adds
+    /// nothing, so the other keeps its own cost, first request and quota note. When both used
+    /// tokens, tokens and turns add and the cost is unknown, because the figures can be of
+    /// different kinds (Claude's is an API-equivalent estimate); the first request and the quota
+    /// note are `later`'s, the agent that went on with the work.
+    fn plus(&self, later: &Usage) -> Usage {
+        if self.total_tokens() == 0 {
+            return later.clone();
+        }
+        if later.total_tokens() == 0 {
+            return self.clone();
+        }
+        Usage {
+            input_tokens: self.input_tokens + later.input_tokens,
+            output_tokens: self.output_tokens + later.output_tokens,
+            cached_tokens: self.cached_tokens + later.cached_tokens,
+            cost_usd: None,
+            free_plan_quota: later.free_plan_quota,
+            turns: match (self.turns, later.turns) {
+                (Some(a), Some(b)) => Some(a + b),
+                (a, b) => a.or(b),
+            },
+            first_request_input_tokens: later.first_request_input_tokens,
+        }
     }
 }
 
@@ -273,6 +301,18 @@ impl AgentKind {
                 "Install Antigravity CLI from https://antigravity.google/download (or brew), then run `agy` once to sign in with a Google account."
             }
             AgentKind::Gemini => "npm install -g @google/gemini-cli",
+        }
+    }
+
+    /// The agent CLI's own sign-in command, for display and copying. Antigravity and Gemini
+    /// sign in when their CLI starts interactively.
+    pub fn sign_in_command(self) -> &'static str {
+        match self {
+            AgentKind::OpenCode => "opencode auth login",
+            AgentKind::Claude => "claude auth login",
+            AgentKind::Codex => "codex login",
+            AgentKind::Antigravity => "agy",
+            AgentKind::Gemini => "gemini",
         }
     }
 
@@ -414,7 +454,8 @@ impl AgentKind {
     ///   `~/.codex/AGENTS.md` still loads.
     /// - Gemini: no extensions, and only a server named `veecut` may start. Needs no sign-in.
     ///   ponytail: Gemini has no flag for its own skills or hooks.
-    /// - Antigravity: retains global settings, which hold its shell allow rules.
+    /// - Antigravity: retains global settings; [`run`] passes their `permissions` plus
+    ///   `command(veecut)` for that run only (see [`antigravity_run_settings`]).
     fn lean_args(self) -> &'static [&'static str] {
         match self {
             AgentKind::OpenCode => &["--pure", "--print-logs", "--log-level", "ERROR"],
@@ -1164,7 +1205,9 @@ fn antigravity_status(output: Result<CheckOutput>, settings: Option<&Path>) -> A
             status
         }
     };
-    if !settings.is_some_and(antigravity_allows_veecut) {
+    // Runs add `command(veecut)` to the person's own rules (see `antigravity_run_settings`),
+    // except when their settings file cannot be read as JSON.
+    if saved_antigravity_settings(settings).is_none() {
         let fix = status.fix.get_or_insert_with(String::new);
         if !fix.is_empty() {
             fix.push(' ');
@@ -1174,37 +1217,65 @@ fn antigravity_status(output: Result<CheckOutput>, settings: Option<&Path>) -> A
     status
 }
 
-fn antigravity_allows_veecut(settings: &Path) -> bool {
-    let Ok(file) = std::fs::File::open(settings) else {
-        return false;
+/// Whether the `allow` rules of Antigravity `permissions` already cover every VeeCut command.
+fn antigravity_allows_veecut(permissions: &serde_json::Value) -> bool {
+    permissions["allow"].as_array().is_some_and(|rules| {
+        rules
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .any(|rule| {
+                let Some(target) = rule
+                    .trim()
+                    .strip_prefix("command(")
+                    .and_then(|rule| rule.strip_suffix(')'))
+                else {
+                    return false;
+                };
+                let target = target.trim();
+                if let Some(pattern) = target.strip_prefix("regex:")
+                    && !pattern.contains(char::is_whitespace)
+                {
+                    return regex::Regex::new(&format!("^(?:{pattern})$"))
+                        .is_ok_and(|regex| regex.is_match("veecut"));
+                }
+                // A subcommand rule does not cover all VeeCut commands.
+                matches!(target, "veecut" | "*")
+            })
+    })
+}
+
+/// The person's saved Antigravity settings: `Null` when there is no file (or no home folder),
+/// `None` when the file exists but cannot be read as JSON.
+fn saved_antigravity_settings(path: Option<&Path>) -> Option<serde_json::Value> {
+    let Some(path) = path else {
+        return Some(serde_json::Value::Null);
     };
-    let settings: serde_json::Value =
-        serde_json::from_reader(BufReader::new(file)).unwrap_or_default();
-    settings["permissions"]["allow"]
-        .as_array()
-        .is_some_and(|rules| {
-            rules
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .any(|rule| {
-                    let Some(target) = rule
-                        .trim()
-                        .strip_prefix("command(")
-                        .and_then(|rule| rule.strip_suffix(')'))
-                    else {
-                        return false;
-                    };
-                    let target = target.trim();
-                    if let Some(pattern) = target.strip_prefix("regex:")
-                        && !pattern.contains(char::is_whitespace)
-                    {
-                        return regex::Regex::new(&format!("^(?:{pattern})$"))
-                            .is_ok_and(|regex| regex.is_match("veecut"));
-                    }
-                    // A subcommand rule does not cover all VeeCut commands.
-                    matches!(target, "veecut" | "*")
-                })
-        })
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(serde_json::Value::Null),
+        Err(_) => None,
+    }
+}
+
+/// The `--settings` value for one Antigravity run, as one line of JSON: the saved `permissions`
+/// with `command(veecut)` added to `allow`, because a per-run `permissions.allow` replaces the
+/// saved list. `None` when the saved file exists but cannot be read as JSON: settings rebuilt
+/// without it would drop the person's own rules, deny rules included, for the run. The saved
+/// file is only read, and the value goes inline, so nothing is written where a planted link or a
+/// second run could change it.
+fn antigravity_run_settings(saved: Option<&Path>) -> Option<String> {
+    let saved = saved_antigravity_settings(saved)?;
+    let mut permissions = match saved.get("permissions") {
+        Some(permissions @ serde_json::Value::Object(_)) => permissions.clone(),
+        _ => serde_json::json!({}),
+    };
+    if !antigravity_allows_veecut(&permissions) {
+        match permissions["allow"].as_array_mut() {
+            Some(allow) => allow.push("command(veecut)".into()),
+            None => permissions["allow"] = serde_json::json!(["command(veecut)"]),
+        }
+    }
+    Some(serde_json::json!({ "permissions": permissions }).to_string())
 }
 
 #[derive(Debug)]
@@ -1242,14 +1313,7 @@ fn auth_status(kind: AgentKind, output: &CheckOutput) -> AgentStatus {
         ),
         Some(false) => {
             let mut status = AgentStatus::new(kind, Readiness::SignedOut, "Signed out.");
-            status.fix = Some(
-                if kind == AgentKind::Claude {
-                    "claude auth login"
-                } else {
-                    "codex login"
-                }
-                .into(),
-            );
+            status.fix = Some(kind.sign_in_command().into());
             status
         }
         _ => {
@@ -1343,8 +1407,8 @@ fn check_command(
 pub enum Output {
     Answer(String),
     Log(String),
-    /// Running totals for this run so far, sent after each line that reports usage. The last
-    /// one is the run's usage.
+    /// Running totals for this call so far, earlier attempts included, sent after each line
+    /// that reports usage. The last one is the total.
     Usage(Usage),
     /// The CLI reported an active render tool, or reported the last such tool finished.
     Rendering(bool),
@@ -1361,6 +1425,13 @@ pub enum Output {
     },
     /// The latest checklist reported by the agent.
     Plan(Vec<PlanItem>),
+    /// [`run_with_fallback`] gave up on `after.agent` and is starting `to`, whose program it
+    /// found. Sent just before `to` starts, silent agents included; everything that follows
+    /// comes from `to`.
+    Switched {
+        to: AgentKind,
+        after: Unavailable,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1394,7 +1465,11 @@ impl Output {
     pub fn text(&self) -> &str {
         match self {
             Self::Answer(text) | Self::Log(text) => text,
-            Self::Usage(_) | Self::Rendering(_) | Self::Step { .. } | Self::Plan(_) => "",
+            Self::Usage(_)
+            | Self::Rendering(_)
+            | Self::Step { .. }
+            | Self::Plan(_)
+            | Self::Switched { .. } => "",
         }
     }
 }
@@ -1706,19 +1781,85 @@ fn command_error(exit: Option<i64>, status: &str) -> String {
     }
 }
 
+/// [`FailureKind::SignedOut`] or [`FailureKind::Limit`] when the lowercased `text` holds one of
+/// their phrases.
+fn phrase_kind(text: &str, signed_out: &[&str], limit: &[&str]) -> Option<FailureKind> {
+    let has = |phrases: &[&str]| phrases.iter().any(|phrase| text.contains(phrase));
+    if has(signed_out) {
+        Some(FailureKind::SignedOut)
+    } else if has(limit) {
+        Some(FailureKind::Limit)
+    } else {
+        None
+    }
+}
+
+/// The kind the text of an `is_error` Claude result names, for a run whose assistant-level
+/// `error` code named none.
+fn claude_result_kind(text: &str) -> Option<FailureKind> {
+    phrase_kind(
+        &text.to_lowercase(),
+        &[
+            "not logged in",
+            "please run /login",
+            "invalid api key",
+            "oauth token",
+        ],
+        &[
+            "usage limit reached",
+            "hit your limit",
+            "credit balance is too low",
+            "rate limit",
+        ],
+    )
+}
+
+/// The kind the message of a Codex `turn.failed` names.
+fn codex_failure_kind(message: &str) -> Option<FailureKind> {
+    let text = message.to_lowercase();
+    phrase_kind(
+        &text,
+        &["401 unauthorized", "not logged in", "missing bearer"],
+        &[
+            "usage limit",
+            "usage_limit_reached",
+            "quota exceeded",
+            "429 too many requests",
+        ],
+    )
+    .or_else(|| {
+        let missing = text.contains("model_not_found")
+            || (text.contains("model") && text.contains("does not exist"));
+        missing.then_some(FailureKind::ModelUnavailable)
+    })
+}
+
+/// Antigravity's own test for a used-up quota or a rate limit, on its `result.error`.
+fn antigravity_limit(error: &str) -> bool {
+    regex::Regex::new(r"(?i)resource_exhausted|quota|\b429\b|exhausted your capacity|rate.?limit")
+        .is_ok_and(|regex| regex.is_match(error))
+}
+
 /// Turns an agent's output lines into [`Output`] and keeps the run's running usage.
 struct Decoder {
     format: OutputFormat,
+    /// The model the default command runs with, named in failure messages.
+    model: Option<String>,
     usage: Usage,
     /// Claude: the latest usage per assistant message id, so a stopped run still counts.
     claude_messages: HashMap<String, Usage>,
     /// Claude: the `result` event has set the final totals.
     claude_done: bool,
+    /// Claude: the kind its latest main-thread assistant-level `error` code names.
+    claude_error: Option<FailureKind>,
     /// Codex: the thread id from `thread.started`.
     codex_thread: Option<String>,
     antigravity_sent_answer: bool,
     antigravity_denied_veecut: bool,
-    antigravity_failure: Option<String>,
+    /// Antigravity: command lines its permission check refused, from its failed tool steps.
+    antigravity_denied: Vec<String>,
+    /// A failure the CLI reported in its own error events or fields.
+    failure: Option<Reported>,
     render_tools: HashSet<String>,
     pending_steps: HashMap<String, (Instant, StepDescription)>,
 }
@@ -1742,13 +1883,16 @@ impl Decoder {
     fn new(format: OutputFormat) -> Self {
         Decoder {
             format,
+            model: None,
             usage: Usage::default(),
             claude_messages: HashMap::new(),
             claude_done: false,
+            claude_error: None,
             codex_thread: None,
             antigravity_sent_answer: false,
             antigravity_denied_veecut: false,
-            antigravity_failure: None,
+            antigravity_denied: Vec::new(),
+            failure: None,
             render_tools: HashSet::new(),
             pending_steps: HashMap::new(),
         }
@@ -1761,7 +1905,17 @@ impl Decoder {
             if self.format == OutputFormat::Antigravity {
                 self.antigravity_denied_veecut |= antigravity_veecut_denied(&line);
                 if antigravity_signed_out(&line) {
-                    self.antigravity_failure = Some(ANTIGRAVITY_SIGN_IN.into());
+                    let signed_out = Unavailable::reported(
+                        AgentKind::Antigravity,
+                        FailureKind::SignedOut,
+                        None,
+                        &line,
+                    );
+                    // As before, it fails the run whatever the exit code.
+                    self.failure = Some(Reported {
+                        error: signed_out.into(),
+                        terminal: true,
+                    });
                 }
             }
             return emit(Output::Log(line));
@@ -1776,6 +1930,7 @@ impl Decoder {
             return self.decode_antigravity(&mut json, line, emit);
         }
         let reported = self.record(&json);
+        self.note_failure(&json);
         let was_rendering = !self.render_tools.is_empty();
         self.track_render(&json);
         let answer = match self.format {
@@ -1787,9 +1942,12 @@ impl Decoder {
             OutputFormat::OpenCode if json["type"] == "text" => {
                 json.pointer_mut("/part/text").map(serde_json::Value::take)
             }
-            // Subagent (sidechain) text stays in the log.
+            // Subagent (sidechain) text stays in the log, and so does the synthetic message
+            // that carries Claude's own error (a top-level `error`).
             OutputFormat::Claude
-                if json["type"] == "assistant" && json["parent_tool_use_id"].is_null() =>
+                if json["type"] == "assistant"
+                    && json["parent_tool_use_id"].is_null()
+                    && json["error"].is_null() =>
             {
                 let text: Vec<&str> = json["message"]["content"]
                     .as_array()
@@ -1854,19 +2012,56 @@ impl Decoder {
             }
             Some("result") => {
                 let result = &event["result"];
-                if let Some(status) = result["status"]
+                // The final event decides: it replaces a sign-in failure read from stderr before
+                // it, and a denied action outranks the status it ends with.
+                let failure = if result["denied_actions"]
+                    .as_array()
+                    .is_some_and(|denied| !denied.is_empty())
+                {
+                    // `denied_actions` names only the tool; the command lines come from the
+                    // steps that failed the permission check.
+                    let what = if self.antigravity_denied.is_empty() {
+                        "was denied a shell action".to_owned()
+                    } else {
+                        let commands: Vec<String> = self
+                            .antigravity_denied
+                            .iter()
+                            .map(|command| format!("`{command}`"))
+                            .collect();
+                        format!("was not allowed to run {}", commands.join(", "))
+                    };
+                    Some(anyhow!(capped(format!(
+                        "{} {what}. In VeeCut runs it may run `veecut` commands, each on its own, and what your own Antigravity rules allow.",
+                        AgentKind::Antigravity.label()
+                    ))))
+                } else if let Some(status) = result["status"]
                     .as_str()
                     .filter(|status| *status != "SUCCESS")
                 {
                     let error = result["error"].as_str().unwrap_or_default().trim();
-                    self.antigravity_failure = Some(if antigravity_signed_out(error) {
-                        ANTIGRAVITY_SIGN_IN.into()
-                    } else if error.is_empty() {
-                        format!("Antigravity ended with status {status}.")
+                    let kind = if antigravity_signed_out(error) {
+                        Some(FailureKind::SignedOut)
+                    } else if antigravity_limit(error) {
+                        Some(FailureKind::Limit)
                     } else {
-                        error.into()
-                    });
-                }
+                        None
+                    };
+                    Some(match kind {
+                        Some(kind) => {
+                            Unavailable::reported(AgentKind::Antigravity, kind, None, error).into()
+                        }
+                        None if error.is_empty() => {
+                            anyhow!("Antigravity ended with status {status}.")
+                        }
+                        None => anyhow!(error.to_owned()),
+                    })
+                } else {
+                    None
+                };
+                self.failure = failure.map(|error| Reported {
+                    error,
+                    terminal: true,
+                });
                 let reported = &result["usage"];
                 if reported.is_object() {
                     // Google's totals include cache reads in input and thinking in output.
@@ -1923,7 +2118,8 @@ impl Decoder {
                     self.render_tools.insert(id);
                 }
             }
-            Some("DONE") => {
+            // ERROR is a finished step that failed.
+            Some(state @ ("DONE" | "ERROR")) => {
                 self.render_tools.remove(&id);
                 let (observed, step) = self
                     .pending_steps
@@ -1934,7 +2130,7 @@ impl Decoder {
                     .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
                     .and_then(|duration| now.checked_sub(duration))
                     .or(observed);
-                let ok = info["error"].is_null();
+                let ok = state == "DONE" && info["error"].is_null();
                 let result = if ok {
                     result_text(&info["output"])
                 } else {
@@ -1942,6 +2138,21 @@ impl Decoder {
                         .as_str()
                         .unwrap_or("The agent reported that this step failed.")
                 };
+                let inputs = &info["parameters"];
+                if state == "ERROR"
+                    && result
+                        .trim_start()
+                        .to_ascii_lowercase()
+                        .starts_with("permission check failed")
+                    && let Some(command) = inputs["CommandLine"]
+                        .as_str()
+                        .or(inputs["command"].as_str())
+                {
+                    let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !command.is_empty() && !self.antigravity_denied.contains(&command) {
+                        self.antigravity_denied.push(command);
+                    }
+                }
                 emit(step.output(id, start, Some(now), Some(ok), result));
             }
             _ => {}
@@ -2162,6 +2373,85 @@ impl Decoder {
         }
     }
 
+    /// Keeps a failure the CLI reports in its own error events and fields: Claude's main-thread
+    /// assistant-level `error` and an `is_error` result, Codex's `turn.failed` and OpenCode's
+    /// `error` events (Antigravity's are read in [`Decoder::decode_antigravity`]). Assistant
+    /// text and tool output are never read, so a reply that quotes "rate limit" cannot fail a
+    /// run or switch agents; Codex's `error` events only report reconnects.
+    fn note_failure(&mut self, event: &serde_json::Value) {
+        match (self.format, event["type"].as_str().unwrap_or_default()) {
+            (OutputFormat::Claude, "assistant") if event["parent_tool_use_id"].is_null() => {
+                let Some(code) = event["error"].as_str() else {
+                    return;
+                };
+                let kind = match code {
+                    "authentication_failed" | "oauth_org_not_allowed" => {
+                        Some(FailureKind::SignedOut)
+                    }
+                    "rate_limit" | "billing_error" => Some(FailureKind::Limit),
+                    _ => None,
+                };
+                self.claude_error = kind;
+                let text = result_text(&event["message"]["content"]);
+                let said = if text.trim().is_empty() { code } else { text };
+                self.failure = Some(self.reported(AgentKind::Claude, kind, said, false));
+            }
+            (OutputFormat::Claude, "result") => {
+                self.failure = (event["is_error"] == true).then(|| {
+                    let said = event["result"]
+                        .as_str()
+                        .filter(|text| !text.trim().is_empty())
+                        .or(event["subtype"].as_str())
+                        .unwrap_or("an error");
+                    let kind = self.claude_error.or_else(|| claude_result_kind(said));
+                    self.reported(AgentKind::Claude, kind, said, true)
+                });
+            }
+            (OutputFormat::Codex, "turn.failed") => {
+                let said = event["error"]["message"]
+                    .as_str()
+                    .unwrap_or("the turn failed");
+                let kind = codex_failure_kind(said);
+                self.failure = Some(self.reported(AgentKind::Codex, kind, said, true));
+            }
+            (OutputFormat::OpenCode, "error") => {
+                let error = &event["error"];
+                let name = error["name"].as_str().unwrap_or_default();
+                let kind = match error["data"]["statusCode"].as_u64() {
+                    Some(401 | 403) => Some(FailureKind::SignedOut),
+                    Some(429) => Some(FailureKind::Limit),
+                    _ if matches!(name, "ProviderModelNotFoundError" | "ModelNotFoundError") => {
+                        Some(FailureKind::ModelUnavailable)
+                    }
+                    _ => None,
+                };
+                let said = error["data"]["message"]
+                    .as_str()
+                    .filter(|message| !message.trim().is_empty())
+                    .or(Some(name).filter(|name| !name.is_empty()))
+                    .unwrap_or("an error");
+                self.failure = Some(self.reported(AgentKind::OpenCode, kind, said, false));
+            }
+            _ => {}
+        }
+    }
+
+    /// `said`, the CLI's own words, as the run's error: [`Unavailable`] when `kind` is known,
+    /// else an ordinary error that names who said it.
+    fn reported(
+        &self,
+        agent: AgentKind,
+        kind: Option<FailureKind>,
+        said: &str,
+        terminal: bool,
+    ) -> Reported {
+        let error: anyhow::Error = match kind {
+            Some(kind) => Unavailable::reported(agent, kind, self.model.as_deref(), said).into(),
+            None => anyhow!(capped(format!("{} said: {}", agent.label(), said.trim()))),
+        };
+        Reported { error, terminal }
+    }
+
     /// Adds the usage `json` reports to the running totals; false when it reports none.
     fn record(&mut self, json: &serde_json::Value) -> bool {
         let usage = &mut self.usage;
@@ -2250,7 +2540,7 @@ impl Decoder {
     }
 }
 
-/// How [`run`] ended.
+/// How [`run`] or [`run_with_fallback`] ended.
 #[derive(Debug)]
 pub enum Outcome {
     /// The agent exited on its own.
@@ -2259,18 +2549,126 @@ pub enum Outcome {
     Stopped,
 }
 
-/// Ends a [`run`] from any thread. Clones share one run: create one per run, hand a clone to
-/// the thread that wants to stop it and pass the other to [`run`].
+/// Why an agent could not do the work. After any kind, [`run_with_fallback`] hands the request
+/// to the next agent, but only when the project also did not change during the run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// Its CLI, or the program of its custom command, is not on this computer.
+    NotInstalled,
+    /// Signed out, or its saved sign-in or key was rejected.
+    SignedOut,
+    /// A usage, rate or credit limit.
+    Limit,
+    /// The chosen model is not available to it.
+    ModelUnavailable,
+}
+
+/// A run that ended because the agent itself was unusable. Travels inside `anyhow::Error`;
+/// find it with `error.downcast_ref::<Unavailable>()`. [`run_with_fallback`] hands the request
+/// on after one only when the project also did not change during the run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unavailable {
+    pub agent: AgentKind,
+    pub kind: FailureKind,
+    /// The next step, then the CLI's own words; 600 characters at most.
+    pub message: String,
+}
+
+impl Unavailable {
+    /// The one constructor: `message` is cut to 600 characters, so raw CLI text cannot flood a
+    /// log line, a note row or a JSON document.
+    fn new(agent: AgentKind, kind: FailureKind, message: String) -> Self {
+        Unavailable {
+            agent,
+            kind,
+            message: capped(message),
+        }
+    }
+
+    /// `program`, which runs `agent`, is not on this computer.
+    fn not_installed(agent: AgentKind, program: &str) -> Self {
+        Self::new(
+            agent,
+            FailureKind::NotInstalled,
+            format!(
+                "{} ({program}) is not installed. Install it with: {}",
+                agent.label(),
+                agent.install_hint()
+            ),
+        )
+    }
+
+    /// A failure the CLI reported: the next step for `kind` first, then the CLI's own words.
+    /// `model` is the one the run asked for; `None` is the CLI's default.
+    fn reported(agent: AgentKind, kind: FailureKind, model: Option<&str>, said: &str) -> Self {
+        let label = agent.label();
+        let mut message = match kind {
+            FailureKind::NotInstalled => return Self::not_installed(agent, agent.program()),
+            FailureKind::SignedOut => format!(
+                "{label} is not signed in, or its saved sign-in was rejected. Run `veecut connect {} --login`.",
+                agent.name()
+            ),
+            FailureKind::Limit => format!(
+                "{label} has hit a usage or rate limit. Use another agent or wait for the limit to reset."
+            ),
+            FailureKind::ModelUnavailable => match model {
+                Some(model) => {
+                    format!("{label} cannot use the model {model}. Pick another model or agent.")
+                }
+                None => {
+                    format!("{label} cannot use its default model. Pick another model or agent.")
+                }
+            },
+        };
+        if kind == FailureKind::SignedOut && agent == AgentKind::Claude {
+            message.push_str(
+                " VeeCut runs Claude without your user settings, so a key from a user-level apiKeyHelper is not seen; sign in or set ANTHROPIC_API_KEY.",
+            );
+        }
+        let _ = write!(message, " {label} said: {}", said.trim());
+        Self::new(agent, kind, message)
+    }
+}
+
+/// Writes [`Unavailable::message`].
+impl fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Lets the failure travel inside `anyhow::Error`.
+impl std::error::Error for Unavailable {}
+
+/// `text` cut to 600 characters, the most a message built from raw CLI output may hold.
+fn capped(mut text: String) -> String {
+    if let Some((end, _)) = text.char_indices().nth(600) {
+        text.truncate(end);
+    }
+    text
+}
+
+/// A failure the CLI reported in its own error events or fields, and whether it came from the
+/// event that ends the run, which makes it fail even a zero exit.
+struct Reported {
+    error: anyhow::Error,
+    terminal: bool,
+}
+
+/// Ends a [`run`] or [`run_with_fallback`] call from any thread. Clones share one call: create
+/// one per call, hand a clone to the thread that wants to stop it and pass the other in.
 ///
-/// Calling [`Stop::stop`] before `run` starts the agent means the agent never starts. Calling it
-/// after the run ended does nothing.
+/// Calling [`Stop::stop`] before an agent starts means it never starts, and neither does any
+/// later agent of that call. Calling it after the call ended does nothing.
 #[derive(Clone, Default)]
 pub struct Stop(Arc<Mutex<Tree>>);
 
 #[derive(Default)]
 struct Tree {
+    /// The caller called [`Stop::stop`]; it stays set.
     stopped: bool,
-    /// Everything the agent starts, while it runs.
+    /// Everything the running agent starts, while it runs.
     group: Option<Group>,
 }
 
@@ -2279,14 +2677,30 @@ impl Stop {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Kills the agent and everything it started (MCP servers, hooks, shells), then returns.
-    /// [`run`] returns [`Outcome::Stopped`] once the agent is reaped and its output drained.
+    /// Kills the running agent and everything it started (MCP servers, hooks, shells), then
+    /// returns, and keeps every later agent of the call from starting. [`run`] returns
+    /// [`Outcome::Stopped`] once the agent is reaped and its output drained.
     pub fn stop(&self) {
         let mut tree = self.lock();
         tree.stopped = true;
         if let Some(group) = tree.group.take() {
             group.kill();
         }
+    }
+
+    /// Ends the running attempt only, for a failure the agent reported, so a fallback agent may
+    /// still start on this Stop. Kills under the lock, as [`Stop::stop`] does, so the agent is
+    /// not reaped before its group is gone.
+    fn end_attempt(&self) {
+        let mut tree = self.lock();
+        if let Some(group) = tree.group.take() {
+            group.kill();
+        }
+    }
+
+    /// True once the caller called [`Stop::stop`].
+    fn is_stopped(&self) -> bool {
+        self.lock().stopped
     }
 }
 
@@ -2319,13 +2733,25 @@ fn build_command(
     (argv, format)
 }
 
+/// Set to "1" in the environment of every agent [`run`] starts (not readiness probes), so a
+/// `veecut` command the agent runs can refuse to start another agent inside the run.
+pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN";
+
 /// Runs the agent with `prompt` in the workspace root, with the model and effort in
 /// `selection`. Assistant replies and raw logs stay separate; custom commands keep plain stdout
 /// as the reply without assuming a JSON format. [`Output::Usage`] reports tokens and cost as the
 /// agent gives them. Blocks until exit or Stop; call from a worker thread in a UI.
 ///
 /// Default commands limit unrelated context where supported (see [`AgentKind::lean_args`])
-/// and leave sign-in untouched. A custom command gets none of that and runs as written.
+/// and leave sign-in untouched. A custom command gets none of that and runs as written. A
+/// default Antigravity run gets `--settings` with the saved permissions plus `command(veecut)`,
+/// inline (see [`antigravity_run_settings`]). Every agent gets [`AGENT_RUN_ENV`] (see
+/// [`run_env`]).
+///
+/// A failure the CLI reports in its own error events or fields is the error instead of a bare
+/// exit status: the next step first, then the CLI's words. It is [`Unavailable`] when the kind
+/// is certain, as is a missing CLI. Assistant text, tool output and plain output never count.
+/// The caller's Stop always gives `Ok(Outcome::Stopped)`, also when it came before the start.
 ///
 /// The default OpenCode command also stops at once with an error when OpenCode says its free
 /// allowance is used up or the model is unavailable. It runs with `--print-logs --log-level
@@ -2339,31 +2765,31 @@ pub fn run(
     stop: &Stop,
     on_output: &mut dyn FnMut(Output),
 ) -> Result<Outcome> {
+    if stop.is_stopped() {
+        return Ok(Outcome::Stopped);
+    }
     let config = Config::load()?;
     let custom = config.agent.command(kind).filter(|cmd| !cmd.is_empty());
-    let (argv, format) = build_command(kind, custom, selection, prompt);
-    let program = find_program(&argv[0]).ok_or_else(|| {
-        anyhow!(
-            "{} ({}) is not installed. Install it with: {}",
-            kind.label(),
-            argv[0],
-            kind.install_hint()
-        )
-    })?;
-    // Only the command VeeCut builds is known to speak OpenCode's output.
-    let opencode_model = (kind == AgentKind::OpenCode && custom.is_none()).then(|| {
-        selection
+    let (mut argv, format) = build_command(kind, custom, selection, prompt);
+    let name = agent_program(&config, kind);
+    let program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
+    if kind == AgentKind::Antigravity && custom.is_none() {
+        let saved = dirs::home_dir().map(|home| home.join(ANTIGRAVITY_SETTINGS));
+        if let Some(settings) = antigravity_run_settings(saved.as_deref()) {
+            argv.extend(["--settings".into(), settings]);
+        }
+    }
+    // The model a default command runs with, named in failure messages.
+    let model = match custom {
+        Some(_) => None,
+        None => selection
             .model
             .as_deref()
             .map(str::trim)
             .filter(|model| !model.is_empty())
-            .unwrap_or(OPENCODE_DEFAULT_MODEL)
-    });
-    let env = if custom.is_none() {
-        kind.lean_env(&ws.root)
-    } else {
-        Vec::new()
+            .or(kind.default_model()),
     };
+    let env = run_env(kind, custom.is_some(), &ws.root);
     drive(
         &Spawn {
             program: &program,
@@ -2373,32 +2799,330 @@ pub fn run(
         },
         stop,
         format,
-        opencode_model,
+        model,
         on_output,
     )
 }
 
-/// Launches the agent and decodes its output. With `opencode_model` set, a failure OpenCode
-/// reports stops the run and becomes the error, after the output and usage seen so far.
+/// The environment [`run`] adds for an agent: a default command's lean context (see
+/// [`AgentKind::lean_env`]), and [`AGENT_RUN_ENV`] for every command, custom ones included.
+fn run_env(kind: AgentKind, custom: bool, root: &Path) -> Vec<(&'static str, String)> {
+    let mut env = if custom {
+        Vec::new()
+    } else {
+        kind.lean_env(root)
+    };
+    env.push((AGENT_RUN_ENV, "1".into()));
+    env
+}
+
+/// The program [`run`] starts for `kind`: the first word of its custom command, else its CLI.
+fn agent_program(config: &Config, kind: AgentKind) -> &str {
+    match config
+        .agent
+        .command(kind)
+        .filter(|command| !command.is_empty())
+    {
+        Some(command) => &command[0],
+        None => kind.program(),
+    }
+}
+
+/// [`run`], then each agent in `fallback` in order (see
+/// [`crate::config::AgentConfig::fallback_for`]), each with its own saved selection
+/// ([`Config::agent_selection`]). The next agent starts only when the last attempt ended
+/// [`Unavailable`], `stop` was not used, the next agent's program is found and the project state
+/// (every `projects/*/project.json`, `my-style.toml` and `my-rules.md`) could be read and is
+/// byte for byte what it was before that attempt, so no agent repeats another's edit. An
+/// [`Output::Switched`] goes out just before each next agent starts, and [`Output::Usage`] stays
+/// a running total for the whole call. Its cost is unknown once two agents used tokens, or when
+/// the agent the call ends with reported no usage.
+///
+/// When the chain runs out, the error is the [`Unavailable`] of the last agent that started;
+/// the earlier failures went out in [`Output::Switched`]. It is the first agent's when no
+/// fallback agent's program was found. A next agent that fails before or at its start ends the
+/// call with that error, which names the agent.
+pub fn run_with_fallback(
+    ws: &Workspace,
+    kind: AgentKind,
+    prompt: &str,
+    selection: &Selection,
+    fallback: &[AgentKind],
+    stop: &Stop,
+    on_output: &mut dyn FnMut(Output),
+) -> Result<Outcome> {
+    let config = Config::load()?;
+    let installed = |agent| find_program(agent_program(&config, agent)).is_some();
+    fallback_loop(
+        ws,
+        kind,
+        fallback,
+        stop,
+        &installed,
+        on_output,
+        &mut |agent, emit| {
+            let saved;
+            let selection = if agent == kind {
+                selection
+            } else {
+                saved = config.agent_selection(agent);
+                &saved
+            };
+            run(ws, agent, prompt, selection, stop, emit)
+        },
+    )
+}
+
+/// One agent's run inside [`fallback_loop`]: the agent and where its output goes.
+type Attempt<'a> = dyn FnMut(AgentKind, &mut dyn FnMut(Output)) -> Result<Outcome> + 'a;
+
+/// The loop behind [`run_with_fallback`]. `installed` is the program lookup [`run`] makes and
+/// `attempt` one agent's run, so a test can fake both.
+fn fallback_loop(
+    ws: &Workspace,
+    first: AgentKind,
+    fallback: &[AgentKind],
+    stop: &Stop,
+    installed: &dyn Fn(AgentKind) -> bool,
+    on_output: &mut dyn FnMut(Output),
+    attempt: &mut Attempt<'_>,
+) -> Result<Outcome> {
+    // Only a switch reads the project, so a call without a chain never does. `None` is a state
+    // that could not be read, which allows no switch.
+    let mut before = if fallback.is_empty() {
+        None
+    } else {
+        project_state(ws).ok()
+    };
+    let mut last = forward_attempt(first, None, on_output, attempt);
+    // What the attempts before `last` used, and whether any of them sent usage.
+    let mut done: Option<Usage> = None;
+    let mut sent = false;
+    let mut ended: Option<Result<Outcome>> = None;
+    for &next in fallback {
+        let Some(failure) = unavailable(&last.result).cloned() else {
+            break;
+        };
+        if stop.is_stopped() {
+            ended = Some(Ok(Outcome::Stopped));
+            break;
+        }
+        if !installed(next) {
+            continue;
+        }
+        let now = project_state(ws).ok();
+        match (&before, &now) {
+            (Some(before), Some(now)) if before == now => {}
+            (Some(_), Some(_)) => {
+                ended = Some(Err(project_changed(failure).into()));
+                break;
+            }
+            // A state that could not be read: the failed attempt's error stands as it is.
+            _ => break,
+        }
+        before = now;
+        sent |= last.usage.is_some();
+        // An attempt that used no tokens, or reported none, failed at its first request and adds
+        // nothing, so the agent that does the work keeps its own cost.
+        // ponytail: Codex reports usage only when a turn completes, so a turn that failed late
+        // goes uncounted; read its totals from the session file, as `codex_first_request` does.
+        if let Some(usage) = last.usage.take().filter(|usage| usage.total_tokens() > 0) {
+            done = Some(match done {
+                Some(done) => done.plus(&usage),
+                None => usage,
+            });
+        }
+        on_output(Output::Switched {
+            to: next,
+            after: failure,
+        });
+        let Attempted {
+            result,
+            usage,
+            spoke,
+        } = forward_attempt(next, done.as_ref(), on_output, attempt);
+        let result = match result {
+            // Without a line of output it never got going: it failed before or at its start.
+            Err(error) if !spoke => {
+                return Err(error.context(format!("{} could not start", next.label())));
+            }
+            result => result,
+        };
+        last = Attempted {
+            result,
+            usage,
+            spoke,
+        };
+    }
+    // The agent the call ended with reported no usage, so the call's cost is unknown; the last
+    // snapshot an earlier attempt sent would otherwise stand as the total.
+    if sent && last.usage.is_none() {
+        on_output(Output::Usage(Usage {
+            cost_usd: None,
+            first_request_input_tokens: None,
+            free_plan_quota: false,
+            ..done.unwrap_or_default()
+        }));
+    }
+    ended.unwrap_or(last.result)
+}
+
+/// How one attempt of a [`run_with_fallback`] call went.
+struct Attempted {
+    result: Result<Outcome>,
+    /// Its own last usage snapshot, before earlier attempts were added.
+    usage: Option<Usage>,
+    /// It sent some output.
+    spoke: bool,
+}
+
+/// Runs one attempt and sends its output on, each usage snapshot added to `done`, the usage of
+/// the attempts before it.
+fn forward_attempt(
+    agent: AgentKind,
+    done: Option<&Usage>,
+    on_output: &mut dyn FnMut(Output),
+    attempt: &mut Attempt<'_>,
+) -> Attempted {
+    let (mut usage, mut spoke) = (None, false);
+    let result = attempt(agent, &mut |output| {
+        spoke = true;
+        match output {
+            Output::Usage(own) => {
+                let total = done.map_or_else(|| own.clone(), |done| done.plus(&own));
+                on_output(Output::Usage(total));
+                usage = Some(own);
+            }
+            output => on_output(output),
+        }
+    });
+    Attempted {
+        result,
+        usage,
+        spoke,
+    }
+}
+
+/// The [`Unavailable`] an attempt ended with, when that is why it failed.
+fn unavailable(result: &Result<Outcome>) -> Option<&Unavailable> {
+    result.as_ref().err()?.downcast_ref()
+}
+
+/// What a second agent could repeat an edit in: every `projects/*/project.json`,
+/// `my-style.toml` and `my-rules.md`, as sorted (path, bytes) pairs. A missing file or folder is
+/// absent; any other error leaves the state unknown, and no agent may take over on that.
+/// ponytail: holds every project file in memory for each check; compare hashes if workspaces
+/// with many large projects make that slow.
+fn project_state(ws: &Workspace) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+    // A plain file in `projects/` makes its `project.json` path "not a directory".
+    let absent = |error: &io::Error| {
+        matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    };
+    let mut paths = vec![ws.style_path(), ws.rules_path()];
+    match std::fs::read_dir(ws.projects()) {
+        Ok(entries) => {
+            for entry in entries {
+                paths.push(entry?.path().join(PROJECT_FILE));
+            }
+        }
+        Err(error) if absent(&error) => {}
+        Err(error) => return Err(error),
+    }
+    paths.sort();
+    let mut state = Vec::with_capacity(paths.len());
+    for path in paths {
+        match std::fs::read(&path) {
+            Ok(bytes) => state.push((path, bytes)),
+            Err(error) if absent(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(state)
+}
+
+/// The error when the project changed during a failed attempt, so no other agent may risk
+/// repeating its edits. It keeps the agent's failure and does not blame the agent: Studio may
+/// have saved the person's own edit meanwhile.
+fn project_changed(failure: Unavailable) -> Unavailable {
+    Unavailable::new(
+        failure.agent,
+        failure.kind,
+        format!(
+            "The project changed during the run, so VeeCut did not pass the request to another agent. Check the project and use Undo if you do not want the change. {}",
+            failure.message
+        ),
+    )
+}
+
+/// Runs the agent CLI's own sign-in ([`AgentKind::sign_in_command`]) in this terminal with
+/// inherited input and output, in the current folder and without the workspace's `.env`.
+/// Errors when the CLI is missing, when the agent has a custom command override (VeeCut cannot
+/// know how that command signs in) or when stdin is not a terminal. Never installs anything.
+/// Finds and starts the CLI the way [`run`] does, npm shims included.
+pub fn sign_in(kind: AgentKind) -> Result<ExitStatus> {
+    if Config::load()?
+        .agent
+        .command(kind)
+        .is_some_and(|command| !command.is_empty())
+    {
+        anyhow::bail!(
+            "{} runs a custom command from {}; sign in the way that command expects.",
+            kind.label(),
+            Config::path().display()
+        );
+    }
+    let program = find_program(kind.program())
+        .ok_or_else(|| Unavailable::not_installed(kind, kind.program()))?;
+    if !io::stdin().is_terminal() {
+        anyhow::bail!(
+            "Signing in to {} needs a terminal. Run `{}` in one.",
+            kind.label(),
+            kind.sign_in_command()
+        );
+    }
+    let args: Vec<String> = kind
+        .sign_in_command()
+        .split_whitespace()
+        .skip(1)
+        .map(str::to_owned)
+        .collect();
+    agent_command(&program, &args)
+        .status()
+        .with_context(|| format!("starting {}", program.display()))
+}
+
+/// Launches the agent and decodes its output. A failure the CLI reports in its own error events
+/// or fields becomes the error once it exits (see [`Decoder::note_failure`]); OpenCode's two
+/// known failures end the attempt at once, after the output and usage seen so far. Only that
+/// attempt ends: the caller's [`Stop`] stays free for a fallback agent. `model` is the model the
+/// default command runs with, for messages.
 fn drive(
     spawn: &Spawn,
     stop: &Stop,
     format: OutputFormat,
-    opencode_model: Option<&str>,
+    model: Option<&str>,
     on_output: &mut dyn FnMut(Output),
 ) -> Result<Outcome> {
-    let mut decoder = Decoder::new(format);
-    let mut failure: Option<String> = None;
+    let mut decoder = Decoder {
+        model: model.map(str::to_owned),
+        ..Decoder::new(format)
+    };
+    let mut found: Option<Unavailable> = None;
     let started = chrono::Local::now().date_naive();
     let outcome = launch(spawn, stop, &mut |stream, line| {
-        let found = match opencode_model {
-            Some(model) if failure.is_none() => opencode_failure(stream, &line, model),
+        let failure = match model {
+            Some(model) if format == OutputFormat::OpenCode && found.is_none() => {
+                opencode_failure(&line, model)
+            }
             _ => None,
         };
         decoder.decode(stream, line, on_output);
-        if found.is_some() {
-            failure = found;
-            stop.stop();
+        if failure.is_some() {
+            found = failure;
+            stop.end_attempt();
         }
     });
     // Codex's JSON stream sums the turn's requests; the first request's size is only in the
@@ -2411,17 +3135,23 @@ fn drive(
         decoder.usage.first_request_input_tokens = Some(first);
         on_output(Output::Usage(decoder.usage.clone()));
     }
-    if matches!(&outcome, Ok(Outcome::Finished(_))) {
-        if decoder.antigravity_denied_veecut {
-            anyhow::bail!("Antigravity did not run a veecut command. {ANTIGRAVITY_ALLOW_FIX}");
-        }
-        if let Some(message) = decoder.antigravity_failure {
-            anyhow::bail!(message);
-        }
+    // The caller's stop wins, then a failure the CLI reported, then the exit status.
+    if stop.is_stopped() {
+        return Ok(Outcome::Stopped);
     }
-    match failure {
-        Some(message) => Err(anyhow!(message)),
-        None => outcome,
+    if let Some(failure) = found {
+        return Err(failure.into());
+    }
+    let Outcome::Finished(status) = outcome? else {
+        return Ok(Outcome::Stopped);
+    };
+    if decoder.antigravity_denied_veecut {
+        anyhow::bail!("Antigravity did not run a veecut command. {ANTIGRAVITY_ALLOW_FIX}");
+    }
+    match decoder.failure {
+        // From the CLI's final event it fails even a zero exit; any other only a non-zero one.
+        Some(reported) if reported.terminal || !status.success() => Err(reported.error),
+        _ => Ok(Outcome::Finished(status)),
     }
 }
 
@@ -2485,12 +3215,12 @@ fn codex_first_request(sessions: &Path, thread: &str, days: [chrono::NaiveDate; 
         })
 }
 
-/// The error for a line in which OpenCode reports that the free allowance is used up or the
-/// model is unavailable. On stdout only OpenCode's own `error` events and non-JSON lines count,
-/// so a reply or tool result that merely quotes the words does not stop the run.
-fn opencode_failure(stream: Stream, line: &str, model: &str) -> Option<String> {
-    if stream == Stream::Stdout
-        && let Ok(json) = serde_json::from_str::<serde_json::Value>(line)
+/// The failure for a line in which OpenCode reports that the free allowance is used up or the
+/// model is unavailable. Only OpenCode's own `error` events and lines that are not JSON objects
+/// (its stderr log) count, on either stream, so a reply, tool record or log record that merely
+/// quotes the words does not end the attempt.
+fn opencode_failure(line: &str, model: &str) -> Option<Unavailable> {
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(line)
         && json.is_object()
         && json["type"] != "error"
     {
@@ -2498,13 +3228,17 @@ fn opencode_failure(stream: Stream, line: &str, model: &str) -> Option<String> {
     }
     let line = line.to_ascii_lowercase();
     if line.contains("free usage limit reached") || line.contains("freeusagelimiterror") {
-        Some(
+        Some(Unavailable::new(
+            AgentKind::OpenCode,
+            FailureKind::Limit,
             "OpenCode's free allowance is used up. It can take a day or more to come back; pick another agent or model."
                 .into(),
-        )
+        ))
     } else if line.contains("model is unavailable") {
-        Some(format!(
-            "OpenCode says the model {model} is unavailable. Pick another model or agent."
+        Some(Unavailable::new(
+            AgentKind::OpenCode,
+            FailureKind::ModelUnavailable,
+            format!("OpenCode says the model {model} is unavailable. Pick another model or agent."),
         ))
     } else {
         None
@@ -2530,21 +3264,16 @@ struct Spawn<'a> {
     env: &'a [(&'static str, String)],
 }
 
-fn launch(spawn: &Spawn, stop: &Stop, on_line: &mut dyn FnMut(Stream, String)) -> Result<Outcome> {
-    let Spawn {
-        program,
-        args,
-        root,
-        env,
-    } = *spawn;
-    // npm's `.cmd` shims (Codex, Gemini, OpenCode from npm) would run through cmd.exe, which
-    // refuses a multi-line prompt; run what the shim runs instead.
+/// `program args`, started the way every agent CLI starts, by [`launch`] and [`sign_in`]
+/// alike: an npm `.cmd` shim (Codex, Gemini, OpenCode from npm) runs what it wraps, because
+/// cmd.exe would refuse a multi-line prompt, and the PATH is the agent search path.
+fn agent_command(program: &Path, args: &[String]) -> Command {
     let unwrapped = if cfg!(windows) {
         npm_shim(program)
     } else {
         None
     };
-    let mut command = match &unwrapped {
+    let mut command = match unwrapped {
         Some((exe, lead)) => {
             let mut command = Command::new(exe);
             command.args(lead);
@@ -2552,13 +3281,23 @@ fn launch(spawn: &Spawn, stop: &Stop, on_line: &mut dyn FnMut(Stream, String)) -
         }
         None => Command::new(program),
     };
+    command.args(args).env("PATH", search_path());
     command
-        .args(args)
+}
+
+fn launch(spawn: &Spawn, stop: &Stop, on_line: &mut dyn FnMut(Stream, String)) -> Result<Outcome> {
+    let Spawn {
+        program,
+        args,
+        root,
+        env,
+    } = *spawn;
+    let mut command = agent_command(program, args);
+    command
         .current_dir(root)
         // OpenCode takes its project folder from PWD, which the child would otherwise inherit
         // from wherever the editor or CLI was started.
         .env("PWD", root)
-        .env("PATH", search_path())
         .envs(env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -3067,6 +3806,53 @@ mod tests {
     }
 
     #[test]
+    fn a_drive_failure_ends_only_its_attempt_and_a_caller_stop_ends_the_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stop = Stop::default();
+        let error = {
+            let args = [
+                "-c".to_string(),
+                "echo 'Error: FreeUsageLimitError' >&2; sleep 300".to_string(),
+            ];
+            let spawn = Spawn {
+                program: Path::new("/bin/sh"),
+                args: &args,
+                root: tmp.path(),
+                env: &[],
+            };
+            let model = Some(OPENCODE_DEFAULT_MODEL);
+            drive(&spawn, &stop, OutputFormat::OpenCode, model, &mut |_| {}).unwrap_err()
+        };
+        assert_eq!(
+            error
+                .downcast_ref::<Unavailable>()
+                .map(|failure| failure.kind),
+            Some(FailureKind::Limit)
+        );
+        // The failure ended that attempt, not the call: the next agent on this Stop runs.
+        let ran = tmp.path().join("ran");
+        let outcome = run_sh(
+            tmp.path(),
+            &format!("touch '{}'", ran.display()),
+            &stop,
+            |_| {},
+        );
+        assert!(matches!(outcome, Outcome::Finished(status) if status.success()));
+        assert!(ran.exists());
+        // The caller's stop between attempts means the next one never starts.
+        stop.stop();
+        let later = tmp.path().join("later");
+        let outcome = run_sh(
+            tmp.path(),
+            &format!("touch '{}'", later.display()),
+            &stop,
+            |_| {},
+        );
+        assert!(matches!(outcome, Outcome::Stopped));
+        assert!(!later.exists());
+    }
+
+    #[test]
     fn an_agent_that_exits_cannot_leave_helpers_holding_its_output() {
         let tmp = tempfile::tempdir().unwrap();
         let pid = Arc::new(AtomicU32::new(0));
@@ -3212,6 +3998,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_reported_failure_counts_after_the_final_event_or_a_non_zero_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = |format, line: &str, exit: u8| {
+            let script = format!("echo '{line}'; exit {exit}");
+            drive_sh(
+                tmp.path(),
+                &script,
+                format,
+                Some("vendor/model"),
+                &mut |_| {},
+            )
+        };
+        let kind = |result: Result<Outcome>| {
+            let error = result.unwrap_err();
+            error
+                .downcast_ref::<Unavailable>()
+                .map(|failure| failure.kind)
+        };
+        let succeeded = |result: Result<Outcome>| match result.unwrap() {
+            Outcome::Finished(status) => status.success(),
+            Outcome::Stopped => panic!("the run was stopped"),
+        };
+        // OpenCode's error events count once OpenCode exits non-zero.
+        let opencode = r#"{"type":"error","error":{"name":"APIError","data":{"message":"Invalid credential","statusCode":401}}}"#;
+        assert_eq!(
+            kind(run(OutputFormat::OpenCode, opencode, 1)),
+            Some(FailureKind::SignedOut)
+        );
+        assert!(succeeded(run(OutputFormat::OpenCode, opencode, 0)));
+        // The CLI's final event fails even a zero exit.
+        let claude = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","num_turns":1}"#;
+        assert_eq!(
+            kind(run(OutputFormat::Claude, claude, 0)),
+            Some(FailureKind::SignedOut)
+        );
+        let codex = r#"{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"}}"#;
+        assert_eq!(
+            kind(run(OutputFormat::Codex, codex, 0)),
+            Some(FailureKind::SignedOut)
+        );
+        let antigravity = r#"{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#;
+        assert_eq!(kind(run(OutputFormat::Antigravity, antigravity, 0)), None);
+        // Without a recognised failure, a non-zero exit stays the exit status.
+        let reconnect = r#"{"type":"error","message":"Reconnecting... 1/5 (unexpected status 401 Unauthorized)"}"#;
+        assert!(!succeeded(run(OutputFormat::Codex, reconnect, 1)));
+    }
+
     /// Kills a helper that escaped the group on purpose, even when the test fails.
     struct KillOnDrop(Arc<AtomicU32>);
 
@@ -3346,6 +4180,45 @@ mod windows_tests {
     }
 
     #[test]
+    fn a_drive_failure_ends_only_its_attempt_and_a_caller_stop_ends_the_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stop = Stop::default();
+        let error = {
+            // Single quotes only, as in HELPER.
+            let script =
+                "[Console]::Error.WriteLine('Error: FreeUsageLimitError'); Start-Sleep 300";
+            let args = ["-NoProfile", "-NonInteractive", "-Command", script].map(String::from);
+            let spawn = Spawn {
+                program: Path::new("powershell.exe"),
+                args: &args,
+                root: tmp.path(),
+                env: &[],
+            };
+            let model = Some(OPENCODE_DEFAULT_MODEL);
+            drive(&spawn, &stop, OutputFormat::OpenCode, model, &mut |_| {}).unwrap_err()
+        };
+        assert_eq!(
+            error
+                .downcast_ref::<Unavailable>()
+                .map(|failure| failure.kind),
+            Some(FailureKind::Limit)
+        );
+        // The failure ended that attempt, not the call: the next agent on this Stop runs.
+        let ran = tmp.path().join("ran");
+        let script = format!("New-Item -ItemType File '{}'", ran.display());
+        let outcome = run_ps(tmp.path(), &script, &stop, |_| {});
+        assert!(matches!(outcome, Outcome::Finished(status) if status.success()));
+        assert!(ran.exists());
+        // The caller's stop between attempts means the next one never starts.
+        stop.stop();
+        let later = tmp.path().join("later");
+        let script = format!("New-Item -ItemType File '{}'", later.display());
+        let outcome = run_ps(tmp.path(), &script, &stop, |_| {});
+        assert!(matches!(outcome, Outcome::Stopped));
+        assert!(!later.exists());
+    }
+
+    #[test]
     fn an_agent_that_exits_cannot_leave_helpers_holding_its_output() {
         let tmp = tempfile::tempdir().unwrap();
         let pid = Arc::new(AtomicU32::new(0));
@@ -3427,12 +4300,28 @@ mod opencode_failure_tests {
             r#"{"type":"text","part":{"text":"The Free usage limit reached message means..."}}"#;
         let tool = r#"{"type":"tool_use","part":{"state":{"output":"FreeUsageLimitError"}}}"#;
         let error = r#"{"type":"error","error":{"name":"FreeUsageLimitError"}}"#;
-        assert_eq!(opencode_failure(Stream::Stdout, text, m), None);
-        assert_eq!(opencode_failure(Stream::Stdout, tool, m), None);
-        assert!(opencode_failure(Stream::Stdout, error, m).is_some());
-        assert!(opencode_failure(Stream::Stdout, "Free usage limit reached", m).is_some());
-        assert!(opencode_failure(Stream::Stderr, tool, m).is_some());
-        assert_eq!(opencode_failure(Stream::Stdout, "all good", m), None);
+        assert_eq!(opencode_failure(text, m), None);
+        assert_eq!(opencode_failure(tool, m), None);
+        assert!(opencode_failure(error, m).is_some());
+        assert!(opencode_failure("Free usage limit reached", m).is_some());
+        // A JSON record that is not OpenCode's `error` event never counts, on stderr either.
+        let record = r#"{"level":"error","message":"FreeUsageLimitError"}"#;
+        assert_eq!(opencode_failure(record, m), None);
+        assert_eq!(opencode_failure("all good", m), None);
+    }
+
+    #[test]
+    fn the_two_known_failures_are_unavailable_with_their_kinds() {
+        let free = opencode_failure("Error: FreeUsageLimitError", "m").unwrap();
+        assert_eq!(
+            (free.agent, free.kind),
+            (AgentKind::OpenCode, FailureKind::Limit)
+        );
+        let gone = opencode_failure("Model is unavailable", "opencode/beam-free");
+        assert_eq!(
+            gone.map(|failure| failure.kind),
+            Some(FailureKind::ModelUnavailable)
+        );
     }
 }
 
@@ -3458,6 +4347,29 @@ mod output_tests {
                 _ => None,
             })
             .expect("a usage snapshot")
+    }
+
+    /// Decodes every line as stdout for a run of `model`; returns the output and the failure
+    /// the CLI reported.
+    fn decode_failure(
+        format: OutputFormat,
+        model: Option<&str>,
+        lines: &[&str],
+    ) -> (Vec<Output>, Option<Reported>) {
+        let mut decoder = Decoder {
+            model: model.map(str::to_owned),
+            ..Decoder::new(format)
+        };
+        let mut out = Vec::new();
+        for line in lines {
+            decoder.decode(Stream::Stdout, (*line).into(), &mut |o| out.push(o));
+        }
+        (out, decoder.failure)
+    }
+
+    /// The [`Unavailable`] a reported failure is; `None` for an ordinary error.
+    fn unavailable_in(reported: &Reported) -> Option<&Unavailable> {
+        reported.error.downcast_ref()
     }
 
     #[test]
@@ -3548,19 +4460,24 @@ mod output_tests {
                 Some(&settings),
             )
         };
-        assert_eq!(status(true).fix.as_deref(), Some(ANTIGRAVITY_ALLOW_FIX));
+        // Runs add the rule themselves, so neither a missing file nor a missing rule needs a fix.
+        assert_eq!(status(true).fix, None);
         let signed_out = status(false);
         assert_eq!(signed_out.readiness, Readiness::SignedOut);
         assert!(signed_out.fix.unwrap().contains("Run agy once to sign in"));
         let rule = r#"{"permissions":{"allow":["command(veecut-extra)","command(git)"]}}"#;
         std::fs::write(&settings, rule).unwrap();
-        assert_eq!(status(true).fix.as_deref(), Some(ANTIGRAVITY_ALLOW_FIX));
+        assert_eq!(status(true).fix, None);
         std::fs::write(
             &settings,
             r#"{"permissions":{"allow":["command(regex:veecut)"]}}"#,
         )
         .unwrap();
         assert_eq!(status(true).fix, None);
+        // A file that does not parse leaves runs without the rule, so doctor still asks for it.
+        std::fs::write(&settings, r#"{"permissions":{"allow":["command(veecut)"]"#).unwrap();
+        assert_eq!(status(true).readiness, Readiness::Ready);
+        assert_eq!(status(true).fix.as_deref(), Some(ANTIGRAVITY_ALLOW_FIX));
         let rule = r#"{"permissions":{"allow":["command(veecut)"]}}"#;
         std::fs::write(&settings, rule).unwrap();
         assert_eq!(status(true).readiness, Readiness::Ready);
@@ -4654,5 +5571,613 @@ mod output_tests {
         );
         assert!(result.unwrap_err().to_string().contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn claude_signed_out_is_unavailable_and_its_synthetic_reply_stays_a_log() {
+        let synthetic = r#"{"type":"assistant","error":"authentication_failed","parent_tool_use_id":null,"session_id":"s1","message":{"id":"m0","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Not logged in · Please run /login"}]}}"#;
+        let result = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","terminal_reason":"api_error","api_error_status":null,"num_turns":1,"total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0}}"#;
+        let (out, failure) = decode_failure(OutputFormat::Claude, None, &[synthetic, result]);
+        assert!(
+            !out.iter().any(|o| matches!(o, Output::Answer(_))),
+            "{out:?}"
+        );
+        // The result's usage still counts.
+        assert_eq!(last_usage(&out).turns, Some(1));
+        let failure = failure.expect("a failure");
+        assert!(failure.terminal);
+        let signed_out = unavailable_in(&failure).expect("an Unavailable");
+        assert_eq!(
+            (signed_out.agent, signed_out.kind),
+            (AgentKind::Claude, FailureKind::SignedOut)
+        );
+        assert!(signed_out.message.starts_with(
+            "Claude Code is not signed in, or its saved sign-in was rejected. Run `veecut connect claude --login`. VeeCut runs Claude without your user settings"
+        ));
+        assert!(
+            signed_out
+                .message
+                .ends_with("Claude Code said: Not logged in · Please run /login")
+        );
+
+        // A limit by its code or by the result's own words; any other error stays ordinary.
+        let failed = |lines: &[&str]| {
+            let (_, failure) = decode_failure(OutputFormat::Claude, None, lines);
+            failure.expect("a failure")
+        };
+        let kind = |reported: &Reported| unavailable_in(reported).map(|failure| failure.kind);
+        let limited = r#"{"type":"assistant","error":"rate_limit","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"API Error: Rate limit reached"}]}}"#;
+        let ended = r#"{"type":"result","is_error":true,"result":"API Error"}"#;
+        assert_eq!(kind(&failed(&[limited, ended])), Some(FailureKind::Limit));
+        let credit = r#"{"type":"result","is_error":true,"result":"Credit balance is too low"}"#;
+        assert_eq!(kind(&failed(&[credit])), Some(FailureKind::Limit));
+        let other = failed(&[r#"{"type":"result","is_error":true,"result":"Prompt is too long"}"#]);
+        assert_eq!(kind(&other), None);
+        assert_eq!(
+            other.error.to_string(),
+            "Claude Code said: Prompt is too long"
+        );
+    }
+
+    #[test]
+    fn codex_signed_out_comes_from_turn_failed_not_from_its_reconnect_noise() {
+        let reconnects: Vec<String> = (1..=5)
+            .map(|n| format!(r#"{{"type":"error","message":"Reconnecting... {n}/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses)"}}"#))
+            .collect();
+        let mut lines = vec![
+            r#"{"type":"thread.started","thread_id":"t1"}"#,
+            r#"{"type":"turn.started"}"#,
+        ];
+        lines.extend(reconnects.iter().map(String::as_str));
+        let (_, failure) = decode_failure(OutputFormat::Codex, None, &lines);
+        assert!(failure.is_none(), "reconnects are progress, not failures");
+        lines.push(r#"{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses"}}"#);
+        let (out, failure) = decode_failure(OutputFormat::Codex, None, &lines);
+        assert!(out.iter().all(|o| matches!(o, Output::Log(_))), "{out:?}");
+        let failure = failure.expect("a failure");
+        assert!(failure.terminal);
+        let signed_out = unavailable_in(&failure).expect("an Unavailable");
+        assert_eq!(
+            (signed_out.agent, signed_out.kind),
+            (AgentKind::Codex, FailureKind::SignedOut)
+        );
+        assert!(signed_out.message.starts_with(
+            "Codex is not signed in, or its saved sign-in was rejected. Run `veecut connect codex --login`. Codex said: unexpected status 401 Unauthorized"
+        ));
+
+        // A used-up plan and a missing model come from the same field.
+        let failed = |message: &str| {
+            let line =
+                serde_json::json!({ "type": "turn.failed", "error": { "message": message } });
+            let line = line.to_string();
+            let (_, failure) = decode_failure(OutputFormat::Codex, Some("gpt-5.6-sol"), &[&line]);
+            unavailable_in(&failure.expect("a failure")).cloned()
+        };
+        let limit =
+            failed("You've hit your usage limit. Upgrade to Pro or try again later.").unwrap();
+        assert_eq!(limit.kind, FailureKind::Limit);
+        assert!(limit.message.starts_with(
+            "Codex has hit a usage or rate limit. Use another agent or wait for the limit to reset. Codex said: You've hit"
+        ));
+        let quota = failed("Quota exceeded. Check your plan and billing details.");
+        assert_eq!(quota.map(|failure| failure.kind), Some(FailureKind::Limit));
+        let model = failed("The model `gpt-9` does not exist.").unwrap();
+        assert_eq!(model.kind, FailureKind::ModelUnavailable);
+        assert!(
+            model
+                .message
+                .starts_with("Codex cannot use the model gpt-5.6-sol. Pick another model")
+        );
+        assert_eq!(failed("stream disconnected before completion"), None);
+    }
+
+    #[test]
+    fn opencode_rejected_credentials_and_rate_limits_come_from_its_error_events() {
+        let event = |status: u16, message: &str| {
+            format!(
+                r#"{{"type":"error","timestamp":1793200000000,"sessionID":"ses_1","error":{{"name":"APIError","data":{{"message":"{message}","statusCode":{status},"isRetryable":false,"responseBody":"Unauthorized"}}}}}}"#
+            )
+        };
+        let failed = |line: &str| {
+            let model = Some(OPENCODE_DEFAULT_MODEL);
+            let (_, failure) = decode_failure(OutputFormat::OpenCode, model, &[line]);
+            failure.expect("a failure")
+        };
+        let rejected = failed(&event(401, "Invalid credential"));
+        // An error event fails the run only if OpenCode then exits non-zero.
+        assert!(!rejected.terminal);
+        let signed_out = unavailable_in(&rejected).expect("an Unavailable");
+        assert_eq!(
+            (signed_out.agent, signed_out.kind),
+            (AgentKind::OpenCode, FailureKind::SignedOut)
+        );
+        assert_eq!(
+            signed_out.message,
+            "OpenCode is not signed in, or its saved sign-in was rejected. Run `veecut connect opencode --login`. OpenCode said: Invalid credential"
+        );
+        let limited = failed(&event(429, "Too Many Requests"));
+        let limit = unavailable_in(&limited).expect("an Unavailable");
+        assert_eq!(limit.kind, FailureKind::Limit);
+        assert!(limit.message.ends_with("OpenCode said: Too Many Requests"));
+        let missing = failed(
+            r#"{"type":"error","error":{"name":"ProviderModelNotFoundError","data":{"providerID":"opencode","modelID":"gone"}}}"#,
+        );
+        let model = unavailable_in(&missing).expect("an Unavailable");
+        assert_eq!(model.kind, FailureKind::ModelUnavailable);
+        assert!(model.message.starts_with(
+            "OpenCode cannot use the model opencode/hy4-flash-free. Pick another model or agent."
+        ));
+        let other = failed(
+            r#"{"type":"error","error":{"name":"UnknownError","data":{"message":"socket hang up"}}}"#,
+        );
+        assert!(unavailable_in(&other).is_none());
+        assert_eq!(other.error.to_string(), "OpenCode said: socket hang up");
+    }
+
+    #[test]
+    fn antigravity_denied_actions_fail_the_run_and_name_the_refused_command() {
+        let lines = [
+            r#"{"event":"init","init":{"model":"gemini-4-hydrogen-medium"}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"uname -s"}}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"uname -s"},"error":{"type":"TOOL_ERROR","message":"permission check failed for unsandboxed \"uname -s\": user denied permission to run command:\nuname -s\n"}}}}"#,
+            r#"{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}],"num_turns":1}}"#,
+        ];
+        let jetski = "jetski: no output produced — a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied.";
+        let mut decoder = Decoder::new(OutputFormat::Antigravity);
+        let mut out = Vec::new();
+        decoder.decode(Stream::Stderr, jetski.into(), &mut |o| out.push(o));
+        for line in lines {
+            decoder.decode(Stream::Stdout, line.into(), &mut |o| out.push(o));
+        }
+        // The refused step is a finished, failed step.
+        assert!(out.iter().any(|o| matches!(
+            o,
+            Output::Step { id, end: Some(_), ok: Some(false), detail, .. }
+                if id == "2" && detail.starts_with("permission check failed")
+        )));
+        assert!(!decoder.antigravity_denied_veecut);
+        let failure = decoder.failure.expect("a failure");
+        assert!(failure.terminal);
+        assert!(unavailable_in(&failure).is_none());
+        assert_eq!(
+            failure.error.to_string(),
+            "Antigravity CLI was not allowed to run `uname -s`. In VeeCut runs it may run `veecut` commands, each on its own, and what your own Antigravity rules allow."
+        );
+        // Without a refused step it names a shell action; a bare success stays a success.
+        let (_, failure) = decode_failure(OutputFormat::Antigravity, None, &[lines[3]]);
+        let failure = failure.expect("a failure").error.to_string();
+        assert!(failure.contains("was denied a shell action"), "{failure}");
+        let success = r#"{"event":"result","result":{"status":"SUCCESS"}}"#;
+        assert!(
+            decode_failure(OutputFormat::Antigravity, None, &[success])
+                .1
+                .is_none()
+        );
+        // A failed result is signed out or limited by its own error text.
+        let ended = |error: &str| {
+            let line = serde_json::json!({ "event": "result", "result": { "status": "ERROR", "error": error } });
+            let line = line.to_string();
+            let (_, failure) = decode_failure(OutputFormat::Antigravity, None, &[&line]);
+            unavailable_in(&failure.expect("a failure")).map(|failure| failure.kind)
+        };
+        assert_eq!(
+            ended("RESOURCE_EXHAUSTED: You have exhausted your capacity on this model."),
+            Some(FailureKind::Limit)
+        );
+        assert_eq!(
+            ended("Authentication required. Please sign in."),
+            Some(FailureKind::SignedOut)
+        );
+        assert_eq!(ended("invalid model selection"), None);
+    }
+
+    #[test]
+    fn antigravity_final_result_decides_over_an_earlier_sign_in_line() {
+        let decoded = |lines: &[&str]| {
+            let mut decoder = Decoder::new(OutputFormat::Antigravity);
+            let auth = "Error: Authentication required. Please sign in.";
+            decoder.decode(Stream::Stderr, auth.into(), &mut |_| {});
+            for line in lines {
+                decoder.decode(Stream::Stdout, (*line).into(), &mut |_| {});
+            }
+            decoder.failure
+        };
+        // Without a result, the stderr line still fails the run as signed out.
+        let alone = decoded(&[]).expect("a failure");
+        assert!(alone.terminal);
+        let kind = unavailable_in(&alone).map(|failure| failure.kind);
+        assert_eq!(kind, Some(FailureKind::SignedOut));
+        // A later SUCCESS is a success, not a reason to switch agents.
+        let success = r#"{"event":"result","result":{"status":"SUCCESS","response":"Done."}}"#;
+        assert!(decoded(&[success]).is_none());
+        // A denied action outranks the status and its quota error, and stays an ordinary error.
+        let both = r#"{"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED: quota exceeded","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#;
+        let denial = decoded(&[both]).expect("a failure");
+        assert!(denial.terminal);
+        assert!(unavailable_in(&denial).is_none());
+        let message = denial.error.to_string();
+        assert!(message.contains("was denied a shell action"), "{message}");
+    }
+
+    #[test]
+    fn quoted_limit_words_in_replies_and_tool_output_are_no_failure() {
+        let cases: [(OutputFormat, &[&str]); 4] = [
+            (
+                OutputFormat::Claude,
+                &[
+                    r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"text","text":"You've hit your limit means a rate limit: usage limit reached."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"veecut status"}}]}}"#,
+                    r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Not logged in · Please run /login. Credit balance is too low.","is_error":true}]}}"#,
+                    r#"{"type":"result","subtype":"success","is_error":false,"result":"Rate limit explained.","num_turns":2}"#,
+                ],
+            ),
+            (
+                OutputFormat::Codex,
+                &[
+                    r#"{"type":"error","message":"Reconnecting... 1/5 (429 Too Many Requests: usage limit)"}"#,
+                    r#"{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"veecut status","aggregated_output":"401 Unauthorized, quota exceeded","exit_code":1,"status":"failed"}}"#,
+                    r#"{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"You've hit your usage limit, Codex says."}}"#,
+                    r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#,
+                ],
+            ),
+            (
+                OutputFormat::OpenCode,
+                &[
+                    r#"{"type":"text","part":{"text":"statusCode 429: Too Many Requests. Invalid credential."}}"#,
+                    r#"{"type":"tool_use","part":{"id":"p1","tool":"bash","state":{"status":"completed","input":{"command":"veecut status"},"output":"401 Unauthorized"}}}"#,
+                ],
+            ),
+            (
+                OutputFormat::Antigravity,
+                &[
+                    r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"RESOURCE_EXHAUSTED quota 429 rate limit "}}"#,
+                    r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"veecut status"},"output":"permission check failed: quota exhausted"}}}"#,
+                    r#"{"event":"result","result":{"status":"SUCCESS","response":"rate limit"}}"#,
+                ],
+            ),
+        ];
+        for (format, lines) in cases {
+            let (out, failure) = decode_failure(format, None, lines);
+            assert!(
+                out.iter().any(|o| matches!(o, Output::Answer(_))),
+                "{format:?}"
+            );
+            assert!(failure.is_none(), "{format:?}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn unavailable_survives_context_and_its_message_is_capped() {
+        let long = format!("{}xyz", "é".repeat(599));
+        let failure = Unavailable::new(AgentKind::Codex, FailureKind::Limit, long);
+        let error = anyhow::Error::new(failure).context("running the note");
+        let found = error
+            .downcast_ref::<Unavailable>()
+            .expect("found through the context");
+        assert_eq!(
+            (found.agent, found.kind),
+            (AgentKind::Codex, FailureKind::Limit)
+        );
+        assert_eq!(found.message.chars().count(), 600);
+        assert!(found.message.ends_with("éx"));
+        assert_eq!(found.to_string(), found.message);
+        assert_eq!(
+            format!("{error:#}"),
+            format!("running the note: {}", found.message)
+        );
+    }
+
+    /// A workspace with one project, for the fallback tests.
+    fn fallback_workspace() -> (tempfile::TempDir, Workspace) {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().to_path_buf(),
+        };
+        let project = ws.projects().join("talk").join(PROJECT_FILE);
+        std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+        std::fs::write(&project, "{}").unwrap();
+        (tmp, ws)
+    }
+
+    /// A fallback call from Claude over `chain` with fake attempts, where the agents in `missing`
+    /// are not installed: its result, what went out and which agents were tried.
+    fn fake_chain(
+        ws: &Workspace,
+        chain: &[AgentKind],
+        missing: &[AgentKind],
+        stop: &Stop,
+        mut attempt: impl FnMut(AgentKind, &mut dyn FnMut(Output)) -> Result<Outcome>,
+    ) -> (Result<Outcome>, Vec<Output>, Vec<AgentKind>) {
+        let (mut seen, mut tried) = (Vec::new(), Vec::new());
+        let result = fallback_loop(
+            ws,
+            AgentKind::Claude,
+            chain,
+            stop,
+            &|agent| !missing.contains(&agent),
+            &mut |output| seen.push(output),
+            &mut |agent, emit| {
+                tried.push(agent);
+                attempt(agent, emit)
+            },
+        );
+        (result, seen, tried)
+    }
+
+    fn limited(agent: AgentKind) -> Unavailable {
+        Unavailable::new(agent, FailureKind::Limit, format!("{agent} is limited."))
+    }
+
+    fn spent(input_tokens: u64, cost_usd: Option<f64>) -> Output {
+        Output::Usage(Usage {
+            input_tokens,
+            cost_usd,
+            turns: Some(1),
+            ..Usage::default()
+        })
+    }
+
+    fn finished() -> Result<Outcome> {
+        Ok(Outcome::Finished(ExitStatus::default()))
+    }
+
+    #[test]
+    fn fallback_announces_the_next_agent_before_it_starts_and_skips_missing_ones() {
+        use AgentKind::{Claude, Codex, OpenCode};
+        let (_tmp, ws) = fallback_workspace();
+        let stop = Stop::default();
+        // Claude hits its limit after spending tokens; Codex is not installed, so it is skipped
+        // without a word; OpenCode does the work. Both used tokens: tokens and turns add up, and
+        // the cost of the two together is unknown.
+        let chain = [Codex, OpenCode];
+        let (result, seen, tried) = fake_chain(&ws, &chain, &[Codex], &stop, |agent, emit| {
+            if agent == Claude {
+                emit(spent(10, Some(0.5)));
+                return Err(limited(agent).into());
+            }
+            emit(Output::Answer("Done.".into()));
+            emit(spent(5, Some(0.0)));
+            finished()
+        });
+        assert!(matches!(result, Ok(Outcome::Finished(status)) if status.success()));
+        assert_eq!(tried, [Claude, OpenCode]);
+        let switched = Output::Switched {
+            to: OpenCode,
+            after: limited(Claude),
+        };
+        let total = Usage {
+            input_tokens: 15,
+            turns: Some(2),
+            ..Usage::default()
+        };
+        assert_eq!(
+            seen,
+            [
+                spent(10, Some(0.5)),
+                switched.clone(),
+                Output::Answer("Done.".into()),
+                Output::Usage(total),
+            ]
+        );
+
+        // A silent agent is announced before it runs. It reported no usage, so one final usage
+        // keeps the earlier tokens and makes the cost unknown.
+        let (result, seen, _) = fake_chain(&ws, &[OpenCode], &[], &stop, |agent, emit| {
+            if agent == Claude {
+                emit(spent(10, Some(0.5)));
+                return Err(limited(agent).into());
+            }
+            finished()
+        });
+        assert!(result.is_ok());
+        let earlier = Usage {
+            input_tokens: 10,
+            turns: Some(1),
+            ..Usage::default()
+        };
+        assert_eq!(
+            seen,
+            [
+                spent(10, Some(0.5)),
+                switched.clone(),
+                Output::Usage(earlier)
+            ]
+        );
+
+        // One that fails without a word never got going: the call ends with its error, named.
+        let (result, seen, tried) =
+            fake_chain(
+                &ws,
+                &[OpenCode, Codex],
+                &[],
+                &stop,
+                |agent, _| match agent {
+                    Claude => Err(limited(agent).into()),
+                    _ => Err(anyhow!("starting /bin/opencode: Permission denied")),
+                },
+            );
+        assert_eq!(tried, [Claude, OpenCode]);
+        assert_eq!(seen, [switched]);
+        assert_eq!(
+            format!("{:#}", result.unwrap_err()),
+            "OpenCode could not start: starting /bin/opencode: Permission denied"
+        );
+    }
+
+    #[test]
+    fn fallback_never_passes_on_an_ordinary_error_a_stop_or_an_untrusted_project() {
+        use AgentKind::{Claude, OpenCode};
+        let (_tmp, ws) = fallback_workspace();
+        let chain = [OpenCode];
+
+        // An ordinary error is no reason to switch.
+        let (result, seen, tried) = fake_chain(&ws, &chain, &[], &Stop::default(), |_, _| {
+            Err(anyhow!("Claude Code said: Prompt is too long"))
+        });
+        assert_eq!(tried, [Claude]);
+        assert!(result.is_err() && unavailable(&result).is_none());
+        assert!(seen.is_empty());
+
+        // The caller's stop before the next attempt ends the call, and no switch is announced.
+        let stop = Stop::default();
+        let (result, seen, tried) = fake_chain(&ws, &chain, &[], &stop, |agent, _| {
+            stop.stop();
+            Err(limited(agent).into())
+        });
+        assert!(matches!(result, Ok(Outcome::Stopped)));
+        assert_eq!(tried, [Claude]);
+        assert!(seen.is_empty());
+
+        // A project that changed during the attempt blocks the switch and keeps the failure.
+        let project = ws.projects().join("talk").join(PROJECT_FILE);
+        let (result, seen, tried) = fake_chain(&ws, &chain, &[], &Stop::default(), |agent, _| {
+            std::fs::write(&project, r#"{"changed":true}"#).unwrap();
+            Err(limited(agent).into())
+        });
+        assert_eq!(tried, [Claude]);
+        assert!(seen.is_empty());
+        let blocked = unavailable(&result).expect("still the agent's failure");
+        assert_eq!((blocked.agent, blocked.kind), (Claude, FailureKind::Limit));
+        assert!(
+            blocked
+                .message
+                .starts_with("The project changed during the run")
+        );
+        assert!(blocked.message.contains("Undo"));
+        assert!(blocked.message.ends_with("Claude Code is limited."));
+
+        // A project state that cannot be read allows no switch either: the failure stands as it
+        // is. A folder where `my-rules.md` should be cannot be read as a file.
+        std::fs::create_dir(ws.rules_path()).unwrap();
+        assert!(project_state(&ws).is_err());
+        let (result, seen, tried) = fake_chain(&ws, &chain, &[], &Stop::default(), |agent, _| {
+            Err(limited(agent).into())
+        });
+        assert_eq!(tried, [Claude]);
+        assert!(seen.is_empty());
+        assert_eq!(unavailable(&result), Some(&limited(Claude)));
+    }
+
+    #[test]
+    fn fallback_ends_with_the_last_agent_that_started_and_counts_only_spent_tokens() {
+        use AgentKind::{Claude, Codex, OpenCode};
+        let (_tmp, ws) = fallback_workspace();
+        let stop = Stop::default();
+        // When the chain runs out, the error is the last agent that started.
+        let chain = [OpenCode, Codex];
+        let (result, seen, _) = fake_chain(&ws, &chain, &[Codex], &stop, |agent, emit| {
+            emit(Output::Log(format!("{agent} log")));
+            Err(limited(agent).into())
+        });
+        assert_eq!(unavailable(&result), Some(&limited(OpenCode)));
+        assert_eq!(
+            seen,
+            [
+                Output::Log("Claude Code log".into()),
+                Output::Switched {
+                    to: OpenCode,
+                    after: limited(Claude)
+                },
+                Output::Log("OpenCode log".into()),
+            ]
+        );
+        // With no other agent installed, it is the first agent's.
+        let (result, seen, tried) = fake_chain(&ws, &[Codex], &[Codex], &stop, |agent, _| {
+            Err(limited(agent).into())
+        });
+        assert_eq!(unavailable(&result), Some(&limited(Claude)));
+        assert_eq!(tried, [Claude]);
+        assert!(seen.is_empty());
+
+        // An attempt that used no tokens adds nothing: the agent that does the work keeps its
+        // own cost, first request and quota note.
+        let signed_out = Usage {
+            cost_usd: Some(0.0),
+            turns: Some(1),
+            ..Usage::default()
+        };
+        let own = Usage {
+            input_tokens: 5,
+            cost_usd: Some(0.0),
+            turns: Some(1),
+            first_request_input_tokens: Some(5),
+            free_plan_quota: true,
+            ..Usage::default()
+        };
+        let (result, seen, _) = fake_chain(&ws, &[OpenCode], &[], &stop, |agent, emit| {
+            if agent == Claude {
+                emit(Output::Usage(signed_out.clone()));
+                return Err(limited(agent).into());
+            }
+            emit(Output::Usage(own.clone()));
+            finished()
+        });
+        assert!(result.is_ok());
+        assert_eq!(seen.last(), Some(&Output::Usage(own)));
+    }
+
+    #[test]
+    fn antigravity_runs_get_the_veecut_rule_on_top_of_the_saved_permissions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let saved = tmp.path().join("settings.json");
+        // The value goes inline after `--settings`, as one line of JSON.
+        let parsed = |text: Option<String>| {
+            text.map(|text| {
+                assert!(!text.contains('\n'), "{text}");
+                serde_json::from_str::<serde_json::Value>(&text).unwrap()
+            })
+        };
+        let settings = || parsed(antigravity_run_settings(Some(&saved)));
+        let only_rule = serde_json::json!({ "permissions": { "allow": ["command(veecut)"] } });
+        // No saved file, or no home folder to hold one: the rule alone.
+        assert_eq!(settings(), Some(only_rule.clone()));
+        assert_eq!(parsed(antigravity_run_settings(None)), Some(only_rule));
+        // The person's own permissions stay, deny rules included, and the rule is added once.
+        std::fs::write(
+            &saved,
+            r#"{"theme":"dark","permissions":{"allow":["command(git)"],"deny":["command(rm)"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            settings(),
+            Some(serde_json::json!({
+                "permissions": { "allow": ["command(git)", "command(veecut)"], "deny": ["command(rm)"] }
+            }))
+        );
+        for covered in [
+            r#"{"permissions":{"allow":["command(veecut)"]}}"#,
+            r#"{"permissions":{"allow":["command(regex:veecut)"]}}"#,
+        ] {
+            std::fs::write(&saved, covered).unwrap();
+            assert_eq!(settings(), serde_json::from_str(covered).ok());
+        }
+        // A file that does not parse gets no settings at all, so none of the person's rules is
+        // dropped for the run; the file is only read.
+        let broken = r#"{"permissions":{"deny":["command(rm)"]"#;
+        std::fs::write(&saved, broken).unwrap();
+        assert_eq!(settings(), None);
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), broken);
+    }
+
+    #[test]
+    fn sign_in_commands_start_with_the_program_veecut_looks_up() {
+        for kind in AgentKind::ALL {
+            let program = kind.sign_in_command().split_whitespace().next();
+            assert_eq!(program, Some(kind.program()), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn every_agent_a_run_starts_carries_the_run_marker() {
+        let root = Path::new("/work/space");
+        let marker = (AGENT_RUN_ENV, "1".to_string());
+        for kind in AgentKind::ALL {
+            let default = run_env(kind, false, root);
+            let custom = run_env(kind, true, root);
+            assert!(default.contains(&marker), "{kind:?}");
+            assert!(custom.contains(&marker), "{kind:?}");
+            // Only a default command adds the lean context.
+            assert_eq!(default.len(), kind.lean_env(root).len() + 1, "{kind:?}");
+            assert_eq!(custom, std::slice::from_ref(&marker), "{kind:?}");
+        }
     }
 }

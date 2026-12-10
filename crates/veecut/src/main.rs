@@ -2,6 +2,7 @@
 //! `--json` gives agents structured output, and `veecut mcp` serves the same commands as MCP tools.
 
 mod commands;
+mod connect_cmd;
 mod cutout_cmd;
 mod footage_cmd;
 mod mcp;
@@ -46,6 +47,8 @@ enum Command {
     },
     /// Check ffmpeg, transcription, agents and the skills catalog.
     Doctor,
+    /// Whether each coding agent can run; name one to sign it in from this terminal.
+    Connect(connect_cmd::ConnectArgs),
     /// Edit recordings with the recipe for a kind of video and render a draft.
     Edit(EditArgs),
     /// What a project holds: length, tracks, drafts, open notes.
@@ -132,6 +135,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Init { dir } => init(dir.as_deref()),
         Command::Doctor => doctor(ws),
+        Command::Connect(args) => connect_cmd::connect(args, cli.json),
         Command::Edit(args) => Ctx::open(ws).and_then(|c| c.edit(args, &mut progress)),
         Command::Status(args) => open_project().and_then(|c| c.status(args)),
         Command::Transcript(args) => open_project().and_then(|c| c.transcript(args)),
@@ -162,7 +166,7 @@ fn main() -> ExitCode {
             };
             c.qa_with_words(verify_cmd::VerifyWordsArgs { file, project }, &mut progress)
         }),
-        Command::Agent(args) => agent_command(ws, args),
+        Command::Agent(args) => agent_command(ws, args, cli.json),
         Command::Mcp => mcp::serve(cli.workspace.clone()).map(|()| Out::quiet()),
         Command::Studio(args) => open_project().and_then(|c| c.studio(args)),
         Command::Fonts => fonts(),
@@ -451,5 +455,40 @@ mod tests {
         let args = agent_args(&["--models", "--with", "opencode"]).unwrap();
         assert!(args.models && args.prompt.is_none());
         assert!(agent_args(&["--with", "opencode"]).is_err());
+    }
+
+    #[test]
+    fn agent_can_skip_the_fallback_chain() {
+        assert!(!agent_args(&["tighter cuts"]).unwrap().no_fallback);
+        assert!(
+            agent_args(&["tighter cuts", "--no-fallback"])
+                .unwrap()
+                .no_fallback
+        );
+    }
+
+    fn connect_args(args: &[&str]) -> Result<connect_cmd::ConnectArgs, clap::Error> {
+        let argv = ["veecut", "connect"]
+            .into_iter()
+            .chain(args.iter().copied());
+        match Cli::try_parse_from(argv)?.command {
+            Command::Connect(args) => Ok(args),
+            _ => unreachable!("parsed a connect command"),
+        }
+    }
+
+    #[test]
+    fn connect_takes_an_optional_agent_and_login_needs_one() {
+        let all = connect_args(&[]).unwrap();
+        assert!(all.agent.is_none() && !all.login);
+        let one = connect_args(&["claude", "--login"]).unwrap();
+        assert_eq!(one.agent.as_deref(), Some("claude"));
+        assert!(one.login);
+        assert!(connect_args(&["--login"]).is_err());
+        assert!(
+            Cli::try_parse_from(["veecut", "connect", "--json"])
+                .unwrap()
+                .json
+        );
     }
 }

@@ -561,7 +561,10 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
                     }
                 }
                 Output::Usage(snapshot) => usage = Some(snapshot),
-                Output::Rendering(_) | Output::Step { .. } | Output::Plan(_) => {}
+                Output::Rendering(_)
+                | Output::Step { .. }
+                | Output::Plan(_)
+                | Output::Switched { .. } => {}
             },
         );
         let _ = cancel.send(());
@@ -606,10 +609,16 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
                 });
             }
             Err(error) => {
+                // The engine's own verdict that the agent could not run needs no wording to match.
+                let class = if error.downcast_ref::<agent::Unavailable>().is_some() {
+                    "environment"
+                } else {
+                    classify(&format!("{error:#}\n{logs}"), false)
+                };
                 return Ok(CheckResult {
                     pass: false,
                     detail: format!("Agent error: {error:#}; {}", checked.detail),
-                    failure_class: Some(classify(&format!("{error:#}\n{logs}"), false).into()),
+                    failure_class: Some(class.into()),
                     evidence: json!({"check":checked.evidence,"agent_log":row.log_path}),
                 });
             }
@@ -765,25 +774,39 @@ fn probe(root: &Path, model: &str, seconds: u64) -> Result<Option<Probe>> {
                 logs.push('\n');
                 keep_tail(&mut logs, 65536);
             }
-            Output::Usage(_) | Output::Rendering(_) | Output::Step { .. } | Output::Plan(_) => {}
+            Output::Usage(_)
+            | Output::Rendering(_)
+            | Output::Step { .. }
+            | Output::Plan(_)
+            | Output::Switched { .. } => {}
         },
     );
     let _ = cancel.send(());
     let _ = watch.join();
     let failure = outcome.as_ref().err().map(|e| format!("{e:#}"));
     let deadline = deadline.load(Ordering::SeqCst).then_some(seconds);
-    Ok(
-        probe_verdict(failure.as_deref(), deadline, &answer, &logs).map(|reason| {
-            let mut log = failure.map_or(logs.clone(), |e| format!("{logs}\n{e}"));
-            keep_tail(&mut log, PROBE_LOG_BYTES);
-            Probe {
-                reason,
-                seconds: started.elapsed().as_secs_f64(),
-                workspace,
-                log,
-            }
-        }),
-    )
+    // The engine's own verdict that the agent could not run needs no wording to match.
+    let unavailable = outcome
+        .as_ref()
+        .err()
+        .and_then(|e| e.downcast_ref::<agent::Unavailable>());
+    let reason = match unavailable {
+        Some(found) if answer.trim().is_empty() => {
+            let line = found.message.lines().next().unwrap_or_default();
+            Some(line.trim().chars().take(300).collect())
+        }
+        _ => probe_verdict(failure.as_deref(), deadline, &answer, &logs),
+    };
+    Ok(reason.map(|reason| {
+        let mut log = failure.map_or(logs.clone(), |e| format!("{logs}\n{e}"));
+        keep_tail(&mut log, PROBE_LOG_BYTES);
+        Probe {
+            reason,
+            seconds: started.elapsed().as_secs_f64(),
+            workspace,
+            log,
+        }
+    }))
 }
 
 /// At most one bounded probe per free model per batch, made only just before a free rung would

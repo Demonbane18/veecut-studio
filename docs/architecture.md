@@ -307,14 +307,17 @@ pub fn rules(path: &Path) -> Result<Vec<String>>;
 pub fn home() -> PathBuf;   // ~/.veecut or VEECUT_HOME
 pub struct Config { .. }    // Config::load(), save(); skills, agent commands and selections, transcription defaults
 // Config::agent_selection(kind) resolves per-agent defaults; set_agent_selection(kind, selection) changes the saved choice.
+// [agent] fallback = ["codex", "opencode"]; Config.agent.fallback_for(first) is the chain: known names in order, without `first`, no repeats.
 pub fn load_dotenv(root: &Path); // sets variables from <root>/.env that are not already set
 // agent.rs
 pub enum AgentKind { OpenCode, Claude, Codex, Antigravity, Gemini }
 pub enum Readiness { Ready, NotInstalled, SignedOut, CheckFailed, Unverified }
 pub struct AgentStatus { pub kind: AgentKind, pub readiness: Readiness, pub detail: String, pub fix: Option<String>, pub command_override: bool }
 pub fn detect() -> Vec<AgentStatus>; // bounded, read-only sign-in/config probes
-pub struct Stop; // Clone + Default; one per run. stop() ends the process group/job.
+pub struct Stop; // Clone + Default; one per run or run_with_fallback call. stop() ends the running agent's process group/job and keeps later agents of the call from starting.
 pub enum Outcome { Finished(std::process::ExitStatus), Stopped }
+pub enum FailureKind { NotInstalled, SignedOut, Limit, ModelUnavailable }
+pub struct Unavailable { pub agent: AgentKind, pub kind: FailureKind, pub message: String } // travels inside anyhow::Error; downcast_ref::<Unavailable>()
 pub struct Selection { pub model: Option<String>, pub effort: Option<String> }
 pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub free_plan_quota: bool, pub turns: Option<u64> }
 pub enum StepKind { Command, Edit, Frame, Read, Render, Search, Tool, Error }
@@ -335,8 +338,12 @@ pub enum Output {
         ok: Option<bool>,
     },
     Plan(Vec<PlanItem>),
+    Switched { to: AgentKind, after: Unavailable }, // run_with_fallback gave up on after.agent; what follows comes from `to`
 }
 pub fn run(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
+pub fn run_with_fallback(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, fallback: &[AgentKind], stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
+pub fn sign_in(kind: AgentKind) -> Result<std::process::ExitStatus>; // the CLI's own sign-in in this terminal; AgentKind::sign_in_command() names it
+pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN"; // "1" in every agent `run` starts
 pub struct NoteAnnotation<'a> { pub region: Option<Rect>, pub frame_path: Option<&'a Path> }
 pub fn studio_prompt(
     project: &Path,
@@ -379,8 +386,7 @@ input through these integrations. Missing usage or cost stays unknown. For Antig
 the usage line notes that a free plan quota is available without claiming the user's run was free.
 Studio keeps the latest note, reply, usage and result outside the folded log.
 Claude, Codex and Antigravity readiness includes read-only sign-in checks. Antigravity uses
-`agy models` with a five-second timeout and reads the user's `permissions.allow` for
-`command(veecut)` coverage. Refresh reruns the checks without changing settings.
+`agy models` with a 15-second timeout. Refresh reruns the checks without changing settings.
 Model and effort choices live in `[agent.selection.<agent>]` in `config.toml`. Callers resolve
 the config selection and apply per-run overrides before calling `run`; an absent effort in
 `Selection` means the agent's default. OpenCode defaults to `opencode/hy4-flash-free`; a saved
@@ -390,11 +396,41 @@ default, dropping a saved effort the default does not offer. OpenCode readiness 
 a slow, failing or empty list keeps the unverified ready text. Antigravity defaults to
 `gemini-4-hydrogen-medium`; other agents use their CLI defaults. A custom command vector takes
 precedence and runs unchanged, without added context, model, effort or output flags.
-The default OpenCode driver stops on reported free-allowance exhaustion and unavailable-model
-errors, preserves usage received so far and returns an actionable error to CLI and Studio.
-Only emitted stdout/stderr errors are observable; private OpenCode log entries are not read.
-Antigravity surfaces errors from its final `result` event. It also reports a soft-denied
-`veecut` command as an unsuccessful run, with the allow-rule fix, even if `agy` exits zero.
+A failure the CLI itself reports is the run's error: the next step first, then the CLI's own
+words, 600 characters at most. VeeCut reads Claude's `result` with `is_error` and its
+assistant-level `error` code, Codex's `turn.failed`, OpenCode's `error` events when it then
+exits non-zero, and Antigravity's final `result`. Assistant text, tool output, plain-output
+drivers and custom commands are never read for this, so a reply that quotes "rate limit"
+cannot fail a run. When the kind is certain the error is `Unavailable`: `NotInstalled`,
+`SignedOut` (also a rejected saved sign-in or key), `Limit` or `ModelUnavailable`. Anything
+else stays an ordinary error, and an exit with no reported failure stays `Finished(status)`.
+The default OpenCode driver also ends the attempt at once on a used-up free allowance or an
+unavailable model and keeps the usage received so far. Only emitted stdout/stderr errors are
+observable; private OpenCode log entries are not read. An Antigravity run whose final result
+lists `denied_actions` fails even when `agy` exits zero, and names the command lines its
+permission check refused.
+
+`run_with_fallback` is `run`, then each agent in `fallback`, each with its own saved selection.
+The next agent starts only when the last attempt ended `Unavailable`, the caller's Stop was not
+used, the next agent's program is found, and every `projects/*/project.json`, `my-style.toml`
+and `my-rules.md` is byte for byte what it was before that attempt, so no agent repeats
+another's edit. If the project changed, no other agent starts and the error says so; if its
+state cannot be read, the failed attempt's error is returned as it is. `Output::Switched` goes
+out just before the next agent starts; a fallback agent that fails without any output ends
+the call with "could not start".
+`Output::Usage` stays a running total for the call: an attempt that used no tokens adds
+nothing, and when two attempts both used tokens the summed cost is unknown. When the chain
+runs out, the error is the last started agent's. Fallback is off until `[agent] fallback`
+lists agents; unknown names in it are ignored. `veecut-eval` calls `run`, so an evaluation
+always measures the named agent. Every agent `run` starts has `VEECUT_AGENT_RUN=1`, and
+`veecut agent` and `veecut connect` refuse to run inside one.
+
+Studio's Agent tab shows the selected agent's readiness and its fix, with Copy for the command
+and Connect for an agent that is signed out or has no sign-in check. Connect replaces
+`connect.command` (macOS) or `connect.cmd` (Windows) in `~/.veecut/` with a new file and
+opens it, which runs `veecut connect <agent>` in a terminal; on Linux it copies the command.
+Readiness is checked again when the window regains focus, one check at a time. "Use by
+default" saves `[agent] default`; the fallback row saves `[agent] fallback`.
 
 Claude `ultracode` maps to `--effort max --settings '{"ultracode":true}'` and adds `Workflow`
 to the allowed tools. The picker labels its roughly fivefold token cost. Antigravity passes
@@ -412,7 +448,7 @@ credentials are not changed. Custom command overrides bypass these restrictions.
 | Claude | `--setting-sources project,local --strict-mcp-config`, explicit VeeCut-only `--mcp-config`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | VeeCut MCP tools are allowed in headless runs. User settings, plugins, hooks, skills and `CLAUDE.md` are excluded. User-level `apiKeyHelper`, environment and provider settings are also excluded. OAuth login stays available; VeeCut does not use API-key-only `--bare`. |
 | OpenCode | `--pure --print-logs --log-level ERROR`, `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, workspace `.agents/skills` through `OPENCODE_CONFIG_CONTENT`, `XDG_CONFIG_HOME=<workspace>/.veecut/agent-config` | The per-run config location excludes inherited global config, plugins and MCP servers. Workspace `opencode.json` supplies VeeCut MCP. Sign-in data stays in its original data directory; credentials are not copied. Providers defined only in global config are unavailable. |
 | Codex | `--ignore-user-config`, `-c skills.include_instructions=false`, `-c 'mcp_servers.veecut={command="veecut",args=["mcp"],default_tools_approval_mode="approve"}'` | Authentication remains available. The global skill catalog is omitted; workspace `AGENTS.md` points to the VeeCut skill by path. User config defaults, including model, network access and service tier, do not apply; `~/.codex/AGENTS.md` still loads. |
-| Antigravity | `--mode accept-edits` | Keeps global settings. Headless shell commands that require approval are skipped. Add `"command(veecut)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`. VeeCut does not change this file. |
+| Antigravity | `--mode accept-edits`, `--settings '{"permissions": ...}'` | Keeps global settings. A headless shell command without an allow rule ends the run. A per-run `permissions.allow` replaces the saved list, so VeeCut passes the saved `permissions` object with `command(veecut)` added, for that run only. `~/.gemini/antigravity-cli/settings.json` is read, never written. If it cannot be parsed, VeeCut passes no settings and readiness asks for the rule. No helper commands are added. |
 | Gemini | `-e none --allowed-mcp-server-names veecut` | No equivalent flag disables user skills, `GEMINI.md` or settings hooks. Signed-in execution has not been verified. |
 
 
@@ -690,6 +726,13 @@ Notes run one at a time. Reopening Studio or stopping the agent pauses the queue
 notes are marked Unknown and never sent again automatically. Undo this note restores the project
 from before that run if no newer edits remain. Undo newer edits first if the project has changed.
 
+A run that ends because the agent could not work pauses the queue and checks readiness again.
+While readiness is being checked, queued notes wait. With `[agent] fallback` set, the next
+agent may finish a note; its row then names the agent and model that did the work. Fallback is
+off for a project opened from outside the workspace's `projects/` folder, which the replay
+check does not watch. "Send again with", on a failed row, queues a copy as a new note and runs
+it next; the failed row and its undo stay as they were.
+
 ## Skills and look packs
 
 Modules `look/` and `skills/` (`mod.rs` for the catalog, `add.rs` for imports). A skill is a
@@ -899,6 +942,9 @@ the git commit it was built from (`0.1.0 (e6425bc)`, stamped by `crates/veecut/b
 ```
 veecut init [DIR]                     set up a workspace (folders, built-in skill, agent config)
 veecut doctor                         check ffmpeg, transcription, the cut-out model, agents and the skills catalog
+veecut connect [AGENT] [--login]      each agent's readiness and next step; with AGENT, run its own sign-in in this
+                                      terminal when it is signed out (or always with --login) and check again.
+                                      Never runs an installer; --json only reports; needs no workspace
 veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE]
             [--voice FILE] [--copy TEXT|FILE] [--name NAME] [--hook TEXT] [--language CODE]
             [--clips N] [--no-render] [--find] [--motion hold|push|glide]
@@ -953,7 +999,9 @@ veecut sfx [--regenerate]             the built-in synthesized sound kit: each f
 veecut cutout --at T --dur D [--outline W] [--mega WORD] [--world FILE|ASSET]
                                       cut the speaker out of one main-track clip there, with an optional mega
                                       word and picture behind; downloads MODNet (about 26 MB) on first use
-veecut agent "PROMPT" [--with opencode|claude|codex|antigravity|gemini] [--model M] [--effort E]
+veecut agent "PROMPT" [--with opencode|claude|codex|antigravity|gemini] [--model M] [--effort E] [--no-fallback]
+                                      runs the agent, then the `[agent] fallback` agents when it cannot work;
+                                      --json prints one document: agent, answer, switched, usage
 veecut agent --models [--with AGENT]    list models and efforts; OpenCode and Antigravity query the CLI
 veecut mcp                            MCP server on stdio (tools below)
 veecut studio                         open the desktop editor
@@ -1081,6 +1129,8 @@ CI runs every test on Windows (x64) as well as macOS and Ubuntu; `Package Window
   (Codex, Gemini CLI, OpenCode) as `.cmd` shims, and cmd.exe refuses a multi-line prompt, so
   `launch` reads the shim's last line and runs what it runs: the shim's `node.exe` (or `node`
   from the PATH) with the script, or the native binary.
+- Studio's Connect button opens `connect.cmd`: delayed expansion off, code page 65001, the
+  `veecut.exe` path in double quotes with `%` doubled, then `pause` so the result stays readable.
 - `render` compares files by volume serial number and file index instead of device and inode.
   Export flushes its temp file through a handle opened for writing, which Windows requires.
 - The CLI's `resolved` looks up only names, never a bare prefix: `\\?\C:` opens the volume

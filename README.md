@@ -100,7 +100,7 @@ veecut edit                 # edits the newest video in inbox/ and renders outbo
 veecut studio               # opens the desktop editor on the same projects
 ```
 
-`veecut doctor` checks ffmpeg, transcription, agent readiness and the skills catalog. Claude Code and Codex checks distinguish signed-out accounts from broken configuration; fixes include `claude auth login` and `codex login`. Checks do not change your settings. `veecut edit --kind tutorial` (or any kind below) picks another recipe.
+`veecut doctor` checks ffmpeg, transcription, agent readiness and the skills catalog. Claude Code and Codex checks distinguish signed-out accounts from broken configuration. Checks do not change your settings. `veecut connect` lists each agent's status and next step, and `veecut connect claude` (or `codex`, `opencode`, `antigravity`, `gemini`) runs that agent's own sign-in in your terminal and checks again. It never runs an installer. `veecut edit --kind tutorial` (or any kind below) picks another recipe.
 
 Transcription runs locally with whisper.cpp; the first run downloads a model to `~/.veecut/models`. For faster transcription, put a free Groq key from https://console.groq.com/keys in the workspace `.env` as `GROQ_API_KEY=...`. With the key set, audio is uploaded to Groq.
 
@@ -119,9 +119,9 @@ OpenCode with a free model (no account needed):
 
 OpenCode's free models change. On 2026-11-24 the free list had Hy4 flash Free, DeepSeek V4.1 Flash Free, MiMo-V2.6-Flash Free, Nemotron 3.5 Super VL and Lightning Free, Beam Free, Flint 40B Free, Tidepool Alpha Free, Iceman Free and Big Pickle; GLM 5.3 Flash Free had been removed. Big Pickle, Flint 40B, Tidepool Alpha, Iceman and the NVIDIA Nemotron models may keep your prompts or use them for training ([OpenCode's privacy notes](https://opencode.ai/docs/console/models#privacy)); Hy4 flash Free and DeepSeek V4.1 Flash Free are zero-retention. Free models have a usage limit that OpenCode doesn't publish; when it runs out, VeeCut stops the run and says so. `veecut doctor` reports when your OpenCode model is no longer in `opencode models`.
 
-If every free model answers "Invalid credential", OpenCode has an old OpenCode Console key stored. Run `opencode auth list`, then `opencode auth logout` for that provider (or reconnect it with `/connect`).
+If a run ends with "OpenCode is not signed in, or its saved sign-in was rejected" and OpenCode said "Invalid credential", OpenCode has an old OpenCode Console key stored. Run `opencode auth list`, then `opencode auth logout` for that provider, or sign in again with `veecut connect opencode --login`.
 
-Antigravity CLI with a free Google account: [install Antigravity CLI](https://antigravity.google/download) and run `agy` once to sign in. Add `"command(veecut)"` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`. Without that rule, a headless run can finish without running the edit. Then select Antigravity in Studio or run `veecut agent "edit this" --with antigravity` in the workspace. VeeCut defaults to Gemini 4 Hydrogen (Medium), which has a [weekly quota on the free plan](https://antigravity.google/pricing). `veecut doctor` checks sign-in and the allow rule without changing your settings.
+Antigravity CLI with a free Google account: [install Antigravity CLI](https://antigravity.google/download) and run `veecut connect antigravity` (or `agy` once) to sign in. Then select Antigravity in Studio or run `veecut agent "edit this" --with antigravity` in the workspace. VeeCut allows `veecut` commands for its own Antigravity runs and leaves `~/.gemini/antigravity-cli/settings.json` alone; your saved rules still apply. If the agent tries another shell command that no rule allows, Antigravity ends the run and VeeCut reports the command. VeeCut defaults to Gemini 4 Hydrogen (Medium), which has a [weekly quota on the free plan](https://antigravity.google/pricing).
 
 ### Other agents
 
@@ -131,7 +131,16 @@ Codex: run `codex` in the workspace and say "edit this". It reads `AGENTS.md`, w
 
 Gemini CLI is the older route. Google [announced the move to Antigravity in May 2026](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) and ended Gemini CLI access for AI Pro and Ultra subscribers and free individual Code Assist users on June 18. If you still have Gemini CLI access, run `gemini` in the workspace. It reads `GEMINI.md`, which imports `AGENTS.md`.
 
-To hand a request to an agent without opening it, run `veecut agent "edit this"`. It uses OpenCode with a free model by default. Use `--with claude`, `--with codex`, `--with antigravity` or `--with gemini` to pick another agent.
+To hand a request to an agent without opening it, run `veecut agent "edit this"`. It uses OpenCode with a free model by default. Use `--with claude`, `--with codex`, `--with antigravity` or `--with gemini` to pick another agent. When an agent cannot work, the error says why and what to do: not installed, not signed in, at a usage limit, or without its model.
+
+To let another agent take over in those cases, list fallback agents in `~/.veecut/config.toml`, or tick them under "If it can't run" in Studio's Agent tab:
+
+```toml
+[agent]
+fallback = ["codex", "opencode"]
+```
+
+The next agent starts only when the one before could not work and the project is unchanged, so no edit is made twice. It runs with its own saved model, which may cost money, and receives the same request, including a frame you shared. `--no-fallback` runs only the chosen agent. Fallback is off until you set it.
 
 Choose a model and effort for one run:
 
@@ -173,7 +182,7 @@ not rewrite global agent settings. Claude and Codex skip user settings/config wh
 registering VeeCut MCP; Codex omits the global skill catalog. OpenCode uses a workspace-local
 config location with workspace skills and VeeCut MCP, leaving sign-in data untouched.
 User-configured model and provider defaults may not apply. Antigravity keeps global settings
-for its shell allow rules. See [per-run context limits](docs/architecture.md#per-run-agent-context)
+and gets `command(veecut)` allowed for that run only. See [per-run context limits](docs/architecture.md#per-run-agent-context)
 for details. These restrictions do not change an agent you start yourself.
 
 Claude's `ultracode` effort enables its workflow planner, uses `max` effort and allows

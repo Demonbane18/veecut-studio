@@ -68,6 +68,11 @@ pub struct AgentConfig {
     pub gemini: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antigravity: Option<Vec<String>>,
+    /// `[agent] fallback = ["codex", "opencode"]`: agents to try, in order, when the chosen one
+    /// cannot run. Empty by default. Names VeeCut does not know are ignored (a typo must not
+    /// break the config).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fallback: Vec<String>,
     /// `[agent.selection.<name>]` tables with `model` and `effort`, keyed by [`AgentKind::name`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub selection: BTreeMap<String, Selection>,
@@ -82,6 +87,7 @@ impl Default for AgentConfig {
             codex: None,
             gemini: None,
             antigravity: None,
+            fallback: Vec::new(),
             selection: BTreeMap::new(),
         }
     }
@@ -118,6 +124,22 @@ impl AgentConfig {
             selection.model = kind.default_model().map(str::to_owned);
         }
         selection
+    }
+
+    /// The chain for a run that starts with `first`: known names in order, without `first`, no
+    /// repeats.
+    pub fn fallback_for(&self, first: AgentKind) -> Vec<AgentKind> {
+        let mut chain = Vec::new();
+        for kind in self
+            .fallback
+            .iter()
+            .filter_map(|name| AgentKind::from_name(name))
+        {
+            if kind != first && !chain.contains(&kind) {
+                chain.push(kind);
+            }
+        }
+        chain
     }
 }
 
@@ -354,6 +376,43 @@ mod tests {
                 effort: Some("max".into())
             }
         );
+    }
+
+    #[test]
+    fn the_fallback_chain_round_trips_and_skips_unknown_names() {
+        let mut config = Config::default();
+        assert!(config.agent.fallback.is_empty());
+        assert!(
+            !toml::to_string_pretty(&config)
+                .unwrap()
+                .contains("fallback")
+        );
+        config.agent.fallback = ["codex", "Claude Code", "opencdoe", "codex", "opencode"]
+            .map(String::from)
+            .into();
+        config.set_agent_selection(
+            AgentKind::Claude,
+            Selection {
+                model: Some("opus".into()),
+                effort: None,
+            },
+        );
+        // The list is a plain value, written before the selection tables.
+        let text = toml::to_string_pretty(&config).unwrap();
+        let loaded: Config = toml::from_str(&text).unwrap();
+        assert_eq!(loaded, config);
+        assert_eq!(
+            loaded.agent.fallback_for(AgentKind::Claude),
+            [AgentKind::Codex, AgentKind::OpenCode]
+        );
+        assert_eq!(
+            loaded.agent.fallback_for(AgentKind::OpenCode),
+            [AgentKind::Codex, AgentKind::Claude]
+        );
+        // Configs written before the key existed still load, with no chain.
+        let old: Config = toml::from_str("[agent]\ndefault = \"claude\"\n").unwrap();
+        assert!(old.agent.fallback.is_empty());
+        assert!(old.agent.fallback_for(AgentKind::Claude).is_empty());
     }
 
     #[test]

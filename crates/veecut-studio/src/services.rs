@@ -8,10 +8,10 @@ use std::{
 
 use eframe::egui;
 use veecut_engine::{
-    agent::{self, AgentKind, AgentStatus, ModelChoice, Selection, Usage},
+    agent::{self, AgentKind, AgentStatus, FailureKind, ModelChoice, Selection, Usage},
     config::Config,
     look::{self, LookPack},
-    project::{Project, VideoKind},
+    project::{PROJECT_FILE, Project, VideoKind},
     skills,
     workspace::Workspace,
 };
@@ -33,8 +33,9 @@ enum Event {
     Agents(Vec<AgentStatus>, Option<AgentKind>),
     Output(Instant, agent::Output),
     Models(AgentKind, Result<Vec<ModelChoice>, String>),
-    Picks(Picks),
-    AgentDone(Result<(), String>),
+    Config(Config),
+    /// The run ended: `Ok`, or the error and, when the agent itself could not work, why.
+    AgentDone(Result<(), String>, Option<agent::Unavailable>),
     AgentStopped,
     SkillsDone(Result<String, String>),
     Installed(Vec<skills::InstalledSkill>, HashMap<String, StyleCard>),
@@ -44,6 +45,7 @@ enum Event {
 #[derive(Default)]
 struct AgentTranscript {
     note: String,
+    /// The agent working now; a fallback switch replaces it.
     kind: Option<AgentKind>,
     failed: bool,
     stopped: bool,
@@ -51,6 +53,10 @@ struct AgentTranscript {
     streamed_answer: bool,
     answer: String,
     result: Option<String>,
+    /// Agents given up on during this run: (agent, why, the agent that took over).
+    switches: Vec<(AgentKind, FailureKind, AgentKind)>,
+    /// The run ended because no agent could work.
+    unavailable: Option<agent::Unavailable>,
     /// The latest cumulative usage the agent reported during this run.
     usage: Option<Usage>,
     /// Time, tokens and cost of the finished run.
@@ -69,13 +75,7 @@ impl AgentTranscript {
                 }
                 self.answer.push_str(&text);
             }
-            agent::Output::Log(line) => {
-                // ponytail: retain 2,000 raw records; use a disk log if longer tool history matters.
-                if self.log.len() == 2_000 {
-                    self.log.pop_front();
-                }
-                self.log.push_back(line);
-            }
+            agent::Output::Log(line) => self.push_log(line),
             agent::Output::Usage(usage) => self.usage = Some(usage),
             agent::Output::Rendering(rendering) => self.rendering = rendering,
             agent::Output::Step {
@@ -100,7 +100,77 @@ impl AgentTranscript {
                 );
             }
             agent::Output::Plan(plan) => self.plan = Some(plan),
+            agent::Output::Switched { to, after } => {
+                self.push_log(format!(
+                    "{} could not run: {} Continuing with {}.",
+                    after.agent.label(),
+                    after.message,
+                    to.label()
+                ));
+                self.switches.push((after.agent, after.kind, to));
+                self.kind = Some(to);
+                // The next agent starts over: its reply, plan and steps are its own, and a
+                // render the agent before had started ended with it.
+                self.answer.clear();
+                self.plan = None;
+                self.steps.clear();
+                self.rendering = false;
+            }
         }
+    }
+
+    fn push_log(&mut self, line: String) {
+        // ponytail: retain 2,000 raw records; use a disk log if longer tool history matters.
+        if self.log.len() == 2_000 {
+            self.log.pop_front();
+        }
+        self.log.push_back(line);
+    }
+
+    /// How the run of a note sent to `sent` with `model` ended. After a switch the note takes the
+    /// agent that did the work, with its saved selection; when no agent could work, the agent the
+    /// error is about. The message lists each switch in order, then the error.
+    fn outcome(&self, sent: AgentKind, model: &Selection, picks: &Picks) -> NoteOutcome {
+        let failed = self.stopped || self.failed;
+        let agent = self
+            .unavailable
+            .as_ref()
+            .map_or(self.kind.unwrap_or(sent), |error| error.agent);
+        let mut parts: Vec<String> = self
+            .switches
+            .iter()
+            .map(|(from, why, _)| format!("{} {}.", from.label(), reason(*why)))
+            .collect();
+        if !parts.is_empty() && self.unavailable.is_none() {
+            parts.push(format!("Ran with {}.", agent.label()));
+        }
+        if failed {
+            parts.extend(self.result.clone());
+        }
+        let message = (!parts.is_empty()).then(|| parts.join(" "));
+        NoteOutcome {
+            state: if failed { State::Failed } else { State::Done },
+            cost: self.usage.as_ref().and_then(|usage| usage.cost_usd),
+            message,
+            stopped: self.stopped,
+            agent,
+            model: if agent == sent {
+                model.clone()
+            } else {
+                picks.get(agent)
+            },
+            unavailable: self.unavailable.is_some(),
+        }
+    }
+}
+
+/// Why an agent could not work, to follow its name in a sentence.
+fn reason(kind: FailureKind) -> &'static str {
+    match kind {
+        FailureKind::NotInstalled => "is not installed",
+        FailureKind::SignedOut => "is not signed in",
+        FailureKind::Limit => "hit its limit",
+        FailureKind::ModelUnavailable => "cannot use its model",
     }
 }
 
@@ -143,18 +213,93 @@ impl Picks {
     }
 }
 
+/// Readiness checks, one at a time. A check asked for while one runs starts when that one
+/// reports, so `running` stays true, and queued notes wait, until a result arrives with no check
+/// due: a note never dispatches against an older result while a newer check is out.
+struct AgentChecks {
+    running: bool,
+    /// Asked for while a check was running.
+    due: bool,
+}
+
+impl AgentChecks {
+    /// True when the caller should start a check now.
+    fn request(&mut self) -> bool {
+        if self.running {
+            self.due = true;
+            false
+        } else {
+            self.running = true;
+            true
+        }
+    }
+
+    /// A check reported. True when the caller should start the one asked for meanwhile.
+    fn reported(&mut self) -> bool {
+        self.running = std::mem::take(&mut self.due);
+        self.running
+    }
+}
+
+/// Whether `run_with_fallback`'s replay guard watches `project_file`. The guard compares only
+/// `projects/<name>/project.json` in the workspace (and its style and rules files), so a project
+/// opened from another folder could have an edit repeated by the next agent.
+fn guarded_project(ws: &Workspace, project_file: &Path) -> bool {
+    let (Ok(projects), Ok(file)) = (ws.projects().canonicalize(), project_file.canonicalize())
+    else {
+        return false;
+    };
+    file.ends_with(PROJECT_FILE) && file.parent().and_then(Path::parent) == Some(projects.as_path())
+}
+
+/// The agents to try when `kind` cannot work: `[agent] fallback`, or none for a project the
+/// replay guard does not watch.
+fn fallback_chain(config: &Config, kind: AgentKind, guarded: bool) -> Vec<AgentKind> {
+    if guarded {
+        config.agent.fallback_for(kind)
+    } else {
+        Vec::new()
+    }
+}
+
+/// How a note's run ended, for `App::finish_note`.
+pub(crate) struct NoteOutcome {
+    pub state: State,
+    pub cost: Option<f64>,
+    /// The failure, or after a switch what happened: "Claude Code hit its limit. Ran with Codex."
+    pub message: Option<String>,
+    pub stopped: bool,
+    /// The agent and selection that did the work; written to the note row.
+    pub agent: AgentKind,
+    pub model: Selection,
+    /// The run ended `Unavailable` with no agent left: pause the queue and check readiness again.
+    pub unavailable: bool,
+}
+
 pub(crate) struct Services {
     pub prompt: String,
     pub agent: AgentKind,
     picks: Picks,
+    /// `config.toml` as Studio last read or wrote it, for `[agent] default` and `fallback`.
+    /// Model and effort choices live in `picks`.
+    config: Config,
+    /// The open project is one the replay guard watches (`guarded_project`); fallback is off for
+    /// any other.
+    project_guarded: bool,
     /// Known and discovered models per agent.
     models: HashMap<AgentKind, Vec<ModelChoice>>,
     model_errors: HashMap<AgentKind, String>,
     custom_model: String,
     custom_error: Option<&'static str>,
     agents: Vec<AgentStatus>,
-    agents_busy: bool,
+    /// Readiness checks; queued notes wait while one runs.
+    agent_checks: AgentChecks,
     pub agent_busy: bool,
+    /// Agents whose last run ended signed out: Connect then signs in even when the readiness
+    /// check passes, since the saved sign-in may be stale.
+    signed_out: HashSet<AgentKind>,
+    /// Connect opened a terminal; check readiness again when the window regains focus.
+    connect_pending: bool,
     /// Ends the running agent and everything it started.
     agent_stop: Option<agent::Stop>,
     agent_started: Option<Instant>,
@@ -196,7 +341,7 @@ impl Services {
                 .map(Config::default_agent)
                 .unwrap_or(AgentKind::OpenCode);
             if let Ok(config) = &config {
-                let _ = worker.send(Event::Picks(Picks::from_config(config)));
+                let _ = worker.send(Event::Config(config.clone()));
             }
             let _ = worker.send(Event::Agents(agent::detect(), Some(agent)));
             send_catalog(&worker, &Workspace { root: root.clone() });
@@ -217,6 +362,8 @@ impl Services {
             prompt: String::new(),
             agent: AgentKind::OpenCode,
             picks: Picks::default(),
+            config: Config::default(),
+            project_guarded: false,
             models: AgentKind::ALL
                 .into_iter()
                 .map(|kind| (kind, agent::known_models(kind)))
@@ -225,8 +372,14 @@ impl Services {
             custom_model: String::new(),
             custom_error: None,
             agents: Vec::new(),
-            agents_busy: true,
+            // The thread above runs the first check.
+            agent_checks: AgentChecks {
+                running: true,
+                due: false,
+            },
             agent_busy: false,
+            signed_out: HashSet::new(),
+            connect_pending: false,
             agent_stop: None,
             agent_started: None,
             last_agent_output: None,
@@ -254,7 +407,19 @@ impl Services {
         }
     }
 
-    pub fn poll(&mut self) -> bool {
+    pub fn poll(&mut self, ctx: &egui::Context) -> bool {
+        // Back from the terminal Connect opened: a sign-in there changes what can run.
+        if self.connect_pending
+            && ctx.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::WindowFocused(true)))
+            })
+        {
+            self.connect_pending = false;
+            self.refresh_agents();
+        }
         let mut reload = false;
         while let Ok(event) = self.rx.try_recv() {
             match event {
@@ -267,12 +432,17 @@ impl Services {
                 }
                 Event::Agents(agents, selected) => {
                     self.agents = agents;
-                    self.agents_busy = false;
                     if let Some(selected) = selected {
                         self.agent = selected;
                     }
+                    if self.agent_checks.reported() {
+                        self.start_check();
+                    }
                 }
-                Event::Picks(picks) => self.picks = picks,
+                Event::Config(config) => {
+                    self.picks = Picks::from_config(&config);
+                    self.config = config;
+                }
                 Event::Models(kind, result) => match result {
                     Ok(models) => {
                         self.models.insert(kind, models);
@@ -284,11 +454,23 @@ impl Services {
                 },
                 Event::Output(at, output) => {
                     self.last_agent_output = Some(at);
+                    if let agent::Output::Switched { to, after } = &output {
+                        self.transcript.streamed_answer = self.streams_answer(*to);
+                        self.ran(after.agent, after.kind == FailureKind::SignedOut);
+                    }
                     self.transcript.record(output);
                 }
-                Event::AgentDone(result) => {
+                Event::AgentDone(result, unavailable) => {
                     let usage = self.agent_finished();
                     reload = true;
+                    if let Some(error) = &unavailable {
+                        self.ran(error.agent, error.kind == FailureKind::SignedOut);
+                        // No agent was left to try, and what can run may have changed.
+                        self.refresh_agents();
+                    } else if let Some(kind) = self.transcript.kind {
+                        self.ran(kind, false);
+                    }
+                    self.transcript.unavailable = unavailable;
                     self.transcript.failed = result.is_err();
                     let result = match result {
                         Ok(()) => "Agent finished.".into(),
@@ -324,13 +506,49 @@ impl Services {
         reload
     }
 
+    /// Checks readiness again; while a check runs, once it reports.
     fn refresh_agents(&mut self) {
-        self.agents_busy = true;
+        if self.agent_checks.request() {
+            self.start_check();
+        }
+    }
+
+    fn start_check(&self) {
         fetch_models(&self.tx, self.agent);
         let tx = self.tx.clone();
         thread::spawn(move || {
             let _ = tx.send(Event::Agents(agent::detect(), None));
         });
+    }
+
+    /// Notes on the project at `path` can fall back to another agent only when the replay guard
+    /// watches it.
+    pub fn project_opened(&mut self, ws: &Workspace, path: &Path) {
+        self.project_guarded = guarded_project(ws, path);
+    }
+
+    /// The agents to try when `kind` cannot work on the open project.
+    fn fallback(&self, kind: AgentKind) -> Vec<AgentKind> {
+        fallback_chain(&self.config, kind, self.project_guarded)
+    }
+
+    /// Remembers whether the last run of `kind` ended signed out, for Connect's `--login`.
+    fn ran(&mut self, kind: AgentKind, signed_out: bool) {
+        if signed_out {
+            self.signed_out.insert(kind);
+        } else {
+            self.signed_out.remove(&kind);
+        }
+    }
+
+    /// Antigravity streams its reply in fragments that join without line breaks; a custom
+    /// command prints plain lines.
+    fn streams_answer(&self, kind: AgentKind) -> bool {
+        kind == AgentKind::Antigravity
+            && !self
+                .agents
+                .iter()
+                .any(|status| status.kind == kind && status.command_override)
     }
 
     /// Ends the run's bookkeeping and returns its time, tokens and cost.
@@ -350,30 +568,18 @@ impl Services {
         line
     }
 
-    pub fn note_settings(&self) -> Selection {
-        self.picks.get(self.agent)
+    /// The model and effort `kind` runs with now.
+    pub fn note_settings(&self, kind: AgentKind) -> Selection {
+        self.picks.get(kind)
     }
 
     pub fn note_at_playhead(&self) -> bool {
         self.anchor_agent
     }
 
-    pub fn note_outcome(&self) -> (State, Option<f64>, Option<String>, bool) {
-        let stopped = self.transcript.stopped;
-        let failed = stopped || self.transcript.failed;
-        (
-            if failed { State::Failed } else { State::Done },
-            self.transcript
-                .usage
-                .as_ref()
-                .and_then(|usage| usage.cost_usd),
-            if failed {
-                self.transcript.result.clone()
-            } else {
-                None
-            },
-            stopped,
-        )
+    pub fn note_outcome(&self, note: &Note) -> NoteOutcome {
+        self.transcript
+            .outcome(note.agent, &note.model, &self.picks)
     }
 
     pub fn start_note(&mut self, ws: &Workspace, path: &Path, project: &Project, note: &Note) {
@@ -392,11 +598,7 @@ impl Services {
         let selection = note.model.clone();
         self.transcript = AgentTranscript {
             note: note.marker.note.clone(),
-            streamed_answer: kind == AgentKind::Antigravity
-                && !self
-                    .agents
-                    .iter()
-                    .any(|status| status.kind == kind && status.command_override),
+            streamed_answer: self.streams_answer(kind),
             kind: Some(kind),
             ..Default::default()
         };
@@ -405,14 +607,25 @@ impl Services {
         self.last_agent_output = None;
         let stop = agent::Stop::default();
         self.agent_stop = Some(stop.clone());
-        let root = ws.root.clone();
+        let (root, path) = (ws.root.clone(), path.to_owned());
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let done = match agent::run(
-                &Workspace { root },
+            let ws = Workspace { root };
+            // The chain as config.toml has it when the note is sent; each fallback agent runs
+            // with its own saved model and effort.
+            // ponytail: a project outside `projects/` runs with one agent, since the replay guard
+            // watches only `projects/*/project.json`; the upgrade is an engine parameter for extra
+            // watched files.
+            let guarded = guarded_project(&ws, &path);
+            let fallback = Config::load()
+                .map(|config| fallback_chain(&config, kind, guarded))
+                .unwrap_or_default();
+            let done = match agent::run_with_fallback(
+                &ws,
                 kind,
                 &prompt,
                 &selection,
+                &fallback,
                 &stop,
                 &mut |output| {
                     let _ = tx.send(Event::Output(Instant::now(), output));
@@ -420,12 +633,15 @@ impl Services {
             ) {
                 Ok(agent::Outcome::Stopped) => Event::AgentStopped,
                 Ok(agent::Outcome::Finished(status)) if status.success() => {
-                    Event::AgentDone(Ok(()))
+                    Event::AgentDone(Ok(()), None)
                 }
                 Ok(agent::Outcome::Finished(status)) => {
-                    Event::AgentDone(Err(format!("agent exited with {status}")))
+                    Event::AgentDone(Err(format!("agent exited with {status}")), None)
                 }
-                Err(error) => Event::AgentDone(Err(format!("{error:#}"))),
+                Err(error) => Event::AgentDone(
+                    Err(format!("{error:#}")),
+                    error.downcast_ref::<agent::Unavailable>().cloned(),
+                ),
             };
             let _ = tx.send(done);
         });
@@ -441,7 +657,7 @@ impl Services {
 
     /// False while the agent list is still being checked.
     pub fn agents_ready(&self) -> bool {
-        !self.agents_busy
+        !self.agent_checks.running
     }
 
     pub fn styles_ready(&self) -> bool {
@@ -1023,5 +1239,192 @@ mod tests {
         for bad in ["", "  ", "-x", "two words"] {
             assert!(custom_model_id(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_switch_hands_the_run_and_the_note_row_to_the_agent_that_did_the_work() {
+        let opus = Selection {
+            model: Some("opus".into()),
+            effort: None,
+        };
+        let codex = Selection {
+            model: Some("gpt-5.5".into()),
+            effort: Some("high".into()),
+        };
+        let mut config = Config::default();
+        config.set_agent_selection(AgentKind::Codex, codex.clone());
+        let picks = Picks::from_config(&config);
+        let limit = agent::Unavailable {
+            agent: AgentKind::Claude,
+            kind: FailureKind::Limit,
+            message: "Out of quota.".into(),
+        };
+        let mut transcript = AgentTranscript {
+            kind: Some(AgentKind::Claude),
+            ..Default::default()
+        };
+        transcript.record(agent::Output::Rendering(true));
+        transcript.record(agent::Output::Switched {
+            to: AgentKind::Codex,
+            after: limit.clone(),
+        });
+        assert_eq!(transcript.kind, Some(AgentKind::Codex));
+        assert!(!transcript.rendering);
+        assert_eq!(
+            transcript.log.back().unwrap(),
+            "Claude Code could not run: Out of quota. Continuing with Codex."
+        );
+        let usage = Usage {
+            cost_usd: Some(0.02),
+            ..Default::default()
+        };
+        assert!(!usage_line(Some(&usage), 3.0, transcript.kind).contains("API equivalent"));
+
+        let done = transcript.outcome(AgentKind::Claude, &opus, &picks);
+        assert_eq!((done.state, done.agent), (State::Done, AgentKind::Codex));
+        assert_eq!(done.model, codex);
+        assert_eq!(
+            done.message.as_deref(),
+            Some("Claude Code hit its limit. Ran with Codex.")
+        );
+        assert!(!done.unavailable && !done.stopped);
+
+        transcript.stopped = true;
+        transcript.result = Some("Agent stopped.".into());
+        let stopped = transcript.outcome(AgentKind::Claude, &opus, &picks);
+        assert_eq!(
+            (stopped.state, stopped.agent),
+            (State::Failed, AgentKind::Codex)
+        );
+        assert_eq!(
+            stopped.message.as_deref(),
+            Some("Claude Code hit its limit. Ran with Codex. Agent stopped.")
+        );
+
+        // Codex could not work either: the row takes Codex and its own error, after the switch.
+        let signed_out = agent::Unavailable {
+            agent: AgentKind::Codex,
+            kind: FailureKind::SignedOut,
+            message: "Codex is not signed in.".into(),
+        };
+        transcript.stopped = false;
+        transcript.failed = true;
+        transcript.result = Some(signed_out.message.clone());
+        transcript.unavailable = Some(signed_out);
+        let failed = transcript.outcome(AgentKind::Claude, &opus, &picks);
+        assert_eq!(
+            (failed.state, failed.agent),
+            (State::Failed, AgentKind::Codex)
+        );
+        assert_eq!(failed.model, codex);
+        assert_eq!(
+            failed.message.as_deref(),
+            Some("Claude Code hit its limit. Codex is not signed in.")
+        );
+        assert!(failed.unavailable && !failed.stopped);
+
+        // Without a switch the note keeps the agent and model it was sent with.
+        let alone = AgentTranscript {
+            kind: Some(AgentKind::Claude),
+            failed: true,
+            result: Some(limit.message.clone()),
+            unavailable: Some(limit),
+            ..Default::default()
+        };
+        let alone = alone.outcome(AgentKind::Claude, &opus, &picks);
+        assert_eq!((alone.agent, alone.model), (AgentKind::Claude, opus));
+        assert_eq!(alone.message.as_deref(), Some("Out of quota."));
+        assert!(alone.unavailable);
+    }
+
+    #[test]
+    fn a_fallback_agent_starts_its_own_reply_plan_and_steps() {
+        let mut transcript = AgentTranscript {
+            kind: Some(AgentKind::Claude),
+            ..Default::default()
+        };
+        transcript.record(agent::Output::Answer("I will trim the".into()));
+        transcript.record(agent::Output::Plan(vec![agent::PlanItem {
+            text: "Trim the intro".into(),
+            state: agent::PlanState::InProgress,
+        }]));
+        transcript.record(agent::Output::Step {
+            id: "1".into(),
+            kind: agent::StepKind::Read,
+            label: "Read the project".into(),
+            detail: String::new(),
+            start: None,
+            end: None,
+            ok: None,
+        });
+        transcript.record(agent::Output::Switched {
+            to: AgentKind::Codex,
+            after: agent::Unavailable {
+                agent: AgentKind::Claude,
+                kind: FailureKind::Limit,
+                message: "Out of quota.".into(),
+            },
+        });
+        transcript.record(agent::Output::Answer("Trimmed the intro.".into()));
+        assert_eq!(transcript.answer, "Trimmed the intro.");
+        assert!(transcript.plan.is_none() && transcript.steps.is_empty());
+        assert!(
+            transcript
+                .log
+                .back()
+                .unwrap()
+                .ends_with("Continuing with Codex.")
+        );
+    }
+
+    #[test]
+    fn a_check_asked_for_during_a_check_holds_the_queue_until_it_reports() {
+        // Studio starts with the first check running.
+        let mut checks = AgentChecks {
+            running: true,
+            due: false,
+        };
+        assert!(!checks.request(), "a second check waits for the first");
+        assert!(
+            checks.reported(),
+            "the first result starts the waiting check"
+        );
+        assert!(checks.running, "and the queue stays held");
+        assert!(!checks.reported());
+        assert!(!checks.running);
+        assert!(
+            checks.request(),
+            "with no check running, one starts at once"
+        );
+    }
+
+    #[test]
+    fn fallback_is_off_for_a_project_outside_the_projects_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().join("workspace"),
+        };
+        let project = |dir: PathBuf| {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(PROJECT_FILE), "{}").unwrap();
+            dir.join(PROJECT_FILE)
+        };
+        let inside = project(ws.projects().join("talk"));
+        let nested = project(ws.projects().join("talk").join("old"));
+        let outside = project(tmp.path().join("elsewhere"));
+        assert!(guarded_project(&ws, &inside));
+        assert!(!guarded_project(&ws, &nested));
+        assert!(!guarded_project(&ws, &outside));
+        assert!(!guarded_project(
+            &ws,
+            &tmp.path().join("missing").join(PROJECT_FILE)
+        ));
+
+        let mut config = Config::default();
+        config.agent.fallback = vec!["codex".into()];
+        let chain =
+            |file: &Path| fallback_chain(&config, AgentKind::Claude, guarded_project(&ws, file));
+        assert_eq!(chain(&inside), [AgentKind::Codex]);
+        assert!(chain(&outside).is_empty());
     }
 }

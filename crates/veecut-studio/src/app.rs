@@ -732,6 +732,7 @@ impl Studio {
             .with_context(|| format!("finding project {}", path.display()))?;
         let project = Project::load(&path)?;
         project.validate()?;
+        self.services.project_opened(&self.workspace, &path);
         self.playback.stop();
         self.selection.clear();
         self.clipboard.clear();
@@ -1026,7 +1027,7 @@ impl Studio {
         self.poll_documentary();
         self.poll_inbox_copy();
         self.note_draft.poll();
-        let reload = self.services.poll();
+        let reload = self.services.poll(ctx);
         if let Some((message, error)) = self.services.notice.take() {
             if error {
                 self.notice(message);
@@ -2854,7 +2855,7 @@ impl Studio {
             self.note_draft.revision.or(revision),
             anchored,
             self.services.agent,
-            self.services.note_settings(),
+            self.services.note_settings(self.services.agent),
             picture,
             self.note_draft.share,
         )?;
@@ -2867,10 +2868,8 @@ impl Studio {
     }
 
     fn dispatch_note(&mut self) {
-        if self.services.agent_busy {
-            return;
-        }
-        let Some(note) = self.notes.next().cloned() else {
+        let (busy, checking) = (self.services.agent_busy, !self.services.agents_ready());
+        let Some(note) = due_note(&self.notes, busy, checking).cloned() else {
             return;
         };
         if let Err(error) = self.try_dispatch_note(&note) {
@@ -2943,8 +2942,9 @@ impl Studio {
         else {
             return;
         };
-        let (mut state, cost, mut message, stopped) = self.services.note_outcome();
-        if stopped {
+        let outcome = self.services.note_outcome(note);
+        let (mut state, mut message) = (outcome.state, outcome.message);
+        if outcome.stopped || outcome.unavailable {
             self.notes.paused = true;
         }
         if let Err(error) = reloaded.and_then(|()| doc.project.save(&note.after(doc.dir()))) {
@@ -2952,10 +2952,14 @@ impl Studio {
             state = NoteState::Unknown;
             message = Some(format!("Could not record the result: {error:#}"));
         }
-        if let Err(error) = self
-            .notes
-            .transition(doc.dir(), note.id, state, cost, message)
-        {
+        if let Err(error) = self.notes.finish(
+            doc.dir(),
+            note.id,
+            state,
+            outcome.cost,
+            message,
+            (outcome.agent, outcome.model),
+        ) {
             self.notes.paused = true;
             self.notice(format!("Could not save the note result: {error:#}"));
         }
@@ -3006,6 +3010,18 @@ impl Studio {
                 self.notes.paused = false;
                 self.dispatch_note();
                 Ok(())
+            }
+            notes::Action::SendAgain(id, agent) => {
+                let model = self.services.note_settings(agent);
+                let sent = self.document.as_ref().map_or(Ok(()), |doc| {
+                    self.notes
+                        .send_again(doc.dir(), id, agent, model)
+                        .map(|_| ())
+                });
+                if sent.is_ok() {
+                    self.dispatch_note();
+                }
+                sent
             }
         };
         if let Err(error) = result {
@@ -3381,6 +3397,15 @@ impl eframe::App for Studio {
             self.focus_before_prompt = None;
         }
     }
+}
+
+/// The queued note to send now: none while an agent runs or readiness is being checked, so a
+/// note waits for the check instead of failing against it.
+fn due_note(notes: &Notes, agent_busy: bool, checking: bool) -> Option<&notes::Note> {
+    if agent_busy || checking {
+        return None;
+    }
+    notes.next()
 }
 
 fn panel_frame(ui: &egui::Ui) -> egui::Frame {
@@ -3819,6 +3844,38 @@ mod tests {
         assert!(doc.undo(false));
         doc.restore_note(&before, &after).unwrap();
         assert_eq!(doc.project, before);
+    }
+
+    #[test]
+    fn a_queued_note_waits_while_readiness_is_being_checked() {
+        use veecut_engine::agent::{AgentKind, Selection};
+        let tmp = tempfile::tempdir().unwrap();
+        let project = Project::new("Queue", VideoKind::default(), Canvas::square());
+        let marker = Marker {
+            at: 0.0,
+            note: "Tighten the intro".into(),
+            done: false,
+            region: None,
+            items: Vec::new(),
+        };
+        let mut notes = Notes::default();
+        let id = notes
+            .enqueue(
+                tmp.path(),
+                &project,
+                marker,
+                None,
+                false,
+                AgentKind::Claude,
+                Selection::default(),
+                None,
+                false,
+            )
+            .unwrap();
+        assert!(due_note(&notes, false, true).is_none());
+        assert!(due_note(&notes, true, false).is_none());
+        assert_eq!(notes.get(id).unwrap().state, NoteState::Queued);
+        assert_eq!(due_note(&notes, false, false).map(|note| note.id), Some(id));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use eframe::egui::{self, Pos2};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use veecut_engine::{
-    agent::{AgentKind, Selection},
+    agent::{AgentKind, AgentStatus, Selection},
     project::{ItemBody, Marker, Project, Rect},
     render,
 };
@@ -198,12 +198,7 @@ impl Notes {
         picture: Option<&RgbaImage>,
         share_frame: bool,
     ) -> Result<u64> {
-        self.root(dir)?;
-        if self.rows.len() >= LIMIT {
-            bail!("remove an old note before adding another (64 notes maximum)");
-        }
-        let id = (SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros() as u64)
-            .max(self.rows.iter().map(|n| n.id + 1).max().unwrap_or(0));
+        let id = self.new_id(dir)?;
         let fps = project.canvas.fps;
         let targets = marker
             .items
@@ -243,11 +238,69 @@ impl Notes {
             picture.save(&tmp).context("encoding the review frame")?;
             fs::rename(tmp, path).context("saving the review frame")?;
         }
-        self.rows.push(note);
+        self.insert(dir, self.rows.len(), note)
+    }
+
+    /// Queues a failed note again for `agent` as a new note: a fresh id, so it gets its own
+    /// before and after snapshots, with the same marker, targets and frame. The failed note
+    /// stays as it was. The click is the go-ahead: the copy goes ahead of the queued notes, which
+    /// may still name the agent that failed, and the queue's pause ends.
+    pub fn send_again(
+        &mut self,
+        dir: &Path,
+        id: u64,
+        agent: AgentKind,
+        model: Selection,
+    ) -> Result<u64> {
+        let failed = self.get(id).context("note no longer exists")?;
+        if failed.state != State::Failed {
+            bail!("only a failed note can be sent again");
+        }
+        let mut note = Note {
+            id: self.new_id(dir)?,
+            agent,
+            model,
+            state: State::Queued,
+            cost: None,
+            message: None,
+            can_undo: false,
+            ..failed.clone()
+        };
+        if let Some(frame) = &failed.frame_path {
+            let path = note.path("png");
+            let tmp = dir.join(note.path("tmp.png"));
+            fs::copy(dir.join(frame), &tmp).context("copying the review frame")?;
+            fs::rename(tmp, dir.join(&path)).context("saving the review frame")?;
+            note.frame_path = Some(path);
+        }
+        let first_queued = self
+            .rows
+            .iter()
+            .position(|note| note.state == State::Queued)
+            .unwrap_or(self.rows.len());
+        let id = self.insert(dir, first_queued, note)?;
+        self.paused = false;
+        Ok(id)
+    }
+
+    /// An id for one more note, after checking the notes can be saved and there is room.
+    fn new_id(&self, dir: &Path) -> Result<u64> {
+        self.root(dir)?;
+        if self.rows.len() >= LIMIT {
+            bail!("remove an old note before adding another (64 notes maximum)");
+        }
+        let id = (SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros() as u64)
+            .max(self.rows.iter().map(|n| n.id + 1).max().unwrap_or(0));
+        Ok(id)
+    }
+
+    /// Puts `note` at `index` and saves the list; when that fails, removes the note and its files
+    /// again.
+    fn insert(&mut self, dir: &Path, index: usize, note: Note) -> Result<u64> {
+        let id = note.id;
+        self.rows.insert(index, note);
         if let Err(error) = self.save(dir) {
-            if let Some(note) = self.rows.pop() {
-                purge(dir, &note)?;
-            }
+            purge(dir, &self.rows.remove(index))?;
             return Err(error);
         }
         Ok(id)
@@ -303,6 +356,35 @@ impl Notes {
         Ok(())
     }
 
+    /// Ends the working note like `transition`, and records the agent and selection that did
+    /// the work, which differ from the ones it was sent with after a fallback switch.
+    pub fn finish(
+        &mut self,
+        dir: &Path,
+        id: u64,
+        state: State,
+        cost: Option<f64>,
+        message: Option<String>,
+        (agent, model): (AgentKind, Selection),
+    ) -> Result<()> {
+        let index = self
+            .rows
+            .iter()
+            .position(|note| note.id == id)
+            .context("note no longer exists")?;
+        let note = &mut self.rows[index];
+        let sent = (
+            std::mem::replace(&mut note.agent, agent),
+            std::mem::replace(&mut note.model, model),
+        );
+        let result = self.transition(dir, id, state, cost, message);
+        if result.is_err() {
+            let note = &mut self.rows[index];
+            (note.agent, note.model) = sent;
+        }
+        result
+    }
+
     pub fn remove(&mut self, dir: &Path, id: u64) -> Result<()> {
         let index = self
             .rows
@@ -339,9 +421,16 @@ pub(crate) enum Action {
     Remove(u64),
     OpenFrame(u64),
     Resume,
+    /// Queue a copy of a failed note for this agent.
+    SendAgain(u64, AgentKind),
 }
 
-pub(crate) fn ui(ui: &mut egui::Ui, notes: &Notes, project: &Project) -> Option<Action> {
+pub(crate) fn ui(
+    ui: &mut egui::Ui,
+    notes: &Notes,
+    project: &Project,
+    agents: &[AgentStatus],
+) -> Option<Action> {
     if notes.rows.is_empty() {
         return None;
     }
@@ -372,6 +461,7 @@ pub(crate) fn ui(ui: &mut egui::Ui, notes: &Notes, project: &Project) -> Option<
                 };
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(color, state);
+                    ui.weak(ran_with(note.agent, &note.model));
                     match note.cost {
                         Some(cost) if note.agent == AgentKind::Claude => ui.weak(format!("${cost:.4} API equivalent")),
                         Some(0.0) => ui.weak("Free"),
@@ -381,6 +471,16 @@ pub(crate) fn ui(ui: &mut egui::Ui, notes: &Notes, project: &Project) -> Option<
                 });
                 if let Some(message) = &note.message { ui.label(message); }
                 if note.target_missing(project) { ui.colored_label(theme::WARN, "A target was moved or removed."); }
+                if note.state == State::Failed && agents.iter().any(AgentStatus::can_run) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.weak("Send again with");
+                        for status in agents.iter().filter(|status| status.can_run()) {
+                            if ui.small_button(status.kind.label()).clicked() {
+                                action = Some(Action::SendAgain(note.id, status.kind));
+                            }
+                        }
+                    });
+                }
                 ui.horizontal_wrapped(|ui| {
                     if note.local_frame().is_some() && ui.small_button("Open original frame").clicked() {
                         action = Some(Action::OpenFrame(note.id));
@@ -547,6 +647,16 @@ impl Draft {
 fn time_label(at: f64) -> String {
     let tenths = (at.max(0.0) * 10.0).round() as u64;
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// "Codex · gpt-5.5 · high": the agent and the model and effort the note ran with.
+fn ran_with(agent: AgentKind, model: &Selection) -> String {
+    let mut label = agent.label().to_owned();
+    for part in [&model.model, &model.effort].into_iter().flatten() {
+        label.push_str(" · ");
+        label.push_str(part);
+    }
+    label
 }
 
 /// Visual revision of the source project, excluding note markers and unrelated workflow state.
@@ -901,5 +1011,169 @@ mod tests {
                 .transition(dir, first, State::Working, None, None)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn finishing_a_note_records_the_agent_that_did_the_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let project = Project::new("finish", VideoKind::default(), Canvas::square());
+        let marker = Marker {
+            at: 0.0,
+            note: "Cut the pause".into(),
+            done: false,
+            region: None,
+            items: Vec::new(),
+        };
+        let mut notes = Notes::default();
+        let id = notes
+            .enqueue(
+                dir,
+                &project,
+                marker,
+                None,
+                false,
+                AgentKind::Claude,
+                Selection::default(),
+                None,
+                false,
+            )
+            .unwrap();
+        notes
+            .transition(dir, id, State::Working, None, None)
+            .unwrap();
+        let model = Selection {
+            model: Some("gpt-5.5".into()),
+            effort: None,
+        };
+        notes
+            .finish(
+                dir,
+                id,
+                State::Done,
+                None,
+                None,
+                (AgentKind::Codex, model.clone()),
+            )
+            .unwrap();
+        // A refused change leaves the row as it was.
+        let refused = (AgentKind::OpenCode, Selection::default());
+        assert!(
+            notes
+                .finish(dir, id, State::Done, None, None, refused)
+                .is_err()
+        );
+        assert_eq!(notes.get(id).unwrap().agent, AgentKind::Codex);
+        let notes = Notes::open(dir).unwrap();
+        let note = notes.get(id).unwrap();
+        assert_eq!((note.state, note.agent), (State::Done, AgentKind::Codex));
+        assert_eq!(note.model, model);
+        assert!(note.can_undo);
+    }
+
+    #[test]
+    fn send_again_queues_a_new_note_and_leaves_the_failed_one_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let project = Project::new("again", VideoKind::default(), Canvas::square());
+        let mut notes = Notes::default();
+        let picture = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
+        let marker = Marker {
+            at: 1.0,
+            note: "Bigger captions".into(),
+            done: false,
+            region: Some(Rect::FULL),
+            items: Vec::new(),
+        };
+        let failed = notes
+            .enqueue(
+                dir,
+                &project,
+                marker,
+                None,
+                true,
+                AgentKind::Claude,
+                Selection::default(),
+                Some(&picture),
+                true,
+            )
+            .unwrap();
+        notes
+            .transition(dir, failed, State::Working, None, None)
+            .unwrap();
+        let reason = Some("Claude Code hit its limit.".to_string());
+        notes
+            .transition(dir, failed, State::Failed, Some(0.5), reason.clone())
+            .unwrap();
+        // A note still addressed to Claude Code waits in the paused queue.
+        let waiting = notes
+            .enqueue(
+                dir,
+                &project,
+                Marker {
+                    at: 2.0,
+                    note: "Then trim the end".into(),
+                    done: false,
+                    region: None,
+                    items: Vec::new(),
+                },
+                None,
+                true,
+                AgentKind::Claude,
+                Selection::default(),
+                None,
+                false,
+            )
+            .unwrap();
+        notes.paused = true;
+        let model = Selection {
+            model: Some("gpt-5.5".into()),
+            effort: None,
+        };
+        let again = notes
+            .send_again(dir, failed, AgentKind::Codex, model.clone())
+            .unwrap();
+        // The copy runs now, ahead of the waiting note.
+        assert_eq!(notes.next().map(|note| note.id), Some(again));
+        let order: Vec<u64> = notes.rows.iter().map(|note| note.id).collect();
+        assert_eq!(order, [failed, again, waiting]);
+        assert!(
+            notes
+                .send_again(dir, again, AgentKind::OpenCode, Selection::default())
+                .is_err()
+        );
+
+        let notes = Notes::open(dir).unwrap();
+        let (old, new) = (notes.get(failed).unwrap(), notes.get(again).unwrap());
+        assert_eq!((old.state, old.agent), (State::Failed, AgentKind::Claude));
+        assert_eq!((old.cost, &old.message), (Some(0.5), &reason));
+        assert!(old.can_undo);
+        assert_eq!((new.state, new.agent), (State::Queued, AgentKind::Codex));
+        assert_eq!(new.model, model);
+        assert!(new.cost.is_none() && new.message.is_none() && !new.can_undo);
+        assert_eq!(new.marker, old.marker);
+        assert_eq!(new.targets, old.targets);
+        assert_ne!(new.before(dir), old.before(dir));
+        assert!(dir.join(new.attachment().unwrap()).is_file());
+        assert!(dir.join(old.attachment().unwrap()).is_file());
+    }
+
+    #[test]
+    fn notes_saved_by_an_older_studio_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(DIR);
+        fs::create_dir_all(&root).unwrap();
+        let index = r#"{"version": 1, "rows": [{
+            "id": 7, "project": "old", "marker": {"at": 2.5, "note": "Trim the intro"},
+            "frame": 75, "fps": 30.0, "revision": null, "anchored": true,
+            "agent": "claude", "model": {"model": "opus"}, "state": "failed", "cost": 0.12,
+            "message": "agent exited with exit status: 1", "frame_path": null, "targets": [],
+            "can_undo": true, "share_frame": false}]}"#;
+        fs::write(root.join("index.json"), index).unwrap();
+        let notes = Notes::open(dir.path()).unwrap();
+        let note = notes.get(7).unwrap();
+        assert_eq!((note.agent, note.state), (AgentKind::Claude, State::Failed));
+        assert_eq!(note.model.model.as_deref(), Some("opus"));
+        assert_eq!(ran_with(note.agent, &note.model), "Claude Code · opus");
     }
 }

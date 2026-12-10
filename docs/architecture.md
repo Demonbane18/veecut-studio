@@ -185,6 +185,16 @@ updating every caller.
 `probe(&Path) -> Result<MediaInfo>`, `pcm_mono(&Path, sample_rate, Option<(start, end)>) -> Result<Vec<f32>>`,
 `frame_rgba(&Path, t, max_width) -> Result<image::RgbaImage>`.
 
+One rule says which streams of a file are read. The picture is the first video stream that is
+not an attached picture (ffmpeg `V:0`), and the sound is the first audio stream (`a:0`). `probe`
+describes those two, and every ffmpeg and ffprobe run that reads a picture or a sound names them
+(`media::PICTURE`, `media::SOUND`, `media::picture_args`), so a file with a second video stream
+or several audio tracks is decoded as the stream it was probed as. Cover art is not a picture.
+Only the first sound stream is read. Past its last frame a video shows that frame: when sound
+outlasts the picture, `frame_rgba` and the decoders hold the last frame instead of failing, and
+`probe`'s duration stays the container's. A killed `veecut` can still leave an ffmpeg child
+running; nothing ties the children to their parent yet.
+
 ### `render`
 
 ```rust
@@ -550,7 +560,8 @@ The editor, the CLI and agents write the same files, so every save follows these
   parses and skip damaged ones. A symlinked or read-only `project.json` is refused by save,
   edit, undo and redo alike.
 - **Lists before files.** Removing a note or a skill saves the list first and deletes the files
-  after. Changes to `skills.lock.json` hold `.veecut/skills.lock`.
+  after. Changes to `skills.lock.json` hold `.veecut/skills.lock`. The lock carries a `version`;
+  one from a newer VeeCut can still be read for listing and is never rewritten.
 - **Agent files.** `workspace/harness.rs` holds one table of the files that connect coding
   agents to the workspace. `init` writes every row. In a Markdown or TOML file VeeCut owns one
   marked block, and in a JSON file one key (`mcpServers.veecut`, or `mcp.veecut` for OpenCode);
@@ -588,7 +599,12 @@ pub fn load_catalog() -> Result<Option<Catalog>>;
 pub fn auto_sync_if_stale(config: &Config) -> Option<Result<SyncReport>>;
 pub fn search<'a>(catalog: &'a Catalog, query: &str, category: Option<&str>) -> Vec<&'a Entry>;
 pub fn install(ws: &Workspace, repo: &str, force: bool) -> Result<InstallReport>; // non-SAFE entries need force or safe_only off
-pub fn update(ws: &Workspace, repo: Option<&str>) -> Result<Vec<UpdateReport>>;  // also re-fetches added path and URL sources
+pub fn update(ws: &Workspace, repo: Option<&str>) -> Result<Vec<UpdateReport>>;  // UpdateReport { .., skipped: Option<String> }
+// One head lookup per GitHub repository on the branch recorded at install (details only for an old entry or
+// when an update installs). It stops asking at the first rate-limit answer and reports the rest as skipped,
+// with GITHUB_TOKEN in the workspace .env or the retry time as the way out. A path or link source is read
+// again only on a sign of change (folder or archive digest, ETag or Last-Modified). A skill whose files
+// changed on this computer is kept and reported; removing and adding it again takes the new version.
 pub fn remove(ws: &Workspace, target: &str) -> Result<()>;  // a repo, an added source or one skill name; never a built-in
 // skills.lock.json is untrusted input: every persisted skill name must be one safe path component
 // and not a built-in skill name, checked before any remove, update or reinstall touches the filesystem.
@@ -668,6 +684,12 @@ the playback entrypoint.
 
 #### Recipe safeguards (from real-footage QA, 2026-11-04)
 
+- Order of work: a speech recipe (talking heads, tutorial, podcast, clips) checks that its
+  recording is a video with sound before it transcribes or creates a project, and refuses with
+  `... is not a video` or `... has no audio to transcribe`. Podcast checks every camera and
+  `--voice`.
+- Loudness: a mix with too little sound to measure (under about 0.4 s) keeps its level and only
+  the true-peak limiter runs.
 - Framing: `Job::finish` aims each main-track clip at the median face centre over its own source
   range (short clips borrow neighbours within 5 s, so one false detection cannot drag the crop);
   zooms without a focus get the median over their stretch. Caption placement protects the face from
@@ -889,6 +911,19 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   choice. One line above Send says which agent takes the next note (`next_route`), and the
   reason Send is off is visible text with Set up.
 - **Errors** stay in a banner above the status bar, in full, until dismissed.
+- **Drops.** `drops.rs` sorts each dropped path into video, audio, picture, project folder (or
+  its `project.json`), skill folder or archive (`.zip`, `.tgz`, `.tar.gz`), or other. One
+  function, `resolve`, decides what a drop does from the screen and the zone under the pointer
+  (whole window, timeline, picture, left panel), and both the hover layer and the drop use it.
+  The hover layer dims the window, outlines the zone and names the result; on the timeline it
+  shows the time the clip will start at, which on the main track is the next cut. On the
+  welcome screen media goes to the inbox and the first usable recording is chosen. In the
+  editor one media file is imported and placed, as one undo step; several go to Files; a
+  project folder opens; a skill opens the Styles and skills window with the add job running;
+  anything else is named in the error banner. Imports are probed on a worker, and a result for
+  a project that was closed meanwhile is dropped. winit reports no pointer position during a
+  file drag, so a real drop lands on the whole window (media at the playhead); the zones are
+  reached through `VEECUT_STUDIO_DROP` and `VEECUT_STUDIO_DROP_ZONE` until that changes.
 - **Export.** A centred modal. "Best quality" is the default and "Quick draft" the other
   choice. A style being tried is applied or dropped before the form shows. After the render the
   worker runs `qa::check` on the file and the dialog shows what it found. The result, with Open
@@ -1076,7 +1111,16 @@ personal use only; do not redistribute". When a skill folder holds scripts, `mar
 `SCRIPT_NOTE` after the frontmatter of both installed `SKILL.md` copies (once; catalog installs
 too), telling agents not to run its scripts or install its tools; the lock digest is taken from the
 source before that. The workspace `AGENTS.md` block and the core skill carry the same rule. Adding
-the same source again replaces its folders, and `update` re-fetches path and URL sources.
+the same source again replaces its folders. `LockedRepo` also records the branch, a digest of
+each installed folder as left on disk (so a local edit can be told from a fresh install), and a
+link's ETag and Last-Modified.
+
+A pack's `requires` lists the capabilities it uses (`fx.<effect>`, `text.<preset>`,
+`grade.<look>`, `transition.<kind>`, `kit.<sound>`, `words.content` and the older plain names).
+`new_skill` and `capture` write it from what the pack uses, `skills check` notes any left out,
+and a pack that names something this build does not know is reported as possibly needing a
+newer VeeCut instead of as a raw parse error. A new variant, field or kit sound adds an entry to
+`look::CAPS` and a rule in `LookPack::capabilities`.
 
 `LockedRepo` gains `source` (`path:/abs` or `url:https://...`; `None` for GitHub), `sha256` (the
 archive bytes, or a deterministic folder digest) and `notes`. All three default, so older

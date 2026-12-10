@@ -48,8 +48,11 @@ my-videos/
   .agents/skills/          veecut and the built-in Arcade, Editorial, Skylight and Graphite looks
                            plus catalog, added and own skills
   .claude/skills/          the same skills for Claude Code
-  AGENTS.md, CLAUDE.md     tell every agent to use the veecut skill
-  opencode.json            registers `veecut mcp` with OpenCode
+  AGENTS.md, CLAUDE.md,    tell every agent to use the veecut skill; VeeCut owns one marked block in each
+  GEMINI.md
+  .mcp.json, opencode.json, .codex/config.toml, .gemini/settings.json, .grok/config.toml, .pi/mcp.json
+                           register `veecut mcp` with the coding agents that read them; VeeCut owns one
+                           entry in each (see harnesses.md for readers and what was verified)
   skills.lock.json         catalog skills pinned to commits; added skills with source, SHA-256 and notes
   .env                     GROQ_API_KEY, GITHUB_TOKEN, PEXELS_API_KEY (optional, never committed)
 ```
@@ -78,6 +81,15 @@ Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
   with the code, so a change to the saved format shows in review. Decide first whether
   `save_version` must report a higher version for the change, then accept it with
   `VEECUT_BLESS=1 cargo test -p veecut-engine project_schema_matches_its_snapshot`.
+- Loading validates. `Project::load`, `load_checked` and `Workspace::load_project` refuse a
+  file no render can use, with the path and the JSON pointer of the value: a canvas side that is
+  not an even number from 16 to 8192, a clip speed outside 0.05 to 16, a negative volume or
+  fade, a duration that is not above 0, an item that starts before 0 or ends past 24 hours, a
+  loudness target outside what ffmpeg accepts, or a main track that is not first. The same
+  bounds stop a bad op before it is saved. Marker times stay unbounded: -1 marks a note that is
+  not on the timeline.
+- JSON numbers load exactly (`serde_json` with `float_roundtrip`), so loading and saving a
+  project without changing it writes the same bytes and adds no undo step.
 - `KenBurns.smooth: bool` defaults to false for existing projects (linear interpolation).
   True applies clamped quintic smootherstep to both scale and focus in the shared transform.
   `KenBurns.phase: [f32; 2]` defaults to `[0, 1]`, with finite ordered values within 0..1.
@@ -180,7 +192,8 @@ pub enum Quality { Draft, Final }
 pub struct RenderOptions { pub width: u32, pub height: u32, pub range: Option<(f64, f64)>, pub quality: Quality, pub audio: bool }
 impl RenderOptions { pub fn for_canvas(canvas: &Canvas, quality: Quality) -> Self }
 pub struct Progress { pub stage: &'static str, pub done: f64, pub total: f64 }
-pub struct ExportReport { pub path: PathBuf, pub duration: f64, pub width: u32, pub height: u32, pub frames: u64, pub seconds_taken: f64 }
+pub struct ExportReport { pub path: PathBuf, pub duration: f64, pub width: u32, pub height: u32, pub frames: u64, pub seconds_taken: f64,
+                          pub loudness: Option<qa::Loudness> /* the finished file's, measured on its audio alone */ }
 
 /// Renders the project to an MP4 (H.264 + AAC). Returning false from `progress` cancels.
 /// Refuses an `out` that is any project asset (same canonical path or file identity). Encodes to a
@@ -198,6 +211,15 @@ pub fn mix_audio(project: &Project, project_dir: &Path, out_wav: &Path, range: O
 /// Maps a normalized source rectangle through the compositor's crop, focus and zoom.
 pub fn canvas_rect(clip: &Clip, src: (u32, u32), canvas: (u32, u32), local: f64, duration: f64, rect: Rect) -> Rect;
 ```
+
+Export measures the finished file's loudness once, without decoding the picture, and
+`qa::check_with(path, report.loudness)` reuses it, so the check after an export decodes only
+the picture. The look's grade runs in parallel row bands; a test compares it byte for byte with
+the per-pixel reference. `VEECUT_TIMINGS=1` makes export print one line per stage to stderr
+(audio, video with time spent decoding, composing and writing to the encoder, post). The
+ignored test `render::smoke::compose_bench` prints milliseconds per composed frame and a hash of
+the frames for one feature at a time (`cargo test -p veecut-engine --release -- --ignored
+compose_bench --nocapture`).
 
 ### `graphics`
 
@@ -311,7 +333,11 @@ impl Workspace {
     pub fn list_projects(&self) -> Result<Vec<(String, PathBuf)>>;
     pub fn newest_inbox_video(&self) -> Option<PathBuf>;
     pub fn next_draft_path(&self, slug: &str) -> PathBuf;   // outbox/<slug>-v<n>.mp4
+    pub fn check_output(&self, path: &Path) -> Result<()>;  // refuses output onto the workspace's own files
 }
+// workspace::harness
+pub fn check(ws: &Workspace) -> Vec<Wiring>;   // each maintained agent file: present, current, outdated, customised, missing, invalid, unreadable
+pub fn summary(wiring: &[Wiring]) -> String;    // the section `connect` and `doctor` print
 pub struct Conflict { pub path: PathBuf }                  // the file changed since `base`; inside anyhow::Error
 pub struct ReadOnly { pub path: PathBuf, pub field: String } // this build would drop `field` (a JSON pointer)
 // fsutil.rs
@@ -525,6 +551,21 @@ The editor, the CLI and agents write the same files, so every save follows these
   edit, undo and redo alike.
 - **Lists before files.** Removing a note or a skill saves the list first and deletes the files
   after. Changes to `skills.lock.json` hold `.veecut/skills.lock`.
+- **Agent files.** `workspace/harness.rs` holds one table of the files that connect coding
+  agents to the workspace. `init` writes every row. In a Markdown or TOML file VeeCut owns one
+  marked block, and in a JSON file one key (`mcpServers.veecut`, or `mcp.veecut` for OpenCode);
+  every other byte is the person's and is kept, including whitespace. A `veecut` entry the
+  person changed is kept and reported as customised. A file that cannot be parsed is left
+  alone and reported. The built-in skill folders are VeeCut's own and are replaced whole.
+  `harness::check` only reads files: it never starts an agent, trusts a folder or approves a
+  server. [harnesses.md](harnesses.md) lists which agent reads which file and what was checked
+  against the real CLI.
+- **Outputs.** `Workspace::check_output` is the one guard for a file a command writes at a
+  path the caller chose (`frame`, `frames` and `render`, from the CLI or MCP). After following
+  links it refuses `inbox/`, `.veecut/`, the skill roots, any project's `project.json`,
+  transcripts and history, `my-style.toml`, `my-rules.md`, `skills.lock.json`, `.env`,
+  `.gitignore`, the agent files above, any file a project uses as an asset, an existing
+  folder, and a link whose target is missing.
 
 Callers: short CLI and MCP edits (`ops`, `cut-phrase`, `captions`, `note`, `sources`) run inside
 `edit_project`, so they always apply to the current project. Long ones (`add`, `skills apply`,
@@ -569,6 +610,9 @@ pub struct EditRequest { pub kind: VideoKind, pub sources: Vec<PathBuf>, pub bro
                          pub motion: Option<ExplainerMotion>, pub skill: Option<String> /* installed look to apply */ }
 pub fn edit(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str)) -> Result<EditReport>;
 pub fn check(path: &Path) -> Result<QaReport>; // qa.rs: duration, size, fps, loudness, true peak, black frames, problems
+pub struct Loudness { pub integrated_lufs: Option<f32>, pub true_peak_db: Option<f32> }
+pub fn loudness(path: &Path) -> Result<Loudness>;                               // the audio alone, without decoding the picture
+pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport>; // check, reusing a measurement of this file
 // recipes::sample
 pub const SAMPLE_NAME: &str = "veecut-sample.mp4";
 pub fn install(ws: &Workspace, progress: &mut dyn FnMut(&str)) -> Result<PathBuf>; // draws inbox/veecut-sample.mp4
@@ -1080,19 +1124,31 @@ subcommand. Without `--workspace`, an existing folder or `project.json` path dis
 owning workspace, even from outside a workspace. An explicit `--workspace DIR` is
 authoritative; MCP stays rooted in its server workspace. Both reject project paths outside
 the selected workspace, including symlink escapes. Rooted MCP also confines what it writes
-(`frame`/`frames`/`render` `out`) and text files it reads (`edit` `copy`) to the workspace, and
-never writes into `inbox/`; MCP `ops` takes JSON only. Parse errors give the line number and
-reason without echoing input. CLI `render --out` refuses paths inside `inbox/`. Every command
+(`frame`/`frames`/`render` `out`) and text files it reads (`edit` `copy`) to the workspace; MCP
+`ops` takes JSON only. Every output path of `frame`, `frames` and `render` passes
+`Workspace::check_output`, so no command replaces a project file, the style, an agent file or a
+source recording; frames also stay out of `outbox/`, and `render` refuses a file name that does
+not end in `.mp4`, `.mov` or `.mkv` before it renders. Times must be finite and inside the
+project (`frame --at`, `note --at`, `render --range`); a frame or sheet tile is at most 3840
+pixels a side whatever the canvas. Parse errors give the line number and reason without echoing
+input. An op with an unknown field, an empty list of ops, or a `cut_range` that removes
+nothing is an error; ops that leave the project as it was print "Nothing changed." and add no
+undo step. `undo` and `redo` never parse the current project, so they also recover a damaged
+one. With no `-p`, a default project that cannot be read is an error that names it and both
+ways out; no command falls through to another project. Output to a closed pipe ends the
+command normally. Every command
 accepts `--json` for machine-readable output. `veecut --version` prints the package version and
 the git commit it was built from (`0.1.0 (e6425bc)`, stamped by `crates/veecut/build.rs`;
 `unknown` outside a git checkout), so installs on different machines can be compared.
 
 ```
 veecut init [DIR]                     set up a workspace (folders, built-in skill, agent config)
-veecut doctor                         check ffmpeg, transcription, the cut-out model, agents and the skills catalog
-veecut connect [AGENT] [--login]      each agent's readiness and next step; with AGENT, run its own sign-in in this
-                                      terminal when it is signed out (or always with --login) and check again.
-                                      Never runs an installer; --json only reports; needs no workspace
+veecut doctor                         check ffmpeg, transcription, the cut-out model, agents, the skills catalog and,
+                                      inside a workspace, the files that connect coding agents to it
+veecut connect [AGENT] [--login]      each agent's readiness and next step, then the workspace's agent files; with
+                                      AGENT, run its own sign-in in this terminal when it is signed out (or always
+                                      with --login) and check again. Never runs an installer; --json only reports
+                                      (agent files under `wiring`, null outside a workspace); needs no workspace
 veecut sample                         put the sample recording in inbox/ (drawn here; no network, no speech model)
 veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE]
             [--voice FILE] [--copy TEXT|FILE] [--name NAME] [--hook TEXT] [--language CODE]
@@ -1182,6 +1238,10 @@ report only (`qa --words` on the command line adds the standard check).
 CLI and MCP share these defaults; explicit frame-sheet intervals are clamped to at least
 0.1 seconds. MCP rejects unknown fields and reports missing required arguments.
 Redo uses its own tool; `undo` rejects a `redo` argument.
+The server reads stdin as bytes: a line that is not UTF-8 or not JSON gets `-32700` with a null
+id and the session goes on. A batch gets one array of replies in order (nothing when it held
+only notifications, one `-32600` for an empty array). A message that is not an object, an id
+that is not a string, number or null, and an object without a string `method` get `-32600`.
 
 ## Evaluation harness (`veecut-eval`)
 

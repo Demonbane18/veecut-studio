@@ -112,7 +112,7 @@ Transcription runs locally with whisper.cpp; the first run downloads a model to 
 
 ## Using it with a coding agent
 
-`veecut init` copies the VeeCut skill into `.agents/skills/veecut/` and `.claude/skills/veecut/`, writes `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` so agents use it, and registers `veecut mcp` as an MCP server in `opencode.json`. Workflow and reference paths are relative to the loaded `SKILL.md` directory, never the workspace root.
+`veecut init` copies the VeeCut skill into `.agents/skills/veecut/` and `.claude/skills/veecut/`, writes `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` so agents use it, and registers `veecut mcp` as an MCP server where each agent looks for one: `.mcp.json` (Claude Code, Qwen Code), `.codex/config.toml` (Codex), `.gemini/settings.json` (Gemini CLI), `opencode.json` (OpenCode), `.grok/config.toml` (Grok) and `.pi/mcp.json` (pi). VeeCut owns one block or one entry in each of these files and keeps everything else you wrote. Your agent still asks you to trust the folder or approve the server; VeeCut never answers that for you. `veecut connect` shows the state of these files, and [docs/harnesses.md](docs/harnesses.md) lists which agent reads which file and what was checked against the real CLI. Workflow and reference paths are relative to the loaded `SKILL.md` directory, never the workspace root.
 
 ### Edit for $0
 
@@ -521,6 +521,8 @@ evidence; missing evidence is a check failure, not proof that captions are safe.
 
 ## More
 
+- [docs/why.md](docs/why.md): what VeeCut is for, next to a normal editor and next to an agent running ffmpeg.
+- [docs/harnesses.md](docs/harnesses.md): which coding agents find VeeCut in a workspace, through which file, and what was verified.
 - [docs/architecture.md](docs/architecture.md): crates, the project model, the Editor API, skills and look packs, and the full command line.
 - [CREDITS.md](CREDITS.md): the projects VeeCut learned from, bundled fonts, the cut-out model, libraries and the footage providers' terms.
 

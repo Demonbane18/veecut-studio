@@ -1,0 +1,164 @@
+# Coding agents in a VeeCut workspace
+
+`veecut init` installs workspace instructions, the built-in skills and the MCP configuration listed below. Run it again after upgrading VeeCut. `veecut connect` reports agent readiness and the state of these files; `--json` includes the same file checks under `wiring`. Outside a workspace, `connect` still reports agents and sets `wiring` to `null`.
+
+A current file means its VeeCut entry matches this build. It does not mean the harness has approved the server, trusted the folder or signed in. These checks read files; they do not start agents or approve anything.
+
+## Harness matrix
+
+The launch column describes the five drivers in [the engine](../crates/veecut-engine/src/agent/mod.rs), used by both Studio and `veecut agent`. It does not claim a signed-in session was exercised during this check. Skill paths below come from the linked primary sources; skill activation was not tested. Verification date: 2026-12-11.
+
+| Harness | Runs from Studio and `veecut agent` today | Finds workspace MCP | Finds the VeeCut skill | What was verified, how and version | What you do yourself |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | Yes | `.mcp.json`, `mcpServers.veecut` | [`.claude/skills/veecut/`](https://code.claude.com/docs/en/skills.md) | 2.1.305: `claude mcp list` listed `veecut` as pending approval. | Open Claude, review workspace trust and approve the project server. Sign in if needed. [MCP approval](https://code.claude.com/docs/en/mcp.md). |
+| Codex | Yes | `.codex/config.toml`, `[mcp_servers.veecut]`, after project trust | [`.agents/skills/veecut/`](https://learn.chatgpt.com/docs/build-skills.md) | 0.154.0: `codex mcp list` omitted the untrusted project server, then listed it as enabled after the test home marked this folder trusted. | Trust the folder yourself and sign in if needed. VeeCut never writes a trust decision. [Project MCP configuration](https://learn.chatgpt.com/docs/extend/mcp.md). |
+| Antigravity | Yes | Not verified. The documented `.agents/mcp_config.json` candidate was not discovered by the installed CLI; VeeCut does not write it. | [`.agents/skills/veecut/`](https://antigravity.google/docs/customization-discovery.md) | 1.5.28: `agy mcp list` printed `No MCP servers configured.` with the documented candidate present. Adding `.mcp.json` did not change that result. | Configure VeeCut with the CLI's own MCP settings and sign in if needed. Check its output; do not assume the documented workspace file works on this version. [MCP documentation](https://antigravity.google/docs/mcp/). |
+| OpenCode | Yes | `opencode.json`, `mcp.veecut` | [`.agents/skills/veecut/` or `.claude/skills/veecut/`](https://opencode.ai/docs/skills.md) | 1.18.23: `opencode mcp list` connected to `veecut`. It rejected the newer `mcp.servers.veecut` shape. | Configure your model/provider if needed. The listing needed no trust or sign-in prompt. [MCP configuration](https://opencode.ai/docs/mcp-servers.md). |
+| oh-my-pi | No | `.mcp.json` or `opencode.json`, per its documentation, not verified here. No `.omp/mcp.json` is generated. | [`.agents/skills/veecut/` or `.claude/skills/veecut/`](https://raw.githubusercontent.com/can1357/oh-my-pi/main/docs/skills.md), per its documentation, not verified here. | 18.8.3: `omp --help` has no MCP listing subcommand. `omp config get mcp --json` returned `Unknown setting: mcp`. | Review committed MCP definitions and configure your provider. Project config can be disabled in OMP settings. [MCP discovery](https://raw.githubusercontent.com/can1357/oh-my-pi/main/docs/mcp-config.md). |
+| pi | No | `.pi/mcp.json`, `mcpServers.veecut`. Unverified locally; emitted from the [primary MCP documentation](https://pi.dev/docs/latest/mcp). | [`.agents/skills/veecut/`](https://pi.dev/docs/latest/skills), after project trust; unverified locally. | Not installed. No runtime verification or version. | Install and sign in yourself, then review and trust the folder. Project MCP and project skills are skipped without trust. [Security documentation](https://pi.dev/docs/latest/security). |
+| Gemini CLI | Yes | `.gemini/settings.json`, `mcpServers.veecut` | [`.agents/skills/veecut/`](https://geminicli.com/docs/cli/skills.md) | 0.46.0: `gemini mcp list` found `veecut` but disabled it because the folder was untrusted. | Trust the folder yourself and sign in if needed. No trust setting is written by VeeCut. [Trusted folders](https://geminicli.com/docs/cli/trusted-folders.md). |
+| Grok | No | `.grok/config.toml`, `[mcp_servers.veecut]` | Claude skill compatibility is documented, but the [page](https://docs.grok.com/build/features/skills-plugins-marketplaces.md) does not specify its Claude folder paths. Discovery of VeeCut's `.claude/skills/veecut/` remains unverified. | 1.0.77 (50ca579fa996): `grok mcp list` listed `veecut mcp (project)`. No connection or skill activation was tested. | Sign in if needed and review any prompts when opening the harness. No trust prompt occurred during listing. [MCP configuration](https://docs.grok.com/build/features/mcp-servers.md). |
+| T3 Code | No | No generated file. Add the manual settings entry below. | Its wrapped agent discovers skills; no separate T3 skill folder is documented. [Tools](https://t3.codes/docs/tools.md). | Not installed. Manual settings example is source-backed but unverified locally. | Install T3, add the entry and configure/sign in to the chosen provider. |
+| Qwen Code | No | `.mcp.json`, shared with Claude Code | [`.agents/skills/veecut/`](https://raw.githubusercontent.com/QwenLM/qwen-code/main/docs/users/features/skills.md) | 0.21.4: `qwen mcp list` listed `veecut` as pending approval after `.mcp.json` was added. | Review and approve the project server and sign in if needed. [Project MCP configuration](https://raw.githubusercontent.com/QwenLM/qwen-code/main/docs/users/features/mcp.md). |
+
+No Cursor or T3 configuration file is created. Antigravity's documented file and OMP's native file are omitted because this check did not confirm their discovery. OpenCode's old shape is intentional: [its migration guide](https://opencode.ai/docs/migrate-v1.md) says V2 still accepts it, while V1 must not read V2-only configuration.
+
+## Which bytes VeeCut owns
+
+The configuration table lives in [workspace/harness.rs](../crates/veecut-engine/src/workspace/harness.rs). These are the only configuration files it writes:
+
+| File | VeeCut-owned part | Content |
+| --- | --- | --- |
+| `AGENTS.md` | `<!-- veecut:start -->` through `<!-- veecut:end -->` | Workspace editing and safety instructions. |
+| `CLAUDE.md` | The same Markdown markers | `@AGENTS.md`. [Claude imports](https://code.claude.com/docs/en/memory.md). |
+| `GEMINI.md` | The same Markdown markers | `@./AGENTS.md`. [Gemini imports](https://geminicli.com/docs/cli/gemini-md.md). |
+| `.mcp.json` | `mcpServers.veecut` | `{"command":"veecut","args":["mcp"]}`. |
+| `.codex/config.toml` | `# veecut:start` through `# veecut:end` | `[mcp_servers.veecut]`, `command = "veecut"`, `args = ["mcp"]`. |
+| `.gemini/settings.json` | `mcpServers.veecut` | The same stdio command. |
+| `opencode.json` | `mcp.veecut` | `{"type":"local","command":["veecut","mcp"],"enabled":true}`. |
+| `.grok/config.toml` | `# veecut:start` through `# veecut:end` | `[mcp_servers.veecut]`, `command = "veecut"`, `args = ["mcp"]`. |
+| `.pi/mcp.json` | `mcpServers.veecut` | The same stdio command. Discovery unverified locally. |
+
+Other text and keys belong to you. Init preserves their bytes, including whitespace and JSON escape/number spelling. It inserts a missing key without reserializing the rest of the JSON. Existing imports outside a managed block remain untouched. A changed `veecut` MCP entry is reported as customised and kept, including an OpenCode entry already written in its native V2 shape. To let VeeCut manage it again, remove only that entry and run `veecut init`.
+
+JSON or TOML that VeeCut cannot parse, and incomplete or repeated block markers, are reported with their file paths and left unchanged. This includes JSONC comments even when the harness itself accepts them. An existing empty JSON file is invalid, not a missing file. Files that cannot be read fail init instead of being overwritten. Keep a deliberately custom format, or repair the reported file and run `veecut init`. Configuration writes use `fsutil::write_atomic`.
+
+Built-in skills are different: the embedded `veecut`, `veecut-arcade`, `veecut-editorial`, `veecut-skylight` and `veecut-graphite` folders in `.agents/skills/` and `.claude/skills/` belong to VeeCut. Init replaces their whole contents and removes stale files. Keep your own skills under other names. Those regenerated files use ordinary writes, as before.
+
+## Verification notes
+
+The checks ran twice on 2026-12-11, on macOS. First, each CLI's reader was tested with configuration files added by hand to a throwaway workspace made by the released `veecut 0.1.0 (e28472a)`, which wrote only `opencode.json`. The output quoted below is from that run. Second, a workspace made by `veecut init` from the build that contains this wiring was listed the same way, with no file touched by hand: Claude Code and Qwen Code listed `veecut` as pending approval, Gemini CLI listed it as disabled until the folder is trusted, Grok listed it as a project server, OpenCode connected to it, and Codex listed it as enabled once the test home marked the folder trusted.
+
+Listings used an initially empty home folder, not a real account or its configuration. Codex additionally used `CODEX_HOME` under that home; OpenCode used isolated `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_CACHE_HOME`; OMP used isolated `PI_CODING_AGENT_DIR`. No prompt was sent, no agent session started, no sign-in performed and no interactive trust or approval prompt accepted. Versions came from each CLI's `--version`; command discovery came from `--help` and MCP subcommand help.
+
+Before candidate files were added, only OpenCode saw `veecut`. Claude, Gemini, Antigravity, Grok and Qwen reported no servers. Codex's first listing failed because the explicitly selected test `CODEX_HOME` did not yet exist; after creating it, the untrusted project listing reported no servers.
+
+The candidate-listing output is quoted here. Whitespace inside these blocks is the CLI's output; no server status has been inferred from a successful exit code.
+
+Claude Code, `HOME=/tmp/veecut-probe2/HarnessWiring/home claude mcp list`:
+
+```text
+Checking MCP server health…
+
+veecut: veecut mcp - ⏸ Pending approval (run `claude` to approve)
+```
+
+Gemini CLI, `HOME=/tmp/veecut-probe2/HarnessWiring/home gemini mcp list`:
+
+```text
+Warning: MCP servers are configured but disabled because this folder is untrusted.
+User-level servers are also suppressed in untrusted folders to prevent accidental side-effects.
+
+Configured MCP servers:
+
+○ veecut: veecut mcp (stdio) - Disabled
+```
+
+Grok, `HOME=/tmp/veecut-probe2/HarnessWiring/home grok mcp list`, before adding `.mcp.json` so only Grok's native file could supply the server:
+
+```text
+  veecut: veecut mcp (project)
+```
+
+OpenCode, `HOME=/tmp/veecut-probe2/HarnessWiring/home XDG_CONFIG_HOME=/tmp/veecut-probe2/HarnessWiring/home/.config XDG_DATA_HOME=/tmp/veecut-probe2/HarnessWiring/home/.local/share XDG_CACHE_HOME=/tmp/veecut-probe2/HarnessWiring/home/.cache opencode mcp list`, with `mcp.veecut`:
+
+```text
+
+┌  MCP Servers
+│
+●  ✓ veecut connected
+│      veecut mcp
+│
+└  1 server(s)
+
+```
+
+The same command with only `mcp.servers.veecut` exited 1:
+
+```text
+Error: Configuration is invalid at /private/tmp/veecut-probe2/HarnessWiring/workspace/opencode.json
+↳ Expected { readonly "type": "local", ... } | { readonly "type": "remote", ... }, got {"veecut":{"command":["veecut","mcp"],"disabled":false,"type":"local"}} mcp.servers
+↳ Missing key mcp.servers.enabled
+```
+
+Antigravity, `HOME=/tmp/veecut-probe2/HarnessWiring/home agy mcp list`, with `.agents/mcp_config.json`, and again after adding `.mcp.json`:
+
+```text
+No MCP servers configured.
+```
+
+OMP, `HOME=/tmp/veecut-probe2/HarnessWiring/home PI_CODING_AGENT_DIR=/tmp/veecut-probe2/HarnessWiring/home/.omp/agent omp config get mcp --json`, exited 1. `omp --help` had no MCP listing command; this was a settings lookup, not a server list:
+
+```text
+Unknown setting: mcp
+
+Run 'omp config list' to see available keys
+```
+
+Qwen Code, `HOME=/tmp/veecut-probe2/HarnessWiring/home qwen mcp list`, after adding `.mcp.json`:
+
+```text
+Configured MCP servers:
+● veecut: veecut mcp (stdio) - Pending approval
+```
+
+Codex, `HOME=/tmp/veecut-probe2/HarnessWiring/home CODEX_HOME=/tmp/veecut-probe2/HarnessWiring/home/.codex codex mcp list`, with a project `.codex/config.toml` but no saved project trust:
+
+```text
+No MCP servers configured yet. Try `codex mcp add my-tool -- my-command`.
+```
+
+For the second Codex listing only, the test home was given this documented [project trust setting](https://learn.chatgpt.com/docs/config-file/config-reference.md). `pwd -P` supplied the canonical path. This touched only the synthetic home, not the owner's Codex configuration, and did not answer an interactive prompt:
+
+```toml
+[projects."/private/tmp/veecut-probe2/HarnessWiring/workspace"]
+trust_level = "trusted"
+```
+
+The same listing command then printed:
+
+```text
+Name    Command  Args  Env  Cwd  Status   Auth       
+veecut  veecut   mcp   -    -    enabled  Unsupported
+```
+
+`Unsupported` is the CLI's Auth column, not a failure to discover the stdio server. This check verified trusted-project file discovery, not a tool call. In real use, the person decides whether to trust the folder.
+
+`which pi t3` printed nothing and exited 1. Neither harness was available for a listing.
+
+## T3 Code manual entry (unverified locally)
+
+Merge this one entry into `mcpServers` in `<t3-home>/userdata/settings.json` (default `~/.t3/userdata/settings.json`). Do not replace your other settings or servers:
+
+```json
+{
+  "mcpServers": {
+    "veecut": {
+      "command": "veecut",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The path and shape come from [T3's tools documentation](https://t3.codes/docs/tools.md) and its [settings decoder](https://raw.githubusercontent.com/pingdotgg/t3code/main/apps/server/src/serverSettings.ts). T3 adds these servers to supported wrapped agents when sessions start. The documentation says its Pi and Muse Code providers do not receive these MCP settings yet. Start the chosen agent in the VeeCut workspace; the example does not add a `cwd` field, which T3's stdio settings decoder does not expose.

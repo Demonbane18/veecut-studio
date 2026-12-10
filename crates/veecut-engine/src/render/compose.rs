@@ -50,6 +50,8 @@ pub(crate) struct Scratch {
     work: fx::Work,
     rgba: RgbaImage,
     wipe: Option<tiny_skia::Mask>,
+    /// The vignette's column terms, one per output column.
+    vignette_cols: Vec<f32>,
 }
 
 impl Scratch {
@@ -61,6 +63,7 @@ impl Scratch {
             work: fx::Work::new(),
             rgba: RgbaImage::default(),
             wipe: None,
+            vignette_cols: Vec::new(),
         }
     }
 }
@@ -173,7 +176,13 @@ pub(crate) fn render_at(
         gfx.draw_behind(project, f.t, &mut pixmap.as_mut());
     }
     cut_effects(&mut pixmap, &f);
-    apply_grade(pixmap.data_mut(), width, height, grade);
+    apply_grade(
+        pixmap.data_mut(),
+        width,
+        height,
+        grade,
+        &mut scratch.vignette_cols,
+    );
     gfx.draw(project, f.t, &mut pixmap.as_mut());
     pool.end_frame();
     Ok(pixmap)
@@ -885,59 +894,65 @@ fn apply_dip_flash(data: &mut [u8], black: f32, white: f32) {
     }
 }
 
-fn apply_grade(data: &mut [u8], width: u32, height: u32, grade: &Grade) {
+/// The look, then the vignette, in parallel row bands. The vignette's squared distance is a
+/// column term (computed once into `cols`) plus a row term; the arithmetic is otherwise the same
+/// per pixel, so the bytes are too.
+fn apply_grade(data: &mut [u8], width: u32, height: u32, grade: &Grade, cols: &mut Vec<f32>) {
     if grade.skip {
         return;
     }
-    if let Some(curves) = grade.curves
-        && grade.vignette <= 0.001
-    {
-        for px in data.as_chunks_mut::<4>().0 {
-            px[0] = curves[0][px[0] as usize];
-            px[1] = curves[1][px[1] as usize];
-            px[2] = curves[2][px[2] as usize];
-        }
+    let curves = grade.curves.as_ref();
+    let map = |px: &[u8; 4]| match curves {
+        Some(c) => [
+            c[0][px[0] as usize],
+            c[1][px[1] as usize],
+            c[2][px[2] as usize],
+        ],
+        None => math::map_color(&grade.look, [px[0], px[1], px[2]]),
+    };
+    let stride = width as usize * 4;
+    let vig = grade.vignette;
+    if vig <= 0.001 {
+        par_rows(data, stride, |_, band| {
+            for px in band.as_chunks_mut::<4>().0 {
+                let [r, g, b] = map(px);
+                px[0] = r;
+                px[1] = g;
+                px[2] = b;
+            }
+        });
         return;
     }
     let cx = width as f32 * 0.5;
     let cy = height as f32 * 0.5;
-    let vig = grade.vignette;
-    for y in 0..height {
-        for x in 0..width {
-            let i = (y as usize * width as usize + x as usize) * 4;
-            if i + 2 >= data.len() {
-                return;
-            }
-            let rgb = if let Some(curves) = grade.curves {
-                [
-                    curves[0][data[i] as usize],
-                    curves[1][data[i + 1] as usize],
-                    curves[2][data[i + 2] as usize],
-                ]
-            } else {
-                math::map_color(&grade.look, [data[i], data[i + 1], data[i + 2]])
-            };
-            let m = if vig <= 0.001 {
-                1.0
-            } else {
-                let dx = (x as f32 - cx) / cx.max(1.0);
-                let dy = (y as f32 - cy) / cy.max(1.0);
-                let d = (dx * dx + dy * dy).sqrt();
+    cols.clear();
+    cols.extend((0..width).map(|x| {
+        let dx = (x as f32 - cx) / cx.max(1.0);
+        dx * dx
+    }));
+    let cols = &*cols;
+    par_rows(data, stride, |y0, band| {
+        for (k, row) in band.chunks_exact_mut(stride).enumerate() {
+            let dy = ((y0 + k) as f32 - cy) / cy.max(1.0);
+            let dy2 = dy * dy;
+            for (px, dx2) in row.as_chunks_mut::<4>().0.iter_mut().zip(cols) {
+                let rgb = map(px);
+                let d = (dx2 + dy2).sqrt();
                 let v = ((d - 0.45) / 0.9).clamp(0.0, 1.0);
-                1.0 - vig * v * v
-            };
-            data[i] = (rgb[0] as f32 * m) as u8;
-            data[i + 1] = (rgb[1] as f32 * m) as u8;
-            data[i + 2] = (rgb[2] as f32 * m) as u8;
+                let m = 1.0 - vig * v * v;
+                px[0] = (rgb[0] as f32 * m) as u8;
+                px[1] = (rgb[1] as f32 * m) as u8;
+                px[2] = (rgb[2] as f32 * m) as u8;
+            }
         }
-    }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::media;
-    use crate::project::{AssetKind, AssetRole, Canvas, KenBurns, VideoKind, Zoom};
+    use crate::project::{AssetKind, AssetRole, Canvas, KenBurns, LookPreset, VideoKind, Zoom};
 
     fn layers(src: &str) -> Project {
         let mut canvas = Canvas::new(96, 96);
@@ -951,6 +966,87 @@ mod tests {
     fn rgb(frame: &Pixmap, x: u32, y: u32) -> [u8; 3] {
         let p = frame.pixel(x, y).unwrap();
         [p.red(), p.green(), p.blue()]
+    }
+
+    /// `apply_grade` as it was before row bands: one thread, the vignette's divisions per pixel.
+    fn apply_grade_reference(data: &mut [u8], width: u32, height: u32, grade: &Grade) {
+        if grade.skip {
+            return;
+        }
+        if let Some(curves) = grade.curves
+            && grade.vignette <= 0.001
+        {
+            for px in data.as_chunks_mut::<4>().0 {
+                px[0] = curves[0][px[0] as usize];
+                px[1] = curves[1][px[1] as usize];
+                px[2] = curves[2][px[2] as usize];
+            }
+            return;
+        }
+        let cx = width as f32 * 0.5;
+        let cy = height as f32 * 0.5;
+        let vig = grade.vignette;
+        for y in 0..height {
+            for x in 0..width {
+                let i = (y as usize * width as usize + x as usize) * 4;
+                if i + 2 >= data.len() {
+                    return;
+                }
+                let rgb = if let Some(curves) = grade.curves {
+                    [
+                        curves[0][data[i] as usize],
+                        curves[1][data[i + 1] as usize],
+                        curves[2][data[i + 2] as usize],
+                    ]
+                } else {
+                    math::map_color(&grade.look, [data[i], data[i + 1], data[i + 2]])
+                };
+                let m = if vig <= 0.001 {
+                    1.0
+                } else {
+                    let dx = (x as f32 - cx) / cx.max(1.0);
+                    let dy = (y as f32 - cy) / cy.max(1.0);
+                    let d = (dx * dx + dy * dy).sqrt();
+                    let v = ((d - 0.45) / 0.9).clamp(0.0, 1.0);
+                    1.0 - vig * v * v
+                };
+                data[i] = (rgb[0] as f32 * m) as u8;
+                data[i + 1] = (rgb[1] as f32 * m) as u8;
+                data[i + 2] = (rgb[2] as f32 * m) as u8;
+            }
+        }
+    }
+
+    #[test]
+    fn grade_in_row_bands_matches_the_per_pixel_reference_byte_for_byte() {
+        let look = |preset, contrast, vignette| Look {
+            preset,
+            contrast,
+            vignette,
+            ..Look::default()
+        };
+        let looks = [
+            look(LookPreset::Warm, 0.1, 0.25),      // curves and vignette
+            look(LookPreset::Natural, 0.0, 0.4),    // vignette only
+            look(LookPreset::Natural, 0.0, 0.0),    // neither
+            look(LookPreset::Warm, 0.1, 0.0),       // curves only
+            look(LookPreset::TealOrange, 0.0, 0.3), // mixing look and vignette
+            look(LookPreset::TealOrange, 0.0, 0.0), // mixing look only
+        ];
+        let mut rng = fx::Rng::new(11);
+        let mut cols = Vec::new();
+        for (w, h) in [(131u32, 77u32), (1920, 1080)] {
+            let frame: Vec<u8> = (0..w * h * 4).map(|_| rng.next() as u8).collect();
+            for look in &looks {
+                let grade = Grade::new(look);
+                let mut want = frame.clone();
+                apply_grade_reference(&mut want, w, h, &grade);
+                let mut got = frame.clone();
+                apply_grade(&mut got, w, h, &grade, &mut cols);
+                let first_diff = want.iter().zip(&got).position(|(a, b)| a != b);
+                assert_eq!(first_diff, None, "{w}x{h} {look:?}");
+            }
+        }
     }
 
     #[test]

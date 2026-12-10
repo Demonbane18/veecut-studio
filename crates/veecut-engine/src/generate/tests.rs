@@ -360,7 +360,7 @@ fn resolves_npm_launcher_to_vendor_and_refuses_bare_cmd() {
     fs::write(&extensionless, "#!/bin/sh\nexec node higgsfield.js\n").unwrap();
     assert_eq!(
         Higgsfield::resolve(&extensionless).unwrap().program,
-        cli.join("vendor/hf.exe")
+        fs::canonicalize(cli.join("vendor/hf.exe")).unwrap()
     );
     #[cfg(unix)]
     {

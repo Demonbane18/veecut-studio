@@ -23,6 +23,32 @@ pub struct VerifyWordsArgs {
 }
 
 impl Ctx {
+    /// `veecut qa FILE --words`: the standard render check, then the words check, so adding
+    /// `--words` never drops the size, loudness and black-frame checks. The JSON is the words
+    /// report with the standard report's fields beside it (the two share no field name).
+    pub fn qa_with_words(
+        &self,
+        args: VerifyWordsArgs,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Out> {
+        let file = self.render_file(&args.file)?;
+        let standard = crate::commands::qa(&file)?;
+        let words = self.verify_words(
+            VerifyWordsArgs {
+                file,
+                project: args.project,
+            },
+            progress,
+        )?;
+        let mut json = words.json;
+        if let (Some(all), serde_json::Value::Object(standard)) =
+            (json.as_object_mut(), standard.json)
+        {
+            all.extend(standard);
+        }
+        Ok(Out::new(format!("{}\n{}", standard.text, words.text), json))
+    }
+
     /// Transcribes a render again and compares it with the project's transcript. Uses local
     /// whisper.cpp unless the user's config picked Groq, so nothing is uploaded by default.
     pub fn verify_words(

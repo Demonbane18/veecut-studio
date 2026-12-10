@@ -160,7 +160,7 @@ fn main() -> ExitCode {
             let project = ProjectArg {
                 project: cli.project.clone(),
             };
-            c.verify_words(verify_cmd::VerifyWordsArgs { file, project }, &mut progress)
+            c.qa_with_words(verify_cmd::VerifyWordsArgs { file, project }, &mut progress)
         }),
         Command::Agent(args) => agent_command(ws, args),
         Command::Mcp => mcp::serve(cli.workspace.clone()).map(|()| Out::quiet()),

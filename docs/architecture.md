@@ -934,9 +934,10 @@ veecut skills apply NAME [-p P] [--set KEY=VALUE]... [--slot NAME=VALUE,...]... 
                                       apply in one undo step, or list trigger times without saving
                                       image paths start at the current directory (MCP: project folder)
 veecut edit --skill NAME              style a recipe edit with an installed skill's look
-veecut qa FILE [--words]              --words re-transcribes the render (local unless the config picked Groq) and
-                                      lists missing or changed words, with a cut within 0.25 s or a sound
-                                      starting within 0.15 s, and a verdict
+veecut qa FILE [--words]              --words also re-transcribes the render (local unless the config picked Groq)
+                                      and lists missing or changed words, with a cut within 0.25 s or a sound
+                                      starting within 0.15 s, and a verdict; --json then carries the words report
+                                      and the standard report's fields in one object
 veecut find "IDEA" [--images|--videos] [--from nasa,commons,archive,openverse,pexels] [--count N]
                                       numbered candidates with licence and flags (N per provider, 1 to 20,
                                       default 4), saved to .veecut/find/last.json with the contact sheet last.png
@@ -979,7 +980,8 @@ sources footage for lines without `--broll` material from the licence-tracked pr
 `find_footage` takes `idea`, `images`, `videos`, `from` and `count` and returns the contact sheet as an
 image; `fetch_footage` takes `item` and `role`; `sources` takes `flag`, `reason` and `credits` and has
 no approve field, because approving is the user's decision; `cutout` takes `at`, `dur`, `outline`,
-`mega` and `world`; `verify_words` takes `file` (a path or a name in `outbox/`) and is `qa --words`.
+`mega` and `world`; `verify_words` takes `file` (a path or a name in `outbox/`) and returns the words
+report only (`qa --words` on the command line adds the standard check).
 CLI and MCP share these defaults; explicit frame-sheet intervals are clamped to at least
 0.1 seconds. MCP rejects unknown fields and reports missing required arguments.
 Redo uses its own tool; `undo` rejects a `redo` argument.

@@ -190,12 +190,14 @@ fn project_call<T: DeserializeOwned>(
     run(&Ctx::open(workspace)?, args)
 }
 
-/// A file a tool writes: inside the workspace and never in inbox/, where originals stay unchanged.
+/// The one place a tool's output path is resolved: inside the workspace, never in inbox/ where
+/// originals stay unchanged, and never a file VeeCut or a project needs (`Workspace::check_output`).
 fn mcp_write_path(ctx: &Ctx, path: &Path) -> Result<PathBuf> {
     let out = ctx.workspace_path(path)?;
     if out.starts_with(resolved(&ctx.ws.inbox())?) {
         bail!("MCP tools never write into inbox/; omit out to use the default place");
     }
+    ctx.ws.check_output(&out)?;
     Ok(out)
 }
 
@@ -433,34 +435,73 @@ fn handle(
     }
 }
 
-pub fn serve(workspace: Option<PathBuf>) -> Result<()> {
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+/// A message that is not a request the server can answer by id.
+fn invalid_request() -> Value {
+    json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32600, "message": "invalid request: send an object with a string method (and a string or number id to get an answer), or an array of them" } })
+}
+
+/// The reply to one JSON-RPC message, or `None` when it needs none (a notification, a response).
+/// Anything else that is not a request gets an invalid-request error, so a client never waits
+/// for an answer that cannot come.
+fn answer(workspace: &Option<PathBuf>, msg: &Value) -> Option<Value> {
+    let Some(msg) = msg.as_object() else {
+        return Some(invalid_request());
+    };
+    let id = msg.get("id");
+    if id.is_some_and(|id| !(id.is_string() || id.is_number() || id.is_null())) {
+        return Some(invalid_request());
+    }
+    let Some(method) = msg.get("method").and_then(Value::as_str) else {
+        // A response matches no request of ours (this server sends none), so it gets no answer.
+        let response = msg.contains_key("result") || msg.contains_key("error");
+        return (!response).then(invalid_request);
+    };
+    // Notifications (no id) such as notifications/initialized get no reply.
+    let id = id?.clone();
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    Some(match handle(workspace, method, &params) {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err((code, message)) => {
+            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Err(e) => Some(
-                json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": format!("parse error: {e}") } }),
-            ),
-            Ok(msg) => {
-                let id = msg.get("id").cloned();
-                let method = msg
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let params = msg.get("params").cloned().unwrap_or(Value::Null);
-                // Notifications (no id) such as notifications/initialized get no reply.
-                id.map(|id| match handle(&workspace, method, &params) {
-                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
-                })
-            }
-        };
-        if let Some(reply) = reply {
-            writeln!(stdout, "{reply}")?;
+    })
+}
+
+/// What the server writes back for one line of input: a reply, one array of replies for a batch,
+/// or nothing. Takes bytes, so a line that is not UTF-8 gets a parse error instead of ending the
+/// session.
+fn reply(workspace: &Option<PathBuf>, line: &[u8]) -> Option<Value> {
+    let parsed = match std::str::from_utf8(line) {
+        Ok(text) if text.trim().is_empty() => return None,
+        Ok(text) => serde_json::from_str::<Value>(text).map_err(|e| format!("parse error: {e}")),
+        Err(e) => Err(format!(
+            "parse error: the line is not UTF-8 (byte {}); send MCP messages as UTF-8 JSON",
+            e.valid_up_to() + 1
+        )),
+    };
+    match parsed {
+        Err(message) => Some(
+            json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": message } }),
+        ),
+        // JSON-RPC batches: an empty one is a single invalid request; otherwise one array of the
+        // replies in order, and nothing at all when the batch held only notifications.
+        Ok(Value::Array(batch)) if batch.is_empty() => Some(invalid_request()),
+        Ok(Value::Array(batch)) => {
+            let replies: Vec<Value> = batch
+                .iter()
+                .filter_map(|msg| answer(workspace, msg))
+                .collect();
+            (!replies.is_empty()).then_some(Value::Array(replies))
+        }
+        Ok(msg) => answer(workspace, &msg),
+    }
+}
+
+pub fn serve(workspace: Option<PathBuf>) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    for line in std::io::stdin().lock().split(b'\n') {
+        if let Some(message) = reply(&workspace, &line?) {
+            writeln!(stdout, "{message}")?;
             stdout.flush()?;
         }
     }
@@ -548,8 +589,16 @@ mod tests {
             })
             .err()
             .unwrap();
-        let expected = "This project was saved by a newer VeeCut (it uses /future). Update VeeCut to change it.";
-        assert_eq!(error.to_string(), expected);
+        // The refusal names the project, the field that would be lost, and the way out. Only
+        // the folder name is checked: a temp folder's path is spelled differently once resolved.
+        let expected = error.to_string();
+        assert!(
+            expected.contains("my-edit")
+                && expected.contains("project.json")
+                && expected.contains("/future")
+                && expected.contains("Update VeeCut"),
+            "{expected}"
+        );
         let result = handle(
             &Some(ctx.ws.root.clone()),
             "tools/call",
@@ -837,7 +886,7 @@ mod tests {
             for (name, arguments) in [
                 (
                     "frame",
-                    json!({"project": "my-edit", "at": 20.0, "out": out}),
+                    json!({"project": "my-edit", "at": 10.0, "out": out}),
                 ),
                 ("render", json!({"project": "my-edit", "out": out})),
             ] {
@@ -858,7 +907,7 @@ mod tests {
             &workspace,
             "tools/call",
             &json!({
-                "name": "frame", "arguments": {"project": "my-edit", "at": 20.0, "out": inbox}
+                "name": "frame", "arguments": {"project": "my-edit", "at": 10.0, "out": inbox}
             }),
         )
         .unwrap();
@@ -869,7 +918,7 @@ mod tests {
             &workspace,
             "tools/call",
             &json!({
-                "name": "frame", "arguments": {"project": "my-edit", "at": 20.0, "out": inside}
+                "name": "frame", "arguments": {"project": "my-edit", "at": 10.0, "out": inside}
             }),
         )
         .unwrap();
@@ -1028,5 +1077,95 @@ mod tests {
             "{result}"
         );
         assert!(!dir.join(".history").exists());
+    }
+
+    /// One `tools/call frame` request line, as a client writes it.
+    fn frame_request(out: &Path) -> Vec<u8> {
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "frame", "arguments": {"project": "my-edit", "at": 10.0, "out": out}}
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf8_gets_a_parse_error_and_the_session_goes_on() {
+        let bad = reply(
+            &None,
+            b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\",\"params\":{\"x\":\"\xff\"}}",
+        )
+        .unwrap();
+        assert_eq!(bad.get("id"), Some(&Value::Null), "{bad}");
+        assert_eq!(bad["error"]["code"], -32700, "{bad}");
+        let next = reply(&None, br#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
+        assert_eq!(next, Some(json!({"jsonrpc": "2.0", "id": 3, "result": {}})));
+    }
+
+    #[test]
+    fn a_batch_gets_one_array_of_replies_in_order() {
+        let ping = r#"{"jsonrpc":"2.0","id":"a","method":"ping"}"#;
+        let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let note = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        let single = |line: &str| reply(&None, line.as_bytes()).unwrap();
+        let replies = reply(&None, format!("[{ping},{note},{list}]").as_bytes());
+        assert_eq!(replies, Some(json!([single(ping), single(list)])));
+        assert_eq!(reply(&None, format!("[{note}]").as_bytes()), None);
+    }
+
+    #[test]
+    fn messages_that_are_not_requests_get_invalid_request_with_a_null_id() {
+        for line in [
+            "[]",
+            "\"hello\"",
+            r#"{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":4}"#,
+        ] {
+            let error = reply(&None, line.as_bytes()).unwrap();
+            assert_eq!(error.get("id"), Some(&Value::Null), "{line}: {error}");
+            assert_eq!(error["error"]["code"], -32600, "{line}: {error}");
+        }
+        // A response answers nothing this server sent, so like a notification it gets no reply.
+        assert_eq!(
+            reply(&None, br#"{"jsonrpc":"2.0","id":4,"result":{}}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn mcp_outputs_never_replace_the_style_the_project_or_an_asset() {
+        let (_temp, ctx, dir) = crate::commands::tests::speech_project();
+        let style = ctx.ws.style_path();
+        std::fs::write(&style, "pace = \"tight\"\n").unwrap();
+        // The project's source recording, outside inbox/.
+        let asset = dir.join("speech.mp4");
+        std::fs::write(&asset, b"the only copy of the recording").unwrap();
+        let workspace = Some(ctx.ws.root.clone());
+        for file in [style, dir.join("project.json"), asset] {
+            let before = std::fs::read(&file).unwrap();
+            let result = reply(&workspace, &frame_request(&file)).unwrap();
+            assert_eq!(result["result"]["isError"], true, "{result}");
+            let text = result["result"]["content"][0]["text"].as_str().unwrap();
+            let name = file.file_name().unwrap().to_str().unwrap();
+            assert!(text.contains(name), "{text}");
+            assert_eq!(std::fs::read(&file).unwrap(), before, "{}", file.display());
+        }
+    }
+
+    #[test]
+    fn mcp_output_on_a_dangling_link_names_the_link() {
+        let (_temp, ctx, dir) = crate::commands::tests::speech_project();
+        let cache = dir.join(".cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let link = cache.join("dangling.png");
+        let target = cache.join("gone/frame.png");
+        if !crate::commands::tests::symlink(&target, &link) {
+            return;
+        }
+        let result = reply(&Some(ctx.ws.root.clone()), &frame_request(&link)).unwrap();
+        assert_eq!(result["result"]["isError"], true, "{result}");
+        let text = result["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("dangling.png"), "{text}");
+        assert!(!target.exists());
     }
 }

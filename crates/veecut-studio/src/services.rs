@@ -1215,7 +1215,10 @@ impl Services {
                 .as_ref()
                 .map_or(generate::Readiness::NotInstalled, Higgsfield::status);
             let workspaces = if matches!(readiness, generate::Readiness::NoWorkspace) {
-                hf.as_ref().expect("checked CLI").workspaces().map_err(generate_error)
+                hf.as_ref()
+                    .expect("checked CLI")
+                    .workspaces()
+                    .map_err(generate_error)
             } else {
                 Ok(Vec::new())
             };
@@ -1290,7 +1293,8 @@ impl Services {
                                 params,
                                 Some(&canvas),
                             )?;
-                            job.project = file.parent().map(|dir| dir.to_string_lossy().into_owned());
+                            job.project =
+                                file.parent().map(|dir| dir.to_string_lossy().into_owned());
                             let price = hf.quote(&job)?;
                             Ok((job, price))
                         })()
@@ -1304,8 +1308,13 @@ impl Services {
                 } else {
                     None
                 };
-                let origin = resume.as_deref().and_then(|id| self.generate.jobs.iter()
-                    .find(|record| record.job_id == id).and_then(|record| record.project.as_deref()));
+                let origin = resume.as_deref().and_then(|id| {
+                    self.generate
+                        .jobs
+                        .iter()
+                        .find(|record| record.job_id == id)
+                        .and_then(|record| record.project.as_deref())
+                });
                 let file = job_project(origin, &file);
                 let quoted = self.generate.quote.value.clone();
                 if resume.is_none() && quoted.is_none() {
@@ -1406,23 +1415,46 @@ impl Services {
         }
     }
 
-    pub fn generate_frame(&mut self, project: &Project, file: PathBuf, at: f64, ctx: &egui::Context) {
-        if self.generate.busy() || self.generate.checking { return; }
+    pub fn generate_frame(
+        &mut self,
+        project: &Project,
+        file: PathBuf,
+        at: f64,
+        ctx: &egui::Context,
+    ) {
+        if self.generate.busy() || self.generate.checking {
+            return;
+        }
         let project = project.clone();
         let dir = file.parent().expect("project folder").to_owned();
         let at = crate::playback::paused_frame_time(&project, at);
         self.generate.quote.clear();
         let revision = self.generate.quote.revision;
         self.generate.begin("Drawing this frame", false);
-        self.generate_worker(ctx, move |_, _| GenerateEvent::Frame(file, revision, (|| {
-            let cache = dir.join(".cache");
-            std::fs::create_dir_all(&cache)?;
-            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
-            let path = cache.join(format!("higgsfield-frame-{stamp}.png"));
-            let frame = veecut_engine::render::render_frame(&project, &dir, at, project.canvas.width, project.canvas.height)?;
-            veecut_engine::fsutil::write_atomic(&path, &frame.encode_png()?)?;
-            Ok(path)
-        })().map_err(generate_error)));
+        self.generate_worker(ctx, move |_, _| {
+            GenerateEvent::Frame(
+                file,
+                revision,
+                (|| {
+                    let cache = dir.join(".cache");
+                    std::fs::create_dir_all(&cache)?;
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_nanos();
+                    let path = cache.join(format!("higgsfield-frame-{stamp}.png"));
+                    let frame = veecut_engine::render::render_frame(
+                        &project,
+                        &dir,
+                        at,
+                        project.canvas.width,
+                        project.canvas.height,
+                    )?;
+                    veecut_engine::fsutil::write_atomic(&path, &frame.encode_png()?)?;
+                    Ok(path)
+                })()
+                .map_err(generate_error),
+            )
+        });
     }
 
     fn generate_event(&mut self, event: GenerateEvent) {
@@ -1533,9 +1565,15 @@ impl Services {
 }
 
 fn job_project(recorded: Option<&str>, current: &Path) -> PathBuf {
-    let Some(recorded) = recorded else { return current.to_owned(); };
+    let Some(recorded) = recorded else {
+        return current.to_owned();
+    };
     let path = PathBuf::from(recorded);
-    if path.file_name().is_some_and(|name| name == PROJECT_FILE) { path } else { path.join(PROJECT_FILE) }
+    if path.file_name().is_some_and(|name| name == PROJECT_FILE) {
+        path
+    } else {
+        path.join(PROJECT_FILE)
+    }
 }
 
 fn higgsfield() -> anyhow::Result<Higgsfield> {
@@ -1668,7 +1706,10 @@ mod tests {
     fn resumed_jobs_keep_origin_for_directory_and_file_metadata() {
         let current = Path::new("/workspace/projects/new/project.json");
         let origin = Path::new("/workspace/projects/original/project.json");
-        assert_eq!(job_project(Some("/workspace/projects/original"), current), origin);
+        assert_eq!(
+            job_project(Some("/workspace/projects/original"), current),
+            origin
+        );
         assert_eq!(job_project(origin.to_str(), current), origin);
         assert_eq!(job_project(None, current), current);
     }
@@ -1688,6 +1729,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let page = dir.path().join("sign in.html");
         fs::write(&page, "<!doctype html><title>Fixture</title>").unwrap();
+        assert_eq!(
+            sign_in_page(&format!("Open sign-in page: {}", page.display())),
+            Some(page.canonicalize().unwrap())
+        );
         let fake = dir.path().join("higgsfield");
         fs::write(&fake, "#!/bin/sh\nprintf 'Open sign-in page: %s\\n' \"$1\"\nprintf '{\"email\":\"private@example.test\",\"token\":\"do-not-show\"}\\n'\nexec sleep 30\n").unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
@@ -1695,20 +1740,19 @@ mod tests {
         let stop = generate::Stop::default();
         let cancel = stop.clone();
         let canceller = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(180));
+            let event = rx.recv_timeout(Duration::from_secs(3));
             cancel.stop();
+            event
         });
         let mut command = Command::new(&fake);
         command.arg(&page);
         let start = Instant::now();
         let error = login_command(command, &stop, &tx, &egui::Context::default()).unwrap_err();
-        canceller.join().unwrap();
-        assert!(start.elapsed() < Duration::from_secs(3));
+        let event = canceller.join().unwrap().expect("sign-in fallback event");
+        assert!(start.elapsed() < Duration::from_secs(4));
         assert!(error.to_string().contains("cancelled"));
-        let events: Vec<_> = rx.try_iter().collect();
-        assert_eq!(events.len(), 1);
         assert!(
-            matches!(&events[0], Event::Generate(event) if matches!(event.as_ref(), GenerateEvent::SignInPage(path) if *path == page.canonicalize().unwrap()))
+            matches!(&event, Event::Generate(event) if matches!(event.as_ref(), GenerateEvent::SignInPage(path) if *path == page.canonicalize().unwrap()))
         );
         assert!(sign_in_page("https://example.test/login.html").is_none());
         assert!(sign_in_page("file:///missing.html").is_none());

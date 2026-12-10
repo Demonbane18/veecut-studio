@@ -430,7 +430,7 @@ impl GeneratePanel {
                 self.quote.clear();
                 if matches!(action, Some(Action::Generate)) { action = None; }
             }
-            let available = !self.busy() && !self.checking && !self.models_due && !self.prompt.trim().is_empty();
+            let available = !self.busy() && !self.checking && !self.models_due && !self.params.is_empty() && !self.prompt.trim().is_empty();
             if ui.add_enabled(available, egui::Button::new("Check price")).clicked() { action = Some(Action::Quote); }
             ui.small("CLI generations cost plan credits, including on Unlimited plans.");
         }

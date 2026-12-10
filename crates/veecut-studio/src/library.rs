@@ -64,7 +64,12 @@ impl Studio {
                             .or_else(|| self.services.generate.automatic_action());
                         if let Some(action) = action {
                             if matches!(action, crate::generate_panel::Action::Frame) {
-                                self.services.generate_frame(doc.preview_project(self.style_trial.as_ref()), doc.path.clone(), self.playhead, ui.ctx());
+                                self.services.generate_frame(
+                                    doc.preview_project(self.style_trial.as_ref()),
+                                    doc.path.clone(),
+                                    self.playhead,
+                                    ui.ctx(),
+                                );
                             } else {
                                 self.services.generate_action(
                                     action,

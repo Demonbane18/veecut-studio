@@ -616,9 +616,15 @@ impl Studio {
         if !self.drops.importing()
             && let Some((project, path)) = self.services.generate.imports.pop()
         {
-            if let Some(doc) = self.document.as_ref().filter(|doc| doc.path == project
-                || doc.path.canonicalize().ok().zip(project.canonicalize().ok()).is_some_and(|(current, origin)| current == origin))
-            {
+            if let Some(doc) = self.document.as_ref().filter(|doc| {
+                doc.path == project
+                    || doc
+                        .path
+                        .canonicalize()
+                        .ok()
+                        .zip(project.canonicalize().ok())
+                        .is_some_and(|(current, origin)| current == origin)
+            }) {
                 let imported = doc.project.assets.iter().any(|asset| {
                     doc.dir()
                         .join(&asset.path)

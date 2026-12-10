@@ -263,14 +263,17 @@ pub fn safe_area(canvas: &Canvas) -> Rect;
 pub fn caption_report(graphics: &mut Graphics, project: &Project, limit: usize) -> CaptionReport;
 ```
 
-Captions choose one safe slot across the edit from the full detected face boxes and on-screen text.
-When a recipe's chosen slot collides with a face, finalization tries reframing the shot first.
-If a page still collides, it stays hidden in the fixed slot and the recipe saves a Needs review
-note with the time range and crop guidance. Missing detections are unchecked, never clear.
+Captions prefer one slot across the edit, clear of detected face boxes and on-screen text.
+An obstructed page tries the nearest free vertical band at its fitted size, then the largest
+size that fits, within one canvas pixel. Face/text fitting stops at 0.025 of the canvas height
+(or the existing fitted size if smaller). Already-clear pages keep their layout. If no band
+fits, the page stays hidden; recipe finalization then tries reframing and saves a Needs review
+note if that still fails. Missing detections are unchecked, never clear.
 
-Captions wrap at the same fitted font size across the edit. Highlight mode reserves its accent
-color for the current spoken word. Reveal mode shapes the full page once, holds its first baseline
-across pages, and shows each word in its final position.
+Captions wrap at the same fitted font size across the edit unless an obstructed page needs the
+smaller fallback. Highlight mode reserves its accent color for the current spoken word. Reveal
+mode shapes the full page once, holds its first baseline across clear pages, and shows each word
+in its final position.
 
 
 ### `transcribe`
@@ -730,8 +733,8 @@ the playback entrypoint.
   the true-peak limiter runs.
 - Framing: `Job::finish` aims each main-track clip at the median face centre over its own source
   range (short clips borrow neighbours within 5 s, so one false detection cannot drag the crop);
-  zooms without a focus get the median over their stretch. Caption placement protects the face from
-  just below the brows to under the chin (`placement::FACE_TOP`, `CHIN_MARGIN`).
+  zooms without a focus get the median over their stretch. Caption placement protects the full
+  detected face box, including the eyes, mouth and chin. The sample supplies a brows-to-chin box.
 - Hooks: an automatic hook must be a complete sentence that can open the video (ends in `.?!`, no
   leading conjunction or dangling pronoun, positive highlight score); otherwise none and a review line.
   A short hook holds 3 s.

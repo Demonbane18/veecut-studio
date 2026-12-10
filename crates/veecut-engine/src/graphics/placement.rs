@@ -1,6 +1,6 @@
-//! Plans captions in one slot using the full detected face box and other on-screen text.
-//! If no slot works for every page, keep the slot with the fewest collisions and report the
-//! pages that need reframing. Missing detections are unchecked, not clear.
+//! Prefer one caption slot across the edit, clear of detected faces and on-screen text.
+//! Otherwise move the obstructed page to a free band, then fit its size if needed.
+//! Missing detections are unchecked, not clear.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,6 +24,8 @@ use crate::render::math::pose_at;
 const HOLD: f64 = 1.0;
 /// Clear space kept between a caption box and the zone, as a fraction of the canvas height.
 const GAP: f32 = 0.006;
+/// Face/text fitting stops at this font size (fraction of canvas height) to keep words readable.
+const MIN_FIT_SIZE: f32 = 0.025;
 
 /// Where a caption page ended up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -31,9 +33,9 @@ const GAP: f32 = 0.006;
 pub enum Slot {
     /// At `captions.position` (the safe area may still clamp it, see `clamped`).
     Requested,
-    /// Bottom of the safe area.
+    /// A lower free band (normally the bottom of the safe area).
     Lower,
-    /// Top of the safe area.
+    /// An upper free band (normally the top of the safe area).
     Upper,
 }
 
@@ -47,9 +49,9 @@ pub enum FaceFit {
     Unchecked,
     /// The chosen slot clears the full detected face.
     Clear,
-    /// A different slot was chosen for the whole edit to clear faces or text.
+    /// A different slot or fitted size was needed to clear faces or text.
     Moved,
-    /// The stable slot would cover a face or text. Reframe the shot or move the text.
+    /// No clear band fits at a readable size. Reframe the shot or move the text.
     Hidden,
 }
 
@@ -67,7 +69,7 @@ pub struct CaptionPlacement {
     /// The largest box drawn (a word-pop entrance's overshoot included). For a `hidden` page,
     /// the box that collided in the chosen slot.
     pub bounds: Rect,
-    /// The track's font size, as a fraction of the canvas height (before word-pop motion).
+    /// This page's fitted font size, as a fraction of canvas height (before word-pop motion).
     pub size: f32,
     pub slot: Slot,
     /// The safe area stopped the box from sitting where `requested` points.
@@ -422,6 +424,48 @@ impl DraftPage<'_> {
             .chain(&self.obstacles)
             .any(|r| touches(bounds, *r))
     }
+
+    fn resize(&mut self, fonts: &mut cosmic_text::FontSystem, size: f32) {
+        for unit in &mut self.units {
+            unit.spec.size = size;
+            unit.layout = raster::layout(fonts, &unit.spec);
+        }
+    }
+
+    fn clear_anchor(
+        &self,
+        mode: CaptionMode,
+        anchor: f32,
+        safe: Rect,
+        w: u32,
+        h: u32,
+        pop: f32,
+    ) -> Option<f32> {
+        let bounds = self.bounds(mode, anchor, safe, w, h, pop);
+        if !self.blocked(bounds) {
+            return Some(anchor);
+        }
+        let above = anchor - bounds.y;
+        let below = bounds.y + bounds.h - anchor;
+        let upper = safe.y + above;
+        let lower = (safe.y + safe.h - below).max(upper);
+        // A nearest clear position touches a safe-area or obstacle edge. Leave one pixel
+        // beyond GAP so rounding cannot turn that edge into a collision.
+        let gap = GAP + 1.0 / h as f32;
+        // ponytail: quadratic in this page's obstacles; merge intervals if dense tracks need it.
+        [upper, lower]
+            .into_iter()
+            .chain(
+                self.zone
+                    .faces
+                    .iter()
+                    .chain(&self.obstacles)
+                    .flat_map(|r| [r.y - gap - below, r.y + r.h + gap + above]),
+            )
+            .map(|y| y.clamp(upper, lower))
+            .filter(|&y| !self.blocked(self.bounds(mode, y, safe, w, h, pop)))
+            .min_by(|a, b| (a - anchor).abs().total_cmp(&(b - anchor).abs()))
+    }
 }
 
 fn keyed_text_boxes(
@@ -697,8 +741,38 @@ impl Graphics {
 
         let pages = drafts
             .into_iter()
-            .map(|page| {
-                let bounds = page.bounds(mode, anchor, safe, w, h, pop);
+            .map(|mut page| {
+                let (mut slot, mut anchor, mut page_size) = (slot, anchor, size);
+                let mut bounds = page.bounds(mode, anchor, safe, w, h, pop);
+                if page.blocked(bounds) {
+                    let mut fit = page.clear_anchor(mode, anchor, safe, w, h, pop);
+                    let minimum = size.min(MIN_FIT_SIZE * h as f32);
+                    if fit.is_none() && minimum < size {
+                        page.resize(&mut self.fonts, minimum);
+                        fit = page.clear_anchor(mode, anchor, safe, w, h, pop);
+                        if fit.is_some() {
+                            let (mut low, mut high) = (minimum, size);
+                            // Keep the largest clear size, within one canvas pixel.
+                            while high - low > 1.0 {
+                                let trial = (low + high) / 2.0;
+                                page.resize(&mut self.fonts, trial);
+                                if let Some(y) = page.clear_anchor(mode, anchor, safe, w, h, pop) {
+                                    low = trial;
+                                    fit = Some(y);
+                                } else {
+                                    high = trial;
+                                }
+                            }
+                            page_size = low;
+                        }
+                        page.resize(&mut self.fonts, page_size);
+                    }
+                    if let Some(y) = fit {
+                        anchor = y;
+                        slot = if y < 0.5 { Slot::Upper } else { Slot::Lower };
+                    }
+                    bounds = page.bounds(mode, anchor, safe, w, h, pop);
+                }
                 let face = if page.blocked(bounds) {
                     FaceFit::Hidden
                 } else if page.zone.seen {
@@ -718,7 +792,7 @@ impl Graphics {
                     end: page.end,
                     requested,
                     bounds,
-                    size: size / h as f32,
+                    size: page_size / h as f32,
                     slot,
                     clamped: (home - requested).abs() > 0.002,
                     face,

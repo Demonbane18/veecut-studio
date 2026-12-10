@@ -852,6 +852,146 @@ fn a_wide_shot_keeps_the_requested_position() {
 }
 
 #[test]
+fn enlarged_sample_caption_moves_or_fits_instead_of_disappearing() {
+    // cap-7 and its punched-in shot from `sample` -> `edit --no-render`.
+    let face = (0.42249998, 0.32055557, 0.155, 0.27555555);
+    let mut project = face_project(face, 0.0);
+    let clip = project.main_mut().items[0].clip_mut().unwrap();
+    clip.focus = Some(Point::new(0.5, 0.35833335));
+    clip.zooms[0].scale = 1.25;
+    project.captions.position = 0.25;
+    let mut caption = page("cap-7", 1.0);
+    let ItemBody::Caption(c) = &mut caption.body else {
+        unreachable!()
+    };
+    c.words = ["And", "sometimes", "you", "say"]
+        .iter()
+        .enumerate()
+        .map(|(i, text)| Word {
+            text: (*text).into(),
+            start: i as f64 * 0.3,
+            end: (i + 1) as f64 * 0.3,
+            emphasis: false,
+        })
+        .collect();
+    project.tracks[3].items.push(caption);
+    let mut graphics = Graphics::new();
+    for size in [0.045, 0.05, 0.05625, 0.07] {
+        crate::ops::apply(
+            &mut project,
+            &crate::ops::Op::Set {
+                path: "/captions/size".into(),
+                value: serde_json::json!(size),
+            },
+        )
+        .unwrap();
+        let placed = graphics.caption_placement_at(&project, 1.5).unwrap();
+        assert_ne!(placed.face, FaceFit::Hidden, "size {size}: {placed:?}");
+        let clip = project.main().items[0].clip().unwrap();
+        let zone = crate::render::canvas_rect(
+            clip,
+            (1920, 1080),
+            (1080, 1920),
+            1.5,
+            10.0,
+            Rect {
+                x: face.0,
+                y: face.1,
+                w: face.2,
+                h: face.3,
+            },
+        );
+        let b = placed.bounds;
+        assert!(
+            b.y + b.h + 0.006 <= zone.y || b.y - 0.006 >= zone.y + zone.h,
+            "{placed:?} covers {zone:?}"
+        );
+        let safe = safe_area(&project.canvas);
+        assert!(b.y >= safe.y && b.y + b.h <= safe.y + safe.h + 1e-6);
+        let mut frame = Pixmap::new(1080, 1920).unwrap();
+        graphics.draw(&project, 1.5, &mut frame.as_mut());
+        let (first, last) = painted_rows(&frame).expect("caption remains visible");
+        assert!(first as f32 >= b.y * 1920.0 - 2.0 && last as f32 <= (b.y + b.h) * 1920.0 + 2.0);
+    }
+}
+
+#[test]
+fn an_obstructed_caption_uses_the_middle_free_band_without_shrinking() {
+    let mut project = face_project((0.25, 0.0, 0.5, 0.35), 9.0);
+    project.main_mut().items[0]
+        .clip_mut()
+        .unwrap()
+        .zooms
+        .clear();
+    for s in project
+        .faces
+        .get_mut("a")
+        .unwrap()
+        .iter_mut()
+        .filter(|s| s.t >= 1.75)
+    {
+        s.y = 0.65;
+    }
+    project.captions.size = 0.05;
+    project.captions.position = 0.8;
+    project.tracks[3].items.push(page("middle", 1.0));
+    let placed = Graphics::new().caption_placement_at(&project, 1.5).unwrap();
+    assert_eq!(placed.face, FaceFit::Moved, "{placed:?}");
+    assert_eq!(placed.size, project.captions.size, "{placed:?}");
+    assert!(
+        placed.bounds.y >= 0.356 && placed.bounds.y + placed.bounds.h <= 0.644,
+        "{placed:?}"
+    );
+}
+
+#[test]
+fn caption_face_fitting_stops_at_the_readability_floor() {
+    for requested in [0.05_f32, 0.02] {
+        let mut project = face_project((0.25, 0.0, 0.5, 0.4), 9.0);
+        project.main_mut().items[0]
+            .clip_mut()
+            .unwrap()
+            .zooms
+            .clear();
+        project.captions.position = 0.8;
+        project.captions.size = requested.min(0.025);
+        project.tracks[3].items.push(page("floor", 1.0));
+        let mut blind = project.clone();
+        blind.faces.clear();
+        let mut graphics = Graphics::new();
+        let minimum_height = graphics.caption_placement_at(&blind, 1.5).unwrap().bounds.h;
+        project.captions.size = requested;
+        for (spare, visible) in [(0.002, true), (-0.002, false)] {
+            // The face visits both edges during the page, leaving only this middle band.
+            let bottom = 0.4 + 2.0 * 0.006 + minimum_height + spare;
+            for s in project
+                .faces
+                .get_mut("a")
+                .unwrap()
+                .iter_mut()
+                .filter(|s| s.t >= 1.75)
+            {
+                s.y = bottom;
+                s.h = 1.0 - bottom;
+            }
+            let placed = graphics.caption_placement_at(&project, 1.5).unwrap();
+            assert_eq!(placed.face != FaceFit::Hidden, visible, "{placed:?}");
+            if visible {
+                assert!(placed.size >= requested.min(0.025), "{placed:?}");
+                assert!(
+                    placed.size <= requested.min(0.025) + 1.0 / 1920.0,
+                    "{placed:?}"
+                );
+                assert!(
+                    placed.bounds.y >= 0.406 && placed.bounds.y + placed.bounds.h <= bottom - 0.006,
+                    "{placed:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_punch_in_inside_a_page_counts_for_the_whole_page() {
     let mut project = face_project((0.38, 0.0, 0.24, 0.2), 2.0);
     for (id, start) in [("early", 0.0), ("straddle", 1.6), ("late", 4.0)] {
@@ -981,8 +1121,17 @@ fn captions_avoid_the_hook_box_where_it_really_is_and_hide_when_nothing_is_clear
     assert_eq!((placed.face, placed.slot), (FaceFit::Moved, Slot::Upper));
     assert!(!overlaps(placed.bounds), "{placed:?}");
 
-    // With the hook up there too, no slot is clear of both: the page is not drawn.
+    // With the hook high, a smaller caption still fits below the chin.
     project.tracks[2].items = vec![hook_at(0.2)];
+    let placed = g.caption_placement_at(&project, at).unwrap();
+    assert_eq!((placed.face, placed.slot), (FaceFit::Moved, Slot::Lower));
+    assert!(placed.size >= 0.025 && placed.size < project.captions.size);
+    assert!(placed.bounds.y >= punched_in_zone((0.38, 0.29, 0.24, 0.39)).1 + 0.006);
+
+    // Text in that last band leaves nowhere readable: keep hiding rather than covering it.
+    let mut low_hook = hook_at(0.8);
+    low_hook.id = "low-hook".into();
+    project.tracks[2].items.push(low_hook);
     let placed = g.caption_placement_at(&project, at).unwrap();
     assert_eq!(placed.face, FaceFit::Hidden, "{placed:?}");
     assert_eq!(caption_report(&mut g, &project, 5).hidden, 1);
@@ -1308,7 +1457,7 @@ fn caption_slot_is_stable_and_clears_the_entire_face_track() {
     assert!((center(placed[0].bounds) - center(placed[1].bounds)).abs() < 0.02);
     assert!(placed[0].bounds.y >= 0.56 && placed[1].bounds.y >= 0.27);
 
-    // Only the second shot needs a crop change. It cannot borrow the upper slot from another shot.
+    // A later obstructed page may move without disturbing the already-clear pages.
     crate::ops::apply(
         &mut p,
         &crate::ops::Op::Split {
@@ -1326,28 +1475,17 @@ fn caption_slot_is_stable_and_clears_the_entire_face_track() {
     {
         (s.y, s.h) = (0.39, 0.35);
     }
-    p.tracks[3].items.push(page("reframe", 7.0));
-    let first_shot = p.main().items[0].clone();
+    p.tracks[3].items.push(page("fallback", 7.0));
     let mut g = Graphics::new();
-    assert_eq!(
-        g.caption_placement_at(&p, 7.5).unwrap().face,
-        FaceFit::Hidden
-    );
-    let reframes = g.caption_reframes(&p);
-    assert_eq!(reframes.len(), 1);
-    crate::ops::apply_all(&mut p, &reframes).unwrap();
-    assert_eq!(p.main().items[0], first_shot);
     let after = g.caption_placements(&p);
-    assert!(
-        after
-            .iter()
-            .all(|page| page.slot == Slot::Lower && page.face == FaceFit::Moved)
+    assert_eq!(&after[..2], placed.as_slice());
+    assert_eq!(
+        (after[2].face, after[2].slot),
+        (FaceFit::Moved, Slot::Upper)
     );
-    assert!(
-        after
-            .iter()
-            .all(|p| (center(p.bounds) - center(placed[0].bounds)).abs() < 0.02)
-    );
+    assert_eq!(after[2].size, p.captions.size);
+    assert!(after[2].bounds.y + after[2].bounds.h + 0.006 <= 0.39);
+    assert!(g.caption_reframes(&p).is_empty());
 }
 
 #[test]

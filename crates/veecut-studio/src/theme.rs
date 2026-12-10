@@ -8,7 +8,6 @@ pub const LINE: Color32 = Color32::from_rgb(0x2A, 0x2E, 0x36);
 pub const LINE_STRONG: Color32 = Color32::from_rgb(0x3A, 0x40, 0x4A);
 pub const TEXT: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEB);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x9B, 0xA1, 0xAA);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x6B, 0x71, 0x7B);
 pub const ACCENT: Color32 = Color32::from_rgb(0x74, 0xC2, 0xFF);
 pub const ACCENT_INK: Color32 = Color32::from_rgb(0x06, 0x13, 0x1F);
 pub const OK: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);

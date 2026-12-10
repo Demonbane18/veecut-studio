@@ -165,11 +165,12 @@ impl Notes {
         changed
     }
 
+    // ponytail: two Studio windows on one project each replace the whole index, so the last save
+    // drops the other window's new rows; reload and merge the index under a lock to fix it.
     fn save(&self, dir: &Path) -> Result<()> {
         let root = self.root(dir)?;
-        let tmp = root.join("index.tmp");
-        fs::write(&tmp, serde_json::to_vec(self)?)?;
-        fs::rename(tmp, root.join("index.json")).context("saving note history")
+        veecut_engine::fsutil::write_atomic(&root.join("index.json"), &serde_json::to_vec(self)?)
+            .context("saving note history")
     }
 
     fn root(&self, dir: &Path) -> Result<PathBuf> {
@@ -394,13 +395,13 @@ impl Notes {
         if self.rows[index].state == State::Working {
             bail!("stop the agent before removing this note");
         }
-        purge(dir, &self.rows[index])?;
+        // The index is saved first, so a failed save never leaves a row pointing at deleted files.
         let note = self.rows.remove(index);
         if let Err(error) = self.save(dir) {
             self.rows.insert(index, note);
             return Err(error);
         }
-        Ok(())
+        purge(dir, &note).context("the note was removed, but its files could not be deleted")
     }
 }
 
@@ -462,11 +463,11 @@ pub(crate) fn ui(
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(color, state);
                     ui.weak(ran_with(note.agent, &note.model));
-                    match note.cost {
-                        Some(cost) if note.agent == AgentKind::Claude => ui.weak(format!("${cost:.4} API equivalent")),
-                        Some(0.0) => ui.weak("Free"),
-                        Some(cost) => ui.weak(format!("${cost:.4} reported")),
-                        None => ui.weak("Cost not reported"),
+                    match (note.cost, note.agent.cost_note()) {
+                        (Some(cost), Some(what)) => ui.weak(format!("${cost:.4} {what}")),
+                        (Some(0.0), _) => ui.weak("Free"),
+                        (Some(cost), _) => ui.weak(format!("${cost:.4} reported")),
+                        (None, _) => ui.weak("Cost not reported"),
                     };
                 });
                 if let Some(message) = &note.message { ui.label(message); }
@@ -1175,5 +1176,42 @@ mod tests {
         assert_eq!((note.agent, note.state), (AgentKind::Claude, State::Failed));
         assert_eq!(note.model.model.as_deref(), Some("opus"));
         assert_eq!(ran_with(note.agent, &note.model), "Claude Code · opus");
+    }
+
+    #[test]
+    fn removing_a_note_keeps_its_files_until_the_list_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let project = Project::new("remove", VideoKind::default(), Canvas::square());
+        let mut notes = Notes::default();
+        let picture = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
+        let marker = Marker {
+            at: 0.0,
+            note: "Cut this".into(),
+            done: false,
+            region: None,
+            items: Vec::new(),
+        };
+        let id = notes
+            .enqueue(
+                dir,
+                &project,
+                marker,
+                None,
+                true,
+                AgentKind::OpenCode,
+                Selection::default(),
+                Some(&picture),
+                false,
+            )
+            .unwrap();
+        let frame = dir.join(notes.get(id).unwrap().local_frame().unwrap());
+        // A list that cannot be saved keeps the row, so its frame must stay too.
+        notes.storage_error = true;
+        assert!(notes.remove(dir, id).is_err());
+        assert!(notes.get(id).is_some() && frame.is_file());
+        notes.storage_error = false;
+        notes.remove(dir, id).unwrap();
+        assert!(notes.get(id).is_none() && !frame.exists());
     }
 }

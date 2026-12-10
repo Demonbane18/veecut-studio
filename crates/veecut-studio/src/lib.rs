@@ -24,18 +24,24 @@ pub struct StudioOptions {
 /// `02-playback.png` from its own framebuffer, then opens the Agent tab and saves
 /// `03-agent.png` (agent, model and effort pickers), then closes. Playback captures are one
 /// second apart. The hook is inactive when the variable is unset and never captures other windows.
-/// Set `VEECUT_STUDIO_TAB=media|footage|sources|text|captions|styles|audio|agent` to capture only
-/// the selected tab and close.
+/// Set `VEECUT_STUDIO_TAB=media|footage|sources|text|captions|styles|audio|agent|guide|inspector`
+/// to capture only the selected tab and close.
 /// `VEECUT_STUDIO_SELECT` selects an item id; `VEECUT_STUDIO_QUERY` supplies the real Footage
 /// search (default `moon`). Footage captures wait for the search and thumbnails to finish.
 /// `VEECUT_STUDIO_AT` seeks to a nonnegative time in seconds before the first capture.
 /// Use `VEECUT_STUDIO_SIZE=960x640` to set the window size in logical points (minimum 960×640).
 /// `VEECUT_STUDIO_DIALOG=export` opens the Export dialog without exporting.
-/// `VEECUT_STUDIO_ERROR=<message>` shows an error in the status bar. Either option saves only
-/// `00-paused.png` and closes.
+/// `VEECUT_STUDIO_ERROR=<message>` shows an error in the banner above the status bar. Either
+/// option saves only `00-paused.png` and closes.
 /// Run without a project and set `VEECUT_STUDIO_NEW_KIND=explainer` (or another kind) to capture
 /// the welcome screen. Before the first screenshot, the hook gives the style list and visible
 /// thumbnails up to 15 seconds to load.
+///
+/// `VEECUT_STUDIO_FLOW=<empty directory>` in a workspace without projects walks a first edit
+/// with the app's own code instead: the sample clip, Auto-edit, three seconds of silent
+/// playback, Export at the default quality with its check of the file, closing the dialog and
+/// opening it again on the result. Each step saves a screenshot (`10-ready.png` to
+/// `16-found.png`), and `run` returns an error when a step fails.
 pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
     let size = capture::window_size()?;
     let app = app::Studio::new(opts)?;
@@ -54,5 +60,7 @@ pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
             Ok(Box::new(app))
         }),
     )
-    .map_err(|error| anyhow::anyhow!("opening the editor: {error}"))
+    .map_err(|error| anyhow::anyhow!("opening the editor: {error}"))?;
+    anyhow::ensure!(!app::flow::failed(), "the first-edit walk failed");
+    Ok(())
 }

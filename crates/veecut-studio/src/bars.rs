@@ -1,5 +1,5 @@
-//! The top bar and the status bar with its notices. Errors stay until dismissed; other messages
-//! disappear after 12 seconds.
+//! The top bar, the status bar, and the error banner above it. Errors stay, wrapped in full,
+//! until dismissed; other messages leave the status bar after 12 seconds.
 use std::collections::VecDeque;
 
 use super::shortcuts::{Command, shortcut_tip};
@@ -28,6 +28,8 @@ struct Status {
     message: String,
     kind: StatusKind,
     at: Instant,
+    /// "Video exported." offers Show, which reopens Export on the finished file.
+    shows_export: bool,
 }
 
 impl Status {
@@ -48,6 +50,11 @@ impl Notices {
             self.errors.push_back(message);
         }
     }
+
+    /// The oldest error still showing.
+    pub(super) fn first_error(&self) -> Option<&str> {
+        self.errors.front().map(String::as_str)
+    }
 }
 
 impl Studio {
@@ -60,6 +67,17 @@ impl Studio {
             message: message.into(),
             kind,
             at: Instant::now(),
+            shows_export: false,
+        });
+    }
+
+    /// "Video exported.", with Show to reopen Export on the result.
+    pub(super) fn post_exported(&mut self) {
+        self.notices.status = Some(Status {
+            message: "Video exported.".into(),
+            kind: StatusKind::Success,
+            at: Instant::now(),
+            shows_export: true,
         });
     }
 
@@ -71,23 +89,39 @@ impl Studio {
             .frame(panel_frame(ui))
             .show(ui, |ui| {
                 let mut back = false;
-                let mut send = false;
+                let (mut send, mut set_up) = (false, false);
                 let mut export = false;
+                // The Agent tab has its own prompt and activity card.
+                let agent_tab = self.right_tab == RightTab::Agent;
                 ui.horizontal(|ui| {
                     back = ui
                         .add_enabled(!self.services.agent_busy, egui::Button::new("Projects"))
                         .on_disabled_hover_text("Stop the agent or wait for this note to finish.")
                         .clicked();
                     let Some(doc) = &self.document else { return };
+                    let name = egui::RichText::new(&doc.project.name).strong();
+                    let style = doc
+                        .project
+                        .style
+                        .as_ref()
+                        .map(|style| format!("Style: {}", style_title(&style.name)));
+                    // The name takes the width the controls after it leave free: about 300 px for
+                    // the shape menu, Undo, Redo and Export, and with the Agent tab closed about
+                    // 500 more for the prompt and the agent pill.
+                    let others = if agent_tab { 300.0 } else { 800.0 };
+                    let natural = style
+                        .as_deref()
+                        .map_or(0.0, |style| {
+                            text_width(ui, egui::RichText::new(style).small())
+                        })
+                        .max(text_width(ui, name.clone()));
+                    let width = natural.clamp(134.0, (ui.available_width() - others).max(134.0));
                     ui.allocate_ui_with_layout(
-                        egui::vec2(134.0, 0.0),
+                        egui::vec2(width, 0.0),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&doc.project.name).strong())
-                                    .truncate(),
-                            )
-                            .on_hover_text(&doc.project.name);
+                            ui.add(egui::Label::new(name).truncate())
+                                .on_hover_text(&doc.project.name);
                             let (save, color) = if self.autosave_failed {
                                 ("Not saved", theme::BAD)
                             } else if doc.dirty.is_some() {
@@ -99,13 +133,11 @@ impl Studio {
                                 .on_hover_ui(|ui| {
                                     ui.label(shortcut_tip(ui.ctx(), Command::Save));
                                 });
-                            if let Some(style) = &doc.project.style {
-                                let label = format!("Style: {}", style_title(&style.name));
+                            if let Some(label) = &style {
                                 ui.add(
-                                    egui::Label::new(egui::RichText::new(&label).small())
-                                        .truncate(),
+                                    egui::Label::new(egui::RichText::new(label).small()).truncate(),
                                 )
-                                .on_hover_text(&label);
+                                .on_hover_text(label);
                             }
                         },
                     );
@@ -141,25 +173,25 @@ impl Studio {
                         self.apply(inspector::take_draft(ui.ctx()));
                         self.undo(true);
                     }
-                    if self.right_tab != RightTab::Agent {
+                    if !agent_tab {
                         let doc = self.document.as_ref().expect("project is open");
                         // Reserve room for the pill and Export before sizing the prompt.
-                        send = self.services.agent_composer(
+                        (send, set_up) = self.services.agent_composer(
                             ui,
                             (ui.available_width() - 275.0).max(168.0),
                             &doc.project,
                             self.playhead,
                             &self.selection,
                         );
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(180.0, 24.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                self.services.agent_pill(ui, self.export.running);
+                            },
+                        );
                     }
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(180.0, 24.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            self.services.agent_pill(ui, self.export.running);
-                        },
-                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         export = ui
                             .add(theme::primary("Export"))
@@ -171,6 +203,9 @@ impl Studio {
                 });
                 if send {
                     self.run_agent(ui.ctx());
+                }
+                if set_up {
+                    self.right_tab = RightTab::Agent;
                 }
                 if export {
                     self.open_export();
@@ -197,6 +232,7 @@ impl Studio {
     }
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let mut show_export = false;
         egui::Panel::bottom("status")
             .exact_size(38.0)
             .frame(panel_frame(ui).inner_margin(egui::Margin::symmetric(theme::PANEL_MARGIN, 5)))
@@ -209,14 +245,7 @@ impl Studio {
                         self.shortcuts_open = true;
                     }
                     ui.separator();
-                    if !self.notices.errors.is_empty() {
-                        if ui.button("Dismiss error").clicked() {
-                            self.notices.errors.pop_front();
-                        }
-                        if let Some(message) = self.notices.errors.front() {
-                            status_label(ui, message, theme::BAD);
-                        }
-                    } else if let Some(work) = &self.doc_work {
+                    if let Some(work) = &self.doc_work {
                         ui.spinner();
                         status_label(ui, &work.progress, theme::TEXT_MUTED);
                     } else if self.inbox_copy.is_some() || self.export.running {
@@ -233,10 +262,76 @@ impl Studio {
                         .filter(|status| status.active(Instant::now()))
                     {
                         status_label(ui, &status.message, status.kind.color());
+                        show_export = status.shows_export
+                            && self.document.is_some()
+                            && ui.button("Show").clicked();
+                    } else if let Some(line) = self.guide_line() {
+                        // Idle, the status bar names the guide's current step, which opens it.
+                        if ui.link(line).clicked() {
+                            self.right_tab = RightTab::Guide;
+                        }
                     }
                 });
             });
+        if show_export {
+            self.open_export();
+        }
+        self.error_banner(ui);
     }
+
+    /// The oldest error, wrapped in full above the status bar, with Copy and Dismiss.
+    fn error_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(message) = self.notices.errors.front() else {
+            return;
+        };
+        let more = self.notices.errors.len() - 1;
+        let mut dismiss = false;
+        egui::Panel::bottom("errors")
+            .frame(
+                panel_frame(ui)
+                    .fill(theme::BG_RAISED)
+                    .inner_margin(egui::Margin::symmetric(theme::PANEL_MARGIN, 8)),
+            )
+            .show(ui, |ui| {
+                // ponytail: about five lines show at once and longer errors scroll; Copy takes
+                // the whole text either way.
+                egui::ScrollArea::vertical()
+                    .id_salt("error_banner")
+                    .max_height(84.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(message).color(theme::BAD))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
+                ui.horizontal(|ui| {
+                    if ui.button("Copy").clicked() {
+                        ui.ctx().copy_text(message.clone());
+                    }
+                    dismiss = ui.button("Dismiss").clicked();
+                    if more > 0 {
+                        ui.weak(format!("{more} more after this one"));
+                    }
+                });
+            });
+        if dismiss {
+            self.notices.errors.pop_front();
+        }
+    }
+}
+
+/// Width of `text` laid out on one line.
+fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
+    text.into()
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x
 }
 
 fn status_label(ui: &mut egui::Ui, message: &str, color: egui::Color32) {
@@ -255,6 +350,7 @@ mod tests {
             message: "Saved".into(),
             kind: StatusKind::Success,
             at: now,
+            shows_export: false,
         };
         let mut notices = Notices {
             status: Some(status),

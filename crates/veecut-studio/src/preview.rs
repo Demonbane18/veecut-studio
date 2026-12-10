@@ -50,6 +50,14 @@ impl Studio {
                     .filter(|texture| playback::matches_canvas(canvas, texture.size()))
                 {
                     let picture = paint_texture(ui, rect, texture);
+                    // The outline marks the edges of the exported picture against the dark
+                    // space around it.
+                    ui.painter().rect_stroke(
+                        picture,
+                        0.0,
+                        egui::Stroke::new(1.0, theme::LINE_STRONG),
+                        egui::StrokeKind::Outside,
+                    );
                     if !self.playback.playing && self.style_trial.is_none() {
                         self.preview_note(ui, picture);
                     }
@@ -118,6 +126,9 @@ enum Transport {
     Forward,
 }
 
+/// One transport button. Play is the main action: filled, and named in words beside its icon.
+/// The frame steps are a triangle with a bar on the side they step from, so neither looks like
+/// Play or Start.
 fn transport_button(ui: &mut egui::Ui, kind: Transport) -> bool {
     let (label, command) = match kind {
         Transport::Start => ("Start", Command::Start),
@@ -126,34 +137,66 @@ fn transport_button(ui: &mut egui::Ui, kind: Transport) -> bool {
         Transport::Play(true) => ("Pause", Command::Play),
         Transport::Forward => ("Forward one frame", Command::ForwardFrame),
     };
-    let response = ui
-        .add_sized([28.0, 26.0], egui::Button::new(""))
-        .on_hover_ui(|ui| {
-            ui.label(shortcut_tip(ui.ctx(), command));
-        });
+    let response = match kind {
+        Transport::Play(_) => ui.add_sized([64.0, 26.0], egui::Button::new("").fill(theme::ACCENT)),
+        _ => ui.add_sized([28.0, 26.0], egui::Button::new("")),
+    }
+    .on_hover_ui(|ui| {
+        ui.label(shortcut_tip(ui.ctx(), command));
+    });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let center = response.rect.center();
     let painter = ui.painter();
     let stroke = egui::Stroke::new(1.5, theme::TEXT);
     let line = |a, b| painter.line_segment([center + a, center + b], stroke);
+    // A triangle with its base at x = `base` and its tip at x = `tip`, from the centre.
+    let triangle = |base: f32, tip: f32| {
+        line(egui::vec2(base, -5.0), egui::vec2(tip, 0.0));
+        line(egui::vec2(tip, 0.0), egui::vec2(base, 5.0));
+        line(egui::vec2(base, 5.0), egui::vec2(base, -5.0));
+    };
+    let bar = |x: f32| line(egui::vec2(x, -5.0), egui::vec2(x, 5.0));
     match kind {
-        Transport::Play(true) => {
-            for x in [-2.5, 2.5] {
-                line(egui::vec2(x, -5.0), egui::vec2(x, 5.0));
-            }
+        Transport::Start => {
+            triangle(4.0, -3.5);
+            bar(-6.0);
         }
-        _ => {
-            let (base, tip) = if matches!(kind, Transport::Forward | Transport::Play(false)) {
-                (-3.5, 4.0)
+        Transport::Back => {
+            triangle(1.5, -6.0);
+            bar(5.0);
+        }
+        Transport::Forward => {
+            bar(-5.0);
+            triangle(-1.5, 6.0);
+        }
+        Transport::Play(playing) => {
+            let ink = theme::ACCENT_INK;
+            let icon = response.rect.left_center() + egui::vec2(15.0, 0.0);
+            if playing {
+                for x in [-2.5, 2.5] {
+                    painter.line_segment(
+                        [icon + egui::vec2(x, -5.0), icon + egui::vec2(x, 5.0)],
+                        egui::Stroke::new(2.0, ink),
+                    );
+                }
             } else {
-                (4.0, -3.5)
-            };
-            line(egui::vec2(base, -5.0), egui::vec2(tip, 0.0));
-            line(egui::vec2(tip, 0.0), egui::vec2(base, 5.0));
-            line(egui::vec2(base, 5.0), egui::vec2(base, -5.0));
-            if matches!(kind, Transport::Start) {
-                line(egui::vec2(-6.0, -5.0), egui::vec2(-6.0, 5.0));
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        icon + egui::vec2(-4.0, -5.5),
+                        icon + egui::vec2(5.0, 0.0),
+                        icon + egui::vec2(-4.0, 5.5),
+                    ],
+                    ink,
+                    egui::Stroke::NONE,
+                ));
             }
+            painter.text(
+                icon + egui::vec2(11.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::TextStyle::Button.resolve(ui.style()),
+                ink,
+            );
         }
     }
     response.clicked()

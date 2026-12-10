@@ -305,6 +305,8 @@ pub(crate) struct Services {
     agent_started: Option<Instant>,
     last_agent_output: Option<Instant>,
     anchor_agent: bool,
+    /// Set up was pressed: the Agent tab opens its settings at the readiness row.
+    reveal_settings: bool,
     transcript: AgentTranscript,
     catalog: Option<skills::Catalog>,
     installed: HashSet<String>,
@@ -345,13 +347,16 @@ impl Services {
             }
             let _ = worker.send(Event::Agents(agent::detect(), Some(agent)));
             send_catalog(&worker, &Workspace { root: root.clone() });
+            // A refresh nobody asked for stays silent when it fails (an offline first run must
+            // not open on an error): editing does not need the catalog, and Refresh on the
+            // Styles screen reports in full.
             let result = match config {
-                Ok(config) => skills::auto_sync_if_stale(&config)
-                    .transpose()
-                    .map(|_| String::new()),
-                Err(error) => Err(error.context("loading config")),
-            }
-            .map_err(|error| format!("{error:#}"));
+                Ok(config) => {
+                    let _ = skills::auto_sync_if_stale(&config);
+                    Ok(String::new())
+                }
+                Err(error) => Err(format!("{:#}", error.context("loading config"))),
+            };
             send_catalog(&worker, &Workspace { root });
             let _ = worker.send(Event::SkillsDone(result));
         });
@@ -384,6 +389,7 @@ impl Services {
             agent_started: None,
             last_agent_output: None,
             anchor_agent: false,
+            reveal_settings: false,
             transcript: AgentTranscript::default(),
             catalog: None,
             installed: HashSet::new(),
@@ -541,14 +547,14 @@ impl Services {
         }
     }
 
-    /// Antigravity streams its reply in fragments that join without line breaks; a custom
-    /// command prints plain lines.
+    /// Whether this agent's reply arrives in fragments that join without line breaks.
     fn streams_answer(&self, kind: AgentKind) -> bool {
-        kind == AgentKind::Antigravity
-            && !self
-                .agents
+        agent::streams_answer(
+            kind,
+            self.agents
                 .iter()
-                .any(|status| status.kind == kind && status.command_override)
+                .any(|status| status.kind == kind && status.command_override),
+        )
     }
 
     /// Ends the run's bookkeeping and returns its time, tokens and cost.
@@ -1071,8 +1077,10 @@ fn usage_line(usage: Option<&Usage>, seconds: f64, kind: Option<AgentKind>) -> S
     let mut line = usage.summary(seconds);
     if usage.cost_usd.is_none() {
         line.push_str(", cost not reported");
-    } else if kind == Some(AgentKind::Claude) && usage.cost_usd.is_some_and(|cost| cost > 0.0) {
-        line.push_str(" (API equivalent)");
+    } else if usage.cost_usd.is_some_and(|cost| cost > 0.0)
+        && let Some(note) = kind.and_then(AgentKind::cost_note)
+    {
+        line.push_str(&format!(" ({note})"));
     }
     line
 }

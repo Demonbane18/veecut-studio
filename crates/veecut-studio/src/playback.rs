@@ -271,6 +271,9 @@ fn render_request(
     let device = rodio::DeviceSinkBuilder::open_default_sink()
         .context("opening the audio output; check the system sound device")?;
     let player = Arc::new(Player::connect_new(device.mixer()));
+    if crate::app::flow::muted() {
+        player.set_volume(0.0);
+    }
     player.append(source);
     let _ = events.send(Event::Ready(
         request.generation,

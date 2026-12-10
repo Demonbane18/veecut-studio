@@ -187,6 +187,119 @@ fn fallback_toggles(
         .chain(rest.map(|kind| (kind, false)))
 }
 
+/// Who takes the next note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    /// A readiness check is running; notes wait for its answer.
+    Checking,
+    /// The chosen agent can run.
+    Chosen(AgentKind),
+    /// The chosen agent cannot run, so the first backup in its chain that can takes the note.
+    Backup(AgentKind, AgentKind),
+    /// Neither the chosen agent nor a backup can run.
+    Nobody(AgentKind),
+}
+
+/// Who takes a note for `chosen` now, by the last readiness check: `chosen` when it can run,
+/// else the first agent in `fallback` that can. A run can still switch later, for a limit the
+/// check cannot see.
+fn next_route(
+    agents: &[AgentStatus],
+    chosen: AgentKind,
+    fallback: &[AgentKind],
+    checking: bool,
+) -> Route {
+    let can_run = |kind: AgentKind| {
+        agents
+            .iter()
+            .any(|status| status.kind == kind && status.can_run())
+    };
+    if checking {
+        Route::Checking
+    } else if can_run(chosen) {
+        Route::Chosen(chosen)
+    } else if let Some(&backup) = fallback.iter().find(|&&kind| can_run(kind)) {
+        Route::Backup(chosen, backup)
+    } else {
+        Route::Nobody(chosen)
+    }
+}
+
+/// What the readiness check found about an agent that cannot run, to follow its name.
+fn cannot_run(status: Option<&AgentStatus>) -> &'static str {
+    match status.map(|status| status.readiness) {
+        Some(Readiness::NotInstalled) => "is not installed",
+        Some(Readiness::SignedOut) => "is signed out",
+        Some(Readiness::CheckFailed) => "cannot run",
+        // Ready and unchecked agents can run; no status means no check reported the agent.
+        Some(Readiness::Ready | Readiness::Unverified) | None => "was not found",
+    }
+}
+
+/// The cost of a model in the words of the settings header.
+fn cost_word(cost: ModelCost) -> &'static str {
+    match cost {
+        ModelCost::Free => "free",
+        ModelCost::Local => "runs on this computer",
+        ModelCost::Paid { .. } => "paid",
+        ModelCost::GoogleAiPro => "Google AI Pro",
+        ModelCost::Unknown => "cost unknown",
+    }
+}
+
+/// Said wherever setting up an agent comes up: OpenCode's default model is free.
+const FREE_AGENT: &str = "OpenCode is free and needs no account.";
+
+/// The plain sentence that leads the fix for an agent that is missing or signed out, before any
+/// command. None for a custom command, which config.toml fixes, and for any other state.
+fn setup_sentence(status: &AgentStatus, signed_out: bool) -> Option<String> {
+    let label = status.kind.label();
+    let mut sentence = match status.readiness {
+        _ if status.command_override => return None,
+        Readiness::NotInstalled if status.kind == AgentKind::OpenCode => {
+            return Some(format!("{FREE_AGENT} Install it, then press Check again."));
+        }
+        Readiness::NotInstalled => {
+            format!("{label} is not installed. Install it, then press Check again.")
+        }
+        Readiness::SignedOut => {
+            format!("{label} is signed out. Press Connect to sign in from a terminal.")
+        }
+        _ if signed_out => format!(
+            "{label} was signed out on its last run. Press Connect to sign in from a terminal."
+        ),
+        _ => return None,
+    };
+    if status.kind != AgentKind::OpenCode {
+        sentence.push(' ');
+        sentence.push_str(FREE_AGENT);
+    }
+    Some(sentence)
+}
+
+/// "At 00:00:03:12 · intro.mp4 +1" for a note about this moment, and the time with every
+/// selected item on its own line, for the hover text.
+fn scope_summary(project: &Project, playhead: f64, selected: &HashSet<String>) -> (String, String) {
+    let time = agent::format_timecode(playhead, project.canvas.fps);
+    let targets = selected_items(project, selected);
+    let detail = if targets.is_empty() {
+        format!("At {time}, no selected items.")
+    } else {
+        use std::fmt::Write as _;
+        let mut text = format!("At {time}");
+        for item in &targets {
+            let _ = write!(text, "\n{}: {} ({})", item.track, item.label, item.id);
+        }
+        text
+    };
+    let summary = match targets.as_slice() {
+        [] => format!("At {time}"),
+        [item] => format!("At {time} · {}", item.label),
+        [item, ..] => format!("At {time} · {} +{}", item.label, targets.len() - 1),
+    };
+    (summary, detail)
+}
+
 /// `connect.command` for macOS Terminal: runs `exe connect <agent>`. The path sits in POSIX
 /// single quotes, a `'` written `'\''`, so the shell reading the file is its only parser.
 fn connect_command(exe: &Path, agent: &str, login: bool) -> String {
@@ -255,22 +368,25 @@ impl Services {
         self.agents.iter().find(|status| status.kind == kind)
     }
 
+    /// Who takes a note sent to `kind` now.
+    fn route(&self, kind: AgentKind) -> Route {
+        next_route(
+            &self.agents,
+            kind,
+            &self.fallback(kind),
+            self.agent_checks.running,
+        )
+    }
+
     /// None when `kind` or an agent in its fallback chain can run.
     pub(crate) fn note_disabled_reason(&self, kind: AgentKind) -> Option<&str> {
-        if self.agent_checks.running {
-            return Some("Checking which agents are ready.");
-        }
-        let can_run = |kind| self.readiness(kind).is_some_and(AgentStatus::can_run);
-        if can_run(kind) {
-            return None;
-        }
-        let fallback = self.fallback(kind);
-        if fallback.into_iter().any(can_run) {
-            return None;
-        }
-        match self.readiness(kind) {
-            Some(status) => Some(status.fix.as_deref().unwrap_or(&status.detail)),
-            None => Some("No agent is ready. Open Agent to check again."),
+        match self.route(kind) {
+            Route::Checking => Some("Checking which agents are ready."),
+            Route::Chosen(_) | Route::Backup(..) => None,
+            Route::Nobody(_) => Some(match self.readiness(kind) {
+                Some(status) => status.fix.as_deref().unwrap_or(&status.detail),
+                None => "No agent is ready. Open Agent to check again.",
+            }),
         }
     }
 
@@ -283,6 +399,69 @@ impl Services {
         })
     }
 
+    /// The line above Send naming the agent that takes the next note, while one can.
+    fn route_line(&self) -> Option<(String, egui::Color32)> {
+        match self.route(self.agent) {
+            Route::Chosen(kind) => {
+                let unchecked = self
+                    .readiness(kind)
+                    .is_some_and(|status| status.readiness == Readiness::Unverified);
+                let caveat = if unchecked {
+                    " Its sign-in is not checked."
+                } else {
+                    ""
+                };
+                Some((
+                    format!("{} will take this note.{caveat}", kind.label()),
+                    TEXT_MUTED,
+                ))
+            }
+            Route::Backup(chosen, backup) => Some((
+                format!(
+                    "{} {}. {} will take this note.",
+                    chosen.label(),
+                    cannot_run(self.readiness(chosen)),
+                    backup.label()
+                ),
+                WARN,
+            )),
+            Route::Checking | Route::Nobody(_) => None,
+        }
+    }
+
+    /// Why no agent can take a note now, and whether setting one up is the fix.
+    fn blocked(&self) -> Option<(String, bool)> {
+        match self.route(self.agent) {
+            Route::Checking => Some(("Checking which agents are ready.".into(), false)),
+            Route::Nobody(kind) => {
+                let backups = if self.fallback(kind).is_empty() {
+                    ""
+                } else {
+                    ", and no backup can run"
+                };
+                let state = cannot_run(self.readiness(kind));
+                Some((format!("{} {state}{backups}.", kind.label()), true))
+            }
+            Route::Chosen(_) | Route::Backup(..) => None,
+        }
+    }
+
+    /// The reason Send is off, as text beside it, with Set up when an agent needs setting up.
+    /// True when Set up was pressed; the Agent tab then opens its settings at the status row.
+    fn blocked_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some((reason, set_up)) = self.blocked() else {
+            return false;
+        };
+        if !set_up {
+            ui.spinner();
+        }
+        let color = if set_up { WARN } else { TEXT_MUTED };
+        ui.label(egui::RichText::new(reason).small().color(color));
+        let pressed = set_up && ui.button("Set up").clicked();
+        self.reveal_settings |= pressed;
+        pressed
+    }
+
     fn quiet(&self, now: Instant, rendering: bool) -> Option<u64> {
         quiet_for(
             self.agent_started?,
@@ -290,6 +469,16 @@ impl Services {
             now,
             rendering || self.transcript.rendering,
         )
+    }
+
+    /// No agent has run or answered yet, so the Agent tab has no status to show.
+    fn idle(&self) -> bool {
+        self.agent_started.is_none()
+            && !self.transcript.failed
+            && !self.transcript.stopped
+            && self.transcript.result.is_none()
+            && self.transcript.switches.is_empty()
+            && self.transcript.summary.is_none()
     }
 
     fn activity_label(&self, now: Instant) -> String {
@@ -468,63 +657,30 @@ impl Services {
         }
     }
 
-    fn scope_preview(
+    /// "About this moment only"; ticked, the time and selected items the note will name.
+    fn scope_ui(
         &mut self,
         ui: &mut egui::Ui,
-        width: f32,
         project: &Project,
         playhead: f64,
         selected: &HashSet<String>,
-        toggle: bool,
     ) {
-        let (summary, tip) = if self.anchor_agent {
-            let time = agent::format_timecode(playhead, project.canvas.fps);
-            let targets = selected_items(project, selected);
-            let detail = if targets.is_empty() {
-                format!("At {time}, no selected items.")
-            } else {
-                use std::fmt::Write as _;
-                let mut text = format!("At {time}");
-                for item in &targets {
-                    let _ = write!(text, "\n{}: {} ({})", item.track, item.label, item.id);
-                }
-                text
-            };
-            let summary = match targets.as_slice() {
-                [] => format!("At {time}"),
-                [item] => format!("At {time} · {}", item.label),
-                [item, ..] => format!("At {time} · {} +{}", item.label, targets.len() - 1),
-            };
-            (summary, detail)
-        } else {
-            (
-                "Whole project".into(),
-                "No specific moment or item will be sent.".into(),
-            )
-        };
-        let summary = egui::RichText::new(summary).small().color(TEXT_MUTED);
-        if toggle {
-            let action = if self.anchor_agent {
-                "Click to send notes about the whole project."
-            } else {
-                "Click to include the playhead and selected items."
-            };
-            if ui
-                .add_sized(
-                    [width, 18.0],
-                    egui::Button::selectable(self.anchor_agent, summary).truncate(),
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.anchor_agent, "About this moment only")
+                .on_hover_text("Include this time and the selected items with your note.");
+            if self.anchor_agent {
+                let (summary, detail) = scope_summary(project, playhead, selected);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(summary).small().color(TEXT_MUTED))
+                        .truncate(),
                 )
-                .on_hover_text(format!("{action}\n{tip}"))
-                .clicked()
-            {
-                self.anchor_agent = !self.anchor_agent;
+                .on_hover_text(detail);
             }
-        } else {
-            ui.add_sized([width, 18.0], egui::Label::new(summary).truncate())
-                .on_hover_text(tip);
-        }
+        });
     }
 
+    /// The top bar's prompt and Send. Under them, the reason Send is off with Set up, or the
+    /// moment checkbox. Returns whether to send, and whether Set up asks for the Agent tab.
     pub fn agent_composer(
         &mut self,
         ui: &mut egui::Ui,
@@ -532,8 +688,9 @@ impl Services {
         project: &Project,
         playhead: f64,
         selected: &HashSet<String>,
-    ) -> bool {
+    ) -> (bool, bool) {
         ui.vertical(|ui| {
+            ui.set_max_width(width);
             let send = ui
                 .horizontal(|ui| {
                     let field_width = (width - 57.0 - ui.spacing().item_spacing.x).max(24.0);
@@ -557,7 +714,44 @@ impl Services {
                     self.send_button(ui, false) || (enter && self.send_disabled_reason().is_none())
                 })
                 .inner;
-            self.scope_preview(ui, width, project, playhead, selected, true);
+            let set_up = if self.blocked().is_some() {
+                ui.horizontal_wrapped(|ui| self.blocked_ui(ui)).inner
+            } else {
+                self.scope_ui(ui, project, playhead, selected);
+                false
+            };
+            (send, set_up)
+        })
+        .inner
+    }
+
+    /// The Agent tab's pinned part: who takes the note, the circled frame, the note field, the
+    /// moment checkbox, and Send with the reason it is off.
+    fn note_composer(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        playhead: f64,
+        selected: &HashSet<String>,
+        draft: &mut crate::notes::Draft,
+    ) -> bool {
+        if let Some((line, color)) = self.route_line() {
+            ui.label(egui::RichText::new(line).small().color(color));
+        }
+        draft.ui(ui);
+        ui.add(
+            egui::TextEdit::multiline(&mut self.prompt)
+                .id(egui::Id::new(NOTE_PROMPT_ID))
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("Tell the agent what to change..."),
+        );
+        if draft.at.is_none() {
+            self.scope_ui(ui, project, playhead, selected);
+        }
+        ui.horizontal_wrapped(|ui| {
+            let send = self.send_button(ui, true);
+            self.blocked_ui(ui);
             send
         })
         .inner
@@ -578,6 +772,8 @@ impl Services {
         }
     }
 
+    /// The Agent tab. The caller gives it the panel's whole remaining height, outside any
+    /// scroll area: the note field and Send are pinned to the bottom, and the rest scrolls above.
     #[allow(clippy::too_many_arguments)]
     pub fn agent_panel(
         &mut self,
@@ -589,86 +785,161 @@ impl Services {
         notes: &crate::notes::Notes,
         draft: &mut crate::notes::Draft,
     ) -> (bool, Option<crate::notes::Action>) {
-        self.now_card(ui, rendering);
-        self.activity_ui(ui);
-        let action = crate::notes::ui(ui, notes, project, &self.agents);
-        if !self.transcript.note.is_empty() {
-            egui::ScrollArea::vertical()
-                .id_salt("agent_conversation")
-                .auto_shrink([false, true])
-                .max_height(140.0)
-                .show(ui, |ui| {
-                    if !self.transcript.answer.is_empty() {
-                        ui.strong("Latest reply");
-                        ui.label(&self.transcript.answer);
-                    }
-                    egui::CollapsingHeader::new("Details")
-                        .id_salt("agent_raw_log")
-                        .show(ui, |ui| {
-                            for line in &self.transcript.log {
-                                ui.monospace(line);
-                            }
-                        });
-                });
+        // The composer takes the height it needed last pass, but leaves the part above a strip
+        // to scroll in; past that it scrolls itself, held at its end so Send stays in view.
+        let full = ui.available_height();
+        let height_id = egui::Id::new("agent_composer_height");
+        let wanted = ui
+            .data(|data| data.get_temp::<f32>(height_id))
+            .unwrap_or(full);
+        let mut send = false;
+        let composer = egui::Panel::bottom("agent_composer")
+            .exact_size(wanted.min(full - (full * 0.3).min(60.0)))
+            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                top: 8,
+                ..egui::Margin::ZERO
+            }))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("agent_composer_scroll")
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        send = self.note_composer(ui, project, playhead, selected, draft);
+                    })
+            });
+        let scroll = &composer.inner;
+        let needed =
+            scroll.content_size.y + composer.response.rect.height() - scroll.inner_rect.height();
+        if (needed - wanted).abs() >= 1.0 {
+            ui.data_mut(|data| data.insert_temp(height_id, needed));
+            ui.ctx()
+                .request_discard("the agent composer changed height");
         }
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(!self.agent_busy, |ui| {
-                egui::ComboBox::from_id_salt("agent_kind")
-                    .selected_text(self.agent.label())
-                    .show_ui(ui, |ui| {
-                        for status in &self.agents {
-                            let word = readiness_word(status.readiness).to_lowercase();
-                            let label = format!("{} · {word}", status.kind.label());
-                            ui.selectable_value(&mut self.agent, status.kind, label);
+        let action = egui::ScrollArea::vertical()
+            .id_salt("agent_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // At the smallest window the idle card would push the settings out of view.
+                if !self.idle() {
+                    self.now_card(ui, rendering);
+                }
+                self.activity_ui(ui);
+                let action = crate::notes::ui(ui, notes, project, &self.agents);
+                if !self.transcript.note.is_empty() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("agent_conversation")
+                        .auto_shrink([false, true])
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            if !self.transcript.answer.is_empty() {
+                                ui.strong("Latest reply");
+                                ui.label(&self.transcript.answer);
+                            }
+                            egui::CollapsingHeader::new("Details")
+                                .id_salt("agent_raw_log")
+                                .show(ui, |ui| {
+                                    for line in &self.transcript.log {
+                                        ui.monospace(line);
+                                    }
+                                });
+                        });
+                }
+                ui.separator();
+                self.settings_ui(ui);
+                action
+            })
+            .inner;
+        (send, action)
+    }
+
+    /// Agent, readiness, model, effort and fallback, folded under one header that names the
+    /// current choice. Set up opens it and scrolls to the readiness row.
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        let reveal = std::mem::take(&mut self.reveal_settings);
+        egui::CollapsingHeader::new(self.settings_summary())
+            // The salt keeps it open while a new choice changes its title.
+            .id_salt("agent_settings")
+            .open(reveal.then_some(true))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(!self.agent_busy, |ui| {
+                        egui::ComboBox::from_id_salt("agent_kind")
+                            .selected_text(self.agent.label())
+                            .show_ui(ui, |ui| {
+                                for status in &self.agents {
+                                    let word = readiness_word(status.readiness).to_lowercase();
+                                    let label = format!("{} · {word}", status.kind.label());
+                                    ui.selectable_value(&mut self.agent, status.kind, label);
+                                }
+                            });
+                        let kind = self.agent;
+                        if kind != self.config.default_agent()
+                            && ui
+                                .button("Use by default")
+                                .on_hover_text("Studio and veecut agent start with this agent.")
+                                .clicked()
+                        {
+                            self.update_config("the default agent", |config| {
+                                config.agent.default = kind.name().into();
+                            });
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.agent_checks.running,
+                                egui::Button::new("Check again"),
+                            )
+                            .on_disabled_hover_text("Checking which agents are ready.")
+                            .clicked()
+                        {
+                            self.refresh_agents();
                         }
                     });
-                let kind = self.agent;
-                if kind != self.config.default_agent()
-                    && ui
-                        .button("Use by default")
-                        .on_hover_text("Studio and veecut agent start with this agent.")
-                        .clicked()
-                {
-                    self.update_config("the default agent", |config| {
-                        config.agent.default = kind.name().into();
-                    });
+                    if self.agent_checks.running {
+                        ui.spinner();
+                    }
+                });
+                let status = ui.scope(|ui| self.status_ui(ui)).response;
+                if reveal {
+                    status.scroll_to_me(Some(egui::Align::Center));
                 }
-                if ui
-                    .add_enabled(!self.agent_checks.running, egui::Button::new("Check again"))
-                    .on_disabled_hover_text("Checking which agents are ready.")
-                    .clicked()
-                {
-                    self.refresh_agents();
-                }
+                let custom_command = self
+                    .readiness(self.agent)
+                    .is_some_and(|status| status.command_override);
+                self.pick_ui(ui, custom_command);
+                self.fallback_ui(ui);
             });
-            if self.agent_checks.running {
-                ui.spinner();
-            }
-        });
-        let custom_command = self
-            .readiness(self.agent)
-            .is_some_and(|status| status.command_override);
-        self.status_ui(ui);
-        self.pick_ui(ui, custom_command);
-        self.fallback_ui(ui);
-        if draft.at.is_none() {
-            ui.checkbox(&mut self.anchor_agent, "At playhead")
-                .on_hover_text("Include this time and the selected items with your note.");
-            self.scope_preview(ui, ui.available_width(), project, playhead, selected, false);
+    }
+
+    /// "OpenCode · Hy4 Flash · free": the agent and the model, cost and effort it runs with.
+    fn settings_summary(&self) -> String {
+        let kind = self.agent;
+        if self
+            .readiness(kind)
+            .is_some_and(|status| status.command_override)
+        {
+            return format!("{} · custom command", kind.label());
         }
-        draft.ui(ui);
-        let response = ui.add(
-            egui::TextEdit::multiline(&mut self.prompt)
-                .id(egui::Id::new(NOTE_PROMPT_ID))
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text("Tell the agent what to change..."),
-        );
-        if response.gained_focus() {
-            response.scroll_to_me(Some(egui::Align::BOTTOM));
+        let selection = self.picks.get(kind);
+        let mut parts = vec![Cow::Borrowed(kind.label())];
+        match selection.model.as_deref().or(kind.default_model()) {
+            Some(id) => match self
+                .models
+                .get(&kind)
+                .and_then(|models| models.iter().find(|choice| choice.id == id))
+            {
+                Some(choice) => {
+                    parts.push(Cow::Borrowed(choice.name.as_str()));
+                    parts.push(Cow::Borrowed(cost_word(choice.cost)));
+                }
+                None => parts.push(Cow::Borrowed(id)),
+            },
+            None => parts.push(Cow::Borrowed("default model")),
         }
-        (self.send_button(ui, true), action)
+        if let Some(effort) = &selection.effort {
+            parts.push(Cow::Owned(format!("{effort} effort")));
+        }
+        parts.join(" · ")
     }
 
     fn pick_ui(&mut self, ui: &mut egui::Ui, custom_command: bool) {
@@ -799,13 +1070,23 @@ impl Services {
         }
     }
 
-    /// The selected agent's readiness, then its fix, with Copy and Connect when they help.
+    /// The selected agent's readiness, led by one plain sentence when it is missing or signed
+    /// out, then its fix, with Copy and Connect when they help.
     fn status_ui(&mut self, ui: &mut egui::Ui) {
         let Some(status) = self.readiness(self.agent) else {
             return;
         };
         let kind = status.kind;
         let signed_out = self.signed_out.contains(&kind);
+        match setup_sentence(status, signed_out) {
+            Some(sentence) => {
+                ui.label(sentence);
+            }
+            None if signed_out => {
+                ui.colored_label(WARN, "Its last run was not signed in.");
+            }
+            None => {}
+        }
         let word = readiness_word(status.readiness);
         let color = match status.readiness {
             Readiness::Ready => OK,
@@ -819,9 +1100,6 @@ impl Services {
                 ui.label(&status.detail);
             }
         });
-        if signed_out {
-            ui.colored_label(WARN, "Its last run was not signed in.");
-        }
         if let Some(fix) = &status.fix {
             ui.label(fix);
         }
@@ -1033,6 +1311,49 @@ mod tests {
             (Gemini, false),
         ];
         assert_eq!(toggles, expected);
+    }
+
+    #[test]
+    fn the_next_note_goes_to_the_chosen_agent_or_its_first_backup_that_can_run() {
+        use AgentKind::*;
+        let status = |kind, readiness| AgentStatus {
+            kind,
+            readiness,
+            detail: String::new(),
+            fix: None,
+            command_override: false,
+        };
+        let agents = [
+            status(OpenCode, Readiness::Ready),
+            status(Claude, Readiness::SignedOut),
+            status(Codex, Readiness::NotInstalled),
+            status(Gemini, Readiness::Unverified),
+        ];
+        assert_eq!(
+            next_route(&agents, OpenCode, &[], false),
+            Route::Chosen(OpenCode)
+        );
+        assert_eq!(
+            next_route(&agents, Gemini, &[], false),
+            Route::Chosen(Gemini)
+        );
+        assert_eq!(
+            next_route(&agents, Claude, &[Codex, OpenCode, Gemini], false),
+            Route::Backup(Claude, OpenCode)
+        );
+        assert_eq!(
+            next_route(&agents, Claude, &[Codex], false),
+            Route::Nobody(Claude)
+        );
+        assert_eq!(
+            next_route(&agents, Claude, &[], false),
+            Route::Nobody(Claude)
+        );
+        assert_eq!(next_route(&agents, OpenCode, &[], true), Route::Checking);
+        assert_eq!(
+            next_route(&[], OpenCode, &[Claude], false),
+            Route::Nobody(OpenCode)
+        );
     }
 
     #[test]

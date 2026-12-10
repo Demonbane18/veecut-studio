@@ -20,7 +20,7 @@ use veecut_engine::{
 };
 
 use crate::{
-    app::{AUTO_REVIEW_AT, AUTO_REVIEW_PREFIX},
+    app::{AUTO_REVIEW_AT, AUTO_REVIEW_PREFIX, AUTO_SUMMARY_PREFIX},
     theme::{WARN, content_color},
 };
 
@@ -108,6 +108,7 @@ pub(crate) fn show(
 ) -> Vec<Op> {
     let mut ops = Vec::new();
     ui.push_id("inspector", |ui| {
+        receipt(ui, project);
         needs_review(ui, project, &mut ops);
         let found = selected
             .and_then(|id| project.find(id))
@@ -124,17 +125,41 @@ pub(crate) fn show(
     finish_form(ui, ops)
 }
 
-fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
-    let mut pending = project
+/// The lines Auto-edit stored with the project about what it did, the cuts first.
+pub(crate) fn summary(project: &Project) -> impl Iterator<Item = &str> {
+    project
         .markers
         .iter()
-        .enumerate()
-        .filter(|(_, marker)| {
-            marker.at == AUTO_REVIEW_AT
-                && !marker.done
-                && marker.note.starts_with(AUTO_REVIEW_PREFIX)
-        })
-        .peekable();
+        .filter(|marker| marker.at == AUTO_REVIEW_AT)
+        .filter_map(|marker| marker.note.strip_prefix(AUTO_SUMMARY_PREFIX))
+}
+
+/// What the auto-edit did to the recording. Shown at the top of the Inspector and under the
+/// steps of the Guide tab.
+pub(crate) fn receipt(ui: &mut Ui, project: &Project) {
+    let mut lines = summary(project).peekable();
+    if lines.peek().is_none() {
+        return;
+    }
+    egui::CollapsingHeader::new(egui::RichText::new("What VeeCut did to your recording").heading())
+        .default_open(true)
+        .show(ui, |ui| {
+            for line in lines {
+                ui.label(line);
+            }
+        });
+    ui.separator();
+}
+
+/// Auto-edit review notes nobody has dismissed yet, with their marker index.
+pub(crate) fn pending_reviews(project: &Project) -> impl Iterator<Item = (usize, &Marker)> {
+    project.markers.iter().enumerate().filter(|(_, marker)| {
+        marker.at == AUTO_REVIEW_AT && !marker.done && marker.note.starts_with(AUTO_REVIEW_PREFIX)
+    })
+}
+
+fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
+    let mut pending = pending_reviews(project).peekable();
     if pending.peek().is_none() {
         return;
     }

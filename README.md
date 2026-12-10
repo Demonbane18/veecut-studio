@@ -248,6 +248,15 @@ With a project open:
   and asks for a line in review.
 - Auto-edit decisions stay under **Needs review** in the inspector until dismissed. They
   survive reopening and cuts; Dismiss is saved and supports Undo within the current session.
+  What the recipe did is listed above them under **What VeeCut did to your recording**, and
+  at the top of the Guide tab.
+- The Guide tab walks a first edit in six steps, from adding a recording to the exported
+  file, and the status bar names the current step. "Hide the guide" turns it off
+  (`[studio] guide = false` in `~/.veecut/config.toml`). With no footage of your own, press
+  "Use the sample clip" on the welcome screen or run `veecut sample`: it puts a 28-second
+  sample recording in `inbox/` that needs no speech model and no network to edit.
+- Export checks the finished file (size, length, loudness, black frames) and keeps the result
+  with Open video and Show in folder until the next export.
 - With the Documentary kind, New edit adds "Find footage online (free, licence-tracked)" and "Choose B-roll files...".
 - The Footage tab searches the free footage providers with thumbnails. Filter by Any, Videos or Images and tick the providers (Pexels only with `PEXELS_API_KEY`). Each result shows its licence, author, length and why it is flagged, if it is. Add downloads it into the project; Add at playhead also places it on the B-roll track (2 s for a picture, up to 3 s for a video). Downloads run in the background and can be undone.
 - The Sources tab lists every found file with its provider, licence, author and a button to open its page. Approve (I checked the rights) clears a flag; Flag with a reason adds one. Credit lines for the video description sit below with Copy credits.
@@ -281,10 +290,12 @@ These options change what the hook captures. They take effect only with `VEECUT_
 
 | Variable | Effect |
 | --- | --- |
-| `VEECUT_STUDIO_TAB=media\|sources\|footage` | Opens that tab, saves only `00-paused.png` and quits |
+| `VEECUT_STUDIO_TAB=media\|sources\|footage\|agent\|guide\|inspector` | Opens that tab, saves only `00-paused.png` and quits |
 | `VEECUT_STUDIO_SELECT=<item id>` | Selects that item first, so the inspector shows it |
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there before the first screenshot |
 | `VEECUT_STUDIO_QUERY=<words>` | The Footage tab's search, run for real (default `moon`); the screenshot waits for the results and thumbnails |
+
+To check the whole first edit in one go, run `VEECUT_STUDIO_FLOW=<empty directory> veecut studio` in a workspace without projects. The editor makes the sample clip, runs Auto-edit, plays three seconds without sound, exports at the default quality, checks the file, closes the dialog and finds the video again. It saves a screenshot of each step and exits with an error if a step fails. It needs no network, speech model or agent account.
 
 ## Ten kinds of video
 

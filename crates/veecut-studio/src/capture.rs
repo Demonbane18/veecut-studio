@@ -158,21 +158,24 @@ impl Capture {
     }
 
     fn request(&self, ctx: &egui::Context, name: &str, at: f64) {
-        let path = self.dir.join(name);
-        let tx = self.tx.clone();
-        let context = ctx.clone();
-        ctx.request_screenshot(move |image| {
-            let result = save_png(&image, &path);
-            if result.is_ok() {
-                eprintln!(
-                    "Studio screenshot saved: {} (playhead {at:.3}s)",
-                    path.display()
-                );
-            }
-            let _ = tx.send(result);
-            context.request_repaint();
-        });
+        shoot(ctx, self.dir.join(name), at, self.tx.clone());
     }
+}
+
+/// Saves the next frame of this app's own window to `path` and reports on `tx`.
+pub(crate) fn shoot(ctx: &egui::Context, path: PathBuf, at: f64, tx: mpsc::Sender<Result<()>>) {
+    let context = ctx.clone();
+    ctx.request_screenshot(move |image| {
+        let result = save_png(&image, &path);
+        if result.is_ok() {
+            eprintln!(
+                "Studio screenshot saved: {} (playhead {at:.3}s)",
+                path.display()
+            );
+        }
+        let _ = tx.send(result);
+        context.request_repaint();
+    });
 }
 
 fn save_png(image: &Arc<egui::ColorImage>, path: &std::path::Path) -> Result<()> {

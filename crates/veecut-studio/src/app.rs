@@ -14,7 +14,7 @@ use veecut_engine::{
     look, media,
     ops::{self, Op},
     project::*,
-    recipes::ExplainerMotion,
+    recipes::{EditReport, ExplainerMotion},
     render,
     workspace::Workspace,
 };
@@ -40,8 +40,12 @@ mod documentary;
 mod drops;
 #[path = "export.rs"]
 mod export;
+#[path = "flow.rs"]
+pub(crate) mod flow;
 #[path = "footage_panel.rs"]
 mod footage_panel;
+#[path = "guide.rs"]
+mod guide;
 #[path = "library.rs"]
 mod library;
 #[path = "note_flow.rs"]
@@ -58,11 +62,13 @@ mod welcome;
 use bars::{Notices, StatusKind};
 use document::{Document, mtime};
 use export::Export;
-use welcome::{AutoEdit, ProjectCard, Thumbnail, project_cards};
+use welcome::{Job, ProjectCard, Readiness, Recording, Thumbnail, project_cards};
 
-// Unpinned review records stay off the timeline and survive ripple cuts.
+// Unpinned auto-edit records stay off the timeline and survive ripple cuts: review notes for a
+// person to check, and summary lines saying what the recipe did.
 pub(crate) const AUTO_REVIEW_AT: f64 = -1.0;
 pub(crate) const AUTO_REVIEW_PREFIX: &str = "Auto-edit review: ";
+pub(crate) const AUTO_SUMMARY_PREFIX: &str = "Auto-edit summary: ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -82,6 +88,7 @@ enum MediaTab {
 
 #[derive(Clone, Copy, PartialEq)]
 enum RightTab {
+    Guide,
     Inspector,
     Agent,
 }
@@ -89,7 +96,7 @@ enum RightTab {
 impl RightTab {
     fn prompt_id(self) -> egui::Id {
         egui::Id::new(match self {
-            Self::Inspector => AGENT_PROMPT_ID,
+            Self::Guide | Self::Inspector => AGENT_PROMPT_ID,
             Self::Agent => NOTE_PROMPT_ID,
         })
     }
@@ -164,7 +171,22 @@ pub(crate) struct Studio {
     source_reasons: HashMap<String, String>,
     close_error: Option<String>,
     capture: Option<Capture>,
-    auto: Option<AutoEdit>,
+    flow: Option<flow::Flow>,
+    /// What this computer has for Auto-edit, checked once at startup.
+    readiness: Job<Readiness>,
+    /// The chosen recording and what probing it found.
+    probe: Option<(PathBuf, Job<Recording>)>,
+    sample: Option<Job<PathBuf>>,
+    auto: Option<Job<EditReport>>,
+    /// The last auto-edit failure, shown under its button until the next try.
+    auto_error: Option<String>,
+    /// The project name follows the chosen file until the person types one.
+    name_auto: bool,
+    /// The kinds the chosen style says it suits.
+    new_style_kinds: Vec<VideoKind>,
+    /// Projects the last auto-edit made, marked New on their cards.
+    new_projects: HashSet<PathBuf>,
+    guide: guide::Guide,
 }
 
 impl Studio {
@@ -268,7 +290,16 @@ impl Studio {
             source_reasons: HashMap::new(),
             close_error: None,
             capture: None,
+            flow: None,
+            readiness: Job::spawn(|_| Ok(Readiness::check())),
+            probe: None,
+            sample: None,
             auto: None,
+            auto_error: None,
+            name_auto: true,
+            new_style_kinds: Vec::new(),
+            new_projects: HashSet::new(),
+            guide: guide::Guide::load(),
         };
         if let Some(path) = opts.project {
             let path = if path.is_absolute() || path.exists() {
@@ -277,6 +308,14 @@ impl Studio {
                 studio.workspace.root.join(path)
             };
             studio.open_project(path)?;
+        }
+        studio.flow = flow::Flow::from_env()?;
+        if studio.flow.is_some() {
+            anyhow::ensure!(
+                studio.document.is_none() && studio.workspace.list_projects()?.is_empty(),
+                "VEECUT_STUDIO_FLOW needs a workspace without projects"
+            );
+            studio.use_sample();
         }
         studio.capture =
             Capture::from_env(studio.document.as_ref().map(|doc| doc.project.duration()))?;
@@ -297,6 +336,11 @@ impl Studio {
                 Ok("styles" | "skills") => studio.tab = Tab::Styles,
                 Ok("audio" | "look") => studio.tab = Tab::Audio,
                 Ok("agent") => studio.right_tab = RightTab::Agent,
+                Ok("inspector") => studio.right_tab = RightTab::Inspector,
+                Ok("guide") => {
+                    studio.guide.on = true;
+                    studio.right_tab = RightTab::Guide;
+                }
                 _ => {}
             }
             if let Ok(item) = std::env::var("VEECUT_STUDIO_SELECT") {
@@ -347,8 +391,12 @@ impl Studio {
         let path = path
             .canonicalize()
             .with_context(|| format!("finding project {}", path.display()))?;
-        let project = Project::load(&path)?;
-        project.validate()?;
+        let loaded = self
+            .workspace
+            .load_project(path.parent().context("the project file has no folder")?)?;
+        loaded.project.validate()?;
+        let project = loaded.project;
+        let locked = document::locked(loaded.access);
         self.services.project_opened(&self.workspace, &path);
         self.playback.stop();
         self.selection.clear();
@@ -362,15 +410,24 @@ impl Studio {
         self.timeline = Timeline::default();
         self.timeline.snapping = snapping;
         self.timeline.fit_zoom();
-        self.right_tab = RightTab::Inspector;
+        self.right_tab = if self.guide.on {
+            RightTab::Guide
+        } else {
+            RightTab::Inspector
+        };
         self.autosave_failed = false;
         self.last_reload_error = None;
         self.playhead = 0.0;
         self.style_trial = None;
+        if let Some(field) = &locked {
+            self.notice(document::locked_message(field));
+        }
         self.document = Some(Document {
             project,
             modified: mtime(&path),
             path,
+            base: loaded.revision,
+            locked,
             dirty: None,
             revision: 0,
             undo: Vec::new(),
@@ -589,6 +646,7 @@ impl Studio {
                     if generation == self.playback.generation() =>
                 {
                     self.playhead = at;
+                    self.guide.watched = true;
                     self.invalidate_preview();
                 }
                 playback::Event::Error(generation, error)
@@ -630,6 +688,10 @@ impl Studio {
             }
         }
         if let Some(at) = self.playback.position() {
+            // Three seconds of playback finish the guide's "Watch the draft" step.
+            if at - self.playback.from >= 3.0 {
+                self.guide.watched = true;
+            }
             self.playhead = self
                 .document
                 .as_ref()
@@ -663,8 +725,14 @@ impl Studio {
                 );
             }
         }
-        self.poll_auto_edit(ctx);
+        self.poll_welcome();
         self.poll_export();
+        // The guide's last step stays done when Export starts over.
+        if let Some(Ok(path)) = &self.export.result
+            && self.guide.exported.as_ref() != Some(path)
+        {
+            self.guide.exported = Some(path.clone());
+        }
         ctx.request_repaint_after(Duration::from_millis(if self.playback.playing {
             16
         } else {
@@ -888,7 +956,9 @@ impl eframe::App for Studio {
                     .projects
                     .iter()
                     .any(|card| matches!(card.thumbnail, Thumbnail::Loading))
-                && (visible_right_tab != RightTab::Agent || agent_ready);
+                && (visible_right_tab != RightTab::Agent || agent_ready)
+                // The welcome screen shows what the readiness check found.
+                && self.readiness.result.is_some();
             match capture.advance(
                 &ctx,
                 preview_ready,
@@ -909,6 +979,9 @@ impl eframe::App for Studio {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
+        }
+        if !ctx.will_discard() {
+            self.advance_flow(&ctx);
         }
         if ctx.input(|input| input.viewport().close_requested()) {
             self.apply(inspector::take_draft(&ctx));

@@ -1,5 +1,7 @@
 //! The open project and its undo history. Saves and reloads go through here because the CLI and
 //! agents edit the same file.
+use veecut_engine::{project::Access, workspace::Conflict};
+
 use super::*;
 use crate::services::StyleShot;
 
@@ -7,6 +9,11 @@ pub(super) struct Document {
     pub(super) project: Project,
     pub(super) path: PathBuf,
     pub(super) modified: Option<SystemTime>,
+    /// SHA-256 of the `project.json` bytes this was loaded from or last saved as. A save names
+    /// it, so it never overwrites an edit the CLI or an agent made since.
+    pub(super) base: [u8; 32],
+    /// The key a newer VeeCut wrote that this build would drop on save. Set, it refuses edits.
+    pub(super) locked: Option<String>,
     pub(super) dirty: Option<Instant>,
     pub(super) revision: u64,
     pub(super) undo: Vec<Project>,
@@ -36,6 +43,9 @@ impl Document {
         if changes.is_empty() {
             return Ok(false);
         }
+        if let Some(field) = &self.locked {
+            anyhow::bail!(locked_message(field));
+        }
         let before = self.project.clone();
         ops::apply_all(&mut self.project, changes)?;
         if self.project == before {
@@ -50,17 +60,6 @@ impl Document {
         self.dirty = Some(Instant::now());
         self.revision += 1;
         Ok(true)
-    }
-
-    pub(super) fn add_reviews(&mut self, review: &[String]) -> Result<bool> {
-        let changes: Vec<_> = review
-            .iter()
-            .map(|text| Op::AddMarker {
-                at: AUTO_REVIEW_AT,
-                note: format!("{AUTO_REVIEW_PREFIX}{text}"),
-            })
-            .collect();
-        self.apply(&changes)
     }
 
     pub(super) fn restore_note(&mut self, before: &Project, after: &Project) -> Result<()> {
@@ -127,15 +126,28 @@ impl Studio {
 
     pub(super) fn save(&mut self) -> Result<()> {
         self.reload_external(false)?;
-        if let Some(doc) = &mut self.document {
-            if doc.dirty.is_some() {
-                self.workspace.save_project(doc.dir(), &doc.project)?;
+        let Some(doc) = &mut self.document else {
+            return Ok(());
+        };
+        if doc.dirty.is_none() {
+            return Ok(());
+        }
+        match self
+            .workspace
+            .save_project_if(doc.dir(), &doc.project, Some(&doc.base))
+        {
+            Ok(base) => {
+                doc.base = base;
                 doc.modified = mtime(&doc.path);
                 doc.dirty = None;
                 self.autosave_failed = false;
+                Ok(())
             }
+            // Someone saved between the check above and this save. Take theirs and keep this
+            // edit beside the project, as a reload does.
+            Err(error) if error.downcast_ref::<Conflict>().is_some() => self.reload_external(true),
+            Err(error) => Err(error),
         }
-        Ok(())
     }
 
     pub(super) fn reload_external(&mut self, force: bool) -> Result<()> {
@@ -146,9 +158,12 @@ impl Studio {
         if !force && modified == doc.modified {
             return Ok(());
         }
-        let next = Project::load(&doc.path)?;
-        next.validate()?;
+        let loaded = self.workspace.load_project(doc.dir())?;
+        loaded.project.validate()?;
         doc.modified = modified;
+        doc.base = loaded.revision;
+        doc.locked = locked(loaded.access);
+        let next = loaded.project;
         if next == doc.project {
             return Ok(());
         }
@@ -208,6 +223,46 @@ impl Studio {
     }
 }
 
+/// The key a newer VeeCut wrote into the project that this build would drop on save.
+pub(super) fn locked(access: Access) -> Option<String> {
+    match access {
+        Access::ReadWrite => None,
+        Access::ReadOnly { field } => Some(field),
+    }
+}
+
+/// Why a project from a newer VeeCut cannot be changed here, and what still works.
+pub(super) fn locked_message(field: &str) -> String {
+    format!(
+        "This project was saved by a newer VeeCut (it uses {field}). You can play and export it here. Update VeeCut to change it."
+    )
+}
+
+/// Writes an auto-edit's receipt into the project it made, before Studio opens it: the summary
+/// lines say what the recipe did, the review lines what it left for a person to check. Both are
+/// unpinned markers, so they stay off the timeline and survive cuts, and being part of the draft
+/// they are not an edit Undo takes back.
+pub(super) fn store_report(
+    ws: &Workspace,
+    dir: &Path,
+    summary: &[String],
+    review: &[String],
+) -> Result<()> {
+    let changes: Vec<_> = summary
+        .iter()
+        .map(|text| (AUTO_SUMMARY_PREFIX, text))
+        .chain(review.iter().map(|text| (AUTO_REVIEW_PREFIX, text)))
+        .map(|(prefix, text)| Op::AddMarker {
+            at: AUTO_REVIEW_AT,
+            note: format!("{prefix}{text}"),
+        })
+        .collect();
+    if changes.is_empty() {
+        return Ok(());
+    }
+    ws.edit_project(dir, |project| ops::apply_all(project, &changes).map(drop))
+}
+
 pub(super) fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
@@ -224,6 +279,8 @@ mod tests {
             project: after.clone(),
             path: PathBuf::new(),
             modified: None,
+            base: [0; 32],
+            locked: None,
             dirty: None,
             revision: 0,
             undo: Vec::new(),
@@ -242,12 +299,41 @@ mod tests {
     }
 
     #[test]
+    fn a_project_from_a_newer_veecut_refuses_edits_and_stays_clean() {
+        let project = Project::new("Newer", VideoKind::default(), Canvas::square());
+        let mut doc = Document {
+            project: project.clone(),
+            path: PathBuf::new(),
+            modified: None,
+            base: [0; 32],
+            locked: locked(Access::ReadOnly {
+                field: "/future".into(),
+            }),
+            dirty: None,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        };
+        let error = doc
+            .apply(&[Op::Set {
+                path: "/name".into(),
+                value: json!("Changed"),
+            }])
+            .unwrap_err();
+        assert!(error.to_string().contains("/future"));
+        // Nothing to save and nothing to undo, so closing Studio never asks to keep editing.
+        assert_eq!(doc.project, project);
+        assert!(doc.dirty.is_none() && doc.undo.is_empty());
+        assert_eq!(locked(Access::ReadWrite), None);
+    }
+
+    #[test]
     fn auto_edit_review_survives_cuts_reopen_and_undoable_dismissal() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = Workspace {
             root: tmp.path().into(),
         };
-        let (dir, project) = ws
+        let (dir, _) = ws
             .create_project("review", VideoKind::TalkingHeadShort, Canvas::vertical())
             .unwrap();
         let path = dir.join(PROJECT_FILE);
@@ -255,22 +341,28 @@ mod tests {
             project,
             path: path.clone(),
             modified: mtime(&path),
+            base: [0; 32],
+            locked: None,
             dirty: None,
             revision: 0,
             undo: Vec::new(),
             redo: Vec::new(),
         };
-        let mut doc = document(project);
+        let review = vec![
+            "Possible retake kept at 17.00-19.00s of the source.".into(),
+            "Caption hidden at timeline 2.0 s.".into(),
+        ];
+        store_report(&ws, &dir, &[], &review).unwrap();
+        let mut doc = document(Project::load(&path).unwrap());
+        assert!(
+            doc.undo.is_empty(),
+            "the receipt is part of the draft, not an edit"
+        );
         doc.apply(&[Op::AddMarker {
             at: 1.0,
             note: "Pinned user note".into(),
         }])
         .unwrap();
-        let review = vec![
-            "Possible retake kept at 17.00-19.00s of the source.".into(),
-            "Caption hidden at timeline 2.0 s.".into(),
-        ];
-        doc.add_reviews(&review).unwrap();
         doc.apply(&[Op::CutRange { from: 0.0, to: 2.0 }]).unwrap();
         assert_eq!(doc.project.markers.len(), review.len());
         for (marker, text) in doc.project.markers.iter().zip(&review) {
@@ -311,6 +403,48 @@ mod tests {
     }
 
     #[test]
+    fn auto_edit_receipt_keeps_summary_and_review_lines_after_reload() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().into(),
+        };
+        let (dir, _) = ws
+            .create_project("receipt", VideoKind::TalkingHeadShort, Canvas::vertical())
+            .unwrap();
+        let summary = [
+            "Cut 4 pauses and 1 mistake: 28.0s to 21.5s".to_string(),
+            "receipt: Talking head, short at 1080x1920, 21.5 s, 6 clips".to_string(),
+        ];
+        let review = ["Automatic hook: \"Hi!\". Check that it works as the opener.".to_string()];
+        store_report(&ws, &dir, &summary, &review).unwrap();
+
+        let project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
+        let stored: Vec<&str> = project
+            .markers
+            .iter()
+            .map(|marker| marker.note.as_str())
+            .collect();
+        let expected: Vec<String> = summary
+            .iter()
+            .map(|line| format!("{AUTO_SUMMARY_PREFIX}{line}"))
+            .chain(
+                review
+                    .iter()
+                    .map(|line| format!("{AUTO_REVIEW_PREFIX}{line}")),
+            )
+            .collect();
+        assert_eq!(stored, expected);
+        assert!(
+            project
+                .markers
+                .iter()
+                .all(|marker| marker.at == AUTO_REVIEW_AT && !marker.done)
+        );
+        // Summary lines say what was done; only the review line is left to check.
+        assert_eq!(inspector::pending_reviews(&project).count(), 1);
+    }
+
+    #[test]
     fn applying_a_look_is_one_undo_step() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = Workspace {
@@ -333,6 +467,8 @@ mod tests {
             project,
             path: dir.join(PROJECT_FILE),
             modified: None,
+            base: [0; 32],
+            locked: None,
             dirty: None,
             revision: 0,
             undo: Vec::new(),
@@ -374,6 +510,8 @@ mod tests {
             project,
             path: dir.join(PROJECT_FILE),
             modified: None,
+            base: [0; 32],
+            locked: None,
             dirty: None,
             revision: 0,
             undo: Vec::new(),

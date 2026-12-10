@@ -1,0 +1,245 @@
+//! Opt-in walk through a first edit with the app's own code, so the whole path is checked
+//! without desktop automation: the sample clip, Auto-edit, playing the draft, Export, and the
+//! exported video found again after the dialog closed. `VEECUT_STUDIO_FLOW=<empty folder>` in a
+//! workspace without projects starts it. Each step saves a screenshot there, playback is
+//! silent, and Studio exits with an error when a step fails.
+use std::sync::atomic::AtomicBool;
+
+use anyhow::{bail, ensure};
+
+use super::*;
+
+static FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the walk failed, for the exit code.
+pub(crate) fn failed() -> bool {
+    FAILED.load(Ordering::Relaxed)
+}
+
+/// Playback stays silent during the walk.
+pub(crate) fn muted() -> bool {
+    std::env::var_os("VEECUT_STUDIO_FLOW").is_some()
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    /// The sample clip is being made and checked.
+    Sample,
+    AutoEdit,
+    Watching,
+    ExportForm,
+    Exporting,
+    /// The dialog is closed; the status bar offers the result.
+    Closed,
+    /// Export is open again on the finished video.
+    Found,
+}
+
+impl Step {
+    /// The screenshot's name and what the step waits for, with how long it may take.
+    fn about(self) -> (&'static str, &'static str, u64) {
+        match self {
+            Self::Sample => ("10-ready.png", "the sample clip", 120),
+            Self::AutoEdit => ("11-draft.png", "Auto-edit", 300),
+            Self::Watching => ("12-playing.png", "playback", 120),
+            Self::ExportForm => ("13-export.png", "the Export dialog", 30),
+            Self::Exporting => ("14-exported.png", "the export and its check", 900),
+            Self::Closed => ("15-closed.png", "the dialog to close", 30),
+            Self::Found => ("16-found.png", "Export to reopen on the video", 30),
+        }
+    }
+}
+
+pub(super) struct Flow {
+    dir: PathBuf,
+    step: Step,
+    since: Instant,
+    tx: mpsc::Sender<Result<()>>,
+    rx: mpsc::Receiver<Result<()>>,
+    /// The step's screenshot is being written; the walk goes on once it is saved.
+    shooting: bool,
+}
+
+impl Flow {
+    pub(super) fn from_env() -> Result<Option<Self>> {
+        let Some(dir) = std::env::var_os("VEECUT_STUDIO_FLOW") else {
+            return Ok(None);
+        };
+        ensure!(
+            std::env::var_os("VEECUT_STUDIO_SHOTS").is_none(),
+            "set VEECUT_STUDIO_FLOW or VEECUT_STUDIO_SHOTS, not both"
+        );
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("creating screenshot directory {}", dir.display()))?;
+        let (tx, rx) = mpsc::channel();
+        Ok(Some(Self {
+            dir,
+            step: Step::Sample,
+            since: Instant::now(),
+            tx,
+            rx,
+            shooting: false,
+        }))
+    }
+
+    fn go(&mut self, step: Step) {
+        self.step = step;
+        self.since = Instant::now();
+    }
+}
+
+impl Studio {
+    pub(super) fn advance_flow(&mut self, ctx: &egui::Context) {
+        let Some(mut flow) = self.flow.take() else {
+            return;
+        };
+        match self.flow_step(&mut flow, ctx) {
+            Ok(false) => {
+                self.flow = Some(flow);
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+            Ok(true) => eprintln!("Studio first-edit walk passed"),
+            Err(error) => {
+                eprintln!("Studio first-edit walk failed: {error:#}");
+                FAILED.store(true, Ordering::Relaxed);
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// One frame of the walk: wait for the step, save its screenshot, then do what a person
+    /// would do next. True once the last step passed.
+    fn flow_step(&mut self, flow: &mut Flow, ctx: &egui::Context) -> Result<bool> {
+        let (shot, waiting_for, limit) = flow.step.about();
+        if let Some(error) = self.notices.first_error() {
+            bail!("Studio showed an error while waiting for {waiting_for}: {error}");
+        }
+        if flow.shooting {
+            return match flow.rx.try_recv() {
+                Ok(saved) => {
+                    saved?;
+                    flow.shooting = false;
+                    self.flow_next(flow, ctx)
+                }
+                Err(_) => Ok(false),
+            };
+        }
+        if self.flow_ready(flow.step, flow.since.elapsed())? {
+            capture::shoot(ctx, flow.dir.join(shot), self.playhead, flow.tx.clone());
+            flow.shooting = true;
+        } else if flow.since.elapsed() >= Duration::from_secs(limit) {
+            bail!(
+                "{waiting_for} took more than {limit} seconds{}",
+                self.blocked(true)
+                    .filter(|_| matches!(flow.step, Step::Sample))
+                    .map(|reason| format!(": {reason}"))
+                    .unwrap_or_default()
+            );
+        }
+        Ok(false)
+    }
+
+    /// Whether the step's screen is there to capture. Errs when it shows a failure instead.
+    fn flow_ready(&self, step: Step, waited: Duration) -> Result<bool> {
+        // A beat for the layout to settle after the state changed.
+        let settled = waited >= Duration::from_millis(400);
+        Ok(match step {
+            Step::Sample => self.chose_sample() && self.blocked(true).is_none(),
+            Step::AutoEdit => {
+                if let Some(error) = &self.auto_error {
+                    bail!("{error}");
+                }
+                let Some(doc) = &self.document else {
+                    return Ok(false);
+                };
+                if self.texture.is_none() || !settled {
+                    return Ok(false);
+                }
+                ensure!(
+                    doc.project
+                        .markers
+                        .iter()
+                        .any(|marker| marker.note.starts_with(AUTO_SUMMARY_PREFIX)),
+                    "the draft opened without what VeeCut did to the recording"
+                );
+                ensure!(
+                    self.right_tab == RightTab::Guide
+                        && matches!(
+                            guide::current(&self.guide_facts()),
+                            Some(guide::Step::Watch)
+                        ),
+                    "the draft opened without the guide on \"Watch the draft\""
+                );
+                true
+            }
+            Step::Watching => self.playhead >= 3.5,
+            Step::ExportForm | Step::Closed => settled,
+            Step::Exporting => match self.export.outcome() {
+                None => false,
+                Some(Err(error)) => bail!("the export failed: {error}"),
+                Some(Ok((path, report))) => {
+                    ensure!(path.is_file(), "{} was not written", path.display());
+                    ensure!(
+                        report.problems.is_empty(),
+                        "the exported video has problems: {}",
+                        report.problems.join(" ")
+                    );
+                    settled
+                }
+            },
+            Step::Found => {
+                ensure!(
+                    self.export.open
+                        && matches!(&self.export.result, Some(Ok(path)) if path.is_file()),
+                    "the exported video was not there after the dialog was reopened"
+                );
+                settled
+            }
+        })
+    }
+
+    /// What a person does after the step's screen: the same calls the buttons make.
+    fn flow_next(&mut self, flow: &mut Flow, ctx: &egui::Context) -> Result<bool> {
+        match flow.step {
+            Step::Sample => {
+                self.start_auto_edit();
+                flow.go(Step::AutoEdit);
+            }
+            Step::AutoEdit => {
+                self.toggle_play(ctx);
+                flow.go(Step::Watching);
+            }
+            Step::Watching => {
+                self.toggle_play(ctx);
+                ensure!(
+                    self.guide.watched,
+                    "three seconds of playback did not tick \"Watch the draft\""
+                );
+                self.open_export();
+                ensure!(self.export.open, "Export did not open");
+                flow.go(Step::ExportForm);
+            }
+            Step::ExportForm => {
+                self.start_export(ctx).map_err(anyhow::Error::msg)?;
+                flow.go(Step::Exporting);
+            }
+            Step::Exporting => {
+                ensure!(
+                    self.guide.exported.is_some(),
+                    "the guide did not notice the export"
+                );
+                self.export.open = false;
+                flow.go(Step::Closed);
+            }
+            Step::Closed => {
+                // What Show beside "Video exported." does.
+                self.open_export();
+                flow.go(Step::Found);
+            }
+            Step::Found => return Ok(true),
+        }
+        Ok(false)
+    }
+}

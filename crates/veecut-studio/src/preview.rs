@@ -1,0 +1,196 @@
+//! The preview picture with its transport buttons and timecode field.
+use super::shortcuts::{Command, shortcut_tip};
+use super::*;
+
+impl Studio {
+    pub(super) fn preview(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::CentralPanel::default()
+            .frame(panel_frame(ui).fill(theme::BG_APP))
+            .show(ui, |ui| {
+                if let Some(trial) = &self.style_trial {
+                    let (apply, cancel) = ui
+                        .horizontal_wrapped(|ui| {
+                            ui.colored_label(
+                                theme::ACCENT,
+                                format!("Trying {}. Apply or Cancel.", trial.title),
+                            );
+                            let apply = ui.add(theme::primary("Apply")).clicked();
+                            (apply, ui.button("Cancel").clicked())
+                        })
+                        .inner;
+                    if apply || cancel {
+                        if apply {
+                            self.apply(inspector::take_draft(&ctx));
+                        }
+                        self.finish_style_trial(apply);
+                    }
+                }
+                let Some(doc) = &self.document else { return };
+                let project = doc.preview_project(self.style_trial.as_ref());
+                let canvas = &project.canvas;
+                let fps = canvas.fps;
+                let duration = project.duration();
+                let available = egui::vec2(
+                    ui.available_width(),
+                    (ui.available_height() - 57.0).max(1.0),
+                );
+                let ratio = egui::vec2(canvas.width as f32, canvas.height as f32);
+                let size = ratio * (available.x / ratio.x).min(available.y / ratio.y);
+                let edge = size.x.max(size.y).clamp(64.0, 640.0) as u32;
+                let new_size = playback::preview_size(canvas, edge);
+                if self.preview_size != new_size && !self.playback.playing {
+                    self.preview_size = new_size;
+                    self.preview_due = Some(Instant::now() + Duration::from_millis(120));
+                }
+                let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
+                if let Some(texture) = self
+                    .texture
+                    .as_ref()
+                    .filter(|texture| playback::matches_canvas(canvas, texture.size()))
+                {
+                    let picture = paint_texture(ui, rect, texture);
+                    if !self.playback.playing && self.style_trial.is_none() {
+                        self.preview_note(ui, picture);
+                    }
+                } else {
+                    let mut placeholder =
+                        ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+                        ));
+                    placeholder.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Preparing preview...");
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if transport_button(ui, Transport::Start) {
+                        self.seek(0.0);
+                    }
+                    if transport_button(ui, Transport::Back) {
+                        self.seek(self.playhead - 1.0 / fps);
+                    }
+                    if transport_button(ui, Transport::Play(self.playback.playing)) {
+                        self.toggle_play(&ctx);
+                    }
+                    if transport_button(ui, Transport::Forward) {
+                        self.seek(self.playhead + 1.0 / fps);
+                    }
+                    let id = egui::Id::new("preview_timecode");
+                    if !ui.memory(|memory| memory.has_focus(id)) {
+                        self.timecode = format_timecode(self.playhead, fps);
+                    }
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.timecode)
+                            .id(id)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(110.0),
+                    );
+                    if response.lost_focus() {
+                        match parse_timecode(&self.timecode, fps) {
+                            Some(at) => self.seek(at),
+                            None => self
+                                .post_status(StatusKind::Warning, "Enter a time as HH:MM:SS:FF."),
+                        }
+                    }
+                    ui.monospace(format!("/ {}", format_timecode(duration, fps)));
+                    if self.playback.playing && self.playback.player.is_none() {
+                        ui.spinner();
+                        ui.label("Preparing audio...");
+                    }
+                });
+                if !self.playback.playing && self.style_trial.is_none() {
+                    ui.label(
+                        "Drag on the picture to circle what you mean, then say what to change.",
+                    )
+                    .on_hover_ui(|ui| {
+                        ui.label(shortcut_tip(ui.ctx(), Command::AddNote));
+                    });
+                }
+            });
+    }
+}
+
+enum Transport {
+    Start,
+    Back,
+    Play(bool),
+    Forward,
+}
+
+fn transport_button(ui: &mut egui::Ui, kind: Transport) -> bool {
+    let (label, command) = match kind {
+        Transport::Start => ("Start", Command::Start),
+        Transport::Back => ("Back one frame", Command::BackFrame),
+        Transport::Play(false) => ("Play", Command::Play),
+        Transport::Play(true) => ("Pause", Command::Play),
+        Transport::Forward => ("Forward one frame", Command::ForwardFrame),
+    };
+    let response = ui
+        .add_sized([28.0, 26.0], egui::Button::new(""))
+        .on_hover_ui(|ui| {
+            ui.label(shortcut_tip(ui.ctx(), command));
+        });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let center = response.rect.center();
+    let painter = ui.painter();
+    let stroke = egui::Stroke::new(1.5, theme::TEXT);
+    let line = |a, b| painter.line_segment([center + a, center + b], stroke);
+    match kind {
+        Transport::Play(true) => {
+            for x in [-2.5, 2.5] {
+                line(egui::vec2(x, -5.0), egui::vec2(x, 5.0));
+            }
+        }
+        _ => {
+            let (base, tip) = if matches!(kind, Transport::Forward | Transport::Play(false)) {
+                (-3.5, 4.0)
+            } else {
+                (4.0, -3.5)
+            };
+            line(egui::vec2(base, -5.0), egui::vec2(tip, 0.0));
+            line(egui::vec2(tip, 0.0), egui::vec2(base, 5.0));
+            line(egui::vec2(base, 5.0), egui::vec2(base, -5.0));
+            if matches!(kind, Transport::Start) {
+                line(egui::vec2(-6.0, -5.0), egui::vec2(-6.0, 5.0));
+            }
+        }
+    }
+    response.clicked()
+}
+
+fn parse_timecode(text: &str, fps: f64) -> Option<f64> {
+    let mut parts = text.split(':');
+    let hours = parts.next()?.parse::<u64>().ok()?;
+    let minutes = parts.next()?.parse::<u64>().ok()?;
+    let seconds = parts.next()?.parse::<u64>().ok()?;
+    let frames = parts.next()?.parse::<u64>().ok()?;
+    let nominal = fps.round().max(1.0) as u64;
+    if parts.next().is_some() || minutes >= 60 || seconds >= 60 || frames >= nominal {
+        return None;
+    }
+    let frames = hours
+        .checked_mul(3600)?
+        .checked_add(minutes * 60)?
+        .checked_add(seconds)?
+        .checked_mul(nominal)?
+        .checked_add(frames)?;
+    Some(frames as f64 / fps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timecode_round_trip_and_invalid_fields() {
+        for fps in [24.0, 29.97, 30.0, 60.0] {
+            let at = 3_661.0 + 7.0 / fps;
+            let roundtrip = parse_timecode(&format_timecode(at, fps), fps).unwrap();
+            assert!((roundtrip - at).abs() <= 0.5 / fps + 1e-6);
+        }
+        assert_eq!(parse_timecode("00:60:00:00", 30.0), None);
+        assert_eq!(parse_timecode("00:00:00:30", 30.0), None);
+        assert_eq!(parse_timecode("invalid", 30.0), None);
+    }
+}

@@ -389,7 +389,8 @@ pub fn loudness(path: &Path, range: Option<(f64, f64)>) -> Result<f32> {
         cmd.arg("-t").arg(format!("{:.6}", to - from));
     }
     cmd.arg("-i").arg(path);
-    cmd.args(["-vn", "-af", "ebur128", "-f", "null", "-"]);
+    let map = format!("0:{}", media::SOUND);
+    cmd.args(["-map", &map, "-af", "ebur128", "-f", "null", "-"]);
     let out = cmd
         .output()
         .with_context(|| format!("measuring the loudness of {}", path.display()))?;

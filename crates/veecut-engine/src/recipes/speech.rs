@@ -114,6 +114,22 @@ pub(super) fn source_video(job: &Job) -> Result<PathBuf> {
         .context("no video to edit: put a recording in inbox/ or pass its path")
 }
 
+/// Probes a recording the edit shows, before anything is transcribed or saved, so one that
+/// cannot work costs nothing: it must be a video and, when `speech`, have sound to transcribe.
+fn recording(path: &Path, speech: bool) -> Result<media::MediaInfo> {
+    let info = media::probe(path)?;
+    if info.kind != AssetKind::Video {
+        bail!("{} is not a video", path.display());
+    }
+    if speech && !info.has_audio {
+        bail!(
+            "{} has no audio to transcribe; pass a recording with sound",
+            path.display()
+        );
+    }
+    Ok(info)
+}
+
 pub(super) fn stem(path: &Path) -> String {
     path.file_stem()
         .unwrap_or_default()
@@ -178,10 +194,7 @@ fn add_hook(
 pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
     let kind = job.req.kind;
     let source = source_video(job)?;
-    let info = media::probe(&source)?;
-    if info.kind != AssetKind::Video {
-        bail!("{} is not a video", source.display());
-    }
+    let info = recording(&source, true)?;
     let name = job.req.name.clone().unwrap_or_else(|| stem(&source));
     let canvas = job.canvas(info.fps);
     let (dir, mut p) = job.start(&name, canvas)?;
@@ -351,7 +364,22 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
         sources.push(source_video(job)?);
     }
     sources.truncate(4);
-    let first = media::probe(&sources[0])?;
+    // Every camera is a picture; the voice, else the first camera, is what gets transcribed.
+    let voice = job.req.voice.as_deref();
+    let infos = sources
+        .iter()
+        .enumerate()
+        .map(|(k, s)| recording(s, k == 0 && voice.is_none()))
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(voice) = voice
+        && !media::probe(voice)?.has_audio
+    {
+        bail!(
+            "{} has no audio to transcribe; pass a recording with sound",
+            voice.display()
+        );
+    }
+    let first = &infos[0];
     let name = job.req.name.clone().unwrap_or_else(|| stem(&sources[0]));
     let canvas = job.canvas(first.fps);
     let (dir, mut p) = job.start(&name, canvas)?;
@@ -458,12 +486,7 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
     progress("Finding the faces");
     let mut face = None;
     for (k, (cam, source)) in cams.iter().zip(&sources).enumerate() {
-        let duration = if k == 0 {
-            first.duration
-        } else {
-            media::probe(source)?.duration
-        };
-        let found = track_face(job, &mut p, cam, source, (0.0, duration));
+        let found = track_face(job, &mut p, cam, source, (0.0, infos[k].duration));
         if k == 0 {
             face = found;
         }
@@ -517,7 +540,7 @@ fn lay_voice(p: &mut Project, voice: &str, keeps: &[(f64, f64)]) -> Result<()> {
 /// A long recording cut into short vertical clips around its strongest self-contained moments.
 pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
     let source = source_video(job)?;
-    let info = media::probe(&source)?;
+    let info = recording(&source, true)?;
     let base = job.req.name.clone().unwrap_or_else(|| stem(&source));
     let canvas = job.canvas(info.fps);
 
@@ -1714,5 +1737,60 @@ mod tests {
             "{}",
             sync_offset(&mic_a, &mic_b)
         );
+    }
+
+    /// Each speech recipe refuses a recording it cannot use (no picture, or no sound to
+    /// transcribe) before it transcribes or saves anything.
+    #[test]
+    fn speech_recipes_refuse_unusable_recordings_before_any_work() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = crate::workspace::Workspace {
+            root: dir.path().into(),
+        };
+        let make = |name: &str, input: &str| {
+            let path = dir.path().join(name);
+            let mut cmd = media::ffmpeg_command().unwrap();
+            media::run(cmd.args(["-y", "-f", "lavfi", "-i", input]).arg(&path)).unwrap();
+            path
+        };
+        let talk = make("talk.wav", "sine=d=1");
+        let silent = make("silent.mp4", "color=s=64x36:d=1");
+        let refusals = [
+            (talk, "talk.wav is not a video"),
+            (silent, "silent.mp4 has no audio to transcribe"),
+        ];
+        for (file, refusal) in refusals {
+            for kind in [
+                VideoKind::Podcast,
+                VideoKind::Clips,
+                VideoKind::TalkingHeadShort,
+            ] {
+                let mut req = super::super::EditRequest::new(kind);
+                req.sources.push(file.clone());
+                // No such model: code that transcribes first fails offline, not downloading one.
+                req.transcribe = Some(crate::transcribe::TranscribeOptions {
+                    provider: Some(crate::transcribe::Provider::Local),
+                    model: Some("none".into()),
+                    ..Default::default()
+                });
+                let mut job = Job {
+                    ws: &ws,
+                    req: &req,
+                    style: crate::style::Style::default(),
+                    report: super::super::EditReport::default(),
+                };
+                let result = match kind {
+                    VideoKind::Podcast => podcast(&mut job, &mut |_| {}),
+                    VideoKind::Clips => clips(&mut job, &mut |_| {}),
+                    _ => talking_head(&mut job, &mut |_| {}),
+                };
+                let err = format!("{:#}", result.unwrap_err());
+                assert!(err.contains(refusal), "{kind:?}: {err}");
+                assert!(!dir.path().join("projects").exists(), "{kind:?} saved");
+            }
+        }
     }
 }

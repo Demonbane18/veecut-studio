@@ -49,6 +49,45 @@ pub fn ffmpeg_command() -> Result<Command> {
     Ok(cmd)
 }
 
+/// Which stream of a file is its picture and which is its sound, as ffmpeg stream specifiers.
+/// [`probe`] describes these two streams, and every ffmpeg or ffprobe run that reads a file names
+/// them (`-map 0:V:0`, `[1:a:0]`, `-select_streams V:0`). The picture is the first video stream
+/// that is not an attached picture (`V`): a phone's preview or depth track comes after the
+/// camera's, and an audio file's cover art is not a video. The sound is the first audio stream,
+/// a screen recorder's first track. Left to choose, ffmpeg takes the largest or default-flagged
+/// picture and the sound with the most channels or the default flag, so a 1280x720 picture was
+/// cropped as if it were the 640x360 one `probe` measured.
+pub(crate) const PICTURE: &str = "V:0";
+/// The sound stream; see [`PICTURE`].
+// ponytail: one sound stream; a recording that keeps the microphone on a later track plays
+// only its first track. Mix the tracks (amix) here and in `probe` if such files turn up.
+pub(crate) const SOUND: &str = "a:0";
+
+/// Opens `path`'s picture at source time `t` and filters it with `filter`. Input options such
+/// as `-t` go on `cmd` before this call, output options after it.
+///
+/// Past its last frame a video shows that last frame, as players do. The sound can outlast the
+/// picture (by 20 ms in ordinary files, by seconds in some recordings), `probe` keeps the
+/// container's longer duration, which callers rely on, and a variable-frame-rate recording can
+/// have gaps; a decode from `t` returns nothing there. A reader that gets no frame decodes again
+/// with `hold`: from the keyframe before `t` up to `t`, so the last frame read is the one that
+/// shows at `t`. A file with no frame there either is an error that names it.
+pub(crate) fn picture_args(cmd: &mut Command, path: &Path, t: f64, hold: bool, filter: &str) {
+    if hold {
+        cmd.arg("-noaccurate_seek");
+    }
+    cmd.arg("-ss").arg(format!("{:.6}", t.max(0.0)));
+    cmd.arg("-i")
+        .arg(path)
+        .args(["-map", &format!("0:{PICTURE}"), "-vf"]);
+    if hold {
+        // Times count from `t`: stop there, and start the frames at 0 so raw output keeps them.
+        cmd.arg(format!("trim=end=0,setpts=PTS-STARTPTS,{filter}"));
+    } else {
+        cmd.arg(filter);
+    }
+}
+
 /// Runs a command to completion and returns stdout. Failures carry the last lines of stderr.
 pub fn run(cmd: &mut Command) -> Result<Vec<u8>> {
     let out = cmd
@@ -144,6 +183,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
     let json: ProbeJson = serde_json::from_slice(&out).context("unexpected ffprobe output")?;
     let is_cover =
         |s: &ProbeStream| s.disposition.get("attached_pic").and_then(|v| v.as_i64()) == Some(1);
+    // The streams `PICTURE` and `SOUND` name.
     let video = json
         .streams
         .iter()
@@ -229,7 +269,8 @@ pub fn pcm_mono(path: &Path, sample_rate: u32, range: Option<(f64, f64)>) -> Res
         cmd.arg("-t").arg(format!("{:.6}", (end - start).max(0.0)));
     }
     cmd.args([
-        "-vn",
+        "-map",
+        &format!("0:{SOUND}"),
         "-ac",
         "1",
         "-ar",
@@ -248,7 +289,7 @@ pub fn pcm_mono(path: &Path, sample_rate: u32, range: Option<(f64, f64)>) -> Res
 }
 
 /// One frame of a video or image at source time `t`, scaled down to at most `max_width` pixels
-/// wide (aspect kept, even height).
+/// wide (aspect kept, even height). Past the picture's last frame it is that last frame.
 pub fn frame_rgba(path: &Path, t: f64, max_width: u32) -> Result<image::RgbaImage> {
     let info = probe(path)?;
     if info.width == 0 || info.height == 0 {
@@ -257,27 +298,35 @@ pub fn frame_rgba(path: &Path, t: f64, max_width: u32) -> Result<image::RgbaImag
     let width = info.width.min(max_width.max(2)) & !1;
     let height =
         ((info.height as f64 * width as f64 / info.width as f64).round() as u32).max(2) & !1;
-    let mut cmd = ffmpeg_command()?;
-    if info.kind == AssetKind::Video {
-        cmd.arg("-ss").arg(format!(
-            "{:.6}",
-            t.clamp(0.0, (info.duration - 0.05).max(0.0))
-        ));
+    let scale = format!("scale={width}:{height}:flags=bicubic");
+    let t = if info.kind == AssetKind::Video {
+        t
+    } else {
+        0.0
+    };
+    let decode = |hold: bool| -> Result<Vec<u8>> {
+        let mut cmd = ffmpeg_command()?;
+        picture_args(&mut cmd, path, t, hold, &scale);
+        if !hold {
+            cmd.args(["-frames:v", "1"]);
+        }
+        run(cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]))
+    };
+    let frame = width as usize * height as usize * 4;
+    let mut bytes = decode(false)?;
+    if bytes.len() < frame {
+        // ponytail: keeps every frame since the keyframe before `t` in memory, small at
+        // thumbnail sizes; read them one at a time if a caller wants full-size frames.
+        bytes = decode(true)?;
+        bytes.drain(..(bytes.len() / frame).saturating_sub(1) * frame);
     }
-    cmd.arg("-i").arg(path).args([
-        "-frames:v",
-        "1",
-        "-vf",
-        &format!("scale={width}:{height}:flags=bicubic"),
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgba",
-        "-",
-    ]);
-    let bytes = run(&mut cmd)?;
-    image::RgbaImage::from_raw(width, height, bytes)
-        .ok_or_else(|| anyhow!("ffmpeg returned a short frame from {}", path.display()))
+    bytes.truncate(frame);
+    image::RgbaImage::from_raw(width, height, bytes).ok_or_else(|| {
+        anyhow!(
+            "ffmpeg decoded no frame from {} at or before {t:.3}s; check that the file plays, or replace it",
+            path.display()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -292,5 +341,77 @@ mod tests {
         );
         assert_eq!(rate(Some("0/0")), None);
         assert_eq!(rate(Some("25")), Some(25.0));
+    }
+
+    /// Makes `out` with ffmpeg from `args`, split at spaces.
+    fn make(out: &Path, args: &str) {
+        let mut cmd = ffmpeg_command().unwrap();
+        run(cmd.arg("-y").args(args.split_whitespace()).arg(out)).unwrap();
+    }
+
+    /// Left to choose, ffmpeg would take the larger, default-flagged blue picture and the
+    /// default-flagged tone; every reader takes the first picture and sound, which `probe` sized.
+    #[test]
+    fn readers_take_the_picture_and_sound_probe_describes() {
+        if ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let two = dir.path().join("two.mp4");
+        make(
+            &two,
+            "-f lavfi -i color=c=red:s=64x36:r=10:d=1 \
+             -f lavfi -i color=c=blue:s=128x72:r=10:d=1 \
+             -f lavfi -i anullsrc=r=48000:cl=mono:d=1 -f lavfi -i sine=d=1 \
+             -map 0:v -map 1:v -map 2:a -map 3:a -disposition:v:0 0 -disposition:v:1 default \
+             -disposition:a:0 0 -disposition:a:1 default -ac:a:1 2 -pix_fmt yuv420p -c:a aac",
+        );
+        let info = probe(&two).unwrap();
+        assert_eq!((info.width, info.height, info.audio_channels), (64, 36, 1));
+        let px = *frame_rgba(&two, 0.5, 64).unwrap().get_pixel(32, 18);
+        assert!(px[0] > 200 && px[2] < 60, "{px:?} is not red");
+        let pcm = pcm_mono(&two, 16_000, None).unwrap();
+        assert!(pcm.iter().all(|s| s.abs() < 0.01), "heard the loud sound");
+
+        // Cover art is no picture: the file is sound.
+        let song = dir.path().join("song.m4a");
+        make(
+            &song,
+            "-f lavfi -i sine=d=1 -f lavfi -i color=c=red:s=32x32:d=1 -map 0:a -map 1:v \
+             -frames:v 1 -c:a aac -c:v png -disposition:v:0 attached_pic",
+        );
+        let info = probe(&song).unwrap();
+        assert_eq!((info.kind, info.has_video), (AssetKind::Audio, false));
+        assert!(frame_rgba(&song, 0.0, 32).is_err());
+        let pcm = pcm_mono(&song, 16_000, None).unwrap();
+        assert!(pcm.iter().any(|s| s.abs() > 0.05), "the sound is missing");
+    }
+
+    /// The sound runs 2 s past the picture's last frame (green after red), and the probed
+    /// duration stays the container's.
+    #[test]
+    fn a_frame_past_the_picture_is_its_last_frame() {
+        if ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let longer = dir.path().join("longer.mp4");
+        make(
+            &longer,
+            "-f lavfi -i color=c=red:s=64x36:r=10:d=0.5 \
+             -f lavfi -i color=c=lime:s=64x36:r=10:d=0.5 -f lavfi -i sine=d=3 \
+             -filter_complex [0:v][1:v]concat=n=2:v=1[v] -map [v] -map 2:a \
+             -pix_fmt yuv420p -c:a aac",
+        );
+        assert!((probe(&longer).unwrap().duration - 3.0).abs() < 0.1);
+        let green = |t: f64| {
+            let px = *frame_rgba(&longer, t, 64).unwrap().get_pixel(32, 18);
+            px[1] > 200 && px[0] < 60
+        };
+        assert!(!green(0.2));
+        // Inside the last frame's 0.1 s, past it, and past the container's end.
+        for t in [0.97, 2.0, 5.0] {
+            assert!(green(t), "no last frame at {t} s");
+        }
     }
 }

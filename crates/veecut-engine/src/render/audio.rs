@@ -279,7 +279,8 @@ fn mix_into(parts: &mut Vec<String>, labels: &[String], name: &str) -> Option<St
 
 fn clip_chain(i: usize, c: &Aud, label: &str) -> String {
     let mut chain = vec![format!(
-        "[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo"
+        "[{i}:{}]aformat=sample_rates=48000:channel_layouts=stereo",
+        media::SOUND
     )];
     for t in atempo_chain(c.speed) {
         chain.push(format!("atempo={t:.6}"));
@@ -309,6 +310,16 @@ struct Measured {
     lra: f64,
     thresh: f64,
     offset: f64,
+}
+
+impl Measured {
+    /// False when there was too little sound to measure: under 0.4 s (one gating block)
+    /// loudnorm reports -inf and then refuses that number as input.
+    fn measured(&self) -> bool {
+        [self.i, self.tp, self.lra, self.thresh, self.offset]
+            .iter()
+            .all(|v| v.is_finite())
+    }
 }
 
 fn measure(path: &Path, target: f32, tp: f32) -> Result<Measured> {
@@ -365,16 +376,21 @@ fn apply_loudnorm(src: &Path, dst: &Path, m: &Measured, target: f32, tp: f32) ->
     let safe_tp = tp - 1.0;
     let linear = linear_fits(m.i, m.tp, target, safe_tp);
     let loud_tp = if linear { tp } else { safe_tp }.clamp(-9.0, -0.1);
-    let filter = format!(
-        "loudnorm=I={target}:TP={loud_tp}:LRA=11:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}:linear={},{}",
-        m.i,
-        m.tp,
-        m.lra,
-        m.thresh,
-        m.offset,
-        if linear { "true" } else { "false" },
+    // Unmeasured: leave the level as it is and keep the true-peak limit.
+    let filter = if m.measured() {
+        format!(
+            "loudnorm=I={target}:TP={loud_tp}:LRA=11:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}:linear={},{}",
+            m.i,
+            m.tp,
+            m.lra,
+            m.thresh,
+            m.offset,
+            if linear { "true" } else { "false" },
+            limiter_chain(safe_tp)
+        )
+    } else {
         limiter_chain(safe_tp)
-    );
+    };
     let mut cmd = media::ffmpeg_command()?;
     cmd.args(["-y", "-i"]).arg(src);
     cmd.args([
@@ -411,6 +427,10 @@ fn makeup_db(measured_i: f64, measured_tp: f64, target_i: f32, ceiling: f32) -> 
 
 fn makeup_shortfall(wav: &Path, target: f32, ceiling: f32) -> Result<()> {
     let m = measure_wav(wav, target, ceiling)?;
+    if !m.measured() {
+        // Too little sound to measure (see `Measured::measured`): the level stays as it is.
+        return Ok(());
+    }
     let gain = makeup_db(m.i, m.tp, target, ceiling);
     if gain < 0.15 {
         return Ok(());
@@ -666,5 +686,55 @@ mod tests {
             "{:?}",
             after.true_peak_db
         );
+    }
+
+    /// Under 0.4 s of sound (a short clip, or `render --range 0.5-0.8`) loudness cannot be
+    /// measured: the mix keeps its level and only the true-peak limit applies.
+    #[test]
+    fn a_mix_too_short_to_measure_keeps_its_level_under_the_peak_limit() {
+        use crate::project::{
+            Asset, AssetKind, AssetRole, Canvas, Clip, Item, ItemBody, Project, VideoKind,
+        };
+        if crate::media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // 0.15 s near full scale, then 0.15 s at -20 dBFS.
+        let tone = dir.path().join("tone.wav");
+        let wave = "if(lt(t\\,0.15)\\,0.99\\,0.1)*sin(2*PI*440*t)";
+        let mut cmd = crate::media::ffmpeg_command().unwrap();
+        cmd.args(["-y", "-f", "lavfi", "-i"])
+            .arg(format!("aevalsrc={wave}|{wave}:s=48000:d=0.3"))
+            .arg(&tone);
+        crate::media::run(&mut cmd).unwrap();
+        let mut p = Project::new("short", VideoKind::Vlog, Canvas::vertical());
+        p.assets.push(Asset {
+            id: "tone".into(),
+            path: tone,
+            kind: AssetKind::Audio,
+            role: AssetRole::Music,
+            duration: 0.3,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_audio: true,
+        });
+        let music = p.tracks.iter_mut().find(|t| t.id == "music").unwrap();
+        let clip = Item::new("m", 0.0, 0.3, ItemBody::Clip(Clip::new("tone", 0.0)));
+        music.items.push(clip);
+        let out = dir.path().join("mix.wav");
+        super::mix_audio(&p, dir.path(), &out, None, true).unwrap();
+        let wav: Vec<f32> = hound::WavReader::open(&out)
+            .unwrap()
+            .samples::<i16>()
+            .map(|s| f32::from(s.unwrap()) / 32768.0)
+            .collect();
+        let seconds = wav.len() as f64 / 96_000.0;
+        assert!((seconds - 0.3).abs() < 0.005, "{seconds} s");
+        let db = |s: &[f32]| 20.0 * s.iter().fold(0f32, |m, v| m.max(v.abs())).log10();
+        // The last 0.1 s of stereo keeps its -20 dBFS; the loud start is limited.
+        let (peak, quiet) = (db(&wav), db(&wav[wav.len() - 9_600..]));
+        assert!(peak <= -1.9, "peak {peak:.2} dBFS");
+        assert!((quiet + 20.0).abs() < 0.5, "quiet end {quiet:.2} dBFS");
     }
 }

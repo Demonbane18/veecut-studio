@@ -223,7 +223,7 @@ fn make_mask(
                 "-t",
                 &duration.to_string(),
                 "-map",
-                "0:v:0",
+                &format!("0:{}", media::PICTURE),
                 "-an",
                 "-r",
                 &info.fps.to_string(),

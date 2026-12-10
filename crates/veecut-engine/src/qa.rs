@@ -118,7 +118,7 @@ pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport> {
     Ok(report)
 }
 
-/// Measures only the audio (`-vn`), without decoding the picture.
+/// Measures only the sound, without decoding the picture.
 pub fn loudness(path: &Path) -> Result<Loudness> {
     analyze(path, false, true).map(|(loudness, _)| loudness)
 }
@@ -126,15 +126,14 @@ pub fn loudness(path: &Path) -> Result<Loudness> {
 fn analyze(path: &Path, picture: bool, audio: bool) -> Result<(Loudness, Vec<BlackSegment>)> {
     let mut cmd = Command::new(ffmpeg()?);
     cmd.args(["-hide_banner", "-nostdin", "-i"]).arg(path);
+    // The streams `media::probe` describes; `?` because a file may lack either.
     if picture {
-        cmd.args(["-vf", "blackdetect=d=0.1:pix_th=0.10"]);
-    } else {
-        cmd.arg("-vn");
+        let map = format!("0:{}?", media::PICTURE);
+        cmd.args(["-map", &map, "-vf", "blackdetect=d=0.1:pix_th=0.10"]);
     }
     if audio {
-        cmd.args(["-af", "ebur128=peak=true"]);
-    } else {
-        cmd.arg("-an");
+        let map = format!("0:{}?", media::SOUND);
+        cmd.args(["-map", &map, "-af", "ebur128=peak=true"]);
     }
     cmd.args(["-f", "null", "-"]);
     let out = cmd

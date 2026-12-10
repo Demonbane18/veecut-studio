@@ -11,7 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 
-use crate::media::{self, ffmpeg};
+use crate::media;
 use crate::project::{AssetKind, Clip, Fit, Point, Rect};
 
 use super::math::{self, CropRect};
@@ -135,41 +135,30 @@ impl Drop for VideoDecoder {
 }
 
 impl VideoDecoder {
-    fn spawn(
-        path: &Path,
-        src_t: f64,
-        src_len: f64,
-        filter: &str,
-        w: u32,
-        h: u32,
-        vp9_alpha: bool,
-    ) -> Result<Self> {
-        let mut cmd = Command::new(ffmpeg()?);
+    /// Decodes `req`'s picture from its source time on, framed by `filter`; with `hold`, the
+    /// frames up to that time instead (see `media::picture_args`).
+    fn spawn(req: &FrameReq, filter: &str, vp9_alpha: bool, hold: bool) -> Result<Self> {
+        let mut cmd = media::ffmpeg_command()?;
         // No -noautorotate: phone rotation metadata is applied. +genpts keeps VFR timestamps usable.
-        cmd.args([
-            "-hide_banner",
-            "-nostdin",
-            "-loglevel",
-            "error",
-            "-fflags",
-            "+genpts",
-        ]);
-        cmd.arg("-ss").arg(format!("{src_t:.6}"));
-        cmd.arg("-t").arg(format!("{src_len:.6}"));
+        cmd.args(["-fflags", "+genpts"]);
+        if !hold {
+            let len = (req.src_out - req.src_t)
+                .max(req.speed / req.fps.max(1.0))
+                .max(0.04);
+            cmd.arg("-t").arg(format!("{len:.6}"));
+        }
         if vp9_alpha {
             // ffmpeg's own VP9 decoder drops the alpha plane of transparent WebM; libvpx keeps it.
             cmd.args(["-c:v", "libvpx-vp9"]);
         }
-        cmd.arg("-i").arg(path);
-        cmd.args([
-            "-vf", filter, "-an", "-f", "rawvideo", "-pix_fmt", "rgba", "-",
-        ]);
+        media::picture_args(&mut cmd, &req.path, req.src_t, hold, filter);
+        cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = cmd
             .spawn()
-            .with_context(|| format!("starting ffmpeg to decode {}", path.display()))?;
+            .with_context(|| format!("starting ffmpeg to decode {}", req.path.display()))?;
         let stdout = child
             .stdout
             .take()
@@ -198,7 +187,7 @@ impl VideoDecoder {
         Ok(VideoDecoder {
             child,
             stdout: BufReader::new(stdout),
-            frame_bytes: w as usize * h as usize * 4,
+            frame_bytes: req.dec_w as usize * req.dec_h as usize * 4,
             stderr_thread: Some(stderr_thread),
         })
     }
@@ -389,30 +378,17 @@ impl DecoderPool {
         self.generation = self.generation.wrapping_add(1);
     }
 
-    fn spawn(&mut self, req: &FrameReq) -> Result<(FocusMap, VideoDecoder)> {
-        let info = self.alpha_info(&req.path, req.fit);
-        let (map, filter) = video_framing(req, info.alpha);
-        let src_len = (req.src_out - req.src_t)
-            .max(req.speed / req.fps.max(1.0))
-            .max(0.04);
-        let dec = VideoDecoder::spawn(
-            &req.path,
-            req.src_t.max(0.0),
-            src_len,
-            &filter,
-            req.dec_w,
-            req.dec_h,
-            info.libvpx,
-        )?;
-        Ok((map, dec))
-    }
-
     fn open_slot(&mut self, req: &FrameReq) -> Result<()> {
+        let info = if req.image {
+            AlphaInfo::default()
+        } else {
+            self.alpha_info(&req.path, req.fit)
+        };
         let (pixels, map, dec) = if req.image {
             let (pixels, map) = frame_image(req)?;
             (pixels, map, None)
         } else {
-            let (map, dec) = self.spawn(req)?;
+            let (map, dec) = decoder(req, info, false)?;
             (Vec::new(), map, Some(dec))
         };
         let step = req.speed / req.fps.max(1.0);
@@ -436,7 +412,7 @@ impl DecoderPool {
         if req.image {
             check_alpha(&mut slot);
         } else {
-            pull(&mut slot, req)?;
+            first_frame(&mut slot, req, info)?;
         }
         self.slots.push(slot);
         Ok(())
@@ -456,14 +432,15 @@ impl DecoderPool {
         }
         if want >= next && want - next <= max_skip {
             while (self.slots[idx].next_i as i64) <= want {
-                if !pull(&mut self.slots[idx], req)? {
+                if !pull(&mut self.slots[idx])? {
                     break;
                 }
             }
             return Ok(());
         }
         // Jump. Restart at the requested source time.
-        let (map, dec) = self.spawn(req)?;
+        let info = self.alpha_info(&req.path, req.fit);
+        let (map, dec) = decoder(req, info, false)?;
         let slot = &mut self.slots[idx];
         slot.dec = Some(dec);
         slot.map = map;
@@ -471,8 +448,7 @@ impl DecoderPool {
         slot.step = req.speed / req.fps.max(1.0);
         slot.next_i = 0;
         slot.has_frame = false;
-        pull(slot, req)?;
-        Ok(())
+        first_frame(slot, req, info)
     }
 
     fn blit_zoom(
@@ -527,7 +503,7 @@ struct AlphaInfo {
     libvpx: bool,
 }
 
-/// Asks ffprobe for the first video stream's codec, pixel format and VP9 alpha tag.
+/// Asks ffprobe for the picture's codec, pixel format and VP9 alpha tag.
 fn probe_alpha(path: &Path) -> AlphaInfo {
     let Ok(probe) = media::ffprobe() else {
         return AlphaInfo::default();
@@ -537,7 +513,7 @@ fn probe_alpha(path: &Path) -> AlphaInfo {
         "-v",
         "error",
         "-select_streams",
-        "v:0",
+        media::PICTURE,
         "-show_entries",
         "stream=codec_name,pix_fmt:stream_tags=alpha_mode",
         "-of",
@@ -570,7 +546,45 @@ fn check_alpha(slot: &mut Slot) {
     }
 }
 
-fn pull(slot: &mut Slot, req: &FrameReq) -> Result<bool> {
+/// A decoder for `req` (see [`VideoDecoder::spawn`]) and the map from source points to its
+/// framed picture.
+fn decoder(req: &FrameReq, info: AlphaInfo, hold: bool) -> Result<(FocusMap, VideoDecoder)> {
+    let (map, filter) = video_framing(req, info.alpha);
+    let dec = VideoDecoder::spawn(req, &filter, info.libvpx, hold)?;
+    Ok((map, dec))
+}
+
+/// Reads the frame at `req.src_t` from `slot`'s new decoder. Where nothing comes from there on
+/// (past the picture's last frame, or in a gap of a variable-frame-rate recording) the slot
+/// shows the last frame before it, as `media::picture_args` describes; an optional picture (a
+/// mask past its end) stays transparent instead.
+fn first_frame(slot: &mut Slot, req: &FrameReq, info: AlphaInfo) -> Result<()> {
+    if pull(slot)? || req.optional {
+        return Ok(());
+    }
+    // ponytail: frames every frame since the keyframe before src_t (one GOP) on each start;
+    // keep the held frame per file if long-GOP screen recordings scrub slowly past their end.
+    let (_, mut last) = decoder(req, info, true)?;
+    while last.read_into(&mut slot.spare)? {
+        std::mem::swap(&mut slot.pixels, &mut slot.spare);
+        slot.has_frame = true;
+    }
+    if !slot.has_frame {
+        bail!(
+            "ffmpeg decoded no frame from {} at or before {:.3}s; check that the file plays, or replace it{}",
+            req.path.display(),
+            req.src_t,
+            fmt_detail(&last.stderr_tail())
+        );
+    }
+    check_alpha(slot);
+    Ok(())
+}
+
+/// Reads the next frame. False at the end of the stream, where the slot keeps showing its last
+/// frame: the clip ran out a frame early (VFR or a short file), or the picture ended before the
+/// sound.
+fn pull(slot: &mut Slot) -> Result<bool> {
     let Some(dec) = slot.dec.as_mut() else {
         return Ok(slot.has_frame);
     };
@@ -581,17 +595,6 @@ fn pull(slot: &mut Slot, req: &FrameReq) -> Result<bool> {
         check_alpha(slot);
         return Ok(true);
     }
-    if !slot.has_frame && !req.optional {
-        let detail = dec.stderr_tail();
-        bail!(
-            "ffmpeg returned no frame from {} at {:.3}s{}",
-            req.path.display(),
-            req.src_t,
-            fmt_detail(&detail)
-        );
-    }
-    // Hold the last frame. The clip ran out a frame early (VFR or a short file). An optional
-    // picture with no frame at all stays transparent.
     slot.next_i += 1;
     Ok(false)
 }
@@ -903,5 +906,84 @@ mod tests {
         clip.zooms[0].at = 3.0;
         let before = canvas_rect(&clip, src, canvas, 1.0, 4.0, face);
         assert!((before.y - 0.3).abs() < 1e-3);
+    }
+
+    /// Makes `out` with ffmpeg from `args`, split at spaces.
+    fn make(out: &Path, args: &str) {
+        let mut cmd = media::ffmpeg_command().unwrap();
+        media::run(cmd.arg("-y").args(args.split_whitespace()).arg(out)).unwrap();
+    }
+
+    /// The centre pixel of `path`'s 64x36 picture at source time `t`, decoded by `pool`.
+    fn centre(pool: &mut DecoderPool, path: &Path, t: f64) -> Result<[u8; 4]> {
+        let req = FrameReq {
+            id: "clip".into(),
+            path: path.to_path_buf(),
+            image: false,
+            src_w: 64,
+            src_h: 36,
+            src_t: t,
+            src_out: t + 1.0,
+            speed: 1.0,
+            fps: 10.0,
+            fit: Fit::Cover,
+            focus: Point::CENTER,
+            dec_w: 64,
+            dec_h: 36,
+            pad: [0; 3],
+            stretch: false,
+            optional: false,
+        };
+        let mut out = Vec::new();
+        pool.fill(&req, 1.0, Point::CENTER, 64, 36, &mut out)?;
+        let i = (18 * 64 + 32) * 4;
+        Ok([out[i], out[i + 1], out[i + 2], out[i + 3]])
+    }
+
+    /// Left to choose, ffmpeg decodes the larger, default-flagged blue picture, and the crop
+    /// sized for the probed 64x36 red one turns it into a zoom on the wrong picture.
+    #[test]
+    fn the_decoder_reads_the_picture_the_asset_was_probed_as() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let two = dir.path().join("two.mp4");
+        make(
+            &two,
+            "-f lavfi -i color=c=red:s=64x36:r=10:d=1 \
+             -f lavfi -i color=c=blue:s=128x72:r=10:d=1 -map 0:v -map 1:v \
+             -disposition:v:0 0 -disposition:v:1 default -pix_fmt yuv420p",
+        );
+        assert_eq!(media::probe(&two).unwrap().width, 64);
+        let px = centre(&mut DecoderPool::new(true), &two, 0.5).unwrap();
+        assert!(px[0] > 200 && px[2] < 60, "{px:?} is not red");
+    }
+
+    /// Past its last frame (the sound runs 2 s longer) a video holds that frame, in a fresh
+    /// decode and after jumps back and forth; a file without a picture is an error naming it.
+    #[test]
+    fn past_its_last_frame_a_video_holds_it() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let longer = dir.path().join("longer.mp4");
+        make(
+            &longer,
+            "-f lavfi -i color=c=red:s=64x36:r=10:d=0.5 \
+             -f lavfi -i color=c=lime:s=64x36:r=10:d=0.5 -f lavfi -i sine=d=3 \
+             -filter_complex [0:v][1:v]concat=n=2:v=1[v] -map [v] -map 2:a \
+             -pix_fmt yuv420p -c:a aac",
+        );
+        let mut pool = DecoderPool::new(false);
+        for t in [2.0, 2.1, 0.2, 2.5] {
+            let px = centre(&mut pool, &longer, t).unwrap();
+            assert_eq!(px[1] > 200 && px[0] < 60, t > 1.0, "{px:?} at {t} s");
+        }
+        let sound = dir.path().join("sound.wav");
+        make(&sound, "-f lavfi -i sine=d=1");
+        let err = centre(&mut pool, &sound, 0.0).unwrap_err();
+        assert!(format!("{err:#}").contains("sound.wav"), "{err:#}");
     }
 }

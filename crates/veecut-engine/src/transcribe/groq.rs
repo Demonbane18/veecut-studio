@@ -57,9 +57,8 @@ pub(super) fn transcribe(
         }
         cmd.arg("-i")
             .arg(media)
-            .args([
-                "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", "-f", "mp3", "-y",
-            ])
+            .args(["-map", &format!("0:{}", media::SOUND)])
+            .args(["-ac", "1", "-ar", "16000", "-b:a", "64k", "-f", "mp3", "-y"])
             .arg(&mp3);
         media::run(&mut cmd).context("preparing audio for Groq")?;
         let audio = std::fs::read(&mp3)?;

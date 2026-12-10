@@ -382,7 +382,7 @@ case "$1 $2" in
     test -z "$TEST_API_KEY$TEST_TOKEN$TEST_SECRET$TEST_PASSWORD" || exit 1
     test "$HIGGSFIELD_TEST_TOKEN" = allowed || exit 1
     printf '%s\n' '{"credits":4061.35,"subscription_plan_type":"ultra","email":"owner@example.test"}' ;;
-  'model list') printf '%s\n' '[{"job_set_type":"gpt_image_2_6","name":"GPT Image 2.6"},{"job_set_type":"seedance_2_5","name":"Seedance 2.5"}]' ;;
+  'model list') printf '%s\n' '[{"job_type":"gpt_image_2_6","display_name":"GPT Image 2.6","type":"image"},{"job_type":"seedance_2_5","display_name":"Seedance 2.5","type":"video"}]' ;;
   'model get')
     if test "$3" = seedance_2_5; then
       printf '%s\n' '{"display_name":"Seedance 2.5","type":"video","params":[{"name":"prompt","type":"string","required":true},{"name":"draft","type":"boolean"},{"name":"duration","type":"integer"},{"name":"resolution","type":"string"},{"name":"mode","type":"string"},{"name":"start_image","type":"object|null"},{"name":"aspect_ratio","type":"string","enum":["9:16","16:9","3:4","1:1"]}]}'

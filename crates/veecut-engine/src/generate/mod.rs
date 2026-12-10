@@ -320,8 +320,10 @@ impl Higgsfield {
     pub fn models(&self, media: Media) -> Result<Vec<Model>> {
         #[derive(Deserialize)]
         struct Entry {
-            job_set_type: String,
-            name: String,
+            #[serde(alias = "job_set_type")]
+            job_type: String,
+            #[serde(alias = "name")]
+            display_name: String,
         }
         let kind = match media {
             Media::Video => "--video",
@@ -333,8 +335,8 @@ impl Higgsfield {
         Ok(rows
             .into_iter()
             .map(|m| Model {
-                id: m.job_set_type,
-                name: m.name,
+                id: m.job_type,
+                name: m.display_name,
             })
             .collect())
     }
@@ -995,8 +997,13 @@ fn candidates(hf: &Higgsfield, pending: &PendingCreation) -> Result<Vec<Recovery
                 && pending.job.params.iter().all(|(key, value)| {
                     row.get("params")
                         .and_then(|params| params.get(key))
-                        .is_some_and(|actual| {
-                            actual.as_str() == Some(value.as_str()) || actual.to_string() == *value
+                        .is_some_and(|actual| match actual {
+                            Value::String(actual) => actual == value,
+                            Value::Bool(actual) => value.parse::<bool>().ok() == Some(*actual),
+                            Value::Number(actual) => value
+                                .parse::<serde_json::Number>()
+                                .is_ok_and(|number| *actual == number),
+                            _ => false,
                         })
                 }),
         });

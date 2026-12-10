@@ -406,6 +406,8 @@ A recovered job is resumed or reported before any new creation, including a retr
 whose private upload snapshot has a different path.
 An ambiguous or unavailable list keeps spending blocked;
 `veecut generate jobs --reconcile` lists candidates and asks the person in a terminal to choose.
+The person can also enter a job ID checked in Higgsfield when the recent list is incomplete or
+unavailable. A free `generate get` must verify that ID, model and prompt before it is recorded.
 Selecting `none` explicitly confirms no job was created; it is never an automatic guess.
 Waiting, lock acquisition and downloading share the caller's deadline and cancellation flag.
 Cancel leaves the job resumable; it never cancels or refunds the job on Higgsfield.

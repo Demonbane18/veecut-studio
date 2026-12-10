@@ -402,6 +402,10 @@ case "$1 $2" in
     fi ;;
   'generate get')
     if test "$HIGGSFIELD_TEST_CASE" = timeout; then exec sleep 5; fi
+    if test "$HIGGSFIELD_TEST_CASE" = recover; then
+      printf '{"id":"%s","job_type":"gpt_image_2_6","params":{"prompt":"a harbour"},"status":"running"}\n' "$3"
+      exit 0
+    fi
     printf '%s\n' '{"id":"fake-job-1","status":"running"}' ;;
   'generate list') cat "$HIGGSFIELD_TEST_WS/list.json" ;;
   *) echo 'Error: unexpected fake command' >&2; exit 1;;
@@ -773,6 +777,13 @@ fn fake_cli_process() {
             // The human can clear a known-no-job marker even while the list is unavailable.
             fs::write(&listing, "not json").unwrap();
             assert!(recovery_candidates(&hf).is_err());
+            assert_eq!(
+                reconcile(&hf, Some("not-in-recent-list")).unwrap(),
+                vec!["not-in-recent-list"]
+            );
+            assert_eq!(spent_today(&home), 2.25);
+            assert!(!marker.exists());
+            fs::write(&marker, serde_json::to_vec(&mismatch).unwrap()).unwrap();
             assert!(reconcile(&hf, Some("none")).unwrap().is_empty());
             assert!(!marker.exists());
         }

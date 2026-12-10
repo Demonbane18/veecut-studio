@@ -3,7 +3,7 @@
 //! Short edits load and save under the workspace lock. Media and look commands plan outside
 //! the lock, then apply guarded ops to the current revision without replacing other edits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -38,7 +38,8 @@ pub struct Out {
 }
 
 impl Out {
-    pub(crate) fn new(text: impl Into<String>, json: Value) -> Self {
+    pub(crate) fn new(text: impl Into<String>, mut json: Value) -> Self {
+        plain_floats(&mut json);
         Out {
             text: text.into(),
             json,
@@ -47,6 +48,30 @@ impl Out {
     }
     pub fn quiet() -> Self {
         Out::new("", Value::Null)
+    }
+}
+
+/// Writes each number that came from an `f32` field as the short decimal `project.json` holds:
+/// `json!` and `to_value` widen 0.045f32 to 0.04500000178813934, which agents then copy. Only a
+/// value an `f32` holds exactly changes, and only to the shortest decimal for that `f32`.
+fn plain_floats(value: &mut Value) {
+    match value {
+        Value::Number(number) if number.is_f64() => {
+            let wide = number.as_f64().unwrap_or_default();
+            let narrow = wide as f32;
+            if f64::from(narrow) == wide
+                && let Some(plain) = narrow
+                    .to_string()
+                    .parse()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64)
+            {
+                *number = plain;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(plain_floats),
+        Value::Object(fields) => fields.values_mut().for_each(plain_floats),
+        _ => {}
     }
 }
 
@@ -435,6 +460,9 @@ pub struct AgentArgs {
     /// Run only this agent, even when config.toml lists agents to try next (`[agent] fallback`).
     #[arg(long)]
     pub no_fallback: bool,
+    /// Also print everything the agent writes: its protocol lines and its error output.
+    #[arg(long)]
+    pub log: bool,
 }
 
 fn kind_of(s: &str) -> Result<VideoKind> {
@@ -1783,6 +1811,8 @@ impl Ctx {
         let mut answer = String::new();
         let mut switched = Vec::new();
         let mut usage = None;
+        let mut steps = Steps::default();
+        let log = args.log;
         let outcome = agent::run_with_fallback(
             &self.ws,
             kind,
@@ -1797,7 +1827,12 @@ impl Ctx {
                     needs_newline = !text.ends_with('\n');
                     answer.push_str(&text);
                 }
-                agent::Output::Log(text) if streamed_answer => eprintln!("{text}"),
+                // Raw protocol lines are for --log. The agent's own words, such as its error
+                // output, still show. Both go to stderr, so stdout keeps only the reply.
+                agent::Output::Log(text) if log || !text.trim_start().starts_with('{') => {
+                    progress(replies, &mut needs_newline, &text);
+                }
+                agent::Output::Log(_) => {}
                 agent::Output::Answer(text) => {
                     let _ = writeln!(replies, "{text}");
                     if !answer.is_empty() && !answer.ends_with('\n') {
@@ -1805,31 +1840,37 @@ impl Ctx {
                     }
                     answer.push_str(&text);
                 }
-                agent::Output::Log(text) => {
-                    let _ = writeln!(replies, "{text}");
-                }
                 // Cumulative over every attempt: the last snapshot is the call's total.
                 agent::Output::Usage(total) => usage = Some(total),
                 agent::Output::Switched { to, after } => {
-                    if needs_newline {
-                        let _ = writeln!(replies);
-                        needs_newline = false;
-                    }
-                    eprintln!(
-                        "{} could not run: {}{} Continuing with {}.",
-                        after.agent.label(),
-                        after.message,
-                        full_stop(&after.message),
-                        to.label()
+                    progress(
+                        replies,
+                        &mut needs_newline,
+                        &format!(
+                            "{} could not run: {}{} Continuing with {}.",
+                            after.agent.label(),
+                            after.message,
+                            full_stop(&after.message),
+                            to.label()
+                        ),
                     );
                     current = to;
                     streamed_answer = agent::streams_answer(to, custom(to));
                     answer.clear();
                     switched.push((to, after));
                 }
-                agent::Output::Rendering(_)
-                | agent::Output::Step { .. }
-                | agent::Output::Plan(_) => {}
+                agent::Output::Step {
+                    id,
+                    label,
+                    detail,
+                    ok,
+                    ..
+                } => {
+                    if let Some(lines) = steps.lines(&id, &label, &detail, ok) {
+                        progress(replies, &mut needs_newline, &lines);
+                    }
+                }
+                agent::Output::Rendering(_) | agent::Output::Plan(_) => {}
             },
         );
         if needs_newline {
@@ -1841,7 +1882,15 @@ impl Ctx {
         let stopped = match outcome {
             agent::Outcome::Finished(status) if status.success() => false,
             agent::Outcome::Finished(status) => {
-                bail!("{} exited with {status} ({line})", current.label())
+                bail!(
+                    "{} exited with {status} ({line}){}",
+                    current.label(),
+                    if log {
+                        ""
+                    } else {
+                        "; run it again with --log to see everything it printed"
+                    }
+                )
             }
             agent::Outcome::Stopped => true,
         };
@@ -2502,6 +2551,43 @@ fn usage_json(usage: Option<&agent::Usage>, seconds: f64) -> Value {
             value
         }
         None => json!({ "seconds": seconds }),
+    }
+}
+
+/// Prints a progress line on stderr, first ending a reply line left open on stdout.
+fn progress(replies: &mut dyn std::io::Write, open_line: &mut bool, text: &str) {
+    if std::mem::take(open_line) {
+        let _ = writeln!(replies);
+    }
+    let _ = replies.flush();
+    eprintln!("{text}");
+}
+
+/// The steps `veecut agent` has printed: each step once, when it starts, and once more if it
+/// fails.
+#[derive(Default)]
+struct Steps {
+    shown: HashSet<String>,
+    failed: HashSet<String>,
+}
+
+impl Steps {
+    /// What to print for this report of a step, if anything new.
+    fn lines(&mut self, id: &str, label: &str, detail: &str, ok: Option<bool>) -> Option<String> {
+        let mut lines = Vec::new();
+        if self.shown.insert(id.to_string()) {
+            lines.push(format!("  - {label}"));
+        }
+        if ok == Some(false) && self.failed.insert(id.to_string()) {
+            let why = detail.lines().next().unwrap_or_default();
+            let why: String = why.chars().take(160).collect();
+            lines.push(if why.is_empty() {
+                format!("  ! {label} failed")
+            } else {
+                format!("  ! {label} failed: {why}")
+            });
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
 
@@ -3208,6 +3294,52 @@ pub(crate) mod tests {
                 "context_tokens": 53_000, "context_capacity": 200_000,
             })
         );
+    }
+
+    #[test]
+    fn json_results_write_f32_fields_as_project_json_does() {
+        let out = Out::new(
+            "",
+            json!({"size": 0.045f32, "stroke": 0.12f32, "list": [0.25f32, 0.1f32],
+                   "seconds": 17.6, "tenth": 0.1, "count": 16}),
+        );
+        assert_eq!(out.json["size"].as_f64(), Some(0.045));
+        assert_eq!(out.json["stroke"].as_f64(), Some(0.12));
+        assert_eq!(out.json["list"], json!([0.25, 0.1]));
+        // Numbers computed as f64 and integers stay exactly as they were.
+        assert_eq!(out.json["seconds"].as_f64(), Some(17.6));
+        assert_eq!(out.json["tenth"].as_f64(), Some(0.1));
+        assert_eq!(out.json["count"], json!(16));
+        let text = out.json.to_string();
+        assert!(!text.contains("0.0450000"), "{text}");
+    }
+
+    #[test]
+    fn agent_progress_shows_each_step_once_and_each_failure_once() {
+        let mut steps = Steps::default();
+        // A step is reported when it starts and again as it ends; only the start prints.
+        assert!(
+            steps
+                .lines("a", "Reading project status", "", None)
+                .is_some()
+        );
+        assert_eq!(
+            steps.lines("a", "Reading project status", "", Some(true)),
+            None
+        );
+        // A failure prints once, with the first line of what went wrong, even for a step that
+        // first appears already finished.
+        let failed = steps
+            .lines(
+                "b",
+                "veecut ops",
+                "no item clip-9\nmore detail",
+                Some(false),
+            )
+            .unwrap();
+        assert!(failed.contains("veecut ops") && failed.contains("no item clip-9"));
+        assert!(!failed.contains("more detail"));
+        assert_eq!(steps.lines("b", "veecut ops", "again", Some(false)), None);
     }
 
     #[test]

@@ -27,10 +27,10 @@ pub(super) struct Spec {
     pub(super) sign_in: &'static str,
     /// The model a run uses when none is chosen; `None` leaves the choice to the CLI.
     pub(super) default_model: Option<&'static str>,
-    /// How the default command's output is decoded.
+    /// How the command communicates, including configured overrides for ACP.
     pub(super) protocol: Protocol,
-    /// The headless command for a selection, checked against the CLI's `--help`, with
-    /// `lean_args` included and `{prompt}` marking the prompt.
+    /// The headless command for a selection, with `lean_args` included. `{prompt}` marks the
+    /// prompt for output-only protocols; ACP sends it on stdin instead.
     pub(super) argv: fn(&Selection) -> Vec<String>,
     /// Per-run flags that keep a default command to VeeCut's own context instead of loading the
     /// owner's global skills, plugins and MCP servers into every request. Each is a documented

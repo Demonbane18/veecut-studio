@@ -15,7 +15,8 @@ use crate::commands::{Out, agent_kind, agent_line, refuse_in_agent_run};
 
 #[derive(Args)]
 pub struct ConnectArgs {
-    /// opencode, claude, codex, antigravity or gemini. Without it, every agent's status.
+    /// opencode, claude, codex, antigravity, gemini, omp, or acp for another ACP agent set in
+    /// config.toml. Without it, every agent's status.
     pub agent: Option<String>,
     /// Run the agent's sign-in even when it looks signed in (an expired sign-in, another account).
     #[arg(long, requires = "agent")]
@@ -51,6 +52,12 @@ pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Resul
         }
         return done(&status, line, &wiring);
     }
+    let command = kind.sign_in_command();
+    if command.is_empty() {
+        // Another ACP agent: VeeCut knows no sign-in for it, so it never offers or starts one.
+        let text = format!("{line}\n{}", kind.check_covers());
+        return done(&status, text, &wiring);
+    }
     match status.readiness {
         // Install hints pipe remote scripts into a shell; running one stays the user's call.
         Readiness::NotInstalled => bail!(
@@ -68,7 +75,6 @@ pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Resul
             return done(&status, text, &wiring);
         }
     }
-    let command = kind.sign_in_command();
     if !std::io::stdin().is_terminal() {
         bail!(
             "{line}\nSigning in needs a terminal: run `veecut connect {}` in one, or run `{command}` yourself.",
@@ -88,7 +94,7 @@ pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Resul
 }
 
 /// One agent's readiness.
-// ponytail: detect() checks all five agents (in parallel, about five seconds at most) to read
+// ponytail: detect() checks every agent (in parallel, about five seconds at most) to read
 // one; add an engine `detect_one` when that wait matters.
 fn check(kind: AgentKind) -> AgentStatus {
     agent::detect()
@@ -130,7 +136,9 @@ fn report(statuses: &[AgentStatus], wiring: &[harness::Wiring]) -> Out {
                 "readiness": status.readiness,
                 "detail": status.detail,
                 "fix": status.fix,
-                "sign_in": built_in.then(|| status.kind.sign_in_command()),
+                "sign_in": built_in
+                    .then(|| status.kind.sign_in_command())
+                    .filter(|command| !command.is_empty()),
                 "install": built_in.then(|| status.kind.install_hint()),
                 "command_override": status.command_override,
             })

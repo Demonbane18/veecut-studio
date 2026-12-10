@@ -1301,6 +1301,8 @@ mod tests {
             (OpenCode, true),
             (Antigravity, false),
             (Gemini, false),
+            (OhMyPi, false),
+            (Acp, false),
         ];
         assert_eq!(toggles, expected);
         let toggles: Vec<_> = fallback_toggles(&[], Codex).collect();
@@ -1309,6 +1311,8 @@ mod tests {
             (Claude, false),
             (Antigravity, false),
             (Gemini, false),
+            (OhMyPi, false),
+            (Acp, false),
         ];
         assert_eq!(toggles, expected);
     }

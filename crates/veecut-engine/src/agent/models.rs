@@ -115,7 +115,9 @@ mod tests {
             efforts(kind, model).iter().map(|e| e.id).collect()
         };
         for kind in AgentKind::ALL {
-            assert!(!known_models(kind).is_empty());
+            // omp and other ACP agents have no built-in list; their models are the user's own.
+            let none = matches!(kind, AgentKind::OhMyPi | AgentKind::Acp);
+            assert_eq!(known_models(kind).is_empty(), none, "{kind:?}");
         }
         assert_eq!(
             known_models(AgentKind::OpenCode)[0].id,

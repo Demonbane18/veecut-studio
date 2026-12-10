@@ -628,9 +628,12 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
     let usage_evidence = usage.as_ref().and_then(|u| serde_json::to_value(u).ok());
     if let Some(usage) = &usage {
         row.first_request_input_tokens = usage.first_request_input_tokens;
-        row.tokens_in = Some(usage.input_tokens);
-        row.tokens_out = Some(usage.output_tokens);
-        row.tokens_cached = Some(usage.cached_tokens);
+        // Context occupancy alone (ACP) is not a count of billed tokens, so those stay unknown.
+        if usage.context_tokens.is_none() || usage.total_tokens() > 0 {
+            row.tokens_in = Some(usage.input_tokens);
+            row.tokens_out = Some(usage.output_tokens);
+            row.tokens_cached = Some(usage.cached_tokens);
+        }
         row.cost_usd = usage.cost_usd;
         row.turns = usage.turns;
     }

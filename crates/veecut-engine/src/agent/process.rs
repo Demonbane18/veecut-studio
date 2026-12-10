@@ -2,7 +2,7 @@
 //! finds programs on the agent search path.
 
 use std::ffi::OsString;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -52,6 +52,10 @@ struct Tree {
     stopped: bool,
     /// Everything the running agent starts, while it runs.
     group: Option<Group>,
+    /// Only duplex protocols keep stdin open. The writer owns the pipe so Stop never blocks
+    /// behind an agent that stopped reading a large prompt.
+    input: Option<mpsc::SyncSender<Input>>,
+    cancel: Option<String>,
 }
 
 impl Stop {
@@ -59,27 +63,60 @@ impl Stop {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Kills the running agent and everything it started (MCP servers, hooks, shells), then
-    /// returns, and keeps every later agent of the call from starting. [`run`] returns
-    /// [`Outcome::Stopped`] once the agent is reaped and its output drained.
+    /// Sends a registered protocol cancellation, then kills the running agent and everything
+    /// it started (MCP servers, hooks, shells). Keeps later agents of this call from starting.
+    /// [`run`] returns [`Outcome::Stopped`] once the agent is reaped and its output drained.
     ///
     /// [`run`]: super::run
     pub fn stop(&self) {
         let mut tree = self.lock();
         tree.stopped = true;
+        if let (Some(input), Some(line)) = (tree.input.take(), tree.cancel.take()) {
+            let (sent, received) = mpsc::channel();
+            if input
+                .try_send(Input {
+                    line,
+                    sent: Some(sent),
+                })
+                .is_ok()
+            {
+                // Give the small cancel notification time to reach stdin, then keep Stop
+                // bounded even when the agent no longer reads its pipe.
+                let _ = received.recv_timeout(Duration::from_millis(100));
+            }
+        }
         if let Some(group) = tree.group.take() {
             group.kill();
         }
     }
 
-    /// Ends the running attempt only, for a failure the agent reported, so a fallback agent may
-    /// still start on this Stop. Kills under the lock, as [`Stop::stop`] does, so the agent is
-    /// not reaped before its group is gone.
+    /// Ends only the running attempt, on a protocol result or failure, leaving fallback free
+    /// to start. Kills under the lock, as [`Stop::stop`] does, so the agent is not reaped before
+    /// its group is gone.
     pub(super) fn end_attempt(&self) {
         let mut tree = self.lock();
+        tree.input = None;
+        tree.cancel = None;
         if let Some(group) = tree.group.take() {
             group.kill();
         }
+    }
+
+    /// Queues one line for a duplex protocol without blocking its output reader.
+    pub(super) fn write(&self, line: String) -> Result<()> {
+        let tree = self.lock();
+        if tree.stopped {
+            return Ok(());
+        }
+        tree.input
+            .as_ref()
+            .ok_or_else(|| anyhow!("the agent's input is closed"))?
+            .try_send(Input { line, sent: None })
+            .map_err(|error| anyhow!("writing to the agent: {error}"))
+    }
+
+    pub(super) fn on_stop(&self, cancel: String) {
+        self.lock().cancel = Some(cancel);
     }
 
     /// True once the caller called [`Stop::stop`].
@@ -88,11 +125,17 @@ impl Stop {
     }
 }
 
+struct Input {
+    line: String,
+    sent: Option<mpsc::Sender<()>>,
+}
+
 /// What the threads around one agent tell [`launch`].
 enum Msg {
     Line(Stream, String),
     /// The agent was reaped; true when [`Stop::stop`] was called while it ran.
     Exit(io::Result<ExitStatus>, bool),
+    InputError(io::Error),
 }
 
 /// How long output that is still in the pipes may take to arrive after the agent is gone.
@@ -133,6 +176,7 @@ pub(super) fn agent_command(program: &Path, args: &[String]) -> Command {
 pub(super) fn launch(
     spawn: &Spawn,
     stop: &Stop,
+    opening: Option<String>,
     on_line: &mut dyn FnMut(Stream, String),
 ) -> Result<Outcome> {
     let Spawn {
@@ -148,7 +192,11 @@ pub(super) fn launch(
         // from wherever the editor or CLI was started.
         .env("PWD", root)
         .envs(env.iter().map(|(key, value)| (key, value)))
-        .stdin(Stdio::null())
+        .stdin(if opening.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // The agent starts in a group that Stop can kill as a whole: a process group of its own on
@@ -165,6 +213,12 @@ pub(super) fn launch(
         use std::os::windows::process::CommandExt;
         command.creation_flags(CREATE_SUSPENDED);
     }
+    // ponytail: eight queued replies bound a stalled agent's memory use; a full queue fails
+    // the attempt. Add flow control if an agent needs more concurrent client requests.
+    let (input, receiver) = opening
+        .as_ref()
+        .map(|_| mpsc::sync_channel::<Input>(8))
+        .unzip();
     let mut child = {
         // Spawning under the lock means a concurrent stop() either wins and nothing starts,
         // or finds the group registered and kills it.
@@ -183,6 +237,8 @@ pub(super) fn launch(
                 return Err(error).context("grouping the agent's processes");
             }
         }
+        tree.input = input;
+        tree.cancel = None;
         child
     };
     // Bounded, so a flood of output waits in the pipe instead of in front of the Exit message.
@@ -197,6 +253,20 @@ pub(super) fn launch(
         Stream::Stderr,
         tx.clone(),
     );
+    if let (Some(mut stdin), Some(receiver)) = (child.stdin.take(), receiver) {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            for Input { line, sent } in receiver {
+                if let Err(error) = writeln!(stdin, "{line}").and_then(|_| stdin.flush()) {
+                    let _ = tx.send(Msg::InputError(error));
+                    break;
+                }
+                if let Some(sent) = sent {
+                    let _ = sent.send(());
+                }
+            }
+        });
+    }
     let watcher = stop.clone();
     thread::spawn(move || {
         wait_for_exit(&mut child);
@@ -206,10 +276,16 @@ pub(super) fn launch(
             if let Some(group) = tree.group.take() {
                 group.kill();
             }
+            tree.input = None;
+            tree.cancel = None;
             tree.stopped
         };
         let _ = tx.send(Msg::Exit(child.wait(), stopped));
     });
+    let mut input_error = opening.and_then(|line| stop.write(line).err());
+    if input_error.is_some() {
+        stop.end_attempt();
+    }
     // The readers and the watcher own their threads: a helper that escaped the kill and still
     // holds a pipe cannot block this function, it only keeps one idle reader alive.
     let mut exit = None;
@@ -229,12 +305,21 @@ pub(super) fn launch(
         };
         match msg {
             Some(Msg::Line(stream, line)) => on_line(stream, line),
+            Some(Msg::InputError(error)) => {
+                input_error = Some(anyhow!(error).context("writing to the agent"));
+                stop.end_attempt();
+            }
             Some(Msg::Exit(status, stopped)) => {
                 exit = Some((status, stopped));
                 deadline = Some(Instant::now() + DRAIN);
             }
             None => break,
         }
+    }
+    if let Some(error) = input_error
+        && !stop.is_stopped()
+    {
+        return Err(error);
     }
     let (status, stopped) = exit.ok_or_else(|| anyhow!("lost track of {}", program.display()))?;
     let status = status.with_context(|| format!("waiting for {}", program.display()))?;
@@ -551,6 +636,36 @@ mod tests {
     use crate::agent::{FailureKind, OPENCODE_DEFAULT_MODEL, Protocol, Unavailable, drive};
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    #[test]
+    fn stop_sends_the_protocol_cancel_before_closing_input() {
+        let stop = Stop::default();
+        let (input, receive) = mpsc::sync_channel(1);
+        stop.lock().input = Some(input);
+        let cancel = r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}"#;
+        stop.on_stop(cancel.into());
+        let writer = thread::spawn(move || {
+            let input = receive.recv_timeout(Duration::from_secs(1)).unwrap();
+            input.sent.unwrap().send(()).unwrap();
+            input.line
+        });
+        stop.stop();
+        assert_eq!(writer.join().unwrap(), cancel);
+        assert!(stop.is_stopped());
+        assert!(stop.lock().input.is_none());
+    }
+
+    #[test]
+    fn existing_protocols_keep_stdin_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outcome = run_sh(
+            tmp.path(),
+            "if IFS= read -r line; then exit 1; else exit 0; fi",
+            &Stop::default(),
+            |_| {},
+        );
+        assert!(matches!(outcome, Outcome::Finished(status) if status.success()));
+    }
+
     /// Runs `launch` on a fake agent (`sh -c script`); fails instead of hanging when it does.
     fn run_sh(
         root: &Path,
@@ -568,7 +683,7 @@ mod tests {
                 root: &root,
                 env: &[],
             };
-            let result = launch(&spawn, &stop, &mut |_, line| on_line(&line));
+            let result = launch(&spawn, &stop, None, &mut |_, line| on_line(&line));
             let _ = tx.send(result);
         });
         rx.recv_timeout(Duration::from_secs(20))
@@ -777,7 +892,7 @@ mod windows_tests {
                 root: &root,
                 env: &[],
             };
-            let result = launch(&spawn, &stop, &mut |_, line| on_line(&line));
+            let result = launch(&spawn, &stop, None, &mut |_, line| on_line(&line));
             let _ = tx.send(result);
         });
         rx.recv_timeout(Duration::from_secs(60))
@@ -956,7 +1071,10 @@ mod windows_tests {
             env: &[],
         };
         let mut lines = Vec::new();
-        let outcome = launch(&spawn, &Stop::default(), &mut |_, line| lines.push(line)).unwrap();
+        let outcome = launch(&spawn, &Stop::default(), None, &mut |_, line| {
+            lines.push(line)
+        })
+        .unwrap();
         assert!(matches!(outcome, Outcome::Finished(status) if status.success()));
         assert_eq!(lines, ["first line", "second \"line\" 100%"]);
     }

@@ -54,7 +54,8 @@ impl Default for SkillsConfig {
 /// Which coding agent runs by default, optional command overrides and the model and effort
 /// each agent runs with. An override is the full command as a list; `{prompt}` is replaced with
 /// the prompt, which is appended when absent. An override is used as written: it ignores
-/// the selection.
+/// the selection. `acp` is the only way to run another ACP agent: its executable and literal
+/// arguments, which get the prompt over ACP instead of on the command line.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentConfig {
@@ -69,6 +70,10 @@ pub struct AgentConfig {
     pub gemini: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antigravity: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omp: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acp: Option<Vec<String>>,
     /// `[agent] fallback = ["codex", "opencode"]`: agents to try, in order, when the chosen one
     /// cannot run. Empty by default. Names VeeCut does not know are ignored (a typo must not
     /// break the config).
@@ -88,6 +93,8 @@ impl Default for AgentConfig {
             codex: None,
             gemini: None,
             antigravity: None,
+            omp: None,
+            acp: None,
             fallback: Vec::new(),
             selection: BTreeMap::new(),
         }
@@ -103,6 +110,8 @@ impl AgentConfig {
             AgentKind::Codex => self.codex.as_deref(),
             AgentKind::Gemini => self.gemini.as_deref(),
             AgentKind::Antigravity => self.antigravity.as_deref(),
+            AgentKind::OhMyPi => self.omp.as_deref(),
+            AgentKind::Acp => self.acp.as_deref(),
         }
     }
 
@@ -306,7 +315,13 @@ mod tests {
                 effort: None
             }
         );
-        for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::Gemini] {
+        for kind in [
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Gemini,
+            AgentKind::OhMyPi,
+            AgentKind::Acp,
+        ] {
             assert_eq!(config.agent_selection(kind), Selection::default());
         }
         assert_eq!(
@@ -428,6 +443,41 @@ mod tests {
         let old: Config = toml::from_str("[agent]\ndefault = \"claude\"\n").unwrap();
         assert!(old.agent.fallback.is_empty());
         assert!(old.agent.fallback_for(AgentKind::Claude).is_empty());
+    }
+
+    #[test]
+    fn omp_and_acp_commands_default_and_fallback_round_trip() {
+        let mut config: Config = toml::from_str(
+            "[agent]\ndefault = \"omp\"\nacp = [\"grok\", \"agent\", \"stdio\"]\nfallback = [\"oh-my-pi\", \"acp\", \"claude\"]\n",
+        )
+        .unwrap();
+        assert_eq!(config.default_agent(), AgentKind::OhMyPi);
+        assert_eq!(config.agent.command(AgentKind::OhMyPi), None);
+        assert_eq!(
+            config.agent.command(AgentKind::Acp),
+            Some(&["grok".to_string(), "agent".into(), "stdio".into()][..])
+        );
+        assert_eq!(
+            config.agent.fallback_for(AgentKind::Claude),
+            [AgentKind::OhMyPi, AgentKind::Acp]
+        );
+        config.agent.omp = Some(vec!["my-omp".into()]);
+        config.agent.default = AgentKind::Acp.name().into();
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("omp = [\"my-omp\"]") && text.contains("default = \"acp\""));
+        let loaded: Config = toml::from_str(&text).unwrap();
+        assert_eq!(loaded, config);
+        assert_eq!(loaded.default_agent(), AgentKind::Acp);
+        // Both names serialize the way config.toml spells them; the label also reads back.
+        assert_eq!(
+            serde_json::to_string(&AgentKind::OhMyPi).unwrap(),
+            "\"omp\""
+        );
+        assert_eq!(serde_json::to_string(&AgentKind::Acp).unwrap(), "\"acp\"");
+        assert_eq!(
+            serde_json::from_str::<AgentKind>("\"oh-my-pi\"").unwrap(),
+            AgentKind::OhMyPi
+        );
     }
 
     #[test]

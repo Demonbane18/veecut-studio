@@ -2,6 +2,7 @@
 //! the run's usage and reads the failures the CLI reports in its own events; [`Decoder`] holds
 //! what they share and ends every attempt the same way.
 
+mod acp;
 mod antigravity;
 mod claude;
 mod codex;
@@ -25,6 +26,7 @@ pub(super) enum Protocol {
     OpenCode,
     Claude,
     Antigravity,
+    Acp,
 }
 
 /// Turns an agent's output lines into [`Output`] and keeps the run's running usage.
@@ -57,6 +59,7 @@ enum State {
     OpenCode(opencode::State),
     Claude(claude::State),
     Antigravity(antigravity::State),
+    Acp(Box<acp::State>),
 }
 
 /// A failure the CLI reported in its own error events or fields, and whether it came from the
@@ -74,11 +77,48 @@ impl Decoder {
             Protocol::OpenCode => State::OpenCode(opencode::State::default()),
             Protocol::Claude => State::Claude(claude::State::default()),
             Protocol::Antigravity => State::Antigravity(antigravity::State::default()),
+            Protocol::Acp => State::Acp(Box::default()),
         };
         Decoder {
             common: Common::default(),
             state,
         }
+    }
+
+    pub(super) fn start_acp(
+        &mut self,
+        root: &std::path::Path,
+        veecut: &std::path::Path,
+        prompt: &str,
+    ) {
+        if let State::Acp(state) = &mut self.state {
+            state.start(root, veecut, prompt);
+        }
+    }
+
+    /// Only ACP opens stdin. Its first message is sent after the process is registered.
+    pub(super) fn opening(&mut self) -> Option<String> {
+        match &mut self.state {
+            State::Acp(state) if !state.outgoing.is_empty() => {
+                Some(state.outgoing.remove(0).to_string())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn flush(&mut self, stop: &Stop) -> Result<()> {
+        if let State::Acp(state) = &mut self.state {
+            if let Some(cancel) = state.cancel.take() {
+                stop.on_stop(cancel.to_string());
+            }
+            for message in state.outgoing.drain(..) {
+                stop.write(message.to_string())?;
+            }
+            if state.done {
+                stop.end_attempt();
+            }
+        }
+        Ok(())
     }
 
     /// Sends what `line` means: its answer or else the line as a log, then the running usage
@@ -91,6 +131,7 @@ impl Decoder {
             State::OpenCode(state) => state.decode(common, stream, line, emit),
             State::Claude(state) => state.decode(common, stream, line, emit),
             State::Antigravity(state) => state.decode(common, stream, line, emit),
+            State::Acp(state) => state.decode(common, stream, line, emit),
         }
     }
 
@@ -129,6 +170,16 @@ impl Decoder {
         // The caller's stop wins, then a failure that ended the attempt, then the exit status.
         if stop.is_stopped() {
             return Ok(Outcome::Stopped);
+        }
+        if let State::Acp(state) = &self.state {
+            state.refusal()?;
+            if let Some(reported) = self.common.failure.take() {
+                return Err(reported.error);
+            }
+            state.finish()?;
+            // ACP servers wait for another turn rather than exiting. The prompt response is
+            // the result; ending that server's process group must not turn success into a kill.
+            return Ok(Outcome::Finished(std::process::ExitStatus::default()));
         }
         if let State::OpenCode(opencode) = &mut self.state
             && let Some(failure) = opencode.take_failure()
@@ -263,6 +314,39 @@ mod tests {
     use crate::agent::{drive, process::Spawn};
     #[cfg(unix)]
     use std::path::Path;
+
+    #[test]
+    fn acp_refusals_win_over_later_errors_and_stop_still_wins() {
+        let decode = || {
+            let mut decoder = Decoder::new(Protocol::Acp);
+            decoder.start_acp(
+                std::path::Path::new("/workspace"),
+                std::path::Path::new("/bin/veecut"),
+                "edit",
+            );
+            for line in [
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#,
+                r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"tool","kind":"execute","rawInput":{"command":"rm -rf build"}},"options":[{"optionId":"no","kind":"reject_once"}]}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Permission denied"}}"#,
+            ] {
+                decoder.decode(Stream::Stdout, line.into(), &mut |_| {});
+            }
+            decoder
+        };
+        let done = || Ok(Outcome::Finished(std::process::ExitStatus::default()));
+        let error = decode()
+            .finish(done(), &Stop::default(), &mut |_| {})
+            .unwrap_err();
+        assert!(error.to_string().contains("rm -rf build"));
+        assert!(error.downcast_ref::<Unavailable>().is_none());
+        let stop = Stop::default();
+        stop.stop();
+        assert!(matches!(
+            decode().finish(done(), &stop, &mut |_| {}).unwrap(),
+            Outcome::Stopped
+        ));
+    }
 
     /// Decodes every line as stdout, in order.
     pub(super) fn decode_all(format: Protocol, lines: &[&str]) -> Vec<Output> {

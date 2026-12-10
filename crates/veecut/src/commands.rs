@@ -416,7 +416,8 @@ pub struct AgentArgs {
     /// What to ask the agent. Not needed with --models.
     #[arg(required_unless_present = "models")]
     pub prompt: Option<String>,
-    /// opencode (default), claude, codex, antigravity or gemini.
+    /// opencode (default), claude, codex, antigravity, gemini, omp, or acp for another ACP agent
+    /// set in config.toml.
     #[arg(long = "with")]
     #[serde(rename = "with")]
     pub with: Option<String>,
@@ -2478,16 +2479,28 @@ fn usage_line(usage: Option<&agent::Usage>, seconds: f64) -> String {
 
 fn usage_json(usage: Option<&agent::Usage>, seconds: f64) -> Value {
     match usage {
-        Some(u) => json!({
-            "seconds": seconds,
-            "input_tokens": u.input_tokens,
-            "output_tokens": u.output_tokens,
-            "cached_tokens": u.cached_tokens,
-            "total_tokens": u.total_tokens(),
-            "cost_usd": u.cost_usd,
-            "free_plan_quota": u.free_plan_quota,
-            "turns": u.turns,
-        }),
+        Some(u) => {
+            // ACP reports context occupancy, not billed tokens; zero counts beside it are unknown.
+            let counted = u.context_tokens.is_none() || u.total_tokens() > 0;
+            let count = |tokens: u64| counted.then_some(tokens);
+            let mut value = json!({
+                "seconds": seconds,
+                "input_tokens": count(u.input_tokens),
+                "output_tokens": count(u.output_tokens),
+                "cached_tokens": count(u.cached_tokens),
+                "total_tokens": count(u.total_tokens()),
+                "cost_usd": u.cost_usd,
+                "free_plan_quota": u.free_plan_quota,
+                "turns": u.turns,
+            });
+            if let Some(tokens) = u.context_tokens {
+                value["context_tokens"] = tokens.into();
+            }
+            if let Some(size) = u.context_capacity {
+                value["context_capacity"] = size.into();
+            }
+            value
+        }
         None => json!({ "seconds": seconds }),
     }
 }
@@ -2597,6 +2610,9 @@ fn describe_models(
     problem: Option<&str>,
 ) -> String {
     let mut text = format!("{} ({})\n  models:\n", kind.label(), kind.name());
+    if models.is_empty() {
+        text.push_str("    none built in\n");
+    }
     for model in models {
         let _ = writeln!(text, "    {}  {}", model.id, model.note);
     }
@@ -3142,12 +3158,56 @@ pub(crate) mod tests {
             Some("offline"),
         );
         assert!(gemini.contains("efforts: none") && gemini.contains("built-in list only: offline"));
+        let omp = describe_models(
+            AgentKind::OhMyPi,
+            &agent::known_models(AgentKind::OhMyPi),
+            &agent::efforts(AgentKind::OhMyPi, None),
+            None,
+        );
+        assert!(
+            omp.starts_with("oh-my-pi (omp)\n  models:\n    none built in\n  efforts:\n"),
+            "{omp}"
+        );
     }
 
     #[test]
     fn usage_line_without_report_is_only_the_time() {
         assert_eq!(usage_line(None, 41.6), "42 s");
         assert_eq!(usage_json(None, 2.0), json!({ "seconds": 2.0 }));
+    }
+
+    #[test]
+    fn usage_json_keeps_counts_and_marks_context_only_reports_as_uncounted() {
+        let counted = agent::Usage {
+            input_tokens: 10,
+            output_tokens: 5,
+            cached_tokens: 50,
+            cost_usd: Some(0.0),
+            turns: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(
+            usage_json(Some(&counted), 3.0),
+            json!({
+                "seconds": 3.0, "input_tokens": 10, "output_tokens": 5, "cached_tokens": 50,
+                "total_tokens": 65, "cost_usd": 0.0, "free_plan_quota": false, "turns": 1,
+            })
+        );
+        let context = agent::Usage {
+            context_tokens: Some(53_000),
+            context_capacity: Some(200_000),
+            cost_usd: Some(0.045),
+            ..Default::default()
+        };
+        assert_eq!(
+            usage_json(Some(&context), 3.0),
+            json!({
+                "seconds": 3.0, "input_tokens": null, "output_tokens": null,
+                "cached_tokens": null, "total_tokens": null, "cost_usd": 0.045,
+                "free_plan_quota": false, "turns": null,
+                "context_tokens": 53_000, "context_capacity": 200_000,
+            })
+        );
     }
 
     #[test]

@@ -106,6 +106,16 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
         status.command_override = true;
         return status;
     }
+    if kind.program().is_empty() {
+        // An agent with no built-in program runs only a configured command.
+        let mut status = AgentStatus::new(kind, Readiness::CheckFailed, "No command configured.");
+        status.fix = Some(format!(
+            "Add your agent's command to {}, for example:\n{}",
+            Config::path().display(),
+            kind.install_hint()
+        ));
+        return status;
+    }
     let Some(program) = find_program(kind.program()) else {
         let mut status = AgentStatus::new(kind, Readiness::NotInstalled, "Not installed.");
         status.fix = Some(kind.install_hint().into());
@@ -237,7 +247,7 @@ pub(super) fn check_command(
         root,
         env: &[],
     };
-    let result = launch(&spawn, &stop, &mut |stream, line| {
+    let result = launch(&spawn, &stop, None, &mut |stream, line| {
         if output.stdout.len() + output.stderr.len() + line.len() + 1 > max_output {
             too_large = true;
             stop.stop();
@@ -354,6 +364,31 @@ mod tests {
         let status = detect_kind(AgentKind::Claude, Ok(&config));
         assert_eq!(status.readiness, Readiness::NotInstalled);
         assert!(!status.can_run());
+    }
+
+    #[test]
+    fn an_acp_agent_needs_a_configured_command() {
+        let mut config = Config::default();
+        let status = detect_kind(AgentKind::Acp, Ok(&config));
+        assert_eq!(status.readiness, Readiness::CheckFailed);
+        assert!(!status.can_run() && !status.command_override);
+        let fix = status.fix.unwrap();
+        let snippet = "[agent]\nacp = [\"grok\", \"agent\", \"stdio\"]";
+        assert!(
+            fix.ends_with(&format!(", for example:\n{snippet}")),
+            "{fix}"
+        );
+        // The example pastes into config.toml as is.
+        let pasted: Config = toml::from_str(snippet).unwrap();
+        assert_eq!(
+            pasted.agent.command(AgentKind::Acp),
+            Some(&["grok".to_string(), "agent".into(), "stdio".into()][..])
+        );
+        let file = tempfile::NamedTempFile::new().unwrap();
+        config.agent.acp = Some(vec![file.path().to_string_lossy().into_owned()]);
+        let status = detect_kind(AgentKind::Acp, Ok(&config));
+        assert_eq!(status.readiness, Readiness::Unverified);
+        assert!(status.command_override && status.can_run());
     }
 
     #[cfg(unix)]

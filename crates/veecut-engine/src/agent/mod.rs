@@ -1,12 +1,14 @@
 //! Runs a coding agent headless inside a workspace. Agent specs own command and readiness
 //! policy; protocol states turn wire events into the shared output and run outcome.
 
+mod acp;
 mod antigravity;
 mod claude;
 mod codex;
 mod decode;
 mod gemini;
 mod models;
+mod oh_my_pi;
 mod opencode;
 mod process;
 mod prompt;
@@ -45,6 +47,9 @@ pub enum AgentKind {
     Codex,
     Antigravity,
     Gemini,
+    #[serde(rename = "omp", alias = "oh-my-pi")]
+    OhMyPi,
+    Acp,
 }
 
 /// Stands for the prompt in agent commands, including overrides in config.toml.
@@ -122,6 +127,12 @@ pub struct Usage {
     /// cannot be read).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_request_input_tokens: Option<u64>,
+    /// Current context occupancy, not cumulative billed tokens (ACP's `usage_update.used`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    /// Context window capacity when the agent reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_capacity: Option<u64>,
 }
 
 impl Usage {
@@ -151,6 +162,14 @@ impl Usage {
                 }
             ));
         }
+        if tokens == 0
+            && let Some(used) = self.context_tokens
+        {
+            parts.push(match self.context_capacity {
+                Some(size) => format!("context {used}/{size} tokens"),
+                None => format!("{used} context tokens"),
+            });
+        }
         match self.cost_usd {
             Some(cost) if cost <= 0.0 => parts.push("free".into()),
             Some(cost) if cost < 0.01 => parts.push(format!("${cost:.3}")),
@@ -168,10 +187,10 @@ impl Usage {
     /// different kinds (Claude's is an API-equivalent estimate); the first request and the quota
     /// note are `later`'s, the agent that went on with the work.
     fn plus(&self, later: &Usage) -> Usage {
-        if self.total_tokens() == 0 {
+        if self.total_tokens() == 0 && self.context_tokens.is_none() {
             return later.clone();
         }
-        if later.total_tokens() == 0 {
+        if later.total_tokens() == 0 && later.context_tokens.is_none() {
             return self.clone();
         }
         Usage {
@@ -185,17 +204,21 @@ impl Usage {
                 (a, b) => a.or(b),
             },
             first_request_input_tokens: later.first_request_input_tokens,
+            context_tokens: later.context_tokens,
+            context_capacity: later.context_capacity,
         }
     }
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 5] = [
+    pub const ALL: [AgentKind; 7] = [
         AgentKind::OpenCode,
         AgentKind::Claude,
         AgentKind::Codex,
         AgentKind::Antigravity,
         AgentKind::Gemini,
+        AgentKind::OhMyPi,
+        AgentKind::Acp,
     ];
 
     fn spec(self) -> &'static spec::Spec {
@@ -205,6 +228,8 @@ impl AgentKind {
             Self::Codex => &codex::SPEC,
             Self::Antigravity => &antigravity::SPEC,
             Self::Gemini => &gemini::SPEC,
+            Self::OhMyPi => &oh_my_pi::SPEC,
+            Self::Acp => &acp::SPEC,
         }
     }
 
@@ -224,7 +249,9 @@ impl AgentKind {
             .strip_suffix("-code")
             .or_else(|| s.strip_suffix("-cli"))
             .unwrap_or(&s);
-        Self::ALL.into_iter().find(|k| k.name() == s)
+        Self::ALL
+            .into_iter()
+            .find(|k| k.name() == s || k.label().to_ascii_lowercase().replace([' ', '_'], "-") == s)
     }
 
     fn program(self) -> &'static str {
@@ -256,7 +283,7 @@ impl AgentKind {
         self.spec().check_covers
     }
 
-    /// The headless command for `selection`; `{prompt}` marks the prompt.
+    /// The headless command for `selection`; ACP sends its prompt separately on stdin.
     fn default_command(self, selection: &Selection) -> Vec<String> {
         (self.spec().argv)(selection)
     }
@@ -269,7 +296,7 @@ impl AgentKind {
 
 /// Whether answer events are successive chunks instead of complete replies.
 pub fn streams_answer(kind: AgentKind, custom_command: bool) -> bool {
-    !custom_command && kind.spec().streams_answer
+    (!custom_command || kind.spec().protocol == Protocol::Acp) && kind.spec().streams_answer
 }
 
 impl fmt::Display for AgentKind {
@@ -343,6 +370,18 @@ impl Unavailable {
         let label = agent.label();
         let mut message = match kind {
             FailureKind::NotInstalled => return Self::not_installed(agent, agent.program()),
+            FailureKind::SignedOut if agent.spec().protocol == Protocol::Acp => {
+                if agent == AgentKind::Acp {
+                    format!(
+                        "{label} is not signed in. Sign in with the CLI configured in [agent].acp, then try again."
+                    )
+                } else {
+                    format!(
+                        "{label} is not signed in, or its saved sign-in was rejected. Run `{}`.",
+                        agent.sign_in_command()
+                    )
+                }
+            }
             FailureKind::SignedOut => format!(
                 "{label} is not signed in, or its saved sign-in was rejected. Run `veecut connect {} --login`.",
                 agent.name()
@@ -385,15 +424,21 @@ fn capped(mut text: String) -> String {
     text
 }
 
-/// The command for a run: the user's override as written (the selection is ignored and stdout
-/// is the reply), else the default command for `selection`. `{prompt}` is replaced with
-/// `prompt`, which is appended when absent.
+/// The command for a run: a configured override ignores `selection`, else use the default.
+/// ACP commands run as written and receive their prompt over the protocol. Other overrides
+/// use plain output, replacing `{prompt}` or appending the prompt when the marker is absent.
 fn build_command(
     kind: AgentKind,
     custom: Option<&[String]>,
     selection: &Selection,
     prompt: &str,
 ) -> (Vec<String>, Protocol) {
+    if kind.spec().protocol == Protocol::Acp {
+        return (
+            custom.map_or_else(|| kind.default_command(selection), <[String]>::to_vec),
+            Protocol::Acp,
+        );
+    }
     let (mut argv, format) = match custom {
         Some(command) => (command.to_vec(), Protocol::Plain),
         None => (kind.default_command(selection), kind.spec().protocol),
@@ -410,9 +455,9 @@ fn build_command(
 pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN";
 
 /// Runs the agent with `prompt` in the workspace root, with the model and effort in
-/// `selection`. Assistant replies and raw logs stay separate; custom commands keep plain stdout
-/// as the reply without assuming a JSON format. [`Output::Usage`] reports tokens and cost as the
-/// agent gives them. Blocks until exit or Stop; call from a worker thread in a UI.
+/// `selection`. Assistant replies and raw logs stay separate. ACP keeps its wire format even
+/// with a custom command; other custom commands use plain stdout as the reply. [`Output::Usage`]
+/// reports the agent's usage and cost. Blocks until the turn ends, exit or Stop; use a UI worker.
 ///
 /// Default commands limit unrelated context where supported by their agent's spec and leave
 /// sign-in untouched. A custom command gets none of that and runs as written. Per-run
@@ -441,6 +486,14 @@ pub fn run(
     }
     let config = Config::load()?;
     let custom = config.agent.command(kind).filter(|cmd| !cmd.is_empty());
+    if kind.program().is_empty() && custom.is_none() {
+        anyhow::bail!(
+            "{} is not set up. Add this to {}:\n{}",
+            kind.label(),
+            Config::path().display(),
+            kind.install_hint()
+        );
+    }
     let (mut argv, format) = build_command(kind, custom, selection, prompt);
     let name = agent_program(&config, kind);
     let program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
@@ -458,19 +511,25 @@ pub fn run(
             .or(kind.default_model()),
     };
     let env = run_env(kind, custom.is_some(), &ws.root);
-    drive(
-        &Spawn {
-            program: &program,
-            args: &argv[1..],
-            root: &ws.root,
-            env: &env,
-        },
-        stop,
-        format,
-        model,
-        Some(kind),
-        on_output,
-    )
+    let spawn = Spawn {
+        program: &program,
+        args: &argv[1..],
+        root: &ws.root,
+        env: &env,
+    };
+    if format == Protocol::Acp {
+        let veecut = find_program("veecut")
+            .context("VeeCut's MCP server is missing. Put the veecut program on PATH.")?;
+        let root = std::path::absolute(&ws.root)?;
+        let veecut = std::path::absolute(veecut)?;
+        let mut decoder = Decoder::new(format);
+        decoder.common.agent = Some(kind);
+        decoder.common.model = model.map(str::to_owned);
+        decoder.start_acp(&root, &veecut, prompt);
+        drive_decoder(&spawn, stop, decoder, on_output)
+    } else {
+        drive(&spawn, stop, format, model, Some(kind), on_output)
+    }
 }
 
 /// The environment [`run`] adds for an agent: a default command's lean context (see
@@ -521,7 +580,14 @@ pub fn run_with_fallback(
     on_output: &mut dyn FnMut(Output),
 ) -> Result<Outcome> {
     let config = Config::load()?;
-    let installed = |agent| find_program(agent_program(&config, agent)).is_some();
+    let installed = |agent: AgentKind| {
+        (!agent.program().is_empty()
+            || config
+                .agent
+                .command(agent)
+                .is_some_and(|command| !command.is_empty()))
+            && find_program(agent_program(&config, agent)).is_some()
+    };
     fallback_loop(
         ws,
         kind,
@@ -732,6 +798,13 @@ fn project_changed(failure: Unavailable) -> Unavailable {
 /// know how that command signs in) or when stdin is not a terminal. Never installs anything.
 /// Finds and starts the CLI the way [`run`] does, npm shims included.
 pub fn sign_in(kind: AgentKind) -> Result<ExitStatus> {
+    if kind.sign_in_command().is_empty() {
+        anyhow::bail!(
+            "{} has no built-in sign-in command. Configure its ACP command in {}, then sign in with that CLI's own command.",
+            kind.label(),
+            Config::path().display()
+        );
+    }
     if Config::load()?
         .agent
         .command(kind)
@@ -775,16 +848,281 @@ fn drive(
     let mut decoder = Decoder::new(protocol);
     decoder.common.model = model.map(str::to_owned);
     decoder.common.agent = agent;
-    let outcome = launch(spawn, stop, &mut |stream, line| {
+    drive_decoder(spawn, stop, decoder, on_output)
+}
+
+fn drive_decoder(
+    spawn: &Spawn,
+    stop: &Stop,
+    mut decoder: Decoder,
+    on_output: &mut dyn FnMut(Output),
+) -> Result<Outcome> {
+    let opening = decoder.opening();
+    let mut write_error = None;
+    let outcome = launch(spawn, stop, opening, &mut |stream, line| {
         decoder.line(stream, line, stop, on_output);
+        if write_error.is_none()
+            && let Err(error) = decoder.flush(stop)
+        {
+            write_error = Some(error);
+            stop.end_attempt();
+        }
     });
-    decoder.finish(outcome, stop, on_output)
+    decoder.finish(write_error.map_or(outcome, Err), stop, on_output)
+}
+
+#[cfg(all(test, unix))]
+mod acp_process_tests {
+    use super::*;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn run_sends_acp_requests_and_permission_replies() {
+        const CHILD: &str = "VEECUT_ACP_RUN_TEST";
+        if std::env::var_os(CHILD).is_some() {
+            let ws = Workspace {
+                root: crate::config::home().join("workspace"),
+            };
+            for kind in [AgentKind::Acp, AgentKind::OhMyPi] {
+                let stop = Stop::default();
+                let timeout = stop.clone();
+                let (finished, wait) = mpsc::channel();
+                std::thread::spawn(move || {
+                    if wait.recv_timeout(Duration::from_secs(5)).is_err() {
+                        timeout.stop();
+                    }
+                });
+                let mut output = Vec::new();
+                let result = run(
+                    &ws,
+                    kind,
+                    "make captions bigger\nkeep the words",
+                    &Selection::default(),
+                    &stop,
+                    &mut |event| output.push(event),
+                );
+                let _ = finished.send(());
+                assert!(matches!(result.unwrap(), Outcome::Finished(status) if status.success()));
+                let answer: String = output
+                    .iter()
+                    .filter_map(|event| match event {
+                        Output::Answer(text) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(answer, "Captions enlarged.");
+            }
+            let mut config = Config::load().unwrap();
+            config.agent.acp = None;
+            config.agent.omp = Some(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                r#"IFS= read -r line; printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}'"#.into(),
+            ]);
+            std::fs::write(Config::path(), toml::to_string(&config).unwrap()).unwrap();
+            let setup = run(
+                &ws,
+                AgentKind::Acp,
+                "unused",
+                &Selection::default(),
+                &Stop::default(),
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert!(setup.to_string().contains("not set up"));
+            assert!(setup.to_string().contains("[agent]\nacp ="));
+            let mut output = Vec::new();
+            let error = run_with_fallback(
+                &ws,
+                AgentKind::OhMyPi,
+                "unused",
+                &Selection::default(),
+                &[AgentKind::Acp],
+                &Stop::default(),
+                &mut |event| output.push(event),
+            )
+            .unwrap_err();
+            let failure = error.downcast_ref::<Unavailable>().unwrap();
+            assert_eq!(
+                (failure.agent, failure.kind),
+                (AgentKind::OhMyPi, FailureKind::SignedOut)
+            );
+            assert!(
+                !output
+                    .iter()
+                    .any(|event| matches!(event, Output::Switched { .. }))
+            );
+            assert!(error.to_string().contains("omp login"));
+            config.agent.acp = Some(vec![
+                ws.root
+                    .join("missing-acp-program")
+                    .to_string_lossy()
+                    .into_owned(),
+            ]);
+            std::fs::write(Config::path(), toml::to_string(&config).unwrap()).unwrap();
+            let error = run(
+                &ws,
+                AgentKind::Acp,
+                "unused",
+                &Selection::default(),
+                &Stop::default(),
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<Unavailable>().unwrap().kind,
+                FailureKind::NotInstalled
+            );
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        // Discovery only: the fake ACP server records this command, but never starts MCP.
+        std::fs::write(bin.join("veecut"), "#!/bin/sh\nexit 0\n").unwrap();
+        let script = r#"
+set -eu
+IFS= read -r line
+printf '%s\n' "$line" >> client.jsonl
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+IFS= read -r line
+printf '%s\n' "$line" >> client.jsonl
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"fake-session"}}'
+IFS= read -r line
+printf '%s\n' "$line" >> client.jsonl
+printf '%s\n' '{"jsonrpc":"2.0","id":"permission-1","method":"session/request_permission","params":{"sessionId":"fake-session","toolCall":{"toolCallId":"tool-1","title":"Run veecut ops","kind":"execute","rawInput":{"command":"veecut ops talk"}},"options":[{"optionId":"once","name":"Allow once","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]}}'
+IFS= read -r line
+printf '%s\n' "$line" >> client.jsonl
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Captions "}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"enlarged."}}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+IFS= read -r line
+"#;
+        let command = vec!["/bin/sh".into(), "-c".into(), script.into()];
+        let mut config = Config::default();
+        config.agent.acp = Some(command.clone());
+        config.agent.omp = Some(command);
+        std::fs::write(
+            tmp.path().join("config.toml"),
+            toml::to_string(&config).unwrap(),
+        )
+        .unwrap();
+        let mut path = vec![bin];
+        path.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent::acp_process_tests::run_sends_acp_requests_and_permission_replies",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("VEECUT_HOME", tmp.path())
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(root.join("client.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 8);
+        for run in lines.as_chunks::<4>().0 {
+            assert_eq!(run[0]["id"], 1);
+            assert_eq!(run[0]["method"], "initialize");
+            assert_eq!(
+                run[0]["params"]["clientCapabilities"],
+                serde_json::json!({})
+            );
+            assert_eq!(run[1]["id"], 2);
+            assert_eq!(run[1]["params"]["cwd"], root.to_str().unwrap());
+            let server = &run[1]["params"]["mcpServers"][0];
+            assert_eq!(server["name"], "veecut");
+            assert!(Path::new(server["command"].as_str().unwrap()).is_absolute());
+            assert_eq!(server["args"], serde_json::json!(["mcp"]));
+            assert_eq!(server["env"], serde_json::json!([]));
+            assert_eq!(run[2]["id"], 3);
+            assert_eq!(
+                run[2]["params"]["prompt"][0]["text"],
+                "make captions bigger\nkeep the words"
+            );
+            assert_eq!(run[3]["id"], "permission-1");
+            assert_eq!(
+                run[3]["result"]["outcome"],
+                serde_json::json!({"outcome":"selected","optionId":"once"})
+            );
+        }
+    }
 }
 
 #[cfg(test)]
 mod output_tests {
     use super::*;
     use anyhow::anyhow;
+
+    #[test]
+    fn acp_names_and_streaming_commands_round_trip() {
+        for (kind, name, alias) in [
+            (AgentKind::OhMyPi, "omp", "oh-my-pi"),
+            (AgentKind::Acp, "acp", "Other agent (ACP)"),
+        ] {
+            assert_eq!(AgentKind::from_name(name), Some(kind));
+            assert_eq!(AgentKind::from_name(alias), Some(kind));
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, format!("\"{name}\""));
+            assert_eq!(serde_json::from_str::<AgentKind>(&json).unwrap(), kind);
+            assert!(streams_answer(kind, false));
+            assert!(streams_answer(kind, true));
+            let custom = ["server".into(), "--flag".into()];
+            let (command, protocol) = build_command(
+                kind,
+                Some(&custom),
+                &Selection::default(),
+                "never an argument",
+            );
+            assert_eq!(command, custom);
+            assert_eq!(protocol, Protocol::Acp);
+        }
+        assert_eq!(
+            serde_json::from_str::<AgentKind>("\"oh-my-pi\"").unwrap(),
+            AgentKind::OhMyPi
+        );
+    }
+
+    #[test]
+    fn context_usage_is_not_billed_token_usage() {
+        let context = Usage {
+            context_tokens: Some(53_000),
+            context_capacity: Some(200_000),
+            cost_usd: Some(0.045),
+            ..Usage::default()
+        };
+        assert_eq!(context.total_tokens(), 0);
+        assert_eq!(
+            context.summary(1.0),
+            "1 s, context 53000/200000 tokens, $0.04"
+        );
+        let later = Usage {
+            input_tokens: 200,
+            ..Usage::default()
+        };
+        assert_eq!(context.plus(&later).total_tokens(), 200);
+        assert_eq!(context.plus(&later).cost_usd, None);
+        assert_eq!(later.plus(&context).context_tokens, Some(53_000));
+        assert_eq!(later.plus(&context).total_tokens(), 200);
+    }
 
     #[test]
     fn usage_summary_reads_like_a_receipt() {
@@ -1219,20 +1557,27 @@ mod output_tests {
             for value in [
                 spec.name,
                 spec.label,
-                spec.program,
                 (spec.install_hint)(),
-                spec.sign_in,
                 spec.check_covers,
             ] {
                 assert!(!value.trim().is_empty(), "{kind:?}");
             }
             let command = (spec.argv)(&Selection::default());
-            assert_eq!(command.first().map(String::as_str), Some(spec.program));
+            if kind == AgentKind::Acp {
+                assert!(command.is_empty());
+            } else {
+                assert!(!spec.program.is_empty());
+                assert!(!spec.sign_in.is_empty());
+                assert_eq!(command.first().map(String::as_str), Some(spec.program));
+            }
             assert_eq!(
                 command.iter().filter(|arg| arg.as_str() == PROMPT).count(),
-                1
+                usize::from(spec.protocol != Protocol::Acp)
             );
-            assert!(!spec.models.is_empty(), "{kind:?}");
+            assert!(
+                spec.protocol == Protocol::Acp || !spec.models.is_empty(),
+                "{kind:?}"
+            );
             let mut models = std::collections::HashSet::new();
             for &(id, _) in spec.models {
                 assert!(!id.is_empty() && models.insert(id), "{kind:?}: {id}");
@@ -1249,6 +1594,9 @@ mod output_tests {
     #[test]
     fn sign_in_commands_start_with_the_program_veecut_looks_up() {
         for kind in AgentKind::ALL {
+            if kind == AgentKind::Acp {
+                continue;
+            }
             let program = kind.sign_in_command().split_whitespace().next();
             assert_eq!(program, Some(kind.program()), "{kind:?}");
         }

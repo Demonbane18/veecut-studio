@@ -1258,6 +1258,12 @@ impl Ctx {
                     page.face
                 );
             }
+            if report.hidden > 0 {
+                let _ = writeln!(
+                    text,
+                    "Hidden pages have no clear band at a readable size: every place would cover a face or other on-screen text. Reframe the shot, make the captions smaller, or move the text that is in the way."
+                );
+            }
         }
         let _ = write!(
             text,

@@ -230,6 +230,24 @@ impl Studio {
             ctx.request_repaint();
         });
     }
+
+    /// Collects the export worker's result.
+    pub(super) fn poll_export(&mut self) {
+        if let Some(rx) = &self.export.rx {
+            if let Ok(result) = rx.try_recv() {
+                self.export.running = false;
+                match &result {
+                    Ok(_) => self.post_status(StatusKind::Success, "Video exported."),
+                    Err(_) if self.export.cancel.load(Ordering::Relaxed) => {
+                        self.post_status(StatusKind::Status, "Export cancelled.");
+                    }
+                    Err(error) => self.notice(format!("Export failed: {error}")),
+                }
+                self.export.result = Some(result);
+                self.export.rx = None;
+            }
+        }
+    }
 }
 
 fn reveal(path: &Path) -> Result<()> {

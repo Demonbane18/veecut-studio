@@ -663,66 +663,8 @@ impl Studio {
                 );
             }
         }
-        let auto = self.auto.as_mut().map(|auto| {
-            let mut done = None;
-            while let Ok(message) = auto.rx.try_recv() {
-                match message {
-                    AutoMessage::Progress(line) => auto.last = line,
-                    AutoMessage::Done(result) => done = Some(result),
-                }
-            }
-            done
-        });
-        if let Some(Some(result)) = auto {
-            self.auto = None;
-            self.refresh_projects();
-            match result {
-                Ok(report) => {
-                    let mut error = None;
-                    if let Some(dir) = report.projects.first() {
-                        let result = self.open_project(dir.clone()).and_then(|_| {
-                            if let Some(doc) = &mut self.document {
-                                doc.add_reviews(&report.review)?;
-                            }
-                            self.save()
-                        });
-                        if let Err(failure) = result {
-                            error = Some(format!(
-                                "Could not open the draft or save its review notes: {failure:#}"
-                            ));
-                        }
-                    }
-                    if let Some(error) = error {
-                        self.notice(error);
-                    } else if !report.review.is_empty() {
-                        self.post_status(
-                            StatusKind::Warning,
-                            "Draft ready. Check Needs review in the Inspector.",
-                        );
-                    } else {
-                        self.post_status(StatusKind::Success, "Draft ready.");
-                    }
-                }
-                Err(error) => self.notice(format!("Auto-edit failed: {error}")),
-            }
-        }
-        if self.auto.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(200));
-        }
-        if let Some(rx) = &self.export.rx {
-            if let Ok(result) = rx.try_recv() {
-                self.export.running = false;
-                match &result {
-                    Ok(_) => self.post_status(StatusKind::Success, "Video exported."),
-                    Err(_) if self.export.cancel.load(Ordering::Relaxed) => {
-                        self.post_status(StatusKind::Status, "Export cancelled.");
-                    }
-                    Err(error) => self.notice(format!("Export failed: {error}")),
-                }
-                self.export.result = Some(result);
-                self.export.rx = None;
-            }
-        }
+        self.poll_auto_edit(ctx);
+        self.poll_export();
         ctx.request_repaint_after(Duration::from_millis(if self.playback.playing {
             16
         } else {

@@ -512,7 +512,12 @@ impl Studio {
                 !cancel.load(Ordering::Relaxed)
             })
             .map_err(|error| format!("{error:#}"));
-            let _ = tx.send(result.as_ref().map(|report| report.path.clone()).map_err(String::clone));
+            let _ = tx.send(
+                result
+                    .as_ref()
+                    .map(|report| report.path.clone())
+                    .map_err(String::clone),
+            );
             ctx.request_repaint();
             if let Ok(report) = result {
                 // Export measured the sound already; the check decodes only the picture.

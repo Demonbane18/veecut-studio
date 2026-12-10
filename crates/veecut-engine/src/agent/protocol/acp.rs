@@ -450,16 +450,17 @@ impl State {
 
 impl Tool {
     /// Takes the fields `update` sets, and says whether any changed. A missing or null field
-    /// keeps its value, as in ACP's updates; omp's permission requests leave out the name its
-    /// tool call gave.
+    /// keeps its value, as in ACP's updates. omp's tool calls carry no name at all, and its
+    /// permission requests (only for `bash`, `edit`, `delete` and `move`) give it as `toolName`.
     fn merge(&mut self, update: &Value) -> bool {
         let mut changed = false;
-        for (field, key) in [
-            (&mut self.name, "name"),
-            (&mut self.kind, "kind"),
-            (&mut self.status, "status"),
+        let name = update["name"].as_str().or(update["toolName"].as_str());
+        for (field, value) in [
+            (&mut self.name, name),
+            (&mut self.kind, update["kind"].as_str()),
+            (&mut self.status, update["status"].as_str()),
         ] {
-            if let Some(value) = update[key].as_str()
+            if let Some(value) = value
                 && field.as_deref() != Some(value)
             {
                 *field = Some(value.to_owned());
@@ -474,12 +475,15 @@ impl Tool {
         changed
     }
 
-    /// The VeeCut MCP tool this call runs, by its structured name: `mcp__veecut_<tool>` (omp),
-    /// `mcp__veecut__<tool>`, or omp's `write` to the device `xd://mcp__veecut_<tool>`.
+    /// The VeeCut MCP tool this call runs: by its name, `mcp__veecut_<tool>` or
+    /// `mcp__veecut__<tool>`, or as a write to omp's device `xd://mcp__veecut_<tool>`. omp
+    /// sends a device write without a name, as kind `execute` with the device as its path.
     fn veecut_tool(&self) -> Option<&str> {
-        match self.name.as_deref()? {
-            "write" => veecut_mcp(self.input["path"].as_str()?.strip_prefix("xd://")?),
-            name => veecut_mcp(name),
+        let device = || veecut_mcp(self.input["path"].as_str()?.strip_prefix("xd://")?);
+        match (self.name.as_deref(), self.kind.as_deref()) {
+            (Some("write"), _) | (None, Some("execute")) => device(),
+            (Some(name), _) => veecut_mcp(name),
+            (None, _) => None,
         }
     }
 
@@ -984,7 +988,8 @@ mod tests {
         for call in [
             json!({"name": "bash", "kind": "execute", "rawInput": {"command": "veecut render --project edit"}}),
             json!({"name": "mcp__veecut_render", "kind": "other", "rawInput": {"project": "edit"}}),
-            json!({"name": "write", "kind": "execute", "rawInput": {"path": "xd://mcp__veecut_render", "content": "{\"project\":\"edit\"}"}}),
+            // omp's device write, as omp 18.8.3 sends it: no name, kind `execute`.
+            json!({"kind": "execute", "rawInput": {"path": "xd://mcp__veecut_render", "content": "{\"project\":\"edit\"}"}}),
         ] {
             let mut run = Run::open();
             let mut start = call.clone();
@@ -997,6 +1002,23 @@ mod tests {
             assert_eq!(rendering(&run.out), [true, false], "{call}");
             assert_eq!(steps(&run.out)[0].1, StepKind::Render, "{call}");
         }
+    }
+
+    #[test]
+    fn omps_device_write_reads_as_the_veecut_edit_it_makes() {
+        let mut run = Run::open();
+        // From a real omp 18.8.3 run: the call has no name, and its result is VeeCut's receipt.
+        let call = json!({"sessionUpdate": "tool_call", "toolCallId": "o1", "title": "Setting caption size 0.05625", "kind": "execute", "status": "pending", "rawInput": {"path": "xd://mcp__veecut_ops", "content": "{\"project\":\"acp\",\"ops\":\"{\\\"op\\\":\\\"set\\\",\\\"path\\\":\\\"/captions/size\\\",\\\"value\\\":0.05625}\"}"}});
+        run.send(update(call));
+        let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "o1", "status": "completed", "rawOutput": {"content": [{"type": "text", "text": "- set /captions/size = 0.05625\nCaptions requested at 0.250: 16 pages."}]}});
+        run.send(update(done));
+        assert_eq!(
+            steps(&run.out),
+            [
+                ("o1", StepKind::Edit, "Running veecut ops", None),
+                ("o1", StepKind::Edit, "Ran veecut ops, 1 change", Some(true)),
+            ]
+        );
     }
 
     #[test]
@@ -1086,20 +1108,22 @@ mod tests {
     #[test]
     fn veecut_tools_commands_and_reads_are_allowed_once() {
         let mut run = Run::open();
-        // omp names the tool in its tool call and leaves the name out of the permission request.
+        // An agent may name the tool in its tool call and leave the name out of the permission
+        // request.
         let call = json!({"sessionUpdate": "tool_call", "toolCallId": "m1", "title": "Bigger captions", "name": "mcp__veecut_ops", "kind": "other", "status": "pending", "rawInput": {"project": "edit", "ops": []}});
         run.send(update(call));
         let request = json!({"toolCallId": "m1", "title": "Bigger captions"});
         run.send(ask(10, request, &options()));
-        // The same tool through omp's device, by the double-underscore name, a `veecut` command
-        // with quoted JSON as omp asks for one, and file reads.
-        let device = json!({"sessionUpdate": "tool_call", "toolCallId": "d1", "title": "xd://mcp__veecut_ops", "name": "write", "kind": "execute", "rawInput": {"path": "xd://mcp__veecut_ops", "content": "{}"}});
+        // The same tool through omp's device (a nameless `execute` call, as omp 18.8.3 sends it),
+        // by the double-underscore name, a `veecut` command with quoted JSON as omp asks for one
+        // (`toolName`), and file reads.
+        let device = json!({"sessionUpdate": "tool_call", "toolCallId": "d1", "title": "Setting caption size", "kind": "execute", "status": "pending", "rawInput": {"path": "xd://mcp__veecut_ops", "content": "{}"}});
         run.send(update(device));
         run.send(ask(11, json!({"toolCallId": "d1"}), &options()));
         let named = json!({"toolCallId": "m2", "name": "mcp__veecut__cut_phrase", "rawInput": {"phrase": "um"}});
         run.send(ask(12, named, &options()));
         let command = r#"veecut ops --json '{"op":"set","text":"a; b && $(c)"}'"#;
-        let shell = json!({"toolCallId": "c1", "title": command, "kind": "execute", "status": "pending", "rawInput": {"command": command}, "content": [{"type": "content", "content": {"type": "text", "text": format!("$ {command}")}}]});
+        let shell = json!({"toolCallId": "c1", "toolName": "bash", "title": command, "kind": "execute", "status": "pending", "rawInput": {"command": command}, "content": [{"type": "content", "content": {"type": "text", "text": format!("$ {command}")}}]});
         run.send(ask(13, shell, &options()));
         let read = json!({"toolCallId": "f1", "title": "Read notes.md", "kind": "read", "rawInput": {"path": "notes.md"}});
         run.send(ask(14, read, &options()));

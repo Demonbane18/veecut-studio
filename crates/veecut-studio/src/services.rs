@@ -30,7 +30,7 @@ pub(crate) use styles_panel::{StyleAction, StyleShot, StyleTrial, style_title};
 
 enum Event {
     Catalog(Result<Option<skills::Catalog>, String>, HashSet<String>),
-    Agents(Vec<AgentStatus>, Option<AgentKind>),
+    Agents(Vec<AgentStatus>),
     Output(Instant, agent::Output),
     Models(AgentKind, Result<Vec<ModelChoice>, String>),
     Config(Config),
@@ -213,31 +213,61 @@ impl Picks {
     }
 }
 
-/// Readiness checks, one at a time. A check asked for while one runs starts when that one
-/// reports, so `running` stays true, and queued notes wait, until a result arrives with no check
-/// due: a note never dispatches against an older result while a newer check is out.
+/// Readiness checks, one at a time. Queued notes wait for both running and pending checks.
 struct AgentChecks {
     running: bool,
-    /// Asked for while a check was running.
     due: bool,
+    pending: bool,
+}
+
+impl Default for AgentChecks {
+    fn default() -> Self {
+        Self {
+            running: true,
+            due: false,
+            pending: true,
+        }
+    }
 }
 
 impl AgentChecks {
-    /// True when the caller should start a check now.
-    fn request(&mut self) -> bool {
+    fn request(&mut self) {
         if self.running {
             self.due = true;
-            false
         } else {
             self.running = true;
-            true
+            self.pending = true;
         }
     }
 
-    /// A check reported. True when the caller should start the one asked for meanwhile.
-    fn reported(&mut self) -> bool {
+    fn reported(&mut self) {
         self.running = std::mem::take(&mut self.due);
-        self.running
+        self.pending = self.running;
+    }
+
+    /// Readiness itself queries model lists, so wait for any discovery to finish first.
+    fn start(&mut self, first_frame_drawn: bool, models_running: bool) -> bool {
+        first_frame_drawn && !models_running && std::mem::take(&mut self.pending)
+    }
+}
+
+#[derive(Default)]
+struct ModelRequests {
+    requested: HashSet<AgentKind>,
+    running: HashSet<AgentKind>,
+}
+
+impl ModelRequests {
+    fn request(&mut self, kind: AgentKind, checking: bool) -> bool {
+        if checking || !self.requested.insert(kind) {
+            return false;
+        }
+        self.running.insert(kind);
+        true
+    }
+
+    fn reported(&mut self, kind: AgentKind) {
+        self.running.remove(&kind);
     }
 }
 
@@ -289,6 +319,7 @@ pub(crate) struct Services {
     /// Known and discovered models per agent.
     models: HashMap<AgentKind, Vec<ModelChoice>>,
     model_errors: HashMap<AgentKind, String>,
+    model_requests: ModelRequests,
     custom_model: String,
     custom_error: Option<&'static str>,
     agents: Vec<AgentStatus>,
@@ -338,14 +369,9 @@ impl Services {
         let root = root.to_owned();
         thread::spawn(move || {
             let config = Config::load();
-            let agent = config
-                .as_ref()
-                .map(Config::default_agent)
-                .unwrap_or(AgentKind::OpenCode);
             if let Ok(config) = &config {
                 let _ = worker.send(Event::Config(config.clone()));
             }
-            let _ = worker.send(Event::Agents(agent::detect(), Some(agent)));
             send_catalog(&worker, &Workspace { root: root.clone() });
             // A refresh nobody asked for stays silent when it fails (an offline first run must
             // not open on an error): editing does not need the catalog, and Refresh on the
@@ -360,9 +386,6 @@ impl Services {
             send_catalog(&worker, &Workspace { root });
             let _ = worker.send(Event::SkillsDone(result));
         });
-        for kind in AgentKind::ALL {
-            fetch_models(&tx, kind);
-        }
         Self {
             prompt: String::new(),
             agent: AgentKind::OpenCode,
@@ -374,14 +397,11 @@ impl Services {
                 .map(|kind| (kind, agent::known_models(kind)))
                 .collect(),
             model_errors: HashMap::new(),
+            model_requests: ModelRequests::default(),
             custom_model: String::new(),
             custom_error: None,
             agents: Vec::new(),
-            // The thread above runs the first check.
-            agent_checks: AgentChecks {
-                running: true,
-                due: false,
-            },
+            agent_checks: AgentChecks::default(),
             agent_busy: false,
             signed_out: HashSet::new(),
             connect_pending: false,
@@ -436,28 +456,28 @@ impl Services {
                     }
                     self.installed = installed;
                 }
-                Event::Agents(agents, selected) => {
+                Event::Agents(agents) => {
                     self.agents = agents;
-                    if let Some(selected) = selected {
-                        self.agent = selected;
-                    }
-                    if self.agent_checks.reported() {
-                        self.start_check();
-                    }
+                    self.agent_checks.reported();
+                    self.model_requests.requested.clear();
                 }
                 Event::Config(config) => {
                     self.picks = Picks::from_config(&config);
+                    self.agent = config.default_agent();
                     self.config = config;
                 }
-                Event::Models(kind, result) => match result {
-                    Ok(models) => {
-                        self.models.insert(kind, models);
-                        self.model_errors.remove(&kind);
+                Event::Models(kind, result) => {
+                    self.model_requests.reported(kind);
+                    match result {
+                        Ok(models) => {
+                            self.models.insert(kind, models);
+                            self.model_errors.remove(&kind);
+                        }
+                        Err(error) => {
+                            self.model_errors.insert(kind, error);
+                        }
                     }
-                    Err(error) => {
-                        self.model_errors.insert(kind, error);
-                    }
-                },
+                }
                 Event::Output(at, output) => {
                     self.last_agent_output = Some(at);
                     if let agent::Output::Switched { to, after } = &output {
@@ -509,22 +529,37 @@ impl Services {
                 }
             }
         }
+        if self.agent_checks.start(
+            ctx.cumulative_frame_nr() > 0,
+            !self.model_requests.running.is_empty(),
+        ) {
+            self.start_check();
+        }
         reload
     }
 
     /// Checks readiness again; while a check runs, once it reports.
     fn refresh_agents(&mut self) {
-        if self.agent_checks.request() {
-            self.start_check();
-        }
+        self.agent_checks.request();
     }
 
     fn start_check(&self) {
-        fetch_models(&self.tx, self.agent);
         let tx = self.tx.clone();
         thread::spawn(move || {
-            let _ = tx.send(Event::Agents(agent::detect(), None));
+            let _ = tx.send(Event::Agents(agent::detect()));
         });
+    }
+
+    fn request_models(&mut self, kind: AgentKind) {
+        if matches!(kind, AgentKind::OpenCode | AgentKind::Antigravity)
+            && !self
+                .agents
+                .iter()
+                .any(|status| status.kind == kind && status.command_override)
+            && self.model_requests.request(kind, self.agent_checks.running)
+        {
+            fetch_models(&self.tx, kind);
+        }
     }
 
     /// Notes on the project at `path` can fall back to another agent only when the replay guard
@@ -1386,24 +1421,41 @@ mod tests {
     }
 
     #[test]
-    fn a_check_asked_for_during_a_check_holds_the_queue_until_it_reports() {
-        // Studio starts with the first check running.
-        let mut checks = AgentChecks {
-            running: true,
-            due: false,
-        };
-        assert!(!checks.request(), "a second check waits for the first");
-        assert!(
-            checks.reported(),
-            "the first result starts the waiting check"
-        );
-        assert!(checks.running, "and the queue stays held");
-        assert!(!checks.reported());
+    fn agent_checks_wait_for_first_frame_and_model_discovery() {
+        let mut checks = AgentChecks::default();
+        assert!(!checks.start(false, false), "first frame stays probe-free");
+        assert!(checks.start(true, false));
+        assert!(!checks.start(true, false), "startup runs only once");
+        checks.request();
+        checks.request();
+        checks.reported();
+        assert!(checks.running, "queued notes wait for the refresh");
+        assert!(checks.start(true, false));
+        assert!(!checks.start(true, false), "refresh requests coalesce");
+        checks.reported();
         assert!(!checks.running);
-        assert!(
-            checks.request(),
-            "with no check running, one starts at once"
-        );
+        checks.request();
+        assert!(!checks.start(true, true), "discovery must finish first");
+        assert!(checks.running, "notes wait even before the probe starts");
+        assert!(checks.start(true, false));
+    }
+
+    #[test]
+    fn model_discovery_is_lazy_and_single_flight_even_on_error() {
+        let mut requests = ModelRequests::default();
+        assert!(requests.requested.is_empty());
+        assert!(!requests.request(AgentKind::OpenCode, true));
+        assert!(requests.request(AgentKind::OpenCode, false));
+        assert!(!requests.request(AgentKind::OpenCode, false));
+        assert!(requests.request(AgentKind::Antigravity, false));
+        requests.reported(AgentKind::OpenCode);
+        assert!(!requests.request(AgentKind::OpenCode, false));
+        assert!(requests.running.contains(&AgentKind::Antigravity));
+        requests.reported(AgentKind::Antigravity);
+        assert!(requests.running.is_empty());
+        // A completed readiness refresh makes a later picker request eligible again.
+        requests.requested.clear();
+        assert!(requests.request(AgentKind::OpenCode, false));
     }
 
     #[test]

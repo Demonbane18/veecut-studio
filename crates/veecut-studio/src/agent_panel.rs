@@ -785,6 +785,7 @@ impl Services {
         notes: &crate::notes::Notes,
         draft: &mut crate::notes::Draft,
     ) -> (bool, Option<crate::notes::Action>) {
+        self.request_models(self.agent);
         // The composer takes the height it needed last pass, but leaves the part above a strip
         // to scroll in; past that it scrolls itself, held at its end so Send stays in view.
         let full = ui.available_height();
@@ -944,6 +945,9 @@ impl Services {
 
     fn pick_ui(&mut self, ui: &mut egui::Ui, custom_command: bool) {
         let kind = self.agent;
+        if !custom_command {
+            self.request_models(kind);
+        }
         let before = self.picks.get(kind);
         let default_model = kind.default_model();
         let mut selection = before.clone();
@@ -1074,6 +1078,7 @@ impl Services {
     /// out, then its fix, with Copy and Connect when they help.
     fn status_ui(&mut self, ui: &mut egui::Ui) {
         let Some(status) = self.readiness(self.agent) else {
+            ui.weak("Checking agent readiness...");
             return;
         };
         let kind = status.kind;

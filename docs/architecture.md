@@ -490,8 +490,12 @@ Studio's Agent tab shows the selected agent's readiness and its fix, with Copy f
 and Connect for an agent that is signed out or has no sign-in check. Connect replaces
 `connect.command` (macOS) or `connect.cmd` (Windows) in `~/.veecut/` with a new file and
 opens it, which runs `veecut connect <agent>` in a terminal; on Linux it copies the command.
-Readiness is checked again when the window regains focus, one check at a time. "Use by
-default" saves `[agent] default`; the fallback row saves `[agent] fallback`.
+Readiness starts after the first editor frame and is checked again when the window regains
+focus after Connect, one check at a time. Model discovery starts only for the selected agent
+when its Agent tab or model picker is shown, once until the next readiness refresh. Built-in
+choices remain available while discovery runs. Readiness and discovery wait for each other
+because both may run `opencode models` or `agy models`; duplicate discovery requests share the
+pending result. "Use by default" saves `[agent] default`; the fallback row saves `[agent] fallback`.
 
 Claude `ultracode` maps to `--effort max --settings '{"ultracode":true}'` and adds `Workflow`
 to the allowed tools. The picker labels its roughly fivefold token cost. Antigravity passes
@@ -964,9 +968,11 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   video and Show in folder, stays until the next export or another project; "Video exported.
   Show" in the status bar reopens it. When the export shape differs from the project's, the
   dialog shows a frame in that shape.
-- **Startup** refreshes the skills catalog in the background and stays silent when that fails,
-  so an offline first run does not open on an error; Refresh on the Styles screen reports in
-  full.
+- **Startup** loads the skills catalog independently of agent checks, so the welcome screen,
+  editor and styles do not wait for agent sign-in probes. Readiness rows say checking until
+  their results arrive. The catalog refresh runs in the background and stays silent when it
+  fails, so an offline first run does not open on an error; Refresh on the Styles screen
+  reports in full.
 
 `VEECUT_STUDIO_FLOW=<empty folder>` in a workspace without projects walks that first edit with
 the same calls the buttons make (`flow.rs`): sample clip, Auto-edit, three seconds of silent

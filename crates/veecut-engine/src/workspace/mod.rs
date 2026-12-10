@@ -13,7 +13,7 @@ use crate::media;
 use crate::project::{Access, Asset, AssetRole, Canvas, PROJECT_FILE, Project, VideoKind};
 use crate::style::{RULES_HEADER, Style};
 
-mod harness;
+pub mod harness;
 
 /// The file that marks a workspace root.
 const MARKER: &str = ".veecut/workspace.toml";
@@ -175,6 +175,90 @@ impl Workspace {
         ]
     }
 
+    /// A place VeeCut may write an output file to (a frame, a contact sheet, a render): refused
+    /// when `path` is a folder or a link to nothing; is, or sits inside, `inbox/`, `.veecut/` or a
+    /// skill root; is a project's `project.json` or transcript, or sits in its history; is
+    /// `my-style.toml`, `my-rules.md`, `skills.lock.json`, `.env`, `.gitignore` or a file harness
+    /// wiring writes; or is a file a project in this workspace uses as an asset. Links are
+    /// followed first, and names compare without case, as macOS and Windows treat them. The
+    /// error names the path and why.
+    pub fn check_output(&self, path: &Path) -> Result<()> {
+        let real = resolve_output(path)?;
+        if real.is_dir() {
+            bail!(
+                "{} is a folder; give a file name inside it instead",
+                path.display()
+            );
+        }
+        let refuse = |why: String| {
+            let given = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            let place = if given == real {
+                String::new()
+            } else {
+                format!(" (which is {})", real.display())
+            };
+            Err(anyhow::anyhow!(
+                "refusing to write to {}{place}: {why}. Choose another file, for example in outbox/.",
+                path.display()
+            ))
+        };
+        let out = folded(&real);
+        let inside = |dir: &Path| out.starts_with(folded(&resolved(dir)));
+        let folders = [
+            (
+                self.inbox(),
+                "it is inside inbox/, where recordings wait to be edited",
+            ),
+            (
+                self.root.join(".veecut"),
+                "it is inside .veecut/, the workspace's own files",
+            ),
+        ];
+        let skill_dirs = self
+            .skill_dirs()
+            .map(|dir| (dir, "it is inside a skills folder"));
+        for (dir, why) in folders.into_iter().chain(skill_dirs) {
+            if inside(&dir) {
+                return refuse(why.into());
+            }
+        }
+        let files = [
+            "my-style.toml",
+            "my-rules.md",
+            crate::skills::LOCK_FILE,
+            ".env",
+            ".gitignore",
+        ];
+        for name in files.into_iter().chain(harness::files()) {
+            if out == folded(&resolved(&self.root.join(name))) {
+                return refuse(format!("it is the workspace's {name}"));
+            }
+        }
+        // ponytail: reads every project.json on each call; keep an asset index if workspaces grow
+        // to hundreds of projects.
+        for entry in read_dir_or_empty(&self.projects())? {
+            let (dir, slug) = (entry.path(), entry.file_name());
+            let slug = slug.to_string_lossy();
+            let folder = folded(&resolved(&dir));
+            if out.starts_with(folder.join(".history")) {
+                return refuse(format!("it is in the undo history of project {slug}"));
+            }
+            if out.parent() == Some(folder.as_path())
+                && let Some(name) = out.file_name().and_then(|name| name.to_str())
+                && (name == PROJECT_FILE
+                    || name.starts_with("transcript") && name.ends_with(".json"))
+            {
+                return refuse(format!("it is the {name} of project {slug}"));
+            }
+            for (id, file) in asset_files(&dir) {
+                if out == folded(&resolved(&file)) {
+                    return refuse(format!("it is {id}, a file project {slug} uses"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A new, saved project in `projects/<slug>/`. The slug is the name plus today's date, with
     /// `-2`, `-3`... when taken. The workspace style is not applied; see [`Style::apply_to`].
     pub fn create_project(
@@ -254,7 +338,9 @@ impl Workspace {
     }
 
     /// Reads `project.json` once: the project, whether this build may save it, and the digest of
-    /// the exact bytes read, which [`Workspace::save_project_if`] takes as `base`.
+    /// the exact bytes read, which [`Workspace::save_project_if`] takes as `base`. A file that
+    /// cannot be opened, including one with a value no render can use, fails as in
+    /// [`Project::load`], with its path and the JSON pointer of the value.
     pub fn load_project(&self, project_dir: &Path) -> Result<Loaded> {
         let file = project_dir.join(PROJECT_FILE);
         let bytes =
@@ -468,6 +554,93 @@ fn refuse_link(file: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `path` as a write will reach it: absolute, with every link followed. Folders that do not exist
+/// yet are taken as written, as a write that creates them would. A link to nothing is an error
+/// that names the link, since writing through it would create a file somewhere else.
+fn resolve_output(path: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+    let absolute =
+        std::path::absolute(path).with_context(|| format!("resolving {}", path.display()))?;
+    let mut real = PathBuf::new();
+    let mut exists = true;
+    for part in absolute.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => real.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                real.pop();
+            }
+            Component::Normal(name) => {
+                real.push(name);
+                if !exists {
+                    continue;
+                }
+                match fs::symlink_metadata(&real) {
+                    Ok(meta) if meta.file_type().is_symlink() => match real.canonicalize() {
+                        Ok(target) => real = target,
+                        Err(error) => {
+                            let target = fs::read_link(&real).unwrap_or_default();
+                            let why = if error.kind() == ErrorKind::NotFound {
+                                "which does not exist".to_string()
+                            } else {
+                                format!("which cannot be followed ({error})")
+                            };
+                            bail!(
+                                "{} is a link to {}, {why}. Point it at a real file, or choose another path.",
+                                real.display(),
+                                target.display()
+                            );
+                        }
+                    },
+                    Ok(_) => {}
+                    Err(error) if error.kind() == ErrorKind::NotFound => exists = false,
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("checking {}", real.display()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(real)
+}
+
+/// [`resolve_output`] for a place being protected: a link to nothing protects the link itself.
+fn resolved(path: &Path) -> PathBuf {
+    resolve_output(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `path` in lower case, for comparing names the way macOS and Windows do, and without the
+/// `\\?\` that Windows puts before a followed link, so it compares to the plain path. On a file
+/// system that tells case apart this also refuses a few harmless names, and lets no protected
+/// one through.
+fn folded(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let text = text
+        .replacen(r"\\?\UNC\", r"\\", 1)
+        .replacen(r"\\?\", "", 1);
+    PathBuf::from(text.to_lowercase())
+}
+
+/// (id, file) of every asset in the `project.json` of `project_dir`, read without validating, so
+/// the media of a project that fails to load stays protected too.
+fn asset_files(project_dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(bytes) = fs::read(project_dir.join(PROJECT_FILE)) else {
+        return Vec::new();
+    };
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Vec::new();
+    };
+    json["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|asset| {
+            let file = project_dir.join(asset["path"].as_str()?);
+            Some((asset["id"].as_str().unwrap_or("an asset").to_string(), file))
+        })
+        .collect()
+}
+
 /// The bytes of `file`, or `None` when there is no project yet. Any other read error stands: a
 /// file that exists but cannot be read must not be replaced without its undo step.
 fn read_project(file: &Path) -> Result<Option<Vec<u8>>> {
@@ -531,8 +704,9 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 
 /// Puts the newest readable snapshot in `from` back as project.json, after adding the current
 /// version to `to`. The snapshot moves back with one rename, so a failure leaves the project and
-/// both stacks as they were. Snapshots that do not parse are skipped and kept, so a damaged one
-/// cannot hide the older ones; the error names them when nothing readable is left.
+/// both stacks as they were. Snapshots that cannot be opened (not a project, or holding a value
+/// `Project::validate` refuses) are skipped and kept, so a damaged one cannot hide the older ones;
+/// the error names them when nothing readable is left.
 fn step(project_dir: &Path, from: &Path, to: &Path, what: &str) -> Result<Project> {
     let file = project_dir.join(PROJECT_FILE);
     refuse_link(&file)?;
@@ -693,6 +867,7 @@ pub(crate) fn relative(from: &Path, to: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::AssetKind;
 
     #[test]
     fn project_selectors_accept_slugs_folders_and_project_files() {
@@ -1091,5 +1266,130 @@ mod tests {
         let before = disk_state(&dir);
         assert!(ws.undo(&dir).is_err());
         assert_eq!(disk_state(&dir), before);
+    }
+
+    #[test]
+    fn a_project_no_render_can_use_is_refused_on_load_and_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let (dir, _) = ws
+            .create_project("one", VideoKind::Podcast, Canvas::landscape())
+            .unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        json["canvas"]["width"] = serde_json::json!(0);
+        fs::write(&file, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+        let before = fs::read(&file).unwrap();
+        let mut ran = false;
+        let results = [
+            ws.load_project(&dir).map(drop),
+            ws.edit_project(&dir, |_| {
+                ran = true;
+                Ok(())
+            }),
+        ];
+        for result in results {
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(
+                error.contains(&file.display().to_string()) && error.contains("/canvas/width"),
+                "{error}"
+            );
+        }
+        assert!(!ran);
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    /// A workspace whose project keeps a transcript, an undo step, a source outside the workspace
+    /// and B-roll stored relative to the project: (workspace, project folder, the places an
+    /// output must not replace).
+    fn kept_places(tmp: &Path) -> (Workspace, PathBuf, Vec<PathBuf>) {
+        let ws = Workspace::init(&tmp.join("ws")).unwrap();
+        let (dir, mut project) = ws
+            .create_project("one", VideoKind::Podcast, Canvas::landscape())
+            .unwrap();
+        let source = tmp.join("talk.mp4");
+        let broll = ws.footage().join("broll.mp4");
+        fs::create_dir_all(ws.footage()).unwrap();
+        for file in [&source, &broll, &ws.inbox().join("next.mp4")] {
+            fs::write(file, "media").unwrap();
+        }
+        for (id, path) in [
+            ("asset-1", source.clone()),
+            ("asset-2", relative(&dir, &broll)),
+        ] {
+            project.assets.push(Asset {
+                id: id.into(),
+                path,
+                kind: AssetKind::Video,
+                role: AssetRole::Source,
+                duration: 3.0,
+                width: 1280,
+                height: 720,
+                fps: 30.0,
+                has_audio: true,
+            });
+        }
+        project.name = "two".into();
+        ws.save_project(&dir, &project).unwrap();
+        fs::write(dir.join("transcript.json"), "{}").unwrap();
+        let snapshot = snapshots(&dir.join(".history")).unwrap().pop().unwrap();
+        let shouted = ws
+            .root
+            .join("PROJECTS")
+            .join(dir.file_name().unwrap())
+            .join("Project.JSON");
+        let places = vec![
+            ws.inbox().join("next.mp4"),
+            ws.inbox().join("new/frame.png"),
+            dir.join(PROJECT_FILE),
+            dir.join("transcript.json"),
+            snapshot,
+            dir.join(".history/000099.json"),
+            ws.style_path(),
+            ws.root.join(".veecut/workspace.toml"),
+            ws.root.join(".claude/skills/frame.png"),
+            ws.root.join("AGENTS.md"),
+            source,
+            broll,
+            shouted,
+        ];
+        (ws, dir, places)
+    }
+
+    #[test]
+    fn outputs_never_replace_what_a_workspace_keeps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, dir, places) = kept_places(tmp.path());
+        for place in &places {
+            let error = format!("{:#}", ws.check_output(place).unwrap_err());
+            assert!(error.contains(&place.display().to_string()), "{error}");
+        }
+        let error = format!("{:#}", ws.check_output(&ws.outbox()).unwrap_err());
+        assert!(error.contains("folder"), "{error}");
+        for allowed in [
+            ws.outbox().join("x.png"),
+            dir.join(".cache/frame.png"),
+            tmp.path().join("elsewhere.png"),
+        ] {
+            ws.check_output(&allowed).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_cannot_lead_an_output_to_what_a_workspace_keeps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, _, places) = kept_places(tmp.path());
+        for (n, place) in places.iter().enumerate() {
+            let link = ws.outbox().join(format!("link-{n}.png"));
+            std::os::unix::fs::symlink(place, &link).unwrap();
+            let error = format!("{:#}", ws.check_output(&link).unwrap_err());
+            assert!(error.contains(&link.display().to_string()), "{error}");
+        }
+        let dangling = ws.outbox().join("dangling.png");
+        std::os::unix::fs::symlink(tmp.path().join("gone/frame.png"), &dangling).unwrap();
+        let error = format!("{:#}", ws.check_output(&dangling).unwrap_err());
+        assert!(error.contains(&dangling.display().to_string()), "{error}");
     }
 }

@@ -23,3 +23,5 @@ developer-vault/
 *.aiff
 # Exception: first-party style add-ons ship small licensed sound effects.
 !/looks/*/sounds/*.wav
+# Exception: the sample recording's bundled voice (crates/veecut-engine/src/recipes/sample.rs).
+!/crates/veecut-engine/assets/sample/voice.m4a

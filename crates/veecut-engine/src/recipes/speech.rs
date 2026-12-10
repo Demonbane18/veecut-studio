@@ -140,7 +140,9 @@ pub(super) fn cut_summary(job: &mut Job, removed: &[analyze::Removal], before: f
         }
     }
     job.report.summary.push(format!(
-        "Cut {pauses} pauses and {mistakes} mistakes: {before:.1}s to {after:.1}s"
+        "Cut {} and {}: {before:.1}s to {after:.1}s",
+        super::count(pauses, "pause"),
+        super::count(mistakes, "mistake")
     ));
 }
 

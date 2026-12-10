@@ -49,6 +49,8 @@ enum Command {
     Doctor,
     /// Whether each coding agent can run; name one to sign it in from this terminal.
     Connect(connect_cmd::ConnectArgs),
+    /// Put a short sample recording in inbox/, for a first edit without footage of your own.
+    Sample,
     /// Edit recordings with the recipe for a kind of video and render a draft.
     Edit(EditArgs),
     /// What a project holds: length, tracks, drafts, open notes.
@@ -136,6 +138,7 @@ fn main() -> ExitCode {
         Command::Init { dir } => init(dir.as_deref()),
         Command::Doctor => doctor(ws),
         Command::Connect(args) => connect_cmd::connect(args, cli.json),
+        Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),
         Command::Edit(args) => Ctx::open(ws).and_then(|c| c.edit(args, &mut progress)),
         Command::Status(args) => open_project().and_then(|c| c.status(args)),
         Command::Transcript(args) => open_project().and_then(|c| c.transcript(args)),

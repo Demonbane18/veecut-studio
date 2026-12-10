@@ -1753,6 +1753,17 @@ impl Ctx {
         ))
     }
 
+    /// `veecut sample`: the sample recording for a first edit without footage of your own.
+    pub fn sample(&self, progress: &mut dyn FnMut(&str)) -> Result<Out> {
+        let file = rel(&self.ws, &recipes::sample::install(&self.ws, progress)?);
+        Ok(Out::new(
+            format!(
+                "Sample recording ready: {file}\nNext: run `veecut edit {file}`, or open `veecut studio` and press Auto-edit."
+            ),
+            json!({ "file": file }),
+        ))
+    }
+
     pub fn studio(&self, args: ProjectArg) -> Result<Out> {
         #[cfg(feature = "studio")]
         {

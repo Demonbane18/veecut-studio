@@ -6,6 +6,7 @@
 
 mod beat;
 mod documentary;
+pub mod sample;
 mod speech;
 
 use std::path::{Path, PathBuf};
@@ -301,6 +302,11 @@ impl Job<'_> {
             .asset(asset_id)
             .context("transcript of an unknown asset")?;
         let file = project.asset_path(dir, asset);
+        // The sample recording carries its own words: no transcriber, speech model or network.
+        if let Some(words) = sample::transcript(&file, asset_id) {
+            words.save(&path)?;
+            return Ok(words);
+        }
         let opts = if let Some(opts) = &self.req.transcribe {
             let mut opts = opts.clone();
             if opts.language.is_none() {
@@ -681,7 +687,8 @@ pub(crate) fn text_sfx(job: &mut Job, dir: &Path, project: &mut Project) -> Resu
             .and_then(|a| sfx::loudness(&project.asset_path(dir, a), None).ok());
         let placed = sfx::place(job.ws, project, dir, &cues, voice)?;
         job.report.summary.push(format!(
-            "Sound effects on {placed} text moments (a soft tick from the built-in kit)"
+            "Sound effects on {} (a soft tick from the built-in kit)",
+            count(placed, "text moment")
         ));
         return Ok(());
     }
@@ -710,10 +717,16 @@ pub(crate) fn text_sfx(job: &mut Job, dir: &Path, project: &mut Project) -> Resu
             )?;
         }
     }
-    job.report
-        .summary
-        .push(format!("Sound effects on {} text moments", starts.len()));
+    job.report.summary.push(format!(
+        "Sound effects on {}",
+        count(starts.len(), "text moment")
+    ));
     Ok(())
+}
+
+/// "1 pause", "5 pauses": a count with its noun, for the lines a recipe reports.
+pub(super) fn count(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
 /// Big hook text over the first seconds, placed clear of the captions and, when known, the face.
@@ -841,7 +854,11 @@ pub(crate) fn track_face(
     source: &Path,
     range: (f64, f64),
 ) -> Option<Point> {
-    let track = match analyze::face_track(source, range) {
+    let found = match sample::face_track(source, range) {
+        Some(track) => Ok(track),
+        None => analyze::face_track(source, range),
+    };
+    let track = match found {
         Ok(track) if !track.is_empty() => track,
         Ok(_) => {
             job.report.review.push(

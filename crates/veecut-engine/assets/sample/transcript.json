@@ -1,0 +1,303 @@
+{
+  "asset": "sample",
+  "provider": "local:large-v3-turbo, misheard words corrected by hand",
+  "language": "en",
+  "duration": 27.975,
+  "words": [
+    {
+      "text": "Hi,",
+      "start": 0.62,
+      "end": 0.96
+    },
+    {
+      "text": "this",
+      "start": 1.16,
+      "end": 1.36
+    },
+    {
+      "text": "is",
+      "start": 1.36,
+      "end": 1.5
+    },
+    {
+      "text": "the",
+      "start": 1.5,
+      "end": 1.84
+    },
+    {
+      "text": "sample",
+      "start": 1.84,
+      "end": 2.3
+    },
+    {
+      "text": "recording",
+      "start": 2.3,
+      "end": 2.6
+    },
+    {
+      "text": "for",
+      "start": 2.6,
+      "end": 2.75
+    },
+    {
+      "text": "VeeCut",
+      "start": 2.75,
+      "end": 3.32
+    },
+    {
+      "text": "Studio.",
+      "start": 3.32,
+      "end": 3.62
+    },
+    {
+      "text": "When",
+      "start": 7.04,
+      "end": 7.234
+    },
+    {
+      "text": "you",
+      "start": 7.234,
+      "end": 7.379
+    },
+    {
+      "text": "record",
+      "start": 7.379,
+      "end": 7.669
+    },
+    {
+      "text": "yourself,",
+      "start": 7.669,
+      "end": 7.96
+    },
+    {
+      "text": "you",
+      "start": 8.36,
+      "end": 8.58
+    },
+    {
+      "text": "leave",
+      "start": 8.58,
+      "end": 8.88
+    },
+    {
+      "text": "long",
+      "start": 8.88,
+      "end": 9.12
+    },
+    {
+      "text": "pauses",
+      "start": 9.12,
+      "end": 9.52
+    },
+    {
+      "text": "like",
+      "start": 9.52,
+      "end": 9.72
+    },
+    {
+      "text": "that",
+      "start": 9.82,
+      "end": 10.05
+    },
+    {
+      "text": "one.",
+      "start": 10.05,
+      "end": 10.2
+    },
+    {
+      "text": "And",
+      "start": 11.4,
+      "end": 11.76
+    },
+    {
+      "text": "sometimes",
+      "start": 11.76,
+      "end": 12.06
+    },
+    {
+      "text": "you",
+      "start": 12.28,
+      "end": 12.44
+    },
+    {
+      "text": "say",
+      "start": 12.44,
+      "end": 12.6
+    },
+    {
+      "text": "a",
+      "start": 12.6,
+      "end": 12.76
+    },
+    {
+      "text": "line",
+      "start": 12.76,
+      "end": 13.1
+    },
+    {
+      "text": "twice.",
+      "start": 13.1,
+      "end": 13.44
+    },
+    {
+      "text": "And",
+      "start": 14.8,
+      "end": 15.2
+    },
+    {
+      "text": "sometimes",
+      "start": 15.2,
+      "end": 15.5
+    },
+    {
+      "text": "you",
+      "start": 15.72,
+      "end": 15.87
+    },
+    {
+      "text": "say",
+      "start": 15.87,
+      "end": 16.02
+    },
+    {
+      "text": "a",
+      "start": 16.02,
+      "end": 16.12
+    },
+    {
+      "text": "line",
+      "start": 16.12,
+      "end": 16.46
+    },
+    {
+      "text": "twice.",
+      "start": 16.46,
+      "end": 16.82
+    },
+    {
+      "text": "VeeCut",
+      "start": 17.96,
+      "end": 18.44
+    },
+    {
+      "text": "finds",
+      "start": 18.58,
+      "end": 18.88
+    },
+    {
+      "text": "the",
+      "start": 18.88,
+      "end": 19.08
+    },
+    {
+      "text": "pauses",
+      "start": 19.08,
+      "end": 19.56
+    },
+    {
+      "text": "and",
+      "start": 19.56,
+      "end": 19.71
+    },
+    {
+      "text": "the",
+      "start": 19.71,
+      "end": 20.0
+    },
+    {
+      "text": "repeated",
+      "start": 20.0,
+      "end": 20.41
+    },
+    {
+      "text": "takes,",
+      "start": 20.41,
+      "end": 20.66
+    },
+    {
+      "text": "cuts",
+      "start": 21.04,
+      "end": 21.31
+    },
+    {
+      "text": "them",
+      "start": 21.31,
+      "end": 21.51
+    },
+    {
+      "text": "out,",
+      "start": 21.51,
+      "end": 21.66
+    },
+    {
+      "text": "and",
+      "start": 22.08,
+      "end": 22.34
+    },
+    {
+      "text": "adds",
+      "start": 22.34,
+      "end": 22.82
+    },
+    {
+      "text": "captions",
+      "start": 22.82,
+      "end": 23.12
+    },
+    {
+      "text": "that",
+      "start": 23.12,
+      "end": 23.32
+    },
+    {
+      "text": "you",
+      "start": 23.32,
+      "end": 23.47
+    },
+    {
+      "text": "can",
+      "start": 23.47,
+      "end": 23.68
+    },
+    {
+      "text": "change.",
+      "start": 23.68,
+      "end": 23.98
+    },
+    {
+      "text": "Press",
+      "start": 25.18,
+      "end": 25.58
+    },
+    {
+      "text": "Auto-edit",
+      "start": 25.58,
+      "end": 25.96
+    },
+    {
+      "text": "and",
+      "start": 26.22,
+      "end": 26.45
+    },
+    {
+      "text": "watch",
+      "start": 26.45,
+      "end": 26.7
+    },
+    {
+      "text": "what",
+      "start": 26.7,
+      "end": 26.9
+    },
+    {
+      "text": "it",
+      "start": 26.9,
+      "end": 27.0
+    },
+    {
+      "text": "does.",
+      "start": 27.0,
+      "end": 27.2
+    }
+  ]
+}

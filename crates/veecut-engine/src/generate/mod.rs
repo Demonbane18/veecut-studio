@@ -1073,23 +1073,36 @@ fn reconcile_locked(home: &Path, hf: &Higgsfield, choice: Option<&str>) -> Resul
         fsutil::sync_dir(home);
         return Ok(Vec::new());
     }
-    let found = candidates(hf, &pending)?;
     let ids: Vec<String> = if let Some(choice) = choice {
+        identifier(choice, "job id")?;
+        if pending.job_ids.is_empty() {
+            let row = hf.json(&["generate", "get", choice], CHECK_TIMEOUT)?;
+            ensure!(
+                row.get("id").and_then(Value::as_str) == Some(choice)
+                    && row.get("job_type").and_then(Value::as_str) == Some(&pending.job.model)
+                    && row.pointer("/params/prompt").and_then(Value::as_str)
+                        == Some(&pending.job.prompt),
+                "that Higgsfield job does not match the interrupted model and prompt"
+            );
+            vec![choice.into()]
+        } else {
+            ensure!(
+                pending.job_ids.iter().any(|id| id == choice),
+                "choose one of the returned Higgsfield job IDs"
+            );
+            pending.job_ids.clone()
+        }
+    } else {
+        let found = candidates(hf, &pending)?;
         ensure!(
-            found.iter().any(|candidate| candidate.job_id == choice),
-            "choose a listed Higgsfield job ID"
+            !pending.job_ids.is_empty() || (found.len() == 1 && found[0].inputs_match),
+            "Interrupted Higgsfield creation has {} possible jobs but cannot be matched safely; run `veecut generate jobs --reconcile` to choose the result.",
+            found.len()
         );
-        vec![choice.into()]
-    } else if !pending.job_ids.is_empty() || (found.len() == 1 && found[0].inputs_match) {
         found
             .into_iter()
             .map(|candidate| candidate.job_id)
             .collect()
-    } else {
-        bail!(
-            "Interrupted Higgsfield creation has {} possible jobs but cannot be matched safely; run `veecut generate jobs --reconcile` to choose the result.",
-            found.len()
-        );
     };
     pending.job_ids = ids.clone();
     fsutil::write_atomic(

@@ -435,8 +435,10 @@ If VeeCut stops before saving a newly created job's ID, the next generation or
 `veecut generate jobs` checks Higgsfield's job list for the same model, prompt and creation
 time. A single match restores the job and its spend record without generating again.
 When the match is uncertain, run `veecut generate jobs --reconcile` in a terminal. Choose
-a listed job ID, or press Enter to leave the pending record unchanged. Type `none` only
-after checking Higgsfield yourself and confirming no job was created. Clearing the record
+a listed job ID or enter one you checked in Higgsfield; VeeCut verifies it directly even if
+the recent-job list is incomplete or unavailable. Press Enter to leave the pending record
+unchanged. Type `none` only after checking Higgsfield yourself and confirming no job was
+created. Clearing the record
 allows another paid generation; a job that already exists may still have cost credits.
 Recovery never needs manual edits to the jobs file or spend ledger, and `--yes` cannot
 answer the recovery prompt.

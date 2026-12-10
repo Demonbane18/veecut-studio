@@ -214,7 +214,7 @@ fn reconcile_creation(interactive: bool) -> Result<Vec<String>> {
     }
     writeln!(
         output,
-        "Enter a matching job ID to recover it. Type `none` only if you checked Higgsfield and confirm no job was created. Clearing this record allows another paid generation; an existing job could still have charged credits."
+        "Enter a listed job ID, or an ID you checked in Higgsfield. VeeCut verifies the job before recovering it. Type `none` only if you checked Higgsfield and confirm no job was created. Clearing this record allows another paid generation; an existing job could still have charged credits."
     )?;
     write!(output, "Job ID, none, or Enter to cancel: ")?;
     output.flush()?;
@@ -223,11 +223,6 @@ fn reconcile_creation(interactive: bool) -> Result<Vec<String>> {
     let choice = choice.trim();
     if choice.is_empty() {
         bail!("Recovery cancelled. The pending creation record is unchanged.");
-    }
-    if choice != "none" && !candidates.iter().any(|job| job.job_id == choice) {
-        bail!(
-            "Choose a job ID from the matching jobs, or run recovery again. The pending creation record is unchanged."
-        );
     }
     let recovered = generate::reconcile(&hf, Some(choice))?;
     if choice == "none" {

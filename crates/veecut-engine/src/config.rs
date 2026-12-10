@@ -27,6 +27,24 @@ pub struct Config {
     pub agent: AgentConfig,
     pub transcribe: TranscribeConfig,
     pub studio: StudioConfig,
+    pub higgsfield: HiggsfieldConfig,
+}
+
+/// Credit ceilings for jobs created by VeeCut, across all workspaces.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HiggsfieldConfig {
+    pub max_credits_per_job: f64,
+    pub max_credits_per_day: f64,
+}
+
+impl Default for HiggsfieldConfig {
+    fn default() -> Self {
+        Self {
+            max_credits_per_job: 40.0,
+            max_credits_per_day: 200.0,
+        }
+    }
 }
 
 /// How the skills catalog stays current.
@@ -210,6 +228,13 @@ impl Config {
         std::fs::create_dir_all(home())
             .with_context(|| format!("creating {}", home().display()))?;
         crate::fsutil::write_atomic(&path, toml::to_string_pretty(self)?.as_bytes())
+    }
+
+    pub fn higgsfield_limits(&self) -> crate::generate::Limits {
+        crate::generate::Limits {
+            per_job: self.higgsfield.max_credits_per_job,
+            per_day: self.higgsfield.max_credits_per_day,
+        }
     }
 
     /// The default agent, OpenCode when the name is not one VeeCut knows.

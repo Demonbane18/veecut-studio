@@ -339,7 +339,7 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
     let mut errors = Vec::new();
     let mut got = None;
     for url in &urls {
-        match download(url, &part, cap, candidate.kind) {
+        match download(url, &part, cap, candidate.kind, false) {
             Ok(ext) => {
                 got = Some(ext);
                 break;
@@ -361,25 +361,7 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
     };
     let path = dir.join(format!("{stem}.{ext}"));
     fs::rename(&part, &path).with_context(|| format!("saving {}", path.display()))?;
-    let want = match candidate.kind {
-        MediaKind::Image => AssetKind::Image,
-        MediaKind::Video => AssetKind::Video,
-    };
-    let info = match media::probe(&path) {
-        Ok(info) if info.kind == want => info,
-        Ok(info) => {
-            let _ = fs::remove_file(&path);
-            bail!(
-                "{id} downloaded as {:?}, not {:?}; pick another candidate",
-                info.kind,
-                want
-            );
-        }
-        Err(e) => {
-            let _ = fs::remove_file(&path);
-            return Err(e.context(format!("{id} did not download as a readable file")));
-        }
-    };
+    let info = check_download(&path, candidate.kind)?;
     candidate.width = info.width;
     candidate.height = info.height;
     candidate.duration = info.duration;
@@ -395,6 +377,55 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
         source,
         candidate,
     })
+}
+
+/// Downloads a generated result with the same caps, signature and probe checks as found media.
+/// Unlike footage search, generation accepts HTTPS only, including every redirect.
+pub(crate) fn fetch_generated(
+    ws: &Workspace,
+    id: &str,
+    url: &str,
+    kind: MediaKind,
+    source: &Source,
+) -> Result<PathBuf> {
+    ensure!(url.starts_with("https://"), "Higgsfield result URL must use https://");
+    let dir = ws.footage();
+    fs::create_dir_all(&dir)?;
+    let stem = format!("higgsfield-{}", file_safe(id));
+    let part = dir.join(format!("{stem}.part"));
+    let cap = match kind {
+        MediaKind::Image => IMAGE_CAP,
+        MediaKind::Video => VIDEO_CAP,
+    };
+    let result = (|| {
+        let ext = download(url, &part, cap, kind, true)?;
+        let path = dir.join(format!("{stem}.{ext}"));
+        fs::rename(&part, &path).with_context(|| format!("saving {}", path.display()))?;
+        check_download(&path, kind)?;
+        crate::fsutil::write_atomic(&sidecar_path(&path), &serde_json::to_vec_pretty(source)?)?;
+        Ok(path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
+}
+
+fn check_download(path: &Path, kind: MediaKind) -> Result<media::MediaInfo> {
+    let want = match kind {
+        MediaKind::Image => AssetKind::Image,
+        MediaKind::Video => AssetKind::Video,
+    };
+    match media::probe(path) {
+        Ok(info) if info.kind == want => Ok(info),
+        result => {
+            let _ = fs::remove_file(path);
+            match result {
+                Ok(info) => bail!("downloaded {:?}, not {want:?}", info.kind),
+                Err(e) => Err(e.context("downloaded media is not readable")),
+            }
+        }
+    }
 }
 
 fn sidecar_path(file: &Path) -> PathBuf {
@@ -624,9 +655,18 @@ fn get_bytes(url: &str, cap: u64) -> Result<Vec<u8>> {
 
 /// Streams `url` into `part`, at most `cap` bytes, and returns the file extension its first
 /// bytes show. Redirects are followed; an HTML check page or the wrong kind of file is refused.
-fn download(url: &str, part: &Path, cap: u64, kind: MediaKind) -> Result<&'static str> {
+fn download(
+    url: &str,
+    part: &Path,
+    cap: u64,
+    kind: MediaKind,
+    https_only: bool,
+) -> Result<&'static str> {
     let resp = HTTP
         .get(&safe_url(url))
+        .config()
+        .https_only(https_only)
+        .build()
         .call()
         .map_err(|e| http_error(url, e))?;
     let mb = |b: u64| b / (1024 * 1024);
@@ -670,7 +710,7 @@ fn download(url: &str, part: &Path, cap: u64, kind: MediaKind) -> Result<&'stati
 }
 
 /// The file type from its first bytes.
-fn sniff(head: &[u8]) -> Option<(&'static str, MediaKind)> {
+pub(crate) fn sniff(head: &[u8]) -> Option<(&'static str, MediaKind)> {
     use MediaKind::{Image, Video};
     let at = |i: usize, s: &[u8]| head.get(i..i + s.len()) == Some(s);
     Some(if at(0, &[0xFF, 0xD8, 0xFF]) {

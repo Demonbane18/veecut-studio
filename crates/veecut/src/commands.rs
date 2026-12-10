@@ -331,7 +331,7 @@ pub enum SkillsCommand {
         #[command(flatten)]
         project: ProjectArg,
     },
-    /// Update installed skills whose upstream moved (all, or one repo).
+    /// Update installed skills whose source changed (all, or one). A skill changed on this computer is kept.
     Update { repo: Option<String> },
     /// Remove an added or own skill, or an installed repo's skills.
     Remove { repo: String },
@@ -2135,14 +2135,26 @@ pub fn skills(
     if !local && !matches!(command, Some(SkillsCommand::Sync)) {
         let config = Config::load()?;
         let auto = match &ctx {
-            Some(c) => skills::auto_sync_and_update(&c.ws, &config)
-                .map(|r| r.map(|(s, u)| (s, u.into_iter().filter(|u| u.updated).count()))),
-            None => skills::auto_sync_if_stale(&config).map(|r| r.map(|s| (s, 0))),
+            Some(c) => skills::auto_sync_and_update(&c.ws, &config).map(|r| {
+                r.map(|(s, u)| {
+                    (
+                        s,
+                        u.iter().filter(|u| u.updated).count(),
+                        u.iter().filter(|u| u.skipped.is_some()).count(),
+                    )
+                })
+            }),
+            None => skills::auto_sync_if_stale(&config).map(|r| r.map(|s| (s, 0, 0))),
         };
         match auto {
-            Some(Ok((s, updated))) => progress(&format!(
-                "Catalog refreshed: {} skills; {updated} installed skills updated",
-                s.entries
+            Some(Ok((s, updated, skipped))) => progress(&format!(
+                "Catalog refreshed: {} skills; {updated} installed skills updated{}",
+                s.entries,
+                if skipped > 0 {
+                    format!(", {skipped} skipped (`veecut skills update` says why)")
+                } else {
+                    String::new()
+                }
             )),
             Some(Err(e)) => progress(&format!("Could not refresh the catalog: {e:#}")),
             None => {}
@@ -2398,15 +2410,16 @@ pub fn skills(
             } else {
                 reports
                     .iter()
-                    .map(|u| match (&u.error, u.updated) {
-                        (Some(e), _) => format!("{}: {e}", u.repo),
-                        (None, true) => format!(
+                    .map(|u| match (&u.error, &u.skipped, u.updated) {
+                        (Some(e), _, _) => format!("{}: {e}", u.repo),
+                        (None, Some(reason), _) => format!("{}: {reason}", u.repo),
+                        (None, None, true) => format!(
                             "{}: updated {} -> {}",
                             u.repo,
                             &u.from[..u.from.len().min(8)],
                             &u.to[..u.to.len().min(8)]
                         ),
-                        (None, false) => format!("{}: up to date", u.repo),
+                        (None, None, false) => format!("{}: up to date", u.repo),
                     })
                     .collect::<Vec<_>>()
                     .join("\n")

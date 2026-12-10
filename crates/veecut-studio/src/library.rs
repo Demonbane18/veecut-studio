@@ -12,6 +12,7 @@ impl Studio {
             .resizable(false)
             .frame(panel_frame(ui))
             .show(ui, |ui| {
+                self.drops.files = Some(ui.max_rect());
                 compact_tabs(
                     ui,
                     &mut self.tab,
@@ -132,15 +133,12 @@ impl Studio {
 
     fn media_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Files");
-        if ui.button("Import files...").clicked() {
-            if let Some(paths) = rfd::FileDialog::new()
+        if ui.button("Import files...").clicked()
+            && let Some(paths) = rfd::FileDialog::new()
                 .add_filter("Media", MEDIA_EXTENSIONS)
                 .pick_files()
-            {
-                if let Err(error) = self.import_files(paths) {
-                    self.notice(format!("Could not import files: {error:#}"));
-                }
-            }
+        {
+            self.import_files(&ui.ctx().clone(), paths);
         }
         if self
             .document
@@ -172,34 +170,6 @@ impl Studio {
         if let Some(asset) = add {
             self.apply(vec![add_clip(asset, self.playhead)]);
         }
-    }
-
-    pub(super) fn import_files(&mut self, paths: Vec<PathBuf>) -> Result<()> {
-        let Some(doc) = &self.document else {
-            return Ok(());
-        };
-        let mut next = doc.project.clone();
-        for path in paths {
-            let role = match inbox_kind(&path) {
-                Some(InboxKind::Audio) => AssetRole::Music,
-                Some(InboxKind::Image) => AssetRole::Image,
-                _ => AssetRole::Source,
-            };
-            self.workspace
-                .add_asset(&mut next, doc.dir(), &path, role)?;
-        }
-        // add_asset also imports a fetched file's `.source.json` licence record into sources.
-        self.apply(vec![
-            Op::Set {
-                path: "/assets".into(),
-                value: json!(next.assets),
-            },
-            Op::Set {
-                path: "/sources".into(),
-                value: json!(next.sources),
-            },
-        ]);
-        Ok(())
     }
 }
 

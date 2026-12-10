@@ -28,6 +28,7 @@ pub(crate) struct Timeline {
     expanded_looks: HashSet<String>,
     rows: Vec<TrackRows>,
     clicked_note: Option<u64>,
+    geometry: Option<Geometry>,
 }
 
 impl Default for Timeline {
@@ -44,6 +45,7 @@ impl Default for Timeline {
             expanded_looks: HashSet::new(),
             rows: Vec::new(),
             clicked_note: None,
+            geometry: None,
         }
     }
 }
@@ -62,6 +64,18 @@ struct Gesture {
     press_time: f64,
     active: bool,
     row_offset: f32,
+}
+
+/// Where the last frame drew the timeline: what a file dropped from outside lands on.
+#[derive(Clone, Copy)]
+struct Geometry {
+    panel: Rect,
+    /// The visible part of the track rows, right of the track names.
+    tracks: Rect,
+    /// The top of the scrolled canvas, the x of time zero and pixels per second.
+    top: f32,
+    origin: f32,
+    pps: f32,
 }
 
 impl Timeline {
@@ -96,6 +110,38 @@ impl Timeline {
         self.clicked_note.take()
     }
 
+    /// The panel the timeline was last drawn in.
+    pub(crate) fn panel(&self) -> Option<Rect> {
+        self.geometry.map(|geometry| geometry.panel)
+    }
+
+    /// The visible track rows.
+    pub(crate) fn tracks(&self) -> Option<Rect> {
+        self.geometry.map(|geometry| geometry.tracks)
+    }
+
+    /// The x of `time` on the timeline as last drawn.
+    pub(crate) fn x_at(&self, time: f64) -> Option<f32> {
+        self.geometry
+            .map(|geometry| time_to_x(time, geometry.origin, geometry.pps))
+    }
+
+    /// The track (index) under `pos` and the time a file dropped there will start at.
+    pub(crate) fn spot(&self, project: &Project, pos: Pos2) -> Option<(usize, f64)> {
+        let geometry = self
+            .geometry
+            .filter(|geometry| geometry.tracks.contains(pos))?;
+        let (index, time) = track_at(
+            project,
+            &self.rows,
+            geometry.top,
+            geometry.origin,
+            geometry.pps,
+            pos,
+        )?;
+        Some((index, landing(&project.tracks[index], time)))
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -110,6 +156,7 @@ impl Timeline {
         self.clicked_note = None;
         let old_zoom = self.zoom;
         let fps = project.canvas.fps;
+        let panel = ui.max_rect();
         ui.horizontal_wrapped(|ui| {
             ui.strong("Timeline");
             if ui
@@ -229,6 +276,16 @@ impl Timeline {
                     Pos2::new((gutter_left + GUTTER).max(visible.left()), visible.top()),
                     visible.max,
                 );
+                self.geometry = Some(Geometry {
+                    panel,
+                    tracks: Rect::from_min_max(
+                        Pos2::new(time_clip.left(), time_clip.top().max(canvas.top() + RULER)),
+                        time_clip.max,
+                    ),
+                    top: canvas.top(),
+                    origin,
+                    pps,
+                });
                 let painter = ui.painter().with_clip_rect(time_clip);
                 painter.rect_filled(canvas, 0.0, BG_PANEL);
                 let pointer = ui.input(|i| i.pointer.interact_pos());
@@ -553,15 +610,12 @@ impl Timeline {
                 if let (Some(asset_id), Some(track), Some(pos)) = (payload, hovered_track, pointer)
                 {
                     if let Some(asset) = project.asset(asset_id.as_str()) {
-                        let allowed = matches!(
-                            track.kind,
-                            TrackKind::Main | TrackKind::Overlay | TrackKind::Audio
-                        ) && !(track.kind == TrackKind::Audio
-                            && asset.kind == AssetKind::Image);
-                        if allowed {
-                            let at = x_to_time(pos.x, origin, pps);
+                        if takes(track.kind, asset.kind) {
+                            // The line and the time show where the clip will start, which on
+                            // the main track is the next cut, not the pointer.
+                            let at = landing(track, x_to_time(pos.x, origin, pps));
                             painter.vline(
-                                pos.x,
+                                time_to_x(at, origin, pps),
                                 canvas.top() + RULER..=canvas.bottom(),
                                 Stroke::new(2.0, ACCENT),
                             );
@@ -625,6 +679,52 @@ fn ordered_tracks(project: &Project) -> impl Iterator<Item = (usize, &Track)> {
         .clone()
         .filter(|(_, t)| t.kind == TrackKind::Main)
         .chain(tracks.filter(|(_, t)| t.kind != TrackKind::Main))
+}
+
+/// Whether a file of `kind` may go on a `track` track. A Files card dragged onto a track and a
+/// file dropped from outside follow the same rule.
+pub(crate) fn takes(track: TrackKind, kind: AssetKind) -> bool {
+    matches!(
+        track,
+        TrackKind::Main | TrackKind::Overlay | TrackKind::Audio
+    ) && !(track == TrackKind::Audio && kind == AssetKind::Image)
+}
+
+/// Where a clip dropped on `track` at `time` will start. The main track plays its clips back to
+/// back, so the engine puts a new one at the next cut at or after `time`, or at the end; every
+/// other track takes the time as it is.
+pub(crate) fn landing(track: &Track, time: f64) -> f64 {
+    if track.kind != TrackKind::Main {
+        return time;
+    }
+    track
+        .items
+        .iter()
+        .map(|item| item.start)
+        // The same tolerance `add_clip` uses to find the cut.
+        .find(|start| *start >= time - 1e-6)
+        .unwrap_or_else(|| track.items.last().map_or(0.0, Item::end))
+}
+
+/// The track (index) under `pos` and the time under it. Rows stack under the ruler from the
+/// canvas `top` in drawing order; time grows from `origin` at `pps` pixels per second.
+fn track_at(
+    project: &Project,
+    rows: &[TrackRows],
+    top: f32,
+    origin: f32,
+    pps: f32,
+    pos: Pos2,
+) -> Option<(usize, f64)> {
+    let mut row_top = top + RULER;
+    for (index, _) in ordered_tracks(project) {
+        let row_bottom = row_top + rows.get(index)?.height();
+        if (row_top..row_bottom).contains(&pos.y) {
+            return Some((index, x_to_time(pos.x, origin, pps)));
+        }
+        row_top = row_bottom;
+    }
+    None
 }
 
 fn row_height(track: &Track) -> f32 {
@@ -1354,5 +1454,95 @@ mod tests {
         assert_eq!(snap_time(4.12, [4.0].into_iter(), 5.0), 4.0);
         assert_eq!(snap_time(0.05, [-0.05].into_iter(), 50.0), 0.05);
         assert_eq!(snap_time(3.0, [].into_iter(), 50.0), 3.0);
+    }
+
+    #[test]
+    fn a_dropped_file_lands_on_the_row_and_time_under_the_pointer() {
+        let mut project = Project::new("drop", VideoKind::default(), Canvas::vertical());
+        // The main track draws first wherever it sits in the list; with a clip its row is 56 px,
+        // an empty row 24 px.
+        project.tracks.swap(0, 1);
+        project.tracks[1].items.push(Item::new(
+            "clip-1",
+            0.0,
+            4.0,
+            ItemBody::Clip(Clip::new("asset-1", 0.0)),
+        ));
+        let rows: Vec<_> = project
+            .tracks
+            .iter()
+            .map(|track| {
+                let mut rows = TrackRows::default();
+                rows.update(track, false);
+                rows
+            })
+            .collect();
+        let (top, origin, pps) = (100.0, 300.0, 50.0);
+        let under = |x, y| track_at(&project, &rows, top, origin, pps, Pos2::new(x, y));
+        let first = top + RULER;
+        assert_eq!(under(400.0, first + 1.0), Some((1, 2.0)));
+        assert_eq!(under(400.0, first + 55.0), Some((1, 2.0)));
+        assert_eq!(under(425.0, first + 57.0), Some((0, 2.5)));
+        assert_eq!(under(400.0, first + 56.0 + 24.0 + 1.0), Some((2, 2.0)));
+        // Left of time zero is time zero; the ruler and the space under the rows take nothing.
+        assert_eq!(under(250.0, first + 1.0), Some((1, 0.0)));
+        assert_eq!(under(400.0, top + 10.0), None);
+        assert_eq!(under(400.0, first + 56.0 + 5.0 * 24.0 + 1.0), None);
+    }
+
+    #[test]
+    fn a_clip_dropped_on_the_main_track_starts_at_the_next_cut() {
+        let mut project = Project::new("drop", VideoKind::default(), Canvas::vertical());
+        for (id, start) in [("clip-1", 0.0), ("clip-2", 4.0)] {
+            project.tracks[0].items.push(Item::new(
+                id,
+                start,
+                4.0,
+                ItemBody::Clip(Clip::new("asset-1", 0.0)),
+            ));
+        }
+        let main = &project.tracks[0];
+        // Inside the first clip: after it. On a cut: there. Past the last clip: at the end.
+        assert_eq!(landing(main, 2.0), 4.0);
+        assert_eq!(landing(main, 4.0), 4.0);
+        assert_eq!(landing(main, 0.0), 0.0);
+        assert_eq!(landing(main, 5.0), 8.0);
+        assert_eq!(landing(main, 30.0), 8.0);
+        // Any other track takes the time under the pointer.
+        assert_eq!(landing(&project.tracks[1], 2.0), 2.0);
+        // What the editor shows is what the engine does.
+        project.assets.push(veecut_engine::project::Asset {
+            id: "asset-1".into(),
+            path: "a.mp4".into(),
+            kind: veecut_engine::project::AssetKind::Video,
+            role: veecut_engine::project::AssetRole::Source,
+            duration: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: true,
+        });
+        let mut edited = project.clone();
+        let applied = veecut_engine::ops::apply(
+            &mut edited,
+            &Op::AddClip {
+                asset: "asset-1".into(),
+                track: None,
+                start: Some(2.0),
+                index: None,
+                src_in: 0.0,
+                duration: Some(1.0),
+                frame: None,
+                volume: None,
+                duck: None,
+            },
+        )
+        .unwrap();
+        let added = edited.tracks[0]
+            .items
+            .iter()
+            .find(|item| item.id == applied.items[0])
+            .unwrap();
+        assert_eq!(added.start, landing(&project.tracks[0], 2.0));
     }
 }

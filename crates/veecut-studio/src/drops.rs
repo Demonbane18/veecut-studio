@@ -1,48 +1,732 @@
-//! Files dropped from the operating system. With a project open they are imported; otherwise
-//! they are copied to the inbox.
+//! Files from the operating system. While they hover, a layer over the window says what a drop
+//! will do, and a drop does exactly that: both come from [`resolve`]. With a project open, files
+//! are imported into it away from the UI; otherwise they are copied to the inbox.
+use super::welcome::accepts_recording;
 use super::*;
+use crate::{
+    services::SkillJob,
+    timeline::{landing, takes},
+};
+
+/// What a dropped path is, from its name and, for a folder, what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Video,
+    Audio,
+    Picture,
+    /// A project folder, or its `project.json`.
+    Project,
+    /// A folder holding `SKILL.md`, or an archive the skill importer reads.
+    Skill,
+    Other,
+}
+
+fn classify(path: &Path) -> Kind {
+    if path.is_dir() {
+        return if path.join(PROJECT_FILE).is_file() {
+            Kind::Project
+        } else if path.join("SKILL.md").is_file() {
+            Kind::Skill
+        } else {
+            Kind::Other
+        };
+    }
+    if !path.is_file() {
+        return Kind::Other;
+    }
+    let name = filename(path).to_ascii_lowercase();
+    match inbox_kind(path) {
+        Some(InboxKind::Video) => Kind::Video,
+        Some(InboxKind::Audio) => Kind::Audio,
+        Some(InboxKind::Image) => Kind::Picture,
+        None if name == PROJECT_FILE => Kind::Project,
+        None if [".zip", ".tgz", ".tar.gz"]
+            .iter()
+            .any(|ext| name.ends_with(*ext)) =>
+        {
+            Kind::Skill
+        }
+        None => Kind::Other,
+    }
+}
+
+/// The part of the window under the pointer while files hover.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Zone {
+    /// Anywhere else, or nowhere known.
+    #[default]
+    Window,
+    Timeline,
+    Picture,
+    /// The left panel, which lists the project's files.
+    Files,
+}
+
+/// The track under the pointer on the timeline, and where a clip dropped there will start.
+#[derive(Clone, Copy)]
+struct Spot {
+    track: usize,
+    kind: TrackKind,
+    /// On this track.
+    at: f64,
+    /// On the main track, where a video goes when this track cannot take it.
+    main_at: f64,
+}
+
+/// Where files hover. Worked out on each hover frame and kept, so the drop goes where the last
+/// frame said.
+#[derive(Clone, Copy, Default)]
+struct Target {
+    zone: Zone,
+    spot: Option<Spot>,
+}
+
+/// What the window shows when files arrive.
+#[derive(Clone, Copy)]
+enum Screen {
+    /// The welcome screen. `video`, `audio`: a dropped file of that kind becomes the recording,
+    /// since none of one's own is chosen yet and the chosen kind of video takes it.
+    Welcome {
+        video: bool,
+        audio: bool,
+    },
+    Editor,
+}
+
+/// Where an imported file goes on the timeline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    /// At the playhead, on the track the engine picks.
+    Playhead,
+    /// At `at` seconds on track `track`, or on the engine's pick when the file does not go there.
+    At { track: Option<usize>, at: f64 },
+}
+
+type Files = Vec<(PathBuf, Kind)>;
+
+/// What a drop does.
+#[derive(Debug, PartialEq)]
+enum Plan {
+    /// Copy media to the inbox, where the welcome screen takes the first usable recording.
+    /// `chosen`: the one file dropped becomes the recording.
+    Inbox {
+        files: Files,
+        skipped: Files,
+        chosen: bool,
+    },
+    /// Import media into the open project, and place the one file dropped when `place` is set.
+    Import {
+        files: Files,
+        place: Option<Place>,
+        skipped: Files,
+    },
+    Open(PathBuf),
+    AddSkill(PathBuf),
+    /// Nothing here can be used, or not in one drop.
+    Refuse(Files),
+    /// Something already running has to finish first.
+    Wait(&'static str),
+}
+
+/// Decides what dropping `files` on `target` does. The hover layer shows [`Plan::hover`] and the
+/// drop runs the same plan.
+fn resolve(files: Files, screen: Screen, target: Target) -> Plan {
+    if let [(_, kind)] = files[..] {
+        match kind {
+            Kind::Project => return Plan::Open(files[0].0.clone()),
+            Kind::Skill => return Plan::AddSkill(files[0].0.clone()),
+            Kind::Other => return Plan::Refuse(files),
+            Kind::Video | Kind::Audio | Kind::Picture => {}
+        }
+    }
+    let single = files.len() == 1;
+    let (files, skipped): (Files, Files) = files
+        .into_iter()
+        .partition(|(_, kind)| matches!(kind, Kind::Video | Kind::Audio | Kind::Picture));
+    if files.is_empty() {
+        return Plan::Refuse(skipped);
+    }
+    match screen {
+        Screen::Welcome { video, audio } => {
+            let chosen = single
+                && match files[0].1 {
+                    Kind::Video => video,
+                    Kind::Audio => audio,
+                    _ => false,
+                };
+            Plan::Inbox {
+                files,
+                skipped,
+                chosen,
+            }
+        }
+        Screen::Editor => {
+            let place = match target.zone {
+                _ if !single => None,
+                Zone::Files => None,
+                Zone::Window | Zone::Picture => Some(Place::Playhead),
+                Zone::Timeline => Some(target.spot.map_or(Place::Playhead, |spot| {
+                    // Pictures and videos go on the track under the pointer when a Files card
+                    // could go there too. Otherwise the engine picks: the main track for a
+                    // video, at its next cut, and its own track for a picture or for music.
+                    let (track, at) = match files[0].1 {
+                        Kind::Video if takes(spot.kind, AssetKind::Video) => {
+                            (Some(spot.track), spot.at)
+                        }
+                        Kind::Video => (None, spot.main_at),
+                        Kind::Picture if takes(spot.kind, AssetKind::Image) => {
+                            (Some(spot.track), spot.at)
+                        }
+                        _ => (None, spot.at),
+                    };
+                    Place::At { track, at }
+                })),
+            };
+            Plan::Import {
+                files,
+                place,
+                skipped,
+            }
+        }
+    }
+}
+
+impl Plan {
+    /// The line the hover layer shows, and whether it is a warning.
+    fn hover(&self) -> (String, bool) {
+        let text = match self {
+            Plan::Inbox {
+                files,
+                skipped,
+                chosen,
+            } => match (files.as_slice(), skipped.is_empty()) {
+                ([(_, Kind::Picture)], true) => "Drop to add this picture".into(),
+                ([(_, Kind::Video)], true) if *chosen => "Drop to choose this video".into(),
+                ([(_, Kind::Audio)], true) if *chosen => "Drop to choose this recording".into(),
+                ([_], true) => "Drop to add to your files".into(),
+                _ => count(files.len(), skipped.len()),
+            },
+            Plan::Import {
+                files,
+                place,
+                skipped,
+            } => match (files.as_slice(), place) {
+                ([(_, kind)], Some(place)) => {
+                    let what = match kind {
+                        Kind::Audio => "Drop to add as music",
+                        Kind::Picture => "Drop to add this picture",
+                        _ => "Drop to add",
+                    };
+                    match place {
+                        Place::At { at, .. } => format!("{what} at {}", short_duration(*at)),
+                        Place::Playhead if *kind == Kind::Video => {
+                            "Drop to add at the playhead".into()
+                        }
+                        Place::Playhead => what.into(),
+                    }
+                }
+                ([_], None) if skipped.is_empty() => "Drop to add to Files".into(),
+                _ => count(files.len(), skipped.len()),
+            },
+            Plan::Open(_) => "Drop to open this project".into(),
+            Plan::AddSkill(_) => "Drop to add this style or skill".into(),
+            Plan::Refuse(files) => {
+                let text = if files
+                    .iter()
+                    .any(|(_, kind)| matches!(kind, Kind::Project | Kind::Skill))
+                {
+                    "Drop one project or style at a time"
+                } else if files.len() == 1 {
+                    "VeeCut cannot use this file"
+                } else {
+                    "VeeCut cannot use these files"
+                };
+                return (text.into(), true);
+            }
+            Plan::Wait(message) => return ((*message).into(), true),
+        };
+        (text, false)
+    }
+
+    /// The zone to outline: where the result will show. None for a drop that does nothing.
+    fn border(&self, zone: Zone) -> Option<Zone> {
+        match self {
+            Plan::Import { place: Some(_), .. } => Some(zone),
+            Plan::Import { place: None, .. } => Some(Zone::Files),
+            Plan::Inbox { .. } | Plan::Open(_) | Plan::AddSkill(_) => Some(Zone::Window),
+            Plan::Refuse(_) | Plan::Wait(_) => None,
+        }
+    }
+}
+
+fn count(added: usize, skipped: usize) -> String {
+    if skipped == 0 {
+        format!("Drop to add {added} files")
+    } else {
+        format!("Drop to add {added} of {} files", added + skipped)
+    }
+}
+
+/// The banner for what a drop could not use, naming each file.
+fn refusal(files: &[(PathBuf, Kind)]) -> String {
+    let (alone, unusable): (Vec<_>, Vec<_>) = files
+        .iter()
+        .partition(|(_, kind)| matches!(kind, Kind::Project | Kind::Skill));
+    let names = |files: Vec<&(PathBuf, Kind)>| {
+        list(files.into_iter().map(|(path, _)| filename(path)).collect())
+    };
+    let mut message = Vec::new();
+    match alone.len() {
+        0 => {}
+        1 => message.push(format!("Drop {} by itself.", names(alone))),
+        _ => message.push(format!("Drop {} one at a time.", names(alone))),
+    }
+    if !unusable.is_empty() {
+        message.push(format!(
+            "VeeCut cannot use {}. Drop a video, an audio file, a picture, a project folder, or a \
+             style folder or .zip.",
+            names(unusable)
+        ));
+    }
+    message.join(" ")
+}
+
+/// "a", "a and b", "a, b and c".
+fn list(mut names: Vec<String>) -> String {
+    match names.pop() {
+        Some(last) if names.is_empty() => last,
+        Some(last) => format!("{} and {last}", names.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// Files dragged in from the operating system, and imports into the open project.
+#[derive(Default)]
+pub(super) struct Drops {
+    /// Where the last frame drew the picture and the left panel.
+    pub(super) picture: Option<egui::Rect>,
+    pub(super) files: Option<egui::Rect>,
+    /// When the files now hovering arrived.
+    since: Option<f64>,
+    /// What the last hover frame showed, which the drop then does.
+    target: Option<Target>,
+    import: Option<Import>,
+}
+
+impl Drops {
+    /// Files are still being probed for the open project.
+    pub(super) fn importing(&self) -> bool {
+        self.import.is_some()
+    }
+}
+
+/// Files being probed for the open project away from the UI, added as one undo step after.
+struct Import {
+    /// Studio's `epoch` when they were dropped: the project they are for.
+    epoch: u64,
+    /// The track (None: the engine's pick) and time for the one file to place.
+    place: Option<(Option<String>, f64)>,
+    /// The probed assets in a scratch project, and what could not be added.
+    rx: mpsc::Receiver<(Project, Vec<String>)>,
+}
 
 impl Studio {
-    pub(super) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        let paths = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-        if paths.is_empty() {
+    /// Paints the hover layer while files hover, and runs the plan once they drop.
+    pub(super) fn file_drops(&mut self, ctx: &egui::Context) {
+        let (hovered, dropped, pointer, now, last_move) = ctx.input_mut(|input| {
+            let hovered: Vec<PathBuf> = input
+                .raw
+                .hovered_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .filter(|path| path.is_absolute())
+                .collect();
+            let dropped: Vec<PathBuf> = std::mem::take(&mut input.raw.dropped_files)
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect();
+            let last_move = input.time - f64::from(input.pointer.time_since_last_movement());
+            (
+                hovered,
+                dropped,
+                input.pointer.hover_pos(),
+                input.time,
+                last_move,
+            )
+        });
+        if !dropped.is_empty() {
+            let target = self.drops.target.take().unwrap_or_default();
+            self.drop_files(ctx, dropped, target);
+        }
+        if hovered.is_empty() {
+            self.drops.since = None;
+            self.drops.target = None;
             return;
         }
+        // ponytail: winit 0.30's file events carry no position and the system's drag hides the
+        // pointer's motion, so a position from before the drag would point at the wrong place.
+        // It counts only once it moves during the hover; until then a drop lands on the whole
+        // window and media goes to the playhead. Zones under the pointer start working as soon
+        // as egui-winit passes the drag position.
+        let since = *self.drops.since.get_or_insert(now);
+        let target = self.target(pointer.filter(|_| last_move >= since));
+        let plan = self.plan(&hovered, target);
+        self.paint_drop(ctx, &plan, target);
+        self.drops.target = Some(target);
+    }
+
+    /// Import files...: the same as dropping them on the left panel.
+    pub(super) fn import_files(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        let target = Target {
+            zone: Zone::Files,
+            spot: None,
+        };
+        self.drop_files(ctx, paths, target);
+    }
+
+    fn drop_files(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, target: Target) {
         // egui 0.37 always gives a path; only native absolute ones are files on this computer.
-        let paths = paths
-            .iter()
-            .map(|file| file.path().to_path_buf())
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
             .filter(|path| path.is_absolute())
-            .collect::<Vec<_>>();
+            .collect();
         if paths.is_empty() {
             self.notice("Save the files to your computer before dropping them here.");
-        } else if self.document.is_some() {
-            if let Err(error) = self.import_files(paths) {
-                self.notice(format!("Could not import files: {error:#}"));
+            return;
+        }
+        match self.plan(&paths, target) {
+            Plan::Wait(message) => self.post_status(StatusKind::Warning, message),
+            Plan::Refuse(files) => self.notice(refusal(&files)),
+            Plan::Open(path) => {
+                if let Err(error) = self.open_project(path) {
+                    self.notice(format!("Could not open the project: {error:#}"));
+                }
             }
-        } else if self.inbox_copy.is_some() {
+            Plan::AddSkill(path) => {
+                // The window shows what is being added; nothing reaches the project until the
+                // person applies a style there.
+                self.services
+                    .skill_job(&self.workspace, SkillJob::Add(path.display().to_string()));
+                self.services.open_manage_skills();
+            }
+            Plan::Inbox { files, skipped, .. } => {
+                if !skipped.is_empty() {
+                    self.notice(refusal(&skipped));
+                }
+                self.start_inbox_copy(ctx, files);
+            }
+            Plan::Import {
+                files,
+                place,
+                skipped,
+            } => {
+                if !skipped.is_empty() {
+                    self.notice(refusal(&skipped));
+                }
+                self.start_import(ctx, files, place);
+            }
+        }
+    }
+
+    /// [`resolve`] for this screen, held back while earlier work has to finish.
+    fn plan(&self, paths: &[PathBuf], target: Target) -> Plan {
+        let files = paths
+            .iter()
+            .map(|path| (path.clone(), classify(path)))
+            .collect();
+        let screen = if self.document.is_some() {
+            Screen::Editor
+        } else {
+            // As `poll_inbox_copy` decides: a drop never replaces a recording of one's own.
+            let open = self.new_source.is_none() || self.chose_sample();
+            Screen::Welcome {
+                video: open && accepts_recording(self.new_kind, InboxKind::Video),
+                audio: open && accepts_recording(self.new_kind, InboxKind::Audio),
+            }
+        };
+        match resolve(files, screen, target) {
+            // ponytail: one batch at a time, as the inbox copy always was; queue batches if
+            // people drop again before the last one lands.
+            Plan::Inbox { .. } | Plan::Import { .. }
+                if self.inbox_copy.is_some() || self.drops.import.is_some() =>
+            {
+                Plan::Wait("Wait for the files being added, then add more.")
+            }
+            // Like Projects in the top bar: the running note belongs to this project.
+            Plan::Open(_) if self.services.agent_busy => {
+                Plan::Wait("Stop the agent or wait for this note to finish.")
+            }
+            plan => plan,
+        }
+    }
+
+    /// The zone under a pointer whose position is known, and on the timeline the track and time.
+    fn target(&self, pointer: Option<egui::Pos2>) -> Target {
+        let (Some(pos), Some(doc)) = (pointer, &self.document) else {
+            return Target::default();
+        };
+        let over = |rect: Option<egui::Rect>| rect.is_some_and(|rect| rect.contains(pos));
+        let zone = if over(self.timeline.panel()) {
+            Zone::Timeline
+        } else if over(self.drops.picture) {
+            Zone::Picture
+        } else if over(self.drops.files) {
+            Zone::Files
+        } else {
+            Zone::Window
+        };
+        let spot = match zone {
+            Zone::Timeline => self.timeline.spot(&doc.project, pos),
+            _ => None,
+        }
+        .map(|(track, at)| Spot {
+            track,
+            kind: doc.project.tracks[track].kind,
+            at,
+            main_at: landing(doc.project.main(), at),
+        });
+        Target { zone, spot }
+    }
+
+    fn zone_rect(&self, zone: Zone) -> Option<egui::Rect> {
+        match zone {
+            Zone::Window => None,
+            Zone::Timeline => self.timeline.panel(),
+            Zone::Picture => self.drops.picture,
+            Zone::Files => self.drops.files,
+        }
+    }
+
+    /// Where the drop capture points for `zone`: its middle, and on the timeline the main track,
+    /// the first row under the ruler. None for the whole window and on the welcome screen.
+    pub(super) fn drop_aim(&self, zone: Zone) -> Option<egui::Pos2> {
+        self.document.as_ref()?;
+        if zone == Zone::Timeline {
+            return self
+                .timeline
+                .tracks()
+                .map(|rows| egui::pos2(rows.center().x, rows.top() + 12.0));
+        }
+        self.zone_rect(zone).map(|rect| rect.center())
+    }
+
+    /// Dims the window, outlines the zone that takes the drop and names the result, on egui's
+    /// foreground layer so no panel has to make room.
+    fn paint_drop(&self, ctx: &egui::Context, plan: &Plan, target: Target) {
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("file_drop"),
+        ));
+        let window = ctx.content_rect();
+        painter.rect_filled(window, 0.0, theme::BG_APP.gamma_multiply(0.7));
+        let mut middle = window.center();
+        if let Some(zone) = plan.border(target.zone) {
+            let rect = self.zone_rect(zone).unwrap_or(window).shrink(1.0);
+            painter.rect_stroke(
+                rect,
+                theme::CARD_RADIUS,
+                egui::Stroke::new(2.0, theme::ACCENT),
+                egui::StrokeKind::Inside,
+            );
+            middle = rect.center();
+        }
+        // As for a Files card dragged onto a track, a line marks where the file will start.
+        if let (
+            Plan::Import {
+                place: Some(Place::At { at, .. }),
+                ..
+            },
+            Some(rows),
+        ) = (plan, self.timeline.tracks())
+            && let Some(x) = self
+                .timeline
+                .x_at(*at)
+                .filter(|x| rows.x_range().contains(*x))
+        {
+            painter.vline(x, rows.y_range(), egui::Stroke::new(2.0, theme::ACCENT));
+        }
+        let (text, warn) = plan.hover();
+        let galley = painter.layout_no_wrap(
+            text,
+            theme::title().resolve(&ctx.global_style()),
+            if warn { theme::WARN } else { theme::TEXT },
+        );
+        let rect = egui::Align2::CENTER_CENTER.anchor_size(middle, galley.size());
+        painter.rect_filled(
+            rect.expand2(egui::vec2(16.0, 10.0)),
+            theme::CARD_RADIUS,
+            theme::BG_PANEL,
+        );
+        painter.galley(rect.min, galley, theme::TEXT);
+    }
+
+    fn start_inbox_copy(&mut self, ctx: &egui::Context, files: Files) {
+        let inbox = self.workspace.inbox();
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let copies = files
+                .into_iter()
+                .map(|(path, _)| {
+                    copy_to_inbox(&path, &inbox).map_err(|error| {
+                        format!("Could not add {} to the inbox: {error:#}", filename(&path))
+                    })
+                })
+                .collect();
+            let _ = tx.send(copies);
+            ctx.request_repaint();
+        });
+        self.inbox_copy = Some(rx);
+    }
+
+    /// Probes the files on a worker; [`Studio::poll_import`] adds them when it finishes.
+    fn start_import(&mut self, ctx: &egui::Context, files: Files, place: Option<Place>) {
+        let Some(doc) = &self.document else { return };
+        let place = place.map(|place| match place {
+            Place::Playhead => (None, self.playhead),
+            Place::At { track, at } => (
+                track
+                    .and_then(|index| doc.project.tracks.get(index))
+                    .map(|track| track.id.clone()),
+                at,
+            ),
+        });
+        let dir = doc.dir().to_owned();
+        let workspace = self.workspace.clone();
+        let names = list(files.iter().map(|(path, _)| filename(path)).collect());
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            // The assets land in a scratch project; the open one gives them their ids on arrival.
+            let mut probed = Project::new("", VideoKind::default(), Canvas::vertical());
+            let errors: Vec<String> = files
+                .into_iter()
+                .filter_map(|(path, kind)| {
+                    let role = match kind {
+                        Kind::Audio => AssetRole::Music,
+                        Kind::Picture => AssetRole::Image,
+                        _ => AssetRole::Source,
+                    };
+                    let added = workspace.add_asset(&mut probed, &dir, &path, role);
+                    added
+                        .err()
+                        .map(|error| format!("Could not add {}: {error:#}", filename(&path)))
+                })
+                .collect();
+            let _ = tx.send((probed, errors));
+            ctx.request_repaint();
+        });
+        self.drops.import = Some(Import {
+            epoch: self.epoch,
+            place,
+            rx,
+        });
+        self.post_status(StatusKind::Status, format!("Adding {names}..."));
+    }
+
+    /// Adds what the import probed, with the placed clip, as one undo step. A result for a
+    /// project that is no longer open is dropped, never applied to another.
+    pub(super) fn poll_import(&mut self) {
+        let Some(import) = &self.drops.import else {
+            return;
+        };
+        let (mut probed, errors) = match import.rx.try_recv() {
+            Ok(done) => done,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => (
+                Project::new("", VideoKind::default(), Canvas::vertical()),
+                vec!["Adding the files stopped before it finished.".into()],
+            ),
+        };
+        let Some(import) = self.drops.import.take() else {
+            return;
+        };
+        for error in errors {
+            self.notice(error);
+        }
+        if probed.assets.is_empty() {
+            return;
+        }
+        let Some(doc) = self
+            .document
+            .as_ref()
+            .filter(|_| self.epoch == import.epoch)
+        else {
+            let names = list(
+                probed
+                    .assets
+                    .iter()
+                    .map(|asset| filename(&asset.path))
+                    .collect(),
+            );
             self.post_status(
                 StatusKind::Warning,
-                "Wait for the current files, then drop the next batch.",
+                format!("Not added because its project was closed: {names}."),
             );
-        } else {
-            let inbox = self.workspace.inbox();
-            let (tx, rx) = mpsc::channel();
-            let ctx = ctx.clone();
-            thread::spawn(move || {
-                let copies = paths
-                    .into_iter()
-                    .map(|path| {
-                        copy_to_inbox(&path, &inbox).map_err(|error| {
-                            format!("Could not add {} to the inbox: {error:#}", filename(&path))
-                        })
-                    })
-                    .collect();
-                let _ = tx.send(copies);
-                ctx.request_repaint();
-            });
-            self.inbox_copy = Some(rx);
+            return;
+        };
+        let mut next = doc.project.clone();
+        let mut added = Vec::new();
+        for mut asset in probed.assets {
+            let source = probed.sources.remove(&asset.id);
+            asset.id = next.new_id("asset");
+            if let Some(source) = source {
+                next.sources.insert(asset.id.clone(), source);
+            }
+            added.push((asset.id.clone(), filename(&asset.path)));
+            next.assets.push(asset);
         }
+        // add_asset also imports a fetched file's `.source.json` licence record into sources.
+        let mut changes = vec![
+            Op::Set {
+                path: "/assets".into(),
+                value: json!(next.assets),
+            },
+            Op::Set {
+                path: "/sources".into(),
+                value: json!(next.sources),
+            },
+        ];
+        let placed = match (import.place, added.as_slice()) {
+            (Some((track, at)), [(id, _)]) => {
+                let mut op = add_clip(id.clone(), at);
+                if let Op::AddClip { track: target, .. } = &mut op {
+                    // A track removed meanwhile leaves the choice to the engine.
+                    *target = track.filter(|track| next.track_index(track).is_some());
+                }
+                changes.push(op);
+                true
+            }
+            _ => false,
+        };
+        self.apply(changes);
+        self.report_import(&added, placed);
+    }
+
+    /// Says what the import added, and where a placed clip landed: the main track starts it at
+    /// the next cut. Silent when applying failed, which already shows its error.
+    fn report_import(&mut self, added: &[(String, String)], placed: bool) {
+        let Some(doc) = &self.document else { return };
+        let message = match added {
+            [(id, name)] if placed => doc
+                .project
+                .tracks
+                .iter()
+                .flat_map(|track| &track.items)
+                .find(|item| matches!(&item.body, ItemBody::Clip(clip) if clip.asset == *id))
+                .map(|item| format!("Added {name} at {}.", short_duration(item.start))),
+            _ if added.iter().all(|(id, _)| doc.project.asset(id).is_some()) => Some(match added {
+                [(_, name)] => format!("Added {name} to Files."),
+                _ => format!("Added {} files to Files.", added.len()),
+            }),
+            _ => None,
+        };
+        let Some(message) = message else { return };
+        if !placed {
+            self.tab = Tab::Media;
+            self.media_tab = MediaTab::Files;
+        }
+        self.post_status(StatusKind::Success, message);
     }
 }
 
@@ -104,5 +788,176 @@ mod tests {
         assert_eq!(std::fs::read(copy).unwrap(), b"new");
         assert_eq!(std::fs::read(origin).unwrap(), b"new");
         assert_eq!(std::fs::read(existing).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn classifies_files_by_name_and_folders_by_what_they_hold() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = temp.path().join(name);
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        let folder = |name: &str, holds: Option<&str>| {
+            let path = temp.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            if let Some(holds) = holds {
+                std::fs::write(path.join(holds), b"").unwrap();
+            }
+            path
+        };
+        for (path, kind) in [
+            (file("take.MOV"), Kind::Video),
+            (file("song.mp3"), Kind::Audio),
+            (file("photo.jpeg"), Kind::Picture),
+            (file("look.zip"), Kind::Skill),
+            (file("look.tgz"), Kind::Skill),
+            (file("look.TAR.GZ"), Kind::Skill),
+            (file("README"), Kind::Other),
+            (file("notes.txt"), Kind::Other),
+            (file(PROJECT_FILE), Kind::Project),
+            (folder("my-edit", Some(PROJECT_FILE)), Kind::Project),
+            (folder("my-look", Some("SKILL.md")), Kind::Skill),
+            (folder("empty", None), Kind::Other),
+            (temp.path().join("gone.mp4"), Kind::Other),
+        ] {
+            assert_eq!(classify(&path), kind, "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn one_plan_decides_the_hover_text_and_the_drop() {
+        let file = |name: &str, kind| (PathBuf::from("/in").join(name), kind);
+        let video = || vec![file("take.mp4", Kind::Video)];
+        let welcome = Screen::Welcome {
+            video: true,
+            audio: false,
+        };
+        let on = |zone| Target { zone, spot: None };
+        let timeline = |track, kind| Target {
+            zone: Zone::Timeline,
+            spot: Some(Spot {
+                track,
+                kind,
+                at: 12.4,
+                main_at: 15.0,
+            }),
+        };
+        let import = |files, place, skipped| Plan::Import {
+            files,
+            place,
+            skipped,
+        };
+
+        // Welcome: the whole window; a dropped video becomes the recording, unless one of one's
+        // own is chosen already.
+        let plan = resolve(video(), welcome, on(Zone::Window));
+        assert_eq!(
+            plan,
+            Plan::Inbox {
+                files: video(),
+                skipped: vec![],
+                chosen: true,
+            }
+        );
+        assert_eq!(plan.hover(), ("Drop to choose this video".into(), false));
+        assert_eq!(plan.border(Zone::Window), Some(Zone::Window));
+        let taken = Screen::Welcome {
+            video: false,
+            audio: false,
+        };
+        let plan = resolve(video(), taken, on(Zone::Window));
+        assert!(plan.hover().0.contains("your files"), "{plan:?}");
+        let audio = vec![file("voice.wav", Kind::Audio)];
+        let plan = resolve(audio.clone(), welcome, on(Zone::Window));
+        assert!(
+            matches!(plan, Plan::Inbox { chosen: false, .. }),
+            "{plan:?}"
+        );
+
+        // Editor: the picture, or anywhere when the pointer is unknown, places at the playhead.
+        for zone in [Zone::Window, Zone::Picture] {
+            let plan = resolve(video(), Screen::Editor, on(zone));
+            assert_eq!(plan, import(video(), Some(Place::Playhead), vec![]));
+            assert!(plan.hover().0.contains("playhead"));
+            assert_eq!(plan.border(zone), Some(zone));
+        }
+        // The timeline places at the time under the pointer, on that track when a Files card
+        // could go there, otherwise where the engine puts it. Music always goes on the engine's
+        // pick.
+        let plan = resolve(video(), Screen::Editor, timeline(1, TrackKind::Overlay));
+        let at = |track| Some(Place::At { track, at: 12.4 });
+        assert_eq!(plan, import(video(), at(Some(1)), vec![]));
+        assert!(plan.hover().0.ends_with("0:12"), "{plan:?}");
+        assert_eq!(plan.border(Zone::Timeline), Some(Zone::Timeline));
+        // A video over a row that cannot take it goes on the main track, at its next cut.
+        let plan = resolve(video(), Screen::Editor, timeline(2, TrackKind::Text));
+        let on_main = Some(Place::At {
+            track: None,
+            at: 15.0,
+        });
+        assert_eq!(plan, import(video(), on_main, vec![]));
+        assert!(plan.hover().0.ends_with("0:15"), "{plan:?}");
+        let picture = vec![file("photo.png", Kind::Picture)];
+        let plan = resolve(
+            picture.clone(),
+            Screen::Editor,
+            timeline(4, TrackKind::Audio),
+        );
+        assert_eq!(plan, import(picture, at(None), vec![]));
+        let plan = resolve(audio.clone(), Screen::Editor, timeline(4, TrackKind::Audio));
+        assert_eq!(plan, import(audio.clone(), at(None), vec![]));
+        assert!(plan.hover().0.contains("music"), "{plan:?}");
+        // Without a track under the pointer the timeline acts like the picture.
+        let plan = resolve(audio.clone(), Screen::Editor, on(Zone::Timeline));
+        assert_eq!(plan, import(audio, Some(Place::Playhead), vec![]));
+        // The left panel imports without placing.
+        let plan = resolve(video(), Screen::Editor, on(Zone::Files));
+        assert_eq!(plan, import(video(), None, vec![]));
+        assert_eq!(plan.border(Zone::Picture), Some(Zone::Files));
+
+        // Several files: all imported, none placed, the count in the text; what cannot be used
+        // is skipped and named.
+        let batch = vec![
+            file("a.mp4", Kind::Video),
+            file("b.wav", Kind::Audio),
+            file("c.png", Kind::Picture),
+        ];
+        let plan = resolve(batch.clone(), Screen::Editor, timeline(0, TrackKind::Main));
+        assert_eq!(plan, import(batch.clone(), None, vec![]));
+        assert!(plan.hover().0.contains("3 files"), "{plan:?}");
+        let notes = file("notes.txt", Kind::Other);
+        let mixed = vec![file("a.mp4", Kind::Video), notes.clone()];
+        let plan = resolve(mixed, Screen::Editor, on(Zone::Picture));
+        let only = vec![file("a.mp4", Kind::Video)];
+        assert_eq!(plan, import(only, None, vec![notes.clone()]));
+        assert!(plan.hover().0.contains("1 of 2"), "{plan:?}");
+        let plan = resolve(batch, welcome, on(Zone::Window));
+        assert!(matches!(&plan, Plan::Inbox { files, chosen: false, .. } if files.len() == 3));
+
+        // Projects and skills, on either screen, use the whole window.
+        let project = file("my-edit", Kind::Project);
+        let skill = file("look.zip", Kind::Skill);
+        for screen in [welcome, Screen::Editor] {
+            let plan = resolve(vec![project.clone()], screen, on(Zone::Picture));
+            assert_eq!(plan, Plan::Open(project.0.clone()));
+            assert_eq!(plan.border(Zone::Picture), Some(Zone::Window));
+            let plan = resolve(vec![skill.clone()], screen, on(Zone::Files));
+            assert_eq!(plan, Plan::AddSkill(skill.0.clone()));
+        }
+
+        // Nothing usable: a warning, no outline, and a banner naming the file.
+        let plan = resolve(vec![notes.clone()], Screen::Editor, on(Zone::Timeline));
+        assert_eq!(plan, Plan::Refuse(vec![notes.clone()]));
+        assert_eq!(plan.hover(), ("VeeCut cannot use this file".into(), true));
+        assert_eq!(plan.border(Zone::Timeline), None);
+        assert!(refusal(std::slice::from_ref(&notes)).contains("notes.txt"));
+        let plan = resolve(
+            vec![project.clone(), skill.clone()],
+            welcome,
+            on(Zone::Window),
+        );
+        assert_eq!(plan, Plan::Refuse(vec![project, skill]));
+        assert!(plan.hover().1);
     }
 }

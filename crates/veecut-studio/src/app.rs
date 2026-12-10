@@ -36,8 +36,9 @@ mod bars;
 mod document;
 #[path = "documentary.rs"]
 mod documentary;
+// The capture hook names a drop zone.
 #[path = "drops.rs"]
-mod drops;
+pub(crate) mod drops;
 #[path = "export.rs"]
 mod export;
 #[path = "flow.rs"]
@@ -187,6 +188,7 @@ pub(crate) struct Studio {
     /// Projects the last auto-edit made, marked New on their cards.
     new_projects: HashSet<PathBuf>,
     guide: guide::Guide,
+    drops: drops::Drops,
 }
 
 impl Studio {
@@ -300,6 +302,7 @@ impl Studio {
             new_style_kinds: Vec::new(),
             new_projects: HashSet::new(),
             guide: guide::Guide::load(),
+            drops: drops::Drops::default(),
         };
         if let Some(path) = opts.project {
             let path = if path.is_absolute() || path.exists() {
@@ -593,6 +596,7 @@ impl Studio {
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_documentary();
         self.poll_inbox_copy();
+        self.poll_import();
         self.note_draft.poll();
         let reload = self.services.poll(ctx);
         if let Some((message, error)) = self.services.notice.take() {
@@ -866,11 +870,22 @@ impl eframe::App for Studio {
         self.services.stop_agent();
     }
 
+    /// A drop capture plays the system's part through the same input a real drop arrives in.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let aim = self
+            .capture
+            .as_ref()
+            .and_then(Capture::drop_zone)
+            .and_then(|zone| self.drop_aim(zone));
+        if let Some(capture) = &mut self.capture {
+            capture.feed(raw_input, aim);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
         self.shortcuts(&ctx);
-        self.handle_dropped_files(&ctx);
         // Draw both composers from the same tab snapshot when a click changes tabs mid-pass.
         let visible_right_tab = self.right_tab;
         self.status_bar(ui);
@@ -930,6 +945,8 @@ impl eframe::App for Studio {
         }
         self.shortcut_sheet(&ctx);
         self.export_dialog(&ctx);
+        // After the panels, so the hover layer and the drop know where each zone is this frame.
+        self.file_drops(&ctx);
         if self.right_tab != visible_right_tab {
             ctx.request_repaint();
         }
@@ -959,12 +976,24 @@ impl eframe::App for Studio {
                 && (visible_right_tab != RightTab::Agent || agent_ready)
                 // The welcome screen shows what the readiness check found.
                 && self.readiness.result.is_some();
+            // A drop capture waits for what the drop started: an import, a copy to the inbox,
+            // the probe of the chosen recording and a preview of the result.
+            let settled = !self.drops.importing()
+                && self.inbox_copy.is_none()
+                && self
+                    .probe
+                    .as_ref()
+                    .is_none_or(|(_, job)| job.result.is_some())
+                && (self.document.is_none()
+                    || (self.preview_due.is_none()
+                        && self.texture_generation == Some(self.playback.generation())));
             match capture.advance(
                 &ctx,
                 preview_ready,
                 assets_ready,
                 Some(self.playhead),
                 agent_ready,
+                settled,
             ) {
                 Ok(capture::Action::Play) => self.toggle_play(&ctx),
                 Ok(capture::Action::ShowAgent) => {

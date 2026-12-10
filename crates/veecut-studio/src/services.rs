@@ -938,7 +938,7 @@ impl Services {
         apply
     }
 
-    fn skill_job(&mut self, ws: &Workspace, job: SkillJob) {
+    pub(crate) fn skill_job(&mut self, ws: &Workspace, job: SkillJob) {
         self.skills_busy = true;
         let root = ws.root.clone();
         let tx = self.tx.clone();
@@ -994,7 +994,7 @@ impl Services {
 }
 
 /// Jobs requested in Manage skills.
-enum SkillJob {
+pub(crate) enum SkillJob {
     Sync,
     Install(String),
     Update(String),

@@ -36,6 +36,11 @@ pub struct StudioOptions {
 /// Run without a project and set `VEECUT_STUDIO_NEW_KIND=explainer` (or another kind) to capture
 /// the welcome screen. Before the first screenshot, the hook gives the style list and visible
 /// thumbnails up to 15 seconds to load.
+/// `VEECUT_STUDIO_DROP=<path>` (several separated like `PATH`) makes the app act as if those files
+/// hovered over `VEECUT_STUDIO_DROP_ZONE=timeline|picture|files|window` (default window), saving
+/// `00-hover.png`, then were dropped there, saving `01-dropped.png` once what the drop started
+/// has finished, and closes. It goes through the same input, plan and handler as a real drop, and
+/// works on the welcome screen with `VEECUT_STUDIO_NEW_KIND`.
 ///
 /// `VEECUT_STUDIO_FLOW=<empty directory>` in a workspace without projects walks a first edit
 /// with the app's own code instead: the sample clip, Auto-edit, three seconds of silent

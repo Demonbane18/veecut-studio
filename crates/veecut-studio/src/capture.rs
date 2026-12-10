@@ -3,13 +3,15 @@
 use std::{
     fs::OpenOptions,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use eframe::egui;
+
+use crate::app::drops::Zone;
 
 const ASSET_WAIT: Duration = Duration::from_secs(15);
 
@@ -49,7 +51,23 @@ enum Stage {
     AwaitLast,
     Agent,
     AwaitAgent,
+    /// A drop capture: the files hover until `00-hover.png` is saved.
+    Hover,
+    AwaitHover,
+    /// The next frame drops them.
+    Drop,
+    /// The frame that took the drop; the next one shows what it did.
+    Dropped,
+    /// Waits for what the drop started, then saves `01-dropped.png`.
+    Settle,
+    AwaitDropped,
     Done,
+}
+
+/// Files a drop capture hovers over `zone`, then drops there.
+struct DropShot {
+    paths: Vec<PathBuf>,
+    zone: Zone,
 }
 
 pub(crate) struct Capture {
@@ -59,6 +77,7 @@ pub(crate) struct Capture {
     tx: mpsc::Sender<Result<()>>,
     rx: mpsc::Receiver<Result<()>>,
     single: bool,
+    drop_shot: Option<DropShot>,
 }
 
 impl Capture {
@@ -78,6 +97,30 @@ impl Capture {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating screenshot directory {}", dir.display()))?;
+        let drop_shot = match std::env::var_os("VEECUT_STUDIO_DROP") {
+            None => None,
+            Some(list) => {
+                let paths = std::env::split_paths(&list)
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .map(std::path::absolute)
+                    .collect::<std::io::Result<Vec<_>>>()
+                    .context("reading VEECUT_STUDIO_DROP")?;
+                ensure!(
+                    !paths.is_empty(),
+                    "VEECUT_STUDIO_DROP must name at least one path"
+                );
+                let zone = match std::env::var("VEECUT_STUDIO_DROP_ZONE").as_deref() {
+                    Ok("timeline") => Zone::Timeline,
+                    Ok("picture") => Zone::Picture,
+                    Ok("files") => Zone::Files,
+                    Ok("window") | Err(std::env::VarError::NotPresent) => Zone::Window,
+                    _ => {
+                        bail!("VEECUT_STUDIO_DROP_ZONE must be timeline, picture, files or window")
+                    }
+                };
+                Some(DropShot { paths, zone })
+            }
+        };
         let (tx, rx) = mpsc::channel();
         Ok(Some(Self {
             dir,
@@ -89,9 +132,55 @@ impl Capture {
                 || std::env::var_os("VEECUT_STUDIO_TAB").is_some()
                 || std::env::var_os("VEECUT_STUDIO_DIALOG").is_some()
                 || std::env::var_os("VEECUT_STUDIO_ERROR").is_some(),
+            drop_shot,
         }))
     }
 
+    /// The zone a drop capture aims at.
+    pub fn drop_zone(&self) -> Option<Zone> {
+        self.drop_shot.as_ref().map(|shot| shot.zone)
+    }
+
+    /// Plays the operating system's part in a drop capture, through the input a real drop
+    /// arrives in: the files hover with the pointer at `aim` (none, as in a real drag, for the
+    /// whole window), then drop there.
+    pub fn feed(&mut self, raw: &mut egui::RawInput, aim: Option<egui::Pos2>) {
+        let Some(shot) = &self.drop_shot else { return };
+        let hovering = matches!(self.stage, Stage::Hover | Stage::AwaitHover);
+        if !hovering && !matches!(self.stage, Stage::Drop) {
+            return;
+        }
+        // The real mouse must not move the aim.
+        raw.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::PointerMoved(_) | egui::Event::PointerGone
+            )
+        });
+        if hovering {
+            raw.events
+                .push(aim.map_or(egui::Event::PointerGone, egui::Event::PointerMoved));
+            raw.hovered_files = shot
+                .paths
+                .iter()
+                .map(|path| egui::HoveredFile {
+                    path: Some(path.clone()),
+                    ..Default::default()
+                })
+                .collect();
+        } else {
+            raw.hovered_files.clear();
+            raw.dropped_files = shot
+                .paths
+                .iter()
+                .map(|path| Arc::new(Dropped(path.clone())) as egui::DroppedFileHandle)
+                .collect();
+            self.stage = Stage::Dropped;
+        }
+    }
+
+    /// `settled`: nothing a drop started is still running. A drop capture's last screenshot
+    /// waits for it.
     pub fn advance(
         &mut self,
         ctx: &egui::Context,
@@ -99,6 +188,7 @@ impl Capture {
         assets_ready: bool,
         position: Option<f64>,
         agent_ready: bool,
+        settled: bool,
     ) -> Result<Action> {
         if matches!(self.stage, Stage::Done) {
             return Ok(Action::None);
@@ -124,9 +214,14 @@ impl Capture {
                     self.stage = Stage::Agent;
                     return Ok(Action::ShowAgent);
                 }
-                Stage::AwaitAgent => {
+                Stage::AwaitAgent | Stage::AwaitDropped => {
                     self.stage = Stage::Done;
                     return Ok(Action::Close);
+                }
+                Stage::AwaitHover => {
+                    self.stage = Stage::Drop;
+                    ctx.request_repaint();
+                    return Ok(Action::None);
                 }
                 _ => bail!("received an unexpected documentation screenshot"),
             }
@@ -136,8 +231,26 @@ impl Capture {
                 if !assets_ready {
                     eprintln!("Studio screenshot: some assets were not ready after 15 seconds");
                 }
-                self.request(ctx, "00-paused.png", position.unwrap_or_default());
-                self.stage = Stage::AwaitPaused;
+                if self.drop_shot.is_some() {
+                    // `feed` hovers the files from the next frame on.
+                    self.stage = Stage::Hover;
+                    ctx.request_repaint();
+                } else {
+                    self.request(ctx, "00-paused.png", position.unwrap_or_default());
+                    self.stage = Stage::AwaitPaused;
+                }
+            }
+            Stage::Hover => {
+                self.request(ctx, "00-hover.png", position.unwrap_or_default());
+                self.stage = Stage::AwaitHover;
+            }
+            Stage::Dropped => {
+                self.stage = Stage::Settle;
+                ctx.request_repaint();
+            }
+            Stage::Settle if settled && preview_ready && assets_ready => {
+                self.request(ctx, "01-dropped.png", position.unwrap_or_default());
+                self.stage = Stage::AwaitDropped;
             }
             Stage::First if position.is_some_and(|at| at >= 1.0) => {
                 let at = position.unwrap_or(1.0);
@@ -159,6 +272,20 @@ impl Capture {
 
     fn request(&self, ctx: &egui::Context, name: &str, at: f64) {
         shoot(ctx, self.dir.join(name), at, self.tx.clone());
+    }
+}
+
+/// A file the drop capture drops, handed over as egui-winit hands over a real one.
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|error| error.to_string())
     }
 }
 
@@ -230,10 +357,13 @@ mod tests {
             tx,
             rx,
             single: true,
+            drop_shot: None,
         };
         let mut frame = |preview, assets| {
             let output = ctx.run_ui(egui::RawInput::default(), |_| {
-                capture.advance(&ctx, preview, assets, None, true).unwrap();
+                capture
+                    .advance(&ctx, preview, assets, None, true, true)
+                    .unwrap();
             });
             output.drop_without_applying_deltas();
             matches!(capture.stage, Stage::AwaitPaused)
@@ -245,7 +375,9 @@ mod tests {
         capture.stage = Stage::Preview;
         capture.started -= Duration::from_secs(16);
         let output = ctx.run_ui(egui::RawInput::default(), |_| {
-            capture.advance(&ctx, true, false, None, true).unwrap();
+            capture
+                .advance(&ctx, true, false, None, true, true)
+                .unwrap();
         });
         output.drop_without_applying_deltas();
         assert!(matches!(capture.stage, Stage::AwaitPaused));

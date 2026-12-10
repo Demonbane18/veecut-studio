@@ -1148,7 +1148,7 @@ fn recipe_summary(kind: VideoKind) -> &'static str {
     }
 }
 
-fn accepts_recording(kind: VideoKind, file: InboxKind) -> bool {
+pub(super) fn accepts_recording(kind: VideoKind, file: InboxKind) -> bool {
     match file {
         InboxKind::Video => true,
         InboxKind::Image => false,

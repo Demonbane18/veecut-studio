@@ -8,6 +8,7 @@ impl Studio {
         egui::CentralPanel::default()
             .frame(panel_frame(ui).fill(theme::BG_APP))
             .show(ui, |ui| {
+                self.drops.picture = Some(ui.max_rect());
                 if let Some(trial) = &self.style_trial {
                     let (apply, cancel) = ui
                         .horizontal_wrapped(|ui| {

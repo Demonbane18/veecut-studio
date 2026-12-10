@@ -995,8 +995,13 @@ fn candidates(hf: &Higgsfield, pending: &PendingCreation) -> Result<Vec<Recovery
                 && pending.job.params.iter().all(|(key, value)| {
                     row.get("params")
                         .and_then(|params| params.get(key))
-                        .is_some_and(|actual| {
-                            actual.as_str() == Some(value.as_str()) || actual.to_string() == *value
+                        .is_some_and(|actual| match actual {
+                            Value::String(actual) => actual == value,
+                            Value::Bool(actual) => value.parse::<bool>().ok() == Some(*actual),
+                            Value::Number(actual) => value
+                                .parse::<serde_json::Number>()
+                                .is_ok_and(|number| *actual == number),
+                            _ => false,
                         })
                 }),
         });

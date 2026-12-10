@@ -539,7 +539,7 @@ pub fn run(spec: RunSpec<'_>) -> Result<Row> {
             &mut |event| match event {
                 Output::Answer(text) => {
                     let _ = writeln!(log_file, "[assistant] {text}");
-                    if agent == AgentKind::Antigravity {
+                    if agent::streams_answer(agent, false) {
                         answer.push_str(&text);
                     } else if agent == AgentKind::Gemini {
                         answer.push_str(&text);

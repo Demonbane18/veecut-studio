@@ -1,0 +1,226 @@
+//! Claude Code: `claude -p` with stream-json output, without the person's user settings and with
+//! only the veecut MCP server. Its readiness check is `claude auth status`.
+
+use std::path::Path;
+
+use super::models::{EffortChoice, ModelChoice, ModelCost, levels, model_name};
+use super::protocol::Protocol;
+use super::readiness::CheckOutput;
+use super::spec::{self, Probe, Spec};
+use super::{PROMPT, Selection, ULTRACODE, VEECUT_MCP_JSON};
+
+pub(super) const SPEC: Spec = Spec {
+    name: "claude",
+    label: "Claude Code",
+    program: "claude",
+    install_hint,
+    sign_in: "claude auth login",
+    default_model: None,
+    protocol: Protocol::Claude,
+    argv,
+    // User settings (plugins, hooks, user skills and CLAUDE.md) are skipped; with
+    // `--strict-mcp-config` only the `veecut mcp` server in `VEECUT_MCP_JSON` loads, and its
+    // tools are allowed in the command's `--allowedTools`. `--bare` would refuse the OAuth
+    // login, so it is not used.
+    // ponytail: user-level `apiKeyHelper` or provider `env` settings are skipped too; OAuth and
+    // `ANTHROPIC_API_KEY` still work. Add `user` back to the sources if that bites.
+    lean_args: &[
+        "--setting-sources",
+        "project,local",
+        "--strict-mcp-config",
+        "--mcp-config",
+        VEECUT_MCP_JSON,
+    ],
+    env,
+    prepare: spec::unchanged,
+    probe: Probe::Auth {
+        args: &["auth", "status"],
+        signed_in,
+    },
+    models: &[
+        ("sonnet", "Balanced (claude-sonnet-5-5)"),
+        ("haiku", "Fastest and cheapest (claude-haiku-5-5)"),
+        ("opus", "Strongest everyday model (claude-opus-5-5)"),
+        (
+            "fable",
+            "Most capable and most expensive (claude-fable-5-1)",
+        ),
+    ],
+    model_choice,
+    discover_models: None,
+    efforts,
+    signed_out_note: " VeeCut runs Claude without your user settings, so a key from a user-level apiKeyHelper is not seen; sign in or set ANTHROPIC_API_KEY.",
+    cost_note: Some("API equivalent"),
+    check_covers: "The check asks `claude auth status` whether a sign-in is saved; usage limits only show when a run starts.",
+    streams_answer: false,
+};
+
+fn install_hint() -> &'static str {
+    if cfg!(windows) {
+        "irm https://claude.ai/install.ps1 | iex"
+    } else {
+        "curl -fsSL https://claude.ai/install.sh | bash"
+    }
+}
+
+/// Edits are accepted; the only shell command allowed without asking is veecut. stream-json
+/// with --verbose reports usage; ultracode also needs Workflow allowed, because a -p run never
+/// prompts for the workflow launch.
+fn argv(selection: &Selection) -> Vec<String> {
+    let (model, effort) = spec::chosen(selection);
+    let ultracode = effort == Some(ULTRACODE);
+    let mut argv: Vec<String> = Vec::new();
+    let mut add = |args: &[&str]| argv.extend(args.iter().map(|arg| arg.to_string()));
+    add(&[
+        "claude",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode",
+        "acceptEdits",
+        "--allowedTools",
+        if ultracode {
+            "Bash(veecut),Bash(veecut *),mcp__veecut,Workflow"
+        } else {
+            "Bash(veecut),Bash(veecut *),mcp__veecut"
+        },
+    ]);
+    add(SPEC.lean_args);
+    if let Some(model) = model {
+        add(&["--model", model]);
+    }
+    if ultracode {
+        add(&["--effort", "max", "--settings", r#"{"ultracode":true}"#]);
+    } else if let Some(effort) = effort {
+        add(&["--effort", effort]);
+    }
+    add(&["--", PROMPT]);
+    argv
+}
+
+/// Claude's auto-memory is switched off so no per-user memory enters the prompt.
+fn env(_: &Path) -> Vec<(&'static str, String)> {
+    vec![("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".into())]
+}
+
+/// `claude auth status` prints JSON with `loggedIn`.
+fn signed_in(output: &CheckOutput) -> Option<bool> {
+    serde_json::from_str::<serde_json::Value>(&output.stdout)
+        .ok()
+        .and_then(|json| json.get("loggedIn").and_then(|value| value.as_bool()))
+}
+
+fn model_choice(id: &str, note: &str) -> ModelChoice {
+    ModelChoice {
+        id: id.into(),
+        name: format!("Claude {}", model_name(id)),
+        cost: ModelCost::Unknown,
+        sees_pictures: true,
+        note: note.into(),
+    }
+}
+
+/// The plan lists these levels for every Claude model; a model that rejects one makes the CLI
+/// say so. Ultracode needs a model that supports xhigh.
+fn efforts(_: Option<&str>) -> Vec<EffortChoice> {
+    let mut list = levels(&["low", "medium", "high", "xhigh", "max"]);
+    list.push(EffortChoice {
+        id: ULTRACODE,
+        note: "Most expensive: about 5x the tokens. Claude plans a workflow with its own subagents. Needs a model that supports xhigh.",
+    });
+    list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::AgentKind;
+    use crate::agent::output_tests::argv;
+
+    #[test]
+    fn claude_command_streams_json_and_takes_model_and_effort() {
+        assert_eq!(
+            argv(AgentKind::Claude, None, None),
+            [
+                "claude",
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "Bash(veecut),Bash(veecut *),mcp__veecut",
+                "--setting-sources",
+                "project,local",
+                "--strict-mcp-config",
+                "--mcp-config",
+                VEECUT_MCP_JSON,
+                "--",
+                "go"
+            ]
+        );
+        assert_eq!(
+            argv(AgentKind::Claude, Some("sonnet"), Some("high")),
+            [
+                "claude",
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "Bash(veecut),Bash(veecut *),mcp__veecut",
+                "--setting-sources",
+                "project,local",
+                "--strict-mcp-config",
+                "--mcp-config",
+                VEECUT_MCP_JSON,
+                "--model",
+                "sonnet",
+                "--effort",
+                "high",
+                "--",
+                "go"
+            ]
+        );
+    }
+
+    #[test]
+    fn ultracode_is_max_effort_with_the_setting_and_the_workflow_rule() {
+        assert_eq!(
+            argv(AgentKind::Claude, Some("opus"), Some(ULTRACODE)),
+            [
+                "claude",
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "Bash(veecut),Bash(veecut *),mcp__veecut,Workflow",
+                "--setting-sources",
+                "project,local",
+                "--strict-mcp-config",
+                "--mcp-config",
+                VEECUT_MCP_JSON,
+                "--model",
+                "opus",
+                "--effort",
+                "max",
+                "--settings",
+                r#"{"ultracode":true}"#,
+                "--",
+                "go"
+            ]
+        );
+        // Only Claude knows the word.
+        assert!(
+            argv(AgentKind::Codex, None, Some(ULTRACODE))
+                .contains(&"model_reasoning_effort=\"ultracode\"".to_string())
+        );
+    }
+}

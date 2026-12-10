@@ -1,14 +1,22 @@
-//! Runs a coding agent headless inside a workspace.
+//! Runs a coding agent headless inside a workspace. Agent specs own command and readiness
+//! policy; protocol states turn wire events into the shared output and run outcome.
 
+mod antigravity;
+mod claude;
+mod codex;
 mod decode;
+mod gemini;
 mod models;
+mod opencode;
 mod process;
 mod prompt;
+mod protocol;
 mod readiness;
+mod spec;
 
 use std::fmt;
 use std::fmt::Write as _;
-use std::io::{self, BufRead, BufReader, IsTerminal};
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
@@ -19,14 +27,13 @@ use crate::config::Config;
 use crate::project::PROJECT_FILE;
 use crate::workspace::Workspace;
 
-use decode::{Decoder, OutputFormat};
 pub use decode::{Output, PlanItem, PlanState, StepKind};
 pub use models::{EffortChoice, ModelChoice, ModelCost, efforts, known_models, models};
 pub use process::Stop;
 pub(crate) use process::find_program;
 use process::{Spawn, agent_command, launch};
 pub use prompt::{NoteAnnotation, SelectedItem, format_timecode, studio_prompt};
-use readiness::antigravity_run_settings;
+use protocol::{Decoder, Protocol};
 pub use readiness::{AgentStatus, Readiness, detect};
 
 /// A coding agent VeeCut can drive.
@@ -191,25 +198,23 @@ impl AgentKind {
         AgentKind::Gemini,
     ];
 
-    /// Short name used in config.toml and on the command line.
-    pub fn name(self) -> &'static str {
+    fn spec(self) -> &'static spec::Spec {
         match self {
-            AgentKind::OpenCode => "opencode",
-            AgentKind::Claude => "claude",
-            AgentKind::Codex => "codex",
-            AgentKind::Antigravity => "antigravity",
-            AgentKind::Gemini => "gemini",
+            Self::OpenCode => &opencode::SPEC,
+            Self::Claude => &claude::SPEC,
+            Self::Codex => &codex::SPEC,
+            Self::Antigravity => &antigravity::SPEC,
+            Self::Gemini => &gemini::SPEC,
         }
     }
 
+    /// Short name used in config.toml and on the command line.
+    pub fn name(self) -> &'static str {
+        self.spec().name
+    }
+
     pub fn label(self) -> &'static str {
-        match self {
-            AgentKind::OpenCode => "OpenCode",
-            AgentKind::Claude => "Claude Code",
-            AgentKind::Codex => "Codex",
-            AgentKind::Antigravity => "Antigravity CLI",
-            AgentKind::Gemini => "Gemini CLI",
-        }
+        self.spec().label
     }
 
     /// Accepts the short name or the label, in any case.
@@ -223,246 +228,48 @@ impl AgentKind {
     }
 
     fn program(self) -> &'static str {
-        match self {
-            Self::Antigravity => "agy",
-            _ => self.name(),
-        }
+        self.spec().program
     }
 
     pub fn default_model(self) -> Option<&'static str> {
-        match self {
-            Self::OpenCode => Some(OPENCODE_DEFAULT_MODEL),
-            Self::Antigravity => Some(ANTIGRAVITY_DEFAULT_MODEL),
-            _ => None,
-        }
+        self.spec().default_model
     }
 
     /// How to install the agent.
     pub fn install_hint(self) -> &'static str {
-        match self {
-            AgentKind::OpenCode if cfg!(windows) => "npm install -g opencode-ai",
-            AgentKind::OpenCode => "curl -fsSL https://opencode.ai/install | bash",
-            AgentKind::Claude if cfg!(windows) => "irm https://claude.ai/install.ps1 | iex",
-            AgentKind::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
-            AgentKind::Codex => "npm install -g @openai/codex",
-            AgentKind::Antigravity => {
-                "Install Antigravity CLI from https://antigravity.google/download (or brew), then run `agy` once to sign in with a Google account."
-            }
-            AgentKind::Gemini => "npm install -g @google/gemini-cli",
-        }
+        (self.spec().install_hint)()
     }
 
     /// The agent CLI's own sign-in command, for display and copying. Antigravity and Gemini
     /// sign in when their CLI starts interactively.
     pub fn sign_in_command(self) -> &'static str {
-        match self {
-            AgentKind::OpenCode => "opencode auth login",
-            AgentKind::Claude => "claude auth login",
-            AgentKind::Codex => "codex login",
-            AgentKind::Antigravity => "agy",
-            AgentKind::Gemini => "gemini",
-        }
+        self.spec().sign_in
     }
 
-    /// The headless command for `selection`, checked against each CLI's `--help`. `{prompt}`
-    /// marks the prompt.
+    /// Qualifier for reported cost, when the amount is not a bill.
+    pub fn cost_note(self) -> Option<&'static str> {
+        self.spec().cost_note
+    }
+
+    /// What a readiness check proves, so a passing check is not mistaken for a working run.
+    pub fn check_covers(self) -> &'static str {
+        self.spec().check_covers
+    }
+
+    /// The headless command for `selection`; `{prompt}` marks the prompt.
     fn default_command(self, selection: &Selection) -> Vec<String> {
-        let clean = |value: &Option<String>| {
-            value
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-        };
-        let (model, effort) = (clean(&selection.model), clean(&selection.effort));
-        let mut argv: Vec<String> = Vec::new();
-        let mut add = |args: &[&str]| argv.extend(args.iter().map(|arg| arg.to_string()));
-        match self {
-            // The free model needs no account.
-            AgentKind::OpenCode => {
-                add(&["opencode", "run", "--format", "json"]);
-                add(self.lean_args());
-                add(&["--model"]);
-                add(&[model.as_deref().unwrap_or(OPENCODE_DEFAULT_MODEL)]);
-                if let Some(effort) = &effort {
-                    add(&["--variant", effort]);
-                }
-                add(&[PROMPT]);
-            }
-            // Edits are accepted; the only shell command allowed without asking is veecut.
-            // stream-json with --verbose reports usage; ultracode also needs Workflow allowed,
-            // because a -p run never prompts for the workflow launch.
-            AgentKind::Claude => {
-                let ultracode = effort.as_deref() == Some(ULTRACODE);
-                add(&[
-                    "claude",
-                    "-p",
-                    "--output-format",
-                    "stream-json",
-                    "--verbose",
-                    "--permission-mode",
-                    "acceptEdits",
-                    "--allowedTools",
-                    if ultracode {
-                        "Bash(veecut),Bash(veecut *),mcp__veecut,Workflow"
-                    } else {
-                        "Bash(veecut),Bash(veecut *),mcp__veecut"
-                    },
-                ]);
-                add(self.lean_args());
-                if let Some(model) = &model {
-                    add(&["--model", model]);
-                }
-                if ultracode {
-                    add(&["--effort", "max", "--settings", r#"{"ultracode":true}"#]);
-                } else if let Some(effort) = &effort {
-                    add(&["--effort", effort]);
-                }
-                add(&["--", PROMPT]);
-            }
-            AgentKind::Codex => {
-                add(&[
-                    "codex",
-                    "exec",
-                    "--json",
-                    "--sandbox",
-                    "workspace-write",
-                    "--skip-git-repo-check",
-                ]);
-                add(self.lean_args());
-                if let Some(model) = &model {
-                    add(&["-m", model]);
-                }
-                if let Some(effort) = &effort {
-                    // A TOML string, so the value stays one value whatever it contains.
-                    let value = serde_json::to_string(effort).expect("a string serializes");
-                    add(&["-c", &format!("model_reasoning_effort={value}")]);
-                }
-                add(&["--", PROMPT]);
-            }
-            AgentKind::Antigravity => {
-                add(&[
-                    self.program(),
-                    "-p",
-                    PROMPT,
-                    "--output-format",
-                    "stream-json",
-                    "--mode",
-                    "accept-edits",
-                    "--print-timeout",
-                    "0s",
-                    "--model",
-                    model.as_deref().unwrap_or(ANTIGRAVITY_DEFAULT_MODEL),
-                ]);
-                if let Some(effort) = &effort {
-                    add(&["--effort", effort]);
-                }
-            }
-            // --skip-trust: Gemini resets the approval mode in folders it has not been told to trust.
-            // ponytail: --allowed-tools is deprecated for policy files (--policy); switch before Gemini CLI 1.0 drops it.
-            // Gemini has no effort setting; the effort is ignored.
-            AgentKind::Gemini => {
-                add(&[
-                    "gemini",
-                    "--skip-trust",
-                    "--approval-mode",
-                    "auto_edit",
-                    "--allowed-tools",
-                    "run_shell_command(veecut)",
-                ]);
-                add(self.lean_args());
-                if let Some(model) = &model {
-                    add(&["-m", model]);
-                }
-                add(&["-p", PROMPT]);
-            }
-        }
-        argv
+        (self.spec().argv)(selection)
     }
 
-    /// Per-run flags that keep a default command to VeeCut's own context instead of loading
-    /// the owner's global skills, plugins and MCP servers into every request. Each is a
-    /// documented CLI option; none writes settings, and sign-in is never touched (Claude's
-    /// `--bare` would refuse the OAuth login, so it is not used).
-    ///
-    /// - OpenCode: `--pure` skips external plugins; `--print-logs --log-level ERROR` sends
-    ///   provider errors (such as a used-up free allowance) to stderr, where
-    ///   [`opencode_failure`] reads them. Skills come from [`AgentKind::lean_env`].
-    /// - Claude: user settings (plugins, hooks, user skills and CLAUDE.md) are skipped; with
-    ///   `--strict-mcp-config` only the `veecut mcp` server in [`VEECUT_MCP_JSON`] loads, and
-    ///   its tools are allowed in the command's `--allowedTools`.
-    ///   ponytail: user-level `apiKeyHelper` or provider `env` settings are skipped too; OAuth
-    ///   and `ANTHROPIC_API_KEY` still work. Add `user` back to the sources if that bites.
-    /// - Codex: `--ignore-user-config` skips `config.toml` (its MCP servers, plugins and hooks;
-    ///   the login in `auth.json` stays), so `veecut mcp` is registered again with an `-c`
-    ///   override and its tools are pre-approved, as Claude's are. `skills.include_instructions`
-    ///   drops the catalog of every installed skill; the workspace AGENTS.md names the veecut
-    ///   skill by path.
-    ///   ponytail: model, network and service-tier defaults from `config.toml` do not apply;
-    ///   `~/.codex/AGENTS.md` still loads.
-    /// - Gemini: no extensions, and only a server named `veecut` may start. Needs no sign-in.
-    ///   ponytail: Gemini has no flag for its own skills or hooks.
-    /// - Antigravity: retains global settings; [`run`] passes their `permissions` plus
-    ///   `command(veecut)` for that run only (see [`antigravity_run_settings`]).
-    fn lean_args(self) -> &'static [&'static str] {
-        match self {
-            AgentKind::OpenCode => &["--pure", "--print-logs", "--log-level", "ERROR"],
-            AgentKind::Claude => &[
-                "--setting-sources",
-                "project,local",
-                "--strict-mcp-config",
-                "--mcp-config",
-                VEECUT_MCP_JSON,
-            ],
-            AgentKind::Codex => &[
-                "--ignore-user-config",
-                "-c",
-                "skills.include_instructions=false",
-                "-c",
-                CODEX_VEECUT_MCP,
-            ],
-            AgentKind::Gemini => &["-e", "none", "--allowed-mcp-server-names", "veecut"],
-            AgentKind::Antigravity => &[],
-        }
-    }
-
-    /// Environment that goes with [`AgentKind::lean_args`] for a run in `root`.
-    ///
-    /// OpenCode reads skills from `~/.agents/skills` and `~/.claude/skills` (472 on the
-    /// owner's machine) plus `.agents/skills` and `.claude/skills` in the project.
-    /// `OPENCODE_DISABLE_EXTERNAL_SKILLS` turns all of those off, project folders included,
-    /// so the workspace's own `.agents/skills` is added back through the inline config's
-    /// `skills.paths`; `OPENCODE_DISABLE_CLAUDE_CODE` also drops `~/.claude/CLAUDE.md`.
-    /// OpenCode's global config folder (`$XDG_CONFIG_HOME/opencode`: plugins, MCP servers,
-    /// providers, AGENTS.md) is pointed at the workspace's own `.veecut/agent-config`, which
-    /// OpenCode creates empty; its data folder, where the sign-in lives, is untouched, and the
-    /// workspace's `opencode.json` still registers the veecut MCP server.
-    /// ponytail: custom providers defined only in the person's global config are not seen.
-    ///
-    /// Claude's auto-memory is switched off so no per-user memory enters the prompt.
+    /// Per-run environment for the agent's default command. Sign-in remains untouched.
     fn lean_env(self, root: &Path) -> Vec<(&'static str, String)> {
-        match self {
-            AgentKind::OpenCode => vec![
-                ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
-                ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1".into()),
-                (
-                    "XDG_CONFIG_HOME",
-                    root.join(".veecut/agent-config")
-                        .to_string_lossy()
-                        .into_owned(),
-                ),
-                (
-                    "OPENCODE_CONFIG_CONTENT",
-                    serde_json::json!({
-                        "skills": { "paths": [root.join(".agents/skills").to_string_lossy()] }
-                    })
-                    .to_string(),
-                ),
-            ],
-            AgentKind::Claude => vec![("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".into())],
-            AgentKind::Codex | AgentKind::Gemini | AgentKind::Antigravity => Vec::new(),
-        }
+        (self.spec().env)(root)
     }
+}
+
+/// Whether answer events are successive chunks instead of complete replies.
+pub fn streams_answer(kind: AgentKind, custom_command: bool) -> bool {
+    !custom_command && kind.spec().streams_answer
 }
 
 impl fmt::Display for AgentKind {
@@ -552,10 +359,8 @@ impl Unavailable {
                 }
             },
         };
-        if kind == FailureKind::SignedOut && agent == AgentKind::Claude {
-            message.push_str(
-                " VeeCut runs Claude without your user settings, so a key from a user-level apiKeyHelper is not seen; sign in or set ANTHROPIC_API_KEY.",
-            );
+        if kind == FailureKind::SignedOut {
+            message.push_str(agent.spec().signed_out_note);
         }
         let _ = write!(message, " {label} said: {}", said.trim());
         Self::new(agent, kind, message)
@@ -588,19 +393,10 @@ fn build_command(
     custom: Option<&[String]>,
     selection: &Selection,
     prompt: &str,
-) -> (Vec<String>, OutputFormat) {
+) -> (Vec<String>, Protocol) {
     let (mut argv, format) = match custom {
-        Some(command) => (command.to_vec(), OutputFormat::Plain),
-        None => (
-            kind.default_command(selection),
-            match kind {
-                AgentKind::Codex => OutputFormat::Codex,
-                AgentKind::OpenCode => OutputFormat::OpenCode,
-                AgentKind::Claude => OutputFormat::Claude,
-                AgentKind::Antigravity => OutputFormat::Antigravity,
-                AgentKind::Gemini => OutputFormat::Plain,
-            },
-        ),
+        Some(command) => (command.to_vec(), Protocol::Plain),
+        None => (kind.default_command(selection), kind.spec().protocol),
     };
     match argv.iter().position(|arg| arg == PROMPT) {
         Some(i) => argv[i] = prompt.to_string(),
@@ -618,11 +414,10 @@ pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN";
 /// as the reply without assuming a JSON format. [`Output::Usage`] reports tokens and cost as the
 /// agent gives them. Blocks until exit or Stop; call from a worker thread in a UI.
 ///
-/// Default commands limit unrelated context where supported (see [`AgentKind::lean_args`])
-/// and leave sign-in untouched. A custom command gets none of that and runs as written. A
-/// default Antigravity run gets `--settings` with the saved permissions plus `command(veecut)`,
-/// inline (see [`antigravity_run_settings`]). Every agent gets [`AGENT_RUN_ENV`] (see
-/// [`run_env`]).
+/// Default commands limit unrelated context where supported by their agent's spec and leave
+/// sign-in untouched. A custom command gets none of that and runs as written. Per-run
+/// preparation may add inline settings without editing the user's saved configuration.
+/// Every agent gets [`AGENT_RUN_ENV`] (see [`run_env`]).
 ///
 /// A failure the CLI reports in its own error events or fields is the error instead of a bare
 /// exit status: the next step first, then the CLI's words. It is [`Unavailable`] when the kind
@@ -649,11 +444,8 @@ pub fn run(
     let (mut argv, format) = build_command(kind, custom, selection, prompt);
     let name = agent_program(&config, kind);
     let program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
-    if kind == AgentKind::Antigravity && custom.is_none() {
-        let saved = dirs::home_dir().map(|home| home.join(ANTIGRAVITY_SETTINGS));
-        if let Some(settings) = antigravity_run_settings(saved.as_deref()) {
-            argv.extend(["--settings".into(), settings]);
-        }
+    if custom.is_none() {
+        (kind.spec().prepare)(&mut argv);
     }
     // The model a default command runs with, named in failure messages.
     let model = match custom {
@@ -676,6 +468,7 @@ pub fn run(
         stop,
         format,
         model,
+        Some(kind),
         on_output,
     )
 }
@@ -970,381 +763,26 @@ pub fn sign_in(kind: AgentKind) -> Result<ExitStatus> {
         .with_context(|| format!("starting {}", program.display()))
 }
 
-/// Launches the agent and decodes its output. A failure the CLI reports in its own error events
-/// or fields becomes the error once it exits (see [`Decoder::note_failure`]); OpenCode's two
-/// known failures end the attempt at once, after the output and usage seen so far. Only that
-/// attempt ends: the caller's [`Stop`] stays free for a fallback agent. `model` is the model the
-/// default command runs with, for messages.
+/// Launches one command. Its protocol owns event decoding, early failures and final results.
 fn drive(
     spawn: &Spawn,
     stop: &Stop,
-    format: OutputFormat,
+    protocol: Protocol,
     model: Option<&str>,
+    agent: Option<AgentKind>,
     on_output: &mut dyn FnMut(Output),
 ) -> Result<Outcome> {
-    let mut decoder = Decoder {
-        model: model.map(str::to_owned),
-        ..Decoder::new(format)
-    };
-    let mut found: Option<Unavailable> = None;
-    let started = chrono::Local::now().date_naive();
+    let mut decoder = Decoder::new(protocol);
+    decoder.common.model = model.map(str::to_owned);
+    decoder.common.agent = agent;
     let outcome = launch(spawn, stop, &mut |stream, line| {
-        let failure = match model {
-            Some(model) if format == OutputFormat::OpenCode && found.is_none() => {
-                opencode_failure(&line, model)
-            }
-            _ => None,
-        };
-        decoder.decode(stream, line, on_output);
-        if failure.is_some() {
-            found = failure;
-            stop.end_attempt();
-        }
+        decoder.line(stream, line, stop, on_output);
     });
-    // Codex's JSON stream sums the turn's requests; the first request's size is only in the
-    // session file Codex keeps for the thread.
-    if let Some(thread) = &decoder.codex_thread
-        && let Some(dir) = codex_sessions_dir()
-        && let Some(first) =
-            codex_first_request(&dir, thread, [started, chrono::Local::now().date_naive()])
-    {
-        decoder.usage.first_request_input_tokens = Some(first);
-        on_output(Output::Usage(decoder.usage.clone()));
-    }
-    // The caller's stop wins, then a failure the CLI reported, then the exit status.
-    if stop.is_stopped() {
-        return Ok(Outcome::Stopped);
-    }
-    if let Some(failure) = found {
-        return Err(failure.into());
-    }
-    let Outcome::Finished(status) = outcome? else {
-        return Ok(Outcome::Stopped);
-    };
-    if decoder.antigravity_denied_veecut {
-        anyhow::bail!("Antigravity did not run a veecut command. {ANTIGRAVITY_ALLOW_FIX}");
-    }
-    match decoder.failure {
-        // From the CLI's final event it fails even a zero exit; any other only a non-zero one.
-        Some(reported) if reported.terminal || !status.success() => Err(reported.error),
-        _ => Ok(Outcome::Finished(status)),
-    }
-}
-
-fn antigravity_veecut_denied(line: &str) -> bool {
-    let line = line.to_ascii_lowercase();
-    (line.contains("command") || line.contains("headless"))
-        && (line.contains("denied")
-            || line.contains("requires approval")
-            || line.contains("requires confirmation")
-            || line.contains("permission required"))
-        && line
-            .split(|c: char| c.is_whitespace() || "'\"`():,;=".contains(c))
-            .any(|word| {
-                matches!(
-                    word.rsplit(['/', '\\']).next(),
-                    Some("veecut" | "veecut.exe")
-                )
-            })
-}
-
-/// `$CODEX_HOME/sessions` (`~/.codex/sessions` unless `CODEX_HOME` is set), where Codex writes
-/// one `rollout-<time>-<thread id>.jsonl` per thread under `YYYY/MM/DD`.
-fn codex_sessions_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))?;
-    Some(home.join("sessions"))
-}
-
-/// The prompt size of the first model request in the Codex session file for `thread`: the
-/// first `token_count` event's `last_token_usage.input_tokens`, which already includes the
-/// cached tokens. Only that number is read from the file. `days` are the local dates the run
-/// may have been filed under (start and end, in case it crossed midnight).
-fn codex_first_request(sessions: &Path, thread: &str, days: [chrono::NaiveDate; 2]) -> Option<u64> {
-    use chrono::Datelike;
-    let suffix = format!("-{thread}.jsonl");
-    let file = days.iter().enumerate().find_map(|(i, day)| {
-        if i == 1 && days[0] == days[1] {
-            return None;
-        }
-        let dir = sessions
-            .join(format!("{:04}", day.year()))
-            .join(format!("{:02}", day.month()))
-            .join(format!("{:02}", day.day()));
-        std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            (name.starts_with("rollout-") && name.ends_with(&suffix)).then(|| entry.path())
-        })
-    })?;
-    BufReader::new(std::fs::File::open(file).ok()?)
-        .lines()
-        .map_while(Result::ok)
-        // The file also holds the conversation; skip every line that is not a token count
-        // before parsing it.
-        .filter(|line| line.contains("\"token_count\""))
-        .find_map(|line| {
-            let json: serde_json::Value = serde_json::from_str(&line).ok()?;
-            (json["payload"]["type"] == "token_count")
-                .then(|| json["payload"]["info"]["last_token_usage"]["input_tokens"].as_u64())?
-        })
-}
-
-/// The failure for a line in which OpenCode reports that the free allowance is used up or the
-/// model is unavailable. Only OpenCode's own `error` events and lines that are not JSON objects
-/// (its stderr log) count, on either stream, so a reply, tool record or log record that merely
-/// quotes the words does not end the attempt.
-fn opencode_failure(line: &str, model: &str) -> Option<Unavailable> {
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(line)
-        && json.is_object()
-        && json["type"] != "error"
-    {
-        return None;
-    }
-    let line = line.to_ascii_lowercase();
-    if line.contains("free usage limit reached") || line.contains("freeusagelimiterror") {
-        Some(Unavailable::new(
-            AgentKind::OpenCode,
-            FailureKind::Limit,
-            "OpenCode's free allowance is used up. It can take a day or more to come back; pick another agent or model."
-                .into(),
-        ))
-    } else if line.contains("model is unavailable") {
-        Some(Unavailable::new(
-            AgentKind::OpenCode,
-            FailureKind::ModelUnavailable,
-            format!("OpenCode says the model {model} is unavailable. Pick another model or agent."),
-        ))
-    } else {
-        None
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    fn drive_sh(
-        root: &Path,
-        script: &str,
-        format: OutputFormat,
-        opencode_model: Option<&str>,
-        on_output: &mut dyn FnMut(Output),
-    ) -> Result<Outcome> {
-        let args = ["-c".to_string(), script.to_string()];
-        let spawn = Spawn {
-            program: Path::new("/bin/sh"),
-            args: &args,
-            root,
-            env: &[],
-        };
-        drive(&spawn, &Stop::default(), format, opencode_model, on_output)
-    }
-
-    #[test]
-    fn antigravity_errors_and_soft_denials_reach_the_run_status() {
-        let tmp = tempfile::tempdir().unwrap();
-        let run = |script| {
-            drive_sh(
-                tmp.path(),
-                script,
-                OutputFormat::Antigravity,
-                None,
-                &mut |_| {},
-            )
-        };
-        let error = run(r#"printf '%s\n' '{"event":"result","result":{"status":"ERROR","error":"invalid model selection"}}'; exit 1"#)
-            .unwrap_err();
-        assert!(error.to_string().contains("invalid model selection"));
-        let denied = run(r#"printf '%s\n' 'Permission denied in headless mode for run_command: veecut ops. Add command(veecut) to permissions.allow.' >&2; printf '%s\n' '{"event":"result","result":{"status":"SUCCESS"}}'"#)
-            .unwrap_err();
-        assert!(denied.to_string().contains(ANTIGRAVITY_ALLOW_FIX));
-        let other = run(r#"printf '%s\n' 'Permission denied in headless mode for run_command: git status.' >&2; printf '%s\n' '{"event":"result","result":{"status":"SUCCESS"}}'"#)
-            .unwrap();
-        assert!(matches!(other, Outcome::Finished(status) if status.success()));
-    }
-
-    #[test]
-    fn the_run_environment_reaches_the_agent_and_stderr_error_logs_stop_opencode() {
-        let tmp = tempfile::tempdir().unwrap();
-        let args = ["-c".to_string(), r#"echo "$LEAN_PROBE""#.to_string()];
-        let env = [("LEAN_PROBE", "on".to_string())];
-        let spawn = Spawn {
-            program: Path::new("/bin/sh"),
-            args: &args,
-            root: tmp.path(),
-            env: &env,
-        };
-        let mut seen = Vec::new();
-        drive(
-            &spawn,
-            &Stop::default(),
-            OutputFormat::Plain,
-            None,
-            &mut |output| seen.push(output),
-        )
-        .unwrap();
-        assert_eq!(seen, [Output::Answer("on".into())]);
-
-        // `--print-logs --log-level ERROR` puts OpenCode's private error log on stderr.
-        let error = drive_sh(
-            tmp.path(),
-            r#"echo 'ERROR 2026-10-29T01:00:00 +12ms service=llm providerID=opencode error=FreeUsageLimitError: Free usage limit reached' >&2; sleep 300"#,
-            OutputFormat::OpenCode,
-            Some(OPENCODE_DEFAULT_MODEL),
-            &mut |_| {},
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("free allowance is used up"));
-    }
-
-    #[test]
-    fn opencode_free_limit_stops_the_run_and_keeps_earlier_usage() {
-        let tmp = tempfile::tempdir().unwrap();
-        let script = r#"echo '{"type":"step_finish","part":{"cost":0,"tokens":{"input":5,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}}'; echo 'Error: FreeUsageLimitError' >&2; sleep 300"#;
-        let mut seen = Vec::new();
-        let started = Instant::now();
-        let error = drive_sh(
-            tmp.path(),
-            script,
-            OutputFormat::OpenCode,
-            Some(OPENCODE_DEFAULT_MODEL),
-            &mut |output| seen.push(output),
-        )
-        .unwrap_err();
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "the run was not stopped"
-        );
-        assert_eq!(
-            error.to_string(),
-            "OpenCode's free allowance is used up. It can take a day or more to come back; pick another agent or model."
-        );
-        assert!(
-            seen.iter()
-                .any(|o| matches!(o, Output::Usage(u) if u.total_tokens() == 7))
-        );
-        assert!(seen.contains(&Output::Log("Error: FreeUsageLimitError".into())));
-
-        // The same text from a custom command (no OpenCode watch) is only output.
-        let outcome = drive_sh(
-            tmp.path(),
-            "echo 'Free usage limit reached'",
-            OutputFormat::Plain,
-            None,
-            &mut |_| {},
-        )
-        .unwrap();
-        assert!(matches!(outcome, Outcome::Finished(status) if status.success()));
-    }
-
-    #[test]
-    fn opencode_unavailable_model_stops_the_run_with_its_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let error = drive_sh(
-            tmp.path(),
-            r#"echo '{"type":"error","error":{"data":{"message":"Model is unavailable"}}}'; sleep 300"#,
-            OutputFormat::OpenCode,
-            Some("opencode/big-pickle"),
-            &mut |_| {},
-        )
-        .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "OpenCode says the model opencode/big-pickle is unavailable. Pick another model or agent."
-        );
-    }
-
-    #[test]
-    fn a_reported_failure_counts_after_the_final_event_or_a_non_zero_exit() {
-        let tmp = tempfile::tempdir().unwrap();
-        let run = |format, line: &str, exit: u8| {
-            let script = format!("echo '{line}'; exit {exit}");
-            drive_sh(
-                tmp.path(),
-                &script,
-                format,
-                Some("vendor/model"),
-                &mut |_| {},
-            )
-        };
-        let kind = |result: Result<Outcome>| {
-            let error = result.unwrap_err();
-            error
-                .downcast_ref::<Unavailable>()
-                .map(|failure| failure.kind)
-        };
-        let succeeded = |result: Result<Outcome>| match result.unwrap() {
-            Outcome::Finished(status) => status.success(),
-            Outcome::Stopped => panic!("the run was stopped"),
-        };
-        // OpenCode's error events count once OpenCode exits non-zero.
-        let opencode = r#"{"type":"error","error":{"name":"APIError","data":{"message":"Invalid credential","statusCode":401}}}"#;
-        assert_eq!(
-            kind(run(OutputFormat::OpenCode, opencode, 1)),
-            Some(FailureKind::SignedOut)
-        );
-        assert!(succeeded(run(OutputFormat::OpenCode, opencode, 0)));
-        // The CLI's final event fails even a zero exit.
-        let claude = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","num_turns":1}"#;
-        assert_eq!(
-            kind(run(OutputFormat::Claude, claude, 0)),
-            Some(FailureKind::SignedOut)
-        );
-        let codex = r#"{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"}}"#;
-        assert_eq!(
-            kind(run(OutputFormat::Codex, codex, 0)),
-            Some(FailureKind::SignedOut)
-        );
-        let antigravity = r#"{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#;
-        assert_eq!(kind(run(OutputFormat::Antigravity, antigravity, 0)), None);
-        // Without a recognised failure, a non-zero exit stays the exit status.
-        let reconnect = r#"{"type":"error","message":"Reconnecting... 1/5 (unexpected status 401 Unauthorized)"}"#;
-        assert!(!succeeded(run(OutputFormat::Codex, reconnect, 1)));
-    }
-}
-
-#[cfg(test)]
-mod opencode_failure_tests {
-    use super::*;
-
-    #[test]
-    fn only_opencode_errors_and_plain_lines_count_not_quoted_text() {
-        let m = OPENCODE_DEFAULT_MODEL;
-        let text =
-            r#"{"type":"text","part":{"text":"The Free usage limit reached message means..."}}"#;
-        let tool = r#"{"type":"tool_use","part":{"state":{"output":"FreeUsageLimitError"}}}"#;
-        let error = r#"{"type":"error","error":{"name":"FreeUsageLimitError"}}"#;
-        assert_eq!(opencode_failure(text, m), None);
-        assert_eq!(opencode_failure(tool, m), None);
-        assert!(opencode_failure(error, m).is_some());
-        assert!(opencode_failure("Free usage limit reached", m).is_some());
-        // A JSON record that is not OpenCode's `error` event never counts, on stderr either.
-        let record = r#"{"level":"error","message":"FreeUsageLimitError"}"#;
-        assert_eq!(opencode_failure(record, m), None);
-        assert_eq!(opencode_failure("all good", m), None);
-    }
-
-    #[test]
-    fn the_two_known_failures_are_unavailable_with_their_kinds() {
-        let free = opencode_failure("Error: FreeUsageLimitError", "m").unwrap();
-        assert_eq!(
-            (free.agent, free.kind),
-            (AgentKind::OpenCode, FailureKind::Limit)
-        );
-        let gone = opencode_failure("Model is unavailable", "opencode/beam-free");
-        assert_eq!(
-            gone.map(|failure| failure.kind),
-            Some(FailureKind::ModelUnavailable)
-        );
-    }
+    decoder.finish(outcome, stop, on_output)
 }
 
 #[cfg(test)]
 mod output_tests {
-    use super::process::Stream;
     use super::*;
     use anyhow::anyhow;
 
@@ -1371,252 +809,12 @@ mod output_tests {
         assert_eq!(Usage::default().summary(9.4), "9 s");
     }
 
-    fn argv(kind: AgentKind, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
+    pub(super) fn argv(kind: AgentKind, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
         let selection = Selection {
             model: model.map(Into::into),
             effort: effort.map(Into::into),
         };
         build_command(kind, None, &selection, "go").0
-    }
-
-    #[test]
-    fn antigravity_command_pins_the_free_model_and_accepts_workspace_edits_only() {
-        assert_eq!(
-            argv(AgentKind::Antigravity, None, None),
-            [
-                "agy",
-                "-p",
-                "go",
-                "--output-format",
-                "stream-json",
-                "--mode",
-                "accept-edits",
-                "--print-timeout",
-                "0s",
-                "--model",
-                "gemini-4-hydrogen-medium"
-            ]
-        );
-        assert_eq!(
-            argv(
-                AgentKind::Antigravity,
-                Some("gemini-4-neon-medium"),
-                Some("xhigh")
-            ),
-            [
-                "agy",
-                "-p",
-                "go",
-                "--output-format",
-                "stream-json",
-                "--mode",
-                "accept-edits",
-                "--print-timeout",
-                "0s",
-                "--model",
-                "gemini-4-neon-medium",
-                "--effort",
-                "xhigh"
-            ]
-        );
-    }
-
-    #[test]
-    fn opencode_command_pins_the_free_model_and_passes_the_variant() {
-        assert_eq!(
-            argv(AgentKind::OpenCode, None, None),
-            [
-                "opencode",
-                "run",
-                "--format",
-                "json",
-                "--pure",
-                "--print-logs",
-                "--log-level",
-                "ERROR",
-                "--model",
-                "opencode/hy4-flash-free",
-                "go"
-            ]
-        );
-        assert_eq!(
-            argv(AgentKind::OpenCode, Some("opencode/beam-free"), Some("max")),
-            [
-                "opencode",
-                "run",
-                "--format",
-                "json",
-                "--pure",
-                "--print-logs",
-                "--log-level",
-                "ERROR",
-                "--model",
-                "opencode/beam-free",
-                "--variant",
-                "max",
-                "go"
-            ]
-        );
-    }
-
-    #[test]
-    fn claude_command_streams_json_and_takes_model_and_effort() {
-        assert_eq!(
-            argv(AgentKind::Claude, None, None),
-            [
-                "claude",
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--permission-mode",
-                "acceptEdits",
-                "--allowedTools",
-                "Bash(veecut),Bash(veecut *),mcp__veecut",
-                "--setting-sources",
-                "project,local",
-                "--strict-mcp-config",
-                "--mcp-config",
-                VEECUT_MCP_JSON,
-                "--",
-                "go"
-            ]
-        );
-        assert_eq!(
-            argv(AgentKind::Claude, Some("sonnet"), Some("high")),
-            [
-                "claude",
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--permission-mode",
-                "acceptEdits",
-                "--allowedTools",
-                "Bash(veecut),Bash(veecut *),mcp__veecut",
-                "--setting-sources",
-                "project,local",
-                "--strict-mcp-config",
-                "--mcp-config",
-                VEECUT_MCP_JSON,
-                "--model",
-                "sonnet",
-                "--effort",
-                "high",
-                "--",
-                "go"
-            ]
-        );
-    }
-
-    #[test]
-    fn ultracode_is_max_effort_with_the_setting_and_the_workflow_rule() {
-        assert_eq!(
-            argv(AgentKind::Claude, Some("opus"), Some(ULTRACODE)),
-            [
-                "claude",
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--permission-mode",
-                "acceptEdits",
-                "--allowedTools",
-                "Bash(veecut),Bash(veecut *),mcp__veecut,Workflow",
-                "--setting-sources",
-                "project,local",
-                "--strict-mcp-config",
-                "--mcp-config",
-                VEECUT_MCP_JSON,
-                "--model",
-                "opus",
-                "--effort",
-                "max",
-                "--settings",
-                r#"{"ultracode":true}"#,
-                "--",
-                "go"
-            ]
-        );
-        // Only Claude knows the word.
-        assert!(
-            argv(AgentKind::Codex, None, Some(ULTRACODE))
-                .contains(&"model_reasoning_effort=\"ultracode\"".to_string())
-        );
-    }
-
-    #[test]
-    fn codex_command_takes_model_and_reasoning_effort() {
-        assert_eq!(
-            argv(AgentKind::Codex, None, None),
-            [
-                "codex",
-                "exec",
-                "--json",
-                "--sandbox",
-                "workspace-write",
-                "--skip-git-repo-check",
-                "--ignore-user-config",
-                "-c",
-                "skills.include_instructions=false",
-                "-c",
-                CODEX_VEECUT_MCP,
-                "--",
-                "go"
-            ]
-        );
-        assert_eq!(
-            argv(AgentKind::Codex, Some("gpt-5.6-terra"), Some("high")),
-            [
-                "codex",
-                "exec",
-                "--json",
-                "--sandbox",
-                "workspace-write",
-                "--skip-git-repo-check",
-                "--ignore-user-config",
-                "-c",
-                "skills.include_instructions=false",
-                "-c",
-                CODEX_VEECUT_MCP,
-                "-m",
-                "gpt-5.6-terra",
-                "-c",
-                "model_reasoning_effort=\"high\"",
-                "--",
-                "go"
-            ]
-        );
-    }
-
-    #[test]
-    fn gemini_command_takes_a_model_and_ignores_effort() {
-        let base = [
-            "gemini",
-            "--skip-trust",
-            "--approval-mode",
-            "auto_edit",
-            "--allowed-tools",
-            "run_shell_command(veecut)",
-            "-e",
-            "none",
-            "--allowed-mcp-server-names",
-            "veecut",
-        ];
-        let with = |tail: &[&'static str]| [&base[..], tail].concat();
-        let expected = with(&["-m", "gemini-2.5-pro", "-p", "go"]);
-        assert_eq!(
-            argv(AgentKind::Gemini, Some("gemini-2.5-pro"), None),
-            expected
-        );
-        assert_eq!(
-            argv(AgentKind::Gemini, Some("gemini-2.5-pro"), Some("high")),
-            expected
-        );
-        assert_eq!(
-            argv(AgentKind::Gemini, Some("  "), Some("")),
-            with(&["-p", "go"])
-        );
     }
 
     #[test]
@@ -1628,15 +826,15 @@ mod output_tests {
         let with_marker = ["my-agent".to_string(), "--x".into(), PROMPT.into()];
         let (argv, format) = build_command(AgentKind::Claude, Some(&with_marker), &selection, "go");
         assert_eq!(argv, ["my-agent", "--x", "go"]);
-        assert_eq!(format, OutputFormat::Plain);
+        assert_eq!(format, Protocol::Plain);
         let without_marker = ["my-agent".to_string()];
         let (argv, format) =
             build_command(AgentKind::Codex, Some(&without_marker), &selection, "go");
         assert_eq!(argv, ["my-agent", "go"]);
-        assert_eq!(format, OutputFormat::Plain);
+        assert_eq!(format, Protocol::Plain);
         assert_eq!(
             build_command(AgentKind::Claude, None, &selection, "go").1,
-            OutputFormat::Claude
+            Protocol::Claude
         );
     }
 
@@ -1739,53 +937,6 @@ mod output_tests {
             env.iter()
                 .all(|(key, _)| *key != "XDG_DATA_HOME" && *key != "HOME")
         );
-    }
-
-    #[test]
-    fn codex_first_request_is_read_from_its_own_session_file_only() {
-        use chrono::NaiveDate;
-        let tmp = tempfile::tempdir().unwrap();
-        let day = NaiveDate::from_ymd_opt(2026, 10, 29).unwrap();
-        let other = NaiveDate::from_ymd_opt(2026, 10, 28).unwrap();
-        let dir = tmp.path().join("2026/10/29");
-        std::fs::create_dir_all(&dir).unwrap();
-        let rollout = |input: u64, last: u64| {
-            [
-                r#"{"type":"session_meta","payload":{"id":"t1"}}"#.to_string(),
-                // Rate-limit-only event before any request: no info yet.
-                r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#.into(),
-                format!(
-                    r#"{{"type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{input}}},"last_token_usage":{{"input_tokens":{input},"cached_input_tokens":6528}}}}}}}}"#
-                ),
-                format!(
-                    r#"{{"type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{last}}},"last_token_usage":{{"input_tokens":{last}}}}}}}}}"#
-                ),
-            ]
-            .join("\n")
-        };
-        std::fs::write(
-            dir.join("rollout-2026-10-29T01-36-15-thread-a.jsonl"),
-            rollout(37_301, 80_487),
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("rollout-2026-10-29T01-40-00-thread-b.jsonl"),
-            rollout(11, 22),
-        )
-        .unwrap();
-        let find = |thread, days| codex_first_request(tmp.path(), thread, days);
-        assert_eq!(find("thread-a", [day, day]), Some(37_301));
-        assert_eq!(find("thread-b", [other, day]), Some(11));
-        assert_eq!(find("thread-c", [day, day]), None);
-        assert_eq!(find("thread-a", [other, other]), None);
-
-        let mut decoder = Decoder::new(OutputFormat::Codex);
-        decoder.decode(
-            Stream::Stdout,
-            r#"{"type":"thread.started","thread_id":"thread-a"}"#.into(),
-            &mut |_| {},
-        );
-        assert_eq!(decoder.codex_thread.as_deref(), Some("thread-a"));
     }
 
     #[test]
@@ -2056,6 +1207,43 @@ mod output_tests {
         });
         assert!(result.is_ok());
         assert_eq!(seen.last(), Some(&Output::Usage(own)));
+    }
+
+    #[test]
+    fn every_agent_spec_is_complete_and_consistent() {
+        let mut names = std::collections::HashSet::new();
+        for kind in AgentKind::ALL {
+            let spec = kind.spec();
+            assert!(names.insert(spec.name), "duplicate name: {}", spec.name);
+            assert_eq!(AgentKind::from_name(spec.name), Some(kind));
+            for value in [
+                spec.name,
+                spec.label,
+                spec.program,
+                (spec.install_hint)(),
+                spec.sign_in,
+                spec.check_covers,
+            ] {
+                assert!(!value.trim().is_empty(), "{kind:?}");
+            }
+            let command = (spec.argv)(&Selection::default());
+            assert_eq!(command.first().map(String::as_str), Some(spec.program));
+            assert_eq!(
+                command.iter().filter(|arg| arg.as_str() == PROMPT).count(),
+                1
+            );
+            assert!(!spec.models.is_empty(), "{kind:?}");
+            let mut models = std::collections::HashSet::new();
+            for &(id, _) in spec.models {
+                assert!(!id.is_empty() && models.insert(id), "{kind:?}: {id}");
+            }
+            if let Some(model) = spec.default_model {
+                assert!(models.contains(model), "{kind:?}: {model}");
+            }
+            if let Some(note) = spec.cost_note {
+                assert!(!note.is_empty(), "{kind:?}");
+            }
+        }
     }
 
     #[test]

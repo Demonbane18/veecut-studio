@@ -55,7 +55,7 @@ pub fn connect(args: ConnectArgs, json: bool) -> Result<Out> {
         _ => {
             let text = format!(
                 "{line}\n{}\nTo run its sign-in anyway: veecut connect {} --login",
-                check_covers(kind),
+                kind.check_covers(),
                 kind.name()
             );
             return done(&status, text);
@@ -71,7 +71,7 @@ pub fn connect(args: ConnectArgs, json: bool) -> Result<Out> {
     eprintln!("Signing in to {} with `{command}`.", kind.label());
     let exit = agent::sign_in(kind)?;
     let after = check(kind);
-    let text = format!("{}\n{}", agent_line(&after), check_covers(kind));
+    let text = format!("{}\n{}", agent_line(&after), kind.check_covers());
     if !exit.success() {
         // A passing check (OpenCode's model list, Gemini's "not checked") cannot vouch for a
         // sign-in that failed.
@@ -121,27 +121,6 @@ fn report(statuses: &[AgentStatus]) -> Out {
         })
         .collect();
     Out::new(lines.join("\n"), json!({ "agents": agents }))
-}
-
-/// What the readiness check proves, so a passing check is not mistaken for a working run.
-fn check_covers(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::OpenCode => {
-            "The check reads the model list with `opencode models`; credentials are only checked when a run starts."
-        }
-        AgentKind::Claude => {
-            "The check asks `claude auth status` whether a sign-in is saved; usage limits only show when a run starts."
-        }
-        AgentKind::Codex => {
-            "The check asks `codex login status` whether a sign-in is saved; usage limits only show when a run starts."
-        }
-        AgentKind::Antigravity => {
-            "The check lists models with `agy models`, which needs a sign-in; usage limits only show when a run starts."
-        }
-        AgentKind::Gemini => {
-            "Gemini CLI has no sign-in check; the first run shows whether the sign-in worked."
-        }
-    }
 }
 
 #[cfg(test)]

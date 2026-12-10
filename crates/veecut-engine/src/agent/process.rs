@@ -548,7 +548,7 @@ mod search_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::agent::{FailureKind, OPENCODE_DEFAULT_MODEL, OutputFormat, Unavailable, drive};
+    use crate::agent::{FailureKind, OPENCODE_DEFAULT_MODEL, Protocol, Unavailable, drive};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Runs `launch` on a fake agent (`sh -c script`); fails instead of hanging when it does.
@@ -671,7 +671,7 @@ mod tests {
                 env: &[],
             };
             let model = Some(OPENCODE_DEFAULT_MODEL);
-            drive(&spawn, &stop, OutputFormat::OpenCode, model, &mut |_| {}).unwrap_err()
+            drive(&spawn, &stop, Protocol::OpenCode, model, None, &mut |_| {}).unwrap_err()
         };
         assert_eq!(
             error
@@ -750,9 +750,7 @@ mod tests {
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
-    use crate::agent::{
-        FailureKind, OPENCODE_DEFAULT_MODEL, Output, OutputFormat, Unavailable, drive,
-    };
+    use crate::agent::{FailureKind, OPENCODE_DEFAULT_MODEL, Output, Protocol, Unavailable, drive};
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
     use windows_sys::Win32::System::Threading::{
@@ -869,7 +867,7 @@ mod windows_tests {
                 env: &[],
             };
             let model = Some(OPENCODE_DEFAULT_MODEL);
-            drive(&spawn, &stop, OutputFormat::OpenCode, model, &mut |_| {}).unwrap_err()
+            drive(&spawn, &stop, Protocol::OpenCode, model, None, &mut |_| {}).unwrap_err()
         };
         assert_eq!(
             error
@@ -919,7 +917,8 @@ mod windows_tests {
         drive(
             &spawn,
             &Stop::default(),
-            OutputFormat::Plain,
+            Protocol::Plain,
+            None,
             None,
             &mut |output| seen.push(output),
         )

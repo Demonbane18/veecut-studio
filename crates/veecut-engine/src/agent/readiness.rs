@@ -1,6 +1,5 @@
-//! Read-only readiness checks for each agent, and the Antigravity settings a run passes inline.
+//! Read-only readiness checks for each agent, run the way its spec's probe says.
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
@@ -11,15 +10,9 @@ use serde::Serialize;
 
 use crate::config::Config;
 
-use super::models::{
-    antigravity_model_error, antigravity_signed_out, check_antigravity_models,
-    list_opencode_models, parse_antigravity_models, parse_models,
-};
 use super::process::{Spawn, Stop, Stream, find_program, launch};
-use super::{
-    ANTIGRAVITY_ALLOW_FIX, ANTIGRAVITY_SETTINGS, ANTIGRAVITY_SIGN_IN, AgentKind,
-    OPENCODE_DEFAULT_MODEL, Outcome,
-};
+use super::spec::Probe;
+use super::{AgentKind, Outcome};
 
 /// Read-only readiness, separate from whether a CLI can print a version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -47,7 +40,7 @@ impl AgentStatus {
         matches!(self.readiness, Readiness::Ready | Readiness::Unverified)
     }
 
-    fn new(kind: AgentKind, readiness: Readiness, detail: impl Into<String>) -> Self {
+    pub(super) fn new(kind: AgentKind, readiness: Readiness, detail: impl Into<String>) -> Self {
         Self {
             kind,
             readiness,
@@ -118,32 +111,10 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
         status.fix = Some(kind.install_hint().into());
         return status;
     };
-    let args = match kind {
-        AgentKind::Claude => &["auth", "status"][..],
-        AgentKind::Codex => &["login", "status"][..],
-        AgentKind::OpenCode => {
-            let model = config
-                .agent
-                .selection(kind)
-                .model
-                .unwrap_or_else(|| OPENCODE_DEFAULT_MODEL.into());
-            // A slow or failing `opencode models` leaves the model unchecked, never fails doctor.
-            let listed = list_opencode_models(&program, Duration::from_secs(5))
-                .ok()
-                .map(|text| {
-                    parse_models(&text)
-                        .into_iter()
-                        .map(|m| m.id)
-                        .collect::<Vec<_>>()
-                })
-                .filter(|ids| !ids.is_empty());
-            return opencode_status(&model, listed.as_deref());
-        }
-        AgentKind::Antigravity => {
-            let settings = dirs::home_dir().map(|home| home.join(ANTIGRAVITY_SETTINGS));
-            return antigravity_status(check_antigravity_models(&program), settings.as_deref());
-        }
-        _ => {
+    let args = match kind.spec().probe {
+        Probe::Auth { args, .. } => args,
+        Probe::Custom(check) => return check(&program, config),
+        Probe::None => {
             return AgentStatus::new(
                 kind,
                 Readiness::Unverified,
@@ -151,9 +122,9 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
             );
         }
     };
-    let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    let owned: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    match check_command(&program, &args, &root, Duration::from_secs(5), 64 * 1024) {
+    match check_command(&program, &owned, &root, Duration::from_secs(5), 64 * 1024) {
         Ok(output) => auth_status(kind, &output),
         Err(error) => {
             let mut status = AgentStatus::new(
@@ -161,139 +132,14 @@ fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> A
                 Readiness::CheckFailed,
                 format!("{} sign-in check failed: {error:#}", kind.label()),
             );
-            status.fix = Some(format!(
-                "Run {} {} status to inspect the error; fix CLI configuration and retry.",
-                kind.name(),
-                if kind == AgentKind::Claude {
-                    "auth"
-                } else {
-                    "login"
-                }
+            status.fix = Some(run_fix(
+                kind,
+                args,
+                " to inspect the error; fix CLI configuration and retry.",
             ));
             status
         }
     }
-}
-
-/// OpenCode needs no sign-in for its free models, so the one useful check is that the model a
-/// run would use is still offered. `listed` is `None` when the list could not be read.
-fn opencode_status(model: &str, listed: Option<&[String]>) -> AgentStatus {
-    if listed.is_some_and(|ids| !ids.iter().any(|id| id == model)) {
-        let mut status = AgentStatus::new(
-            AgentKind::OpenCode,
-            Readiness::CheckFailed,
-            format!("Model {model} is not in `opencode models`"),
-        );
-        status.fix = Some("Pick one from `veecut agent --models --with opencode`".into());
-        return status;
-    }
-    AgentStatus::new(
-        AgentKind::OpenCode,
-        Readiness::Ready,
-        "Default free model needs no sign-in. Provider availability is not checked.",
-    )
-}
-
-fn antigravity_status(output: Result<CheckOutput>, settings: Option<&Path>) -> AgentStatus {
-    let kind = AgentKind::Antigravity;
-    let mut status = match output {
-        Ok(output)
-            if antigravity_signed_out(&output.stdout) || antigravity_signed_out(&output.stderr) =>
-        {
-            let mut status = AgentStatus::new(kind, Readiness::SignedOut, "Signed out.");
-            status.fix = Some(ANTIGRAVITY_SIGN_IN.into());
-            status
-        }
-        Ok(output)
-            if output.success && parse_antigravity_models(&output.stdout).next().is_some() =>
-        {
-            AgentStatus::new(
-                kind,
-                Readiness::Ready,
-                "Signed in. Usage limits are not checked.",
-            )
-        }
-        other => {
-            let detail = match other {
-                Ok(output) => antigravity_model_error(&output),
-                Err(error) => format!("{error:#}"),
-            };
-            let mut status = AgentStatus::new(kind, Readiness::CheckFailed, detail);
-            status.fix = Some("Run agy models to inspect the error.".into());
-            status
-        }
-    };
-    // Runs add `command(veecut)` to the person's own rules (see `antigravity_run_settings`),
-    // except when their settings file cannot be read as JSON.
-    if saved_antigravity_settings(settings).is_none() {
-        let fix = status.fix.get_or_insert_with(String::new);
-        if !fix.is_empty() {
-            fix.push(' ');
-        }
-        fix.push_str(ANTIGRAVITY_ALLOW_FIX);
-    }
-    status
-}
-
-/// Whether the `allow` rules of Antigravity `permissions` already cover every VeeCut command.
-fn antigravity_allows_veecut(permissions: &serde_json::Value) -> bool {
-    permissions["allow"].as_array().is_some_and(|rules| {
-        rules
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .any(|rule| {
-                let Some(target) = rule
-                    .trim()
-                    .strip_prefix("command(")
-                    .and_then(|rule| rule.strip_suffix(')'))
-                else {
-                    return false;
-                };
-                let target = target.trim();
-                if let Some(pattern) = target.strip_prefix("regex:")
-                    && !pattern.contains(char::is_whitespace)
-                {
-                    return regex::Regex::new(&format!("^(?:{pattern})$"))
-                        .is_ok_and(|regex| regex.is_match("veecut"));
-                }
-                // A subcommand rule does not cover all VeeCut commands.
-                matches!(target, "veecut" | "*")
-            })
-    })
-}
-
-/// The person's saved Antigravity settings: `Null` when there is no file (or no home folder),
-/// `None` when the file exists but cannot be read as JSON.
-fn saved_antigravity_settings(path: Option<&Path>) -> Option<serde_json::Value> {
-    let Some(path) = path else {
-        return Some(serde_json::Value::Null);
-    };
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(serde_json::Value::Null),
-        Err(_) => None,
-    }
-}
-
-/// The `--settings` value for one Antigravity run, as one line of JSON: the saved `permissions`
-/// with `command(veecut)` added to `allow`, because a per-run `permissions.allow` replaces the
-/// saved list. `None` when the saved file exists but cannot be read as JSON: settings rebuilt
-/// without it would drop the person's own rules, deny rules included, for the run. The saved
-/// file is only read, and the value goes inline, so nothing is written where a planted link or a
-/// second run could change it.
-pub(super) fn antigravity_run_settings(saved: Option<&Path>) -> Option<String> {
-    let saved = saved_antigravity_settings(saved)?;
-    let mut permissions = match saved.get("permissions") {
-        Some(permissions @ serde_json::Value::Object(_)) => permissions.clone(),
-        _ => serde_json::json!({}),
-    };
-    if !antigravity_allows_veecut(&permissions) {
-        match permissions["allow"].as_array_mut() {
-            Some(allow) => allow.push("command(veecut)".into()),
-            None => permissions["allow"] = serde_json::json!(["command(veecut)"]),
-        }
-    }
-    Some(serde_json::json!({ "permissions": permissions }).to_string())
 }
 
 #[derive(Debug)]
@@ -303,25 +149,12 @@ pub(super) struct CheckOutput {
     pub(super) stderr: String,
 }
 
+/// The status for the answer to `kind`'s [`Probe::Auth`] command.
 fn auth_status(kind: AgentKind, output: &CheckOutput) -> AgentStatus {
-    let signed_in = match kind {
-        AgentKind::Claude => serde_json::from_str::<serde_json::Value>(&output.stdout)
-            .ok()
-            .and_then(|json| json.get("loggedIn").and_then(|value| value.as_bool())),
-        AgentKind::Codex => {
-            let text = format!("{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
-            if text.lines().any(|line| line.trim() == "not logged in") {
-                Some(false)
-            } else if text
-                .lines()
-                .any(|line| line.trim().starts_with("logged in using "))
-            {
-                Some(true)
-            } else {
-                None
-            }
-        }
-        _ => None,
+    // An agent without an auth probe has nothing that reads the output, so it is unrecognized.
+    let (args, signed_in): (&[&str], Option<bool>) = match kind.spec().probe {
+        Probe::Auth { args, signed_in } => (args, signed_in(output)),
+        Probe::None | Probe::Custom(_) => (&[], None),
     };
     match signed_in {
         Some(true) if output.success => AgentStatus::new(
@@ -349,18 +182,29 @@ fn auth_status(kind: AgentKind, output: &CheckOutput) -> AgentStatus {
                 )
             };
             let mut status = AgentStatus::new(kind, Readiness::CheckFailed, detail);
-            status.fix = Some(format!(
-                "Run {} {} status; fix CLI configuration or check errors, then retry.",
-                kind.name(),
-                if kind == AgentKind::Claude {
-                    "auth"
-                } else {
-                    "login"
-                }
+            status.fix = Some(run_fix(
+                kind,
+                args,
+                "; fix CLI configuration or check errors, then retry.",
             ));
             status
         }
     }
+}
+
+/// The fix for a failed sign-in check: `Run <name> <args>`, then `then`, in one allocation.
+fn run_fix(kind: AgentKind, args: &[&str], then: &str) -> String {
+    let name = kind.name();
+    let words: usize = args.iter().map(|arg| arg.len() + 1).sum();
+    let mut fix = String::with_capacity("Run ".len() + name.len() + words + then.len());
+    fix.push_str("Run ");
+    fix.push_str(name);
+    for arg in args {
+        fix.push(' ');
+        fix.push_str(arg);
+    }
+    fix.push_str(then);
+    fix
 }
 
 pub(super) fn check_command(
@@ -425,77 +269,6 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::time::Instant;
-
-    #[test]
-    fn antigravity_doctor_checks_the_users_veecut_allow_rule_read_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        let settings = tmp.path().join("settings.json");
-        let status = |signed_in| {
-            antigravity_status(
-                Ok(if signed_in {
-                    CheckOutput {
-                        success: true,
-                        stdout: "gemini-4-hydrogen-medium  Gemini 4 Hydrogen (Medium)".into(),
-                        stderr: String::new(),
-                    }
-                } else {
-                    CheckOutput { success: false, stdout: String::new(), stderr: "Error: Please sign in to view available models. Launch the CLI without arguments to sign in.".into() }
-                }),
-                Some(&settings),
-            )
-        };
-        // Runs add the rule themselves, so neither a missing file nor a missing rule needs a fix.
-        assert_eq!(status(true).fix, None);
-        let signed_out = status(false);
-        assert_eq!(signed_out.readiness, Readiness::SignedOut);
-        assert!(signed_out.fix.unwrap().contains("Run agy once to sign in"));
-        let rule = r#"{"permissions":{"allow":["command(veecut-extra)","command(git)"]}}"#;
-        std::fs::write(&settings, rule).unwrap();
-        assert_eq!(status(true).fix, None);
-        std::fs::write(
-            &settings,
-            r#"{"permissions":{"allow":["command(regex:veecut)"]}}"#,
-        )
-        .unwrap();
-        assert_eq!(status(true).fix, None);
-        // A file that does not parse leaves runs without the rule, so doctor still asks for it.
-        std::fs::write(&settings, r#"{"permissions":{"allow":["command(veecut)"]"#).unwrap();
-        assert_eq!(status(true).readiness, Readiness::Ready);
-        assert_eq!(status(true).fix.as_deref(), Some(ANTIGRAVITY_ALLOW_FIX));
-        let rule = r#"{"permissions":{"allow":["command(veecut)"]}}"#;
-        std::fs::write(&settings, rule).unwrap();
-        assert_eq!(status(true).readiness, Readiness::Ready);
-        assert_eq!(status(true).fix, None);
-        assert_eq!(std::fs::read_to_string(settings).unwrap(), rule);
-    }
-
-    #[test]
-    fn doctor_flags_an_opencode_model_that_the_cli_no_longer_lists() {
-        let listed = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).into()).collect() };
-        let gone = opencode_status(
-            "opencode/gone-free",
-            Some(&listed(&["opencode/hy4-flash-free", "opencode/big-pickle"])),
-        );
-        assert_eq!(gone.readiness, Readiness::CheckFailed);
-        assert!(!gone.can_run());
-        assert!(gone.detail.contains("opencode/gone-free"));
-        assert!(
-            gone.fix
-                .unwrap()
-                .contains("veecut agent --models --with opencode")
-        );
-
-        let there = opencode_status(
-            OPENCODE_DEFAULT_MODEL,
-            Some(&listed(&["opencode/hy4-flash-free"])),
-        );
-        assert_eq!(there.readiness, Readiness::Ready);
-        // A list that could not be read never fails the check.
-        assert_eq!(
-            opencode_status("opencode/gone-free", None).readiness,
-            Readiness::Ready
-        );
-    }
 
     #[test]
     fn auth_records_distinguish_signed_out_config_failure_and_unknown_output() {
@@ -597,48 +370,5 @@ mod tests {
         );
         assert!(result.unwrap_err().to_string().contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn antigravity_runs_get_the_veecut_rule_on_top_of_the_saved_permissions() {
-        let tmp = tempfile::tempdir().unwrap();
-        let saved = tmp.path().join("settings.json");
-        // The value goes inline after `--settings`, as one line of JSON.
-        let parsed = |text: Option<String>| {
-            text.map(|text| {
-                assert!(!text.contains('\n'), "{text}");
-                serde_json::from_str::<serde_json::Value>(&text).unwrap()
-            })
-        };
-        let settings = || parsed(antigravity_run_settings(Some(&saved)));
-        let only_rule = serde_json::json!({ "permissions": { "allow": ["command(veecut)"] } });
-        // No saved file, or no home folder to hold one: the rule alone.
-        assert_eq!(settings(), Some(only_rule.clone()));
-        assert_eq!(parsed(antigravity_run_settings(None)), Some(only_rule));
-        // The person's own permissions stay, deny rules included, and the rule is added once.
-        std::fs::write(
-            &saved,
-            r#"{"theme":"dark","permissions":{"allow":["command(git)"],"deny":["command(rm)"]}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            settings(),
-            Some(serde_json::json!({
-                "permissions": { "allow": ["command(git)", "command(veecut)"], "deny": ["command(rm)"] }
-            }))
-        );
-        for covered in [
-            r#"{"permissions":{"allow":["command(veecut)"]}}"#,
-            r#"{"permissions":{"allow":["command(regex:veecut)"]}}"#,
-        ] {
-            std::fs::write(&saved, covered).unwrap();
-            assert_eq!(settings(), serde_json::from_str(covered).ok());
-        }
-        // A file that does not parse gets no settings at all, so none of the person's rules is
-        // dropped for the run; the file is only read.
-        let broken = r#"{"permissions":{"deny":["command(rm)"]"#;
-        std::fs::write(&saved, broken).unwrap();
-        assert_eq!(settings(), None);
-        assert_eq!(std::fs::read_to_string(&saved).unwrap(), broken);
     }
 }

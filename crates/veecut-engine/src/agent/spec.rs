@@ -1,0 +1,95 @@
+//! What VeeCut knows about one agent, as data and a few functions. Each agent module holds one
+//! `const SPEC`, and `AgentKind::spec` picks it, so an agent on an existing protocol is one
+//! module plus its enum variant.
+
+use std::path::Path;
+
+use anyhow::Result;
+
+use crate::config::Config;
+
+use super::Selection;
+use super::models::{EffortChoice, ModelChoice};
+use super::protocol::Protocol;
+use super::readiness::{AgentStatus, CheckOutput};
+
+/// One agent: its names and hints, its headless command, its readiness check, and the models
+/// and efforts its pickers offer.
+pub(super) struct Spec {
+    /// Short name used in config.toml, in serialized notes and on the command line.
+    pub(super) name: &'static str,
+    pub(super) label: &'static str,
+    /// The CLI VeeCut looks up and starts.
+    pub(super) program: &'static str,
+    /// How to install the agent. A function, so the text can differ on Windows.
+    pub(super) install_hint: fn() -> &'static str,
+    /// The CLI's own sign-in command, for display and copying.
+    pub(super) sign_in: &'static str,
+    /// The model a run uses when none is chosen; `None` leaves the choice to the CLI.
+    pub(super) default_model: Option<&'static str>,
+    /// How the default command's output is decoded.
+    pub(super) protocol: Protocol,
+    /// The headless command for a selection, checked against the CLI's `--help`, with
+    /// `lean_args` included and `{prompt}` marking the prompt.
+    pub(super) argv: fn(&Selection) -> Vec<String>,
+    /// Per-run flags that keep a default command to VeeCut's own context instead of loading the
+    /// owner's global skills, plugins and MCP servers into every request. Each is a documented
+    /// CLI option; none writes settings, and sign-in is never touched.
+    pub(super) lean_args: &'static [&'static str],
+    /// Environment that goes with `lean_args` for a run in the given workspace root.
+    pub(super) env: fn(&Path) -> Vec<(&'static str, String)>,
+    /// Last additions to a default command, once the prompt is in place.
+    pub(super) prepare: fn(&mut Vec<String>),
+    /// How readiness is checked once the CLI is found.
+    pub(super) probe: Probe,
+    /// Built-in models, best starting point first: an id and the text `model_choice` makes the
+    /// picker entry from.
+    pub(super) models: &'static [(&'static str, &'static str)],
+    /// The picker entry for an id and its text.
+    pub(super) model_choice: fn(&str, &str) -> ModelChoice,
+    /// The live model list, for an agent whose CLI reports one. Runs the CLI, so it is slow.
+    pub(super) discover_models: Option<fn() -> Result<Vec<ModelChoice>>>,
+    /// Effort levels for a model (`None` is the agent's own pick), lowest first. Empty means no
+    /// effort control.
+    pub(super) efforts: fn(Option<&str>) -> Vec<EffortChoice>,
+    /// Added to the message of a signed-out run; empty when there is nothing to add.
+    pub(super) signed_out_note: &'static str,
+    /// Qualifier for reported cost, when the amount is not a bill.
+    pub(super) cost_note: Option<&'static str>,
+    /// What a readiness check proves, so a passing check is not mistaken for a working run.
+    pub(super) check_covers: &'static str,
+    /// Answer events are successive chunks instead of complete replies.
+    pub(super) streams_answer: bool,
+}
+
+/// How readiness is checked for an installed CLI. No check signs in or edits settings.
+pub(super) enum Probe {
+    /// No supported sign-in check.
+    None,
+    /// Runs the CLI with `args`; `signed_in` reads the answer, `None` when it is not recognized.
+    Auth {
+        args: &'static [&'static str],
+        signed_in: fn(&CheckOutput) -> Option<bool>,
+    },
+    /// The agent's own check, given the program that was found and VeeCut's configuration.
+    Custom(fn(&Path, &Config) -> AgentStatus),
+}
+
+/// `prepare` for a command that needs nothing more.
+pub(super) fn unchanged(_: &mut Vec<String>) {}
+
+/// `env` for an agent that needs no variables.
+pub(super) fn no_env(_: &Path) -> Vec<(&'static str, String)> {
+    Vec::new()
+}
+
+/// The selection's model and effort, trimmed; a blank one counts as not chosen.
+pub(super) fn chosen(selection: &Selection) -> (Option<&str>, Option<&str>) {
+    fn clean(value: &Option<String>) -> Option<&str> {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+    (clean(&selection.model), clean(&selection.effort))
+}

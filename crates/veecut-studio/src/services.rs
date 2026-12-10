@@ -21,12 +21,14 @@ mod agent_panel;
 #[path = "styles_panel.rs"]
 mod styles_panel;
 
+use crate::generate_panel::{Action as GenerateAction, Event as GenerateEvent, GeneratePanel};
 use crate::notes::{Note, State};
 use crate::theme::{WARN, title};
 #[cfg(test)]
 use agent_panel::quiet_for;
 use styles_panel::{ApplyDialog, StyleCard, StyleFilter, StylePreviews};
 pub(crate) use styles_panel::{StyleAction, StyleShot, StyleTrial, style_title};
+use veecut_engine::generate::{self, Higgsfield};
 
 enum Event {
     Catalog(Result<Option<skills::Catalog>, String>, HashSet<String>),
@@ -40,6 +42,7 @@ enum Event {
     SkillsDone(Result<String, String>),
     Installed(Vec<skills::InstalledSkill>, HashMap<String, StyleCard>),
     Checked(String, String),
+    Generate(Box<GenerateEvent>),
 }
 
 #[derive(Default)]
@@ -357,6 +360,7 @@ pub(crate) struct Services {
     own_description: String,
     /// The last check report per skill name.
     checks: HashMap<String, String>,
+    pub generate: GeneratePanel,
     pub notice: Option<(String, bool)>,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
@@ -427,6 +431,7 @@ impl Services {
             own_name: String::new(),
             own_description: String::new(),
             checks: HashMap::new(),
+            generate: GeneratePanel::default(),
             notice: None,
             tx,
             rx,
@@ -526,6 +531,9 @@ impl Services {
                 }
                 Event::Checked(name, text) => {
                     self.checks.insert(name, text);
+                }
+                Event::Generate(event) => {
+                    self.generate_event(*event);
                 }
             }
         }
@@ -1165,16 +1173,559 @@ fn skill_entry(
     job
 }
 
+impl Services {
+    /// Nothing contacts Higgsfield until Generate opens. A focus event refreshes an opened tab.
+    pub fn generate_active(&mut self, ctx: &egui::Context, ws: &Workspace, active: bool) {
+        let focused = ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::WindowFocused(true)))
+        });
+        if active && (!self.generate.active || focused) {
+            self.generate.check_due = true;
+        }
+        self.generate.active = active;
+        if active && self.generate.check_due && !self.generate.checking && !self.generate.busy() {
+            self.check_higgsfield(ws, ctx);
+        }
+    }
+
+    fn generate_worker(
+        &self,
+        ctx: &egui::Context,
+        work: impl FnOnce(mpsc::Sender<Event>, egui::Context) -> GenerateEvent + Send + 'static,
+    ) {
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        thread::spawn(move || {
+            let event = work(tx.clone(), ctx.clone());
+            let _ = tx.send(Event::Generate(Box::new(event)));
+            ctx.request_repaint();
+        });
+    }
+
+    fn check_higgsfield(&mut self, ws: &Workspace, ctx: &egui::Context) {
+        self.generate.checking = true;
+        self.generate.check_due = false;
+        self.generate.quote.clear();
+        let ws = ws.clone();
+        self.generate_worker(ctx, move |_, _| {
+            let hf = Higgsfield::find();
+            let readiness = hf
+                .as_ref()
+                .map_or(generate::Readiness::NotInstalled, Higgsfield::status);
+            let workspaces = if matches!(readiness, generate::Readiness::NoWorkspace) {
+                hf.as_ref().expect("checked CLI").workspaces().map_err(generate_error)
+            } else {
+                Ok(Vec::new())
+            };
+            GenerateEvent::Checked {
+                readiness,
+                workspaces,
+                jobs: generate::jobs(&ws).map_err(generate_error),
+                spent: generate::spent_today(&veecut_engine::config::home()),
+                limits: Config::load()
+                    .map(|c| c.higgsfield_limits())
+                    .map_err(generate_error),
+            }
+        });
+    }
+
+    pub fn generate_action(
+        &mut self,
+        action: GenerateAction,
+        ws: &Workspace,
+        project: &Project,
+        file: &Path,
+        at: f64,
+        ctx: &egui::Context,
+    ) {
+        if matches!(action, GenerateAction::Check) {
+            self.generate.check_due = true;
+            return;
+        }
+        if self.generate.busy() || self.generate.checking {
+            return;
+        }
+        let (ws, file) = (ws.clone(), file.to_owned());
+        match action {
+            GenerateAction::Models => {
+                let media = self.generate.media;
+                let model = self.generate.model.clone();
+                self.generate.begin("Loading models", false);
+                self.generate_worker(ctx, move |_, _| {
+                    GenerateEvent::Models(
+                        media,
+                        model.clone(),
+                        (|| {
+                            let hf = higgsfield()?;
+                            Ok((hf.models(media)?, hf.params(&model)?))
+                        })()
+                        .map_err(generate_error),
+                    )
+                });
+            }
+            GenerateAction::Quote => {
+                let (media, model, prompt, image, params, revision, canvas) = (
+                    self.generate.media,
+                    self.generate.model.clone(),
+                    self.generate.prompt.clone(),
+                    self.generate.start_image.clone(),
+                    self.generate.input_params(),
+                    self.generate.quote.revision,
+                    project.canvas.clone(),
+                );
+                self.generate.begin("Checking price", false);
+                self.generate_worker(ctx, move |_, _| {
+                    GenerateEvent::Quoted(
+                        revision,
+                        (|| {
+                            let hf = higgsfield()?;
+                            let mut job = generate::prepare_job(
+                                &hf,
+                                media,
+                                Some(&model),
+                                &prompt,
+                                image,
+                                params,
+                                Some(&canvas),
+                            )?;
+                            job.project = file.parent().map(|dir| dir.to_string_lossy().into_owned());
+                            let price = hf.quote(&job)?;
+                            Ok((job, price))
+                        })()
+                        .map_err(generate_error),
+                    )
+                });
+            }
+            GenerateAction::Generate | GenerateAction::Resume(_) => {
+                let resume = if let GenerateAction::Resume(id) = action {
+                    Some(id)
+                } else {
+                    None
+                };
+                let origin = resume.as_deref().and_then(|id| self.generate.jobs.iter()
+                    .find(|record| record.job_id == id).and_then(|record| record.project.as_deref()));
+                let file = job_project(origin, &file);
+                let quoted = self.generate.quote.value.clone();
+                if resume.is_none() && quoted.is_none() {
+                    return;
+                }
+                let limits = self.generate.limits.clone();
+                let stop = self.generate.begin("Generating", true);
+                self.generate.quote.clear();
+                self.generate_worker(ctx, move |tx, ctx| {
+                    let result = (|| {
+                        let hf = higgsfield()?;
+                        let mut progress = |line: &str| {
+                            let _ = tx.send(Event::Generate(Box::new(GenerateEvent::Progress(
+                                line.into(),
+                            ))));
+                            ctx.request_repaint();
+                        };
+                        let wait = std::time::Duration::from_secs(120);
+                        match resume {
+                            Some(id) => generate::resume(&ws, &hf, &id, wait, &stop, &mut progress),
+                            None => {
+                                let (job, accepted) = quoted.expect("checked quote");
+                                generate::generate(
+                                    &ws,
+                                    &hf,
+                                    &job,
+                                    accepted,
+                                    &limits,
+                                    wait,
+                                    &stop,
+                                    &mut progress,
+                                )
+                            }
+                        }
+                    })()
+                    .map_err(generate_error);
+                    GenerateEvent::Finished(
+                        file,
+                        result,
+                        generate::jobs(&ws).unwrap_or_default(),
+                        generate::spent_today(&veecut_engine::config::home()),
+                    )
+                });
+            }
+            GenerateAction::Login => {
+                let stop = self.generate.begin("Approve VeeCut in your browser…", true);
+                self.generate.sign_in_page = None;
+                self.generate_worker(ctx, move |tx, ctx| {
+                    GenerateEvent::Connected(
+                        login_higgsfield(&stop, &tx, &ctx).map_err(generate_error),
+                    )
+                });
+            }
+            GenerateAction::Logout | GenerateAction::Workspace(_) => {
+                self.generate.begin("Updating connection", false);
+                self.generate.quote.clear();
+                self.generate_worker(ctx, move |_, _| {
+                    GenerateEvent::Connected(
+                        (|| {
+                            let hf = higgsfield()?;
+                            match action {
+                                GenerateAction::Workspace(id) => hf.set_workspace(&id),
+                                _ => hf.logout(),
+                            }
+                        })()
+                        .map_err(generate_error),
+                    )
+                });
+            }
+            GenerateAction::Frame => {
+                self.generate_frame(project, file, at, ctx);
+            }
+            GenerateAction::Import(path) => self.generate.imports.push((file, path)),
+            GenerateAction::SaveLimits => {
+                let limits = self.generate.limits.clone();
+                self.generate.begin("Saving limits", false);
+                self.generate_worker(ctx, move |_, _| {
+                    GenerateEvent::Limits(
+                        (|| {
+                            anyhow::ensure!(
+                                limits.per_job.is_finite()
+                                    && limits.per_day.is_finite()
+                                    && limits.per_job >= 0.0
+                                    && limits.per_day >= 0.0,
+                                "Credit limits must be finite and nonnegative."
+                            );
+                            let mut config = Config::load()?;
+                            config.higgsfield.max_credits_per_job = limits.per_job;
+                            config.higgsfield.max_credits_per_day = limits.per_day;
+                            config.save()?;
+                            Ok(limits)
+                        })()
+                        .map_err(generate_error),
+                    )
+                });
+            }
+            GenerateAction::Check => {}
+        }
+    }
+
+    pub fn generate_frame(&mut self, project: &Project, file: PathBuf, at: f64, ctx: &egui::Context) {
+        if self.generate.busy() || self.generate.checking { return; }
+        let project = project.clone();
+        let dir = file.parent().expect("project folder").to_owned();
+        let at = crate::playback::paused_frame_time(&project, at);
+        self.generate.quote.clear();
+        let revision = self.generate.quote.revision;
+        self.generate.begin("Drawing this frame", false);
+        self.generate_worker(ctx, move |_, _| GenerateEvent::Frame(file, revision, (|| {
+            let cache = dir.join(".cache");
+            std::fs::create_dir_all(&cache)?;
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
+            let path = cache.join(format!("higgsfield-frame-{stamp}.png"));
+            let frame = veecut_engine::render::render_frame(&project, &dir, at, project.canvas.width, project.canvas.height)?;
+            veecut_engine::fsutil::write_atomic(&path, &frame.encode_png()?)?;
+            Ok(path)
+        })().map_err(generate_error)));
+    }
+
+    fn generate_event(&mut self, event: GenerateEvent) {
+        let state = &mut self.generate;
+        match event {
+            GenerateEvent::Checked {
+                readiness,
+                workspaces,
+                jobs,
+                spent,
+                limits,
+            } => {
+                state.checking = false;
+                state.models_due |= matches!(readiness, generate::Readiness::Ready { .. })
+                    && (state.models.is_empty() || state.params.is_empty());
+                state.readiness = Some(readiness);
+                match workspaces {
+                    Ok(workspaces) => state.workspaces = workspaces,
+                    Err(error) => state.error = Some(error),
+                }
+                state.spent = spent;
+                match jobs {
+                    Ok(jobs) => state.jobs = jobs,
+                    Err(e) => state.error = Some(e),
+                }
+                match limits {
+                    Ok(limits) => state.limits = limits,
+                    Err(e) => state.error = Some(e),
+                }
+            }
+            GenerateEvent::Models(media, model, result) => {
+                state.work = None;
+                if state.media == media && state.model == model {
+                    match result {
+                        Ok((models, params)) => {
+                            state.models = models;
+                            state.params = params;
+                        }
+                        Err(error) => state.error = Some(error),
+                    }
+                }
+            }
+            GenerateEvent::Quoted(revision, result) => {
+                state.work = None;
+                if revision == state.quote.revision {
+                    match result {
+                        Ok((job, price)) => state.quote.receive(revision, job, price),
+                        Err(error) => state.error = Some(error),
+                    }
+                }
+            }
+            GenerateEvent::Progress(line) => state.progress = line,
+            GenerateEvent::SignInPage(path) => state.sign_in_page = Some(path),
+            GenerateEvent::Connected(result) => {
+                state.work = None;
+                state.sign_in_page = None;
+                state.check_due = true;
+                if let Err(error) = result {
+                    state.error = Some(error);
+                }
+            }
+            GenerateEvent::Finished(project, result, jobs, spent) => {
+                state.work = None;
+                state.jobs = jobs;
+                state.spent = spent;
+                match result {
+                    Ok(generate::Outcome::Done(generated)) => {
+                        state.imports.push((project, generated.path));
+                        state.message = Some("Made with Higgsfield. Find it in Files.".into());
+                        if let Some(crate::capture::GenerateShot::Finished { done, .. }) =
+                            &mut state.capture
+                        {
+                            *done = true;
+                        }
+                    }
+                    Ok(generate::Outcome::Running { job_id }) => {
+                        state.message = Some(format!(
+                            "Still running: {job_id}. Check again below to resume."
+                        ))
+                    }
+                    Err(error) => state.error = Some(error),
+                }
+            }
+            GenerateEvent::Frame(project, revision, result) => {
+                state.work = None;
+                if state.project_is(&project) && state.quote.revision == revision {
+                    match result {
+                        Ok(path) => {
+                            state.start_image = Some(path);
+                            state.quote.clear();
+                        }
+                        Err(error) => state.error = Some(error),
+                    }
+                }
+            }
+            GenerateEvent::Limits(result) => {
+                state.work = None;
+                match result {
+                    Ok(limits) => {
+                        state.limits = limits;
+                        state.message = Some("Credit limits saved.".into());
+                    }
+                    Err(error) => state.error = Some(error),
+                }
+            }
+        }
+    }
+}
+
+fn job_project(recorded: Option<&str>, current: &Path) -> PathBuf {
+    let Some(recorded) = recorded else { return current.to_owned(); };
+    let path = PathBuf::from(recorded);
+    if path.file_name().is_some_and(|name| name == PROJECT_FILE) { path } else { path.join(PROJECT_FILE) }
+}
+
+fn higgsfield() -> anyhow::Result<Higgsfield> {
+    Higgsfield::find().ok_or_else(|| {
+        anyhow::anyhow!("Higgsfield CLI was not found. Install it, then check again.")
+    })
+}
+
+fn generate_error(error: anyhow::Error) -> String {
+    generate::safe_error(&format!("Error: {error:#}"))
+        .trim_start_matches("Error: ")
+        .to_owned()
+}
+
+/// The only login output retained is a local HTML fallback and a redacted failure. The CLI
+/// owns browser OAuth and its credentials; VeeCut never reads either.
+fn login_higgsfield(
+    stop: &generate::Stop,
+    tx: &mpsc::Sender<Event>,
+    ctx: &egui::Context,
+) -> anyhow::Result<()> {
+    login_command(higgsfield()?.login(), stop, tx, ctx)
+}
+
+fn login_command(
+    mut command: std::process::Command,
+    stop: &generate::Stop,
+    tx: &mpsc::Sender<Event>,
+    ctx: &egui::Context,
+) -> anyhow::Result<()> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+    if stop.is_stopped() {
+        anyhow::bail!("Higgsfield sign-in cancelled.");
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let (lines, rx) = mpsc::channel();
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    for pipe in [Box::new(stdout) as Box<dyn Read + Send>, Box::new(stderr)] {
+        let lines = lines.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(pipe.take(64 * 1024))
+                .lines()
+                .map_while(Result::ok)
+            {
+                if lines.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    drop(lines);
+    let started = Instant::now();
+    let mut error = String::new();
+    loop {
+        for line in rx.try_iter() {
+            if let Some(path) = sign_in_page(&line) {
+                let _ = tx.send(Event::Generate(Box::new(GenerateEvent::SignInPage(path))));
+                ctx.request_repaint();
+            } else if (line.starts_with("Error:") || line.starts_with("Hint:"))
+                && error.len() < 4096
+            {
+                error.push_str(&line);
+                error.push('\n');
+            }
+        }
+        if stop.is_stopped() || started.elapsed() > std::time::Duration::from_secs(600) {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("Higgsfield sign-in cancelled. Connect again when ready.");
+        }
+        if let Some(status) = child.try_wait()? {
+            // Readers can finish just after the child exits; collect their final error/hint.
+            while let Ok(line) = rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                if (line.starts_with("Error:") || line.starts_with("Hint:")) && error.len() < 4096 {
+                    error.push_str(&line);
+                    error.push('\n');
+                } else if let Some(path) = sign_in_page(&line) {
+                    let _ = tx.send(Event::Generate(Box::new(GenerateEvent::SignInPage(path))));
+                }
+            }
+            anyhow::ensure!(status.success(), "{}", generate::safe_error(&error));
+            return Ok(());
+        }
+        thread::sleep(std::time::Duration::from_millis(80));
+    }
+}
+
+fn sign_in_page(line: &str) -> Option<PathBuf> {
+    let line = line.trim();
+    let value = line
+        .strip_prefix("file://")
+        .or_else(|| line.split_once("file://").map(|(_, p)| p))
+        .or_else(|| line.rsplit_once(": ").map(|(_, p)| p))
+        .unwrap_or(line);
+    let path = Path::new(value.trim().trim_matches(['\'', '"']));
+    if !path.is_absolute()
+        || !matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("html" | "htm")
+        )
+    {
+        return None;
+    }
+    path.canonicalize().ok().filter(|p| {
+        p.is_file() && matches!(p.extension().and_then(|e| e.to_str()), Some("html" | "htm"))
+    })
+}
+
 impl Drop for Services {
     /// Closing the editor must not leave an agent running unattended.
     fn drop(&mut self) {
         self.stop_agent();
+        if let Some(work) = &self.generate.work {
+            work.stop.stop();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumed_jobs_keep_origin_for_directory_and_file_metadata() {
+        let current = Path::new("/workspace/projects/new/project.json");
+        let origin = Path::new("/workspace/projects/original/project.json");
+        assert_eq!(job_project(Some("/workspace/projects/original"), current), origin);
+        assert_eq!(job_project(origin.to_str(), current), origin);
+        assert_eq!(job_project(None, current), current);
+    }
+
+    #[test]
+    fn higgsfield_errors_keep_price_changes_but_not_account_data() {
+        let price = generate_error(anyhow::anyhow!("the price changed to 16 credits"));
+        assert!(price.contains("16 credits"));
+        let private = generate_error(anyhow::anyhow!("Error: rejected for person@example.test"));
+        assert!(!private.contains("person@example.test"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn higgsfield_login_shows_local_fallback_and_cancels_without_secrets() {
+        use std::{fs, os::unix::fs::PermissionsExt, process::Command, time::Duration};
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("sign in.html");
+        fs::write(&page, "<!doctype html><title>Fixture</title>").unwrap();
+        let fake = dir.path().join("higgsfield");
+        fs::write(&fake, "#!/bin/sh\nprintf 'Open sign-in page: %s\\n' \"$1\"\nprintf '{\"email\":\"private@example.test\",\"token\":\"do-not-show\"}\\n'\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let stop = generate::Stop::default();
+        let cancel = stop.clone();
+        let canceller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(180));
+            cancel.stop();
+        });
+        let mut command = Command::new(&fake);
+        command.arg(&page);
+        let start = Instant::now();
+        let error = login_command(command, &stop, &tx, &egui::Context::default()).unwrap_err();
+        canceller.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(error.to_string().contains("cancelled"));
+        let events: Vec<_> = rx.try_iter().collect();
+        assert_eq!(events.len(), 1);
+        assert!(
+            matches!(&events[0], Event::Generate(event) if matches!(event.as_ref(), GenerateEvent::SignInPage(path) if *path == page.canonicalize().unwrap()))
+        );
+        assert!(sign_in_page("https://example.test/login.html").is_none());
+        assert!(sign_in_page("file:///missing.html").is_none());
+        assert!(sign_in_page(fake.to_str().unwrap()).is_none());
+
+        fs::write(&fake, "#!/bin/sh\nprintf 'Error: rejected for private@example.test\\nHint: Connect again\\n' >&2\nexit 2\n").unwrap();
+        let error = login_command(
+            Command::new(&fake),
+            &generate::Stop::default(),
+            &tx,
+            &egui::Context::default(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("Connect again"), "{error}");
+        assert!(!error.contains("private@example.test"), "{error}");
+    }
 
     #[test]
     fn tool_flood_cannot_evict_note_reply_or_run_result() {

@@ -8,7 +8,13 @@ const MEDIA_WIDTH: f32 = 260.0;
 impl Studio {
     pub(super) fn left_panel(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("library")
-            .exact_size(MEDIA_WIDTH)
+            .exact_size(
+                if self.tab == Tab::Media && self.media_tab == MediaTab::Generate {
+                    320.0
+                } else {
+                    MEDIA_WIDTH
+                },
+            )
             .resizable(false)
             .frame(panel_frame(ui))
             .show(ui, |ui| {
@@ -44,9 +50,34 @@ impl Studio {
                         [
                             (MediaTab::Files, "Files"),
                             (MediaTab::Footage, "Find footage"),
+                            (MediaTab::Generate, "Generate"),
                             (MediaTab::Rights, rights.as_str()),
                         ],
                     );
+                }
+                if self.tab == Tab::Media && self.media_tab == MediaTab::Generate {
+                    if let Some(doc) = &self.document {
+                        let action = self
+                            .services
+                            .generate
+                            .show(ui, &doc.project, doc.dir(), &doc.path)
+                            .or_else(|| self.services.generate.automatic_action());
+                        if let Some(action) = action {
+                            if matches!(action, crate::generate_panel::Action::Frame) {
+                                self.services.generate_frame(doc.preview_project(self.style_trial.as_ref()), doc.path.clone(), self.playhead, ui.ctx());
+                            } else {
+                                self.services.generate_action(
+                                    action,
+                                    &self.workspace,
+                                    &doc.project,
+                                    &doc.path,
+                                    self.playhead,
+                                    ui.ctx(),
+                                );
+                            }
+                        }
+                    }
+                    return;
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("library_scroll")
@@ -61,6 +92,7 @@ impl Studio {
                                     self.fetch_footage(id, at_playhead);
                                 }
                             }
+                            MediaTab::Generate => {}
                             MediaTab::Rights => {
                                 if self.sources_ui(ui) {
                                     self.media_tab = MediaTab::Footage;
@@ -161,6 +193,18 @@ impl Studio {
                         },
                     );
                     ui.weak(asset_details(asset));
+                    if let Some(source) = doc.project.sources.get(&asset.id)
+                        && source.provider.eq_ignore_ascii_case("higgsfield")
+                    {
+                        ui.label(egui::RichText::new("Made with Higgsfield").color(theme::ACCENT))
+                            .on_hover_text(
+                                source
+                                    .credit
+                                    .as_deref()
+                                    .unwrap_or("AI-generated with Higgsfield"),
+                            );
+                        ui.small("AI-generated");
+                    }
                     if ui.button("Add at playhead").clicked() {
                         add = Some(asset.id.clone());
                     }

@@ -15,6 +15,28 @@ use crate::app::drops::Zone;
 
 const ASSET_WAIT: Duration = Duration::from_secs(15);
 
+/// Generate captures use real readiness and price checks. Finished resumes an existing job;
+/// the hook never creates a job or starts sign-in.
+pub(crate) enum GenerateShot {
+    Connection,
+    Quote,
+    Finished { requested: bool, done: bool },
+}
+
+impl GenerateShot {
+    pub fn from_env() -> Result<Self> {
+        match std::env::var("VEECUT_STUDIO_HIGGSFIELD").as_deref() {
+            Err(std::env::VarError::NotPresent) | Ok("connection") => Ok(Self::Connection),
+            Ok("quote") => Ok(Self::Quote),
+            Ok("finished") => Ok(Self::Finished {
+                requested: false,
+                done: false,
+            }),
+            _ => bail!("VEECUT_STUDIO_HIGGSFIELD must be connection, quote or finished"),
+        }
+    }
+}
+
 pub(crate) fn window_size() -> Result<[f32; 2]> {
     match std::env::var("VEECUT_STUDIO_SIZE") {
         Ok(value) => parse_window_size(&value),

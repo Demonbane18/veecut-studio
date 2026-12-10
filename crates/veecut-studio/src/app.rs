@@ -84,6 +84,7 @@ enum Tab {
 enum MediaTab {
     Files,
     Footage,
+    Generate,
     Rights,
 }
 
@@ -334,6 +335,14 @@ impl Studio {
             match std::env::var("VEECUT_STUDIO_TAB").as_deref() {
                 Ok("footage") => studio.media_tab = MediaTab::Footage,
                 Ok("sources") => studio.media_tab = MediaTab::Rights,
+                Ok("generate") => {
+                    studio.media_tab = MediaTab::Generate;
+                    studio.services.generate.capture = Some(capture::GenerateShot::from_env()?);
+                    studio.services.generate.prompt = std::env::var("VEECUT_STUDIO_QUERY")
+                        .unwrap_or_else(|_| {
+                            "A quiet forest at sunrise, soft mist between the trees".into()
+                        });
+                }
                 Ok("text") => studio.tab = Tab::Text,
                 Ok("captions") => studio.tab = Tab::Captions,
                 Ok("styles" | "skills") => studio.tab = Tab::Styles,
@@ -599,6 +608,33 @@ impl Studio {
         self.poll_import();
         self.note_draft.poll();
         let reload = self.services.poll(ctx);
+        let generate_visible = self.document.is_some()
+            && self.tab == Tab::Media
+            && self.media_tab == MediaTab::Generate;
+        self.services
+            .generate_active(ctx, &self.workspace, generate_visible);
+        if !self.drops.importing()
+            && let Some((project, path)) = self.services.generate.imports.pop()
+        {
+            if let Some(doc) = self.document.as_ref().filter(|doc| doc.path == project
+                || doc.path.canonicalize().ok().zip(project.canonicalize().ok()).is_some_and(|(current, origin)| current == origin))
+            {
+                let imported = doc.project.assets.iter().any(|asset| {
+                    doc.dir()
+                        .join(&asset.path)
+                        .canonicalize()
+                        .ok()
+                        .zip(path.canonicalize().ok())
+                        .is_some_and(|(existing, generated)| existing == generated)
+                });
+                if !imported {
+                    self.import_files(ctx, vec![path]);
+                }
+                self.media_tab = MediaTab::Files;
+            } else {
+                self.services.generate.message = Some("Finished file is in the workspace. Reopen its project and choose Show in Files.".into());
+            }
+        }
         if let Some((message, error)) = self.services.notice.take() {
             if error {
                 self.notice(message);
@@ -957,6 +993,8 @@ impl eframe::App for Studio {
                 || ((self.tab != Tab::Media
                     || self.media_tab != MediaTab::Footage
                     || self.footage.ready())
+                    && self.services.generate.capture_ready()
+                    && !self.drops.importing()
                     && self.document.as_ref().is_some_and(|doc| {
                         self.texture.as_ref().is_some_and(|texture| {
                             playback::matches_canvas(&doc.project.canvas, texture.size())
@@ -1050,7 +1088,7 @@ fn compact_tabs<T: Copy + PartialEq, const N: usize>(
     selected: &mut T,
     tabs: [(T, &str); N],
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.spacing_mut().button_padding.x = 4.0;
         ui.spacing_mut().interact_size.x = 0.0;

@@ -924,6 +924,29 @@ only `00-paused.png` of that tab and quits; `VEECUT_STUDIO_SELECT` selects an it
 `VEECUT_STUDIO_AT` seeks (seconds), `VEECUT_STUDIO_QUERY` is the Footage search (default `moon`) and
 the capture waits for its thumbnails.
 
+Generate (`generate_panel.rs`, workers in `services.rs`) uses the engine's Higgsfield CLI
+adapter. Readiness runs only when its Media sub-tab opens or regains focus. Missing CLI,
+signed out, missing billing workspace, connected and failed checks each have a visible next
+step. Browser sign-in runs with piped output, retaining only a local HTML fallback and redacted
+errors; Cancel kills the child. VeeCut never reads Higgsfield's password, token or credentials
+file. Sign out requires confirmation.
+
+The form uses `prepare_job` for shared model defaults and canvas shape. Each input edit clears
+the quote and advances its revision, so a late price reply cannot authorize different inputs.
+Generate uses only the accepted quote; the engine quotes again and enforces spending limits.
+Limits save to `[higgsfield]` in `config.toml`. This frame uses the Rust compositor on a worker,
+writing a unique PNG in the project's `.cache`; checking a price uploads a selected start image.
+Cancel stops local waiting while the persisted job remains resumable. Completed paths enter the
+existing import worker and ops/undo path, never replacing edits made during generation. A result
+for another project stays in workspace history. Files shows its provenance badge and prompt,
+and Export counts generated timeline clips with a platform-label reminder.
+
+`VEECUT_STUDIO_TAB=generate` captures this tab. `VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`
+selects a readiness check, a prompt-only quote, or resuming the newest recorded job. The quote
+prompt comes from `VEECUT_STUDIO_QUERY`. These hooks never create a job or start sign-in; fixture
+states and finished jobs use `VEECUT_HIGGSFIELD` with a fake CLI. Captures wait for the check,
+quote or import before saving, and retain the connection and quote above the scrolling form.
+
 ### Studio shell and the first edit
 
 `app.rs` holds the `Studio` struct, `new`, `poll`, the clipboard and the frame loop. Each cluster

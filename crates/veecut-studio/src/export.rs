@@ -192,6 +192,16 @@ impl Studio {
         } else {
             Vec::new()
         };
+        let generated = doc
+            .project
+            .tracks
+            .iter()
+            .flat_map(|track| &track.items)
+            .filter(|item| {
+                matches!(&item.body, ItemBody::Clip(clip) if doc.project.sources.get(&clip.asset)
+                .is_some_and(|source| source.provider.eq_ignore_ascii_case("higgsfield")))
+            })
+            .count();
         let canvas = &self.export.canvas;
         let reframed = !playback::matches_canvas(
             &project_canvas,
@@ -227,6 +237,10 @@ impl Studio {
                 .show(ui, |ui| {
                     self.export_result_ui(ui);
                     self.export_progress_ui(ui);
+                    if generated > 0 {
+                        ui.label(format!("{generated} clips made with Higgsfield (AI-generated). YouTube and TikTok ask you to label realistic AI content."));
+                        ui.separator();
+                    }
                     ui.add_enabled_ui(!self.export.running, |ui| {
                         self.export_form_ui(ui, &project_canvas, reframed, &blockers);
                     });

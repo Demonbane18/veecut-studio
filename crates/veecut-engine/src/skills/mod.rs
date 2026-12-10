@@ -178,8 +178,8 @@ impl Lock {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        fs::write(path, serde_json::to_string_pretty(self)? + "\n")
-            .with_context(|| format!("writing {}", path.display()))
+        let json = serde_json::to_string_pretty(self)? + "\n";
+        crate::fsutil::write_atomic(path, json.as_bytes())
     }
 
     pub fn get(&self, repo: &str) -> Option<&LockedRepo> {
@@ -235,10 +235,7 @@ pub fn sync() -> Result<SyncReport> {
     let path = catalog_path();
     fs::create_dir_all(config::home())
         .with_context(|| format!("creating {}", config::home().display()))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(&catalog)?)
-        .with_context(|| format!("writing {}", tmp.display()))?;
-    fs::rename(&tmp, &path).with_context(|| format!("saving {}", path.display()))?;
+    crate::fsutil::write_atomic(&path, serde_json::to_string_pretty(&catalog)?.as_bytes())?;
     Ok(SyncReport {
         commit: catalog.source_commit,
         entries: catalog.entries.len(),
@@ -469,21 +466,23 @@ fn update_where(ws: &Workspace, repo: Option<&str>, safe_only: bool) -> Result<V
     Ok(reports)
 }
 
-/// Removes a catalog repo, an added source, or one installed skill by name.
+/// Removes a catalog repo, an added source, or one installed skill by name. The lock file is
+/// saved before any folder is deleted, so a folder that cannot be deleted is left as the user's
+/// own skill instead of a lock entry for files that are gone.
 pub fn remove(ws: &Workspace, target: &str) -> Result<()> {
+    let _guard = lock_skills(ws)?;
     let path = ws.root.join(LOCK_FILE);
     let mut lock = Lock::load(&path)?;
     add::validate_roots(ws)?;
     let normalized = normalize_repo(target).ok();
-    if let Some(i) = lock.repos.iter().position(|r| {
+    let names = if let Some(i) = lock.repos.iter().position(|r| {
         r.repo.eq_ignore_ascii_case(target)
             || r.source.as_deref() == Some(target)
             || normalized
                 .as_ref()
                 .is_some_and(|name| r.repo.eq_ignore_ascii_case(name))
     }) {
-        let locked = lock.repos.remove(i);
-        remove_skill_dirs(ws, &locked.skills)?;
+        lock.repos.remove(i).skills
     } else {
         add::validate_name(target)?;
         if !ws
@@ -493,13 +492,23 @@ pub fn remove(ws: &Workspace, target: &str) -> Result<()> {
         {
             bail!("{target} is not installed in this workspace");
         }
-        remove_skill_dirs(ws, &[target.to_string()])?;
         for entry in &mut lock.repos {
             entry.skills.retain(|name| name != target);
         }
         lock.repos.retain(|entry| !entry.skills.is_empty());
-    }
-    lock.save(&path)
+        vec![target.to_string()]
+    };
+    lock.save(&path)?;
+    remove_skill_dirs(ws, &names)
+}
+
+/// Takes the workspace's skills lock (see [`crate::fsutil::lock`]), held while `skills.lock.json`
+/// is read, changed and saved, so two installs or removals at once cannot drop each other's
+/// entries. Never held while another call takes it: the lock is not reentrant.
+fn lock_skills(ws: &Workspace) -> Result<Option<fs::File>> {
+    let dir = ws.root.join(".veecut");
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    crate::fsutil::lock(&dir.join("skills.lock"))
 }
 
 fn remove_skill_dirs(ws: &Workspace, names: &[String]) -> Result<()> {
@@ -557,6 +566,8 @@ fn install_at(
     }
 
     // Folder names: frontmatter `name:`, else the folder name; `<owner>-<name>` on a clash.
+    // The lock file is read here, after the download, and held until it is saved.
+    let _guard = lock_skills(ws)?;
     let lock_path = ws.root.join(LOCK_FILE);
     let mut lock = Lock::load(&lock_path)?;
     let mine: HashSet<String> = lock

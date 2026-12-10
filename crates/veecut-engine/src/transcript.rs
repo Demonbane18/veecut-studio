@@ -61,8 +61,8 @@ impl Transcript {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, serde_json::to_string_pretty(self)? + "\n")
-            .with_context(|| format!("writing {}", path.display()))
+        let json = serde_json::to_string_pretty(self)? + "\n";
+        crate::fsutil::write_atomic(path, json.as_bytes())
     }
 
     pub fn text(&self) -> String {

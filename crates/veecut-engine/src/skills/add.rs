@@ -93,7 +93,6 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
         }
     }
     validate_roots(ws)?;
-    let mut lock = installed(ws)?;
     let staging = tempfile::tempdir().context("creating a skill import staging folder")?;
     let content = staging.path().join("content");
     fs::create_dir(&content)?;
@@ -157,6 +156,10 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
     if skills.is_empty() {
         bail!("source has no SKILL.md; add a folder or archive containing an agent skill");
     }
+    // Read here, after the download, and held until the lock file is saved, so a concurrent
+    // install or removal cannot drop this entry.
+    let _guard = super::lock_skills(ws)?;
+    let mut lock = installed(ws)?;
     let mine: HashSet<String> = lock
         .repos
         .iter()

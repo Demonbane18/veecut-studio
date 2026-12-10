@@ -1,0 +1,1975 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Project",
+  "description": "One edit.",
+  "type": "object",
+  "properties": {
+    "assets": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Asset"
+      }
+    },
+    "audio": {
+      "$ref": "#/$defs/AudioMix",
+      "default": {
+        "duck_db": 12.0,
+        "target_lufs": -14.0,
+        "true_peak_db": -1.0,
+        "voice_cleanup": true
+      }
+    },
+    "canvas": {
+      "$ref": "#/$defs/Canvas"
+    },
+    "captions": {
+      "$ref": "#/$defs/CaptionStyle",
+      "default": {
+        "boxed": false,
+        "color": "#FFFFFF",
+        "font": "Montserrat",
+        "highlight": "#FFD400",
+        "ink_on_light": false,
+        "max_chars": 20,
+        "max_words": 3,
+        "mode": "highlight",
+        "position": 0.699999988079071,
+        "shadow": true,
+        "size": 0.04500000178813934,
+        "stroke": 0.11999999731779099,
+        "uppercase": true
+      }
+    },
+    "faces": {
+      "description": "Face boxes over time per asset id (sorted by `t`), found when a recipe ran. Captions use\nthem to stay off the eyes, mouth and chin. Replace them with `{\"op\":\"set\",\"path\":\"/faces\",...}`.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/FaceSample"
+        }
+      }
+    },
+    "fonts": {
+      "description": "Font files, absolute or relative to the project folder, same as asset paths.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kind": {
+      "$ref": "#/$defs/VideoKind",
+      "default": "talking_head_short"
+    },
+    "look": {
+      "$ref": "#/$defs/Look",
+      "default": {
+        "brightness": 0.0,
+        "contrast": 0.0,
+        "preset": "natural",
+        "saturation": 0.0,
+        "temperature": 0.0,
+        "vignette": 0.0
+      }
+    },
+    "markers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Marker"
+      }
+    },
+    "name": {
+      "type": "string"
+    },
+    "sources": {
+      "description": "Provenance and licence of found files, by asset id.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Source"
+      }
+    },
+    "style": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AppliedStyle"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tracks": {
+      "description": "`tracks[0]` is the main track. Visual tracks draw in order, so later tracks sit on top.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Track"
+      }
+    },
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "version",
+    "name",
+    "canvas",
+    "tracks"
+  ],
+  "$defs": {
+    "Adjust": {
+      "type": "object",
+      "properties": {
+        "frame": {
+          "description": "None applies to the entire picture below.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      }
+    },
+    "Align": {
+      "type": "string",
+      "enum": [
+        "left",
+        "center",
+        "right"
+      ]
+    },
+    "Anim": {
+      "type": "string",
+      "enum": [
+        "none",
+        "fade",
+        "pop",
+        "slide_up",
+        "slide_down",
+        "slide_left",
+        "slide_right",
+        "typewriter",
+        "wipe"
+      ]
+    },
+    "AppliedStyle": {
+      "description": "Which style was applied, with its variable and slot inputs when supplied.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "slots": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "vars": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "Asset": {
+      "description": "A media file the project uses. The file is never modified.",
+      "type": "object",
+      "properties": {
+        "duration": {
+          "description": "Seconds; 0 for images.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "fps": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "has_audio": {
+          "type": "boolean",
+          "default": false
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/AssetKind"
+        },
+        "path": {
+          "description": "Relative to the project folder, or absolute.",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/AssetRole",
+          "default": "source"
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "kind"
+      ]
+    },
+    "AssetKind": {
+      "type": "string",
+      "enum": [
+        "video",
+        "audio",
+        "image"
+      ]
+    },
+    "AssetRole": {
+      "description": "What an asset is for. Recipes and the editor use it to pick tracks.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "music",
+            "sfx",
+            "image",
+            "logo"
+          ]
+        },
+        {
+          "description": "The main recording.",
+          "type": "string",
+          "const": "source"
+        },
+        {
+          "description": "Cutaway footage shown over the main track.",
+          "type": "string",
+          "const": "broll"
+        },
+        {
+          "description": "A separate voice-over or microphone track.",
+          "type": "string",
+          "const": "voice"
+        },
+        {
+          "description": "A cut-out mask made by `veecut cutout`: brightness is opacity. Not shown on its own.",
+          "type": "string",
+          "const": "mask"
+        }
+      ]
+    },
+    "AudioMix": {
+      "description": "Final audio mix settings.",
+      "type": "object",
+      "properties": {
+        "duck_db": {
+          "description": "How many dB music marked `duck` drops while someone speaks.",
+          "type": "number",
+          "format": "float",
+          "default": 12.0
+        },
+        "target_lufs": {
+          "description": "Integrated loudness target in LUFS. -14 suits Reels, TikTok, YouTube and Facebook.",
+          "type": "number",
+          "format": "float",
+          "default": -14.0
+        },
+        "true_peak_db": {
+          "description": "True-peak ceiling in dBTP.",
+          "type": "number",
+          "format": "float",
+          "default": -1.0
+        },
+        "voice_cleanup": {
+          "description": "High-pass and gentle noise reduction on the main track's voice.",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "Blend": {
+      "type": "string",
+      "enum": [
+        "normal",
+        "multiply",
+        "screen",
+        "add",
+        "overlay"
+      ]
+    },
+    "Canvas": {
+      "description": "Output frame size, frame rate and background color.",
+      "type": "object",
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/Color",
+          "default": "#000000"
+        },
+        "fps": {
+          "type": "number",
+          "format": "double"
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "fps"
+      ]
+    },
+    "Caption": {
+      "description": "One page of captions.",
+      "type": "object",
+      "properties": {
+        "words": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Word"
+          }
+        }
+      },
+      "required": [
+        "words"
+      ]
+    },
+    "CaptionMode": {
+      "description": "How captions on the captions track are drawn.",
+      "oneOf": [
+        {
+          "description": "One word at a time, popping in.",
+          "type": "string",
+          "const": "word_pop"
+        },
+        {
+          "description": "A short phrase on screen; the word being spoken is highlighted.",
+          "type": "string",
+          "const": "highlight"
+        },
+        {
+          "description": "A short phrase on screen; emphasis words sit in colored pills.",
+          "type": "string",
+          "const": "pills"
+        },
+        {
+          "description": "Full-sentence subtitles, no animation.",
+          "type": "string",
+          "const": "subtitle"
+        },
+        {
+          "description": "Small words appear one by one in their final places as they are said, and the line clears\nwhen it ends. Emphasis words switch to the serif accent face (documentary style).",
+          "type": "string",
+          "const": "reveal"
+        },
+        {
+          "description": "No captions.",
+          "type": "string",
+          "const": "off"
+        }
+      ]
+    },
+    "CaptionStyle": {
+      "description": "Project-wide caption style. Sizes are fractions of the canvas height.",
+      "type": "object",
+      "properties": {
+        "boxed": {
+          "description": "Every caption sits in one dark box with a thin light edge, so it reads on black, white\nand busy footage alike (Herk Edit Kit's house look).",
+          "type": "boolean",
+          "default": false
+        },
+        "color": {
+          "$ref": "#/$defs/Color",
+          "default": "#FFFFFF"
+        },
+        "font": {
+          "description": "Font family name; see `veecut fonts` for the bundled ones.",
+          "type": "string",
+          "default": "Montserrat"
+        },
+        "highlight": {
+          "description": "Color of the spoken word (highlight mode) or of emphasis words and pills.",
+          "$ref": "#/$defs/Color",
+          "default": "#FFD400"
+        },
+        "ink_on_light": {
+          "description": "On light pictures the words turn dark ink with a soft light halo, instead of getting a\ndark box behind them (documentary style).",
+          "type": "boolean",
+          "default": false
+        },
+        "max_chars": {
+          "description": "Most characters per line before wrapping.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 20,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "max_words": {
+          "description": "Most words shown at once (WordPop shows one regardless).",
+          "type": "integer",
+          "format": "uint8",
+          "default": 3,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "mode": {
+          "$ref": "#/$defs/CaptionMode",
+          "default": "highlight"
+        },
+        "position": {
+          "description": "Vertical center of the caption block as a fraction of the canvas height\n(0.25 upper third, 0.5 middle, 0.75 lower third).",
+          "type": "number",
+          "format": "float",
+          "default": 0.699999988079071
+        },
+        "shadow": {
+          "type": "boolean",
+          "default": true
+        },
+        "size": {
+          "description": "Text height as a fraction of the canvas height.",
+          "type": "number",
+          "format": "float",
+          "default": 0.04500000178813934
+        },
+        "stroke": {
+          "description": "Outline width as a fraction of the font size. 0 turns the outline off.",
+          "type": "number",
+          "format": "float",
+          "default": 0.11999999731779099
+        },
+        "uppercase": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "Clip": {
+      "description": "A piece of an asset placed on the timeline.",
+      "type": "object",
+      "properties": {
+        "asset": {
+          "type": "string"
+        },
+        "duck": {
+          "description": "Audio tracks: lower this clip while someone speaks (music beds).",
+          "type": "boolean",
+          "default": false
+        },
+        "fade_in": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "fade_out": {
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "fit": {
+          "$ref": "#/$defs/Fit",
+          "default": "cover"
+        },
+        "focus": {
+          "description": "Subject center in the source picture; cover crops and zooms keep it in frame.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "frame": {
+          "description": "Placement on the canvas for overlay tracks. None fills the canvas.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "grade": {
+          "description": "Colour treatment of this clip's own picture (documentary grades).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Treatment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ken_burns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KenBurns"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mask": {
+          "description": "Cut the clip out along a mask video (the speaker in front of a changing world).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mask"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "muted": {
+          "type": "boolean",
+          "default": false
+        },
+        "opacity": {
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "radius": {
+          "description": "Corner radius of `frame`, as a fraction of the canvas width.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "speed": {
+          "description": "Playback speed. The clip covers `duration * speed` seconds of source.",
+          "type": "number",
+          "format": "double",
+          "default": 1.0
+        },
+        "src_in": {
+          "description": "Where in the source file the clip starts, in seconds.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "transition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Transition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "volume": {
+          "description": "Linear gain: 1.0 unchanged, 0.5 about -6 dB.",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "zooms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Zoom"
+          }
+        }
+      },
+      "required": [
+        "asset"
+      ]
+    },
+    "Color": {
+      "description": "sRGB color, #RRGGBB or #RRGGBBAA",
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+    },
+    "Ease": {
+      "type": "string",
+      "enum": [
+        "linear",
+        "in",
+        "out",
+        "in_out",
+        "back",
+        "expo",
+        "step"
+      ]
+    },
+    "Effect": {
+      "description": "Ordered effect parameters. Each effect uses the fields listed by `Fx::params`.",
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fx": {
+          "$ref": "#/$defs/Fx"
+        },
+        "seed": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "size": {
+          "description": "Fraction of the canvas height, with meaning set by the effect.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "speed": {
+          "description": "Updates per second, with zero updating every frame unless specified otherwise.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        }
+      },
+      "required": [
+        "fx"
+      ]
+    },
+    "FaceSample": {
+      "description": "The largest face found in a source picture at one moment, as a box in fractions of the picture.",
+      "type": "object",
+      "properties": {
+        "h": {
+          "type": "number",
+          "format": "float"
+        },
+        "t": {
+          "description": "Source seconds.",
+          "type": "number",
+          "format": "double"
+        },
+        "w": {
+          "type": "number",
+          "format": "float"
+        },
+        "x": {
+          "type": "number",
+          "format": "float"
+        },
+        "y": {
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "t",
+        "x",
+        "y",
+        "w",
+        "h"
+      ]
+    },
+    "Fill": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/Color"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "color"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "gradient": {
+              "type": "object",
+              "properties": {
+                "angle": {
+                  "description": "Direction in degrees for a linear gradient.",
+                  "type": "number",
+                  "format": "float",
+                  "default": 0.0
+                },
+                "from": {
+                  "$ref": "#/$defs/Color"
+                },
+                "radial": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "to": {
+                  "$ref": "#/$defs/Color"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "gradient"
+          ]
+        }
+      ]
+    },
+    "Fit": {
+      "description": "How a picture fills its frame when the aspect ratios differ.",
+      "oneOf": [
+        {
+          "description": "Fill the frame and crop the overflow around `focus`.",
+          "type": "string",
+          "const": "cover"
+        },
+        {
+          "description": "Show the whole picture, letterboxed.",
+          "type": "string",
+          "const": "contain"
+        }
+      ]
+    },
+    "Fx": {
+      "oneOf": [
+        {
+          "description": "Blurs pixels. Amount mixes the blur in; size is its radius.",
+          "type": "string",
+          "const": "blur"
+        },
+        {
+          "description": "Adds seeded film noise. Amount sets strength, size sets grain pitch, speed sets refresh rate.",
+          "type": "string",
+          "const": "grain"
+        },
+        {
+          "description": "Mixes a color tint into the image. Amount sets the mix, color sets the tint.",
+          "type": "string",
+          "const": "tone"
+        },
+        {
+          "description": "Jitters position. Amount sets the mix, size sets maximum offset, speed sets refresh rate.",
+          "type": "string",
+          "const": "shake"
+        },
+        {
+          "description": "Varies exposure. Amount sets variation, speed sets the refresh rate, seed sets the pattern.",
+          "type": "string",
+          "const": "flicker"
+        },
+        {
+          "description": "Blooms bright pixels. Amount sets strength, size sets radius, color tints the glow.",
+          "type": "string",
+          "const": "glow"
+        },
+        {
+          "description": "Offsets color channels. Amount mixes the result in; size sets the offset.",
+          "type": "string",
+          "const": "rgb_split"
+        },
+        {
+          "description": "Darkens repeating horizontal lines. Amount sets contrast; size sets line pitch.",
+          "type": "string",
+          "const": "scanlines"
+        },
+        {
+          "description": "Draws luminance edges and hatching. Amount mixes it in, size sets line weight, speed sets boil rate.",
+          "type": "string",
+          "const": "sketch"
+        },
+        {
+          "description": "Reduces tonal levels. Higher amounts produce fewer levels.",
+          "type": "string",
+          "const": "posterize"
+        }
+      ]
+    },
+    "Item": {
+      "description": "Anything placed on a track.",
+      "type": "object",
+      "properties": {
+        "blend": {
+          "$ref": "#/$defs/Blend"
+        },
+        "duration": {
+          "description": "Timeline duration in seconds.",
+          "type": "number",
+          "format": "double"
+        },
+        "effects": {
+          "description": "Effects run in order on the item's pixels, or on the picture beneath an adjustment layer.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Effect"
+          }
+        },
+        "id": {
+          "type": "string"
+        },
+        "motion": {
+          "description": "Keyframed transform. On an adjustment layer, opacity sets the effect mix.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Motion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "start": {
+          "description": "Timeline start in seconds. On the main track this is computed; edit the order instead.",
+          "type": "number",
+          "format": "double"
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clip"
+            }
+          },
+          "$ref": "#/$defs/Clip",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "$ref": "#/$defs/Text",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "caption"
+            }
+          },
+          "$ref": "#/$defs/Caption",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "shape"
+            }
+          },
+          "$ref": "#/$defs/Shape",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "adjust"
+            }
+          },
+          "$ref": "#/$defs/Adjust",
+          "required": [
+            "type"
+          ]
+        }
+      ],
+      "required": [
+        "id",
+        "start",
+        "duration"
+      ]
+    },
+    "KenBurns": {
+      "description": "Slow pan and zoom over a still image (or a video).",
+      "type": "object",
+      "properties": {
+        "from_focus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "from_scale": {
+          "type": "number",
+          "format": "float"
+        },
+        "phase": {
+          "description": "Retained portion of the original motion after a trim or split.",
+          "type": "array",
+          "default": [
+            0.0,
+            1.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "float"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "smooth": {
+          "description": "Ease scale and focus with quintic smootherstep; false preserves linear motion.",
+          "type": "boolean",
+          "default": false
+        },
+        "to_focus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "to_scale": {
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "from_scale",
+        "to_scale"
+      ]
+    },
+    "Key": {
+      "type": "object",
+      "properties": {
+        "ease": {
+          "description": "Easing into this key from the previous one.",
+          "$ref": "#/$defs/Ease",
+          "default": "out"
+        },
+        "opacity": {
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "reveal": {
+          "description": "Fraction of stroke or text revealed, or progress of a left-to-right clip wipe.",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "rotate": {
+          "description": "Rotation in degrees.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "scale": {
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "scale_x": {
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "t": {
+          "description": "Seconds from the item start; negative values count backward from the item end.",
+          "type": "number",
+          "format": "double"
+        },
+        "x": {
+          "description": "Horizontal offset as a fraction of the canvas width.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "y": {
+          "description": "Vertical offset as a fraction of the canvas height.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        }
+      },
+      "required": [
+        "t"
+      ]
+    },
+    "Look": {
+      "description": "A look preset plus fine adjustments. Adjustments run from -1 to 1 (vignette 0 to 1) and add\nto whatever the preset does.",
+      "type": "object",
+      "properties": {
+        "brightness": {
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "contrast": {
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "preset": {
+          "$ref": "#/$defs/LookPreset",
+          "default": "natural"
+        },
+        "saturation": {
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "temperature": {
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "vignette": {
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        }
+      }
+    },
+    "LookPreset": {
+      "description": "Color look applied to every video and image layer before graphics are drawn.",
+      "type": "string",
+      "enum": [
+        "natural",
+        "warm",
+        "cool",
+        "black_white",
+        "teal_orange",
+        "vivid",
+        "matte"
+      ]
+    },
+    "Marker": {
+      "description": "A note pinned to a moment, for example an editing note from the user.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "number",
+          "format": "double"
+        },
+        "done": {
+          "type": "boolean",
+          "default": false
+        },
+        "items": {
+          "description": "Targets at capture time. IDs may no longer resolve after subsequent edits.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "note": {
+          "type": "string"
+        },
+        "region": {
+          "description": "Canvas fractions of the original annotation, if it marked a region.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rect"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "note"
+      ]
+    },
+    "Mask": {
+      "description": "Cuts a clip out along a mask, for example the speaker cut out of their own camera. The mask\nis a video the size of the clip's asset whose brightness is the clip's opacity; it is framed\nexactly like the clip. Mask time = the clip's source time minus `offset`.",
+      "type": "object",
+      "properties": {
+        "asset": {
+          "description": "Asset id of the mask video.",
+          "type": "string"
+        },
+        "offset": {
+          "description": "Source time in the clip's asset where the mask video starts.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "outline": {
+          "description": "Width of a white sticker edge around the cut-out, as a fraction of the canvas height.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        }
+      },
+      "required": [
+        "asset"
+      ]
+    },
+    "Motion": {
+      "type": "object",
+      "properties": {
+        "canvas_origin": {
+          "description": "Use canvas fractions for the pivot instead of item fractions.",
+          "type": "boolean",
+          "default": false
+        },
+        "keys": {
+          "description": "Sorted by resolved time. The first and last poses hold beyond the keyed interval.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Key"
+          }
+        },
+        "origin": {
+          "description": "Pivot in the item's own box. The center is (0.5, 0.5).",
+          "$ref": "#/$defs/Point",
+          "default": {
+            "x": 0.5,
+            "y": 0.5
+          }
+        }
+      },
+      "required": [
+        "keys"
+      ]
+    },
+    "Point": {
+      "description": "A point in normalized coordinates: (0,0) is the top-left corner, (1,1) the bottom-right.",
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number",
+          "format": "float"
+        },
+        "y": {
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ]
+    },
+    "Recolor": {
+      "description": "Turns one band of hues into another hue (\"the red one, then the green one\").",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "Start of the hue band in degrees (0 red, 120 green, 240 blue). `from` above `to` wraps\nthrough red.",
+          "type": "number",
+          "format": "float"
+        },
+        "target": {
+          "description": "The hue the band becomes, in degrees.",
+          "type": "number",
+          "format": "float"
+        },
+        "to": {
+          "description": "End of the hue band in degrees.",
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "target"
+      ]
+    },
+    "Rect": {
+      "description": "A rectangle in normalized canvas coordinates (top-left corner plus size).",
+      "type": "object",
+      "properties": {
+        "h": {
+          "type": "number",
+          "format": "float"
+        },
+        "w": {
+          "type": "number",
+          "format": "float"
+        },
+        "x": {
+          "type": "number",
+          "format": "float"
+        },
+        "y": {
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "w",
+        "h"
+      ]
+    },
+    "Shape": {
+      "type": "object",
+      "properties": {
+        "fill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fill"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "frame": {
+          "description": "None fills the canvas.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "$ref": "#/$defs/ShapeKind"
+        },
+        "radius": {
+          "description": "Rectangle corner radius as a fraction of the canvas height.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "stroke": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Stroke"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "ShapeKind": {
+      "type": "string",
+      "enum": [
+        "rect",
+        "ellipse",
+        "line"
+      ]
+    },
+    "Source": {
+      "description": "Where a found file came from and what its licence allows. `veecut fetch` and the documentary\nrecipe fill it in; `veecut sources` lists it; a final render refuses flagged sources that\nnobody approved.",
+      "type": "object",
+      "properties": {
+        "approved": {
+          "description": "The user checked the flagged rights and approved the file.",
+          "type": "boolean",
+          "default": false
+        },
+        "author": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "credit": {
+          "description": "The credit line the licence asks for, ready for the video description.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flag": {
+          "description": "The rights are unclear, so a person must check before a final render.",
+          "type": "boolean",
+          "default": false
+        },
+        "flag_reason": {
+          "description": "Why it is flagged.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "license": {
+          "description": "The licence in short form: \"public domain\", \"CC0\", \"CC BY 4.0\", \"CC BY-SA 3.0\",\n\"Pexels License\", or \"unknown\".",
+          "type": "string"
+        },
+        "license_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "The service it came from: nasa, commons, archive, openverse, pexels, or user.",
+          "type": "string",
+          "default": ""
+        },
+        "retrieved": {
+          "description": "Download date, YYYY-MM-DD.",
+          "type": "string",
+          "default": ""
+        },
+        "title": {
+          "type": "string",
+          "default": ""
+        },
+        "url": {
+          "description": "The page that describes the file (not the raw file address).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "license"
+      ]
+    },
+    "Stroke": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/Color"
+        },
+        "width": {
+          "description": "Width as a fraction of the canvas height.",
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "color",
+        "width"
+      ]
+    },
+    "Text": {
+      "description": "On-screen text. Wrap words in `*asterisks*` to draw them in the accent color.",
+      "type": "object",
+      "properties": {
+        "anim_in": {
+          "$ref": "#/$defs/Anim",
+          "default": "fade"
+        },
+        "anim_out": {
+          "$ref": "#/$defs/Anim",
+          "default": "fade"
+        },
+        "position": {
+          "description": "Center of the text block. None uses the preset's place, kept inside platform safe zones.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "preset": {
+          "$ref": "#/$defs/TextPreset",
+          "default": "card"
+        },
+        "style": {
+          "$ref": "#/$defs/TextStyle"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "TextPreset": {
+      "description": "Built-in looks for text items. The graphics engine owns how each one looks and moves.",
+      "oneOf": [
+        {
+          "description": "Big text in the first seconds that tells viewers why to keep watching.",
+          "type": "string",
+          "const": "hook"
+        },
+        {
+          "description": "Large centered title.",
+          "type": "string",
+          "const": "title"
+        },
+        {
+          "description": "A rounded card with a short line or two.",
+          "type": "string",
+          "const": "card"
+        },
+        {
+          "description": "Name and role in the lower third.",
+          "type": "string",
+          "const": "lower_third"
+        },
+        {
+          "description": "A label with an arrow or box pointing at something on screen.",
+          "type": "string",
+          "const": "callout"
+        },
+        {
+          "description": "A big number or step counter (\"1\", \"STEP 2/5\", \"$0\").",
+          "type": "string",
+          "const": "counter"
+        },
+        {
+          "description": "A small pill-shaped tag.",
+          "type": "string",
+          "const": "label"
+        },
+        {
+          "description": "A pull quote.",
+          "type": "string",
+          "const": "quote"
+        },
+        {
+          "description": "Bullet list; one line per `\\n`, revealed one by one.",
+          "type": "string",
+          "const": "list"
+        },
+        {
+          "description": "One or two words slammed full screen.",
+          "type": "string",
+          "const": "kinetic"
+        },
+        {
+          "description": "End card call to action.",
+          "type": "string",
+          "const": "cta"
+        },
+        {
+          "description": "The stressed word of a line: big white sans that blurs in (documentary).",
+          "type": "string",
+          "const": "keyword"
+        },
+        {
+          "description": "A chapter name or a proper title in italic serif with a chrome fill and a drop shadow.",
+          "type": "string",
+          "const": "chapter"
+        },
+        {
+          "description": "One shocking word in red serif capitals that cuts on hard. Once or twice a minute at most.",
+          "type": "string",
+          "const": "shock"
+        },
+        {
+          "description": "A small word alone on a black frame: \"nothing\", \"no one\", a beat of silence.",
+          "type": "string",
+          "const": "black_card"
+        },
+        {
+          "description": "A huge red word behind the speaker. It is drawn under the overlay tracks, so a cut-out of\nthe speaker on an overlay track stands in front of it.",
+          "type": "string",
+          "const": "mega"
+        },
+        {
+          "description": "Dark text over an accent highlighter band that wipes in over 0.35 seconds.",
+          "type": "string",
+          "const": "marker"
+        },
+        {
+          "description": "Twelve-segment story progress bar, with optional text as its label.",
+          "type": "string",
+          "const": "meter"
+        },
+        {
+          "description": "Glyphs without a backing box, shadow, or default animation.",
+          "type": "string",
+          "const": "plain"
+        }
+      ]
+    },
+    "TextStyle": {
+      "description": "Optional overrides on top of a text preset. Sizes are fractions of the canvas height.",
+      "type": "object",
+      "properties": {
+        "accent": {
+          "description": "Second color: highlighted words (`*like this*` in the text), arrows, pills.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "align": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Align"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "background": {
+          "description": "Box or card color behind the text.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "color": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "font": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "stroke": {
+          "description": "Outline width as a fraction of the font size.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "tracking": {
+          "description": "Extra spacing between glyphs in em.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "uppercase": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "weight": {
+          "description": "Font weight, from 1 to 1000.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        }
+      }
+    },
+    "Track": {
+      "type": "object",
+      "properties": {
+        "hidden": {
+          "type": "boolean",
+          "default": false
+        },
+        "id": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Item"
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/TrackKind"
+        },
+        "muted": {
+          "type": "boolean",
+          "default": false
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "name"
+      ]
+    },
+    "TrackKind": {
+      "oneOf": [
+        {
+          "description": "The magnetic main track: clips play back to back with no gaps. Exactly one, first.",
+          "type": "string",
+          "const": "main"
+        },
+        {
+          "description": "Video and images over the main track (B-roll, picture in picture, screenshots).",
+          "type": "string",
+          "const": "overlay"
+        },
+        {
+          "description": "Titles, hooks, cards and callouts.",
+          "type": "string",
+          "const": "text"
+        },
+        {
+          "description": "Word-timed captions.",
+          "type": "string",
+          "const": "captions"
+        },
+        {
+          "description": "Music, sound effects, voice-over.",
+          "type": "string",
+          "const": "audio"
+        }
+      ]
+    },
+    "Transition": {
+      "description": "How a clip comes in. On the main track it is a transition from the previous clip; on an\noverlay track it is how the clip enters over the picture below it (crossfade fades it in,\nflash is a white box in its frame, tiles reveal it pane by pane). Only crossfade overlaps the\nprevious main-track clip; the others are cut effects whose `duration` is the effect length.\nTypical lengths at 30 fps: flash 1 frame, negative 4 (2 out, 2 in), glitch 4, tiles 9,\nfocus 9, whip 4.",
+      "type": "object",
+      "properties": {
+        "duration": {
+          "type": "number",
+          "format": "double"
+        },
+        "kind": {
+          "$ref": "#/$defs/TransitionKind"
+        }
+      },
+      "required": [
+        "kind",
+        "duration"
+      ]
+    },
+    "TransitionKind": {
+      "oneOf": [
+        {
+          "description": "Blend from the previous clip; the clips overlap by the duration.",
+          "type": "string",
+          "const": "crossfade"
+        },
+        {
+          "description": "Dip through black.",
+          "type": "string",
+          "const": "dip"
+        },
+        {
+          "description": "A quick white flash. On an overlay clip: a white box the size of its frame.",
+          "type": "string",
+          "const": "flash"
+        },
+        {
+          "description": "Inverted frames on both sides of the cut: a chapter entry or a hard turn.",
+          "type": "string",
+          "const": "negative"
+        },
+        {
+          "description": "A few frames of sliced, colour-split datamosh landing on this clip.",
+          "type": "string",
+          "const": "glitch"
+        },
+        {
+          "description": "A 3x3 grid whose panes switch to this clip one per frame in a shuffled order, each pane\na white box for one frame first.",
+          "type": "string",
+          "const": "tiles"
+        },
+        {
+          "description": "This clip opens out of focus and racks sharp.",
+          "type": "string",
+          "const": "focus"
+        },
+        {
+          "description": "The previous picture zooms out faster and faster over its last frames, then this clip\ncuts in.",
+          "type": "string",
+          "const": "whip"
+        },
+        {
+          "description": "Resolves from large nearest-colour blocks to sharp in six steps (typically 0.4 s).",
+          "type": "string",
+          "const": "pixelate"
+        }
+      ]
+    },
+    "TreatLook": {
+      "description": "A per-clip colour treatment, so every piece of found material looks like part of one film.\nThe speaker's own camera normally has none.",
+      "oneOf": [
+        {
+          "description": "The picture as it is, with a little contrast and colour push.",
+          "type": "string",
+          "const": "natural"
+        },
+        {
+          "description": "Split tone: teal shadows and cream highlights, partly desaturated. Places, buildings.",
+          "type": "string",
+          "const": "teal"
+        },
+        {
+          "description": "Hard black and white with deep contrast. Documents, prices, archive, a serious beat.",
+          "type": "string",
+          "const": "mono"
+        },
+        {
+          "description": "Gentle black and white with lifted blacks for an editorial paper look.",
+          "type": "string",
+          "const": "soft_mono"
+        },
+        {
+          "description": "Amber and sepia. Fire, money, history.",
+          "type": "string",
+          "const": "warm"
+        },
+        {
+          "description": "Cold steel blue. Technology, night, distance.",
+          "type": "string",
+          "const": "cold"
+        },
+        {
+          "description": "A photographic negative. Flashes and strobe images.",
+          "type": "string",
+          "const": "invert"
+        }
+      ]
+    },
+    "Treatment": {
+      "description": "Colour treatment for one clip, applied to its own picture before it is composited.",
+      "type": "object",
+      "properties": {
+        "halftone": {
+          "description": "Strength (0 to 1) of a printed dot screen in the shadows, so stock stills look less stock.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "look": {
+          "$ref": "#/$defs/TreatLook",
+          "default": "natural"
+        },
+        "pixelate": {
+          "description": "Nearest-colour block size as a fraction of canvas height; 0 disables pixelation.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "recolor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Recolor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vignette": {
+          "description": "Darkening toward the edges, 0 to 1.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        }
+      }
+    },
+    "VideoKind": {
+      "description": "The kind of video being edited. Each kind has a recipe (pipeline) and a workflow skill.",
+      "oneOf": [
+        {
+          "description": "Reels, TikTok, Shorts: vertical talking head under 3 minutes.",
+          "type": "string",
+          "const": "talking_head_short"
+        },
+        {
+          "description": "YouTube or Facebook feed talking head, horizontal or 4:5.",
+          "type": "string",
+          "const": "talking_head_long"
+        },
+        {
+          "description": "Screen recording tutorial or software demo.",
+          "type": "string",
+          "const": "tutorial"
+        },
+        {
+          "description": "Podcast or interview with two or more speakers.",
+          "type": "string",
+          "const": "podcast"
+        },
+        {
+          "description": "Long video cut into vertical short clips.",
+          "type": "string",
+          "const": "clips"
+        },
+        {
+          "description": "Vlog or B-roll montage cut to music.",
+          "type": "string",
+          "const": "vlog"
+        },
+        {
+          "description": "Faceless explainer: narration with text and images.",
+          "type": "string",
+          "const": "explainer"
+        },
+        {
+          "description": "Product promo or launch film.",
+          "type": "string",
+          "const": "promo"
+        },
+        {
+          "description": "Music or lyric video.",
+          "type": "string",
+          "const": "music_video"
+        },
+        {
+          "description": "Talking head cut into a fast documentary: found footage on most lines, the speaker's face\nbetween runs, a click on every change (idea from NextPhase Editor V1).",
+          "type": "string",
+          "const": "documentary"
+        }
+      ]
+    },
+    "Word": {
+      "description": "A spoken word. Times are seconds from the caption item's start.",
+      "type": "object",
+      "properties": {
+        "emphasis": {
+          "description": "Drawn in the highlight color or a pill: numbers, names, key ideas.",
+          "type": "boolean",
+          "default": false
+        },
+        "end": {
+          "type": "number",
+          "format": "double"
+        },
+        "start": {
+          "type": "number",
+          "format": "double"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "start",
+        "end"
+      ]
+    },
+    "Zoom": {
+      "description": "A camera move inside a clip: punch-in when `ease` is 0, a smooth push otherwise.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "description": "Seconds from the clip's timeline start. Negative when the zoom began before the clip.",
+          "type": "number",
+          "format": "double"
+        },
+        "duration": {
+          "type": "number",
+          "format": "double"
+        },
+        "ease": {
+          "description": "Seconds to ramp into the zoom (and out of it at the end). 0 = instant punch-in.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0
+        },
+        "focus": {
+          "description": "Point to zoom toward, in source picture coordinates. Defaults to the clip's focus.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "scale": {
+          "description": "1.0 is no zoom; 1.12 is a typical punch-in.",
+          "type": "number",
+          "format": "float"
+        }
+      },
+      "required": [
+        "at",
+        "duration",
+        "scale"
+      ]
+    }
+  }
+}

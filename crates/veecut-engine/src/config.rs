@@ -26,6 +26,7 @@ pub struct Config {
     pub skills: SkillsConfig,
     pub agent: AgentConfig,
     pub transcribe: TranscribeConfig,
+    pub studio: StudioConfig,
 }
 
 /// How the skills catalog stays current.
@@ -160,6 +161,21 @@ impl Default for TranscribeConfig {
     }
 }
 
+/// Studio's own settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StudioConfig {
+    /// Shows the Guide tab and its status-bar line: six steps from a recording to an exported
+    /// video. "Hide the guide" turns it off.
+    pub guide: bool,
+}
+
+impl Default for StudioConfig {
+    fn default() -> Self {
+        StudioConfig { guide: true }
+    }
+}
+
 impl Config {
     pub fn path() -> PathBuf {
         home().join("config.toml")
@@ -184,8 +200,7 @@ impl Config {
         let path = Self::path();
         std::fs::create_dir_all(home())
             .with_context(|| format!("creating {}", home().display()))?;
-        std::fs::write(&path, toml::to_string_pretty(self)?)
-            .with_context(|| format!("writing {}", path.display()))
+        crate::fsutil::write_atomic(&path, toml::to_string_pretty(self)?.as_bytes())
     }
 
     /// The default agent, OpenCode when the name is not one VeeCut knows.

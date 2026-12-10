@@ -187,7 +187,7 @@ impl Style {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let text = STYLE_HEADER.to_string() + &toml::to_string_pretty(self)?;
-        std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+        crate::fsutil::write_atomic(path, text.as_bytes())
     }
 
     /// Output canvases for the format: one, or vertical then horizontal for `both`.

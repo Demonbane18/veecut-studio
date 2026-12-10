@@ -1658,6 +1658,18 @@ impl Serialize for Project {
     }
 }
 
+/// Whether a loaded project may be saved back; see [`Project::load_checked`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Access {
+    ReadWrite,
+    /// The file has a key this build does not know, written by a newer VeeCut or by hand. Saving
+    /// would drop it, so open the project for viewing only. `field` is the JSON pointer of the
+    /// first such key, for example `/tracks/1/items/0/glow`.
+    ReadOnly {
+        field: String,
+    },
+}
+
 impl Project {
     /// A project with the standard track layout: main, B-roll, text, captions, music, effects.
     pub fn new(name: impl Into<String>, kind: VideoKind, canvas: Canvas) -> Self {
@@ -1697,23 +1709,81 @@ impl Project {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading project {}", path.display()))?;
-        let mut project: Project = serde_json::from_str(&text)
-            .with_context(|| format!("{} is not a valid VeeCut project", path.display()))?;
-        if project.version > PROJECT_VERSION {
-            bail!(
-                "{} was saved by a newer VeeCut (project version {}); update VeeCut",
-                path.display(),
-                project.version
-            );
-        }
-        if project.version < LEGACY_PROJECT_VERSION {
-            bail!(
-                "{} has an unsupported project version {}",
-                path.display(),
-                project.version
-            );
-        }
+        Self::from_json(path, &text)
+    }
+
+    /// Loads like [`Project::load`] and says whether saving the project back would keep every
+    /// key in the file that holds something (a key set to null, `[]` or `{}` may go). Older builds
+    /// ignore fields they do not know, so without this check a save would silently drop what a
+    /// newer VeeCut added.
+    pub fn load_checked(path: &Path) -> Result<(Self, Access)> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading project {}", path.display()))?;
+        Self::from_json_checked(path, &text)
+    }
+
+    /// The normalized project in `text`, the contents of `path` (which errors name).
+    pub(crate) fn from_json(path: &Path, text: &str) -> Result<Self> {
+        let mut project = Self::parse(path, text)?;
         project.normalize();
+        Ok(project)
+    }
+
+    /// [`Project::from_json`] and whether this build may save the project back.
+    pub(crate) fn from_json_checked(path: &Path, text: &str) -> Result<(Self, Access)> {
+        let mut project = Self::parse(path, text)?;
+        // Compared before `normalize`, which reorders items, so arrays line up with the file.
+        let mut file: serde_json::Value = serde_json::from_str(text)?;
+        let access = match unknown_field(&mut file, &serde_json::to_value(&project)?) {
+            Some(field) => Access::ReadOnly { field },
+            None => Access::ReadWrite,
+        };
+        project.normalize();
+        Ok((project, access))
+    }
+
+    /// What saving over `text`, the contents of `path`, would lose: the JSON pointer of the first
+    /// key this build does not know. A file from a newer VeeCut is an error with the upgrade
+    /// message. `None` also covers a file that is not a project at all, which a save keeps as an
+    /// undo step and replaces, as it always has.
+    pub(crate) fn dropped_on_save(path: &Path, text: &str) -> Result<Option<String>> {
+        if let Some(version) = header_version(text)
+            && version > PROJECT_VERSION
+        {
+            return Err(newer(path, version));
+        }
+        let Ok(mut file) = serde_json::from_str::<serde_json::Value>(text) else {
+            return Ok(None);
+        };
+        let Ok(project) = Project::deserialize(&file) else {
+            return Ok(None);
+        };
+        if project.version > PROJECT_VERSION {
+            return Err(newer(path, project.version));
+        }
+        Ok(unknown_field(&mut file, &serde_json::to_value(&project)?))
+    }
+
+    /// Reads the version before the full parse, so a file from a newer VeeCut gets the upgrade
+    /// message rather than an error about a field or variant this build does not have. The
+    /// parsed version is checked too, for a file whose header could not be read on its own.
+    fn parse(path: &Path, text: &str) -> Result<Self> {
+        if let Some(version) = header_version(text) {
+            check_version(path, version)?;
+        }
+        let project: Project = serde_json::from_str(text).map_err(|error| {
+            // A newer VeeCut may add an item type or option without raising the version.
+            let hint = if error.to_string().contains("unknown variant") {
+                "; if a newer VeeCut saved it, update VeeCut"
+            } else {
+                ""
+            };
+            anyhow::Error::new(error).context(format!(
+                "{} is not a valid VeeCut project{hint}",
+                path.display()
+            ))
+        })?;
+        check_version(path, project.version)?;
         Ok(project)
     }
 
@@ -1749,20 +1819,16 @@ impl Project {
         }
     }
 
-    /// Writes pretty JSON atomically (temp file plus rename) so a crash never leaves half a file.
+    /// Writes pretty JSON atomically (see [`crate::fsutil::write_atomic`]) so a crash never
+    /// leaves half a file.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let json = serde_json::to_string_pretty(self)?;
-        let dir = path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(
-            ".{}.tmp",
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(PROJECT_FILE)
-        ));
-        std::fs::write(&tmp, json + "\n")?;
-        std::fs::rename(&tmp, path).with_context(|| format!("saving {}", path.display()))?;
-        Ok(())
+        std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+        crate::fsutil::write_atomic(path, self.to_json()?.as_bytes())
+    }
+
+    /// The exact text [`Project::save`] writes: pretty JSON and a final newline.
+    pub(crate) fn to_json(&self) -> Result<String> {
+        Ok(serde_json::to_string_pretty(self)? + "\n")
     }
 
     /// End of the last item on any track.
@@ -2161,6 +2227,168 @@ fn validate_frame(id: &str, frame: Option<Rect>) -> Result<()> {
     Ok(())
 }
 
+/// The `version` field read on its own, so a newer project's other changes cannot hide it.
+fn header_version(text: &str) -> Option<u32> {
+    #[derive(Deserialize)]
+    struct Header {
+        version: u32,
+    }
+    serde_json::from_str::<Header>(text)
+        .ok()
+        .map(|header| header.version)
+}
+
+fn check_version(path: &Path, version: u32) -> Result<()> {
+    if version > PROJECT_VERSION {
+        return Err(newer(path, version));
+    }
+    if version < LEGACY_PROJECT_VERSION {
+        bail!(
+            "{} has an unsupported project version {version}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// The error for a project from a newer VeeCut, the same from loading and from saving.
+fn newer(path: &Path, version: u32) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{} was saved by a newer VeeCut (project version {version}); update VeeCut",
+        path.display()
+    )
+}
+
+/// The JSON pointer of the first key in `file` that saving would drop and that this build does
+/// not know; `saved` is the project parsed from `file`, serialized again.
+///
+/// A key missing from `saved` is either unknown or a known field the serializer leaves out at its
+/// default (`"markers": []`, `"blend": "normal"`). One whose value is null, `[]` or `{}` holds
+/// nothing to lose. For any other, the project is parsed again with that key's value replaced by
+/// a string, then by an object under a key no type has: every known field rejects one of the two,
+/// so a key that takes both is one this build ignores. The blind spot is a known field that
+/// accepts free-form JSON; the project has none. Keys at the same place in the schema are tried
+/// once. A key repeated within one object of a hand-merged file has already collapsed to its last
+/// value when this runs; that case is out of scope.
+fn unknown_field(file: &mut serde_json::Value, saved: &serde_json::Value) -> Option<String> {
+    let mut missing = Vec::new();
+    missing_keys(
+        file,
+        saved,
+        &mut String::new(),
+        &mut String::new(),
+        &mut missing,
+    );
+    let mut known = std::collections::HashSet::new();
+    for (pointer, place) in missing {
+        if known.contains(&place) {
+            continue;
+        }
+        if ignored(file, &pointer) {
+            return Some(pointer);
+        }
+        known.insert(place);
+    }
+    None
+}
+
+/// Collects the pointer and schema place of every key in `file` that `saved` lacks, except keys
+/// whose value is empty. A place is the pointer with array positions written `~*` and each
+/// object's `type` tag added as `~t<tag>`. In an escaped key `~` is always followed by 0 or 1, so
+/// places cannot collide, and keys with the same place belong to the same field of one Rust type.
+fn missing_keys(
+    file: &serde_json::Value,
+    saved: &serde_json::Value,
+    pointer: &mut String,
+    place: &mut String,
+    out: &mut Vec<(String, String)>,
+) {
+    use serde_json::Value;
+    use std::fmt::Write as _;
+    match file {
+        Value::Object(map) => {
+            let (pointer_len, place_len) = (pointer.len(), place.len());
+            if let Some(Value::String(tag)) = map.get("type") {
+                place.push_str("~t");
+                escape_into(place, tag);
+            }
+            let tagged_len = place.len();
+            for (key, value) in map {
+                pointer.push('/');
+                escape_into(pointer, key);
+                place.push('/');
+                escape_into(place, key);
+                match saved.get(key) {
+                    Some(kept) => missing_keys(value, kept, pointer, place, out),
+                    None if holds_nothing(value) => {}
+                    None => out.push((pointer.clone(), place.clone())),
+                }
+                pointer.truncate(pointer_len);
+                place.truncate(tagged_len);
+            }
+            place.truncate(place_len);
+        }
+        // Derived deserializers keep every element, so the arrays line up by position.
+        Value::Array(list) => {
+            let Some(kept) = saved.as_array() else {
+                return;
+            };
+            let (pointer_len, place_len) = (pointer.len(), place.len());
+            place.push_str("/~*");
+            for (i, (value, kept)) in list.iter().zip(kept).enumerate() {
+                let _ = write!(pointer, "/{i}");
+                missing_keys(value, kept, pointer, place, out);
+                pointer.truncate(pointer_len);
+            }
+            place.truncate(place_len);
+        }
+        _ => {}
+    }
+}
+
+/// Null, `[]` or `{}`: a key with such a value holds nothing a save could lose.
+fn holds_nothing(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => true,
+        serde_json::Value::Array(list) => list.is_empty(),
+        serde_json::Value::Object(map) => map.is_empty(),
+        _ => false,
+    }
+}
+
+/// Appends `key` escaped for a JSON pointer: `~` as `~0` and `/` as `~1`.
+fn escape_into(out: &mut String, key: &str) {
+    for c in key.chars() {
+        match c {
+            '~' => out.push_str("~0"),
+            '/' => out.push_str("~1"),
+            c => out.push(c),
+        }
+    }
+}
+
+/// Whether this build ignores the key at `pointer`: the project still parses with the key's
+/// value replaced by a string, and again by an object under a key no type has.
+fn ignored(file: &mut serde_json::Value, pointer: &str) -> bool {
+    let Some(original) = file.pointer_mut(pointer).map(std::mem::take) else {
+        return false;
+    };
+    let probes = [
+        serde_json::json!("\u{1}veecut probe"),
+        serde_json::json!({ "\u{1}veecut probe": { "\u{1}veecut probe": [] } }),
+    ];
+    let accepted = probes.into_iter().all(|probe| {
+        if let Some(slot) = file.pointer_mut(pointer) {
+            *slot = probe;
+        }
+        Project::deserialize(&*file).is_ok()
+    });
+    if let Some(slot) = file.pointer_mut(pointer) {
+        *slot = original;
+    }
+    accepted
+}
+
 impl Item {
     fn validate_compositing(&self, track: TrackKind) -> Result<()> {
         let id = &self.id;
@@ -2364,6 +2592,111 @@ mod tests {
         for field in ["motion", "effects", "blend"] {
             assert!(item["properties"].get(field).is_some(), "missing {field}");
         }
+    }
+
+    #[test]
+    fn project_schema_matches_its_snapshot() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/project.schema.json");
+        let schema = serde_json::to_string_pretty(&schemars::schema_for!(Project)).unwrap() + "\n";
+        if std::env::var_os("VEECUT_BLESS").is_some() {
+            std::fs::write(&path, &schema).unwrap();
+        }
+        let snapshot = std::fs::read_to_string(&path).unwrap_or_default();
+        // Older builds drop fields they do not know when they save. A new or changed field must
+        // first decide whether `save_version` reports a higher version for it, so those builds
+        // refuse the file instead.
+        assert!(
+            snapshot == schema,
+            "the project schema no longer matches {}. Decide whether `save_version` needs a higher version for the change, then accept the schema with `VEECUT_BLESS=1 cargo test -p veecut-engine project_schema`",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn a_project_from_a_newer_veecut_gets_the_upgrade_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PROJECT_FILE);
+        let mut json =
+            serde_json::to_value(Project::new("t", VideoKind::Explainer, Canvas::landscape()))
+                .unwrap();
+        json["tracks"][1]["items"] = serde_json::json!([
+            {"id": "s", "start": 0.0, "duration": 1.0, "type": "sparkle"}
+        ]);
+        json["version"] = (PROJECT_VERSION + 1).into();
+        std::fs::write(&path, json.to_string()).unwrap();
+        for error in [
+            Project::load(&path).unwrap_err(),
+            Project::load_checked(&path).unwrap_err(),
+        ] {
+            let error = format!("{error:#}");
+            assert!(
+                error.contains("was saved by a newer VeeCut") && !error.contains("not a valid"),
+                "{error}"
+            );
+        }
+        // The same new item type without a version bump still points at an update.
+        json["version"] = PROJECT_VERSION.into();
+        std::fs::write(&path, json.to_string()).unwrap();
+        let error = Project::load(&path).unwrap_err().to_string();
+        assert!(
+            error.contains("is not a valid VeeCut project") && error.contains("newer VeeCut"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn known_defaults_load_read_write_and_unknown_keys_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PROJECT_FILE);
+        let mut json =
+            serde_json::to_value(Project::new("t", VideoKind::Explainer, Canvas::landscape()))
+                .unwrap();
+        // Known keys written out at the defaults the serializer leaves out, as hand-edited files
+        // and other tools do. The items are out of start order on purpose: `normalize` sorts them,
+        // which must not look like a dropped key.
+        json["markers"] = serde_json::json!([]);
+        json["style"] = serde_json::json!(null);
+        json["tracks"][2]["items"] = serde_json::json!([
+            {"id": "b", "start": 2.0, "duration": 1.0, "type": "text", "text": "b",
+             "motion": null, "effects": [], "blend": "normal", "style": {"font": null},
+             "position": {"x": 0.5, "y": 0.2}},
+            {"id": "a", "start": 0.0, "duration": 1.0, "type": "text", "text": "a"}
+        ]);
+        std::fs::write(&path, json.to_string()).unwrap();
+        let (project, access) = Project::load_checked(&path).unwrap();
+        assert_eq!(access, Access::ReadWrite);
+        assert_eq!(project, Project::load(&path).unwrap());
+
+        json["tracks"][2]["items"][0]["glow"] = serde_json::json!({ "radius": 0.2 });
+        std::fs::write(&path, json.to_string()).unwrap();
+        assert_eq!(
+            Project::load_checked(&path).unwrap().1,
+            Access::ReadOnly {
+                field: "/tracks/2/items/0/glow".into()
+            }
+        );
+        assert_eq!(
+            Project::load(&path).unwrap(),
+            project,
+            "load still ignores the field"
+        );
+    }
+
+    #[test]
+    fn saving_over_a_file_reports_what_it_would_drop() {
+        let path = Path::new(PROJECT_FILE);
+        let mut json =
+            serde_json::to_value(Project::new("t", VideoKind::Explainer, Canvas::landscape()))
+                .unwrap();
+        json["markers"] = serde_json::json!([]);
+        let dropped = |json: &serde_json::Value| Project::dropped_on_save(path, &json.to_string());
+        assert_eq!(dropped(&json).unwrap(), None);
+        json["glow"] = serde_json::json!(true);
+        assert_eq!(dropped(&json).unwrap(), Some("/glow".into()));
+        json["version"] = (PROJECT_VERSION + 1).into();
+        assert!(dropped(&json).is_err());
+        // Not a project at all: a save keeps it as an undo step and replaces it.
+        assert_eq!(Project::dropped_on_save(path, "{\"half\": ").unwrap(), None);
     }
 
     #[test]

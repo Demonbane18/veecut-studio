@@ -1,0 +1,346 @@
+//! How VeeCut writes user data to disk, and the advisory locks that keep two writers from
+//! interleaving.
+
+use std::fs;
+use std::io::{self, ErrorKind, Write};
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+/// Replaces `path` with `bytes` so a reader or a crash sees the old file or the new one, never
+/// part of either: the bytes go to a uniquely named temp file in the same folder, reach the disk,
+/// and only then take the place of `path`. When any step fails the temp file is removed and
+/// `path` is left as it was. Once the new file is in place, nothing makes this report a failure,
+/// so a caller never undoes a save that happened.
+///
+/// A symlink at `path` keeps pointing at its target, which gets the new bytes; a link to a missing
+/// file is an error and is never replaced by a regular file. An existing file must be one this
+/// user could rewrite in place, and on Unix it keeps its permissions. When only the folder is not
+/// writable, the file is rewritten in place as VeeCut did before, without the crash safety.
+// ponytail: a replaced file keeps its mode bits but not hard links, owner, ACLs or extended
+// attributes; copy those onto the temp file before the rename if someone depends on them.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace(path, bytes, None)
+}
+
+/// [`write_atomic`] for a new file that gets the permissions of `like`, as a copy of it would.
+/// Undo snapshots use it, so a private project's history stays private.
+pub(crate) fn write_atomic_like(path: &Path, bytes: &[u8], like: &Path) -> Result<()> {
+    replace(path, bytes, Some(like))
+}
+
+fn replace(path: &Path, bytes: &[u8], like: Option<&Path>) -> Result<()> {
+    let target = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => fs::canonicalize(path)
+            .with_context(|| format!("following the link {}", path.display()))?,
+        _ => path.to_path_buf(),
+    };
+    let dir = match target.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    ensure_writable(&target)?;
+    let existing = fs::metadata(&target).is_ok_and(|meta| meta.is_file());
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let prefix = format!(".{name}.");
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(&prefix).suffix(".tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // What `fs::write` gives a new file (0666 less the umask), not tempfile's 0600.
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut tmp = match builder.tempfile_in(dir) {
+        Ok(tmp) => tmp,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied && existing => {
+            return write_in_place(&target, bytes)
+                .with_context(|| format!("writing {}", path.display()));
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("creating a temp file in {}", dir.display()));
+        }
+    };
+    // Set before any byte is written, so private contents are never readable by others.
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(like.unwrap_or(target.as_path())) {
+        tmp.as_file()
+            .set_permissions(meta.permissions())
+            .with_context(|| format!("copying the permissions of {}", path.display()))?;
+    }
+    // Windows keeps only a read-only flag, and `ensure_writable` has refused read-only files.
+    #[cfg(not(unix))]
+    let _ = like;
+    tmp.write_all(bytes)
+        .and_then(|()| sync(tmp.as_file()))
+        .with_context(|| format!("writing {}", path.display()))?;
+    // `fs::rename` rather than `persist`: on Windows it falls back to POSIX semantics, which
+    // replace a file that Studio, a virus scanner or a sync client holds open for reading.
+    let (file, kept) = tmp
+        .keep()
+        .map_err(|e| e.error)
+        .with_context(|| format!("saving {}", path.display()))?;
+    drop(file);
+    if let Err(e) = fs::rename(&kept, &target) {
+        let _ = fs::remove_file(&kept);
+        return Err(e).with_context(|| format!("saving {}", path.display()));
+    }
+    sync_dir(dir);
+    Ok(())
+}
+
+/// Refuses a file this user could not rewrite in place, which the in-place writes VeeCut used
+/// to do needed: one marked read-only, or one this user has no write access to. Replacing it
+/// through its folder would get around that protection. A missing file, or anything that is not
+/// a regular file, passes.
+pub(crate) fn ensure_writable(path: &Path) -> Result<()> {
+    let Ok(meta) = fs::metadata(path) else {
+        return Ok(());
+    };
+    if !meta.is_file() {
+        return Ok(());
+    }
+    if meta.permissions().readonly() {
+        bail!("{} is read-only", path.display());
+    }
+    match fs::OpenOptions::new().write(true).open(path) {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            Err(e).with_context(|| format!("{} is not writable", path.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Rewrites `path` in place: no crash safety, but it needs write access to the file only.
+fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    sync(&file)
+}
+
+/// Flushes `file` so a rename that follows cannot reach the disk before its data. A file system
+/// that cannot flush (some network shares and virtual mounts) is carried on past, as saves were
+/// before VeeCut flushed them; only a real I/O error, such as a full disk, fails.
+fn sync(file: &fs::File) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = file.as_raw_fd();
+        let done = |status: libc::c_int| {
+            if status == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        };
+        // A barrier orders the data before the rename, which is all temp-plus-rename needs, and
+        // costs far less than F_FULLFSYNC, which flushes the drive's whole cache.
+        // SAFETY: `fd` belongs to `file`, which stays open for both calls.
+        let barrier = done(unsafe { libc::fcntl(fd, libc::F_BARRIERFSYNC) });
+        settle(match barrier {
+            // SMB and some virtual mounts refuse the barrier but take a plain fsync.
+            Err(e) if unsupported(&e) => done(unsafe { libc::fsync(fd) }),
+            result => result,
+        })
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        settle(file.sync_all())
+    }
+}
+
+/// A flush the file system does not support counts as done; any other error stands.
+fn settle(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if unsupported(&e) => Ok(()),
+        result => result,
+    }
+}
+
+/// Flushes the folder `dir`, so an entry just renamed or created in it survives a power cut. Best
+/// effort: the entry is already in place, and a folder that cannot be flushed only weakens that.
+/// Windows cannot flush a folder this way; NTFS writes a rename to its journal within seconds.
+pub(crate) fn sync_dir(dir: &Path) {
+    if cfg!(unix)
+        && let Ok(dir) = fs::File::open(dir)
+    {
+        let _ = sync(&dir);
+    }
+}
+
+/// Takes an exclusive advisory lock on the file at `path`, creating the file when missing, and
+/// holds it until the returned file is dropped. Every VeeCut thread and process that locks the
+/// same path waits its turn; other programs are not held back. `None` means this file system has
+/// no locks at all.
+// ponytail: without locks (some network shares) callers go ahead as they did before locking
+// existed, and only a digest check catches a stale save there; a lock folder made with
+// `create_dir`, which is atomic on every file system, would cover those shares too.
+pub(crate) fn lock(path: &Path) -> Result<Option<fs::File>> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("opening the lock file {}", path.display()))?;
+    match file.lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(e) if unsupported(&e) => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("locking {}", path.display())),
+    }
+}
+
+/// OS error codes for a flush or lock the file system cannot do at all: ENOTSUP and EOPNOTSUPP
+/// (SMB, some FUSE mounts), ENOTTY, and ENOLCK (NFS without its lock service).
+#[cfg(unix)]
+const UNSUPPORTED: &[i32] = &[libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::ENOLCK];
+#[cfg(windows)]
+const UNSUPPORTED: &[i32] = &[
+    windows_sys::Win32::Foundation::ERROR_INVALID_FUNCTION as i32,
+    windows_sys::Win32::Foundation::ERROR_NOT_SUPPORTED as i32,
+];
+#[cfg(not(any(unix, windows)))]
+const UNSUPPORTED: &[i32] = &[];
+
+/// Whether `error` says the file system cannot do the call at all, as opposed to a real failure.
+/// EINVAL counts: it is how a mount without flushes or locks usually answers.
+fn unsupported(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::Unsupported | ErrorKind::InvalidInput
+    ) || error
+        .raw_os_error()
+        .is_some_and(|code| UNSUPPORTED.contains(&code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn replaces_the_file_and_leaves_no_temp_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("project.json");
+        write_atomic(&path, b"first").unwrap();
+        write_atomic(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(names(tmp.path()), ["project.json"]);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_what_was_there_and_removes_its_temp_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A folder where the file should go makes the final rename fail on every system.
+        let path = tmp.path().join("project.json");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("kept.txt"), "old").unwrap();
+        let error = write_atomic(&path, b"new").unwrap_err();
+        assert!(format!("{error:#}").contains("saving"), "{error:#}");
+        assert_eq!(fs::read_to_string(path.join("kept.txt")).unwrap(), "old");
+        assert_eq!(names(tmp.path()), ["project.json"]);
+    }
+
+    #[test]
+    fn a_read_only_file_is_refused_and_left_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("transcript.json");
+        fs::write(&path, "checked by hand").unwrap();
+        let writable = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        assert!(write_atomic(&path, b"new").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"checked by hand");
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        assert_eq!(names(tmp.path()), ["transcript.json"]);
+        fs::set_permissions(&path, writable).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_permissions_and_writes_through_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("shared-style.toml");
+        fs::write(&real, "old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        let link = tmp.path().join("my-style.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomic(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        let mode = fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_missing_file_stays_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("config.toml");
+        std::os::unix::fs::symlink(tmp.path().join("dotfiles/config.toml"), &link).unwrap();
+        assert!(write_atomic(&link, b"new").is_err());
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(names(tmp.path()), ["config.toml"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_writable_file_in_a_read_only_folder_is_rewritten_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("shared");
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("my-style.toml");
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let written = write_atomic(&path, b"new");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        written.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(names(&dir), ["my-style.toml"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_handle_reads_is_still_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("project.json");
+        fs::write(&path, "old").unwrap();
+        // Studio and virus scanners hold files open like this, with delete sharing.
+        let reader = fs::File::open(&path).unwrap();
+        write_atomic(&path, b"new").unwrap();
+        drop(reader);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_flush_the_file_system_cannot_do_is_skipped_and_a_real_error_fails() {
+        let failed = |code| Err(io::Error::from_raw_os_error(code));
+        for code in [
+            libc::ENOTSUP,
+            libc::EOPNOTSUPP,
+            libc::ENOTTY,
+            libc::EINVAL,
+            libc::ENOSYS,
+        ] {
+            assert!(settle(failed(code)).is_ok(), "os error {code}");
+        }
+        for code in [libc::EIO, libc::ENOSPC] {
+            assert!(settle(failed(code)).is_err(), "os error {code}");
+        }
+        assert!(settle(Ok(())).is_ok());
+    }
+}

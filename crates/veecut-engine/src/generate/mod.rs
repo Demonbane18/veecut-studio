@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,13 +58,20 @@ pub enum Readiness {
 }
 
 impl Serialize for Readiness {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
         let value = match self {
-            Self::Ready { plan, credits } => serde_json::json!({"status":"ready", "plan":plan, "credits":credits}),
+            Self::Ready { plan, credits } => {
+                serde_json::json!({"status":"ready", "plan":plan, "credits":credits})
+            }
             Self::NotInstalled => serde_json::json!({"status":"not_installed"}),
             Self::SignedOut => serde_json::json!({"status":"signed_out"}),
             Self::NoWorkspace => serde_json::json!({"status":"no_workspace"}),
-            Self::CheckFailed(message) => serde_json::json!({"status":"check_failed", "message":message}),
+            Self::CheckFailed(message) => {
+                serde_json::json!({"status":"check_failed", "message":message})
+            }
         };
         value.serialize(serializer)
     }
@@ -202,15 +209,26 @@ impl Higgsfield {
             });
         }
         let shim = real.extension().is_some_and(|e| {
-            e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat")
+            e.eq_ignore_ascii_case("cmd")
+                || e.eq_ignore_ascii_case("bat")
+                || e.eq_ignore_ascii_case("ps1")
         });
-        if shim {
-            let vendor = real.parent()?.join("node_modules/@higgsfield/cli/vendor/hf.exe");
-            if vendor.is_file() {
-                return Some(Self { program: vendor, npm: true, blocked_shim: false });
-            }
+        let windows_vendor = real
+            .parent()?
+            .join("node_modules/@higgsfield/cli/vendor/hf.exe");
+        if shim || (real.file_name() == Some(OsStr::new("higgsfield")) && windows_vendor.is_file())
+        {
+            return Some(Self {
+                blocked_shim: !windows_vendor.is_file(),
+                program: windows_vendor,
+                npm: true,
+            });
         }
-        Some(Self { program: real, npm: false, blocked_shim: shim })
+        Some(Self {
+            program: real,
+            npm: false,
+            blocked_shim: false,
+        })
     }
 
     fn command(&self) -> Command {
@@ -228,16 +246,12 @@ impl Higgsfield {
 
     pub fn login(&self) -> Command {
         let mut command = self.command();
-        // A shell shim must never run, even when a caller bypasses the readiness row.
-        if self.blocked_shim {
-            command = Command::new(self.program.with_file_name("higgsfield-native-binary-required"));
-        }
         command.args(["auth", "login"]);
         command
     }
 
     pub fn logout(&self) -> Result<()> {
-        self.json(&["auth", "logout"], CHECK_TIMEOUT).map(|_| ())
+        self.change(&["auth", "logout"])
     }
 
     pub fn status(&self) -> Readiness {
@@ -256,11 +270,17 @@ impl Higgsfield {
                         plan: a.subscription_plan_type,
                         credits: a.credits,
                     },
-                    _ => Readiness::CheckFailed("Higgsfield sent an unreadable account status; check again.".into()),
+                    _ => Readiness::CheckFailed(
+                        "Higgsfield sent an unreadable account status; check again.".into(),
+                    ),
                 }
             }
-            Ok(Some(output)) => Readiness::CheckFailed(safe_error(&String::from_utf8_lossy(&output.stderr))),
-            Ok(None) => Readiness::CheckFailed("Higgsfield did not answer within 15 seconds; check again.".into()),
+            Ok(Some(output)) => {
+                Readiness::CheckFailed(safe_error(&String::from_utf8_lossy(&output.stderr)))
+            }
+            Ok(None) => Readiness::CheckFailed(
+                "Higgsfield did not answer within 15 seconds; check again.".into(),
+            ),
             Err(_) if !self.program.is_file() && !self.blocked_shim => Readiness::NotInstalled,
             Err(e) => Readiness::CheckFailed(e.to_string()),
         }
@@ -268,7 +288,10 @@ impl Higgsfield {
 
     pub fn workspaces(&self) -> Result<Vec<(String, String)>> {
         #[derive(Deserialize)]
-        struct BillingWorkspace { id: String, name: String }
+        struct BillingWorkspace {
+            id: String,
+            name: String,
+        }
         let value = self.json(&["workspace", "list"], CHECK_TIMEOUT)?;
         let rows: Vec<BillingWorkspace> = serde_json::from_value(value)
             .context("Higgsfield sent an unreadable workspace list")?;
@@ -277,17 +300,43 @@ impl Higgsfield {
 
     pub fn set_workspace(&self, id: &str) -> Result<()> {
         identifier(id, "workspace id")?;
-        self.json(&["workspace", "set", id], CHECK_TIMEOUT).map(|_| ())
+        self.change(&["workspace", "set", id])
+    }
+
+    fn change(&self, argv: &[&str]) -> Result<()> {
+        let mut argv = args(argv);
+        argv.push("--json".into());
+        let output = self
+            .run(&argv, CHECK_TIMEOUT, None)?
+            .context("Higgsfield did not answer in time; check the connection again")?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            safe_error(&String::from_utf8_lossy(&output.stderr))
+        );
+        Ok(())
     }
 
     pub fn models(&self, media: Media) -> Result<Vec<Model>> {
         #[derive(Deserialize)]
-        struct Entry { job_set_type: String, name: String }
-        let kind = match media { Media::Video => "--video", Media::Image => "--image" };
+        struct Entry {
+            job_set_type: String,
+            name: String,
+        }
+        let kind = match media {
+            Media::Video => "--video",
+            Media::Image => "--image",
+        };
         let value = self.json(&["model", "list", kind], REQUEST_TIMEOUT)?;
-        let rows: Vec<Entry> = serde_json::from_value(value)
-            .context("Higgsfield sent an unreadable model list")?;
-        Ok(rows.into_iter().map(|m| Model { id: m.job_set_type, name: m.name }).collect())
+        let rows: Vec<Entry> =
+            serde_json::from_value(value).context("Higgsfield sent an unreadable model list")?;
+        Ok(rows
+            .into_iter()
+            .map(|m| Model {
+                id: m.job_set_type,
+                name: m.name,
+            })
+            .collect())
     }
 
     pub fn params(&self, model: &str) -> Result<Vec<Param>> {
@@ -307,32 +356,59 @@ impl Higgsfield {
 
     fn quote_with(&self, job: &Job, schema: &ModelInfo) -> Result<f64> {
         let command = job_args("cost", job, &schema.params)?;
-        let output = self.run(&command, REQUEST_TIMEOUT, None)?
+        let output = self
+            .run(&command, REQUEST_TIMEOUT, None)?
             .context("Higgsfield price check timed out; no job was created")?;
         let value = decode(output)?;
-        let credits = value.get("credits").and_then(Value::as_f64)
+        let credits = value
+            .get("credits")
+            .and_then(Value::as_f64)
             .context("Higgsfield did not quote credits; VeeCut cannot create an unpriced job")?;
-        ensure!(credits.is_finite() && credits >= 0.0, "Higgsfield sent an invalid credit quote");
+        ensure!(
+            credits.is_finite() && credits >= 0.0,
+            "Higgsfield sent an invalid credit quote"
+        );
         Ok(credits)
     }
 
     fn json(&self, argv: &[&str], timeout: Duration) -> Result<Value> {
         let mut argv = args(argv);
         argv.push("--json".into());
-        decode(self.run(&argv, timeout, None)?.context("Higgsfield did not answer in time")?)
+        decode(
+            self.run(&argv, timeout, None)?
+                .context("Higgsfield did not answer in time")?,
+        )
     }
 
-    fn run(&self, argv: &[OsString], timeout: Duration, stop: Option<&Stop>) -> Result<Option<Output>> {
-        ensure!(!self.blocked_shim,
-            "Higgsfield's npm launcher has no native vendor binary. Reinstall @higgsfield/cli or set VEECUT_HIGGSFIELD to the native executable; VeeCut will not run cmd.exe.");
-        if stop.is_some_and(Stop::is_stopped) {
+    fn run(
+        &self,
+        argv: &[OsString],
+        timeout: Duration,
+        stop: Option<&Stop>,
+    ) -> Result<Option<Output>> {
+        ensure!(
+            !self.blocked_shim,
+            "Higgsfield's npm launcher has no native vendor binary. Reinstall @higgsfield/cli or set VEECUT_HIGGSFIELD to the native executable; VeeCut will not run cmd.exe."
+        );
+        if timeout.is_zero() || stop.is_some_and(Stop::is_stopped) {
             return Ok(None);
         }
-        let mut child = self.command().args(argv).stdin(Stdio::null())
-            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        let mut child = self
+            .command()
+            .args(argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .context("could not start the Higgsfield CLI; check its installation")?;
-        let stdout = child.stdout.take().context("Higgsfield stdout is unavailable")?;
-        let stderr = child.stderr.take().context("Higgsfield stderr is unavailable")?;
+        let stdout = child
+            .stdout
+            .take()
+            .context("Higgsfield stdout is unavailable")?;
+        let stderr = child
+            .stderr
+            .take()
+            .context("Higgsfield stderr is unavailable")?;
         let out = thread::spawn(move || capture(stdout));
         let err = thread::spawn(move || capture(stderr));
         let start = Instant::now();
@@ -340,7 +416,7 @@ impl Higgsfield {
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) => {},
+                Ok(None) => {}
                 Err(error) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -350,13 +426,23 @@ impl Higgsfield {
             if start.elapsed() >= timeout || stop.is_some_and(Stop::is_stopped) {
                 stopped = true;
                 let _ = child.kill();
-                break child.wait().context("could not stop waiting for Higgsfield")?;
+                break child
+                    .wait()
+                    .context("could not stop waiting for Higgsfield")?;
             }
             thread::sleep(Duration::from_millis(25));
         };
-        let stdout = out.join().map_err(|_| anyhow!("Higgsfield output reader failed"))??;
-        let stderr = err.join().map_err(|_| anyhow!("Higgsfield error reader failed"))??;
-        Ok((!stopped).then_some(Output { status, stdout, stderr }))
+        let stdout = out
+            .join()
+            .map_err(|_| anyhow!("Higgsfield output reader failed"))??;
+        let stderr = err
+            .join()
+            .map_err(|_| anyhow!("Higgsfield error reader failed"))??;
+        Ok((!stopped).then_some(Output {
+            status,
+            stdout,
+            stderr,
+        }))
     }
 }
 
@@ -366,8 +452,10 @@ fn args(values: &[&str]) -> Vec<OsString> {
 
 fn private_env(name: &OsStr) -> bool {
     let name = name.to_string_lossy().to_ascii_uppercase();
-    !name.starts_with("HIGGSFIELD_") && ["_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD"]
-        .iter().any(|suffix| name.ends_with(suffix))
+    !name.starts_with("HIGGSFIELD_")
+        && ["_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
 }
 
 fn capture(mut reader: impl Read) -> std::io::Result<Vec<u8>> {
@@ -375,7 +463,9 @@ fn capture(mut reader: impl Read) -> std::io::Result<Vec<u8>> {
     let mut bytes = [0; 8192];
     loop {
         let n = reader.read(&mut bytes)?;
-        if n == 0 { break; }
+        if n == 0 {
+            break;
+        }
         if output.len() < 4 * 1024 * 1024 {
             output.extend_from_slice(&bytes[..n]);
         }
@@ -385,33 +475,74 @@ fn capture(mut reader: impl Read) -> std::io::Result<Vec<u8>> {
 
 /// Only the error line and hint reach the UI. Account JSON and sensitive lines never do.
 pub fn safe_error(stderr: &str) -> String {
-    static EMAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[^\s<>\"']+@[^\s<>\"']+"#).unwrap());
+    static EMAIL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"[^\s<>\"']+@[^\s<>\"']+"#).unwrap());
     let clean = |line: &str| {
         let lower = line.to_ascii_lowercase();
-        if ["token", "secret", "password", "authorization", "bearer", "api_key", "email", "eyj"]
-            .iter().any(|word| lower.contains(word)) || line.contains('{') {
-            return "Higgsfield could not complete this request (private details omitted).".to_string();
+        if [
+            "token",
+            "secret",
+            "password",
+            "authorization",
+            "bearer",
+            "api_key",
+            "email",
+            "eyj",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+            || line.contains('{')
+        {
+            return "Higgsfield could not complete this request (private details omitted)."
+                .to_string();
         }
-        EMAIL.replace_all(line, "[private]").chars()
-            .filter(|c| !c.is_control()).take(400).collect()
+        EMAIL
+            .replace_all(line, "[private]")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(400)
+            .collect()
     };
-    let error = stderr.lines().map(str::trim).find(|line| line.starts_with("Error:") || line.starts_with("error:"));
-    let hint = stderr.lines().map(str::trim).find(|line| line.starts_with("Hint:"));
-    let mut message = error.map(clean).unwrap_or_else(|| "Higgsfield could not complete this request; check again.".into());
-    if let Some(hint) = hint { message.push('\n'); message.push_str(&clean(hint)); }
+    let error = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("Error:") || line.starts_with("error:"));
+    let hint = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("Hint:"));
+    let mut message = error
+        .map(clean)
+        .unwrap_or_else(|| "Higgsfield could not complete this request; check again.".into());
+    if let Some(hint) = hint {
+        message.push('\n');
+        message.push_str(&clean(hint));
+    }
     message
 }
 
 fn decode(output: Output) -> Result<Value> {
-    ensure!(output.status.success(), "{}", safe_error(&String::from_utf8_lossy(&output.stderr)));
-    if output.stdout.iter().all(u8::is_ascii_whitespace) { return Ok(Value::Null); }
+    ensure!(
+        output.status.success(),
+        "{}",
+        safe_error(&String::from_utf8_lossy(&output.stderr))
+    );
+    if output.stdout.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Null);
+    }
     serde_json::from_slice(&output.stdout).context("Higgsfield sent an unreadable response")
 }
 
 fn identifier(value: &str, what: &str) -> Result<()> {
-    ensure!(!value.is_empty() && value.len() <= 100 && value.bytes()
-        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') && !value.starts_with('-'),
-        "invalid Higgsfield {what}");
+    ensure!(
+        !value.is_empty()
+            && value.len() <= 100
+            && value
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+            && !value.starts_with('-'),
+        "invalid Higgsfield {what}"
+    );
     Ok(())
 }
 
@@ -425,44 +556,81 @@ pub fn prepare_job(
     mut params: BTreeMap<String, String>,
     canvas: Option<&Canvas>,
 ) -> Result<Job> {
-    let selected = model.unwrap_or(match media { Media::Image => IMAGE_MODEL, Media::Video => VIDEO_MODEL });
+    let selected = model.unwrap_or(match media {
+        Media::Image => IMAGE_MODEL,
+        Media::Video => VIDEO_MODEL,
+    });
     let models = hf.models(media)?;
-    ensure!(models.iter().any(|m| m.id == selected),
+    ensure!(
+        models.iter().any(|m| m.id == selected),
         "Higgsfield model {selected} is not available. Current models: {}",
-        models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "));
+        models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     let schema = hf.model(selected)?;
-    ensure!(schema.media == media, "Higgsfield model does not generate the selected media kind");
+    ensure!(
+        schema.media == media,
+        "Higgsfield model does not generate the selected media kind"
+    );
     if selected == VIDEO_MODEL {
         for (key, value) in [("draft", "true"), ("duration", "5"), ("resolution", "720p")] {
             params.entry(key.into()).or_insert_with(|| value.into());
         }
-        if start_image.is_some() { params.entry("mode".into()).or_insert_with(|| "omni_reference".into()); }
+        if start_image.is_some() {
+            params
+                .entry("mode".into())
+                .or_insert_with(|| "omni_reference".into());
+        }
     }
     if let Some(canvas) = canvas
         && let Some(aspect) = schema.params.iter().find(|p| p.name == "aspect_ratio")
         && !params.contains_key("aspect_ratio")
     {
         let target = f64::from(canvas.width) / f64::from(canvas.height);
-        if let Some(nearest) = aspect.choices.iter().filter_map(Value::as_str)
-            .filter_map(|s| { let (w,h) = s.split_once(':')?; Some((s,w.parse::<f64>().ok()? / h.parse::<f64>().ok()?)) })
+        if let Some(nearest) = aspect
+            .choices
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|s| {
+                let (w, h) = s.split_once(':')?;
+                Some((s, w.parse::<f64>().ok()? / h.parse::<f64>().ok()?))
+            })
             .filter(|(_, ratio)| ratio.is_finite() && *ratio > 0.0)
-            .min_by(|(_,a),(_,b)| (a / target).ln().abs().total_cmp(&(b / target).ln().abs()))
-        { params.insert("aspect_ratio".into(), nearest.0.into()); }
+            .min_by(|(_, a), (_, b)| (a / target).ln().abs().total_cmp(&(b / target).ln().abs()))
+        {
+            params.insert("aspect_ratio".into(), nearest.0.into());
+        }
     }
-    let job = Job { model: selected.into(), prompt: prompt.into(), start_image, params, project: None };
+    let job = Job {
+        model: selected.into(),
+        prompt: prompt.into(),
+        start_image,
+        params,
+        project: None,
+    };
     job_args("cost", &job, &schema.params)?;
     Ok(job)
 }
 
 fn job_args(action: &str, job: &Job, schema: &[Param]) -> Result<Vec<OsString>> {
     identifier(&job.model, "model")?;
-    ensure!(!job.prompt.trim().is_empty(), "write a prompt before checking the price");
-    ensure!(!job.prompt.contains('\0'), "the prompt contains a null character");
+    ensure!(
+        !job.prompt.trim().is_empty(),
+        "write a prompt before checking the price"
+    );
+    ensure!(
+        !job.prompt.contains('\0'),
+        "the prompt contains a null character"
+    );
     let mut command = args(&["generate", action, &job.model, "--prompt"]);
     command.push(job.prompt.clone().into());
     if let Some(path) = &job.start_image {
         media_file(path)?;
-        let param = ["start_image", "image", "image_references"].iter()
+        let param = ["start_image", "image", "image_references"]
+            .iter()
             .find(|name| schema.iter().any(|p| p.name == **name))
             .context("this model does not accept a start image; choose another model")?;
         command.push(format!("--{}", param.replace('_', "-")).into());
@@ -470,24 +638,71 @@ fn job_args(action: &str, job: &Job, schema: &[Param]) -> Result<Vec<OsString>> 
     }
     for (name, value) in &job.params {
         identifier(name, "parameter name")?;
-        let param = schema.iter().find(|p| p.name == *name)
+        let param = schema
+            .iter()
+            .find(|p| p.name == *name)
             .with_context(|| format!("Higgsfield model has no parameter {name}"))?;
-        ensure!(!["prompt", "json", "wait", "timeout", "quiet", "workspace", "config"].contains(&name.as_str())
-            && !["image", "video", "audio", "file", "path", "reference", "items", "url"].iter().any(|part| name.contains(part))
-            && !param.kind.contains("array") && !param.kind.contains("object")
-            && !value.starts_with('@') && !value.contains('\0'),
-            "parameter {name} cannot read or upload files; use the start image field (uploaded to Higgsfield)");
-        let scalar = if param.kind.starts_with("boolean") {
-            Value::Bool(value.parse().with_context(|| format!("{name} must be true or false"))?)
-        } else if param.kind.starts_with("integer") {
-            Value::from(value.parse::<i64>().with_context(|| format!("{name} must be an integer"))?)
-        } else if param.kind.starts_with("number") {
-            let number: f64 = value.parse().with_context(|| format!("{name} must be a number"))?;
+        let kind = param.kind.strip_suffix("|null").unwrap_or(&param.kind);
+        ensure!(
+            ![
+                "prompt",
+                "json",
+                "wait",
+                "timeout",
+                "quiet",
+                "workspace",
+                "config"
+            ]
+            .contains(&name.as_str())
+                && (kind != "string"
+                    || ![
+                        "image",
+                        "video",
+                        "audio",
+                        "file",
+                        "path",
+                        "reference",
+                        "items",
+                        "url",
+                        "mask",
+                        "input"
+                    ]
+                    .iter()
+                    .any(|part| name.contains(part)))
+                && matches!(kind, "string" | "boolean" | "integer" | "number")
+                && !value.starts_with('@')
+                && !value.contains('\0'),
+            "parameter {name} cannot read or upload files; use the start image field (uploaded to Higgsfield)"
+        );
+        let scalar = if kind == "boolean" {
+            Value::Bool(
+                value
+                    .parse()
+                    .with_context(|| format!("{name} must be true or false"))?,
+            )
+        } else if kind == "integer" {
+            Value::from(
+                value
+                    .parse::<i64>()
+                    .with_context(|| format!("{name} must be an integer"))?,
+            )
+        } else if kind == "number" {
+            let number: f64 = value
+                .parse()
+                .with_context(|| format!("{name} must be a number"))?;
             ensure!(number.is_finite(), "{name} must be a finite number");
             Value::from(number)
-        } else { Value::String(value.clone()) };
-        ensure!(param.choices.is_empty() || param.choices.contains(&scalar), "{name} is not one of this model's choices");
-        ensure!(name != "batch_size" || value == "1", "VeeCut generates one result at a time; batch_size must be 1");
+        } else {
+            Value::String(value.clone())
+        };
+        ensure!(
+            param.choices.is_empty() || param.choices.contains(&scalar),
+            "{name} is not one of this model's choices"
+        );
+        ensure!(
+            name != "batch_size" || value == "1",
+            "VeeCut generates one result at a time; batch_size must be 1"
+        );
         command.push(format!("--{}", name.replace('_', "-")).into());
         command.push(value.into());
     }
@@ -496,22 +711,159 @@ fn job_args(action: &str, job: &Job, schema: &[Param]) -> Result<Vec<OsString>> 
 }
 
 fn media_file(path: &Path) -> Result<MediaKind> {
-    let mut file = fs::File::open(path).with_context(|| format!("reading start image {}", path.display()))?;
-    ensure!(file.metadata()?.is_file(), "the start image must be a picture or video file");
+    let mut file = open_media(path)?;
     let mut head = [0; 16];
     let read = file.read(&mut head)?;
-    footage::sniff(&head[..read]).map(|(_, kind)| kind)
+    footage::sniff(&head[..read])
+        .map(|(_, kind)| kind)
         .context("the start image must be a picture or video, not a document")
 }
 
 /// MCP checks before quoting: a price check also uploads the start image.
 pub fn confined_image(ws: &Workspace, path: &Path) -> Result<PathBuf> {
-    let path = if path.is_absolute() { path.to_path_buf() } else { ws.root.join(path) };
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        ws.root.join(path)
+    };
     let path = fs::canonicalize(path).context("the start image does not exist")?;
     let root = fs::canonicalize(&ws.root)?;
-    ensure!(path.starts_with(root), "the start image must be inside the workspace; symlink escapes are refused");
+    ensure!(
+        path.starts_with(root),
+        "the start image must be inside the workspace; symlink escapes are refused"
+    );
     media_file(&path)?;
     Ok(path)
+}
+
+fn open_media(path: &Path) -> Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(path)
+        .with_context(|| format!("reading start image {}", path.display()))?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "the start image must be a picture or video file"
+    );
+    Ok(file)
+}
+
+/// Private, stable copy held until the CLI finishes. MCP cannot replace this path.
+#[derive(Debug)]
+pub struct ConfinedUpload(tempfile::NamedTempFile);
+
+impl ConfinedUpload {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+/// Verifies the opened file's real location, then snapshots that handle before any network call.
+pub fn snapshot_image(ws: &Workspace, path: &Path) -> Result<ConfinedUpload> {
+    let path = confined_image(ws, path)?;
+    let mut input = open_media(&path)?;
+    ensure!(
+        opened_path(&input)?.starts_with(fs::canonicalize(&ws.root)?),
+        "the start image changed to a file outside the workspace; upload refused"
+    );
+    let mut head = [0; 16];
+    let count = input.read(&mut head)?;
+    let (ext, kind) =
+        footage::sniff(&head[..count]).context("the start image must be a picture or video")?;
+    let cap = match kind {
+        MediaKind::Image => footage::IMAGE_CAP,
+        MediaKind::Video => footage::VIDEO_CAP,
+    };
+    ensure!(
+        input.metadata()?.len() <= cap,
+        "the start image is over the {} MB upload limit",
+        cap / (1024 * 1024)
+    );
+    input.rewind()?;
+    let mut snapshot = tempfile::Builder::new()
+        .prefix("veecut-higgsfield-")
+        .suffix(&format!(".{ext}"))
+        .tempfile()?;
+    let copied = std::io::copy(&mut input.take(cap + 1), &mut snapshot)?;
+    ensure!(copied <= cap, "the start image grew past the upload limit");
+    snapshot.flush()?;
+    Ok(ConfinedUpload(snapshot))
+}
+
+fn opened_path(file: &fs::File) -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let mut path = [0 as libc::c_char; libc::PATH_MAX as usize];
+        // SAFETY: the descriptor is open, and F_GETPATH receives PATH_MAX writable bytes.
+        ensure!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } != -1,
+            "could not verify the opened start image's location"
+        );
+        // SAFETY: successful F_GETPATH writes a null-terminated path into this buffer.
+        let path = unsafe { std::ffi::CStr::from_ptr(path.as_ptr()) };
+        Ok(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+            .context("could not verify the opened start image's location")
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+        let mut path = vec![0u16; 32_768];
+        // SAFETY: the file owns the handle and the buffer is writable for its declared length.
+        let count = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                path.as_mut_ptr(),
+                path.len() as u32,
+                0,
+            )
+        };
+        ensure!(
+            count > 0 && (count as usize) < path.len(),
+            "could not verify the opened start image's location"
+        );
+        Ok(PathBuf::from(OsString::from_wide(&path[..count as usize])))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        let _ = file;
+        bail!("secure Higgsfield start-image uploads require macOS, Linux or Windows");
+    }
+}
+
+/// Rejects known impossible placements before a paid job. Import validates actual result duration.
+pub fn validate_placement(job: &Job, media: Media, at: f64) -> Result<()> {
+    let duration = match media {
+        Media::Image => 3.0,
+        Media::Video => job
+            .params
+            .get("duration")
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0),
+    };
+    ensure!(
+        at.is_finite()
+            && (0.0..86_400.0).contains(&at)
+            && duration.is_finite()
+            && duration >= 0.0
+            && at + duration <= 86_400.0,
+        "B-roll placement and its duration must fit within 86400 seconds; choose an earlier time before generating"
+    );
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -523,22 +875,233 @@ struct Spend {
     workspace: PathBuf,
 }
 
-fn read_spend(home: &Path) -> Result<f64> {
-    let path = home.join(LEDGER);
-    let text = match fs::read_to_string(&path) {
+fn spend_entries(home: &Path) -> Result<Vec<Spend>> {
+    let text = match fs::read_to_string(home.join(LEDGER)) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0.0),
-        Err(e) => return Err(e).context("cannot read the Higgsfield spend ledger; no job will be created"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(e)
+                .context("cannot read the Higgsfield spend ledger; no job will be created");
+        }
     };
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let spend: Spend = serde_json::from_str(line)
+                .context("Higgsfield spend ledger is damaged; no job will be created")?;
+            ensure!(
+                spend.credits.is_finite() && spend.credits >= 0.0,
+                "Higgsfield spend ledger has invalid credits"
+            );
+            DateTime::parse_from_rfc3339(&spend.created_at)
+                .context("Higgsfield spend ledger has an invalid date")?;
+            Ok(spend)
+        })
+        .collect()
+}
+
+fn read_spend(home: &Path) -> Result<f64> {
     let since = Utc::now() - chrono::Duration::hours(24);
-    let mut total = 0.0;
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let spend: Spend = serde_json::from_str(line).context("Higgsfield spend ledger is damaged; no job will be created")?;
-        ensure!(spend.credits.is_finite() && spend.credits >= 0.0, "Higgsfield spend ledger has invalid credits");
-        let time = DateTime::parse_from_rfc3339(&spend.created_at).context("Higgsfield spend ledger has an invalid date")?;
-        if time >= since { total += spend.credits; }
+    Ok(spend_entries(home)?
+        .iter()
+        .filter(|entry| {
+            DateTime::parse_from_rfc3339(&entry.created_at).is_ok_and(|date| date >= since)
+        })
+        .map(|entry| entry.credits)
+        .sum())
+}
+
+#[derive(Serialize, Deserialize)]
+struct PendingCreation {
+    workspace: PathBuf,
+    job: Job,
+    credits: f64,
+    created_at: String,
+    media: Media,
+    display_name: String,
+    #[serde(default)]
+    job_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryCandidate {
+    pub job_id: String,
+    pub created_at: String,
+    pub status: String,
+    pub inputs_match: bool,
+}
+
+fn pending_creation(home: &Path) -> Result<Option<PendingCreation>> {
+    match fs::read(home.join("higgsfield-create.json")) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)
+            .context("Higgsfield's interrupted-creation record is unreadable; keep it and repair it before generating")?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).context("cannot read Higgsfield's interrupted-creation record"),
     }
-    Ok(total)
+}
+
+pub fn has_pending_creation() -> bool {
+    config::home().join("higgsfield-create.json").exists()
+}
+
+fn candidates(hf: &Higgsfield, pending: &PendingCreation) -> Result<Vec<RecoveryCandidate>> {
+    if !pending.job_ids.is_empty() {
+        return Ok(pending
+            .job_ids
+            .iter()
+            .map(|id| RecoveryCandidate {
+                job_id: id.clone(),
+                created_at: pending.created_at.clone(),
+                status: "pending".into(),
+                inputs_match: true,
+            })
+            .collect());
+    }
+    let response = hf.json(&["generate", "list", "--size", "100"], REQUEST_TIMEOUT)
+        .context("Could not check an interrupted Higgsfield creation; run `veecut generate jobs --reconcile`")?;
+    let rows = response.as_array().context(
+        "Higgsfield sent an unreadable job list; run `veecut generate jobs --reconcile`",
+    )?;
+    let after = DateTime::parse_from_rfc3339(&pending.created_at)?;
+    let mut found = Vec::new();
+    for row in rows {
+        if row.get("job_type").and_then(Value::as_str) != Some(&pending.job.model)
+            || row.pointer("/params/prompt").and_then(Value::as_str) != Some(&pending.job.prompt)
+        {
+            continue;
+        }
+        let Some(date) = row.get("created_at").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(time) = DateTime::parse_from_rfc3339(date) else {
+            continue;
+        };
+        if time < after {
+            continue;
+        }
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        identifier(id, "job id")?;
+        found.push(RecoveryCandidate {
+            job_id: id.into(),
+            created_at: date.into(),
+            status: row
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending")
+                .into(),
+            inputs_match: pending.job.start_image.is_none()
+                && pending.job.params.iter().all(|(key, value)| {
+                    row.get("params")
+                        .and_then(|params| params.get(key))
+                        .is_some_and(|actual| {
+                            actual.as_str() == Some(value.as_str()) || actual.to_string() == *value
+                        })
+                }),
+        });
+    }
+    Ok(found)
+}
+
+/// Candidate IDs only; prompts and account fields are never echoed by recovery.
+pub fn recovery_candidates(hf: &Higgsfield) -> Result<Vec<RecoveryCandidate>> {
+    match pending_creation(&config::home())? {
+        Some(pending) => candidates(hf, &pending),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn persist_created(home: &Path, pending: &PendingCreation, ids: &[String]) -> Result<()> {
+    ensure!(!ids.is_empty(), "Higgsfield returned no job ids");
+    let ws = Workspace {
+        root: pending.workspace.clone(),
+    };
+    let mut existing_spend = spend_entries(home)?;
+    let existing_jobs = jobs(&ws)?;
+    let mut ledger = OpenOptions::new().create(true).append(true).open(home.join(LEDGER))
+        .context("cannot write the Higgsfield spend ledger; run `veecut generate jobs --reconcile` after fixing the write error")?;
+    for id in ids {
+        identifier(id, "job id")?;
+        let credits = pending.credits / ids.len() as f64;
+        if !existing_jobs.iter().any(|record| record.job_id == *id) {
+            record_job(&ws, &JobRecord {
+                job_id: id.clone(), model: pending.job.model.clone(), prompt: pending.job.prompt.clone(),
+                params: pending.job.params.clone(), credits, created_at: pending.created_at.clone(),
+                project: pending.job.project.clone(), status: "pending".into(), path: None,
+                media: pending.media, display_name: pending.display_name.clone(),
+            }).with_context(|| format!("job {id} exists; run `veecut generate jobs --reconcile` after fixing the history write error"))?;
+        }
+        if !existing_spend.iter().any(|entry| entry.job_id == *id) {
+            let spend = Spend {
+                created_at: pending.created_at.clone(),
+                job_id: id.clone(),
+                model: pending.job.model.clone(),
+                credits,
+                workspace: ws.root.clone(),
+            };
+            let mut line = serde_json::to_vec(&spend)?;
+            line.push(b'\n');
+            ledger.write_all(&line).and_then(|_| ledger.sync_all())
+                .with_context(|| format!("job {id} exists; run `veecut generate jobs --reconcile` after fixing the ledger write error"))?;
+            existing_spend.push(spend);
+        }
+    }
+    fs::remove_file(home.join("higgsfield-create.json"))
+        .context("the jobs were saved; run `veecut generate jobs --reconcile` to finish clearing the recovery record")?;
+    fsutil::sync_dir(home);
+    Ok(())
+}
+
+fn reconcile_locked(home: &Path, hf: &Higgsfield, choice: Option<&str>) -> Result<Vec<String>> {
+    let Some(mut pending) = pending_creation(home)? else {
+        return Ok(Vec::new());
+    };
+    if choice == Some("none") {
+        ensure!(
+            pending.job_ids.is_empty(),
+            "Higgsfield already returned job IDs; select the created job instead of none"
+        );
+        fs::remove_file(home.join("higgsfield-create.json"))?;
+        fsutil::sync_dir(home);
+        return Ok(Vec::new());
+    }
+    let found = candidates(hf, &pending)?;
+    let ids: Vec<String> = if let Some(choice) = choice {
+        ensure!(
+            found.iter().any(|candidate| candidate.job_id == choice),
+            "choose a listed Higgsfield job ID"
+        );
+        vec![choice.into()]
+    } else if !pending.job_ids.is_empty() || (found.len() == 1 && found[0].inputs_match) {
+        found
+            .into_iter()
+            .map(|candidate| candidate.job_id)
+            .collect()
+    } else {
+        bail!(
+            "Interrupted Higgsfield creation has {} possible jobs but cannot be matched safely; run `veecut generate jobs --reconcile` to choose the result.",
+            found.len()
+        );
+    };
+    pending.job_ids = ids.clone();
+    fsutil::write_atomic(
+        &home.join("higgsfield-create.json"),
+        &serde_json::to_vec_pretty(&pending)?,
+    )?;
+    persist_created(home, &pending, &ids)?;
+    Ok(ids)
+}
+
+/// Recovers once under the spend lock. Explicit choices are for the human CLI recovery flow.
+pub fn reconcile(hf: &Higgsfield, choice: Option<&str>) -> Result<Vec<String>> {
+    let home = config::home();
+    if !has_pending_creation() {
+        return Ok(Vec::new());
+    }
+    let _lock = fsutil::lock(&home.join("higgsfield-spend.lock"))?
+        .context("Higgsfield spend control requires file locking on this filesystem")?;
+    reconcile_locked(&home, hf, choice)
 }
 
 /// An unreadable ledger is treated as fully spent, never as zero credits.
@@ -547,16 +1110,40 @@ pub fn spent_today(home: &Path) -> f64 {
 }
 
 fn check_limits(quote: f64, accepted: f64, spent: f64, limits: &Limits) -> Result<()> {
-    ensure!(accepted.is_finite() && accepted >= 0.0, "accepted credits must be a finite, non-negative number");
-    ensure!(limits.per_job.is_finite() && limits.per_job >= 0.0 && limits.per_day.is_finite() && limits.per_day >= 0.0,
-        "Higgsfield limits must be finite, non-negative numbers; change Studio's Generate settings or [higgsfield] in {}", config::Config::path().display());
-    let settings = || format!("change Studio's Generate settings or [higgsfield] in {}", config::Config::path().display());
-    ensure!(quote <= limits.per_job,
-        "{quote} credits exceeds max_credits_per_job = {}; {}", limits.per_job, settings());
-    ensure!(spent + quote <= limits.per_day,
-        "{spent} credits spent in the last 24 h + {quote} credits exceeds max_credits_per_day = {}; {}", limits.per_day, settings());
-    ensure!((quote - accepted).abs() <= 0.01 + f64::EPSILON,
-        "the price changed to {quote} credits (you accepted {accepted}); check the price and approve again");
+    ensure!(
+        accepted.is_finite() && accepted >= 0.0,
+        "accepted credits must be a finite, non-negative number"
+    );
+    ensure!(
+        limits.per_job.is_finite()
+            && limits.per_job >= 0.0
+            && limits.per_day.is_finite()
+            && limits.per_day >= 0.0,
+        "Higgsfield limits must be finite, non-negative numbers; change Studio's Generate settings or [higgsfield] in {}",
+        config::Config::path().display()
+    );
+    let settings = || {
+        format!(
+            "change Studio's Generate settings or [higgsfield] in {}",
+            config::Config::path().display()
+        )
+    };
+    ensure!(
+        quote <= limits.per_job,
+        "{quote} credits exceeds max_credits_per_job = {}; {}",
+        limits.per_job,
+        settings()
+    );
+    ensure!(
+        spent + quote <= limits.per_day,
+        "{spent} credits spent in the last 24 h + {quote} credits exceeds max_credits_per_day = {}; {}",
+        limits.per_day,
+        settings()
+    );
+    ensure!(
+        (quote - accepted).abs() <= 0.01 + f64::EPSILON,
+        "the price changed to {quote} credits (you accepted {accepted}); check the price and approve again"
+    );
     Ok(())
 }
 
@@ -564,8 +1151,9 @@ pub fn jobs(ws: &Workspace) -> Result<Vec<JobRecord>> {
     let path = ws.root.join(".veecut").join(JOBS);
     match fs::read(&path) {
         Ok(bytes) => {
-            let mut records: Vec<JobRecord> = serde_json::from_slice(&bytes)
-                .context("Higgsfield job history is unreadable; keep it and repair it before generating")?;
+            let mut records: Vec<JobRecord> = serde_json::from_slice(&bytes).context(
+                "Higgsfield job history is unreadable; keep it and repair it before generating",
+            )?;
             records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
             Ok(records)
         }
@@ -582,7 +1170,9 @@ fn record_job(ws: &Workspace, record: &JobRecord) -> Result<()> {
     let mut records = jobs(ws)?;
     if let Some(old) = records.iter_mut().find(|j| j.job_id == record.job_id) {
         *old = record.clone();
-    } else { records.push(record.clone()); }
+    } else {
+        records.push(record.clone());
+    }
     fsutil::write_atomic(&dir.join(JOBS), &serde_json::to_vec_pretty(&records)?)
 }
 
@@ -597,12 +1187,26 @@ pub fn generate(
     stop: &Stop,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome> {
-    ensure!(!stop.is_stopped(), "generation cancelled before creating a job");
+    ensure!(
+        !stop.is_stopped(),
+        "generation cancelled before creating a job"
+    );
     let home = config::home();
     fs::create_dir_all(&home)?;
     // ponytail: serialize creation across workspaces; waiting/downloads release this lock.
     let spend_lock = fsutil::lock(&home.join("higgsfield-spend.lock"))?
         .context("Higgsfield spend control requires file locking on this filesystem")?;
+    let previous = pending_creation(&home)?;
+    let recovered = reconcile_locked(&home, hf, None)?;
+    if let Some(previous) = previous
+        && previous.workspace == ws.root
+        && previous.job == *job
+        && let Some(id) = recovered.first()
+    {
+        drop(spend_lock);
+        progress("Recovered the interrupted Higgsfield job");
+        return resume(ws, hf, id, wait, stop, progress);
+    }
     let info = hf.model(&job.model)?;
     progress("Checking the current price");
     let quote = hf.quote_with(job, &info)?;
@@ -615,37 +1219,58 @@ pub fn generate(
         fsutil::write_atomic(&history.join(JOBS), &serde_json::to_vec_pretty(&existing)?)?;
     }
     fsutil::ensure_writable(&history.join(JOBS))?;
-    let mut ledger = OpenOptions::new().create(true).append(true).open(home.join(LEDGER))
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(home.join(LEDGER))
         .context("cannot write the Higgsfield spend ledger; no job was created")?;
-    ensure!(!stop.is_stopped(), "generation cancelled before creating a job");
+    ensure!(
+        !stop.is_stopped(),
+        "generation cancelled before creating a job"
+    );
     progress("Creating a Higgsfield job");
     // Do not cancel creation after sending it: first recover and persist the server's job id.
+    let uncertain = home.join("higgsfield-create.json");
+    let mut pending = PendingCreation {
+        workspace: ws.root.clone(),
+        job: job.clone(),
+        credits: quote,
+        created_at: Utc::now().to_rfc3339(),
+        media: info.media,
+        display_name: info.display_name,
+        job_ids: Vec::new(),
+    };
+    fsutil::write_atomic(&uncertain, &serde_json::to_vec_pretty(&pending)?)?;
     let output = hf.run(&argv, REQUEST_TIMEOUT, None)?
-        .context("Higgsfield creation timed out. The job may exist; check `higgsfield generate list` before creating another")?;
+        .context("Higgsfield creation timed out; run `veecut generate jobs --reconcile` to recover it before generating again")?;
     let value = decode(output)?;
     let ids: Vec<String> = serde_json::from_value(value)
-        .context("Higgsfield did not return job ids; check `higgsfield generate list` before creating another")?;
-    ensure!(!ids.is_empty(), "Higgsfield returned no job id; check `higgsfield generate list` before creating another");
-    let time = Utc::now().to_rfc3339();
-    // Usually one id (batch_size is 1). Keep every id if a model nevertheless returns more.
-    for id in &ids {
-        identifier(id, "job id")?;
-        let record = JobRecord {
-            job_id: id.clone(), model: job.model.clone(), prompt: job.prompt.clone(),
-            params: job.params.clone(), credits: quote / ids.len() as f64,
-            created_at: time.clone(), project: job.project.clone(), status: "pending".into(),
-            path: None, media: info.media, display_name: info.display_name.clone(),
-        };
-        record_job(ws, &record).with_context(|| format!("job {id} exists but its history could not be saved; do not create it again"))?;
-        let spend = Spend { created_at: time.clone(), job_id: id.clone(), model: job.model.clone(),
-            credits: record.credits, workspace: ws.root.clone() };
-        let mut line = serde_json::to_vec(&spend)?;
-        line.push(b'\n');
-        ledger.write_all(&line).and_then(|_| ledger.sync_all())
-            .with_context(|| format!("job {id} exists but its spend could not be saved; do not create another job"))?;
-    }
+        .context("Higgsfield did not return job ids; run `veecut generate jobs --reconcile`")?;
+    ensure!(
+        !ids.is_empty(),
+        "Higgsfield returned no job id; check `higgsfield generate list` before creating another"
+    );
+    pending.job_ids = ids.clone();
+    fsutil::write_atomic(&uncertain, &serde_json::to_vec_pretty(&pending)?)?;
+    persist_created(&home, &pending, &ids)?;
     drop(spend_lock);
     resume(ws, hf, &ids[0], wait, stop, progress)
+}
+
+fn lock_until(path: &Path, deadline: Instant, stop: &Stop) -> Result<Option<fs::File>> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    while !stop.is_stopped() && Instant::now() < deadline {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(25)),
+            Err(error) => return Err(anyhow!("cannot lock Higgsfield download: {error}")),
+        }
+    }
+    Ok(None)
 }
 
 pub fn resume(
@@ -657,56 +1282,140 @@ pub fn resume(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Outcome> {
     identifier(job_id, "job id")?;
-    let mut record = jobs(ws)?.into_iter().find(|j| j.job_id == job_id)
+    let mut record = jobs(ws)?
+        .into_iter()
+        .find(|j| j.job_id == job_id)
         .context("this Higgsfield job is not in the workspace's history")?;
-    let done = |path| Outcome::Done(Generated { path, job_id: job_id.into(), credits: record.credits, media: record.media });
+    let done = |path| {
+        Outcome::Done(Generated {
+            path,
+            job_id: job_id.into(),
+            credits: record.credits,
+            media: record.media,
+        })
+    };
     if let Some(path) = &record.path
-        && path.is_file() && footage::source_for(path)?.is_some()
+        && path.is_file()
+        && footage::source_for(path)?.is_some()
         && crate::media::probe(path).is_ok()
-    { return Ok(done(path.clone())); }
+    {
+        return Ok(done(path.clone()));
+    }
     if stop.is_stopped() || wait.is_zero() {
-        return Ok(Outcome::Running { job_id: job_id.into() });
+        return Ok(Outcome::Running {
+            job_id: job_id.into(),
+        });
     }
     progress(&format!("Waiting for Higgsfield job {job_id}"));
+    let started = Instant::now();
     let timeout = format!("{}s", wait.as_secs_f64().max(0.001));
-    let argv = args(&["generate", "wait", job_id, "--json", "--quiet", "--timeout", &timeout]);
+    let argv = args(&[
+        "generate",
+        "wait",
+        job_id,
+        "--json",
+        "--quiet",
+        "--timeout",
+        &timeout,
+    ]);
     let Some(output) = hf.run(&argv, wait, Some(stop))? else {
-        return Ok(Outcome::Running { job_id: job_id.into() });
+        return Ok(Outcome::Running {
+            job_id: job_id.into(),
+        });
     };
-    let value = if output.status.success() { decode(output)? } else {
-        // `wait` can time out just before our clock does. A bounded read tells timeout from failure.
-        match hf.json(&["generate", "get", job_id], CHECK_TIMEOUT) {
-            Ok(value) => value,
-            Err(_) => return Err(anyhow!("{}\nJob {job_id} remains resumable.", safe_error(&String::from_utf8_lossy(&output.stderr)))),
+    let value = if output.status.success() {
+        decode(output)?
+    } else {
+        // The CLI can time out before our clock. Check only within the caller's remaining wait.
+        let remaining = wait.saturating_sub(started.elapsed());
+        let argv = args(&["generate", "get", job_id, "--json"]);
+        let check = hf.run(&argv, remaining.min(CHECK_TIMEOUT), Some(stop))?;
+        match check {
+            Some(output) if output.status.success() => decode(output)?,
+            None => {
+                return Ok(Outcome::Running {
+                    job_id: job_id.into(),
+                });
+            }
+            _ => {
+                return Err(anyhow!(
+                    "{}\nJob {job_id} remains resumable.",
+                    safe_error(&String::from_utf8_lossy(&output.stderr))
+                ));
+            }
         }
     };
-    let status = value.get("status").and_then(Value::as_str).context("Higgsfield job response has no status")?;
+    let status = value
+        .get("status")
+        .and_then(Value::as_str)
+        .context("Higgsfield job response has no status")?;
     if matches!(status, "failed" | "cancelled" | "canceled" | "error") {
         record.status = status.into();
         record_job(ws, &record)?;
-        bail!("Higgsfield job {job_id} {status}; check the job in Higgsfield before creating another");
+        bail!(
+            "Higgsfield job {job_id} {status}; check the job in Higgsfield before creating another"
+        );
     }
     if status != "completed" {
-        return Ok(Outcome::Running { job_id: job_id.into() });
+        return Ok(Outcome::Running {
+            job_id: job_id.into(),
+        });
     }
-    let url = value.get("result_url").and_then(Value::as_str)
-        .filter(|url| !url.is_empty()).context("Higgsfield completed the job without a downloadable result URL")?;
+    let url = value
+        .get("result_url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+        .context("Higgsfield completed the job without a downloadable result URL")?;
     progress("Downloading AI-generated media");
     let source = Source {
         url: format!("https://higgsfield.ai/?job_id={job_id}"),
         title: format!("{} (AI-generated)", record.display_name),
-        license: LICENSE.into(), provider: "higgsfield".into(),
-        credit: Some(format!("AI-generated with Higgsfield. Job {job_id}. Prompt: {}", record.prompt)),
+        license: LICENSE.into(),
+        provider: "higgsfield".into(),
+        credit: Some(format!(
+            "AI-generated with Higgsfield. Job {job_id}. Prompt: {}",
+            record.prompt
+        )),
         retrieved: record.created_at.chars().take(10).collect(),
         ..Source::default()
     };
-    let _download_lock = fsutil::lock(&ws.root.join(".veecut/higgsfield-download.lock"))?
-        .context("Higgsfield downloads require file locking on this filesystem")?;
-    let path = footage::fetch_generated(ws, job_id, url, record.media.into(), &source)?;
+    let deadline = started + wait;
+    let Some(_download_lock) = lock_until(
+        &ws.root.join(".veecut/higgsfield-download.lock"),
+        deadline,
+        stop,
+    )?
+    else {
+        return Ok(Outcome::Running {
+            job_id: job_id.into(),
+        });
+    };
+    let path = match footage::fetch_generated(
+        ws,
+        job_id,
+        url,
+        record.media.into(),
+        &source,
+        stop,
+        deadline,
+    ) {
+        Ok(path) => path,
+        Err(_) if stop.is_stopped() || Instant::now() >= deadline => {
+            return Ok(Outcome::Running {
+                job_id: job_id.into(),
+            });
+        }
+        Err(error) => return Err(error),
+    };
     record.status = "completed".into();
     record.path = Some(path.clone());
     record_job(ws, &record)?;
-    Ok(Outcome::Done(Generated { path, job_id: job_id.into(), credits: record.credits, media: record.media }))
+    Ok(Outcome::Done(Generated {
+        path,
+        job_id: job_id.into(),
+        credits: record.credits,
+        media: record.media,
+    }))
 }
 
 /// Imports through the shared asset reader, then commits validated ops. None imports only.
@@ -717,9 +1426,17 @@ pub fn import(
     generated: &Generated,
     at: Option<f64>,
 ) -> Result<String> {
-    if let Some(at) = at { ensure!(at.is_finite() && at >= 0.0, "B-roll time must be finite and non-negative"); }
+    if let Some(at) = at {
+        ensure!(
+            at.is_finite() && at >= 0.0,
+            "B-roll time must be finite and non-negative"
+        );
+    }
     let file = fs::canonicalize(&generated.path)?;
-    let known = project.assets.iter().find(|a| fs::canonicalize(project_dir.join(&a.path)).ok().as_ref() == Some(&file))
+    let known = project
+        .assets
+        .iter()
+        .find(|a| fs::canonicalize(project_dir.join(&a.path)).ok().as_ref() == Some(&file))
         .map(|a| a.id.clone());
     let mut staged = project.clone();
     let id = match known {
@@ -727,8 +1444,14 @@ pub fn import(
         None => {
             let id = ws.add_asset(&mut staged, project_dir, &file, AssetRole::Broll)?;
             let changes = [
-                Op::Set { path: "/assets".into(), value: serde_json::to_value(&staged.assets)? },
-                Op::Set { path: "/sources".into(), value: serde_json::to_value(&staged.sources)? },
+                Op::Set {
+                    path: "/assets".into(),
+                    value: serde_json::to_value(&staged.assets)?,
+                },
+                Op::Set {
+                    path: "/sources".into(),
+                    value: serde_json::to_value(&staged.sources)?,
+                },
             ];
             staged = project.clone();
             ops::apply_all(&mut staged, &changes)?;
@@ -736,10 +1459,20 @@ pub fn import(
         }
     };
     if let Some(at) = at {
-        ops::apply(&mut staged, &Op::AddClip {
-            asset: id.clone(), track: None, start: Some(at), index: None, src_in: 0.0,
-            duration: None, frame: None, volume: None, duck: None,
-        })?;
+        ops::apply(
+            &mut staged,
+            &Op::AddClip {
+                asset: id.clone(),
+                track: None,
+                start: Some(at),
+                index: None,
+                src_in: 0.0,
+                duration: None,
+                frame: None,
+                volume: None,
+                duck: None,
+            },
+        )?;
     }
     *project = staged;
     Ok(id)

@@ -46,6 +46,58 @@ JSON or TOML that VeeCut cannot parse, and incomplete or repeated block markers,
 
 Built-in skills are different: the embedded `veecut`, `veecut-arcade`, `veecut-editorial`, `veecut-skylight` and `veecut-graphite` folders in `.agents/skills/` and `.claude/skills/` belong to VeeCut. Init replaces their whole contents and removes stale files. Keep your own skills under other names. Those regenerated files use ordinary writes, as before.
 
+## Higgsfield generation tools
+
+Every harness connected to `veecut mcp` receives these tools through `tools/list`; no extra
+server or token is needed. The user installs the official Higgsfield CLI and connects through
+Studio's Generate tab or `veecut connect higgsfield`. VeeCut never reads the CLI's credentials.
+The built-in `reference/higgsfield.md` is embedded in both workspace skill copies by `veecut init`.
+
+| Tool | Inputs and result |
+| --- | --- |
+| `higgsfield_status` | No arguments. Returns tagged readiness: `ready` with `plan` and `credits`, or `not_installed`, `signed_out`, `no_workspace`, `check_failed`. No account identity or tokens. |
+| `generate_models` | Required `media`: `image` or `video`. Returns `models` with `id` and `name`. Optional `model` also returns its `params` schema. |
+| `generate_quote` | Required `media`, `prompt`; optional `model`, `params`, `start_image`, `project`. Returns `credits`, resolved `model`/`params`, `media`, `project`, `start_image` and `start_image_uploaded`. Creates no job. |
+| `generate` | Same job inputs, plus required accepted `credits`; optional `add_to_project`, `at`, `wait_seconds`. Checks a fresh quote and limits before creation. Returns `status: done` with `path`, `job_id`, `credits`, `media`, `ai_generated`, `asset`, `project`, `at`; or `status: running` with `job_id`, `project`, `add_to_project`, `at`. |
+| `generate_wait` | Required `job_id`; optional `project`, `add_to_project`, `at`, `wait_seconds`. Resumes a job recorded in this workspace; no new job or charge. Same done/running result as `generate`. |
+
+Tell the human the quote and get approval before calling `generate`. A start image is uploaded
+to Higgsfield even for `generate_quote`: explain which file will be sent and get permission first.
+MCP verifies the opened file's location inside the workspace and accepts only a sniffed picture
+or video. It holds a private snapshot until the request finishes, so a replaced path cannot
+redirect an upload during model or price lookups.
+Absolute paths and workspace-relative paths work; paths outside the workspace, symlink escapes
+and documents do not. `params` takes scalar model values as strings; media flags, reference
+lists, upload inputs and `@file` values are refused. Use `start_image` as the only upload input.
+
+With no `model`, images use `gpt_image_2_6`; video uses `seedance_2_5` with draft enabled,
+5 seconds and 720p. Project shape supplies the aspect ratio. Prefer a sub-credit picture
+with VeeCut's Rust motion when that can replace a 15+ credit video, and always quote current prices.
+No project is needed to generate media. When projects exist, omission of `project` uses the current
+project for shape; explicit selectors stay inside this server's workspace.
+
+`add_to_project=true` imports the finished result into the project's Files. Optional `at`
+also places it on B-roll; it requires `add_to_project=true` and finite, non-negative seconds.
+Without `at`, import does not change the timeline. Imports save through the same guarded ops
+and undo path as other MCP media tools. Generated files keep their AI provenance and sidecar.
+
+`wait_seconds` must be an integer from 1 to 600, default 120. Out-of-range or fractional values
+are errors, not clamped waits. A timeout returns `running`; the server job is still active.
+Placement must be below 86400 seconds, and the known clip duration must fit before that limit.
+An uncertain interrupted creation stays blocked until automatic reconciliation finds one match
+or the human chooses a result with `veecut generate jobs --reconcile`.
+Resume with `generate_wait`, repeating `add_to_project` and `at` if requested. When importing,
+`project` defaults to the job's recorded project, or the current one if none was recorded.
+Do not start another generation because a wait timed out.
+
+Default limits are 40 credits per job and 200 credits over a rolling 24 hours across workspaces,
+set by `[higgsfield]` in `~/.veecut/config.toml`. Only the human changes spending limits or
+accepts a changed price. Agents never sign in, sign out, switch billing workspaces or handle
+tokens. Label generated media as AI-generated and disclose realistic AI content when publishing.
+
+The harness discovery checks below predate these tools; they do not establish real generation
+or upload verification.
+
 ## Verification notes
 
 The checks ran twice on 2026-12-11, on macOS. First, each CLI's reader was tested with configuration files added by hand to a throwaway workspace made by the released `veecut 0.1.0 (e28472a)`, which wrote only `opencode.json`. The output quoted below is from that run. Second, a workspace made by `veecut init` from the build that contains this wiring was listed the same way, with no file touched by hand: Claude Code and Qwen Code listed `veecut` as pending approval, Gemini CLI listed it as disabled until the folder is trusted, Grok listed it as a project server, OpenCode connected to it, and Codex listed it as enabled once the test home marked the folder trusted.

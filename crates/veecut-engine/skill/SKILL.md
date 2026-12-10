@@ -23,7 +23,7 @@ my-style.toml     the user's style choices (reference/style-setup.md)
 my-rules.md       lasting rules learned from the user's notes (reference/notes-and-rules.md)
 my-sounds/music/  music beds the recipes may use
 my-sounds/sfx/    sound effects the recipes may use
-footage/          found footage downloaded by `veecut fetch`, with a .source.json beside each file
+footage/          found and AI-generated media, with a .source.json beside each file
 .env              optional keys (GROQ_API_KEY, GITHUB_TOKEN, PEXELS_API_KEY). Never print it.
 ```
 
@@ -69,8 +69,9 @@ Without `--kind`, `veecut edit` uses `talking-head-short`, or `talking-head-long
 
 For original faceless production, the explainer workflow covers factual script/beat planning,
 own narration, licensed visuals and `--motion hold|push|glide`. Read `reference/sourcing.md`
-for the reviewed packs' licence and execution limits. Generated characters and depth scenes
-stay external; import finished clips normally. No root skill installation is needed.
+for the reviewed packs' licence and execution limits. For missing visuals or Higgsfield generation,
+read `reference/higgsfield.md`: quote first, get approval for credits and any start-image upload.
+Import externally rendered depth scenes normally. No root skill installation is needed.
 
 ## Keep it simple
 
@@ -116,10 +117,15 @@ Explainer `edit` accepts optional `"motion":"hold"`, `"push"` or `"glide"` along
 ordered `broll`, narration supplied through `voice` or `files`, and optional `music`. Other kinds reject
 `motion`; omitting it preserves the recipe default.
 
+For missing visuals, B-roll or explainers without footage, read `reference/higgsfield.md`.
+`higgsfield_status`, `generate_models`, `generate_quote`, `generate` and `generate_wait`
+use the user's Higgsfield CLI sign-in without reading tokens. Tell the human the quoted price
+before spending credits. A start image is uploaded to Higgsfield even for a quote; ask first.
+
 ## Never
 
 - Never modify, move, re-encode over or delete anything in `inbox/`.
-- Never upload, post or publish anything anywhere.
+- Never post or publish anything. Upload a start image to Higgsfield only after the human approves that file; checking its price also uploads it. No other uploads.
 - Never use paid services, paid models or paid assets without asking first.
 - Never print, log, paste or copy API keys or the contents of `.env`.
 - Never commit or publish `inbox/`, `outbox/`, `my-style.toml`, `my-rules.md` or `my-sounds/`.

@@ -5,6 +5,7 @@ mod commands;
 mod connect_cmd;
 mod cutout_cmd;
 mod footage_cmd;
+mod generate_cmd;
 mod mcp;
 mod sfx_cmd;
 mod verify_cmd;
@@ -45,9 +46,9 @@ enum Command {
         /// Folder to set up. Default: the current folder.
         dir: Option<PathBuf>,
     },
-    /// Check ffmpeg, transcription, agents and the skills catalog.
+    /// Check ffmpeg, transcription, agents, Higgsfield and the skills catalog.
     Doctor,
-    /// Whether each coding agent can run; name one to sign it in from this terminal.
+    /// Agent and Higgsfield readiness; name one to sign it in from this terminal.
     Connect(connect_cmd::ConnectArgs),
     /// Put a short sample recording in inbox/, for a first edit without footage of your own.
     Sample,
@@ -123,6 +124,8 @@ enum Command {
     Find(footage_cmd::FindArgs),
     /// Download a found file into footage/ and add it to the project with its licence.
     Fetch(footage_cmd::FetchArgs),
+    /// Generate AI pictures or video with Higgsfield; quote and confirm before spending credits.
+    Generate(generate_cmd::GenerateArgs),
     /// The rights table of found files; --credits for the description; --approve after the user checked.
     Sources(footage_cmd::SourcesArgs),
 }
@@ -136,7 +139,7 @@ fn main() -> ExitCode {
     };
     let result = match cli.command {
         Command::Init { dir } => init(dir.as_deref()),
-        Command::Doctor => doctor(ws),
+        Command::Doctor => connect_cmd::doctor(ws),
         Command::Connect(args) => connect_cmd::connect(args, cli.json, ws),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),
         Command::Edit(args) => Ctx::open(ws).and_then(|c| c.edit(args, &mut progress)),
@@ -162,6 +165,9 @@ fn main() -> ExitCode {
         Command::Find(args) => Ctx::open(ws).and_then(|c| c.find(args)),
         Command::Fetch(args) => open_project().and_then(|c| c.fetch(args, &mut progress)),
         Command::Sources(args) => open_project().and_then(|c| c.sources(args)),
+        Command::Generate(args) => {
+            generate_cmd::run(args, ws, cli.project.as_deref(), &mut progress)
+        }
         Command::Qa { file, words: false } => qa(&file),
         Command::Qa { file, words: true } => open_project().and_then(|c| {
             let project = ProjectArg {

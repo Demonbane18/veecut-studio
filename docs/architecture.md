@@ -41,8 +41,9 @@ my-videos/
   my-style.toml            the user's style choices
   my-rules.md              lasting rules learned from the user's notes
   my-sounds/music/, my-sounds/sfx/
-  footage/                 found footage from `veecut fetch`, each file with <file>.source.json
+  footage/                 found and generated media, each file with <file>.source.json
   .veecut/find/            the last search (last.json) and its contact sheet (last.png)
+  .veecut/higgsfield-jobs.json  Higgsfield jobs, pending and finished (prompt, model, price, project)
   .veecut/sfx/v3/          the generated sound kit
   .veecut/skills.lock      held while skills.lock.json is changed
   .agents/skills/          veecut and the built-in Arcade, Editorial, Skylight and Graphite looks
@@ -58,7 +59,8 @@ my-videos/
 ```
 
 Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
-`catalog.json` and `models/` (whisper models and the MODNet cut-out model).
+`catalog.json`, `higgsfield-spend.jsonl` (quoted spend across workspaces, rolling 24 hours)
+and `models/` (whisper models and the MODNet cut-out model).
 
 ## Project model (`project.rs`, done)
 
@@ -327,6 +329,93 @@ pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize>;
 pub fn to_srt(project: &Project) -> String;
 pub fn to_vtt(project: &Project) -> String;
 ```
+
+### `generate` (Higgsfield)
+
+`Higgsfield::find` resolves `VEECUT_HIGGSFIELD` or `higgsfield` on PATH, including PATHEXT on
+Windows. It runs the npm package's native `vendor/hf` (`hf.exe`) instead of Node or a `.cmd`
+shim and sets `HIGGSFIELD_INSTALL_METHOD=npm`. A shim without its native executable is refused.
+Every call uses an argv, never a shell. VeeCut never reads, stores or prints the Higgsfield token.
+The official CLI owns browser sign-in and its credentials. VeeCut inherits the child environment
+but removes names ending in `_API_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`, except `HIGGSFIELD_*`.
+
+```rust
+pub enum Media { Video, Image }
+pub enum Readiness { Ready { plan: String, credits: f64 }, NotInstalled, SignedOut, NoWorkspace, CheckFailed(String) }
+pub struct Model { pub id: String, pub name: String }
+pub struct Param { pub name: String, pub kind: String, pub default: serde_json::Value, pub required: bool, pub choices: Vec<serde_json::Value> }
+pub struct Job { pub model: String, pub prompt: String, pub start_image: Option<PathBuf>, pub params: BTreeMap<String, String>, pub project: Option<String> }
+pub struct Limits { pub per_job: f64, pub per_day: f64 }
+pub struct Generated { pub path: PathBuf, pub job_id: String, pub credits: f64, pub media: Media }
+pub enum Outcome { Done(Generated), Running { job_id: String } }
+pub struct Stop; // Clone + Default; stop() cancels local waiting, is_stopped() reads the flag
+impl Higgsfield {
+    pub fn find() -> Option<Self>;
+    pub fn status(&self) -> Readiness; // bounded to 15 seconds; only plan and credits leave the account response
+    pub fn login(&self) -> std::process::Command; // caller chooses terminal or piped stdio
+    pub fn logout(&self) -> Result<()>;
+    pub fn workspaces(&self) -> Result<Vec<(String, String)>>;
+    pub fn set_workspace(&self, id: &str) -> Result<()>;
+    pub fn models(&self, media: Media) -> Result<Vec<Model>>;
+    pub fn params(&self, model: &str) -> Result<Vec<Param>>;
+    pub fn quote(&self, job: &Job) -> Result<f64>;
+}
+pub fn prepare_job(hf: &Higgsfield, media: Media, model: Option<&str>, prompt: &str,
+                   start_image: Option<PathBuf>, params: BTreeMap<String, String>, canvas: Option<&Canvas>) -> Result<Job>;
+pub fn generate(ws: &Workspace, hf: &Higgsfield, job: &Job, accepted: f64, limits: &Limits,
+                wait: Duration, stop: &Stop, progress: &mut dyn FnMut(&str)) -> Result<Outcome>;
+pub fn resume(ws: &Workspace, hf: &Higgsfield, job_id: &str, wait: Duration,
+              stop: &Stop, progress: &mut dyn FnMut(&str)) -> Result<Outcome>;
+pub fn jobs(ws: &Workspace) -> Result<Vec<JobRecord>>; // newest first; pending and finished
+pub fn spent_today(home: &Path) -> f64;
+pub fn confined_image(ws: &Workspace, path: &Path) -> Result<PathBuf>;
+pub fn snapshot_image(ws: &Workspace, path: &Path) -> Result<ConfinedUpload>; // owns a temporary copy; path() is CLI input
+pub fn validate_placement(job: &Job, media: Media, at: f64) -> Result<()>;
+pub fn reconcile(hf: &Higgsfield, choice: Option<&str>) -> Result<Vec<String>>; // None is automatic; explicit choice is human-only
+pub fn import(ws: &Workspace, project: &mut Project, project_dir: &Path,
+              generated: &Generated, at: Option<f64>) -> Result<String>; // None imports only; Some places B-roll
+```
+
+`prepare_job` checks the current model list and parameter schema. Pictures default to
+`gpt_image_2_6`; videos to `seedance_2_5`, draft, 5 seconds, 720p. A start image selects
+`omni_reference` for Seedance. The nearest supported aspect ratio follows the project canvas
+(4:5 becomes 3:4 when that model has no 4:5). Missing defaults name the current models instead
+of silently switching. Additional parameters are scalar schema fields; file/reference fields
+and `@file` values are refused. Start media uses the separate typed path.
+
+Start images are uploaded to Higgsfield, including during a price check. CLI and Studio accept
+files the person chooses. MCP canonicalizes the path inside its workspace, opens the file,
+checks the opened handle's actual location and media signature, then snapshots that handle to
+a private temporary file held for the whole request. Swapping the original to a symlink during
+model lookups cannot redirect the upload. A document or a symlink outside is refused.
+
+Every creation obtains a fresh quote. The accepted price must match within 0.01 credits.
+`[higgsfield] max_credits_per_job = 40` and `max_credits_per_day = 200` are the defaults;
+`Config::higgsfield_limits()` supplies them. A home-level file lock serializes quote/check/create
+and the append-only spend ledger, preventing two workspaces from spending the same allowance.
+Malformed ledgers fail closed. Each job is saved atomically in the workspace before waiting.
+`JobRecord` keeps `job_id`, `model`, `display_name`, `media`, `prompt`, `params`, `credits`,
+`created_at`, `project`, `status` and optional downloaded `path`. Cancel and timeout leave server
+jobs running; `resume` never creates a replacement or charges again.
+A write-ahead `higgsfield-create.json` in VeeCut's home covers a crash before those writes.
+The next creation or `generate jobs` reconciles it against the free job list: model, prompt,
+creation time and saved scalar inputs must match exactly one job. A start image cannot be
+matched from local paths, so it needs a human choice unless returned IDs were already saved.
+Known returned IDs are recovered directly. Existing ledger entries are not charged twice.
+An ambiguous or unavailable list keeps spending blocked;
+`veecut generate jobs --reconcile` lists candidates and asks the person in a terminal to choose.
+Selecting `none` explicitly confirms no job was created; it is never an automatic guess.
+Waiting, lock acquisition and downloading share the caller's deadline and cancellation flag.
+Cancel leaves the job resumable; it never cancels or refunds the job on Higgsfield.
+
+Results reuse footage's `.part` download, size caps, file-signature sniff and ffprobe check.
+Only HTTPS is accepted, including redirects. VeeCut names files `footage/higgsfield-<job-id>.<ext>`
+from the sniffed type. Adjacent source sidecars record provider `higgsfield`, display model,
+prompt, job ID, date and "Made with Higgsfield under your plan". Source titles and credits say
+AI-generated. These sources are not flagged by the rights gate. Surfaces import through the
+shared asset reader and validated ops; generation itself does not edit or save a project.
+CLI errors expose only the first error line and hint, with private details removed, never raw
+account output. CLI unlimited plans still spend credits on generated media.
 
 ### `workspace`, `style`, `config`, `agent`
 
@@ -1250,6 +1339,7 @@ veecut connect [AGENT] [--login]      each agent's readiness and next step, then
                                       AGENT, run its own sign-in in this terminal when it is signed out (or always
                                       with --login) and check again. Never runs an installer; --json only reports
                                       (agent files under `wiring`, null outside a workspace); needs no workspace
+veecut connect higgsfield             sign in through Higgsfield's own browser consent; never installs or handles tokens
 veecut sample                         put the sample recording in inbox/ (drawn here; no network, no speech model)
 veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE]
             [--voice FILE] [--copy TEXT|FILE] [--name NAME] [--hook TEXT] [--language CODE]
@@ -1296,6 +1386,14 @@ veecut find "IDEA" [--images|--videos] [--from nasa,commons,archive,openverse,pe
 veecut fetch N|ID [--role broll|image|music]
                                       download a candidate (index from the last find, or its id) into footage/
                                       and add it to the project with its source and licence
+veecut generate models [--video|--image]
+veecut generate video|picture|MODEL --prompt TEXT [--image PATH] [--param NAME=VALUE]...
+                [--cost] [--yes] [--add [--at SECONDS]] [-p PROJECT]
+                                      quote first; cost works without a workspace; otherwise confirm on a TTY or --yes,
+                                      download to Files and import into the selected project; --add places B-roll
+veecut generate wait JOB-ID [--add [--at SECONDS]] [-p PROJECT]
+                                      resume without creating a job; use the recorded project unless -p overrides it
+veecut generate jobs [--reconcile]    pending and finished history; recover interrupted creation, asking only if ambiguous
 veecut sources [--approve ASSET] [--flag ASSET --reason TEXT] [--credits]
                                       rights table; --approve is the user's step after checking the rights
                                       and needs an interactive terminal (agents cannot run it);
@@ -1319,7 +1417,11 @@ veecut fonts                          list caption and text fonts
 MCP tools: `status`, `add`, `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
 `transcript_search`, `cut_phrase`, `captions`, `note`, `undo`, `redo`, `skills_search`,
 `skills_install`, `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
-`fetch_footage`, `sources`, `cutout`, `verify_words`. There is no MCP `skills add`: installing outside
+`fetch_footage`, `sources`, `cutout`, `verify_words`, `higgsfield_status`, `generate_models`,
+`generate_quote`, `generate`, `generate_wait`. Generation requires the quoted `credits` the
+person accepted; `wait_seconds` defaults to 120 and must be 1 through 600. `add_to_project`
+imports the result and optional `at` places it on B-roll. All generation tools confine start
+media to the workspace. There is no MCP `skills add`: installing outside
 content stays a human action. `skills_apply` takes an installed skill `name`, optional `project`,
 `vars` (string values keyed by name), `slots` (ordered arrays of strings keyed by name), and
 `dry_run` (defaults to `false`). Image slot values can be project asset IDs or paths; new file

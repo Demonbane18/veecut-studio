@@ -96,7 +96,7 @@ More ops in `reference/editor-api.md`, sound in `reference/sound.md`, footage an
 - A final render refuses flagged files nobody approved. Drafts still render.
 - You never decide that a flagged source is fine. Show the user the file, its page and the reason, and let them check it. Only the user approves: ask them to press Approve in Studio's Sources tab or run `veecut sources --approve ASSET` themselves in a terminal. You cannot approve for them, even when they ask. Otherwise replace the file.
 - If a file looks like a company's film, a news photo or someone's own clip, flag it even when its licence looks fine: `veecut sources --flag asset-4 --reason "looks like a news photo"`.
-- Never upload or publish anything.
+- Never publish anything. A Higgsfield start image is uploaded even for a quote and needs the human's permission for that file; follow `reference/higgsfield.md`. No other uploads.
 
 ## More skills
 

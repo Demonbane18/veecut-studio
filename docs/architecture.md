@@ -34,15 +34,17 @@ small decisions.
 ```
 my-videos/
   .veecut/workspace.toml   marks the workspace root
-  inbox/                   raw recordings (never modified)
+  inbox/                   raw recordings (never modified); `veecut sample` adds veecut-sample.mp4
   outbox/                  drafts and finals: <slug>-v1.mp4, <slug>-final.mp4
-  projects/<slug>/         project.json, transcript.json, .history/ (undo snapshots), .cache/
+  projects/<slug>/         project.json, transcript.json, .history/ (undo and redo snapshots), .cache/,
+                           .project.lock (held while the project is written)
   my-style.toml            the user's style choices
   my-rules.md              lasting rules learned from the user's notes
   my-sounds/music/, my-sounds/sfx/
   footage/                 found footage from `veecut fetch`, each file with <file>.source.json
   .veecut/find/            the last search (last.json) and its contact sheet (last.png)
   .veecut/sfx/v3/          the generated sound kit
+  .veecut/skills.lock      held while skills.lock.json is changed
   .agents/skills/          veecut and the built-in Arcade, Editorial, Skylight and Graphite looks
                            plus catalog, added and own skills
   .claude/skills/          the same skills for Claude Code
@@ -68,6 +70,14 @@ Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
   non-default item motion, effects or blend, or text using `plain`, `tracking` or `weight`.
   With none of those fields the file saves as version 1. Older readers reject unfamiliar
   versions instead of dropping data.
+- `Project::load` reads the version before anything else, so a file from a newer VeeCut gets the
+  upgrade message even when its items would not parse. `Project::load_checked` also returns
+  `Access::ReadOnly { field }` when saving would drop a key that is in the file; `field` is that
+  key's JSON pointer. A known key written with its default value (`"markers": []`) does not count.
+- `project.schema.json` beside `project.rs` is the JSON Schema of `Project`. A test compares it
+  with the code, so a change to the saved format shows in review. Decide first whether
+  `save_version` must report a higher version for the change, then accept it with
+  `VEECUT_BLESS=1 cargo test -p veecut-engine project_schema_matches_its_snapshot`.
 - `KenBurns.smooth: bool` defaults to false for existing projects (linear interpolation).
   True applies clamped quintic smootherstep to both scale and focus in the shared transform.
   `KenBurns.phase: [f32; 2]` defaults to `[0, 1]`, with finite ordered values within 0..1.
@@ -293,12 +303,19 @@ impl Workspace {
     pub fn inbox(&self) -> PathBuf; pub fn outbox(&self) -> PathBuf; pub fn projects(&self) -> PathBuf;
     pub fn create_project(&self, name: &str, kind: VideoKind, canvas: Canvas) -> Result<(PathBuf, Project)>;
     pub fn add_asset(&self, project: &mut Project, project_dir: &Path, file: &Path, role: AssetRole) -> Result<String>;
-    pub fn save_project(&self, project_dir: &Path, project: &Project) -> Result<()>; // snapshots the previous version for undo
-    pub fn undo(&self, project_dir: &Path) -> Result<Project>;
+    pub fn load_project(&self, project_dir: &Path) -> Result<Loaded>;   // Loaded { project, access, revision: [u8; 32] }
+    pub fn save_project(&self, project_dir: &Path, project: &Project) -> Result<()>; // save_project_if(.., None)
+    pub fn save_project_if(&self, project_dir: &Path, project: &Project, base: Option<&[u8; 32]>) -> Result<[u8; 32]>;
+    pub fn edit_project<T>(&self, project_dir: &Path, f: impl FnOnce(&mut Project) -> Result<T>) -> Result<T>;
+    pub fn undo(&self, project_dir: &Path) -> Result<Project>;          // redo likewise
     pub fn list_projects(&self) -> Result<Vec<(String, PathBuf)>>;
     pub fn newest_inbox_video(&self) -> Option<PathBuf>;
     pub fn next_draft_path(&self, slug: &str) -> PathBuf;   // outbox/<slug>-v<n>.mp4
 }
+pub struct Conflict { pub path: PathBuf }                  // the file changed since `base`; inside anyhow::Error
+pub struct ReadOnly { pub path: PathBuf, pub field: String } // this build would drop `field` (a JSON pointer)
+// fsutil.rs
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()>;
 // style.rs
 pub struct Style { .. }  // my-style.toml; Style::load(&Path), save, apply_to(&mut Project)
 pub fn add_rule(path: &Path, rule: &str, user_words: &str) -> Result<()>;
@@ -308,8 +325,9 @@ pub fn home() -> PathBuf;   // ~/.veecut or VEECUT_HOME
 pub struct Config { .. }    // Config::load(), save(); skills, agent commands and selections, transcription defaults
 // Config::agent_selection(kind) resolves per-agent defaults; set_agent_selection(kind, selection) changes the saved choice.
 // [agent] fallback = ["codex", "opencode"]; Config.agent.fallback_for(first) is the chain: known names in order, without `first`, no repeats.
+// [studio] guide = false hides Studio's guide (Config.studio.guide, default true).
 pub fn load_dotenv(root: &Path); // sets variables from <root>/.env that are not already set
-// agent.rs
+// agent/
 pub enum AgentKind { OpenCode, Claude, Codex, Antigravity, Gemini }
 pub enum Readiness { Ready, NotInstalled, SignedOut, CheckFailed, Unverified }
 pub struct AgentStatus { pub kind: AgentKind, pub readiness: Readiness, pub detail: String, pub fix: Option<String>, pub command_override: bool }
@@ -355,6 +373,11 @@ pub fn studio_prompt(
 pub fn known_models(kind: AgentKind) -> Vec<ModelChoice>;
 pub fn models(kind: AgentKind) -> Result<Vec<ModelChoice>>; // bounded `opencode models` or `agy models` discovery
 pub fn efforts(kind: AgentKind, model: Option<&str>) -> Vec<EffortChoice>;
+pub fn streams_answer(kind: AgentKind, custom_command: bool) -> bool; // the reply arrives in fragments that join without line breaks
+impl AgentKind {
+    pub fn cost_note(self) -> Option<&'static str>; // what a reported cost means, e.g. "API equivalent"
+    pub fn check_covers(self) -> &'static str;      // what the readiness check proves, so a pass is not read as a working run
+}
 ```
 
 Agents run in a separate Unix process group or a Windows Job Object. Stop and CLI Ctrl+C
@@ -451,6 +474,68 @@ credentials are not changed. Custom command overrides bypass these restrictions.
 | Antigravity | `--mode accept-edits`, `--settings '{"permissions": ...}'` | Keeps global settings. A headless shell command without an allow rule ends the run. A per-run `permissions.allow` replaces the saved list, so VeeCut passes the saved `permissions` object with `command(veecut)` added, for that run only. `~/.gemini/antigravity-cli/settings.json` is read, never written. If it cannot be parsed, VeeCut passes no settings and readiness asks for the rule. No helper commands are added. |
 | Gemini | `-e none --allowed-mcp-server-names veecut` | No equivalent flag disables user skills, `GEMINI.md` or settings hooks. Signed-in execution has not been verified. |
 
+#### Agent modules (`agent/`)
+
+`mod.rs` holds `AgentKind`, `run`, the fallback loop and sign-in. Each agent is one file
+(`opencode.rs`, `claude.rs`, `codex.rs`, `antigravity.rs`, `gemini.rs`) with one `const SPEC: Spec`
+(`spec.rs`): its names, program, install hint, sign-in command, default command with its lean
+arguments and environment, readiness probe, models, efforts and per-run preparation, as data and
+`fn` pointers. `AgentKind::spec()` is the only `match` on the agent inside `agent/`. Each wire
+format is one module in `protocol/` (`plain`, `claude`, `codex`, `opencode`, `antigravity`) that
+owns its decoding, activity, usage, failure reading and end-of-run rules; `process.rs` starts,
+stops and drains the process without knowing the format. `readiness.rs`, `models.rs`,
+`prompt.rs` and `decode.rs` hold what the drivers share.
+
+Adding an agent that speaks an existing format takes its file with a `SPEC` and tests, the
+module line, the enum variant, its entry in `ALL` and its arm in `spec()`. Outside `agent/`,
+`config.rs` still has one command field per agent, and the evaluation ladder lists its paid
+agents by name. The CLI, Studio and the evaluator ask `streams_answer`, `cost_note` and
+`check_covers` instead of naming an agent.
+
+#### Saving and concurrent writers (`fsutil.rs`, `workspace/mod.rs`)
+
+The editor, the CLI and agents write the same files, so every save follows these rules.
+
+- **Whole files.** `project.json`, undo snapshots, `transcript.json`, `my-style.toml`,
+  `config.toml`, `skills.lock.json`, the catalog, the notes index and the files `init` maintains
+  (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `opencode.json`) are written by `fsutil::write_atomic`:
+  a uniquely named temp file in the same folder, flushed, then renamed over the target. A crash
+  or a full disk leaves the old file whole. The write follows a symlink to its target and keeps
+  the target's Unix permissions. It refuses a read-only target and a link whose target is
+  missing. When only the folder is read-only it rewrites the file in place, without the crash
+  safety. Hard links, owner, ACLs and extended attributes are not kept.
+- **Flushing.** `F_BARRIERFSYNC` on Apple systems, then `fsync`, and `sync_all` elsewhere; the
+  folder is flushed after the rename where the system allows. A file system that cannot flush
+  (some network shares) is not an error. Only a real I/O error fails the save.
+- **One writer per project.** `save_project_if`, `edit_project`, `undo` and `redo` hold an
+  exclusive lock on `projects/<slug>/.project.lock`. A lock that cannot be taken is an error
+  before anything is read or changed; only a file system without locks saves unlocked. The lock
+  is not reentrant: an `edit_project` closure must not save, undo or redo the same project.
+- **No stale saves.** A save reads the file once under the lock. `base` is the `revision` from
+  `load_project` or the last save; when the file holds other bytes the save fails with
+  `Conflict` and writes nothing. `None` saves over whatever is there. Saving the bytes already
+  on disk writes nothing.
+- **No lossy saves.** A file with a key this build would drop is refused with `ReadOnly`, and
+  one with a newer project version with the upgrade message, whatever `base` is.
+  `edit_project` refuses before it runs its closure.
+- **History.** The bytes just read become a snapshot in `.history/`, then the project is written,
+  then redo is cleared and history pruned to 50. A failed write removes the snapshot it staged,
+  so the project and both stacks are as before. Undo and redo restore the newest snapshot that
+  parses and skip damaged ones. A symlinked or read-only `project.json` is refused by save,
+  edit, undo and redo alike.
+- **Lists before files.** Removing a note or a skill saves the list first and deletes the files
+  after. Changes to `skills.lock.json` hold `.veecut/skills.lock`.
+
+Callers: short CLI and MCP edits (`ops`, `cut-phrase`, `captions`, `note`, `sources`) run inside
+`edit_project`, so they always apply to the current project. Long ones (`add`, `skills apply`,
+`cutout`, `fetch`) compute from a `load_project` snapshot, then apply their ops inside
+`edit_project` with a check that what they read is unchanged; otherwise they fail with "The
+project changed while this command ran" and save nothing. Studio saves with the revision it
+loaded. On a conflict it takes the version on disk and keeps the unsaved edit as
+`.history/studio-unsaved-<time>.json`, as it does when it notices an outside change first. A
+project that loads `ReadOnly` opens in Studio for playing and exporting and refuses edits. Two
+Studio windows on one project can still overwrite each other's notes index.
+
 
 ### `skills`
 
@@ -484,6 +569,10 @@ pub struct EditRequest { pub kind: VideoKind, pub sources: Vec<PathBuf>, pub bro
                          pub motion: Option<ExplainerMotion>, pub skill: Option<String> /* installed look to apply */ }
 pub fn edit(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str)) -> Result<EditReport>;
 pub fn check(path: &Path) -> Result<QaReport>; // qa.rs: duration, size, fps, loudness, true peak, black frames, problems
+// recipes::sample
+pub const SAMPLE_NAME: &str = "veecut-sample.mp4";
+pub fn install(ws: &Workspace, progress: &mut dyn FnMut(&str)) -> Result<PathBuf>; // draws inbox/veecut-sample.mp4
+pub fn is_sample(path: &Path) -> bool; // the tag install writes plus the voice's length (runs ffprobe)
 ```
 
 An explicit recipe transcription override bypasses global provider settings. Evaluation
@@ -492,6 +581,19 @@ cannot cause an upload and whisper.cpp does not use GPU acceleration.
 The harness also sets `VEECUT_LOCAL_CPU_ONLY=1` before starting workers. The transcription
 entry point honors this process-scoped override in inherited CLI and MCP children, even
 when their global config selects Groq.
+
+#### The sample recording (`recipes/sample.rs`)
+
+A 28 s talking head for a first edit with no footage, speech model or network: a 3.4 s pause, a
+line said twice, and words for captions. The voice (Kokoro-82M, `assets/sample/voice.m4a`) and
+its hand-checked word timings (`assets/sample/transcript.json`) are embedded. `install` draws
+the 1280x720 picture in Rust, a round presenter whose mouth follows the loudness of the voice,
+pipes it to ffmpeg with the voice, tags the file and renames it into `inbox/`. `is_sample`
+reads that tag and checks the length, so a copy, a renamed file or a project asset still
+counts while a file only named like it, or a trimmed copy, does not. For the sample a recipe
+takes the bundled words instead of starting a transcriber (`Job::transcript`) and the face
+box of the drawn presenter instead of running the detector, which does not see a drawing
+(`track_face`). The talking-head recipes cut it from 28.0 s to 17.6 s.
 
 #### Explainer motion and narration
 
@@ -714,6 +816,52 @@ takes B-roll files and a find switch. Capture hook: `VEECUT_STUDIO_TAB=media|sou
 only `00-paused.png` of that tab and quits; `VEECUT_STUDIO_SELECT` selects an item id,
 `VEECUT_STUDIO_AT` seeks (seconds), `VEECUT_STUDIO_QUERY` is the Footage search (default `moon`) and
 the capture waits for its thumbnails.
+
+### Studio shell and the first edit
+
+`app.rs` holds the `Studio` struct, `new`, `poll`, the clipboard and the frame loop. Each cluster
+of `impl Studio` is a child module declared with `#[path]`: `welcome.rs` (welcome screen, new
+edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, save and reload),
+`export.rs`, `note_flow.rs`, `library.rs` (left panel), `side_panel.rs` (right panel), `bars.rs`
+(top bar, status bar, error banner), `preview.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`,
+`footage_panel.rs` and `flow.rs`.
+
+- **Welcome.** With no projects yet, one centred column: what will happen, what this computer
+  lacks for the chosen kind (ffmpeg and ffprobe from `media`, speech to text from
+  `transcribe::status`, each with the engine's fix and Copy), a drop target, "Use the sample
+  clip", the kind, Auto-edit, "Edit by hand instead" and closed "More options". The chosen
+  recording is probed off the UI thread; a recording the kind cannot use is refused beside the
+  button with the reason, before it is pressed. Choosing a style never changes the kind.
+- **Auto-edit.** Shows its last six progress lines and elapsed time. Its summary and review
+  lines are stored in the draft as unpinned markers (`Auto-edit summary: `, `Auto-edit
+  review: ` at -1) through `edit_project` before the draft opens, so they are part of the draft
+  and not an undo step. A run that makes several projects returns to the list with them marked
+  New.
+- **Guide.** The first tab of the right panel: six steps (add a recording, first cut, watch,
+  review, ask for a change, export). `guide::done` derives each from what Studio already knows,
+  and the status bar names the current step. `[studio] guide = false` hides it.
+- **Agent tab.** The note field and Send are pinned to the bottom of the panel and the rest
+  scrolls above. Agent, model, effort and fallback fold under one header that names the current
+  choice. One line above Send says which agent takes the next note (`next_route`), and the
+  reason Send is off is visible text with Set up.
+- **Errors** stay in a banner above the status bar, in full, until dismissed.
+- **Export.** A centred modal. "Best quality" is the default and "Quick draft" the other
+  choice. A style being tried is applied or dropped before the form shows. After the render the
+  worker runs `qa::check` on the file and the dialog shows what it found. The result, with Open
+  video and Show in folder, stays until the next export or another project; "Video exported.
+  Show" in the status bar reopens it. When the export shape differs from the project's, the
+  dialog shows a frame in that shape.
+- **Startup** refreshes the skills catalog in the background and stays silent when that fails,
+  so an offline first run does not open on an error; Refresh on the Styles screen reports in
+  full.
+
+`VEECUT_STUDIO_FLOW=<empty folder>` in a workspace without projects walks that first edit with
+the same calls the buttons make (`flow.rs`): sample clip, Auto-edit, three seconds of silent
+playback, Export at the default quality with its check, closing the dialog and reopening it on
+the result. It fails when the draft opens without its receipt or the guide, when the exported
+file is missing or the check finds a problem, or when Studio shows any error; each step saves a
+screenshot, and `veecut studio` then exits non-zero. It needs no desktop automation, network,
+speech model or agent account.
 
 ### Notes and circles
 
@@ -945,6 +1093,7 @@ veecut doctor                         check ffmpeg, transcription, the cut-out m
 veecut connect [AGENT] [--login]      each agent's readiness and next step; with AGENT, run its own sign-in in this
                                       terminal when it is signed out (or always with --login) and check again.
                                       Never runs an installer; --json only reports; needs no workspace
+veecut sample                         put the sample recording in inbox/ (drawn here; no network, no speech model)
 veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE]
             [--voice FILE] [--copy TEXT|FILE] [--name NAME] [--hook TEXT] [--language CODE]
             [--clips N] [--no-render] [--find] [--motion hold|push|glide]

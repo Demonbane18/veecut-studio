@@ -511,13 +511,13 @@ impl Studio {
                 ctx.request_repaint();
                 !cancel.load(Ordering::Relaxed)
             })
-            .map(|report| report.path)
             .map_err(|error| format!("{error:#}"));
-            let written = result.as_ref().ok().cloned();
-            let _ = tx.send(result);
+            let _ = tx.send(result.as_ref().map(|report| report.path.clone()).map_err(String::clone));
             ctx.request_repaint();
-            if let Some(path) = written {
-                let _ = check_tx.send(qa::check(&path).map_err(|error| format!("{error:#}")));
+            if let Ok(report) = result {
+                // Export measured the sound already; the check decodes only the picture.
+                let checked = qa::check_with(&report.path, report.loudness);
+                let _ = check_tx.send(checked.map_err(|error| format!("{error:#}")));
                 ctx.request_repaint();
             }
         });

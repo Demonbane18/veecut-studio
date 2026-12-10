@@ -418,14 +418,14 @@ impl Job<'_> {
         progress(&format!("Rendering {}", out.display()));
         let opts = RenderOptions::for_canvas(&project.canvas, Quality::Draft);
         let mut last = -1.0;
-        render::export(project, dir, out, &opts, &mut |p| {
+        let exported = render::export(project, dir, out, &opts, &mut |p| {
             if p.total > 0.0 && p.done - last >= p.total / 10.0 {
                 last = p.done;
                 progress(&format!("{} {:.0}%", p.stage, 100.0 * p.done / p.total));
             }
             true
         })?;
-        match qa::check(out) {
+        match qa::check_with(out, exported.loudness) {
             Ok(report) => self
                 .report
                 .summary

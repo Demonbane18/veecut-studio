@@ -22,10 +22,12 @@ fn punch() -> f32 {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "op", rename_all = "snake_case")]
+// A misspelled field would otherwise be dropped and the op applied without it.
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     /// Remove the timeline range [from, to) from every track and close the gap (ripple).
-    /// Use it for pauses, mistakes and anything the viewer should not see.
+    /// Use it for pauses, mistakes and anything the viewer should not see. A range running past
+    /// the end cuts up to the end; one that removes nothing is refused.
     CutRange { from: f64, to: f64 },
     /// Split items at a timeline time. Without `track`, every item crossing `at` is split.
     Split {
@@ -194,6 +196,19 @@ pub fn apply_all(project: &mut Project, ops: &[Op]) -> Result<Vec<Applied>> {
 
 fn apply_checked(project: &mut Project, op: &Op) -> Result<Applied> {
     let done = apply_inner(project, op)?;
+    // `normalize` moves a start before 0 to 0, which would shift or stretch what the op asked
+    // for, so an item the op placed there is refused. Main-track starts are computed instead.
+    for (ti, ii) in done.items.iter().filter_map(|id| project.find(id)) {
+        let item = &project.tracks[ti].items[ii];
+        if ti > 0 && !(item.start >= 0.0) {
+            bail!(
+                "at /tracks/{ti}/items/{ii}/start: {} would start {} at {}s, before the timeline begins at 0s",
+                op.name(),
+                item.id,
+                item.start
+            );
+        }
+    }
     project.normalize();
     project
         .validate()
@@ -666,9 +681,19 @@ fn split_track_at(p: &mut Project, ti: usize, at: f64) -> Vec<String> {
 }
 
 fn cut_range(p: &mut Project, from: f64, to: f64) -> Result<Applied> {
-    if !(to - from > EPS) || from < 0.0 {
-        bail!("cut_range needs 0 <= from < to (got {from}..{to})");
+    if !(from.is_finite() && to.is_finite() && from >= 0.0 && to - from > EPS) {
+        bail!("cut_range needs finite times with 0 <= from < to (got {from}..{to})");
     }
+    let length = p.duration();
+    // Only the part that overlaps the project is cut. Past its end there is nothing to remove
+    // except markers pinned there, which a range starting past the end still takes out.
+    let to = if length > from + EPS {
+        to.min(length)
+    } else if p.markers.iter().any(|m| m.at >= from) {
+        to
+    } else {
+        bail!("nothing to cut from {from:.3}s to {to:.3}s: the project is {length:.3}s long");
+    };
     let removed = cut_tracks(p, from, to, true);
     Ok(applied(
         format!(
@@ -1668,5 +1693,92 @@ mod tests {
         let ops = parse_ops(r#"{"op":"add_zoom","at":1.0,"duration":2.0}"#).unwrap();
         apply_all(&mut p, &ops).unwrap();
         assert_eq!(p.main().items[0].clip().unwrap().zooms[0].scale, 1.12);
+    }
+
+    #[test]
+    fn values_no_render_can_use_are_refused_and_change_nothing() {
+        let mut p = project();
+        let before = p.clone();
+        for op in [
+            r#"{"op":"add_text","text":"far","start":1e300,"duration":1}"#,
+            r#"{"op":"add_text","text":"early","start":-5,"duration":1}"#,
+            r#"{"op":"patch","item":"clip-1","patch":{"volume":-1}}"#,
+            r#"{"op":"set","path":"/canvas/width","value":100000}"#,
+            r#"{"op":"patch","item":"clip-1","patch":{"speed":0.02}}"#,
+        ] {
+            let ops = parse_ops(op).unwrap();
+            let error = format!("{:#}", apply_all(&mut p, &ops).unwrap_err());
+            assert!(error.contains("at /"), "{op}: {error}");
+            assert_eq!(p, before, "{op}");
+        }
+        // A good op ahead of a bad one is undone with it.
+        let ops = parse_ops(
+            r#"[{"op":"add_marker","at":1,"note":"kept?"},{"op":"add_text","text":"early","start":-5,"duration":1}]"#,
+        )
+        .unwrap();
+        assert!(apply_all(&mut p, &ops).is_err());
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn cut_range_cuts_only_what_the_project_holds() {
+        let mut p = project();
+        let before = p.clone();
+        let length = p.duration();
+        for (from, to) in [
+            (100.0, 200.0),
+            (length, length + 1.0),
+            (3.0, 2.0),
+            (f64::NAN, 1.0),
+            (0.0, f64::INFINITY),
+        ] {
+            let error = format!(
+                "{:#}",
+                apply(&mut p, &Op::CutRange { from, to }).unwrap_err()
+            );
+            assert_eq!(p, before, "{from}..{to}: {error}");
+            if from >= length {
+                assert!(error.contains(&format!("{length:.3}")), "{error}");
+            }
+        }
+        let done = apply(
+            &mut p,
+            &Op::CutRange {
+                from: length - 1.0,
+                to: length + 5.0,
+            },
+        )
+        .unwrap();
+        assert!(done.summary.contains("(1.000s)"), "{}", done.summary);
+        assert!((p.duration() - (length - 1.0)).abs() < EPS);
+        // A note pinned past the end is still there to cut.
+        let mut p = before;
+        let at = length + 3.0;
+        apply(
+            &mut p,
+            &Op::AddMarker {
+                at,
+                note: "late".into(),
+            },
+        )
+        .unwrap();
+        apply(
+            &mut p,
+            &Op::CutRange {
+                from: at - 1.0,
+                to: at + 1.0,
+            },
+        )
+        .unwrap();
+        assert!(p.markers.is_empty());
+    }
+
+    #[test]
+    fn a_misspelled_op_field_is_refused() {
+        let error = format!(
+            "{:#}",
+            parse_ops(r#"{"op":"cut_range","from":1,"to":2,"bogus":true}"#).unwrap_err()
+        );
+        assert!(error.contains("bogus"), "{error}");
     }
 }

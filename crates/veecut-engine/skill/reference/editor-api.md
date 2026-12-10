@@ -38,9 +38,11 @@ Both commands accept `-p` as a slug, project folder or `project.json` path. MCP 
 
 ## The ops
 
+Ops are checked before anything is saved. A misspelled or unknown field, a start before 0, or a value no render can use is refused with the reason, and the whole list changes nothing. A list that leaves the project as it was prints `Nothing changed.` and adds no undo step; an empty list is an error.
+
 ### cut_range
 
-Removes a stretch of the timeline from every track and closes the gap. Use it for explicit time ranges, pauses or visual-only stretches. For spoken words, use `transcript-search` and `cut-phrase` above.
+Removes a stretch of the timeline from every track and closes the gap. Use it for explicit time ranges, pauses or visual-only stretches. For spoken words, use `transcript-search` and `cut-phrase` above. A range that runs past the end cuts up to the end; one that removes nothing is refused and says how long the project is.
 
 ```json
 {"op":"cut_range","from":12.4,"to":14.1}
@@ -242,7 +244,7 @@ Studio fills in these lengths when you pick a kind, capped at the clip's length.
 
 Text fields: `text`, `preset`, `style`, `position`, `anim_in`, `anim_out`.
 
-When you change a clip's `speed`, change its `duration` too, or it will cover a different part of the source. To play a 12 s piece of source at 3x: `{"speed":3,"duration":4}`.
+When you change a clip's `speed`, change its `duration` too, or it will cover a different part of the source. To play a 12 s piece of source at 3x: `{"speed":3,"duration":4}`. Speed must be from 0.05 to 16.
 
 ### set
 
@@ -295,7 +297,7 @@ Look (`/look/...`): `preset` is `natural`, `warm`, `cool`, `black_white`, `teal_
 
 Audio (`/audio/...`): `target_lufs` (default -14, which suits Reels, TikTok, YouTube and Facebook), `true_peak_db` (default -1.0), `duck_db` (how many dB ducked music drops under speech, default 12) and `voice_cleanup` (`true` adds a high-pass and gentle noise reduction on the voice).
 
-Canvas (`/canvas/...`): `width`, `height` (even numbers), `fps` and `background`. To render another shape once, use `veecut render --aspect 9:16` (or `16:9`, `4:5`, `1:1`) instead; text and captions re-place themselves. To change the project itself, set both sides in one array:
+Canvas (`/canvas/...`): `width`, `height` (even numbers from 16 to 8192), `fps` and `background`. To render another shape once, use `veecut render --aspect 9:16` (or `16:9`, `4:5`, `1:1`) instead; text and captions re-place themselves. To change the project itself, set both sides in one array:
 
 ```json
 [{"op":"set","path":"/canvas/width","value":1080},{"op":"set","path":"/canvas/height","value":1350}]

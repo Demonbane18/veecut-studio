@@ -17,6 +17,15 @@ const COMPOSITING_PROJECT_VERSION: u32 = 2;
 pub const PROJECT_VERSION: u32 = 3;
 pub const PROJECT_FILE: &str = "project.json";
 pub(crate) const MAX_MOTION_KEYS: usize = 64;
+/// Largest canvas side in pixels. Every frame is drawn in memory at the canvas size; VeeCut's own
+/// canvases are presets of at most 1920, and the editor's size fields stop at 8192.
+const MAX_CANVAS_SIDE: u32 = 8192;
+/// Clip speeds a render can use. At 0.02 and below the audio mix never finishes; the slowest
+/// speed VeeCut itself sets is the editor's 0.1, the fastest 16.
+const SPEEDS: std::ops::RangeInclusive<f64> = 0.05..=16.0;
+/// Where every timeline ends at the latest: 24 hours in. Far longer than any edit, and far short
+/// of the times ffmpeg cannot parse (an item at 1e300 s reached it as an 18-digit number).
+const MAX_TIMELINE: f64 = 24.0 * 60.0 * 60.0;
 
 /// The kind of video being edited. Each kind has a recipe (pipeline) and a workflow skill.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -1706,6 +1715,8 @@ impl Project {
         }
     }
 
+    /// Reads the project in `path`. A file that is not a project, or holds a value
+    /// [`Project::validate`] refuses, is an error naming the path and the value's JSON pointer.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading project {}", path.display()))?;
@@ -1766,7 +1777,9 @@ impl Project {
 
     /// Reads the version before the full parse, so a file from a newer VeeCut gets the upgrade
     /// message rather than an error about a field or variant this build does not have. The
-    /// parsed version is checked too, for a file whose header could not be read on its own.
+    /// parsed version is checked too, for a file whose header could not be read on its own. Then
+    /// the project is validated before `normalize` reorders anything, so the JSON pointer in the
+    /// error matches the file.
     fn parse(path: &Path, text: &str) -> Result<Self> {
         if let Some(version) = header_version(text) {
             check_version(path, version)?;
@@ -1784,6 +1797,12 @@ impl Project {
             ))
         })?;
         check_version(path, project.version)?;
+        project.validate().map_err(|error| {
+            anyhow::anyhow!(
+                "{} cannot be opened: {error}. Fix that value in the file.",
+                path.display()
+            )
+        })?;
         Ok(project)
     }
 
@@ -1983,70 +2002,120 @@ impl Project {
         self.markers.sort_by(|a, b| a.at.total_cmp(&b.at));
     }
 
-    /// Checks everything an edit can break and explains the first problem in plain words.
+    /// Checks everything an edit can break and every value no render can use, and explains the
+    /// first problem in plain words after the JSON pointer of the bad value, for example
+    /// `at /tracks/0/items/2/speed: ...`. Main-track starts are not checked: `normalize` computes
+    /// them from the durations, so a project passes or fails the same before and after it is
+    /// normalized, and the pointers of a file checked before normalizing match the file.
     pub fn validate(&self) -> Result<()> {
         if !(LEGACY_PROJECT_VERSION..=PROJECT_VERSION).contains(&self.version) {
-            bail!("project version {} is not supported", self.version);
+            bail!(
+                "at /version: project version {} is not supported",
+                self.version
+            );
         }
-        if self.canvas.width < 16
-            || self.canvas.height < 16
-            || self.canvas.width % 2 == 1
-            || self.canvas.height % 2 == 1
-        {
-            bail!("canvas must be at least 16x16 with even width and height");
+        for (side, pixels) in [("width", self.canvas.width), ("height", self.canvas.height)] {
+            if !(16..=MAX_CANVAS_SIDE).contains(&pixels) || pixels % 2 == 1 {
+                bail!(
+                    "at /canvas/{side}: canvas {side} {pixels} must be an even number of pixels from 16 to {MAX_CANVAS_SIDE}"
+                );
+            }
         }
         if !(1.0..=120.0).contains(&self.canvas.fps) {
-            bail!("canvas fps {} must be between 1 and 120", self.canvas.fps);
+            bail!(
+                "at /canvas/fps: canvas fps {} must be between 1 and 120",
+                self.canvas.fps
+            );
+        }
+        // ffmpeg's loudnorm refuses targets outside these, so every render with sound would fail.
+        if !(-70.0..=-5.0).contains(&self.audio.target_lufs) {
+            bail!(
+                "at /audio/target_lufs: loudness target {} LUFS must be from -70 to -5",
+                self.audio.target_lufs
+            );
+        }
+        if !(-9.0..=0.0).contains(&self.audio.true_peak_db) {
+            bail!(
+                "at /audio/true_peak_db: true peak {} dBTP must be from -9 to 0",
+                self.audio.true_peak_db
+            );
         }
         if self.tracks.first().map(|t| t.kind) != Some(TrackKind::Main) {
-            bail!("the first track must be the main track");
+            let at = if self.tracks.is_empty() {
+                "/tracks"
+            } else {
+                "/tracks/0/kind"
+            };
+            bail!("at {at}: the first track must be the main track");
         }
-        if self
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Main)
-            .count()
-            != 1
+        if let Some(ti) = (1..self.tracks.len()).find(|&ti| self.tracks[ti].kind == TrackKind::Main)
         {
-            bail!("a project has exactly one main track");
+            bail!("at /tracks/{ti}/kind: a project has exactly one main track");
         }
         let mut ids = std::collections::HashSet::new();
-        for a in &self.assets {
+        for (n, a) in self.assets.iter().enumerate() {
             if !ids.insert(a.id.as_str()) {
-                bail!("id {:?} is used twice", a.id);
+                bail!("at /assets/{n}/id: id {:?} is used twice", a.id);
             }
         }
         if let Some(id) = self.sources.keys().find(|id| self.asset(id).is_none()) {
-            bail!("sources lists {id:?}, which is not an asset of this project");
+            let mut at = String::from("/sources/");
+            escape_into(&mut at, id);
+            bail!("at {at}: sources lists {id:?}, which is not an asset of this project");
         }
-        for track in &self.tracks {
+        // The main track plays back to back from 0, so its durations add up to where it ends.
+        let mut main_end = 0.0;
+        for (ti, track) in self.tracks.iter().enumerate() {
             if !ids.insert(track.id.as_str()) {
-                bail!("id {:?} is used twice", track.id);
+                bail!("at /tracks/{ti}/id: id {:?} is used twice", track.id);
             }
-            for item in &track.items {
-                if !ids.insert(item.id.as_str()) {
-                    bail!("id {:?} is used twice", item.id);
+            for (ii, item) in track.items.iter().enumerate() {
+                let (at, id) = (format!("/tracks/{ti}/items/{ii}"), &item.id);
+                if !ids.insert(id.as_str()) {
+                    bail!("at {at}/id: id {id:?} is used twice");
                 }
                 if !item.duration.is_finite() || item.duration <= 0.0 {
-                    bail!("item {} must have a finite positive duration", item.id);
+                    bail!(
+                        "at {at}/duration: item {id} has duration {}; it must be a finite number of seconds above 0",
+                        shown(item.duration)
+                    );
                 }
-                if !item.start.is_finite() {
-                    bail!("item {} has an invalid start", item.id);
+                let end = if ti == 0 {
+                    main_end += item.duration;
+                    main_end
+                } else if (0.0..=MAX_TIMELINE).contains(&item.start) {
+                    item.end()
+                } else {
+                    bail!(
+                        "at {at}/start: item {id} starts at {}s; a start must be from 0 to 24 hours ({MAX_TIMELINE}s)",
+                        shown(item.start)
+                    );
+                };
+                if end > MAX_TIMELINE {
+                    bail!(
+                        "at {at}/duration: item {id} ends {}s in, past the 24 hours ({MAX_TIMELINE}s) a timeline can hold",
+                        shown(end)
+                    );
                 }
-                item.validate_compositing(track.kind)?;
-                self.validate_body(track, item)?;
+                item.validate_compositing(track.kind, &at)?;
+                self.validate_body(track, item, &at)?;
             }
         }
-        for marker in &self.markers {
+        // A marker may sit before 0: recipes and the editor pin review notes at -1, off the
+        // timeline.
+        for (n, marker) in self.markers.iter().enumerate() {
+            let at = format!("/markers/{n}");
             if !marker.at.is_finite() {
-                bail!("a marker needs a finite time");
+                bail!("at {at}/at: a marker needs a finite time");
             }
             if let Some(r) = marker.region
                 && (!(0.0..=1.0).contains(&r.x)
                     || !(0.0..=1.0).contains(&r.y)
                     || !(r.w > 0.0 && r.h > 0.0 && r.x + r.w <= 1.0 && r.y + r.h <= 1.0))
             {
-                bail!("a marker region must fit inside the canvas and have a positive size");
+                bail!(
+                    "at {at}/region: a marker region must fit inside the canvas and have a positive size"
+                );
             }
             let mut unique = std::collections::HashSet::new();
             if marker
@@ -2054,41 +2123,58 @@ impl Project {
                 .iter()
                 .any(|id| id.trim().is_empty() || !unique.insert(id))
             {
-                bail!("marker target ids must be nonempty and unique");
+                bail!("at {at}/items: marker target ids must be nonempty and unique");
             }
         }
         Ok(())
     }
 
-    fn validate_body(&self, track: &Track, item: &Item) -> Result<()> {
+    /// Checks an item's own fields; `at` is the item's JSON pointer, which every error starts with.
+    fn validate_body(&self, track: &Track, item: &Item, at: &str) -> Result<()> {
         let id = &item.id;
         match (&item.body, track.kind) {
             (ItemBody::Clip(c), TrackKind::Main | TrackKind::Overlay | TrackKind::Audio) => {
                 let Some(asset) = self.asset(&c.asset) else {
                     bail!(
-                        "clip {id} uses asset {:?}, which the project does not have",
+                        "at {at}/asset: clip {id} uses asset {:?}, which the project does not have",
                         c.asset
                     );
                 };
                 if track.kind == TrackKind::Audio && asset.kind == AssetKind::Image {
-                    bail!("clip {id}: an image cannot go on an audio track");
+                    bail!("at {at}/asset: clip {id}: an image cannot go on an audio track");
                 }
-                if !(c.speed > 0.0 && c.speed <= 16.0) {
+                if !SPEEDS.contains(&c.speed) {
                     bail!(
-                        "clip {id}: speed {} must be above 0 and at most 16",
-                        c.speed
+                        "at {at}/speed: clip {id}: speed {} must be from {} to {}",
+                        shown(c.speed),
+                        SPEEDS.start(),
+                        SPEEDS.end()
                     );
                 }
-                if c.src_in < 0.0 {
-                    bail!("clip {id}: src_in cannot be negative");
+                if !(c.volume >= 0.0 && c.volume.is_finite()) {
+                    bail!(
+                        "at {at}/volume: clip {id}: volume {} must be 0 (silent) or more",
+                        c.volume
+                    );
+                }
+                if !(c.src_in >= 0.0 && c.src_in.is_finite()) {
+                    bail!("at {at}/src_in: clip {id}: src_in cannot be negative");
+                }
+                for (field, fade) in [("fade_in", c.fade_in), ("fade_out", c.fade_out)] {
+                    if !(fade >= 0.0 && fade.is_finite()) {
+                        bail!(
+                            "at {at}/{field}: clip {id}: {field} {} must be 0 or more seconds",
+                            shown(fade)
+                        );
+                    }
                 }
                 if asset.kind != AssetKind::Image && asset.duration > 0.0 {
                     let over = c.src_out(item.duration) - asset.duration;
                     // One frame of slack: probed durations and frame rounding disagree slightly.
                     if over > 1.0 / self.canvas.fps + 1e-6 {
                         bail!(
-                            "clip {id} runs {:.3}s past the end of {} ({:.3}s long)",
-                            over,
+                            "at {at}: clip {id} runs {}s past the end of {} ({:.3}s long)",
+                            shown((over * 1000.0).round() / 1000.0),
                             asset.id,
                             asset.duration
                         );
@@ -2098,42 +2184,52 @@ impl Project {
                     if !(0.0..=1.0).contains(&kb.phase[0])
                         || !(kb.phase[0]..=1.0).contains(&kb.phase[1])
                     {
-                        bail!("clip {id}: Ken Burns phase must satisfy 0 <= start <= end <= 1");
+                        bail!(
+                            "at {at}/ken_burns/phase: clip {id}: Ken Burns phase must satisfy 0 <= start <= end <= 1"
+                        );
                     }
                     if ![kb.from_scale, kb.to_scale]
                         .iter()
                         .all(|s| s.is_finite() && *s > 0.0)
                     {
-                        bail!("clip {id}: Ken Burns scales must be finite and positive");
+                        bail!(
+                            "at {at}/ken_burns: clip {id}: Ken Burns scales must be finite and positive"
+                        );
                     }
                     if ![kb.from_focus, kb.to_focus]
                         .into_iter()
                         .flatten()
                         .all(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y))
                     {
-                        bail!("clip {id}: Ken Burns focus coordinates must be between 0 and 1");
+                        bail!(
+                            "at {at}/ken_burns: clip {id}: Ken Burns focus coordinates must be between 0 and 1"
+                        );
                     }
                 }
-                for z in &c.zooms {
+                for (n, z) in c.zooms.iter().enumerate() {
                     // A negative `at` keeps the phase of a zoom that began before this clip,
                     // for example on a cut-out copied from part of a main-track clip.
-                    if !(z.scale >= 1.0 && z.scale <= 4.0) || z.duration <= 0.0 || !z.at.is_finite()
+                    if !(z.scale >= 1.0 && z.scale <= 4.0)
+                        || !(z.duration > 0.0 && z.duration.is_finite())
+                        || !z.at.is_finite()
                     {
                         bail!(
-                            "clip {id}: zoom at {}s needs scale 1..4 and a positive duration",
-                            z.at
+                            "at {at}/zooms/{n}: clip {id}: zoom at {}s needs scale 1..4 and a positive duration",
+                            shown(z.at)
                         );
                     }
                 }
                 if let Some(f) = c.frame
                     && (f.w <= 0.0 || f.h <= 0.0)
                 {
-                    bail!("clip {id}: frame needs a positive width and height");
+                    bail!("at {at}/frame: clip {id}: frame needs a positive width and height");
                 }
                 if let Some(tr) = &c.transition
                     && !(tr.duration.is_finite() && tr.duration >= 0.0)
                 {
-                    bail!("clip {id}: transition duration must be 0 or more seconds");
+                    bail!(
+                        "at {at}/transition/duration: clip {id}: transition duration must be 0 or more seconds"
+                    );
                 }
                 if let Some(g) = &c.grade {
                     if !(0.0..=1.0).contains(&g.halftone)
@@ -2141,7 +2237,7 @@ impl Project {
                         || !(0.0..=1.0).contains(&g.pixelate)
                     {
                         bail!(
-                            "clip {id}: grade halftone, vignette and pixelate must be between 0 and 1"
+                            "at {at}/grade: clip {id}: grade halftone, vignette and pixelate must be between 0 and 1"
                         );
                     }
                     if let Some(r) = g.recolor
@@ -2149,23 +2245,31 @@ impl Project {
                             .iter()
                             .all(|d| (0.0..=360.0).contains(d))
                     {
-                        bail!("clip {id}: recolor hues must be degrees between 0 and 360");
+                        bail!(
+                            "at {at}/grade/recolor: clip {id}: recolor hues must be degrees between 0 and 360"
+                        );
                     }
                 }
                 if let Some(m) = &c.mask {
                     if track.kind == TrackKind::Audio {
-                        bail!("clip {id}: a mask only works on picture tracks");
+                        bail!("at {at}/mask: clip {id}: a mask only works on picture tracks");
                     }
                     match self.asset(&m.asset) {
                         Some(a) if a.kind != AssetKind::Audio => {}
-                        Some(_) => bail!("clip {id}: mask asset {:?} has no picture", m.asset),
-                        None => bail!("clip {id}: mask asset {:?} is not in the project", m.asset),
+                        Some(_) => bail!(
+                            "at {at}/mask/asset: clip {id}: mask asset {:?} has no picture",
+                            m.asset
+                        ),
+                        None => bail!(
+                            "at {at}/mask/asset: clip {id}: mask asset {:?} is not in the project",
+                            m.asset
+                        ),
                     }
                     if !(m.offset.is_finite() && m.offset >= 0.0)
                         || !(0.0..=0.05).contains(&m.outline)
                     {
                         bail!(
-                            "clip {id}: mask offset must be 0 or more and outline between 0 and 0.05"
+                            "at {at}/mask: clip {id}: mask offset must be 0 or more and outline between 0 and 0.05"
                         );
                     }
                 }
@@ -2173,58 +2277,74 @@ impl Project {
             }
             (ItemBody::Text(t), TrackKind::Text | TrackKind::Overlay) => {
                 if t.text.trim().is_empty() {
-                    bail!("text {id} is empty");
+                    bail!("at {at}/text: text {id} is empty");
                 }
                 if t.style
                     .tracking
                     .is_some_and(|tracking| !tracking.is_finite())
                 {
-                    bail!("text {id}: tracking must be finite");
+                    bail!("at {at}/style/tracking: text {id}: tracking must be finite");
                 }
                 if t.style
                     .weight
                     .is_some_and(|weight| !(1..=1000).contains(&weight))
                 {
-                    bail!("text {id}: font weight must be between 1 and 1000");
+                    bail!(
+                        "at {at}/style/weight: text {id}: font weight must be between 1 and 1000"
+                    );
                 }
                 Ok(())
             }
             (ItemBody::Shape(shape), TrackKind::Overlay) => {
-                validate_frame(id, shape.frame)?;
+                validate_frame(at, id, shape.frame)?;
                 if !shape.radius.is_finite() || shape.radius < 0.0 {
-                    bail!("shape {id}: radius must be finite and nonnegative");
+                    bail!("at {at}/radius: shape {id}: radius must be finite and nonnegative");
                 }
                 if let Some(stroke) = shape.stroke
                     && (!stroke.width.is_finite() || stroke.width < 0.0)
                 {
-                    bail!("shape {id}: stroke width must be finite and nonnegative");
+                    bail!(
+                        "at {at}/stroke/width: shape {id}: stroke width must be finite and nonnegative"
+                    );
                 }
                 if let Some(Fill::Gradient { angle, .. }) = shape.fill
                     && !angle.is_finite()
                 {
-                    bail!("shape {id}: gradient angle must be finite");
+                    bail!("at {at}/fill/gradient/angle: shape {id}: gradient angle must be finite");
                 }
                 Ok(())
             }
-            (ItemBody::Adjust(adjust), TrackKind::Overlay) => validate_frame(id, adjust.frame),
+            (ItemBody::Adjust(adjust), TrackKind::Overlay) => validate_frame(at, id, adjust.frame),
             (ItemBody::Caption(c), TrackKind::Captions) => {
                 if c.words.is_empty() {
-                    bail!("caption {id} has no words");
+                    bail!("at {at}/words: caption {id} has no words");
                 }
                 Ok(())
             }
-            (_, kind) => bail!("item {id} cannot go on a {kind:?} track"),
+            (_, kind) => bail!("at {at}: item {id} cannot go on a {kind:?} track"),
         }
     }
 }
 
-fn validate_frame(id: &str, frame: Option<Rect>) -> Result<()> {
+fn validate_frame(at: &str, id: &str, frame: Option<Rect>) -> Result<()> {
     if let Some(f) = frame
         && (![f.x, f.y, f.w, f.h].into_iter().all(f32::is_finite) || f.w <= 0.0 || f.h <= 0.0)
     {
-        bail!("item {id}: frame must be finite and have a positive width and height");
+        bail!(
+            "at {at}/frame: item {id}: frame must be finite and have a positive width and height"
+        );
     }
     Ok(())
+}
+
+/// Seconds or another number in an error: as written up to a billion, in e-notation past it, so
+/// a hand-typed 1e300 stays short.
+fn shown(value: f64) -> String {
+    if value.abs() < 1e9 {
+        value.to_string()
+    } else {
+        format!("{value:e}")
+    }
 }
 
 /// The `version` field read on its own, so a newer project's other changes cannot hide it.
@@ -2390,72 +2510,81 @@ fn ignored(file: &mut serde_json::Value, pointer: &str) -> bool {
 }
 
 impl Item {
-    fn validate_compositing(&self, track: TrackKind) -> Result<()> {
+    /// Checks motion, effects and blend; `at` is the item's JSON pointer, which every error
+    /// starts with.
+    fn validate_compositing(&self, track: TrackKind, at: &str) -> Result<()> {
         let id = &self.id;
         if (track == TrackKind::Audio || matches!(self.body, ItemBody::Caption(_)))
             && self.has_compositing()
         {
-            bail!("item {id}: captions and audio cannot use motion, effects or blend");
+            bail!("at {at}: item {id}: captions and audio cannot use motion, effects or blend");
         }
         // Only fields the compositor draws are accepted: Overlay items take all three, Text-track
         // items take motion, Main-track clips keep their own zoom, Ken Burns and grade instead.
         if track == TrackKind::Main && self.has_compositing() {
             bail!(
-                "item {id}: main-track clips cannot use motion, effects or blend; put the layer on an overlay track"
+                "at {at}: item {id}: main-track clips cannot use motion, effects or blend; put the layer on an overlay track"
             );
         }
         if track == TrackKind::Text && (!self.effects.is_empty() || self.blend != Blend::Normal) {
             bail!(
-                "item {id}: text-track items can use motion only; put effects and blend on an overlay track"
+                "at {at}: item {id}: text-track items can use motion only; put effects and blend on an overlay track"
             );
         }
         let mega = matches!(&self.body, ItemBody::Text(text) if text.preset == TextPreset::Mega);
         if (mega || matches!(self.body, ItemBody::Adjust(_))) && self.blend != Blend::Normal {
-            bail!("item {id}: adjustment layers and Mega text draw with the normal blend only");
+            bail!(
+                "at {at}/blend: item {id}: adjustment layers and Mega text draw with the normal blend only"
+            );
         }
         if mega && !self.effects.is_empty() {
-            bail!("item {id}: Mega text can use motion only");
+            bail!("at {at}/effects: item {id}: Mega text can use motion only");
         }
         if let Some(motion) = &self.motion {
             if motion.keys.len() > MAX_MOTION_KEYS {
-                bail!("item {id}: motion can have at most {MAX_MOTION_KEYS} keys");
+                bail!(
+                    "at {at}/motion/keys: item {id}: motion can have at most {MAX_MOTION_KEYS} keys"
+                );
             }
             if !motion.origin.x.is_finite() || !motion.origin.y.is_finite() {
-                bail!("item {id}: motion pivot must be finite");
+                bail!("at {at}/motion/origin: item {id}: motion pivot must be finite");
             }
             let mut previous = f64::NEG_INFINITY;
-            for key in &motion.keys {
+            for (n, key) in motion.keys.iter().enumerate() {
+                let at = format!("{at}/motion/keys/{n}");
                 let t = key.time(self.duration);
                 if !t.is_finite() || t <= previous {
-                    bail!("item {id}: motion key times must be finite and strictly increasing");
+                    bail!(
+                        "at {at}/t: item {id}: motion key times must be finite and strictly increasing"
+                    );
                 }
                 if ![key.x, key.y, key.rotate].into_iter().all(f32::is_finite) {
-                    bail!("item {id}: motion position and rotation must be finite");
+                    bail!("at {at}: item {id}: motion position and rotation must be finite");
                 }
                 if ![key.scale, key.scale_x]
                     .into_iter()
                     .all(|s| s.is_finite() && s > 0.0)
                 {
-                    bail!("item {id}: motion scales must be finite and positive");
+                    bail!("at {at}: item {id}: motion scales must be finite and positive");
                 }
                 if ![key.opacity, key.reveal]
                     .into_iter()
                     .all(|a| (0.0..=1.0).contains(&a))
                 {
-                    bail!("item {id}: motion opacity and reveal must be between 0 and 1");
+                    bail!("at {at}: item {id}: motion opacity and reveal must be between 0 and 1");
                 }
                 previous = t;
             }
         }
         if self.effects.len() > 8 {
-            bail!("item {id}: at most 8 effects are allowed");
+            bail!("at {at}/effects: item {id}: at most 8 effects are allowed");
         }
-        if self.effects.iter().any(|fx| {
+        if let Some(n) = self.effects.iter().position(|fx| {
             ![fx.amount, fx.size, fx.speed]
                 .into_iter()
                 .all(f32::is_finite)
         }) {
-            bail!("item {id}: effect controls must be finite");
+            bail!("at {at}/effects/{n}: item {id}: effect controls must be finite");
         }
         Ok(())
     }
@@ -2610,6 +2739,37 @@ mod tests {
             "the project schema no longer matches {}. Decide whether `save_version` needs a higher version for the change, then accept the schema with `VEECUT_BLESS=1 cargo test -p veecut-engine project_schema`",
             path.display()
         );
+    }
+
+    #[test]
+    fn loading_and_saving_keeps_every_digit_of_a_number() {
+        // Times that come out of arithmetic need up to 17 digits. A parser that is one unit off
+        // in the last place saves them back as other numbers, so an edit that changes nothing
+        // would rewrite the file and add an undo step.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PROJECT_FILE);
+        let mut project = Project::new("t", VideoKind::Explainer, Canvas::landscape());
+        // In time order, the way a loaded project keeps its markers.
+        for at in [
+            0.20000000000000107,
+            0.1 + 0.2,
+            0.9199999999999999,
+            1.1600000000000001,
+        ] {
+            project.markers.push(Marker {
+                at,
+                note: "n".into(),
+                done: false,
+                region: None,
+                items: Vec::new(),
+            });
+        }
+        project.save(&path).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        let loaded = Project::load(&path).unwrap();
+        assert_eq!(loaded, project);
+        loaded.save(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
     }
 
     #[test]
@@ -2840,5 +3000,184 @@ mod tests {
         assert_eq!(p.faces["a"], vec![face]);
         let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back, p);
+    }
+
+    /// A project like the ones the recipes write: main clips at the editor's slowest speed and
+    /// the tutorial recipe's fastest, a hook, a caption page, a punch-in, a ducked music bed with
+    /// fades, and a review note pinned off the timeline at -1.
+    fn recipe_project() -> Project {
+        let mut p = Project::new("sample", VideoKind::TalkingHeadShort, Canvas::vertical());
+        p.assets.push(asset("a", 28.0));
+        p.assets.push(Asset {
+            kind: AssetKind::Audio,
+            role: AssetRole::Music,
+            ..asset("m", 60.0)
+        });
+        let ops: Vec<crate::ops::Op> = serde_json::from_value(serde_json::json!([
+            {"op": "add_clip", "asset": "a", "duration": 1.0},
+            {"op": "add_clip", "asset": "a", "src_in": 10.0, "duration": 2.0},
+            {"op": "add_clip", "asset": "a", "src_in": 26.0, "duration": 1.0},
+            {"op": "patch", "item": "clip-2", "patch": {"speed": 8.0}},
+            {"op": "patch", "item": "clip-3", "patch": {"speed": 0.1, "duration": 10.0}},
+            {"op": "add_text", "text": "Watch this", "start": 0.0, "duration": 2.0, "preset": "hook"},
+            {"op": "add_item", "track": "captions", "item": {"id": "cap-1", "start": 0.0,
+                "duration": 1.0, "type": "caption", "words": [{"text": "Hello", "start": 0.0, "end": 0.4}]}},
+            {"op": "add_zoom", "at": 0.5, "duration": 0.5},
+            {"op": "add_clip", "asset": "m", "track": "music", "start": 0.0, "duration": 13.0,
+                "volume": 0.28, "duck": true},
+            {"op": "patch", "item": "clip-4", "patch": {"fade_in": 1.5, "fade_out": 1.5}},
+            {"op": "add_marker", "at": -1.0, "note": "Auto-edit review: Caption hidden at 2.0 s."},
+        ]))
+        .unwrap();
+        crate::ops::apply_all(&mut p, &ops).unwrap();
+        p
+    }
+
+    #[test]
+    fn projects_the_recipes_write_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PROJECT_FILE);
+        let project = recipe_project();
+        project.save(&path).unwrap();
+        assert_eq!(Project::load(&path).unwrap(), project);
+    }
+
+    #[test]
+    fn loading_refuses_values_no_render_can_use() {
+        use serde_json::{Value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PROJECT_FILE);
+        let saved = serde_json::to_value(recipe_project()).unwrap();
+        let load = |change: &dyn Fn(&mut Value)| {
+            let mut json = saved.clone();
+            change(&mut json);
+            std::fs::write(&path, json.to_string()).unwrap();
+            Project::load(&path)
+        };
+        let refused = |change: &dyn Fn(&mut Value), pointer: &str| {
+            let error = format!("{:#}", load(change).unwrap_err());
+            assert!(
+                error.contains(&path.display().to_string()) && error.contains(pointer),
+                "{pointer}: {error}"
+            );
+        };
+        // (value, just inside, just outside, the pointer the refusal names)
+        let bounds = [
+            ("/canvas/width", json!(8192), json!(8194), "/canvas/width"),
+            ("/canvas/width", json!(16), json!(0), "/canvas/width"),
+            ("/canvas/height", json!(8192), json!(8194), "/canvas/height"),
+            (
+                "/tracks/0/items/0/speed",
+                json!(0.05),
+                json!(0.049),
+                "/tracks/0/items/0/speed",
+            ),
+            (
+                "/tracks/0/items/0/speed",
+                json!(16.0),
+                json!(16.01),
+                "/tracks/0/items/0/speed",
+            ),
+            (
+                "/tracks/4/items/0/volume",
+                json!(0.0),
+                json!(-0.01),
+                "/tracks/4/items/0/volume",
+            ),
+            (
+                "/tracks/4/items/0/fade_in",
+                json!(0.0),
+                json!(-0.01),
+                "/tracks/4/items/0/fade_in",
+            ),
+            (
+                "/tracks/2/items/0/start",
+                json!(0.0),
+                json!(-0.001),
+                "/tracks/2/items/0/start",
+            ),
+            (
+                "/tracks/2/items/0/start",
+                json!(86398.0),
+                json!(86400.5),
+                "/tracks/2/items/0/start",
+            ),
+            (
+                "/tracks/2/items/0/start",
+                json!(86398.0),
+                json!(86398.001),
+                "/tracks/2/items/0/duration",
+            ),
+            (
+                "/tracks/2/items/0/duration",
+                json!(0.001),
+                json!(0.0),
+                "/tracks/2/items/0/duration",
+            ),
+            (
+                "/tracks/0/items/0/duration",
+                json!(0.5),
+                json!(-0.5),
+                "/tracks/0/items/0/duration",
+            ),
+            (
+                "/audio/target_lufs",
+                json!(-70.0),
+                json!(-70.5),
+                "/audio/target_lufs",
+            ),
+            (
+                "/audio/target_lufs",
+                json!(-5.0),
+                json!(-4.5),
+                "/audio/target_lufs",
+            ),
+            (
+                "/audio/true_peak_db",
+                json!(-9.0),
+                json!(-9.5),
+                "/audio/true_peak_db",
+            ),
+            (
+                "/audio/true_peak_db",
+                json!(0.0),
+                json!(0.5),
+                "/audio/true_peak_db",
+            ),
+        ];
+        for (at, inside, outside, pointer) in bounds {
+            let loaded = load(&|json| *json.pointer_mut(at).unwrap() = inside.clone())
+                .unwrap_or_else(|error| panic!("{at} = {inside}: {error:#}"));
+            loaded.validate().unwrap();
+            refused(
+                &|json| *json.pointer_mut(at).unwrap() = outside.clone(),
+                pointer,
+            );
+        }
+        // The main track runs back to back, so its durations add up to its end.
+        let main_ends_at = |end: f64| {
+            move |json: &mut Value| {
+                json["assets"][0]["duration"] = json!(1e6);
+                json["tracks"][0]["items"][2]["duration"] = json!(end - 3.0);
+            }
+        };
+        load(&main_ends_at(86400.0)).unwrap();
+        refused(&main_ends_at(86400.001), "/tracks/0/items/2/duration");
+        refused(
+            &|json| json["tracks"].as_array_mut().unwrap().swap(0, 1),
+            "/tracks/0/kind",
+        );
+        // Pointers follow the file, not the order loading sorts items into.
+        refused(
+            &|json| {
+                let items = json["tracks"][2]["items"].as_array_mut().unwrap();
+                let mut late = items[0].clone();
+                late["id"] = json!("late");
+                late["start"] = json!(5.0);
+                items.insert(0, late);
+                items[1]["start"] = json!(-1.0);
+            },
+            "/tracks/2/items/1/start",
+        );
     }
 }

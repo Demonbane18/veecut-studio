@@ -88,6 +88,8 @@ fn promo_spans(grid: &[f64], spb: f64, n: usize, total: f64) -> Vec<(f64, f64)> 
                 .copied()
                 .unwrap_or(i as f64 * 8.0 * spb)
                 .min(total - 0.5 * (n - i) as f64)
+                // Music shorter than half a second per line would put a line before the start.
+                .max(0.0)
         })
         .collect();
     (0..n)

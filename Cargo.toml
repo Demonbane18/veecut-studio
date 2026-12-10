@@ -12,7 +12,9 @@ rust-version = "1.95"
 [workspace.dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip: a project file must load to the numbers it was saved from, so loading and
+# saving a project without changing it writes the same bytes.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 schemars = "1"
 toml = "1"
 

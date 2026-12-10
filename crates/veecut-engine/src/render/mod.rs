@@ -641,8 +641,8 @@ mod smoke {
     use super::*;
     use crate::media;
     use crate::project::{
-        Asset, AssetKind, AssetRole, Clip, Item, ItemBody, LookPreset, Rect, Transition,
-        TransitionKind, VideoKind, Zoom,
+        Asset, AssetKind, AssetRole, Caption, Clip, Item, ItemBody, Look, LookPreset, Rect,
+        TrackKind, Transition, TransitionKind, VideoKind, Word, Zoom,
     };
     use std::path::PathBuf;
 
@@ -791,6 +791,121 @@ mod smoke {
         assert_eq!((cold.width(), cold.height()), (540, 960));
         assert_eq!((warm.width(), warm.height()), (540, 960));
         println!("render_frame 540px cold {cold_ms:.0} ms, warm {warm_ms:.0} ms");
+    }
+
+    /// Compose cost per frame on a generated still, one feature at a time; no ffmpeg. Prints
+    /// milliseconds per frame and a hash of every composed frame, so a speed change that moves
+    /// a pixel shows up. `cargo test -p veecut-engine --no-default-features --release -j 4 --
+    /// --ignored compose_bench --nocapture`
+    #[test]
+    #[ignore = "benchmark"]
+    fn compose_bench() {
+        use std::hash::{DefaultHasher, Hasher};
+        const FRAMES: usize = 60;
+        let dir = tempfile::tempdir().unwrap();
+        let still = dir.path().join("still.png");
+        // A gradient with noise, so curves and resizing see varied pixels.
+        image::RgbaImage::from_fn(3840, 2160, |x, y| {
+            let n = (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)) % 48;
+            image::Rgba([(x / 16 + n) as u8, (y / 9 + n) as u8, (n * 4) as u8, 255])
+        })
+        .save(&still)
+        .unwrap();
+        fn look(preset: LookPreset, contrast: f32, vignette: f32) -> Look {
+            Look {
+                preset,
+                contrast,
+                vignette,
+                ..Look::default()
+            }
+        }
+        type Add = fn(&mut Project);
+        let features: [(&str, Add); 6] = [
+            ("bare", |_| {}),
+            ("vignette look", |p| {
+                p.look = look(LookPreset::Warm, 0.1, 0.25);
+            }),
+            ("per-channel look", |p| {
+                p.look = look(LookPreset::Warm, 0.1, 0.0);
+            }),
+            ("mixing look", |p| {
+                p.look = look(LookPreset::TealOrange, 0.0, 0.0)
+            }),
+            ("captions", |p| {
+                let track = p
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.kind == TrackKind::Captions)
+                    .unwrap();
+                for page in 0..(FRAMES / 15 + 1) {
+                    let words = ["Every", "word", "counts"]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| Word {
+                            text: (*s).into(),
+                            start: i as f64 * 0.15,
+                            end: (i + 1) as f64 * 0.15,
+                            emphasis: i == 2,
+                        })
+                        .collect();
+                    track.items.push(Item::new(
+                        format!("cap-{page}"),
+                        page as f64 * 0.5,
+                        0.5,
+                        ItemBody::Caption(Caption { words }),
+                    ));
+                }
+            }),
+            ("zoom", |p| {
+                p.main_mut().items[0].clip_mut().unwrap().zooms.push(Zoom {
+                    at: 0.5,
+                    duration: 1.0,
+                    scale: 1.1,
+                    focus: None,
+                    ease: 0.2,
+                });
+            }),
+        ];
+        for (w, h) in [(1920, 1080), (3840, 2160)] {
+            for (name, add) in &features {
+                let mut p = Project::new("bench", VideoKind::default(), Canvas::new(w, h));
+                p.canvas.fps = 30.0;
+                p.assets.push(Asset {
+                    id: "still".into(),
+                    path: still.clone(),
+                    kind: AssetKind::Image,
+                    role: AssetRole::Broll,
+                    duration: 0.0,
+                    width: 3840,
+                    height: 2160,
+                    fps: 0.0,
+                    has_audio: false,
+                });
+                let len = (FRAMES + 2) as f64 / 30.0;
+                p.main_mut().items.push(Item::new(
+                    "still",
+                    0.0,
+                    len,
+                    ItemBody::Clip(Clip::new("still", 0.0)),
+                ));
+                add(&mut p);
+                let mut stream = FrameStream::new(&p, dir.path(), 0.0, w, h).unwrap();
+                stream.next().unwrap().unwrap(); // decodes the still
+                let mut hash = DefaultHasher::new();
+                let mut spent = Duration::ZERO;
+                for _ in 0..FRAMES {
+                    let t0 = Instant::now();
+                    let (_, frame) = stream.next().unwrap().unwrap();
+                    spent += t0.elapsed();
+                    hash.write(frame.data());
+                }
+                println!(
+                    "compose_bench {w}x{h} {name:<16} {:8.2} ms/frame  hash {:016x}",
+                    spent.as_secs_f64() * 1000.0 / FRAMES as f64,
+                    hash.finish()
+                );
+            }
+        }
     }
 
     fn generate(src: &Path, music: &Path) -> Result<()> {

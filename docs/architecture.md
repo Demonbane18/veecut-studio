@@ -590,7 +590,9 @@ The editor, the CLI and agents write the same files, so every save follows these
   then redo is cleared and history pruned to 50. A failed write removes the snapshot it staged,
   so the project and both stacks are as before. Undo and redo restore the newest snapshot that
   parses and skip damaged ones. A symlinked or read-only `project.json` is refused by save,
-  edit, undo and redo alike.
+  edit, undo and redo alike, and so is one from a newer VeeCut or with a key this build does not
+  know: an undo there would put an old snapshot over the newer build's work and leave that work
+  in a redo step this build cannot read. A damaged `project.json` is still replaced by undo.
 - **Lists before files.** Removing a note or a skill saves the list first and deletes the files
   after. Changes to `skills.lock.json` hold `.veecut/skills.lock`. The lock carries a `version`;
   one from a newer VeeCut can still be read for listing and is never rewritten.

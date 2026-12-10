@@ -725,11 +725,21 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 /// version to `to`. The snapshot moves back with one rename, so a failure leaves the project and
 /// both stacks as they were. Snapshots that cannot be opened (not a project, or holding a value
 /// `Project::validate` refuses) are skipped and kept, so a damaged one cannot hide the older ones;
-/// the error names them when nothing readable is left.
+/// the error names them when nothing readable is left. Like a save, it refuses to replace a
+/// project from a newer VeeCut or one with a key this build does not know; a damaged project.json
+/// is replaced, since undo is how it is recovered.
 fn step(project_dir: &Path, from: &Path, to: &Path, what: &str) -> Result<Project> {
     let file = project_dir.join(PROJECT_FILE);
     refuse_link(&file)?;
     fsutil::ensure_writable(&file)?;
+    let current = read_project(&file)?;
+    if let Some(text) = current
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        && let Some(field) = Project::dropped_on_save(&file, text)?
+    {
+        return Err(ReadOnly { path: file, field }.into());
+    }
     let mut damaged = Vec::new();
     let mut found = None;
     for snapshot in snapshots(from)?.into_iter().rev() {
@@ -756,8 +766,8 @@ fn step(project_dir: &Path, from: &Path, to: &Path, what: &str) -> Result<Projec
             damaged.join("; ")
         );
     };
-    let pushed = match read_project(&file)? {
-        Some(current) => Some(add_snapshot(to, &current, &file)?),
+    let pushed = match &current {
+        Some(current) => Some(add_snapshot(to, current, &file)?),
         None => None,
     };
     if let Err(error) = fs::rename(&snapshot, &file) {
@@ -970,6 +980,46 @@ mod tests {
         assert_eq!(ws.next_draft_path("talk"), ws.outbox().join("talk-v1.mp4"));
         fs::write(ws.outbox().join("talk-v3.mp4"), "").unwrap();
         assert_eq!(ws.next_draft_path("talk"), ws.outbox().join("talk-v4.mp4"));
+    }
+
+    #[test]
+    fn undo_and_redo_never_replace_a_project_this_build_may_not_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let (dir, mut project) = ws
+            .create_project("Old", VideoKind::Podcast, Canvas::landscape())
+            .unwrap();
+        project.name = "two".into();
+        ws.save_project(&dir, &project).unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let steps = || snapshots(&dir.join(".history")).unwrap().len();
+        let before = steps();
+        // A newer VeeCut saved over it; an undo here would put an old snapshot over its work and
+        // leave that work where this build's redo cannot reach it.
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let version = json["version"].clone();
+        json["version"] = 99.into();
+        let newer = serde_json::to_vec_pretty(&json).unwrap();
+        fs::write(&file, &newer).unwrap();
+        let error = format!("{:#}", ws.undo(&dir).unwrap_err());
+        assert!(error.contains("newer VeeCut"), "{error}");
+        assert_eq!(fs::read(&file).unwrap(), newer);
+        assert_eq!(steps(), before);
+        // A key this build does not know is refused the same way, by undo and by redo.
+        json["version"] = version;
+        json["from_a_newer_build"] = "kept".into();
+        let unknown = serde_json::to_vec_pretty(&json).unwrap();
+        fs::write(&file, &unknown).unwrap();
+        for refused in [ws.undo(&dir), ws.redo(&dir)] {
+            let error = refused.unwrap_err();
+            assert!(error.downcast_ref::<ReadOnly>().is_some(), "{error:#}");
+        }
+        assert_eq!(fs::read(&file).unwrap(), unknown);
+        assert_eq!(steps(), before);
+        // A damaged project.json is still what undo recovers.
+        fs::write(&file, "{ not a project").unwrap();
+        assert_eq!(ws.undo(&dir).unwrap().name, "Old");
     }
 
     #[test]

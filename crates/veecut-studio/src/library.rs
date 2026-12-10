@@ -9,7 +9,10 @@ impl Studio {
     pub(super) fn left_panel(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("library")
             .exact_size(
-                if self.tab == Tab::Media && self.media_tab == MediaTab::Generate {
+                if self.tab == Tab::Media
+                    && self.media_tab == MediaTab::Generate
+                    && ui.ctx().content_rect().width() >= 1100.0
+                {
                     320.0
                 } else {
                     MEDIA_WIDTH

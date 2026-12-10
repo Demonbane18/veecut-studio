@@ -156,6 +156,7 @@ pub(crate) fn default_model(media: Media) -> &'static str {
 }
 
 pub(crate) fn credits(value: f64) -> String {
+    let value = if value == 0.0 { 0.0 } else { value };
     let number = format!("{value:.2}");
     let number = number.trim_end_matches('0').trim_end_matches('.');
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
@@ -470,7 +471,6 @@ impl GeneratePanel {
 
     fn connection(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         let mut action = None;
-        ui.heading("Generate");
         if self.checking {
             ui.horizontal(|ui| {
                 ui.spinner();
@@ -550,26 +550,34 @@ impl GeneratePanel {
                             self.sign_out = false;
                         }
                     });
-                } else if ui
-                    .add_enabled(!self.busy(), egui::Button::new("Sign out"))
-                    .clicked()
-                {
-                    self.sign_out = true;
                 }
             }
             Some(Readiness::CheckFailed(error)) => {
                 ui.colored_label(theme::WARN, error);
             }
         }
-        if ui
-            .add_enabled(
-                !self.busy() && !self.checking,
-                egui::Button::new("Check again"),
-            )
-            .clicked()
-        {
-            action = Some(Action::Check);
-        }
+        ui.horizontal_wrapped(|ui| {
+            if matches!(self.readiness, Some(Readiness::Ready { .. }))
+                && !self.sign_out
+                && ui
+                    .add_enabled(
+                        !self.busy() && !self.checking,
+                        egui::Button::new("Sign out"),
+                    )
+                    .clicked()
+            {
+                self.sign_out = true;
+            }
+            if ui
+                .add_enabled(
+                    !self.busy() && !self.checking,
+                    egui::Button::new("Check again"),
+                )
+                .clicked()
+            {
+                action = Some(Action::Check);
+            }
+        });
         action
     }
 }
@@ -597,6 +605,7 @@ mod tests {
         assert_eq!(credits(4061.35), "4,061.35");
         assert_eq!(credits(15.0), "15");
         assert_eq!(credits(0.75), "0.75");
+        assert_eq!(credits(-0.0), "0");
         let limits = Limits {
             per_job: 40.0,
             per_day: 200.0,

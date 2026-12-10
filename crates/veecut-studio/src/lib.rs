@@ -54,7 +54,7 @@ pub struct StudioOptions {
 pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
     let size = capture::window_size()?;
     let app = app::Studio::new(opts)?;
-    // macOS otherwise shortens a requested capture to the space above the Dock.
+    // Capture geometry is explicit; AppKit can constrain the initial window to its work area.
     let exact_capture = cfg!(target_os = "macos")
         && (std::env::var_os("VEECUT_STUDIO_SHOTS").is_some()
             || std::env::var_os("VEECUT_STUDIO_FLOW").is_some());
@@ -62,6 +62,7 @@ pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("VeeCut Studio")
             .with_inner_size(size)
+            .with_decorations(!exact_capture)
             .with_clamp_size_to_monitor_size(!exact_capture)
             .with_min_inner_size([960.0, 640.0]),
         ..Default::default()

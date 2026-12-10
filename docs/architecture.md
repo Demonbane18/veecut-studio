@@ -364,7 +364,7 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // [studio] guide = false hides Studio's guide (Config.studio.guide, default true).
 pub fn load_dotenv(root: &Path); // sets variables from <root>/.env that are not already set
 // agent/
-pub enum AgentKind { OpenCode, Claude, Codex, Antigravity, Gemini }
+pub enum AgentKind { OpenCode, Claude, Codex, Antigravity, Gemini, OhMyPi, Acp }
 pub enum Readiness { Ready, NotInstalled, SignedOut, CheckFailed, Unverified }
 pub struct AgentStatus { pub kind: AgentKind, pub readiness: Readiness, pub detail: String, pub fix: Option<String>, pub command_override: bool }
 pub fn detect() -> Vec<AgentStatus>; // bounded, read-only sign-in/config probes
@@ -373,7 +373,7 @@ pub enum Outcome { Finished(std::process::ExitStatus), Stopped }
 pub enum FailureKind { NotInstalled, SignedOut, Limit, ModelUnavailable }
 pub struct Unavailable { pub agent: AgentKind, pub kind: FailureKind, pub message: String } // travels inside anyhow::Error; downcast_ref::<Unavailable>()
 pub struct Selection { pub model: Option<String>, pub effort: Option<String> }
-pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub free_plan_quota: bool, pub turns: Option<u64> }
+pub struct Usage { pub input_tokens: u64, pub output_tokens: u64, pub cached_tokens: u64, pub first_request_input_tokens: Option<u64>, pub cost_usd: Option<f64>, pub free_plan_quota: bool, pub turns: Option<u64>, pub context_tokens: Option<u64>, pub context_capacity: Option<u64> }
 pub enum StepKind { Command, Edit, Frame, Read, Render, Search, Tool, Error }
 pub enum PlanState { Pending, InProgress, Done, Cancelled }
 pub struct PlanItem { pub text: String, pub state: PlanState }
@@ -429,11 +429,13 @@ PNG path, not the image bytes.
 Tool discovery and the agent's PATH prepend the executable's directory only for `veecut`
 and `veecut-studio` product binaries. Evaluator and test binaries leave the usual search
 order intact, so a neighbouring stale `target/debug/veecut` does not shadow the installed CLI.
-Codex, OpenCode, Claude and Antigravity structured output separates answers, tool logs and
+Codex, OpenCode, Claude, Antigravity and ACP structured output separates answers, tool logs and
 usage. It also reports tool activity and checklist updates when emitted by the CLI.
-Antigravity streams answer fragments verbatim and reads token totals from the final result.
-Plain-output drivers and custom commands do not produce steps or plans. A running step
-has no `end` or `ok` value. Studio keeps the last 140 step rows, with duration when known.
+Antigravity and ACP agents stream answer fragments verbatim; Antigravity reads token totals
+from the final result. Plain-output drivers and custom commands do not produce steps or plans.
+A running step has no `end` or `ok` value. Studio keeps the last 140 step rows, with duration
+when known. `context_tokens` and `context_capacity` are how full the agent's context window is,
+as ACP's `usage_update` reports it; they are not added to the billed token counts.
 Input tokens exclude cached tokens; `Usage::total_tokens` adds input, output and cached once.
 `first_request_input_tokens` is the first model request's input, including cache reads and
 writes once, not the run's cumulative input or total. It is `None` when unreported and
@@ -496,6 +498,33 @@ to the allowed tools. The picker labels its roughly fivefold token cost. Antigra
 `--effort` for a per-run override or uses the model's suffix. Gemini CLI has no effort flag.
 Custom model IDs remain accepted.
 
+#### ACP agents (`protocol/acp.rs`)
+
+oh-my-pi (`omp acp`) and one agent named in `[agent] acp = [...]` speak the
+[Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/overview.md) version 1 over
+stdio. VeeCut sends `initialize` with no client capabilities (no file system or terminal, so the
+agent uses its own tools), then `session/new` with the workspace as `cwd` and VeeCut's MCP
+server (`veecut mcp`), then the prompt as `session/prompt`. Only ACP drivers keep the agent's
+stdin open; a bounded writer sends VeeCut's requests and replies, and Stop sends
+`session/cancel` before it closes stdin and ends the process group. `authenticate` is sent
+only for a method that uses credentials already saved (omp's `agent`, or `cached_token`); an
+interactive sign-in is never started.
+
+Permission requests are answered by one rule that mirrors Claude's allowed tools: `allow_once`
+for VeeCut's MCP tools, a shell command that runs `veecut` alone, and reading a file;
+`reject_once` (or `cancelled` when it is not offered) for everything else, and never an
+"always" option. A refusal is a failed step and the run's error, ahead of any error the agent
+reports after it. The rule reads the agent's own description of the call, so it is not a
+sandbox. omp 18.8.3 asks only for `bash`, `edit`, `delete` and `move`; its MCP device writes and
+its `eval` cells run without asking, under omp's own settings. omp's tool calls carry no tool
+name: a device write shows as kind `execute` with the path `xd://mcp__veecut_<tool>`, which
+VeeCut reads as that VeeCut tool.
+
+A JSON-RPC error is typed by its code and data alone: -32000 is "signed out", and limit and
+model errors come from tags in `data`, never from the message. Stop reasons other than
+`end_turn` fail the run in plain words. `[agent] omp = [...]` replaces the default command and
+then, like any custom command, skips the model and effort flags.
+
 #### Per-run agent context
 
 Default drivers keep VeeCut workspace instructions and skills while limiting unrelated
@@ -508,19 +537,22 @@ credentials are not changed. Custom command overrides bypass these restrictions.
 | OpenCode | `--pure --print-logs --log-level ERROR`, `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, workspace `.agents/skills` through `OPENCODE_CONFIG_CONTENT`, `XDG_CONFIG_HOME=<workspace>/.veecut/agent-config` | The per-run config location excludes inherited global config, plugins and MCP servers. Workspace `opencode.json` supplies VeeCut MCP. Sign-in data stays in its original data directory; credentials are not copied. Providers defined only in global config are unavailable. |
 | Codex | `--ignore-user-config`, `-c skills.include_instructions=false`, `-c 'mcp_servers.veecut={command="veecut",args=["mcp"],default_tools_approval_mode="approve"}'` | Authentication remains available. The global skill catalog is omitted; workspace `AGENTS.md` points to the VeeCut skill by path. User config defaults, including model, network access and service tier, do not apply; `~/.codex/AGENTS.md` still loads. |
 | Antigravity | `--mode accept-edits`, `--settings '{"permissions": ...}'` | Keeps global settings. A headless shell command without an allow rule ends the run. A per-run `permissions.allow` replaces the saved list, so VeeCut passes the saved `permissions` object with `command(veecut)` added, for that run only. `~/.gemini/antigravity-cli/settings.json` is read, never written. If it cannot be parsed, VeeCut passes no settings and readiness asks for the rule. No helper commands are added. |
+| oh-my-pi | `omp acp`, with `--model` and `--thinking` for a chosen model and effort | VeeCut MCP comes in `session/new`. omp keeps its own settings, skills, sign-in and tools, and VeeCut's permission rule covers only the calls omp asks about. Readiness checks only that `omp` is installed. |
+| Other ACP agent | The `[agent] acp` command as written | Nothing is added but VeeCut MCP in `session/new`. Its sign-in is the agent's own business. |
 | Gemini | `-e none --allowed-mcp-server-names veecut` | No equivalent flag disables user skills, `GEMINI.md` or settings hooks. Signed-in execution has not been verified. |
 
 #### Agent modules (`agent/`)
 
 `mod.rs` holds `AgentKind`, `run`, the fallback loop and sign-in. Each agent is one file
-(`opencode.rs`, `claude.rs`, `codex.rs`, `antigravity.rs`, `gemini.rs`) with one `const SPEC: Spec`
+(`opencode.rs`, `claude.rs`, `codex.rs`, `antigravity.rs`, `gemini.rs`, `oh_my_pi.rs`, `acp.rs`)
+with one `const SPEC: Spec`
 (`spec.rs`): its names, program, install hint, sign-in command, default command with its lean
 arguments and environment, readiness probe, models, efforts and per-run preparation, as data and
 `fn` pointers. `AgentKind::spec()` is the only `match` on the agent inside `agent/`. Each wire
-format is one module in `protocol/` (`plain`, `claude`, `codex`, `opencode`, `antigravity`) that
-owns its decoding, activity, usage, failure reading and end-of-run rules; `process.rs` starts,
-stops and drains the process without knowing the format. `readiness.rs`, `models.rs`,
-`prompt.rs` and `decode.rs` hold what the drivers share.
+format is one module in `protocol/` (`plain`, `claude`, `codex`, `opencode`, `antigravity`,
+`acp`) that owns its decoding, activity, usage, failure reading and end-of-run rules;
+`process.rs` starts, stops and drains the process without knowing the format. `readiness.rs`,
+`models.rs`, `prompt.rs` and `decode.rs` hold what the drivers share.
 
 Adding an agent that speaks an existing format takes its file with a `SPEC` and tests, the
 module line, the enum variant, its entry in `ALL` and its arm in `spec()`. Outside `agent/`,
@@ -1181,7 +1213,9 @@ undo step. `undo` and `redo` never parse the current project, so they also recov
 one. With no `-p`, a default project that cannot be read is an error that names it and both
 ways out; no command falls through to another project. Output to a closed pipe ends the
 command normally. Every command
-accepts `--json` for machine-readable output. `veecut --version` prints the package version and
+accepts `--json` for machine-readable output. In it, and in MCP results, numbers from `f32`
+fields read as `project.json` writes them (`0.045`, not `0.04500000178813934`).
+`veecut --version` prints the package version and
 the git commit it was built from (`0.1.0 (e6425bc)`, stamped by `crates/veecut/build.rs`;
 `unknown` outside a git checkout), so installs on different machines can be compared.
 
@@ -1248,8 +1282,10 @@ veecut sfx [--regenerate]             the built-in synthesized sound kit: each f
 veecut cutout --at T --dur D [--outline W] [--mega WORD] [--world FILE|ASSET]
                                       cut the speaker out of one main-track clip there, with an optional mega
                                       word and picture behind; downloads MODNet (about 26 MB) on first use
-veecut agent "PROMPT" [--with opencode|claude|codex|antigravity|gemini] [--model M] [--effort E] [--no-fallback]
+veecut agent "PROMPT" [--with opencode|claude|codex|antigravity|gemini|omp|acp] [--model M] [--effort E] [--no-fallback] [--log]
                                       runs the agent, then the `[agent] fallback` agents when it cannot work;
+                                      the reply goes to stdout; each tool step, the agent's own error output
+                                      and any switch go to stderr; --log adds the raw protocol lines;
                                       --json prints one document: agent, answer, switched, usage
 veecut agent --models [--with AGENT]    list models and efforts; OpenCode and Antigravity query the CLI
 veecut mcp                            MCP server on stdio (tools below)

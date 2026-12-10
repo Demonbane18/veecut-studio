@@ -137,7 +137,16 @@ Codex: run `codex` in the workspace and say "edit this". It reads `AGENTS.md`, w
 
 Gemini CLI is the older route. Google [announced the move to Antigravity in May 2026](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) and ended Gemini CLI access for AI Pro and Ultra subscribers and free individual Code Assist users on June 18. If you still have Gemini CLI access, run `gemini` in the workspace. It reads `GEMINI.md`, which imports `AGENTS.md`.
 
-To hand a request to an agent without opening it, run `veecut agent "edit this"`. It uses OpenCode with a free model by default. Use `--with claude`, `--with codex`, `--with antigravity` or `--with gemini` to pick another agent. When an agent cannot work, the error says why and what to do: not installed, not signed in, at a usage limit, or without its model.
+oh-my-pi: install it with `bun install -g @oh-my-pi/pi-coding-agent` and sign in with `omp login`. Then pick oh-my-pi in Studio or run `veecut agent "edit this" --with omp`. VeeCut talks to it over the [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/overview.md) (`omp acp`) and gives it VeeCut's tools for that session. omp keeps its own settings, skills and providers, and `--model` takes any model ID omp knows. VeeCut cannot check omp's sign-in; the first run shows it.
+
+Any other agent that speaks ACP over stdio can run the same way. Put its command in `~/.veecut/config.toml` and use `--with acp`:
+
+```toml
+[agent]
+acp = ["opencode", "acp"]
+```
+
+To hand a request to an agent without opening it, run `veecut agent "edit this"`. It uses OpenCode with a free model by default. Use `--with claude`, `--with codex`, `--with antigravity`, `--with gemini`, `--with omp` or `--with acp` to pick another agent. The reply prints as it arrives, and each step the agent takes (reading the project, running `veecut ops`, rendering) prints as one line on stderr. Add `--log` to see everything the agent prints. When an agent cannot work, the error says why and what to do: not installed, not signed in, at a usage limit, or without its model.
 
 To let another agent take over in those cases, list fallback agents in `~/.veecut/config.toml`, or tick them under "If it can't run" in Studio's Agent tab:
 
@@ -159,7 +168,7 @@ veecut agent "bigger captions" --with gemini --model gemini-2.5-flash
 veecut agent --models --with opencode
 ```
 
-`--models` without `--with` lists all five agents. OpenCode and Antigravity query their
+`--models` without `--with` lists every agent. OpenCode and Antigravity query their
 installed CLIs for models. If discovery fails, VeeCut shows the built-in list. `--model default`
 uses Hy4 flash Free for OpenCode, Gemini 4 Hydrogen (Medium) for Antigravity, and the CLI's
 choice for other agents. `--effort default` uses the CLI's effort for that model; Gemini CLI

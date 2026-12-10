@@ -1,16 +1,16 @@
 # VeeCut Studio
 
-VeeCut Studio is an open-source AI video editor written in Rust. You put a recording in a folder and ask a coding agent to "edit this". The agent runs the `veecut` command, which cuts, frames, captions and mixes the video with a recipe for that kind of video and renders a draft. You give notes in plain words, in English, Tagalog or Taglish, and get the next draft. A desktop editor opens the same project when you want to change something by hand.
+VeeCut Studio is an open-source AI video editor written in Rust. You put a recording in a folder and ask a coding agent to "edit this". The agent runs the `veecut` command, which cuts, frames, captions and mixes the video with a recipe for that kind of video and renders a draft. You give notes in plain words, in English, Tagalog or Taglish, and get the next draft. A desktop editor opens the same project when you want to change something by hand. [Why VeeCut](docs/why.md) explains how this differs from a normal editor, an agent running ffmpeg and agent-first editors in the cloud, and what VeeCut does not do yet.
 
 ## What it does
 
-- Coding agents and a desktop editor work on one timeline. The command line, the MCP server, the editor and the agents all change a project through the same Editor API, so every change can be undone.
-- Built-in recipes for ten kinds of video (table below) make the editing decisions by rule: where to cut, when to punch in, where captions go, how loud the music sits. Most rules come from Herk Edit Kit's editing playbook; the documentary edit follows NextPhase Editor V1's published measurements.
-- It is built for free models. Because the recipes do the heavy work, a small free model such as Hy4 flash Free in OpenCode only has to run a command, read the result and pass on your notes.
+- Coding agents and the desktop editor share one timeline, saved as a project file on your computer. The command line, the MCP server, the editor and agents all change it through the same Editor API, so every change can be undone.
+- Built-in recipes for ten kinds of video (table below) decide by rule where to cut, when to punch in, where captions go and how loud the music sits, so the first cut needs no agent or language model. Most rules come from Herk Edit Kit's editing playbook; the documentary edit follows NextPhase Editor V1's published measurements.
+- It is built for free models. Because the recipes do the heavy work, a small free model such as Hy4 flash Free in OpenCode only has to run a command, read the result and pass on your notes. If your agent cannot run, a fallback agent you choose can take over.
 - Notes you repeat become rules in `my-rules.md`, so you do not have to say them twice.
 - A skills catalog synced from [awesome-claude-video-skills](https://github.com/zhuyansen/awesome-claude-video-skills) lists community video skills by kind of video. It refreshes itself every 24 hours, and installed skills graded SAFE update with it. `veecut skills sync` and `veecut skills update` do the same by hand.
-- You can add any video skill from a folder, a `.zip` or `.tar.gz`, GitHub, a Google Drive file or public folder link, or an https link. A skill that carries a `veecut.toml` look pack restyles a project with VeeCut's own renderer, and three looks come built in.
-- Everything runs on your computer. Rust draws the picture (cuts, zooms, reframing, color, text, captions, transitions); ffmpeg only decodes, encodes and filters audio, so any ffmpeg build works, including ones without libass or drawtext.
+- You can add any video skill from a folder, a `.zip` or `.tar.gz`, GitHub, a Google Drive file or public folder link, or an https link. VeeCut never runs the scripts inside a skill. A skill that carries a `veecut.toml` look pack restyles a project with VeeCut's own renderer, and four looks come built in.
+- Video, pictures and sound are processed on your computer. Rust draws the picture (cuts, zooms, reframing, color, text, captions, transitions); ffmpeg only decodes, encodes and filters audio, so any ffmpeg build works, including ones without libass or drawtext. Audio leaves your computer only if you add a Groq key for transcription, and a coding agent sends your prompt and what it reads, including any frame you share, to its model provider.
 - Text and captions stay readable: when the footage behind them would make them hard to read, VeeCut puts a dark or light scrim behind them. Your colors are never changed.
 
 ## Install

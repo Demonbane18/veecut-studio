@@ -320,8 +320,10 @@ impl Higgsfield {
     pub fn models(&self, media: Media) -> Result<Vec<Model>> {
         #[derive(Deserialize)]
         struct Entry {
-            job_set_type: String,
-            name: String,
+            #[serde(alias = "job_set_type")]
+            job_type: String,
+            #[serde(alias = "name")]
+            display_name: String,
         }
         let kind = match media {
             Media::Video => "--video",
@@ -333,8 +335,8 @@ impl Higgsfield {
         Ok(rows
             .into_iter()
             .map(|m| Model {
-                id: m.job_set_type,
-                name: m.name,
+                id: m.job_type,
+                name: m.display_name,
             })
             .collect())
     }

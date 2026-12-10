@@ -949,6 +949,18 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   choice. One line above Send says which agent takes the next note (`next_route`), and the
   reason Send is off is visible text with Set up.
 - **Errors** stay in a banner above the status bar, in full, until dismissed.
+- **Playback.** Play starts the picture on the audio device's clock while a separate ffmpeg
+  process makes a single-pass preview mix. Sound joins at the current playhead with a short
+  fade-in. Preview keeps the project's mixing, fades and ducking, limits sample peaks to
+  -6 dBFS without boosting quiet sound, and skips export's measured loudness passes. Export
+  audio is unchanged. Completed mixes use `preview-fast-<hash>.wav` in `.cache`; a mix in
+  progress stays in a locked `.preview-*.part` folder and is renamed only after success.
+  Close kills the mixer and removes its partial output without waiting for the process.
+  Opening a project removes abandoned preview folders and old PID-named preview WAVs;
+  locked folders from another running Studio are left alone. `VEECUT_TIMINGS=1` reports
+  `first play: video after X s, sound after Y s` from Play to the first advancing frame and
+  the sound join. For a cold-cache playback check without a window, run
+  `VEECUT_PLAY_PROJECT=/copied/project.json VEECUT_TIMINGS=1 cargo test -p veecut-studio --release preview_first_play_benchmark -- --ignored --nocapture`.
 - **Drops.** `drops.rs` sorts each dropped path into video, audio, picture, project folder (or
   its `project.json`), skill folder or archive (`.zip`, `.tgz`, `.tar.gz`), or other. One
   function, `resolve`, decides what a drop does from the screen and the zone under the pointer

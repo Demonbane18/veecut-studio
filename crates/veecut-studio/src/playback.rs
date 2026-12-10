@@ -3,13 +3,14 @@ use std::{
     hash::{Hash, Hasher},
     io::BufReader,
     path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -92,6 +93,7 @@ struct Request {
     size: [u32; 2],
     play: bool,
     context: egui::Context,
+    started: Instant,
 }
 
 pub(crate) struct Frame {
@@ -111,6 +113,7 @@ pub(crate) struct Playback {
     pub events: mpsc::Receiver<Event>,
     pub frame: Arc<Mutex<Option<Frame>>>,
     generation: Arc<AtomicU64>,
+    audio: Arc<Mutex<PreviewAudio>>,
     pub player: Option<Arc<Player>>,
     pub from: f64,
     pub playing: bool,
@@ -126,6 +129,8 @@ impl Playback {
         let worker_frame = Arc::clone(&frame);
         let generation = Arc::new(AtomicU64::new(0));
         let worker_generation = Arc::clone(&generation);
+        let audio = Arc::new(Mutex::new(PreviewAudio::default()));
+        let worker_audio = Arc::clone(&audio);
         thread::spawn(move || {
             while rx.recv().is_ok() {
                 let Some(request) = worker_pending
@@ -138,8 +143,16 @@ impl Playback {
                 if worker_generation.load(Ordering::Relaxed) != request.generation {
                     continue;
                 }
-                let result =
-                    render_request(&request, &worker_generation, &worker_frame, &events_tx);
+                let result = render_request(
+                    &request,
+                    &worker_generation,
+                    &worker_frame,
+                    &events_tx,
+                    &worker_audio,
+                );
+                if let Ok(mut audio) = worker_audio.lock() {
+                    audio.stop();
+                }
                 if let Err(error) = result {
                     let _ = events_tx.send(Event::Error(request.generation, format!("{error:#}")));
                 }
@@ -152,6 +165,7 @@ impl Playback {
             events,
             frame,
             generation,
+            audio,
             player: None,
             from: 0.0,
             playing: false,
@@ -166,6 +180,9 @@ impl Playback {
         self.generation.fetch_add(1, Ordering::Relaxed);
         if let Some(player) = self.player.take() {
             player.stop();
+        }
+        if let Ok(mut audio) = self.audio.lock() {
+            audio.stop();
         }
         self.playing = false;
     }
@@ -189,6 +206,7 @@ impl Playback {
             size,
             play,
             context: context.clone(),
+            started: Instant::now(),
         };
         if let Ok(mut pending) = self.pending.lock() {
             *pending = Some(request);
@@ -200,6 +218,13 @@ impl Playback {
         self.player
             .as_ref()
             .map(|player| self.from + player.get_pos().as_secs_f64())
+    }
+
+    pub fn preparing_audio(&self) -> bool {
+        self.audio
+            .try_lock()
+            .map(|audio| audio.mix.is_some())
+            .unwrap_or(true)
     }
 }
 
@@ -215,11 +240,130 @@ pub(crate) fn paused_frame_time(project: &Project, at: f64) -> f64 {
     (at * fps).round().clamp(0.0, last) / fps
 }
 
+#[derive(Default)]
+struct PreviewAudio {
+    mix: Option<AudioMix>,
+    player: Option<Arc<Player>>,
+}
+
+impl PreviewAudio {
+    fn stop(&mut self) {
+        if let Some(player) = self.player.take() {
+            player.stop();
+        }
+        // Kill and unlink, but never wait for ffmpeg on the UI thread.
+        self.mix.take();
+    }
+}
+
+/// The lock file lets another Studio clean interrupted jobs without touching live ones.
+struct AudioMix {
+    child: Option<Child>,
+    directory: PathBuf,
+    _lock: Option<File>,
+    wav: PathBuf,
+}
+
+impl AudioMix {
+    fn new(cache: &Path, wav: PathBuf) -> Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let directory = cache.join(format!(
+            ".preview-{}-{}.initializing",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&directory)?;
+        let mut job = Self {
+            child: None,
+            directory,
+            _lock: None,
+            wav,
+        };
+        let lock = File::create(job.directory.join("lock"))?;
+        lock.lock()?;
+        job._lock = Some(lock);
+        let published = job.directory.with_extension("part");
+        std::fs::rename(&job.directory, &published)?;
+        job.directory = published;
+        Ok(job)
+    }
+
+    fn start(&mut self, mut cmd: Command) -> Result<()> {
+        self.child = Some(
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(File::create(self.directory.join("error"))?)
+                .spawn()
+                .context("starting the preview audio mix")?,
+        );
+        Ok(())
+    }
+
+    fn ready(&mut self) -> Result<bool> {
+        let Some(status) = self.child.as_mut().unwrap().try_wait()? else {
+            return Ok(false);
+        };
+        self.child.take();
+        ensure!(
+            status.success(),
+            "preparing preview audio: {}",
+            std::fs::read_to_string(self.directory.join("error")).unwrap_or_default()
+        );
+        std::fs::rename(self.directory.join("mix.wav"), &self.wav)?;
+        Ok(true)
+    }
+}
+
+impl Drop for AudioMix {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            // Reap off-thread. Remove now too, so normal close leaves no partial on Unix.
+            let directory = self.directory.clone();
+            thread::spawn(move || {
+                let _ = child.wait();
+                let _ = std::fs::remove_dir_all(directory);
+            });
+        }
+        self._lock.take();
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn legacy_partial(name: &str) -> bool {
+    name.strip_prefix("preview-")
+        .and_then(|name| name.strip_suffix(".wav"))
+        .is_some_and(|pid| {
+            !pid.is_empty() && pid.len() < 16 && pid.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+fn clean_preview_cache(cache: &Path) -> Result<()> {
+    std::fs::create_dir_all(cache)?;
+    for entry in std::fs::read_dir(cache)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".preview-") && name.ends_with(".part") {
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(entry.path().join("lock"));
+            if lock.as_ref().is_ok_and(|file| file.try_lock().is_ok()) || lock.is_err() {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        } else if legacy_partial(&name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}
 fn render_request(
     request: &Request,
     generation: &AtomicU64,
     frame: &Mutex<Option<Frame>>,
     events: &mpsc::Sender<Event>,
+    audio: &Mutex<PreviewAudio>,
 ) -> Result<()> {
     let active = || generation.load(Ordering::Relaxed) == request.generation;
     let publish = |pixels| {
@@ -233,6 +377,8 @@ fn render_request(
             request.context.request_repaint();
         }
     };
+    let cache = request.dir.join(".cache");
+    clean_preview_cache(&cache)?;
     let [width, height] = request.size;
     if !request.play {
         let at = paused_frame_time(&request.project, request.at);
@@ -247,18 +393,7 @@ fn render_request(
     }
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_vec(&request.project)?.hash(&mut hash);
-    let cache = request.dir.join(".cache");
-    std::fs::create_dir_all(&cache)?;
-    let wav = cache.join(format!("preview-{:016x}.wav", hash.finish()));
-    if !wav.is_file() {
-        let temporary = cache.join(format!("preview-{}.wav", std::process::id()));
-        render::mix_audio(&request.project, &request.dir, &temporary, None, true)?;
-        std::fs::rename(&temporary, &wav)?;
-    }
-    if !active() {
-        return Ok(());
-    }
-    let source = Wav::open(&wav, request.at)?;
+    let wav = cache.join(format!("preview-fast-{:016x}.wav", hash.finish()));
     let mut stream =
         render::FrameStream::new(&request.project, &request.dir, request.at, width, height)?;
     // Decode the first frame before starting the clock, so playback starts with a picture.
@@ -274,18 +409,90 @@ fn render_request(
     if crate::app::flow::muted() {
         player.set_volume(0.0);
     }
-    player.append(source);
+    // Keep one audio-device clock from the start. A second player joins that same mixer
+    // when the WAV is ready, seeking to this clock instead of restarting the picture.
+    player.append(
+        rodio::source::Zero::new(2.try_into().unwrap(), 48_000.try_into().unwrap()).take_duration(
+            Duration::from_secs_f64((request.project.duration() - request.at).max(0.0)),
+        ),
+    );
     let _ = events.send(Event::Ready(
         request.generation,
         Arc::clone(&player),
         request.at,
     ));
     request.context.request_repaint();
+    if !wav.is_file() {
+        let output = {
+            let mut state = audio
+                .lock()
+                .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
+            if !active() {
+                return Ok(());
+            }
+            let job = AudioMix::new(&cache, wav.clone())?;
+            let output = job.directory.join("mix.wav");
+            state.mix = Some(job);
+            output
+        };
+        // Building a graph for a long timeline must not hold the close/cancel lock.
+        let command = render::preview_audio_command(&request.project, &request.dir, &output)?;
+        let mut slot = audio
+            .lock()
+            .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
+        if active()
+            && let Some(job) = slot.mix.as_mut()
+        {
+            job.start(command)?;
+        }
+    }
+    let mut sound_started = false;
+    let mut join_sound = || -> Result<Option<f64>> {
+        if sound_started {
+            return Ok(None);
+        }
+        let ready = {
+            let mut state = audio
+                .lock()
+                .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
+            if let Some(mix) = state.mix.as_mut() {
+                if mix.ready()? {
+                    state.mix.take();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                wav.is_file()
+            }
+        };
+        if ready && active() {
+            let source = Wav::open(&wav, request.at + player.get_pos().as_secs_f64())?;
+            let joined = Arc::new(Player::connect_new(device.mixer()));
+            if crate::app::flow::muted() {
+                joined.set_volume(0.0);
+            }
+            let mut state = audio
+                .lock()
+                .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
+            if active() {
+                joined.append(source.fade_in(Duration::from_millis(20)));
+                state.player = Some(joined);
+                sound_started = true;
+                return Ok(Some(request.started.elapsed().as_secs_f64()));
+            }
+        }
+        Ok(None)
+    };
+    let mut video_after = None;
+    let mut sound_after = join_sound()?;
+    let mut reported = false;
     for next in stream {
         if !active() {
             break;
         }
         let (at, pixels) = next?;
+        sound_after = sound_after.or(join_sound()?);
         while active() && !player.empty() && request.at + player.get_pos().as_secs_f64() < at {
             thread::sleep(Duration::from_millis(3));
         }
@@ -296,10 +503,24 @@ fn render_request(
         // Keep only the newest frame; decoding never builds an unbounded image queue.
         if at + 0.15 >= clock {
             publish(pixels);
+            video_after.get_or_insert_with(|| request.started.elapsed().as_secs_f64());
+        }
+        if !reported && let (Some(video), Some(sound)) = (video_after, sound_after) {
+            if std::env::var_os("VEECUT_TIMINGS").is_some() {
+                eprintln!("first play: video after {video:.3} s, sound after {sound:.3} s");
+            }
+            reported = true;
         }
     }
     while active() && !player.empty() {
+        sound_after = sound_after.or(join_sound()?);
         thread::sleep(Duration::from_millis(10));
+    }
+    if !reported
+        && let (Some(video), Some(sound)) = (video_after, sound_after)
+        && std::env::var_os("VEECUT_TIMINGS").is_some()
+    {
+        eprintln!("first play: video after {video:.3} s, sound after {sound:.3} s");
     }
     player.stop();
     let _ = events.send(Event::End(request.generation, request.project.duration()));
@@ -309,6 +530,143 @@ fn render_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_preview_stops_joined_sound_without_waiting_for_video() {
+        let (player, mut samples) = Player::new();
+        player.append(rodio::source::SineWave::new(440.0));
+        assert!(samples.by_ref().take(100).any(|sample| sample != 0.0));
+        let mut audio = PreviewAudio {
+            player: Some(Arc::new(player)),
+            ..Default::default()
+        };
+        audio.stop();
+        // Rodio checks its stop control every 5 ms; no video worker is running here.
+        for _ in 0..480 {
+            samples.next();
+        }
+        assert!(samples.take(100).all(|sample| sample == 0.0));
+        assert!(audio.player.is_none());
+    }
+
+    /// Run with VEECUT_PLAY_PROJECT=/path/to/project.json and VEECUT_TIMINGS=1.
+    #[test]
+    #[ignore = "requires a copied project and an audio output device"]
+    fn preview_first_play_benchmark() {
+        let path = PathBuf::from(std::env::var_os("VEECUT_PLAY_PROJECT").expect("project path"));
+        let project = Project::load(&path).unwrap();
+        let dir = path.parent().unwrap();
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_vec(&project).unwrap().hash(&mut hash);
+        let wav = dir.join(format!(".cache/preview-fast-{:016x}.wav", hash.finish()));
+        assert!(!wav.exists(), "benchmark requires a cold preview cache");
+        let mut playback = Playback::new();
+        let started = Instant::now();
+        playback.request(
+            &project,
+            dir,
+            0.0,
+            preview_size(&project.canvas, 640),
+            true,
+            &egui::Context::default(),
+        );
+        let mut first_frame = None;
+        loop {
+            assert!(
+                started.elapsed() < Duration::from_secs(120),
+                "playback timed out"
+            );
+            while let Ok(event) = playback.events.try_recv() {
+                match event {
+                    Event::Ready(_, player, from) => {
+                        playback.player = Some(player);
+                        playback.from = from;
+                    }
+                    Event::Error(_, error) => panic!("{error}"),
+                    _ => {}
+                }
+            }
+            if playback
+                .frame
+                .lock()
+                .is_ok_and(|mut frame| frame.take().is_some())
+            {
+                first_frame.get_or_insert(started.elapsed());
+            }
+            if wav.is_file() && playback.position().is_some_and(|at| at > 2.0) {
+                // Let the video worker publish its sound-join timing, then close normally.
+                thread::sleep(Duration::from_millis(250));
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let first = first_frame.expect("a frame was displayed").as_secs_f64();
+        println!("first preview frame after {first:.3} s");
+        assert!(first < 1.2, "first frame took {first:.3} s");
+        drop(playback);
+        assert!(
+            !std::fs::read_dir(dir.join(".cache"))
+                .unwrap()
+                .any(|entry| entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".part"))
+        );
+    }
+
+    #[test]
+    fn preview_cancel_unlinks_partial_output() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut job = AudioMix::new(cache.path(), cache.path().join("complete.wav")).unwrap();
+        let directory = job.directory.clone();
+        let mut command = veecut_engine::media::ffmpeg_command().unwrap();
+        command
+            .args([
+                "-y",
+                "-re",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+            ])
+            .arg(directory.join("mix.wav"));
+        job.start(command).unwrap();
+        drop(job);
+        assert!(!directory.exists());
+        assert!(!cache.path().join("complete.wav").exists());
+    }
+
+    #[test]
+    fn preview_cleanup_removes_only_abandoned_work() {
+        assert!(legacy_partial("preview-81239.wav"));
+        assert!(!legacy_partial("preview-0123456789012345.wav"));
+        assert!(!legacy_partial("preview-fast-0123456789abcdef.wav"));
+        assert!(!legacy_partial("recording.wav"));
+        let cache = tempfile::tempdir().unwrap();
+        let stale = cache.path().join(".preview-stale.part");
+        let live = cache.path().join(".preview-live.part");
+        for dir in [&stale, &live] {
+            std::fs::create_dir(dir).unwrap();
+            File::create(dir.join("lock")).unwrap();
+            File::create(dir.join("mix.wav")).unwrap();
+        }
+        let lock = File::open(live.join("lock")).unwrap();
+        lock.lock().unwrap();
+        let legacy = cache.path().join("preview-81239.wav");
+        let complete = cache.path().join("preview-fast-0123456789abcdef.wav");
+        File::create(&legacy).unwrap();
+        File::create(&complete).unwrap();
+        clean_preview_cache(cache.path()).unwrap();
+        assert!(!stale.exists());
+        assert!(!legacy.exists());
+        assert!(live.exists());
+        assert!(complete.exists());
+        lock.unlock().unwrap();
+        drop(lock);
+        clean_preview_cache(cache.path()).unwrap();
+        assert!(!live.exists());
+    }
 
     #[test]
     fn preview_keeps_the_exact_canvas_ratio_at_open_and_resize() {

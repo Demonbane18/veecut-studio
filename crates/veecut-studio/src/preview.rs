@@ -105,7 +105,10 @@ impl Studio {
                     ui.monospace(format!("/ {}", format_timecode(duration, fps)));
                     if self.playback.playing && self.playback.player.is_none() {
                         ui.spinner();
-                        ui.label("Preparing audio...");
+                        ui.label("Starting playback...");
+                    } else if self.playback.preparing_audio() {
+                        ui.spinner();
+                        ui.label("Preparing sound...");
                     }
                 });
                 if !self.playback.playing && self.style_trial.is_none() {

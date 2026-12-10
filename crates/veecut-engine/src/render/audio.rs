@@ -56,6 +56,45 @@ pub fn mix_audio(
     Ok(())
 }
 
+/// A single-pass, peak-limited preview mix. The caller owns the child and its temporary
+/// output; export keeps using `mix_audio` and its measured loudness passes.
+pub fn preview_audio_command(
+    project: &Project,
+    project_dir: &Path,
+    out_wav: &Path,
+) -> Result<Command> {
+    let (start, end) = range_of(project, None)?;
+    let clips = collect(project, project_dir, start, end)?;
+    let mut cmd = media::ffmpeg_command()?;
+    cmd.arg("-y");
+    if clips.is_empty() {
+        cmd.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+            .args(["-t", &format!("{:.6}", end - start)]);
+    } else {
+        for clip in &clips {
+            cmd.arg("-ss")
+                .arg(format!("{:.6}", clip.src_in.max(0.0)))
+                .arg("-t")
+                .arg(format!("{:.6}", clip.src_len))
+                .arg("-i")
+                .arg(&clip.path);
+        }
+        let graph = format!(
+            "{};[out]alimiter=limit=0.5:level=0:latency=1[preview]",
+            graph(
+                &clips,
+                end - start,
+                project.audio.voice_cleanup,
+                project.audio.duck_db
+            )
+        );
+        cmd.args(["-filter_complex", &graph, "-map", "[preview]"]);
+    }
+    cmd.args(["-f", "wav", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le"])
+        .arg(out_wav);
+    Ok(cmd)
+}
+
 struct Aud {
     path: std::path::PathBuf,
     src_in: f64,
@@ -736,5 +775,58 @@ mod tests {
         let (peak, quiet) = (db(&wav), db(&wav[wav.len() - 9_600..]));
         assert!(peak <= -1.9, "peak {peak:.2} dBFS");
         assert!((quiet + 20.0).abs() < 0.5, "quiet end {quiet:.2} dBFS");
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use crate::project::{Asset, Canvas, ItemBody, VideoKind};
+
+    #[test]
+    fn preview_mix_limits_hot_audio_without_boosting_quiet_audio() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let tone = dir.path().join("tone.wav");
+        let wave = "if(lt(t\\,0.5)\\,0.99\\,0.025)*sin(2*PI*440*t)";
+        let mut cmd = media::ffmpeg_command().unwrap();
+        cmd.args(["-y", "-f", "lavfi", "-i"])
+            .arg(format!("aevalsrc={wave}|{wave}:s=48000:d=1"))
+            .arg(&tone);
+        media::run(&mut cmd).unwrap();
+        let mut project = Project::new("preview", VideoKind::Vlog, Canvas::vertical());
+        project.assets.push(Asset {
+            id: "tone".into(),
+            path: tone,
+            kind: AssetKind::Audio,
+            role: AssetRole::Music,
+            duration: 1.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_audio: true,
+        });
+        let mut clip = Clip::new("tone", 0.0);
+        clip.volume = 4.0;
+        project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "music")
+            .unwrap()
+            .items
+            .push(Item::new("music", 0.0, 1.0, ItemBody::Clip(clip)));
+        let output = dir.path().join("preview.wav");
+        media::run(&mut preview_audio_command(&project, dir.path(), &output).unwrap()).unwrap();
+        let samples: Vec<f32> = hound::WavReader::open(&output)
+            .unwrap()
+            .samples::<i16>()
+            .map(|sample| f32::from(sample.unwrap()) / 32768.0)
+            .collect();
+        assert_eq!(samples.len(), 96_000);
+        let peak = |s: &[f32]| s.iter().copied().map(f32::abs).fold(0.0, f32::max);
+        assert!(peak(&samples) <= 0.501, "preview must stay below -6 dBFS");
+        assert!((peak(&samples[86_400..]) - 0.1).abs() < 0.001);
     }
 }

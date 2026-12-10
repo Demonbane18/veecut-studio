@@ -74,6 +74,9 @@ pub struct ExportReport {
     pub height: u32,
     pub frames: u64,
     pub seconds_taken: f64,
+    /// The finished file's loudness, measured on its audio alone (None without audio or when
+    /// the measurement failed). Pass it to [`crate::qa::check_with`] to skip measuring again.
+    pub loudness: Option<crate::qa::Loudness>,
 }
 
 /// Renders the project to an MP4 (H.264 + AAC). Refuses an `out` that is one of the project's
@@ -184,10 +187,11 @@ pub fn export(
     enc.finish()
         .with_context(|| format!("encoding {}", out.display()))?;
     let video_done = Instant::now();
-    if let Some(wav) = &wav {
-        audio::fit_true_peak(&tmp, wav.path(), project.audio.true_peak_db)
-            .context("bringing the exported audio under its true-peak ceiling")?;
-    }
+    let loudness = match &wav {
+        Some(wav) => audio::fit_true_peak(&tmp, wav.path(), project.audio.true_peak_db)
+            .context("bringing the exported audio under its true-peak ceiling")?,
+        None => None,
+    };
     publish(tmp, out)?;
     if std::env::var_os("VEECUT_TIMINGS").is_some_and(|v| v == "1") {
         let decode = stream.pool.decode_time;
@@ -211,6 +215,7 @@ pub fn export(
         height,
         frames,
         seconds_taken: started.elapsed().as_secs_f64(),
+        loudness,
     })
 }
 

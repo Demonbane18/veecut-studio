@@ -33,8 +33,21 @@ pub struct QaReport {
     pub problems: Vec<String>,
 }
 
+/// A file's loudness as `ebur128=peak=true` measures it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Loudness {
+    pub integrated_lufs: Option<f32>,
+    pub true_peak_db: Option<f32>,
+}
+
 /// Probes `path`, then measures loudness (`ebur128=peak=true`) and black stretches (`blackdetect`).
 pub fn check(path: &Path) -> Result<QaReport> {
+    check_with(path, None)
+}
+
+/// [`check`] reusing `loudness` already measured on this same file (export reports it), so only
+/// the picture is decoded again. The report is the one [`check`] gives.
+pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport> {
     if !path.is_file() {
         bail!("{} does not exist", path.display());
     }
@@ -65,10 +78,14 @@ pub fn check(path: &Path) -> Result<QaReport> {
             info.width, info.height
         ));
     }
-    match analyze(path, info.has_audio) {
-        Ok((lufs, peak, black)) => {
-            report.integrated_lufs = lufs;
-            report.true_peak_db = peak;
+    let analyzed = match loudness {
+        Some(known) => analyze(path, true, false).map(|(_, black)| (known, black)),
+        None => analyze(path, true, info.has_audio),
+    };
+    match analyzed {
+        Ok((loudness, black)) => {
+            report.integrated_lufs = loudness.integrated_lufs;
+            report.true_peak_db = loudness.true_peak_db;
             report.black_segments = black;
         }
         Err(e) => report
@@ -101,12 +118,23 @@ pub fn check(path: &Path) -> Result<QaReport> {
     Ok(report)
 }
 
-fn analyze(path: &Path, has_audio: bool) -> Result<(Option<f32>, Option<f32>, Vec<BlackSegment>)> {
+/// Measures only the audio (`-vn`), without decoding the picture.
+pub fn loudness(path: &Path) -> Result<Loudness> {
+    analyze(path, false, true).map(|(loudness, _)| loudness)
+}
+
+fn analyze(path: &Path, picture: bool, audio: bool) -> Result<(Loudness, Vec<BlackSegment>)> {
     let mut cmd = Command::new(ffmpeg()?);
     cmd.args(["-hide_banner", "-nostdin", "-i"]).arg(path);
-    cmd.args(["-vf", "blackdetect=d=0.1:pix_th=0.10"]);
-    if has_audio {
+    if picture {
+        cmd.args(["-vf", "blackdetect=d=0.1:pix_th=0.10"]);
+    } else {
+        cmd.arg("-vn");
+    }
+    if audio {
         cmd.args(["-af", "ebur128=peak=true"]);
+    } else {
+        cmd.arg("-an");
     }
     cmd.args(["-f", "null", "-"]);
     let out = cmd
@@ -116,9 +144,11 @@ fn analyze(path: &Path, has_audio: bool) -> Result<(Option<f32>, Option<f32>, Ve
     if !out.status.success() {
         bail!("{}", tail(&err));
     }
-    let lufs = section_value(&err, "Integrated loudness:", "I:");
-    let peak = section_value(&err, "True peak:", "Peak:");
-    Ok((lufs, peak, black_segments(&err)))
+    let loudness = Loudness {
+        integrated_lufs: section_value(&err, "Integrated loudness:", "I:"),
+        true_peak_db: section_value(&err, "True peak:", "Peak:"),
+    };
+    Ok((loudness, black_segments(&err)))
 }
 
 pub(crate) fn section_value(text: &str, section: &str, prefix: &str) -> Option<f32> {

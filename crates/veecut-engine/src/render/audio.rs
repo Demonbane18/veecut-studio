@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::media::{self, ffmpeg};
 use crate::project::{AssetKind, AssetRole, Clip, Item, Project, TrackKind};
+use crate::qa::Loudness;
 
 use super::math::atempo_chain;
 
@@ -467,28 +468,32 @@ fn limiter_chain(limit_db: f32) -> String {
 }
 
 /// If AAC pushed the file over `ceiling_db`, limit the mix lower and remux until it fits.
-pub(crate) fn fit_true_peak(mp4: &Path, wav: &Path, ceiling_db: f32) -> Result<()> {
+/// Returns the finished file's loudness, or None when it could not be measured.
+pub(crate) fn fit_true_peak(mp4: &Path, wav: &Path, ceiling_db: f32) -> Result<Option<Loudness>> {
     let mut limit_db = ceiling_db - 1.0;
     for _ in 0..3 {
-        let Some(tp) = file_peak(mp4)? else {
-            return Ok(());
+        let measured = file_loudness(mp4);
+        let Some(tp) = measured.and_then(|l| l.true_peak_db) else {
+            return Ok(measured);
         };
         if tp <= ceiling_db + 0.05 {
-            return Ok(());
+            return Ok(measured);
         }
         limit_db -= (tp - ceiling_db) + 0.5;
         remux_limited(mp4, wav, limit_db)?;
     }
-    if let Some(tp) = file_peak(mp4)?
+    let measured = file_loudness(mp4);
+    if let Some(tp) = measured.and_then(|l| l.true_peak_db)
         && tp > ceiling_db + 0.1
     {
         bail!("exported audio true peak is {tp:.1} dBTP, above the {ceiling_db:.1} dBTP ceiling");
     }
-    Ok(())
+    Ok(measured)
 }
 
-fn file_peak(path: &Path) -> Result<Option<f32>> {
-    Ok(crate::qa::check(path)?.true_peak_db)
+/// Audio only. A failed measurement leaves the peak unknown, as it did inside `qa::check`.
+fn file_loudness(path: &Path) -> Option<Loudness> {
+    crate::qa::loudness(path).ok()
 }
 
 fn remux_limited(mp4: &Path, wav: &Path, limit_db: f32) -> Result<()> {
@@ -647,8 +652,11 @@ mod tests {
         crate::media::run(&mut cmd).unwrap();
         let before = crate::qa::check(&mp4).unwrap().true_peak_db.unwrap();
         let ceiling = before - 1.5;
-        super::fit_true_peak(&mp4, &wav, ceiling).unwrap();
+        let measured = super::fit_true_peak(&mp4, &wav, ceiling).unwrap();
         let after = crate::qa::check(&mp4).unwrap();
+        // The audio-only measurement is the full check's, so a caller can reuse it.
+        assert!(measured.is_some());
+        assert_eq!(crate::qa::check_with(&mp4, measured).unwrap(), after);
         println!(
             "hot file before {before:.1} dBTP, ceiling {ceiling:.1}, after {:?} lufs {:?}",
             after.true_peak_db, after.integrated_lufs

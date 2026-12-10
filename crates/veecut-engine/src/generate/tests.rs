@@ -713,6 +713,28 @@ fn fake_cli_process() {
             assert_eq!(reconcile(&hf, None).unwrap(), vec!["recovered-1"]);
             assert_eq!(spent_today(&home), 0.75);
             assert_eq!(jobs(&ws).unwrap().len(), 1);
+            // A refreshed MCP snapshot or a changed request must not spend again after recovery.
+            fs::write(&marker, serde_json::to_vec(&pending).unwrap()).unwrap();
+            let mut changed = job.clone();
+            changed.start_image = Some(ws.root.join("new-snapshot.png"));
+            let error = generate(
+                &ws,
+                &hf,
+                &changed,
+                0.75,
+                &Limits {
+                    per_job: 40.0,
+                    per_day: 200.0,
+                },
+                Duration::ZERO,
+                &Stop::default(),
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("No new job was created"));
+            assert!(!ws.root.join("created").exists());
+            assert!(!marker.exists());
+            assert_eq!(spent_today(&home), 0.75);
             fs::write(
                 &listing,
                 serde_json::to_vec(&vec![row("candidate-a"), row("candidate-b")]).unwrap(),

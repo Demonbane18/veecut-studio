@@ -402,6 +402,8 @@ The next creation or `generate jobs` reconciles it against the free job list: mo
 creation time and saved scalar inputs must match exactly one job. A start image cannot be
 matched from local paths, so it needs a human choice unless returned IDs were already saved.
 Known returned IDs are recovered directly. Existing ledger entries are not charged twice.
+A recovered job is resumed or reported before any new creation, including a retried request
+whose private upload snapshot has a different path.
 An ambiguous or unavailable list keeps spending blocked;
 `veecut generate jobs --reconcile` lists candidates and asks the person in a terminal to choose.
 Selecting `none` explicitly confirms no job was created; it is never an automatic guess.

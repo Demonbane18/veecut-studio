@@ -1205,7 +1205,7 @@ pub fn generate(
         .context("Higgsfield spend control requires file locking on this filesystem")?;
     let previous = pending_creation(&home)?;
     let recovered = reconcile_locked(&home, hf, None)?;
-    if let Some(previous) = previous
+    if let Some(previous) = previous.as_ref()
         && previous.workspace == ws.root
         && previous.job == *job
         && let Some(id) = recovered.first()
@@ -1213,6 +1213,14 @@ pub fn generate(
         drop(spend_lock);
         progress("Recovered the interrupted Higgsfield job");
         return resume(ws, hf, id, wait, stop, progress);
+    }
+    if let Some(previous) = previous
+        && let Some(id) = recovered.first()
+    {
+        bail!(
+            "Recovered Higgsfield job {id} in {}. No new job was created; open that workspace and run `veecut generate wait {id}`.",
+            previous.workspace.display()
+        );
     }
     let info = hf.model(&job.model)?;
     progress("Checking the current price");

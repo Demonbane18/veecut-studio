@@ -378,6 +378,69 @@ Each file keeps its own licence, recorded in the project. `veecut sources` shows
 
 A final render refuses flagged files you have not approved; drafts still render. Check the file's page and licence, then run `veecut sources --approve ASSET` yourself in a terminal or press Approve in Studio's Sources tab. Approval is yours alone: `--approve` needs an interactive terminal, agent `ops` cannot approve or unflag a source, and the MCP `sources` tool has no approve option.
 
+### Generate pictures and video with Higgsfield
+
+Install the [official Higgsfield CLI](https://higgsfield.ai/cli) yourself, for example with
+`npm install -g @higgsfield/cli`, then run `veecut connect higgsfield` in a terminal. Sign-in
+opens Higgsfield's consent page in your browser. VeeCut never reads your Higgsfield password
+or token; the official CLI keeps your sign-in. `veecut connect` and `veecut doctor` show
+readiness, plan and credits without your email. `veecut connect higgsfield --json` only
+checks status; `--login` forces sign-in again when used without `--json`.
+
+```sh
+veecut generate models --image --json
+veecut generate models --video
+veecut generate picture --prompt "A paper boat crossing a puddle" --cost
+veecut generate picture --prompt "A paper boat crossing a puddle" -p my-edit
+veecut generate video --prompt "Slow push toward a paper boat" --param duration=5 --add --at 8 -p my-edit
+veecut generate kling3_0_turbo --prompt "Rain on a city window" --cost
+veecut generate jobs --json
+veecut generate wait JOB_ID -p my-edit --add --at 8
+```
+
+`picture` defaults to `gpt_image_2_6`; `video` uses `seedance_2_5` with draft mode, 5 seconds
+and 720p. The project supplies the picture shape when the model supports it. Use any listed
+model ID in place of `picture` or `video`, and repeat `--param NAME=VALUE` for its settings.
+`--image PATH` supplies a local starting picture or video. **Higgsfield uploads that file,
+including for `--cost`.** The Seedance default switches to reference mode when you supply it.
+
+Every generation gets a price first. `--cost` returns the quote without creating a job and
+works outside a workspace. To generate, confirm the quoted credits in a terminal, or pass
+`--yes` to accept the quote without prompting. A noninteractive command without `--yes`
+cannot spend credits. `--json` formats the result but does not grant consent. Even unlimited
+Higgsfield plans charge credits for CLI generations; VeeCut refuses a changed price or a job
+over either configured limit.
+
+```toml
+# ~/.veecut/config.toml (or $VEECUT_HOME/config.toml)
+[higgsfield]
+max_credits_per_job = 40
+max_credits_per_day = 200
+```
+
+The daily limit covers the last 24 hours across VeeCut workspaces. Generation requires an
+existing workspace. Files download to `footage/` with Higgsfield provenance and an
+AI-generated credit line, then import into the selected project. As with other project
+commands, `-p` chooses a slug, folder or `project.json`; without it VeeCut uses the most
+recently changed project. Without any project the file stays in `footage/`; VeeCut never
+creates an edit for you. `--add` also places it on B-roll at `--at` or the end, and requires
+a project before spending. Omit `--add` to import without changing the timeline.
+
+Waiting stops after two minutes or Ctrl-C; the job keeps running at Higgsfield. Its ID stays
+in `veecut generate jobs`. Resume with `veecut generate wait JOB_ID`; it uses the original
+project unless you pass another `-p`, and never creates a second paid job. Repeat `--add`
+and `--at` when resuming if you want B-roll placement.
+
+If VeeCut stops before saving a newly created job's ID, the next generation or
+`veecut generate jobs` checks Higgsfield's job list for the same model, prompt and creation
+time. A single match restores the job and its spend record without generating again.
+When the match is uncertain, run `veecut generate jobs --reconcile` in a terminal. Choose
+a listed job ID, or press Enter to leave the pending record unchanged. Type `none` only
+after checking Higgsfield yourself and confirming no job was created. Clearing the record
+allows another paid generation; a job that already exists may still have cost credits.
+Recovery never needs manual edits to the jobs file or spend ledger, and `--yes` cannot
+answer the recovery prompt.
+
 ### Cut-out and the mega word
 
 `veecut cutout --at T --dur D --mega WORD` cuts you out of your own camera inside one main-track clip and puts a huge red word behind your head, between the picture and your cut-out. `--world FILE` places a picture behind you; `--outline W` sets the white sticker edge (default 0.006 of the frame height). The cut-out runs MODNet (Apache-2.0) in Rust with tract. The first cut-out downloads the model once, about 26 MB, to `~/.veecut/models`, and checks it against a pinned SHA-256; masks are cached in the project. Once the model is there, the documentary recipe adds mega words by itself. `veecut doctor` says whether it is downloaded.

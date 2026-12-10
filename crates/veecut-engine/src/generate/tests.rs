@@ -2,17 +2,33 @@ use super::*;
 
 #[test]
 fn environment_filter_keeps_runtime_and_higgsfield_settings() {
-    for key in ["GROQ_API_KEY", "GITHUB_TOKEN", "APP_SECRET", "DB_PASSWORD", "mixed_Token"] {
+    for key in [
+        "GROQ_API_KEY",
+        "GITHUB_TOKEN",
+        "APP_SECRET",
+        "DB_PASSWORD",
+        "mixed_Token",
+    ] {
         assert!(private_env(OsStr::new(key)), "{key}");
     }
-    for key in ["HIGGSFIELD_TOKEN", "HIGGSFIELD_API_KEY", "HOME", "APPDATA", "HTTPS_PROXY", "LANG", "PATH"] {
+    for key in [
+        "HIGGSFIELD_TOKEN",
+        "HIGGSFIELD_API_KEY",
+        "HOME",
+        "APPDATA",
+        "HTTPS_PROXY",
+        "LANG",
+        "PATH",
+    ] {
         assert!(!private_env(OsStr::new(key)), "{key}");
     }
 }
 
 #[test]
 fn errors_never_echo_account_json_or_email() {
-    let message = safe_error("{\"email\":\"owner@example.test\"}\nError: failed for owner@example.test\nsecret detail\nHint: Run: hf auth login");
+    let message = safe_error(
+        "{\"email\":\"owner@example.test\"}\nError: failed for owner@example.test\nsecret detail\nHint: Run: hf auth login",
+    );
     assert!(message.contains("Hint: Run: hf auth login"));
     assert!(!message.contains("owner@"));
     assert!(!message.contains("secret detail"));
@@ -21,13 +37,42 @@ fn errors_never_echo_account_json_or_email() {
 
 #[test]
 fn limits_refuse_excess_daily_spend_changed_price_and_invalid_values() {
-    let limits = Limits { per_job: 40.0, per_day: 200.0 };
+    let limits = Limits {
+        per_job: 40.0,
+        per_day: 200.0,
+    };
     assert!(check_limits(0.75, 0.75, 0.0, &limits).is_ok());
-    assert!(check_limits(40.01, 40.01, 0.0, &limits).unwrap_err().to_string().contains("max_credits_per_job"));
-    assert!(check_limits(15.0, 15.0, 190.0, &limits).unwrap_err().to_string().contains("max_credits_per_day"));
-    assert!(check_limits(15.0, 14.0, 0.0, &limits).unwrap_err().to_string().contains("price changed to 15"));
+    assert!(
+        check_limits(40.01, 40.01, 0.0, &limits)
+            .unwrap_err()
+            .to_string()
+            .contains("max_credits_per_job")
+    );
+    assert!(
+        check_limits(15.0, 15.0, 190.0, &limits)
+            .unwrap_err()
+            .to_string()
+            .contains("max_credits_per_day")
+    );
+    assert!(
+        check_limits(15.0, 14.0, 0.0, &limits)
+            .unwrap_err()
+            .to_string()
+            .contains("price changed to 15")
+    );
     assert!(check_limits(15.0, f64::NAN, 0.0, &limits).is_err());
-    assert!(check_limits(15.0, 15.0, 0.0, &Limits { per_job: f64::INFINITY, per_day: 200.0 }).is_err());
+    assert!(
+        check_limits(
+            15.0,
+            15.0,
+            0.0,
+            &Limits {
+                per_job: f64::INFINITY,
+                per_day: 200.0
+            }
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -36,11 +81,21 @@ fn global_spend_is_rolling_and_corruption_fails_closed() {
     assert_eq!(spent_today(tmp.path()), 0.0);
     let row = |hours, credits, workspace: &str| Spend {
         created_at: (Utc::now() - chrono::Duration::hours(hours)).to_rfc3339(),
-        job_id: format!("job-{hours}"), model: IMAGE_MODEL.into(), credits,
+        job_id: format!("job-{hours}"),
+        model: IMAGE_MODEL.into(),
+        credits,
         workspace: PathBuf::from(workspace),
     };
-    let rows = [row(25, 100.0, "/workspace-a"), row(1, 0.75, "/workspace-b"), row(2, 15.0, "/workspace-a")];
-    let text = rows.iter().map(|r| serde_json::to_string(r).unwrap()).collect::<Vec<_>>().join("\n");
+    let rows = [
+        row(25, 100.0, "/workspace-a"),
+        row(1, 0.75, "/workspace-b"),
+        row(2, 15.0, "/workspace-a"),
+    ];
+    let text = rows
+        .iter()
+        .map(|r| serde_json::to_string(r).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
     fs::write(tmp.path().join(LEDGER), text).unwrap();
     assert_eq!(spent_today(tmp.path()), 15.75);
     fs::write(tmp.path().join(LEDGER), "{broken").unwrap();
@@ -50,18 +105,74 @@ fn global_spend_is_rolling_and_corruption_fails_closed() {
 #[test]
 fn result_download_requires_https_before_touching_files() {
     let tmp = tempfile::tempdir().unwrap();
-    let ws = Workspace { root: tmp.path().into() };
-    for url in ["http://127.0.0.1/result", "file:///etc/passwd", "ftp://example.test/file", "//example.test/file"] {
-        let error = footage::fetch_generated(&ws, "job-1", url, MediaKind::Image, &Source::default()).unwrap_err();
+    let ws = Workspace {
+        root: tmp.path().into(),
+    };
+    for url in [
+        "http://127.0.0.1/result",
+        "file:///etc/passwd",
+        "ftp://example.test/file",
+        "//example.test/file",
+    ] {
+        let error = footage::fetch_generated(
+            &ws,
+            "job-1",
+            url,
+            MediaKind::Image,
+            &Source::default(),
+            &Stop::default(),
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("https://"));
     }
     assert!(!ws.footage().exists());
 }
 
 #[test]
+fn cancelled_download_and_contended_lock_stay_resumable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = Workspace {
+        root: tmp.path().into(),
+    };
+    let stop = Stop::default();
+    stop.stop();
+    let result = footage::fetch_generated(
+        &ws,
+        "stopped",
+        "https://example.invalid/result",
+        MediaKind::Image,
+        &Source::default(),
+        &stop,
+        Instant::now() + Duration::from_secs(1),
+    );
+    assert!(result.unwrap_err().to_string().contains("paused"));
+    let lock = ws.root.join("download.lock");
+    let _held = fsutil::lock(&lock).unwrap().unwrap();
+    let started = Instant::now();
+    assert!(
+        lock_until(
+            &lock,
+            Instant::now() + Duration::from_millis(50),
+            &Stop::default()
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(
+        lock_until(&lock, Instant::now() + Duration::from_secs(10), &stop)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn confined_start_image_rejects_documents_and_outside_files() {
     let tmp = tempfile::tempdir().unwrap();
-    let ws = Workspace { root: tmp.path().join("workspace") };
+    let ws = Workspace {
+        root: tmp.path().join("workspace"),
+    };
     fs::create_dir_all(&ws.root).unwrap();
     fs::write(ws.root.join("note.txt"), "not an image").unwrap();
     fs::write(ws.root.join("picture.png"), b"\x89PNG\r\n\x1a\n").unwrap();
@@ -71,7 +182,8 @@ fn confined_start_image_rejects_documents_and_outside_files() {
     assert!(confined_image(&ws, Path::new("../outside.png")).is_err());
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(tmp.path().join("outside.png"), ws.root.join("escape.png")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside.png"), ws.root.join("escape.png"))
+            .unwrap();
         assert!(confined_image(&ws, Path::new("escape.png")).is_err());
     }
 }
@@ -79,19 +191,148 @@ fn confined_start_image_rejects_documents_and_outside_files() {
 #[test]
 fn model_parameters_cannot_inject_commands_or_uploads() {
     let schema = vec![
-        Param { name: "image_references".into(), kind: "array".into(), default: Value::Null, required: false, choices: vec![] },
-        Param { name: "items".into(), kind: "array".into(), default: Value::Null, required: false, choices: vec![] },
-        Param { name: "quality".into(), kind: "string".into(), default: Value::Null, required: false, choices: vec![] },
+        Param {
+            name: "image_references".into(),
+            kind: "array".into(),
+            default: Value::Null,
+            required: false,
+            choices: vec![],
+        },
+        Param {
+            name: "items".into(),
+            kind: "array".into(),
+            default: Value::Null,
+            required: false,
+            choices: vec![],
+        },
+        Param {
+            name: "quality".into(),
+            kind: "string".into(),
+            default: Value::Null,
+            required: false,
+            choices: vec![],
+        },
     ];
-    for (name, value) in [("image_references", "/etc/passwd"), ("items", "@/etc/passwd"), ("quality", "@/etc/passwd"), ("--json", "false")] {
-        let job = Job { model: IMAGE_MODEL.into(), prompt: "test".into(), params: [(name.into(), value.into())].into(), ..Job::default() };
+    for (name, value) in [
+        ("image_references", "/etc/passwd"),
+        ("items", "@/etc/passwd"),
+        ("quality", "@/etc/passwd"),
+        ("--json", "false"),
+    ] {
+        let job = Job {
+            model: IMAGE_MODEL.into(),
+            prompt: "test".into(),
+            params: [(name.into(), value.into())].into(),
+            ..Job::default()
+        };
         assert!(job_args("cost", &job, &schema).is_err(), "{name}");
     }
+    for kind in ["file", "media", "json", "array|string", "object|null"] {
+        let schema = [Param {
+            name: "quality".into(),
+            kind: kind.into(),
+            default: Value::Null,
+            required: false,
+            choices: vec![],
+        }];
+        let job = Job {
+            model: IMAGE_MODEL.into(),
+            prompt: "test".into(),
+            params: [("quality".into(), "/etc/passwd".into())].into(),
+            ..Job::default()
+        };
+        assert!(job_args("cost", &job, &schema).is_err(), "{kind}");
+    }
+    let schema = [Param {
+        name: "generate_audio".into(),
+        kind: "boolean".into(),
+        default: Value::Bool(true),
+        required: false,
+        choices: vec![],
+    }];
+    let job = Job {
+        model: VIDEO_MODEL.into(),
+        prompt: "test".into(),
+        params: [("generate_audio".into(), "false".into())].into(),
+        ..Job::default()
+    };
+    assert!(job_args("cost", &job, &schema).is_ok());
     let prompt = "harbour; touch /tmp/never `id` $(id) \"quote\"";
-    let job = Job { model: IMAGE_MODEL.into(), prompt: prompt.into(), ..Job::default() };
+    let job = Job {
+        model: IMAGE_MODEL.into(),
+        prompt: prompt.into(),
+        ..Job::default()
+    };
     let argv = job_args("cost", &job, &schema).unwrap();
     assert_eq!(argv[4], prompt);
     assert_eq!(argv.len(), 6);
+}
+
+#[test]
+fn generated_sources_import_once_and_do_not_need_rights_approval() {
+    use crate::project::VideoKind;
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = Workspace {
+        root: tmp.path().into(),
+    };
+    let dir = ws.root.join("projects/generated");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(ws.footage()).unwrap();
+    let path = ws.footage().join("higgsfield-test.png");
+    image::RgbaImage::from_pixel(32, 32, image::Rgba([10, 20, 30, 255]))
+        .save(&path)
+        .unwrap();
+    let source = Source {
+        provider: "higgsfield".into(),
+        title: "GPT Image 2.6 (AI-generated)".into(),
+        license: LICENSE.into(),
+        credit: Some("AI-generated with Higgsfield. Job test. Prompt: synthetic".into()),
+        ..Source::default()
+    };
+    fs::write(
+        path.with_file_name("higgsfield-test.png.source.json"),
+        serde_json::to_vec(&source).unwrap(),
+    )
+    .unwrap();
+    let generated = Generated {
+        path,
+        job_id: "test".into(),
+        credits: 0.75,
+        media: Media::Image,
+    };
+    let mut project = Project::new("generated", VideoKind::Explainer, Canvas::vertical());
+    let id = import(&ws, &mut project, &dir, &generated, Some(0.0)).unwrap();
+    assert_eq!(
+        import(&ws, &mut project, &dir, &generated, None).unwrap(),
+        id
+    );
+    assert_eq!(project.assets.len(), 1);
+    assert_eq!(project.sources[&id], source);
+    assert!(!project.sources[&id].flag);
+    assert!(!project.sources[&id].approved);
+    footage::check_final(&project).unwrap();
+}
+
+#[test]
+fn config_keeps_fractional_credit_limits_and_defaults() {
+    let config: config::Config = toml::from_str("").unwrap();
+    assert_eq!(
+        config.higgsfield_limits(),
+        Limits {
+            per_job: 40.0,
+            per_day: 200.0
+        }
+    );
+    let config: config::Config =
+        toml::from_str("[higgsfield]\nmax_credits_per_job=0.5\nmax_credits_per_day=1.75\n")
+            .unwrap();
+    assert_eq!(
+        config.higgsfield_limits(),
+        Limits {
+            per_job: 0.5,
+            per_day: 1.75
+        }
+    );
 }
 
 #[test]
@@ -102,7 +343,9 @@ fn resolves_npm_launcher_to_vendor_and_refuses_bare_cmd() {
     fs::create_dir_all(cli.join("vendor")).unwrap();
     let launcher = cli.join("bin/higgsfield.js");
     fs::write(&launcher, "must not run javascript").unwrap();
-    let binary = cli.join("vendor").join(if cfg!(windows) { "hf.exe" } else { "hf" });
+    let binary = cli
+        .join("vendor")
+        .join(if cfg!(windows) { "hf.exe" } else { "hf" });
     fs::write(&binary, "native").unwrap();
     let hf = Higgsfield::resolve(&launcher).unwrap();
     assert_eq!(hf.program, fs::canonicalize(binary).unwrap());
@@ -113,9 +356,15 @@ fn resolves_npm_launcher_to_vendor_and_refuses_bare_cmd() {
     assert!(Higgsfield::resolve(&shim).unwrap().blocked_shim);
     fs::write(cli.join("vendor/hf.exe"), "native").unwrap();
     assert!(!Higgsfield::resolve(&shim).unwrap().blocked_shim);
+    let extensionless = tmp.path().join("higgsfield");
+    fs::write(&extensionless, "#!/bin/sh\nexec node higgsfield.js\n").unwrap();
+    assert_eq!(
+        Higgsfield::resolve(&extensionless).unwrap().program,
+        cli.join("vendor/hf.exe")
+    );
     #[cfg(unix)]
     {
-        let alias = tmp.path().join("higgsfield");
+        let alias = tmp.path().join("higgsfield-alias");
         std::os::unix::fs::symlink(&launcher, &alias).unwrap();
         assert!(Higgsfield::resolve(&alias).unwrap().npm);
     }
@@ -145,12 +394,16 @@ case "$1 $2" in
   'generate wait')
     test -s "$HIGGSFIELD_TEST_WS/.veecut/higgsfield-jobs.json" || exit 1
     printf '%s\n' waited >> "$HIGGSFIELD_TEST_WS/waited"
+    if test "$HIGGSFIELD_TEST_CASE" = timeout; then echo 'Error: timed out' >&2; exit 1; fi
     if test -f "$HIGGSFIELD_TEST_WS/resume"; then
       printf '%s\n' '{"id":"fake-job-1","status":"running"}'
     else
       exec sleep 5
     fi ;;
-  'generate get') printf '%s\n' '{"id":"fake-job-1","status":"running"}' ;;
+  'generate get')
+    if test "$HIGGSFIELD_TEST_CASE" = timeout; then exec sleep 5; fi
+    printf '%s\n' '{"id":"fake-job-1","status":"running"}' ;;
+  'generate list') cat "$HIGGSFIELD_TEST_WS/list.json" ;;
   *) echo 'Error: unexpected fake command' >&2; exit 1;;
 esac
 "##;
@@ -165,93 +418,342 @@ fn subprocess(case: &str) {
     let ws = tmp.path().join("workspace");
     fs::create_dir(&ws).unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "generate::tests::fake_cli_process", "--nocapture"])
+        .args([
+            "--exact",
+            "generate::tests::fake_cli_process",
+            "--nocapture",
+        ])
         .env("VEECUT_HIGGSFIELD", &executable)
         .env("VEECUT_HOME", tmp.path().join("home"))
         .env("HIGGSFIELD_TEST_WS", &ws)
         .env("HIGGSFIELD_TEST_CASE", case)
         .env("HIGGSFIELD_TEST_TOKEN", "allowed")
-        .env("TEST_API_KEY", "removed").env("TEST_TOKEN", "removed")
-        .env("TEST_SECRET", "removed").env("TEST_PASSWORD", "removed")
-        .output().unwrap();
-    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        .env("TEST_API_KEY", "removed")
+        .env("TEST_TOKEN", "removed")
+        .env("TEST_SECRET", "removed")
+        .env("TEST_PASSWORD", "removed")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[cfg(unix)]
 #[test]
 fn fake_cli_readiness_mapping_and_filtered_environment() {
-    for case in ["ready", "signedout", "no-workspace", "failure", "missing"] { subprocess(case); }
+    for case in ["ready", "signedout", "no-workspace", "failure", "missing"] {
+        subprocess(case);
+    }
 }
 
 #[cfg(unix)]
 #[test]
-fn fake_cli_fractional_quotes_and_default_aspect() { subprocess("quote"); }
+fn fake_cli_fractional_quotes_and_default_aspect() {
+    subprocess("quote");
+}
 
 #[cfg(unix)]
 #[test]
-fn fake_cli_refuses_each_limit_and_price_change_before_create() { subprocess("limits"); }
+fn fake_cli_refuses_each_limit_and_price_change_before_create() {
+    subprocess("limits");
+}
 
 #[cfg(unix)]
 #[test]
-fn fake_cli_records_before_wait_and_resumes_after_timeout() { subprocess("resume"); }
+fn fake_cli_records_before_wait_and_resumes_after_timeout() {
+    subprocess("resume");
+}
+
+#[cfg(unix)]
+#[test]
+fn fake_cli_status_fallback_keeps_original_wait_deadline() {
+    subprocess("timeout");
+}
+
+#[cfg(unix)]
+#[test]
+fn fake_cli_recovers_interrupted_creation_once_without_new_spend() {
+    subprocess("recover");
+}
 
 #[cfg(unix)]
 #[test]
 fn fake_cli_process() {
-    let Ok(case) = std::env::var("HIGGSFIELD_TEST_CASE") else { return; };
+    let Ok(case) = std::env::var("HIGGSFIELD_TEST_CASE") else {
+        return;
+    };
     let hf = Higgsfield::find().expect("fake binary resolved through VEECUT_HIGGSFIELD");
-    let ws = Workspace { root: std::env::var_os("HIGGSFIELD_TEST_WS").unwrap().into() };
-    let job = Job { model: IMAGE_MODEL.into(), prompt: "a harbour".into(), ..Job::default() };
+    let ws = Workspace {
+        root: std::env::var_os("HIGGSFIELD_TEST_WS").unwrap().into(),
+    };
+    let job = Job {
+        model: IMAGE_MODEL.into(),
+        prompt: "a harbour".into(),
+        ..Job::default()
+    };
     match case.as_str() {
         "ready" => {
-            assert_eq!(hf.status(), Readiness::Ready { plan: "ultra".into(), credits: 4061.35 });
-            assert!(!serde_json::to_string(&hf.status()).unwrap().contains("owner"));
-        },
+            assert_eq!(
+                hf.status(),
+                Readiness::Ready {
+                    plan: "ultra".into(),
+                    credits: 4061.35
+                }
+            );
+            assert!(
+                !serde_json::to_string(&hf.status())
+                    .unwrap()
+                    .contains("owner")
+            );
+        }
         "signedout" => assert_eq!(hf.status(), Readiness::SignedOut),
         "no-workspace" => assert_eq!(hf.status(), Readiness::NoWorkspace),
         "failure" => {
-            let Readiness::CheckFailed(message) = hf.status() else { panic!("expected check failure") };
+            let Readiness::CheckFailed(message) = hf.status() else {
+                panic!("expected check failure")
+            };
             assert!(!message.contains("owner@"));
-        },
+        }
         "missing" => {
-            let missing = Higgsfield { program: ws.root.join("missing"), npm: false, blocked_shim: false };
+            let missing = Higgsfield {
+                program: ws.root.join("missing"),
+                npm: false,
+                blocked_shim: false,
+            };
             assert_eq!(missing.status(), Readiness::NotInstalled);
             assert!(Higgsfield::resolve(&missing.program).is_none());
-        },
+        }
         "quote" => {
             assert_eq!(hf.quote(&job).unwrap(), 0.75);
-            let canvas = Canvas { width: 1080, height: 1350, fps: 30.0 };
-            let prepared = prepare_job(&hf, Media::Video, None, "harbour", None, BTreeMap::new(), Some(&canvas)).unwrap();
+            let canvas = Canvas::new(1080, 1350);
+            let prepared = prepare_job(
+                &hf,
+                Media::Video,
+                None,
+                "harbour",
+                None,
+                BTreeMap::new(),
+                Some(&canvas),
+            )
+            .unwrap();
             assert_eq!(prepared.params["aspect_ratio"], "3:4");
             assert_eq!(prepared.params["draft"], "true");
             assert_eq!(prepared.params["duration"], "5");
-        },
+        }
         "limits" => {
             for (accepted, limits, expected) in [
-                (0.75, Limits { per_job: 0.5, per_day: 200.0 }, "max_credits_per_job"),
-                (0.75, Limits { per_job: 40.0, per_day: 0.5 }, "max_credits_per_day"),
-                (0.5, Limits { per_job: 40.0, per_day: 200.0 }, "price changed"),
+                (
+                    0.75,
+                    Limits {
+                        per_job: 0.5,
+                        per_day: 200.0,
+                    },
+                    "max_credits_per_job",
+                ),
+                (
+                    0.75,
+                    Limits {
+                        per_job: 40.0,
+                        per_day: 0.5,
+                    },
+                    "max_credits_per_day",
+                ),
+                (
+                    0.5,
+                    Limits {
+                        per_job: 40.0,
+                        per_day: 200.0,
+                    },
+                    "price changed",
+                ),
             ] {
-                let error = generate(&ws, &hf, &job, accepted, &limits, Duration::ZERO, &Stop::default(), &mut |_| {}).unwrap_err();
+                let error = generate(
+                    &ws,
+                    &hf,
+                    &job,
+                    accepted,
+                    &limits,
+                    Duration::ZERO,
+                    &Stop::default(),
+                    &mut |_| {},
+                )
+                .unwrap_err();
                 assert!(error.to_string().contains(expected), "{error:#}");
                 assert!(!ws.root.join("created").exists());
             }
-        },
-        "resume" => {
-            let result = generate(&ws, &hf, &job, 0.75, &Limits { per_job: 40.0, per_day: 200.0 },
-                Duration::from_millis(100), &Stop::default(), &mut |_| {}).unwrap();
-            assert_eq!(result, Outcome::Running { job_id: "fake-job-1".into() });
+        }
+        "resume" | "timeout" => {
+            let result = generate(
+                &ws,
+                &hf,
+                &job,
+                0.75,
+                &Limits {
+                    per_job: 40.0,
+                    per_day: 200.0,
+                },
+                Duration::from_millis(100),
+                &Stop::default(),
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(
+                result,
+                Outcome::Running {
+                    job_id: "fake-job-1".into()
+                }
+            );
             assert_eq!(jobs(&ws).unwrap()[0].status, "pending");
             assert_eq!(spent_today(&config::home()), 0.75);
-            assert_eq!(fs::read_to_string(ws.root.join("waited")).unwrap().lines().count(), 1);
+            assert_eq!(
+                fs::read_to_string(ws.root.join("waited"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1
+            );
             fs::write(ws.root.join("resume"), "resume now").unwrap();
-            assert_eq!(resume(&ws, &hf, "fake-job-1", Duration::from_secs(1), &Stop::default(), &mut |_| {}).unwrap(), result);
-            assert_eq!(fs::read_to_string(ws.root.join("created")).unwrap().lines().count(), 1);
-            assert_eq!(fs::read_to_string(ws.root.join("waited")).unwrap().lines().count(), 2);
+            assert_eq!(
+                resume(
+                    &ws,
+                    &hf,
+                    "fake-job-1",
+                    Duration::from_secs(1),
+                    &Stop::default(),
+                    &mut |_| {}
+                )
+                .unwrap(),
+                result
+            );
+            assert_eq!(
+                fs::read_to_string(ws.root.join("created"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                1
+            );
+            assert_eq!(
+                fs::read_to_string(ws.root.join("waited"))
+                    .unwrap()
+                    .lines()
+                    .count(),
+                2
+            );
             let stopped = Stop::default();
             stopped.stop();
-            assert_eq!(resume(&ws, &hf, "fake-job-1", Duration::from_secs(1), &stopped, &mut |_| {}).unwrap(), result);
-        },
+            assert_eq!(
+                resume(
+                    &ws,
+                    &hf,
+                    "fake-job-1",
+                    Duration::from_secs(1),
+                    &stopped,
+                    &mut |_| {}
+                )
+                .unwrap(),
+                result
+            );
+        }
+        "recover" => {
+            let home = config::home();
+            fs::create_dir_all(&home).unwrap();
+            let pending = PendingCreation {
+                workspace: ws.root.clone(),
+                job: job.clone(),
+                credits: 0.75,
+                created_at: (Utc::now() - chrono::Duration::seconds(1)).to_rfc3339(),
+                media: Media::Image,
+                display_name: "GPT Image 2.6".into(),
+                job_ids: vec![],
+            };
+            let marker = home.join("higgsfield-create.json");
+            let row = |id: &str| {
+                serde_json::json!({
+                    "id":id, "job_type":IMAGE_MODEL, "params":{"prompt":"a harbour"},
+                    "created_at":Utc::now().to_rfc3339(), "status":"running",
+                })
+            };
+            let listing = ws.root.join("list.json");
+            fs::write(
+                &listing,
+                serde_json::to_vec(&vec![row("recovered-1")]).unwrap(),
+            )
+            .unwrap();
+            fs::write(&marker, serde_json::to_vec(&pending).unwrap()).unwrap();
+            let result = generate(
+                &ws,
+                &hf,
+                &job,
+                0.75,
+                &Limits {
+                    per_job: 40.0,
+                    per_day: 200.0,
+                },
+                Duration::ZERO,
+                &Stop::default(),
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(
+                result,
+                Outcome::Running {
+                    job_id: "recovered-1".into()
+                }
+            );
+            assert!(!marker.exists());
+            assert!(!ws.root.join("created").exists());
+            assert_eq!(spent_today(&home), 0.75);
+            assert_eq!(jobs(&ws).unwrap()[0].job_id, "recovered-1");
+            // A crash after ledger/history persisted but before marker removal is idempotent.
+            fs::write(&marker, serde_json::to_vec(&pending).unwrap()).unwrap();
+            assert_eq!(reconcile(&hf, None).unwrap(), vec!["recovered-1"]);
+            assert_eq!(spent_today(&home), 0.75);
+            assert_eq!(jobs(&ws).unwrap().len(), 1);
+            fs::write(
+                &listing,
+                serde_json::to_vec(&vec![row("candidate-a"), row("candidate-b")]).unwrap(),
+            )
+            .unwrap();
+            fs::write(&marker, serde_json::to_vec(&pending).unwrap()).unwrap();
+            assert!(
+                reconcile(&hf, None)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("jobs --reconcile")
+            );
+            assert!(marker.exists());
+            assert_eq!(recovery_candidates(&hf).unwrap().len(), 2);
+            assert_eq!(
+                reconcile(&hf, Some("candidate-b")).unwrap(),
+                vec!["candidate-b"]
+            );
+            assert_eq!(spent_today(&home), 1.5);
+            assert!(!marker.exists());
+            // Same prompt/model with different inputs must not be guessed to be our job.
+            let mut mismatch = pending;
+            mismatch
+                .job
+                .params
+                .insert("aspect_ratio".into(), "9:16".into());
+            fs::write(
+                &listing,
+                serde_json::to_vec(&vec![row("different-inputs")]).unwrap(),
+            )
+            .unwrap();
+            fs::write(&marker, serde_json::to_vec(&mismatch).unwrap()).unwrap();
+            assert!(reconcile(&hf, None).is_err());
+            assert!(marker.exists());
+            assert_eq!(spent_today(&home), 1.5);
+            // The human can clear a known-no-job marker even while the list is unavailable.
+            fs::write(&listing, "not json").unwrap();
+            assert!(recovery_candidates(&hf).is_err());
+            assert!(reconcile(&hf, Some("none")).unwrap().is_empty());
+            assert!(!marker.exists());
+        }
         _ => panic!("unknown fake scenario"),
     }
 }

@@ -19,7 +19,7 @@ use std::fs;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::de::DeserializeOwned;
@@ -339,7 +339,7 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
     let mut errors = Vec::new();
     let mut got = None;
     for url in &urls {
-        match download(url, &part, cap, candidate.kind, false) {
+        match download(url, &part, cap, candidate.kind, false, None, None) {
             Ok(ext) => {
                 got = Some(ext);
                 break;
@@ -387,8 +387,13 @@ pub(crate) fn fetch_generated(
     url: &str,
     kind: MediaKind,
     source: &Source,
+    stop: &crate::generate::Stop,
+    deadline: Instant,
 ) -> Result<PathBuf> {
-    ensure!(url.starts_with("https://"), "Higgsfield result URL must use https://");
+    ensure!(
+        url.starts_with("https://"),
+        "Higgsfield result URL must use https://"
+    );
     let dir = ws.footage();
     fs::create_dir_all(&dir)?;
     let stem = format!("higgsfield-{}", file_safe(id));
@@ -398,7 +403,11 @@ pub(crate) fn fetch_generated(
         MediaKind::Video => VIDEO_CAP,
     };
     let result = (|| {
-        let ext = download(url, &part, cap, kind, true)?;
+        let ext = download(url, &part, cap, kind, true, Some(stop), Some(deadline))?;
+        ensure!(
+            !stop.is_stopped() && Instant::now() < deadline,
+            "Higgsfield download paused; resume the job"
+        );
         let path = dir.join(format!("{stem}.{ext}"));
         fs::rename(&part, &path).with_context(|| format!("saving {}", path.display()))?;
         check_download(&path, kind)?;
@@ -661,19 +670,55 @@ fn download(
     cap: u64,
     kind: MediaKind,
     https_only: bool,
+    stop: Option<&crate::generate::Stop>,
+    deadline: Option<Instant>,
 ) -> Result<&'static str> {
+    let remaining = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    ensure!(
+        !stop.is_some_and(crate::generate::Stop::is_stopped)
+            && remaining.is_none_or(|time| !time.is_zero()),
+        "Higgsfield download paused; resume the job"
+    );
+    let label = if https_only { "Higgsfield result" } else { url };
     let resp = HTTP
         .get(&safe_url(url))
         .config()
         .https_only(https_only)
+        .timeout_global(remaining)
+        .timeout_connect(Some(
+            remaining
+                .map(|time| time.min(Duration::from_secs(5)))
+                .unwrap_or(Duration::from_secs(15)),
+        ))
+        .timeout_per_read(Some(if stop.is_some() {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_secs(60)
+        }))
         .build()
         .call()
-        .map_err(|e| http_error(url, e))?;
+        .map_err(|e| {
+            if https_only {
+                match e {
+                    ureq::Error::StatusCode(code) => anyhow!(
+                        "Higgsfield result answered HTTP {code}; resume the job to try again"
+                    ),
+                    ureq::Error::Timeout(_) => {
+                        anyhow!("Higgsfield result download timed out; resume the job")
+                    }
+                    _ => anyhow!(
+                        "could not download the Higgsfield result over HTTPS; resume the job"
+                    ),
+                }
+            } else {
+                http_error(url, e)
+            }
+        })?;
     let mb = |b: u64| b / (1024 * 1024);
     if let Some(len) = resp.body().content_length() {
         ensure!(
             len <= cap,
-            "{url} is {} MB, over the {} MB limit",
+            "{label} is {} MB, over the {} MB limit",
             mb(len),
             mb(cap)
         );
@@ -686,14 +731,19 @@ fn download(
     let mut head = Vec::with_capacity(16);
     let mut total = 0u64;
     loop {
+        ensure!(
+            !stop.is_some_and(crate::generate::Stop::is_stopped)
+                && deadline.is_none_or(|deadline| Instant::now() < deadline),
+            "Higgsfield download paused; resume the job"
+        );
         let n = body
             .read(&mut buf)
-            .with_context(|| format!("the download of {url} was interrupted; run fetch again"))?;
+            .with_context(|| format!("the download of {label} was interrupted; try again"))?;
         if n == 0 {
             break;
         }
         total += n as u64;
-        ensure!(total <= cap, "{url} is over the {} MB limit", mb(cap));
+        ensure!(total <= cap, "{label} is over the {} MB limit", mb(cap));
         if head.len() < 16 {
             head.extend_from_slice(&buf[..n.min(16 - head.len())]);
         }
@@ -702,9 +752,11 @@ fn download(
     file.flush()?;
     match sniff(&head) {
         Some((ext, k)) if k == kind => Ok(ext),
-        Some((ext, _)) => bail!("{url} sent a {ext} file, not the expected {kind:?}"),
+        Some((ext, _)) => bail!("{label} sent a {ext} file, not the expected {kind:?}"),
         None => {
-            bail!("{url} did not send a picture or video (it may be a check page or an error page)")
+            bail!(
+                "{label} did not send a picture or video (it may be a check page or an error page)"
+            )
         }
     }
 }

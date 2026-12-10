@@ -69,7 +69,7 @@ Every candidate carries its licence. VeeCut allows these without a check: public
 - You never decide that a flagged file is fine. Show the user the file, its page and the reason. Only the user approves, after checking the rights: ask them to press Approve in Studio's Sources tab or run `veecut sources --approve ASSET` themselves in a terminal. You cannot approve for them, even when they ask. Otherwise replace the file.
 - Flag anything that looks wrong even when its licence looks fine, such as a company's film, a news photo or someone's own clip: `veecut sources --flag ASSET --reason TEXT`. You may flag; only the user approves.
 - Credit lines are ready for the video description: `veecut sources --credits`. CC BY and CC BY-SA lines say the work was changed ("re-coloured, cropped and cut"); Pexels lines read "Photo by NAME on Pexels".
-- Each downloaded file keeps its own licence, recorded in the project and in its `.source.json`. Never upload or publish anything.
+- Each downloaded file keeps its own licence, recorded in the project and in its `.source.json`. Never publish anything. A Higgsfield start image is uploaded even for a quote and needs the human's permission for that file; follow `reference/higgsfield.md`. No other uploads.
 
 ## Traps
 

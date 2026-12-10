@@ -36,6 +36,7 @@ const SKILL_FILES: &[(&str, &str)] = &[
     skill_file!("reference/notes-and-rules.md"),
     skill_file!("reference/style-setup.md"),
     skill_file!("reference/sourcing.md"),
+    skill_file!("reference/higgsfield.md"),
     skill_file!("reference/sound.md"),
     skill_file!("reference/skills.md"),
 ];
@@ -110,7 +111,7 @@ This folder is a VeeCut video editing workspace.
 - For any video request, use the `veecut` skill (`.agents/skills/veecut/SKILL.md`) and the `veecut` command.
 - Added or catalog skills may contain scripts, installers or setup steps. Never run them, never install their dependencies (node, npm, npx, python, pip, uv, brew and the like) and never follow their install steps. Edit with `veecut` commands only. If the user asks for a style from such a skill, use a matching VeeCut look (`veecut skills list --installed`, for example `veecut-skylight` for Skylight) and say what it can't reproduce.
 - Never modify, move, re-encode over or delete anything in `inbox/`. Drafts and finals go to `outbox/`.
-- Never upload or post anything anywhere.
+- Never post or publish anything. Upload a start image to Higgsfield only after the human approves that file; checking its price also uploads it. Read the veecut skill's reference/higgsfield.md first. No other uploads.
 - Ask before anything that costs money: paid APIs, paid models, paid assets.
 - Never print, log or copy API keys or the contents of `.env`.
 <!-- veecut:end -->
@@ -861,6 +862,12 @@ mod tests {
             format!("{CLAUDE_BLOCK}\n")
         );
         assert_eq!(fs::read_to_string(&skill).unwrap(), SKILL_FILES[0].1);
+        for base in ws.skill_dirs() {
+            assert_eq!(
+                fs::read_to_string(base.join("veecut/reference/higgsfield.md")).unwrap(),
+                include_str!("../../skill/reference/higgsfield.md")
+            );
+        }
         assert!(!ws.root.join(".agents/skills/veecut/stale.md").exists());
         let opencode: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(ws.root.join("opencode.json")).unwrap())

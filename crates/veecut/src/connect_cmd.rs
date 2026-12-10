@@ -1,24 +1,26 @@
-//! `veecut connect`: coding-agent readiness, workspace wiring and sign-in from this terminal.
+//! `veecut connect`: agent and Higgsfield readiness, workspace wiring and terminal sign-in.
 //! It never installs anything or loads the workspace `.env`.
 
 use std::io::IsTerminal;
 use std::path::Path;
+use std::process::Stdio;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use serde_json::{Value, json};
 use veecut_engine::agent::{self, AgentKind, AgentStatus, Readiness};
 use veecut_engine::config::Config;
+use veecut_engine::generate::{Higgsfield, Readiness as HiggsfieldReadiness};
 use veecut_engine::workspace::{Workspace, harness};
 
 use crate::commands::{Out, agent_kind, agent_line, refuse_in_agent_run};
 
 #[derive(Args)]
 pub struct ConnectArgs {
-    /// opencode, claude, codex, antigravity, gemini, omp, or acp for another ACP agent set in
-    /// config.toml. Without it, every agent's status.
+    /// higgsfield, opencode, claude, codex, antigravity, gemini, omp, or acp for another ACP
+    /// agent set in config.toml. Without it, every connection's status.
     pub agent: Option<String>,
-    /// Run the agent's sign-in even when it looks signed in (an expired sign-in, another account).
+    /// Run sign-in even when it looks signed in (an expired sign-in, another account).
     #[arg(long, requires = "agent")]
     pub login: bool,
 }
@@ -33,8 +35,13 @@ pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Resul
         .map(|ws| harness::check(&ws))
         .unwrap_or_default();
     let Some(name) = args.agent.as_deref() else {
-        return Ok(report(&agent::detect(), &wiring));
+        let mut out = report(&agent::detect(), &wiring);
+        append_higgsfield(&mut out, &higgsfield_status());
+        return Ok(out);
     };
+    if name.eq_ignore_ascii_case("higgsfield") {
+        return connect_higgsfield(args.login, json);
+    }
     let kind = agent_kind(name)?;
     let status = check(kind);
     if json {
@@ -150,9 +157,155 @@ fn report(statuses: &[AgentStatus], wiring: &[harness::Wiring]) -> Out {
     )
 }
 
+/// Adds Higgsfield to the existing doctor report without changing its other checks.
+pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
+    let mut out = crate::commands::doctor(workspace)?;
+    let status = higgsfield_status();
+    append_higgsfield(&mut out, &status);
+    if let Some(checks) = out.json["checks"].as_array_mut() {
+        checks.push(json!({
+            "name": "higgsfield",
+            "ok": matches!(status, HiggsfieldReadiness::Ready { .. }),
+            "detail": higgsfield_line(&status),
+            "readiness": status,
+        }));
+    }
+    Ok(out)
+}
+
+fn higgsfield_status() -> HiggsfieldReadiness {
+    Higgsfield::find()
+        .map(|hf| hf.status())
+        .unwrap_or(HiggsfieldReadiness::NotInstalled)
+}
+
+fn higgsfield_line(status: &HiggsfieldReadiness) -> String {
+    match status {
+        HiggsfieldReadiness::Ready { plan, credits } => {
+            format!("ok      Higgsfield: {plan} plan, {credits} credits")
+        }
+        HiggsfieldReadiness::NotInstalled => {
+            "missing Higgsfield: install it yourself with `npm install -g @higgsfield/cli` (https://higgsfield.ai/cli). VeeCut never runs installers.".into()
+        }
+        HiggsfieldReadiness::SignedOut => {
+            "signed out Higgsfield: run `veecut connect higgsfield` in a terminal.".into()
+        }
+        HiggsfieldReadiness::NoWorkspace => {
+            "needs workspace Higgsfield: run `higgsfield workspace list`, then `higgsfield workspace set <workspace_id>`.".into()
+        }
+        HiggsfieldReadiness::CheckFailed(error) => {
+            format!("check failed Higgsfield: {error}")
+        }
+    }
+}
+
+fn append_higgsfield(out: &mut Out, status: &HiggsfieldReadiness) {
+    if !out.text.is_empty() {
+        out.text.push('\n');
+    }
+    out.text.push_str(&higgsfield_line(status));
+    out.json["higgsfield"] = json!(status);
+}
+
+fn connect_higgsfield(login: bool, json: bool) -> Result<Out> {
+    let hf = Higgsfield::find();
+    let before = hf
+        .as_ref()
+        .map(|hf| hf.status())
+        .unwrap_or(HiggsfieldReadiness::NotInstalled);
+    let mut out = Out::new("", json!({}));
+    append_higgsfield(&mut out, &before);
+    // Machine-readable status must never launch OAuth or inherit account-status output.
+    if json {
+        return Ok(out);
+    }
+    let Some(hf) = hf else {
+        bail!("{}", out.text);
+    };
+    if !login && !matches!(before, HiggsfieldReadiness::SignedOut) {
+        if matches!(before, HiggsfieldReadiness::Ready { .. }) {
+            out.text.push_str("\nVeeCut never sees your Higgsfield password or token. The Higgsfield CLI keeps your sign-in.\nTo sign in again: veecut connect higgsfield --login");
+            return Ok(out);
+        }
+        bail!("{}", out.text);
+    }
+    if !std::io::stdin().is_terminal()
+        || !std::io::stdout().is_terminal()
+        || !std::io::stderr().is_terminal()
+    {
+        bail!(
+            "Signing in needs a terminal. Run `veecut connect higgsfield` there, or run `higgsfield auth login` yourself."
+        );
+    }
+    eprintln!(
+        "Signing in with `higgsfield auth login`. Approve sign-in in your browser.\nVeeCut never sees your Higgsfield password or token. The Higgsfield CLI keeps your sign-in."
+    );
+    // Only the explicit auth login command inherits terminal output. Account checks stay piped
+    // inside the engine, which returns the plan and credits without the email.
+    let exit = hf
+        .login()
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+        .context("could not start Higgsfield sign-in; run `higgsfield auth login` yourself")?;
+    if !exit.success() {
+        bail!(
+            "Higgsfield sign-in exited with {exit}. Run `veecut connect higgsfield` in a terminal to try again."
+        );
+    }
+    let after = hf.status();
+    let mut out = Out::new("", json!({}));
+    append_higgsfield(&mut out, &after);
+    if !matches!(after, HiggsfieldReadiness::Ready { .. }) {
+        bail!("{}", out.text);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn higgsfield_readiness_has_actionable_text_and_structured_status() {
+        for (status, name, hint) in [
+            (
+                HiggsfieldReadiness::NotInstalled,
+                "not_installed",
+                "npm install -g @higgsfield/cli",
+            ),
+            (
+                HiggsfieldReadiness::SignedOut,
+                "signed_out",
+                "veecut connect higgsfield",
+            ),
+            (
+                HiggsfieldReadiness::NoWorkspace,
+                "no_workspace",
+                "higgsfield workspace set",
+            ),
+            (
+                HiggsfieldReadiness::CheckFailed("Service unavailable".into()),
+                "check_failed",
+                "Service unavailable",
+            ),
+            (
+                HiggsfieldReadiness::Ready {
+                    plan: "ultra".into(),
+                    credits: 3.25,
+                },
+                "ready",
+                "ultra plan, 3.25 credits",
+            ),
+        ] {
+            let mut out = report(&[], &[]);
+            append_higgsfield(&mut out, &status);
+            assert_eq!(out.json["higgsfield"]["status"], name);
+            assert!(out.text.contains(hint), "{}", out.text);
+            assert!(out.json["agents"].as_array().unwrap().is_empty());
+        }
+    }
 
     #[test]
     fn report_gives_each_agent_its_next_step_and_never_a_sign_in_for_custom_commands() {

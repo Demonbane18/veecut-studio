@@ -2,15 +2,23 @@
 //! commands as tools. JSON-RPC 2.0, one message per line. Progress goes to stderr because stdout
 //! carries the protocol.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::LazyLock;
+use veecut_engine::config::Config;
+use veecut_engine::generate::{
+    self, ConfinedUpload, Higgsfield, Job, Media, Outcome, Readiness, Stop,
+};
+use veecut_engine::project::{PROJECT_FILE, Project};
+use veecut_engine::workspace::Conflict;
 
 use crate::commands::*;
 
@@ -32,6 +40,91 @@ fn input_schema<T: JsonSchema>() -> Value {
         map.entry("type").or_insert(json!("object"));
     }
     v
+}
+
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum GenerateMedia {
+    Video,
+    Image,
+}
+
+impl From<GenerateMedia> for Media {
+    fn from(media: GenerateMedia) -> Self {
+        match media {
+            GenerateMedia::Video => Self::Video,
+            GenerateMedia::Image => Self::Image,
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct GenerateModelsArgs {
+    /// Which models to list: video or image.
+    media: GenerateMedia,
+    /// Also return this model's parameter schema. Must belong to the requested media.
+    model: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct GenerateQuoteArgs {
+    /// Generate an image or a video. Prefer pictures with VeeCut motion to costly video.
+    media: GenerateMedia,
+    prompt: String,
+    /// Omit for gpt_image_2_6 (image) or Seedance 2.5 draft, 5 seconds, 720p (video).
+    model: Option<String>,
+    /// Workspace-relative or absolute picture/video path inside this workspace, including
+    /// symlink targets. Uploaded to Higgsfield even for a quote; ask the user first.
+    start_image: Option<PathBuf>,
+    /// Scalar model parameters as strings. No media flags, upload lists, paths or @files;
+    /// start_image is the only upload input. Use generate_models with model for its schema.
+    #[serde(default)]
+    params: BTreeMap<String, String>,
+    #[serde(flatten)]
+    project: ProjectArg,
+}
+
+fn default_generation_wait() -> u64 {
+    120
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct GenerateArgs {
+    #[serde(flatten)]
+    job: GenerateQuoteArgs,
+    /// Credits from generate_quote, after the user accepts the price. A changed price fails.
+    #[schemars(range(min = 0))]
+    credits: f64,
+    /// Import into the selected/current project's Files. Omit at to import without placement.
+    #[serde(default)]
+    add_to_project: bool,
+    /// Also place on B-roll at these timeline seconds, 0 <= at < 86400. Requires
+    /// add_to_project=true; the generated clip must also end within 24 hours.
+    #[schemars(range(min = 0))]
+    at: Option<f64>,
+    /// Integer seconds to wait, 1..600. A timeout returns running and a resumable job_id.
+    #[serde(default = "default_generation_wait")]
+    #[schemars(range(min = 1, max = 600))]
+    wait_seconds: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct GenerateWaitArgs {
+    job_id: String,
+    /// Import the finished result into Files. Does not create or charge for another job.
+    #[serde(default)]
+    add_to_project: bool,
+    /// Also place on B-roll at these timeline seconds, 0 <= at < 86400. Requires
+    /// add_to_project=true; the generated clip must also end within 24 hours.
+    #[schemars(range(min = 0))]
+    at: Option<f64>,
+    /// Integer seconds to wait, 1..600. A timeout keeps the server job running.
+    #[serde(default = "default_generation_wait")]
+    #[schemars(range(min = 1, max = 600))]
+    wait_seconds: u64,
+    /// Project selector; when importing, omission uses the job's recorded project, or the
+    /// current project if no project was recorded.
+    project: Option<String>,
 }
 
 fn tools() -> &'static [Tool] {
@@ -163,6 +256,39 @@ fn tools() -> &'static [Tool] {
                 schema: input_schema::<crate::footage_cmd::FetchArgs>(),
             },
             Tool {
+                name: "higgsfield_status",
+                description: "Higgsfield readiness, plan and credits only; never account identity or tokens. The user connects through Studio or `veecut connect higgsfield`; agents never sign in or handle credentials.",
+                schema: json!({ "type": "object", "properties": {} }),
+            },
+            Tool {
+                name: "generate_models",
+                description: "List Higgsfield models for media=image or video. With model, also return that model's parameter schema. No generation, upload or credit spend.",
+                schema: input_schema::<GenerateModelsArgs>(),
+            },
+            Tool {
+                name: "generate_quote",
+                description: "Quote Higgsfield image/video generation without creating a job. Returns credits and resolved model/params. Tell the human the price and get approval before generate. IMPORTANT: start_image is uploaded to Higgsfield even for a quote; ask before sending it. Only picture/video files confined to this workspace are accepted.",
+                schema: input_schema::<GenerateQuoteArgs>(),
+            },
+            Tool {
+                name: "generate",
+                description: "Create AI-generated media with Higgsfield after the human approves generate_quote's price; credits is required and checked against a fresh quote and spending limits. start_image is uploaded to Higgsfield: obtain upload permission first. Returns status=done with path/credits/media, or running with job_id. add_to_project imports into Files; at also places on B-roll. Integer wait_seconds defaults to 120, range 1..600.",
+                schema: {
+                    let mut schema = input_schema::<GenerateArgs>();
+                    schema["properties"]["at"]["exclusiveMaximum"] = json!(86_400);
+                    schema
+                },
+            },
+            Tool {
+                name: "generate_wait",
+                description: "Resume a saved Higgsfield job without creating another job, uploading media or spending credits. Returns done with path/credits/media or running with job_id. Repeat add_to_project and at from generate to import/place when done; project defaults to the job's recorded project. Integer wait_seconds defaults to 120, range 1..600.",
+                schema: {
+                    let mut schema = input_schema::<GenerateWaitArgs>();
+                    schema["properties"]["at"]["exclusiveMaximum"] = json!(86_400);
+                    schema
+                },
+            },
+            Tool {
                 name: "sources",
                 description: "The project's rights table of found files: licence, author, page, flags. flag (with reason) marks a file for a rights check; credits returns description-ready credit lines. A final render refuses flagged files nobody approved. Approving is the user's decision only: show them the flags and ask them to run `veecut sources --approve <asset>` after checking the rights; never approve on your own.",
                 schema: input_schema::<crate::footage_cmd::SourcesArgs>(),
@@ -243,6 +369,146 @@ fn validate_args(name: &str, args: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn higgsfield() -> Result<Higgsfield> {
+    Higgsfield::find().context(
+        "Higgsfield CLI is not installed. Ask the user to install it from https://higgsfield.ai/cli and connect through Studio or `veecut connect higgsfield`.",
+    )
+}
+
+fn generation_wait(seconds: u64) -> Result<Duration> {
+    if !(1..=600).contains(&seconds) {
+        bail!("wait_seconds must be an integer from 1 to 600; omit it to use 120");
+    }
+    Ok(Duration::from_secs(seconds))
+}
+
+fn generation_placement(add_to_project: bool, at: Option<f64>) -> Result<()> {
+    if at.is_some() && !add_to_project {
+        bail!("at requires add_to_project=true");
+    }
+    if at.is_some_and(|at| !at.is_finite() || !(0.0..86_400.0).contains(&at)) {
+        bail!("at must be finite, non-negative and less than 86400 seconds");
+    }
+    Ok(())
+}
+
+fn generation_start(ctx: &Ctx, path: Option<&Path>) -> Result<Option<ConfinedUpload>> {
+    path.map(|path| generate::snapshot_image(&ctx.ws, path))
+        .transpose()
+}
+
+fn generation_project(
+    ctx: &Ctx,
+    arg: &ProjectArg,
+    add_to_project: bool,
+) -> Result<Option<(PathBuf, Project)>> {
+    if !add_to_project && arg.project.is_none() && ctx.ws.list_projects()?.is_empty() {
+        return Ok(None);
+    }
+    if add_to_project {
+        ctx.writable_project(arg).map(Some)
+    } else {
+        ctx.project(arg).map(Some)
+    }
+}
+
+fn generation_job(
+    hf: &Higgsfield,
+    args: GenerateQuoteArgs,
+    start_image: Option<PathBuf>,
+    project: Option<&(PathBuf, Project)>,
+) -> Result<Job> {
+    let mut job = generate::prepare_job(
+        hf,
+        args.media.into(),
+        args.model.as_deref(),
+        &args.prompt,
+        start_image,
+        args.params,
+        project.map(|(_, project)| &project.canvas),
+    )?;
+    job.project = project.map(|(dir, _)| dir.display().to_string());
+    Ok(job)
+}
+
+fn generation_result(
+    ctx: &Ctx,
+    outcome: Outcome,
+    project: Option<&Path>,
+    add_to_project: bool,
+    at: Option<f64>,
+) -> Result<Out> {
+    match outcome {
+        Outcome::Running { job_id } => Ok(Out::new(
+            format!(
+                "Still running: {job_id}. Call generate_wait with this job_id and repeat add_to_project/at if requested. Do not create another job."
+            ),
+            json!({
+                "status": "running", "job_id": job_id,
+                "project": project.map(|dir| rel(&ctx.ws, dir)),
+                "add_to_project": add_to_project, "at": at,
+            }),
+        )),
+        Outcome::Done(generated) => {
+            let asset = if add_to_project {
+                let import = || -> Result<String> {
+                    let project =
+                        project.context("select a project before importing generated media")?;
+                    // Probe outside the lock; guarded ops touch the latest project revision.
+                    let (dir, base) = ctx.writable_project(&ProjectArg {
+                        project: Some(project.display().to_string()),
+                    })?;
+                    let mut next = base.clone();
+                    let asset = generate::import(&ctx.ws, &mut next, &dir, &generated, at)?;
+                    let list = media_ops(&base, &next);
+                    ctx.ws
+                        .edit_project(&dir, |current| {
+                            if base.asset(&asset).is_some()
+                                && current.asset(&asset) != base.asset(&asset)
+                            {
+                                return Err(Conflict {
+                                    path: dir.join(PROJECT_FILE),
+                                }
+                                .into());
+                            }
+                            apply_computed_ops(&dir, &base, current, &list)
+                        })
+                        .map_err(project_error)?;
+                    Ok(asset)
+                };
+                Some(import().with_context(|| {
+                    format!(
+                        "Job {} is finished; importing failed. Resume with generate_wait after resolving the project error, rather than creating another job",
+                        generated.job_id
+                    )
+                })?)
+            } else {
+                None
+            };
+            let path = rel(&ctx.ws, &generated.path);
+            let text = format!(
+                "AI-generated with Higgsfield: {path} ({} credits, job {}).{} Label realistic AI content when publishing.",
+                generated.credits,
+                generated.job_id,
+                match &asset {
+                    Some(asset) if at.is_some() => format!(" Added {asset} to B-roll."),
+                    Some(asset) => format!(" Imported {asset} into Files."),
+                    None => String::new(),
+                }
+            );
+            Ok(Out::new(
+                text,
+                json!({
+                    "status": "done", "path": path, "job_id": generated.job_id,
+                    "credits": generated.credits, "media": generated.media,
+                    "ai_generated": true, "asset": asset,
+                    "project": project.map(|dir| rel(&ctx.ws, dir)), "at": at,
+                }),
+            ))
+        }
+    }
 }
 
 fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
@@ -354,6 +620,136 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         "verify_words" => project_call(ws, args, |ctx, args| ctx.verify_words(args, &mut progress)),
         "find_footage" => project_call(ws, args, Ctx::find),
         "fetch_footage" => project_call(ws, args, |ctx, args| ctx.fetch(args, &mut progress)),
+        "higgsfield_status" => {
+            let status = Higgsfield::find()
+                .map(|hf| hf.status())
+                .unwrap_or(Readiness::NotInstalled);
+            Ok(Out::new(
+                serde_json::to_string_pretty(&status)?,
+                json!(status),
+            ))
+        }
+        "generate_models" => {
+            let args: GenerateModelsArgs = parse(args)?;
+            let hf = higgsfield()?;
+            let media: Media = args.media.into();
+            let models = hf.models(media)?;
+            let params = if let Some(model) = &args.model {
+                if !models.iter().any(|candidate| &candidate.id == model) {
+                    bail!("model is not in this media's generate_models list");
+                }
+                Some(hf.params(model)?)
+            } else {
+                None
+            };
+            let result = json!({
+                "media": media, "models": models, "model": args.model, "params": params,
+            });
+            Ok(Out::new(serde_json::to_string_pretty(&result)?, result))
+        }
+        "generate_quote" => project_call(ws, args, |ctx, args: GenerateQuoteArgs| {
+            let start = generation_start(ctx, args.start_image.as_deref())?;
+            let project = generation_project(ctx, &args.project, false)?;
+            let media: Media = args.media.into();
+            let hf = higgsfield()?;
+            let original_start = args.start_image.as_deref().map(|path| rel(&ctx.ws, path));
+            let job = generation_job(
+                &hf,
+                args,
+                start.as_ref().map(|snapshot| snapshot.path().to_path_buf()),
+                project.as_ref(),
+            )?;
+            let credits = hf.quote(&job)?;
+            Ok(Out::new(
+                format!(
+                    "{credits} credits. Tell the human the price and get approval before calling generate with these credits and the same inputs. A start image is uploaded to Higgsfield even for a quote; get permission before supplying one."
+                ),
+                json!({
+                    "credits": credits, "media": media, "model": job.model,
+                    "params": job.params,
+                    "start_image": original_start,
+                    "project": project.as_ref().map(|(dir, _)| rel(&ctx.ws, dir)),
+                    "start_image_uploaded": job.start_image.is_some(),
+                }),
+            ))
+        }),
+        "generate" => project_call(ws, args, |ctx, args: GenerateArgs| {
+            let wait = generation_wait(args.wait_seconds)?;
+            generation_placement(args.add_to_project, args.at)?;
+            if !args.credits.is_finite() || args.credits < 0.0 {
+                bail!(
+                    "credits must be the finite, non-negative price accepted from generate_quote"
+                );
+            }
+            let start = generation_start(ctx, args.job.start_image.as_deref())?;
+            let project = generation_project(ctx, &args.job.project, args.add_to_project)?;
+            let hf = higgsfield()?;
+            let media = args.job.media.into();
+            let job = generation_job(
+                &hf,
+                args.job,
+                start.as_ref().map(|snapshot| snapshot.path().to_path_buf()),
+                project.as_ref(),
+            )?;
+            if let Some(at) = args.at {
+                generate::validate_placement(&job, media, at)?;
+            }
+            let limits = Config::load()?.higgsfield_limits();
+            // Engine progress and errors are already sanitized; never relay raw CLI stderr.
+            let outcome = generate::generate(
+                &ctx.ws,
+                &hf,
+                &job,
+                args.credits,
+                &limits,
+                wait,
+                &Stop::default(),
+                &mut progress,
+            )?;
+            generation_result(
+                ctx,
+                outcome,
+                project.as_ref().map(|(dir, _)| dir.as_path()),
+                args.add_to_project,
+                args.at,
+            )
+        }),
+        "generate_wait" => project_call(ws, args, |ctx, args: GenerateWaitArgs| {
+            let wait = generation_wait(args.wait_seconds)?;
+            generation_placement(args.add_to_project, args.at)?;
+            let record = generate::jobs(&ctx.ws)?
+                .into_iter()
+                .find(|job| job.job_id == args.job_id)
+                .context(
+                    "job_id is not recorded in this workspace; use the id returned by generate",
+                )?;
+            let project = if args.add_to_project || args.project.is_some() {
+                generation_project(
+                    ctx,
+                    &ProjectArg {
+                        project: args.project.or(record.project),
+                    },
+                    args.add_to_project,
+                )?
+            } else {
+                None
+            };
+            let outcome = generate::resume(
+                &ctx.ws,
+                &higgsfield()?,
+                &args.job_id,
+                wait,
+                &Stop::default(),
+                &mut progress,
+            )?;
+            generation_result(
+                ctx,
+                outcome,
+                project.as_ref().map(|(dir, _)| dir.as_path()),
+                args.add_to_project,
+                args.at,
+            )
+        }),
         "sources" => project_call(ws, args, Ctx::sources),
         _ => Err(anyhow!("unknown tool {name:?}")),
     }
@@ -401,7 +797,7 @@ fn handle(
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "veecut", "title": "VeeCut Studio", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "VeeCut edits the user's videos in this workspace. Call `status` first. `edit` runs a full recipe and renders a draft; `ops` makes precise changes; `render` makes the next draft; `frame`/`frames` let you look at the result. Never modify inbox/, never upload anything, and ask before paid services."
+                "instructions": "VeeCut edits the user's videos in this workspace. Call `status` first. `edit` runs a full recipe and renders a draft; `ops` makes precise changes; `render` makes the next draft; `frame`/`frames` let you look at the result. Never modify inbox/. Ask before paid services. For Higgsfield, quote first, tell the human the price and get approval before generate. A start image is uploaded to Higgsfield even for a quote: ask before sending it. No other uploads or publishing. Never request or handle tokens."
             }))
         }
         "ping" => Ok(json!({})),
@@ -512,6 +908,153 @@ pub fn serve(workspace: Option<PathBuf>) -> Result<()> {
 mod tests {
     use super::*;
     use veecut_engine::project::Project;
+
+    #[test]
+    fn generation_schemas_and_validation_refuse_unsafe_arguments() {
+        let (_temp, ctx, _dir) = crate::commands::tests::speech_project();
+        let workspace = Some(ctx.ws.root.clone());
+        for name in ["generate", "generate_wait"] {
+            let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+            let wait = &tool.schema["properties"]["wait_seconds"];
+            assert_eq!(wait["type"], "integer");
+            assert_eq!(wait["default"], 120);
+            assert_eq!(wait["minimum"].as_f64(), Some(1.0));
+            assert_eq!(wait["maximum"].as_f64(), Some(600.0));
+            assert_eq!(
+                tool.schema["properties"]["at"]["exclusiveMaximum"].as_f64(),
+                Some(86_400.0)
+            );
+            for value in [
+                json!(0),
+                json!(601),
+                json!(-1),
+                json!(1.5),
+                json!("120"),
+                Value::Null,
+            ] {
+                let mut args = if name == "generate" {
+                    json!({"media": "image", "prompt": "A test picture", "credits": 0.75})
+                } else {
+                    json!({"job_id": "test-job"})
+                };
+                args["wait_seconds"] = value;
+                assert!(call(&workspace, name, &args).is_err(), "{name}: {args}");
+            }
+        }
+        assert_eq!(generation_wait(1).unwrap(), Duration::from_secs(1));
+        assert_eq!(generation_wait(600).unwrap(), Duration::from_secs(600));
+        let defaults: GenerateArgs =
+            parse(&json!({"media": "image", "prompt": "A test picture", "credits": 0.75})).unwrap();
+        assert_eq!(defaults.wait_seconds, 120);
+        for args in [
+            json!({"media": "image", "prompt": "test"}),
+            json!({"media": "image", "prompt": "test", "credits": -1}),
+            json!({"media": "image", "prompt": "test", "credits": 0.75, "at": 0}),
+            json!({"media": "image", "prompt": "test", "credits": 0.75, "at": -1, "add_to_project": true}),
+            json!({"media": "image", "prompt": "test", "credits": 0.75, "image": "outside.png"}),
+            json!({"media": "image", "prompt": "test", "credits": 0.75, "params": {"items": ["outside.png"]}}),
+            json!({"media": "image", "prompt": "test", "credits": 0.75, "params": {"references": {"path": "outside.png"}}}),
+        ] {
+            assert!(call(&workspace, "generate", &args).is_err(), "{args}");
+        }
+        assert!(generation_placement(true, Some(f64::NAN)).is_err());
+        assert!(generation_placement(true, Some(f64::INFINITY)).is_err());
+        assert!(generation_placement(true, Some(86_399.0)).is_ok());
+        for at in [86_400.0, 90_000.0] {
+            assert!(generation_placement(true, Some(at)).is_err());
+            for name in ["generate", "generate_wait"] {
+                let mut args = if name == "generate" {
+                    json!({"media": "image", "prompt": "test", "credits": 0.75})
+                } else {
+                    json!({"job_id": "test-job"})
+                };
+                args["add_to_project"] = json!(true);
+                args["at"] = json!(at);
+                let error = call(&workspace, name, &args).err().unwrap();
+                assert!(error.to_string().contains("less than 86400"), "{error:#}");
+            }
+        }
+        let image = Job {
+            model: generate::IMAGE_MODEL.into(),
+            ..Job::default()
+        };
+        assert!(generate::validate_placement(&image, Media::Image, 86_397.0).is_ok());
+        assert!(generate::validate_placement(&image, Media::Image, 86_398.0).is_err());
+        let video = Job {
+            model: generate::VIDEO_MODEL.into(),
+            params: BTreeMap::from([("duration".into(), "5".into())]),
+            ..Job::default()
+        };
+        assert!(generate::validate_placement(&video, Media::Video, 86_395.0).is_ok());
+        assert!(generate::validate_placement(&video, Media::Video, 86_396.0).is_err());
+    }
+
+    #[test]
+    fn generation_confines_start_media_before_quote_or_spend() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = Ctx {
+            ws: veecut_engine::workspace::Workspace::init(&temp.path().join("workspace")).unwrap(),
+        };
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l4sAAAAASUVORK5CYII=")
+            .unwrap();
+        let picture = ctx.ws.inbox().join("picture.png");
+        std::fs::write(&picture, &png).unwrap();
+        let snapshot = generation_start(&ctx, Some(Path::new("inbox/picture.png")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(snapshot.path()).unwrap(), png);
+        assert!(
+            !snapshot
+                .path()
+                .starts_with(ctx.ws.root.canonicalize().unwrap())
+        );
+        // A model lookup can take time. Replacing the original after confinement must not
+        // change the bytes a later quote or create uploads.
+        std::fs::rename(&picture, ctx.ws.inbox().join("original.png")).unwrap();
+        let private = temp.path().join("private.txt");
+        std::fs::write(&private, "SYNTHETIC_PRIVATE_DOCUMENT").unwrap();
+        if !crate::commands::tests::symlink(&private, &picture) {
+            std::fs::write(&picture, "SYNTHETIC_PRIVATE_DOCUMENT").unwrap();
+        }
+        assert_eq!(std::fs::read(snapshot.path()).unwrap(), png);
+        assert!(generation_start(&ctx, Some(&picture)).is_err());
+        let outside = temp.path().join("outside.png");
+        std::fs::write(&outside, &png).unwrap();
+        let document = ctx.ws.inbox().join("document.png");
+        std::fs::write(&document, "SYNTHETIC_PRIVATE_DOCUMENT").unwrap();
+        let mut rejected = vec![
+            outside.clone(),
+            PathBuf::from("../outside.png"),
+            document,
+            ctx.ws.inbox(),
+        ];
+        let link = ctx.ws.inbox().join("escape.png");
+        if crate::commands::tests::symlink(&outside, &link) {
+            rejected.push(link);
+        }
+        for start in rejected {
+            for name in ["generate_quote", "generate"] {
+                let mut args = json!({
+                    "media": "image", "prompt": "A test picture", "start_image": start,
+                });
+                if name == "generate" {
+                    args["credits"] = json!(0.75);
+                }
+                let result = handle(
+                    &Some(ctx.ws.root.clone()),
+                    "tools/call",
+                    &json!({"name": name, "arguments": args}),
+                )
+                .unwrap();
+                assert_eq!(result["isError"], true, "{name}: {result}");
+                let text = result.to_string();
+                assert!(!text.contains("SYNTHETIC_PRIVATE_DOCUMENT"), "{text}");
+                assert!(!text.contains("Higgsfield CLI is not installed"), "{text}");
+            }
+        }
+        assert!(!ctx.ws.root.join(".veecut/higgsfield-jobs.json").exists());
+    }
 
     #[test]
     fn concurrent_cli_and_mcp_ops_keep_every_edit_and_snapshot() {

@@ -2707,15 +2707,19 @@ pub(crate) mod tests {
         std::fs::write(&file, b"{").unwrap();
         let error = ctx.status(ProjectArg::default()).err().unwrap();
         let error = format!("{error:#}");
+        // Named by its folder, not its whole path: a temp folder is spelled differently once
+        // resolved (`/private/var` on macOS, a short name on Windows).
         for detail in [
-            file.display().to_string(),
+            dir.file_name().unwrap().to_string_lossy().into_owned(),
+            PROJECT_FILE.into(),
             "most recently changed project".into(),
             "veecut undo".into(),
             "-p NAME".into(),
         ] {
             assert!(error.contains(&detail), "{error}");
         }
-        assert!(!error.contains(&older.display().to_string()), "{error}");
+        let other = Path::new("projects").join("older").display().to_string();
+        assert!(!error.contains(&other), "{error}");
         ctx.undo(ProjectArg::default(), false).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), before);
         assert_eq!(std::fs::read(older_file).unwrap(), before);
@@ -2797,7 +2801,7 @@ pub(crate) mod tests {
             qa(&folder),
         ] {
             let error = format!("{:#}", result.err().unwrap());
-            assert!(error.contains(&folder.display().to_string()), "{error}");
+            assert!(error.contains("destination"), "{error}");
             assert!(error.contains("folder"), "{error}");
             assert!(error.contains("file name"), "{error}");
         }
@@ -2814,7 +2818,7 @@ pub(crate) mod tests {
                 .err()
                 .unwrap();
             let error = format!("{error:#}");
-            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(error.contains(name), "{error}");
             assert!(
                 error.contains(".mp4") && error.contains(".mov") && error.contains(".mkv"),
                 "{error}"
@@ -2834,7 +2838,7 @@ pub(crate) mod tests {
         });
         std::fs::set_permissions(&locked, original).unwrap();
         let error = format!("{:#}", result.err().unwrap());
-        assert!(error.contains(&locked.display().to_string()), "{error}");
+        assert!(error.contains("locked.png"), "{error}");
         assert_eq!(std::fs::read(&locked).unwrap(), b"keep this file");
     }
 

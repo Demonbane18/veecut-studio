@@ -192,10 +192,10 @@ impl Workspace {
         }
         let refuse = |why: String| {
             let given = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-            let place = if given == real {
+            let place = if folded(&given) == folded(&real) {
                 String::new()
             } else {
-                format!(" (which is {})", real.display())
+                format!(" (which is {})", plain(&real).display())
             };
             Err(anyhow::anyhow!(
                 "refusing to write to {}{place}: {why}. Choose another file, for example in outbox/.",
@@ -601,7 +601,21 @@ fn resolve_output(path: &Path) -> Result<PathBuf> {
             }
         }
     }
-    Ok(real)
+    // A folder can have a second spelling that is not a link: a short name on Windows
+    // (`RUNNER~1`), another case on macOS. The deepest part that exists has one true spelling,
+    // and every path is compared in it, or a protected file is missed under its other name.
+    let mut base = real.clone();
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(mut canonical) = base.canonicalize() {
+            canonical.extend(tail.iter().rev());
+            return Ok(canonical);
+        }
+        match base.file_name().map(ToOwned::to_owned) {
+            Some(name) if base.pop() => tail.push(name),
+            _ => return Ok(real),
+        }
+    }
 }
 
 /// [`resolve_output`] for a place being protected: a link to nothing protects the link itself.
@@ -609,16 +623,21 @@ fn resolved(path: &Path) -> PathBuf {
     resolve_output(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// `path` in lower case, for comparing names the way macOS and Windows do, and without the
-/// `\\?\` that Windows puts before a followed link, so it compares to the plain path. On a file
-/// system that tells case apart this also refuses a few harmless names, and lets no protected
-/// one through.
-fn folded(path: &Path) -> PathBuf {
+/// `path` without the `\\?\` that Windows puts before a resolved path, so it reads and compares
+/// as the plain path.
+fn plain(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
-    let text = text
-        .replacen(r"\\?\UNC\", r"\\", 1)
-        .replacen(r"\\?\", "", 1);
-    PathBuf::from(text.to_lowercase())
+    PathBuf::from(
+        text.replacen(r"\\?\UNC\", r"\\", 1)
+            .replacen(r"\\?\", "", 1),
+    )
+}
+
+/// [`plain`] in lower case, for comparing names the way macOS and Windows do. On a file system
+/// that tells case apart this also refuses a few harmless names, and lets no protected one
+/// through.
+fn folded(path: &Path) -> PathBuf {
+    PathBuf::from(plain(path).to_string_lossy().to_lowercase())
 }
 
 /// (id, file) of every asset in the `project.json` of `project_dir`, read without validating, so

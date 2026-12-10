@@ -473,6 +473,98 @@ mod tests {
     use veecut_engine::project::Project;
 
     #[test]
+    fn concurrent_cli_and_mcp_ops_keep_every_edit_and_snapshot() {
+        let (_temp, ctx, dir) = crate::commands::tests::speech_project();
+        let workspace = Some(ctx.ws.root.clone());
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for n in 0..20 {
+                    barrier.wait();
+                    ctx.ops(OpsArgs {
+                        ops: Some(
+                            json!({
+                                "op": "add_marker", "at": 0.0, "note": format!("cli-{n}")
+                            })
+                            .to_string(),
+                        ),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                }
+            });
+            scope.spawn(|| {
+                for n in 0..20 {
+                    barrier.wait();
+                    let result = handle(
+                        &workspace,
+                        "tools/call",
+                        &json!({
+                            "name": "ops",
+                            "arguments": {
+                                "project": "my-edit",
+                                "ops": {"op": "add_marker", "at": 0.0, "note": format!("mcp-{n}")}
+                            }
+                        }),
+                    )
+                    .unwrap();
+                    assert_eq!(result["isError"], false, "{result}");
+                }
+            });
+        });
+        let project = ctx.ws.load_project(&dir).unwrap().project;
+        assert_eq!(project.markers.len(), 40);
+        for n in 0..20 {
+            for prefix in ["cli", "mcp"] {
+                assert!(
+                    project
+                        .markers
+                        .iter()
+                        .any(|m| m.note == format!("{prefix}-{n}"))
+                );
+            }
+        }
+        let mut sizes: Vec<usize> = std::fs::read_dir(dir.join(".history"))
+            .unwrap()
+            .map(|entry| Project::load(&entry.unwrap().path()).unwrap().markers.len())
+            .collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, (0..40).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn newer_project_is_read_only_in_cli_and_mcp() {
+        let (_temp, ctx, dir) = crate::commands::tests::speech_project();
+        let file = dir.join("project.json");
+        let mut document: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        document["future"] = json!({"keep": [1, 2, 3]});
+        let before = serde_json::to_vec_pretty(&document).unwrap();
+        std::fs::write(&file, &before).unwrap();
+        let op = json!({"op": "add_marker", "at": 0.0, "note": "must not save"});
+        let error = ctx
+            .ops(OpsArgs {
+                ops: Some(op.to_string()),
+                ..Default::default()
+            })
+            .err()
+            .unwrap();
+        let expected = "This project was saved by a newer VeeCut (it uses /future). Update VeeCut to change it.";
+        assert_eq!(error.to_string(), expected);
+        let result = handle(
+            &Some(ctx.ws.root.clone()),
+            "tools/call",
+            &json!({
+                "name": "ops", "arguments": {"project": "my-edit", "ops": op}
+            }),
+        )
+        .unwrap();
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], expected);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert!(!dir.join(".history").exists());
+    }
+
+    #[test]
     fn mcp_edit_motion_uses_shared_optional_enum_and_rejects_wrong_kind() {
         use veecut_engine::recipes::ExplainerMotion;
         let omitted: EditArgs = serde_json::from_value(json!({"kind": "explainer"})).unwrap();

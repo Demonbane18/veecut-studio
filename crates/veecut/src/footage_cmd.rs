@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use veecut_engine::footage::{self, Candidate, MediaKind, Provider, SearchOptions};
 use veecut_engine::ops::{self, Op};
-use veecut_engine::project::{AssetRole, Source};
-use veecut_engine::workspace::Workspace;
+use veecut_engine::project::{AssetRole, PROJECT_FILE, Source};
+use veecut_engine::workspace::{Conflict, Workspace};
 
-use crate::commands::{APPROVAL_IS_HUMAN, Ctx, Out, ProjectArg, rel};
+use crate::commands::{
+    APPROVAL_IS_HUMAN, Ctx, Out, ProjectArg, apply_computed_ops, media_ops, project_error, rel,
+};
 
 #[derive(Args, Deserialize, JsonSchema, Default)]
 pub struct FindArgs {
@@ -219,7 +221,8 @@ impl Ctx {
             }
             Err(_) => item.to_string(),
         };
-        let (dir, mut p) = self.project(&args.project)?;
+        let (dir, base) = self.writable_project(&args.project)?;
+        let mut p = base.clone();
         progress(&format!("Fetching {id} into footage/"));
         let fetched = footage::fetch(&self.ws, &id)?;
         let role = match &args.role {
@@ -229,7 +232,20 @@ impl Ctx {
             None => AssetRole::Broll,
         };
         let asset = footage::add_to_project(&self.ws, &mut p, &dir, &fetched, role)?;
-        self.ws.save_project(&dir, &p)?;
+        let list = media_ops(&base, &p);
+        let source = self
+            .ws
+            .edit_project(&dir, |current| {
+                if base.asset(&asset).is_some() && current.asset(&asset) != base.asset(&asset) {
+                    return Err(Conflict {
+                        path: dir.join(PROJECT_FILE),
+                    }
+                    .into());
+                }
+                apply_computed_ops(&dir, &base, current, &list)?;
+                Ok(current.sources.get(&asset).cloned())
+            })
+            .map_err(project_error)?;
         let c = &fetched.candidate;
         let path = rel(&self.ws, &fetched.path);
         let mut text = format!(
@@ -244,7 +260,7 @@ impl Ctx {
                 .unwrap_or_default(),
             fetched.source.credit.as_deref().unwrap_or("")
         );
-        let approved = p.sources.get(&asset).is_some_and(|s| s.approved);
+        let approved = source.as_ref().is_some_and(|s| s.approved);
         if fetched.source.flag && !approved {
             let _ = writeln!(
                 text,
@@ -262,7 +278,7 @@ impl Ctx {
         );
         Ok(Out::new(
             text,
-            json!({ "asset": asset, "path": path, "role": role, "candidate": c, "source": p.sources.get(&asset) }),
+            json!({ "asset": asset, "path": path, "role": role, "candidate": c, "source": source }),
         ))
     }
 
@@ -272,55 +288,59 @@ impl Ctx {
         if args.approve.is_some() && !std::io::stdin().is_terminal() {
             bail!(APPROVAL_IS_HUMAN);
         }
-        let (dir, mut p) = self.project(&args.project)?;
-        let mut changes = Vec::new();
-        if let Some(asset) = &args.approve {
-            let s = p.sources.get(asset).with_context(|| {
-                format!("{asset} has no source record; `veecut sources` lists the found files")
-            })?;
-            let line = format!(
-                "Approved {asset} ({}): the user checked its rights.",
-                s.license
-            );
-            ops::apply(
-                &mut p,
-                &Op::Set {
-                    path: format!("/sources/{asset}/approved"),
-                    value: json!(true),
-                },
-            )?;
-            changes.push(line);
-        }
-        if let Some(asset) = &args.flag {
-            let reason = args
-                .reason
-                .as_deref()
-                .map(str::trim)
-                .filter(|r| !r.is_empty())
-                .context("--flag needs --reason TEXT saying what must be checked")?;
-            let a = p.asset(asset).with_context(|| {
-                format!("no asset {asset:?} in this project; `veecut status` lists the assets")
-            })?;
-            let mut s = p.sources.get(asset).cloned().unwrap_or_else(|| Source {
-                title: a
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                license: "unknown".into(),
-                provider: "user".into(),
-                ..Source::default()
-            });
-            s.flag = true;
-            s.flag_reason = Some(reason.to_string());
-            s.approved = false;
-            let op = footage::source_op(&p, asset, &s)?;
-            ops::apply(&mut p, &op)?;
-            changes.push(format!("Flagged {asset}: {reason}"));
-        }
-        if !changes.is_empty() {
-            self.ws.save_project(&dir, &p)?;
-        }
+        let (p, changes) = if args.approve.is_some() || args.flag.is_some() {
+            let dir = self.ws.resolve_project(args.project.project.as_deref())?;
+            self.ws.edit_project(&dir, |p| {
+                let mut changes = Vec::new();
+                if let Some(asset) = &args.approve {
+                    let s = p.sources.get(asset).with_context(|| {
+                        format!("{asset} has no source record; `veecut sources` lists the found files")
+                    })?;
+                    let line = format!(
+                        "Approved {asset} ({}): the user checked its rights.",
+                        s.license
+                    );
+                    ops::apply(
+                        p,
+                        &Op::Set {
+                            path: format!("/sources/{asset}/approved"),
+                            value: json!(true),
+                        },
+                    )?;
+                    changes.push(line);
+                }
+                if let Some(asset) = &args.flag {
+                    let reason = args
+                        .reason
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|r| !r.is_empty())
+                        .context("--flag needs --reason TEXT saying what must be checked")?;
+                    let a = p.asset(asset).with_context(|| {
+                        format!("no asset {asset:?} in this project; `veecut status` lists the assets")
+                    })?;
+                    let mut s = p.sources.get(asset).cloned().unwrap_or_else(|| Source {
+                        title: a
+                            .path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        license: "unknown".into(),
+                        provider: "user".into(),
+                        ..Source::default()
+                    });
+                    s.flag = true;
+                    s.flag_reason = Some(reason.to_string());
+                    s.approved = false;
+                    let op = footage::source_op(p, asset, &s)?;
+                    ops::apply(p, &op)?;
+                    changes.push(format!("Flagged {asset}: {reason}"));
+                }
+                Ok((p.clone(), changes))
+            }).map_err(project_error)?
+        } else {
+            (self.project(&args.project)?.1, Vec::new())
+        };
         let used = footage::used_assets(&p);
         let blocking = footage::blocking_sources(&p);
         let mut text = String::new();
@@ -441,4 +461,162 @@ fn describe(c: &Candidate) -> String {
         let _ = write!(s, " {}x{}", c.width, c.height);
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use veecut_engine::project::Project;
+
+    fn cached_fetch_project() -> (tempfile::TempDir, Ctx, PathBuf, String) {
+        let (temp, ctx, dir) = crate::commands::tests::speech_project();
+        std::fs::create_dir_all(ctx.ws.footage()).unwrap();
+        let picture = ctx.ws.footage().join("nasa-synthetic.png");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([32, 64, 96]))
+            .save(&picture)
+            .unwrap();
+        let source = Source {
+            title: "Synthetic picture".into(),
+            provider: "nasa".into(),
+            license: "test".into(),
+            ..Source::default()
+        };
+        let sidecar = json!({
+            "url": "",
+            "title": source.title,
+            "provider": source.provider,
+            "license": source.license,
+            "candidate": {
+                "id": "nasa:synthetic", "provider": "nasa", "kind": "image",
+                "title": "Synthetic picture", "page_url": "", "thumb_url": "",
+                "width": 2, "height": 2, "duration": 0.0,
+                "author": null, "license": "test", "license_url": null,
+                "credit": null, "flag": false, "flag_reason": null
+            }
+        });
+        std::fs::write(
+            picture.with_file_name("nasa-synthetic.png.source.json"),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let mut project = Project::load(&file).unwrap();
+        let asset = ctx
+            .ws
+            .add_asset(&mut project, &dir, &picture, AssetRole::Image)
+            .unwrap();
+        project.sources.get_mut(&asset).unwrap().title = "Before fetch".into();
+        // Fixture has an unreferenced asset; removing it is a valid concurrent edit.
+        project.save(&file).unwrap();
+        (temp, ctx, dir, asset)
+    }
+
+    #[test]
+    fn fetch_rebases_over_a_note_added_during_download() {
+        let (_temp, ctx, dir, asset) = cached_fetch_project();
+        let result = ctx
+            .fetch(
+                FetchArgs {
+                    item: "nasa:synthetic".into(),
+                    ..Default::default()
+                },
+                &mut |_| {
+                    ctx.note(crate::commands::NoteArgs {
+                        note: "Keep this edit".into(),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                },
+            )
+            .unwrap();
+        let project = ctx.ws.load_project(&dir).unwrap().project;
+        assert_eq!(project.markers.len(), 1);
+        assert_eq!(project.markers[0].note, "Keep this edit");
+        assert_eq!(project.sources[&asset].title, "Synthetic picture");
+        assert_eq!(result.json["source"]["title"], "Synthetic picture");
+        assert_eq!(std::fs::read_dir(dir.join(".history")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn fetch_does_not_replace_source_changes_made_during_download() {
+        let (_temp, ctx, dir, asset) = cached_fetch_project();
+        let file = dir.join(PROJECT_FILE);
+        let mut after_flag = None;
+        let error = ctx
+            .fetch(
+                FetchArgs {
+                    item: "nasa:synthetic".into(),
+                    ..Default::default()
+                },
+                &mut |_| {
+                    ctx.sources(SourcesArgs {
+                        flag: Some(asset.clone()),
+                        reason: Some("Check the licence".into()),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                    after_flag = Some(std::fs::read(&file).unwrap());
+                },
+            )
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("Nothing was overwritten"));
+        assert_eq!(std::fs::read(&file).unwrap(), after_flag.unwrap());
+        assert_eq!(std::fs::read_dir(dir.join(".history")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn fetch_refuses_a_target_removed_during_download_without_saving() {
+        let (_temp, ctx, dir, asset) = cached_fetch_project();
+        let file = dir.join(PROJECT_FILE);
+        let mut after_removal = None;
+        let error = ctx
+            .fetch(
+                FetchArgs {
+                    item: "nasa:synthetic".into(),
+                    ..Default::default()
+                },
+                &mut |_| {
+                    ctx.ws
+                        .edit_project(&dir, |p| {
+                            let assets: Vec<_> =
+                                p.assets.iter().filter(|a| a.id != asset).cloned().collect();
+                            let mut sources = p.sources.clone();
+                            sources.remove(&asset);
+                            ops::apply_all(
+                                p,
+                                &[
+                                    Op::Set {
+                                        path: "/sources".into(),
+                                        value: json!(sources),
+                                    },
+                                    Op::Set {
+                                        path: "/assets".into(),
+                                        value: json!(assets),
+                                    },
+                                ],
+                            )?;
+                            Ok(())
+                        })
+                        .unwrap();
+                    after_removal = Some(std::fs::read(&file).unwrap());
+                },
+            )
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "The project changed while this command ran (another VeeCut command or the editor saved it). Nothing was overwritten. Run the command again."
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), after_removal.unwrap());
+        assert_eq!(std::fs::read_dir(dir.join(".history")).unwrap().count(), 1);
+        assert!(
+            ctx.ws
+                .load_project(&dir)
+                .unwrap()
+                .project
+                .asset(&asset)
+                .is_none()
+        );
+    }
 }

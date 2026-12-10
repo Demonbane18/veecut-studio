@@ -1,13 +1,14 @@
 //! Cut out a speaker, with an optional world picture and a word behind their head.
 
-use crate::commands::{Ctx, Out, ProjectArg};
+use crate::commands::{Ctx, Out, ProjectArg, apply_computed_ops, media_ops, project_error};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 use std::path::Path;
-use veecut_engine::project::{AssetKind, AssetRole, TextPreset, TrackKind};
+use veecut_engine::project::{AssetKind, AssetRole, PROJECT_FILE, TextPreset, TrackKind};
+use veecut_engine::workspace::Conflict;
 use veecut_engine::{
     matte,
     ops::{self, Op},
@@ -42,7 +43,8 @@ fn default_outline() -> f32 {
 
 impl Ctx {
     pub fn cutout(&self, args: CutoutArgs, progress: &mut dyn FnMut(&str)) -> Result<Out> {
-        let (dir, mut project) = self.project(&args.project)?;
+        let (dir, base) = self.writable_project(&args.project)?;
+        let mut project = base.clone();
         ensure!(
             args.at.is_finite() && args.at >= 0.0 && args.dur.is_finite() && args.dur > 0.0,
             "cutout needs a non-negative --at and a positive --dur"
@@ -140,7 +142,18 @@ impl Ctx {
             });
         }
         ops::apply_all(&mut project, &edits)?;
-        self.ws.save_project(&dir, &project)?; // One save, one undo snapshot, including world and word.
+        let list = media_ops(&base, &project);
+        self.ws
+            .edit_project(&dir, |current| {
+                if current.assets != base.assets {
+                    return Err(Conflict {
+                        path: dir.join(PROJECT_FILE),
+                    }
+                    .into());
+                }
+                apply_computed_ops(&dir, &base, current, &list)
+            })
+            .map_err(project_error)?; // One undo snapshot, including world and word.
         Ok(Out::new(
             format!(
                 "Cut-out {}: {} mask frames in {:.2}s",

@@ -1,5 +1,7 @@
 //! Every command, shared by the command line and the MCP server. Each returns an [`Out`]: text
 //! for people, JSON for agents, and a PNG when the command made a picture.
+//! Short edits load and save under the workspace lock. Media and look commands plan outside
+//! the lock, then apply guarded ops to the current revision without replacing other edits.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -17,15 +19,15 @@ use veecut_engine::config::{self, Config};
 use veecut_engine::graphics::{self, FaceFit, Graphics};
 use veecut_engine::ops::{self, Op};
 use veecut_engine::project::{
-    AssetKind, AssetRole, Canvas, CaptionMode, ItemBody, PROJECT_FILE, Project, Source, TrackKind,
-    VideoKind,
+    Access, AssetKind, AssetRole, Canvas, CaptionMode, ItemBody, PROJECT_FILE, Project, Source,
+    TrackKind, VideoKind,
 };
 use veecut_engine::recipes::{self, EditRequest, ExplainerMotion};
 use veecut_engine::render::{self, Quality, RenderOptions};
 use veecut_engine::skills;
 use veecut_engine::style::{self, Format, Style};
 use veecut_engine::transcript::Transcript;
-use veecut_engine::workspace::Workspace;
+use veecut_engine::workspace::{Conflict, ReadOnly, Workspace};
 use veecut_engine::{captions, look, media, qa, transcribe};
 
 /// A command's result.
@@ -576,6 +578,100 @@ fn check_rights(
     Ok(())
 }
 
+/// CLI and MCP share actionable save errors rather than engine-specific file details.
+pub(crate) fn project_error(error: anyhow::Error) -> anyhow::Error {
+    if error.downcast_ref::<Conflict>().is_some() {
+        anyhow!(
+            "The project changed while this command ran (another VeeCut command or the editor saved it). Nothing was overwritten. Run the command again."
+        )
+    } else if let Some(read_only) = error.downcast_ref::<ReadOnly>() {
+        anyhow!(
+            "This project was saved by a newer VeeCut (it uses {}). Update VeeCut to change it.",
+            read_only.field
+        )
+    } else {
+        error
+    }
+}
+
+/// A computed `set` must not replace values edited since planning. Array indices also depend
+/// on their containing array, so a reordered track cannot silently become another target.
+pub(crate) fn apply_computed_ops(
+    dir: &Path,
+    base: &Project,
+    project: &mut Project,
+    list: &[Op],
+) -> Result<()> {
+    if *project != *base {
+        let before = serde_json::to_value(base)?;
+        let now = serde_json::to_value(&*project)?;
+        for op in list {
+            // Planned track IDs depend on the IDs already in use.
+            if matches!(op, Op::AddTrack { .. })
+                && (project.tracks != base.tracks || project.assets != base.assets)
+            {
+                return Err(Conflict {
+                    path: dir.join(PROJECT_FILE),
+                }
+                .into());
+            }
+            let Op::Set { path, .. } = op else { continue };
+            let mut guard = path.as_str();
+            // ponytail: array replacements conflict as a whole; use ID-based ops for finer merges.
+            for (index, _) in path.match_indices('/').skip(1) {
+                let parent = &path[..index];
+                if before.pointer(parent).is_some_and(Value::is_array) {
+                    guard = parent;
+                    break;
+                }
+            }
+            if before.pointer(guard) != now.pointer(guard) {
+                return Err(Conflict {
+                    path: dir.join(PROJECT_FILE),
+                }
+                .into());
+            }
+        }
+    }
+    let changed = *project != *base;
+    ops::apply_all(project, list).map_err(|error| {
+        if changed {
+            Conflict {
+                path: dir.join(PROJECT_FILE),
+            }
+            .into()
+        } else {
+            error
+        }
+    })?;
+    Ok(())
+}
+
+/// Asset probing and cut-out rendering work on scratch projects. Save only the collections
+/// they changed, guarded against concurrent replacement by `apply_computed_ops`.
+pub(crate) fn media_ops(base: &Project, next: &Project) -> Vec<Op> {
+    let mut list = Vec::new();
+    if base.assets != next.assets {
+        list.push(Op::Set {
+            path: "/assets".into(),
+            value: json!(next.assets),
+        });
+    }
+    if base.sources != next.sources {
+        list.push(Op::Set {
+            path: "/sources".into(),
+            value: json!(next.sources),
+        });
+    }
+    if base.tracks != next.tracks {
+        list.push(Op::Set {
+            path: "/tracks".into(),
+            value: json!(next.tracks),
+        });
+    }
+    list
+}
+
 fn time(t: f64) -> String {
     let t = t.max(0.0);
     format!("{}:{:04.1}", (t / 60.0) as u64, t % 60.0)
@@ -630,6 +726,22 @@ impl Ctx {
         let dir = self.ws.resolve_project(arg.project.as_deref())?;
         let project = Project::load(&dir.join(PROJECT_FILE))?;
         Ok((dir, project))
+    }
+
+    /// Rejects a newer format before a command starts downloads or rendering.
+    pub(crate) fn writable_project(&self, arg: &ProjectArg) -> Result<(PathBuf, Project)> {
+        let dir = self.ws.resolve_project(arg.project.as_deref())?;
+        let loaded = self.ws.load_project(&dir).map_err(project_error)?;
+        if let Access::ReadOnly { field } = loaded.access {
+            return Err(project_error(
+                ReadOnly {
+                    path: dir.join(PROJECT_FILE),
+                    field,
+                }
+                .into(),
+            ));
+        }
+        Ok((dir, loaded.project))
     }
 
     /// MCP files must resolve inside the workspace, including symlink targets.
@@ -735,7 +847,8 @@ impl Ctx {
                 })
             })
             .transpose()?;
-        let (dir, mut p) = self.project(&args.project)?;
+        let (dir, base) = self.writable_project(&args.project)?;
+        let mut p = base.clone();
         let mut text = String::new();
         let mut added = Vec::new();
         for file in &args.files {
@@ -757,7 +870,12 @@ impl Ctx {
             );
             added.push(json!({ "id": id, "path": rel(&self.ws, &path), "kind": info.kind, "role": role, "duration": info.duration }));
         }
-        self.ws.save_project(&dir, &p)?;
+        let list = media_ops(&base, &p);
+        self.ws
+            .edit_project(&dir, |current| {
+                apply_computed_ops(&dir, &base, current, &list)
+            })
+            .map_err(project_error)?;
         if let Some(first) = added.first().and_then(|a| a["id"].as_str()) {
             let _ = write!(
                 text,
@@ -941,10 +1059,14 @@ impl Ctx {
     }
 
     pub fn cut_phrase(&self, args: CutPhraseArgs) -> Result<Out> {
-        let (dir, mut p) = self.project(&args.project)?;
-        let transcript = project_transcript(&dir, &p)?;
-        let cut = transcript.cut_phrase(&mut p, &args.phrase, args.occurrence)?;
-        self.ws.save_project(&dir, &p)?;
+        let dir = self.ws.resolve_project(args.project.project.as_deref())?;
+        let cut = self
+            .ws
+            .edit_project(&dir, |p| {
+                let transcript = project_transcript(&dir, p)?;
+                transcript.cut_phrase(p, &args.phrase, args.occurrence)
+            })
+            .map_err(project_error)?;
         Ok(Out::new(
             format!(
                 "Cut phrase occurrence {}. Saved; `veecut undo` restores this change.",
@@ -971,20 +1093,6 @@ impl Ctx {
     /// Applies ops given as JSON text; MCP calls this directly, so it never reads files or stdin.
     pub(crate) fn apply_ops(&self, input: &str, project: &ProjectArg) -> Result<Out> {
         let list = ops::parse_ops(input)?;
-        let (dir, mut p) = self.project(project)?;
-        let before = p.sources.clone();
-        let files = if before.is_empty() {
-            Vec::new()
-        } else {
-            asset_files(&dir, &p)?
-        };
-        let done = ops::apply_all(&mut p, &list)?;
-        check_rights(&dir, &before, &files, &list, &p)?;
-        self.ws.save_project(&dir, &p)?;
-        let mut text = String::new();
-        for d in &done {
-            let _ = writeln!(text, "- {}", d.summary);
-        }
         let layout_changed = list.iter().any(|op| match op {
             Op::Set { path, .. } => {
                 ["/captions", "/canvas", "/tracks", "/faces"]
@@ -999,7 +1107,26 @@ impl Ctx {
             Op::AddMarker { .. } | Op::AddTrack { .. } => false,
             _ => true,
         });
-        let layout = layout_changed.then(|| {
+        let dir = self.ws.resolve_project(project.project.as_deref())?;
+        let (done, duration, layout_project) = self
+            .ws
+            .edit_project(&dir, |p| {
+                let before = p.sources.clone();
+                let files = if before.is_empty() {
+                    Vec::new()
+                } else {
+                    asset_files(&dir, p)?
+                };
+                let done = ops::apply_all(p, &list)?;
+                check_rights(&dir, &before, &files, &list, p)?;
+                Ok((done, p.duration(), layout_changed.then(|| p.clone())))
+            })
+            .map_err(project_error)?;
+        let mut text = String::new();
+        for d in &done {
+            let _ = writeln!(text, "- {}", d.summary);
+        }
+        let layout = layout_project.map(|p| {
             let mut graphics = Graphics::new();
             graphics.load_project_fonts(&p, &dir);
             graphics::caption_report(&mut graphics, &p, 5)
@@ -1043,17 +1170,18 @@ impl Ctx {
         );
         Ok(Out::new(
             text,
-            json!({ "applied": done, "duration": p.duration(), "caption_layout": layout }),
+            json!({ "applied": done, "duration": duration, "caption_layout": layout }),
         ))
     }
 
     pub fn undo(&self, args: ProjectArg, redo: bool) -> Result<Out> {
-        let (dir, _) = self.project(&args)?;
+        let dir = self.ws.resolve_project(args.project.as_deref())?;
         let p = if redo {
-            self.ws.redo(&dir)?
+            self.ws.redo(&dir)
         } else {
-            self.ws.undo(&dir)?
-        };
+            self.ws.undo(&dir)
+        }
+        .map_err(project_error)?;
         let word = if redo { "Redid" } else { "Undid" };
         Ok(Out::new(
             format!(
@@ -1090,7 +1218,11 @@ impl Ctx {
                 look::LOOK_FILE
             );
         }
-        let (dir, mut p) = self.project(&project)?;
+        let (dir, p) = if dry_run {
+            self.project(&project)?
+        } else {
+            self.writable_project(&project)?
+        };
         let mut input = look::ApplyInput { vars, slots };
         if !input.slots.is_empty() {
             let pack = look::load(&skill.dir)?;
@@ -1148,15 +1280,22 @@ impl Ctx {
             }
             return Ok(Out::new(text, json));
         }
-        let before = p.sources.clone();
-        let files = if before.is_empty() {
-            Vec::new()
-        } else {
-            asset_files(&dir, &p)?
-        };
-        let changes = look::apply(&self.ws, &mut p, &dir, &skill.dir, &input)?;
-        check_rights(&dir, &before, &files, &[], &p)?;
-        self.ws.save_project(&dir, &p)?;
+        let pack = look::load(&skill.dir)?;
+        let list = look::ops_for_with_input(&self.ws, &p, &dir, &skill.dir, &pack, &input)?;
+        let changes = list.len();
+        ops::apply_all(&mut p.clone(), &list)?;
+        self.ws
+            .edit_project(&dir, |current| {
+                let before = current.sources.clone();
+                let files = if before.is_empty() {
+                    Vec::new()
+                } else {
+                    asset_files(&dir, current)?
+                };
+                apply_computed_ops(&dir, &p, current, &list)?;
+                check_rights(&dir, &before, &files, &[], current)
+            })
+            .map_err(project_error)?;
         Ok(Out::new(
             format!(
                 "Applied look {name} ({changes} changes). `veecut undo` takes it back; `veecut frame` checks a still."
@@ -1377,42 +1516,51 @@ impl Ctx {
     }
 
     pub fn captions(&self, args: CaptionsArgs) -> Result<Out> {
-        let (dir, mut p) = self.project(&args.project)?;
-        let before = p.captions.mode;
-        if let Some(m) = &args.mode {
-            p.captions.mode = serde_json::from_value::<CaptionMode>(json!(m.replace('-', "_")))
-                .map_err(|_| anyhow!("unknown caption mode {m:?}; use word_pop, highlight, pills, subtitle or off"))?;
-        }
-        let has_pages = p
-            .tracks
-            .iter()
-            .any(|t| t.kind == TrackKind::Captions && !t.items.is_empty());
-        let mut text = format!("Captions: {:?}", p.captions.mode);
-        if args.rebuild
-            || (!has_pages && before == CaptionMode::Off && p.captions.mode != CaptionMode::Off)
-        {
-            let t = Transcript::load(&dir.join("transcript.json"))
-                .context("no transcript to build captions from")?;
-            let n = captions::apply(&mut p, &t)?;
-            let _ = write!(text, ", rebuilt {n} pages");
-        }
-        self.ws.save_project(&dir, &p)?;
-        Ok(Out::new(text, json!({ "mode": p.captions.mode })))
+        let dir = self.ws.resolve_project(args.project.project.as_deref())?;
+        self.ws.edit_project(&dir, |p| {
+            let before = p.captions.mode;
+            if let Some(m) = &args.mode {
+                let mode = serde_json::from_value::<CaptionMode>(json!(m.replace('-', "_")))
+                    .map_err(|_| anyhow!("unknown caption mode {m:?}; use word_pop, highlight, pills, subtitle or off"))?;
+                ops::apply(p, &Op::Set {
+                    path: "/captions/mode".into(),
+                    value: json!(mode),
+                })?;
+            }
+            let has_pages = p
+                .tracks
+                .iter()
+                .any(|t| t.kind == TrackKind::Captions && !t.items.is_empty());
+            let mut text = format!("Captions: {:?}", p.captions.mode);
+            if args.rebuild
+                || (!has_pages && before == CaptionMode::Off && p.captions.mode != CaptionMode::Off)
+            {
+                let t = Transcript::load(&dir.join("transcript.json"))
+                    .context("no transcript to build captions from")?;
+                let n = captions::apply(p, &t)?;
+                let _ = write!(text, ", rebuilt {n} pages");
+            }
+            Ok(Out::new(text, json!({ "mode": p.captions.mode })))
+        }).map_err(project_error)
     }
 
     pub fn note(&self, args: NoteArgs) -> Result<Out> {
         if args.note.trim().is_empty() {
             bail!("the note is empty");
         }
-        let (dir, mut p) = self.project(&args.project)?;
-        ops::apply(
-            &mut p,
-            &Op::AddMarker {
-                at: args.at.unwrap_or(0.0),
-                note: args.note.clone(),
-            },
-        )?;
-        self.ws.save_project(&dir, &p)?;
+        let dir = self.ws.resolve_project(args.project.project.as_deref())?;
+        self.ws
+            .edit_project(&dir, |p| {
+                ops::apply(
+                    p,
+                    &Op::AddMarker {
+                        at: args.at.unwrap_or(0.0),
+                        note: args.note.clone(),
+                    },
+                )?;
+                Ok(())
+            })
+            .map_err(project_error)?;
         let mut text = format!("Noted at {}: {}", time(args.at.unwrap_or(0.0)), args.note);
         if args.rule {
             style::add_rule(&self.ws.rules_path(), &args.note, &args.note)?;
@@ -1525,7 +1673,7 @@ impl Ctx {
         // The agent doing the work. A switch hands it the call and, for Antigravity, the
         // verbatim fragment handling.
         let mut current = kind;
-        let mut streamed_answer = kind == AgentKind::Antigravity && !custom(kind);
+        let mut streamed_answer = agent::streams_answer(kind, custom(kind));
         let mut needs_newline = false;
         let mut answer = String::new();
         let mut switched = Vec::new();
@@ -1570,7 +1718,7 @@ impl Ctx {
                         to.label()
                     );
                     current = to;
-                    streamed_answer = to == AgentKind::Antigravity && !custom(to);
+                    streamed_answer = agent::streams_answer(to, custom(to));
                     answer.clear();
                     switched.push((to, after));
                 }

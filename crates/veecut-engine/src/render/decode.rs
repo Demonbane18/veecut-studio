@@ -5,6 +5,7 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use fast_image_resize::images::{Image, ImageRef};
@@ -264,6 +265,8 @@ pub(crate) struct DecoderPool {
     probes: HashMap<PathBuf, (u32, u32)>,
     alpha_info: HashMap<PathBuf, AlphaInfo>,
     resize_opts: ResizeOptions,
+    /// Time spent starting decoders and reading frames from them (images: decoding them).
+    pub decode_time: Duration,
 }
 
 impl DecoderPool {
@@ -278,6 +281,7 @@ impl DecoderPool {
             resize_opts: ResizeOptions::new()
                 .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
                 .use_alpha(false),
+            decode_time: Duration::ZERO,
         }
     }
 
@@ -334,6 +338,7 @@ impl DecoderPool {
         dest: &mut Vec<u8>,
         bounds: Option<&std::cell::Cell<Option<Rect>>>,
     ) -> Result<bool> {
+        let started = Instant::now();
         let key = slot_key(req);
         let idx = if let Some(i) = self.slots.iter().position(|s| s.key == key) {
             self.ensure_frame(i, req)?;
@@ -342,6 +347,7 @@ impl DecoderPool {
             self.open_slot(req)?;
             self.slots.len() - 1
         };
+        self.decode_time += started.elapsed();
         self.slots[idx].generation = self.generation;
         let (fx, fy) = self.slots[idx]
             .map

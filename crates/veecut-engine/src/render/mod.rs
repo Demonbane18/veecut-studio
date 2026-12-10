@@ -79,7 +79,9 @@ pub struct ExportReport {
 /// Renders the project to an MP4 (H.264 + AAC). Refuses an `out` that is one of the project's
 /// own asset files. Encodes to a temp file beside `out` and renames it over `out` only after
 /// success, so a failed or cancelled export (return false from `progress`) removes just the
-/// temp file and leaves any earlier `out` untouched.
+/// temp file and leaves any earlier `out` untouched. With `VEECUT_TIMINGS=1` in the environment
+/// it prints each stage's time to stderr (audio, video with its decode, compose and encoder
+/// write totals, post).
 pub fn export(
     project: &Project,
     project_dir: &Path,
@@ -127,6 +129,7 @@ pub fn export(
     }) {
         bail!("export cancelled");
     }
+    let audio_done = Instant::now();
 
     if let Some(parent) = out.parent()
         && !parent.as_os_str().is_empty()
@@ -145,7 +148,9 @@ pub fn export(
     )?;
     let mut stream = FrameStream::new(project, project_dir, start, width, height)?;
     let mut last_tick = Instant::now();
+    let (mut composing, mut writing) = (Duration::ZERO, Duration::ZERO);
     for i in 0..frames {
+        let frame_start = Instant::now();
         let Some(item) = stream.next() else {
             enc.fail(&tmp)?;
             bail!("renderer ended at frame {i} of {frames}");
@@ -157,10 +162,13 @@ pub fn export(
                 return Err(e);
             }
         };
+        let composed = Instant::now();
+        composing += composed - frame_start;
         if let Err(e) = enc.write_frame(pixmap.data()) {
             let detail = enc.fail(&tmp).unwrap_or_default();
             bail!("encoder stopped at frame {i}: {e}{detail}");
         }
+        writing += composed.elapsed();
         if last_tick.elapsed() >= Duration::from_millis(500) || i + 1 == frames {
             last_tick = Instant::now();
             if !progress(&Progress {
@@ -175,11 +183,27 @@ pub fn export(
     }
     enc.finish()
         .with_context(|| format!("encoding {}", out.display()))?;
+    let video_done = Instant::now();
     if let Some(wav) = &wav {
         audio::fit_true_peak(&tmp, wav.path(), project.audio.true_peak_db)
             .context("bringing the exported audio under its true-peak ceiling")?;
     }
     publish(tmp, out)?;
+    if std::env::var_os("VEECUT_TIMINGS").is_some_and(|v| v == "1") {
+        let decode = stream.pool.decode_time;
+        eprintln!(
+            "timings audio: {:.2} s",
+            (audio_done - started).as_secs_f64()
+        );
+        eprintln!(
+            "timings video: {:.2} s, {frames} frames; decode {:.2} s, compose {:.2} s, encoder write {:.2} s",
+            (video_done - audio_done).as_secs_f64(),
+            decode.as_secs_f64(),
+            composing.saturating_sub(decode).as_secs_f64(),
+            writing.as_secs_f64()
+        );
+        eprintln!("timings post: {:.2} s", video_done.elapsed().as_secs_f64());
+    }
     Ok(ExportReport {
         path: out.to_path_buf(),
         duration,

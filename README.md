@@ -84,6 +84,8 @@ cargo install --path crates/veecut --locked
 
 To build without local transcription (no CMake or C++ compiler needed), use `cargo install --path crates/veecut --locked --no-default-features --features studio`. Transcription then needs a free Groq key.
 
+To see where render time goes, set `VEECUT_TIMINGS=1`. `veecut render` then prints one line per export stage (audio, video, post) to stderr, and the video line splits out the time spent decoding, compositing and writing to the encoder. `cargo test -p veecut-engine --no-default-features --release -j 4 -- --ignored compose_bench --nocapture` composes 60 frames of a generated still at 1080p and 2160p with one feature on at a time. It prints milliseconds per frame and a hash of the frames, so a speed change that moves a pixel shows up as a new hash.
+
 ### Windows
 
 [Download the Windows x64 ZIP](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-windows-x64.zip) ([release notes](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0) and [SHA-256 checksum](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-windows-x64.zip.sha256)). Extract it and run `veecut.exe`. The prebuilt ZIP requires neither a GitHub sign-in nor Rust. The executable is unsigned, so SmartScreen may warn the first time you run it.

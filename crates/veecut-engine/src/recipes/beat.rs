@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use super::documentary::{black_at, past_opening};
+use super::speech::lay_explainer_visuals;
 use super::{Job, SAMPLE_RATE, add_captions, audio_files, audio_track, pcm, place_audio, text_sfx};
 use crate::analyze;
+use crate::generate::PictureLine;
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
@@ -136,10 +138,63 @@ fn parse_lrc(copy: &str) -> Option<Vec<(f64, String)>> {
     (!lines.is_empty()).then_some(lines)
 }
 
+/// Untimed copy covers the song in order; LRC keeps its timestamps, including blank-line gaps.
+fn copy_lyrics(copy: &str, length: f64) -> Vec<(f64, String)> {
+    if let Some(mut lines) = parse_lrc(copy) {
+        lines.retain(|(t, _)| t.is_finite() && *t >= 0.0 && *t < length);
+        lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+        return lines;
+    }
+    let lines: Vec<&str> = copy
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, text)| (i as f64 * length / lines.len() as f64, (*text).into()))
+        .collect()
+}
+
+fn lyric_picture_lines(lines: &[(f64, String)], length: f64) -> Vec<PictureLine<'_>> {
+    lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (start, text))| {
+            let end = lines.get(i + 1).map_or(length, |l| l.0).min(length);
+            (!text.trim().is_empty() && end > *start).then_some(PictureLine {
+                text,
+                start: *start,
+                end,
+            })
+        })
+        .collect()
+}
+
+fn lay_pictures(
+    p: &mut Project,
+    lines: &[PictureLine<'_>],
+    pictures: &[Option<String>],
+) -> Result<()> {
+    for (index, (line, picture)) in lines.iter().zip(pictures).enumerate() {
+        if let Some(id) = picture {
+            lay_explainer_visuals(
+                p,
+                std::slice::from_ref(id),
+                &[(line.start, line.end)],
+                None,
+                Some(index),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Lyric lines as caption pages, words spread evenly across each line.
-fn lyric_captions(p: &mut Project, lines: &[(f64, String)], length: f64) -> usize {
+fn lyric_captions(p: &mut Project, lines: &[(f64, String)], length: f64) -> Result<usize> {
     let Some(track) = p.tracks.iter().position(|t| t.kind == TrackKind::Captions) else {
-        return 0;
+        return Ok(0);
     };
     let mut items = Vec::new();
     for (i, (t, text)) in lines.iter().enumerate() {
@@ -164,19 +219,22 @@ fn lyric_captions(p: &mut Project, lines: &[(f64, String)], length: f64) -> usiz
                 emphasis: false,
             })
             .collect();
-        items.push((*t, end - t, words));
-    }
-    let count = items.len();
-    p.tracks[track].items.clear();
-    for (n, (start, duration, words)) in items.into_iter().enumerate() {
-        p.tracks[track].items.push(Item::new(
-            format!("cap-{}", n + 1),
-            start,
-            duration,
+        items.push(Item::new(
+            format!("cap-{}", items.len() + 1),
+            *t,
+            end - t,
             ItemBody::Caption(Caption { words }),
         ));
     }
-    count
+    let count = items.len();
+    ops::apply(
+        p,
+        &Op::Set {
+            path: format!("/tracks/{track}/items"),
+            value: serde_json::to_value(items)?,
+        },
+    )?;
+    Ok(count)
 }
 
 pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
@@ -200,7 +258,10 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         .context(
             "this recipe cuts to music: pass --music FILE or put a track in my-sounds/music",
         )?;
-    if visuals.is_empty() && kind != VideoKind::Promo {
+    let make_pictures = job.req.picture_style.is_some()
+        && visuals.is_empty()
+        && matches!(kind, VideoKind::Promo | VideoKind::MusicVideo);
+    if visuals.is_empty() && kind != VideoKind::Promo && !make_pictures {
         bail!(
             "a {} needs footage or images: pass them as files or with --broll",
             kind.label()
@@ -384,6 +445,19 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     match kind {
         VideoKind::Promo => {
             let spans = promo_spans(&grid, spb, lines.len(), total);
+            if make_pictures {
+                let picture_lines: Vec<_> = lines
+                    .iter()
+                    .zip(&spans)
+                    .map(|(text, &(start, duration))| PictureLine {
+                        text,
+                        start,
+                        end: start + duration,
+                    })
+                    .collect();
+                let pictures = job.pictures(&dir, &mut p, &picture_lines, progress)?;
+                lay_pictures(&mut p, &picture_lines, &pictures)?;
+            }
             for (n, (line, &(start, duration))) in lines.iter().zip(&spans).enumerate() {
                 let last = n + 1 == lines.len();
                 let preset = if last {
@@ -432,17 +506,66 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             }
         }
         VideoKind::MusicVideo => {
-            let lyrics = job.req.copy.as_deref().and_then(parse_lrc);
+            let lyrics = if make_pictures {
+                job.req
+                    .copy
+                    .as_deref()
+                    .filter(|copy| !copy.trim().is_empty())
+                    .map(|copy| copy_lyrics(copy, total))
+            } else {
+                job.req.copy.as_deref().and_then(parse_lrc)
+            };
             match lyrics {
                 Some(l) => {
-                    let n = lyric_captions(&mut p, &l, total);
+                    if make_pictures {
+                        let picture_lines = lyric_picture_lines(&l, total);
+                        let pictures = job.pictures(&dir, &mut p, &picture_lines, progress)?;
+                        lay_pictures(&mut p, &picture_lines, &pictures)?;
+                    }
+                    let n = lyric_captions(&mut p, &l, total)?;
                     job.report.summary.push(format!("{n} timed lyric lines"));
                 }
                 None => match job.transcript(&dir, &p, &music_id, progress) {
-                    Ok(t) if !t.words.is_empty() => add_captions(job, &mut p, &t)?,
-                    Ok(_) | Err(_) => job.report.review.push(
-                        "No lyrics: transcription found no clear vocals. Pass timed lyrics as LRC with --copy.".into(),
-                    ),
+                    Ok(t) if !t.words.is_empty() => {
+                        if make_pictures {
+                            let sentences = crate::generate::picture_sentences(&t);
+                            let picture_lines: Vec<_> = sentences
+                                .iter()
+                                .filter(|s| !s.text.trim().is_empty() && s.end.min(total) > s.start)
+                                .map(|s| PictureLine {
+                                    text: &s.text,
+                                    start: s.start,
+                                    end: s.end.min(total),
+                                })
+                                .collect();
+                            let pictures = job.pictures(&dir, &mut p, &picture_lines, progress)?;
+                            lay_pictures(&mut p, &picture_lines, &pictures)?;
+                        }
+                        add_captions(job, &mut p, &t)?;
+                    }
+                    Ok(_) | Err(_) => {
+                        if make_pictures {
+                            let sections = shot_bounds(&grid, &beats.downbeats, 32, total);
+                            let track = super::speech::stem(&music);
+                            let prompts: Vec<_> = sections
+                                .iter()
+                                .enumerate()
+                                .map(|(i, _)| {
+                                    format!("{name}, track {track}, musical section {}", i + 1)
+                                })
+                                .collect();
+                            let picture_lines: Vec<_> = prompts
+                                .iter()
+                                .zip(&sections)
+                                .map(|(text, &(start, end))| PictureLine { text, start, end })
+                                .collect();
+                            let pictures = job.pictures(&dir, &mut p, &picture_lines, progress)?;
+                            lay_pictures(&mut p, &picture_lines, &pictures)?;
+                        }
+                        job.report.review.push(
+                            "No lyrics: transcription found no clear vocals. Pass timed lyrics as LRC with --copy.".into(),
+                        );
+                    }
                 },
             }
         }
@@ -487,7 +610,7 @@ mod tests {
             VideoKind::MusicVideo,
             crate::project::Canvas::vertical(),
         );
-        assert_eq!(lyric_captions(&mut p, &lines, 6.0), 2);
+        assert_eq!(lyric_captions(&mut p, &lines, 6.0).unwrap(), 2);
         let cap = &p.tracks[3].items[1];
         assert!((cap.start - 3.5).abs() < 1e-9 && (cap.duration - 2.5).abs() < 1e-9);
     }
@@ -529,6 +652,111 @@ mod tests {
             (s + d - 12.0).abs() < 1e-9,
             "the last line holds to the end"
         );
+    }
+
+    #[test]
+    fn picture_lyrics_keep_timestamps_gaps_and_plain_copy_order() {
+        let lyrics = copy_lyrics(
+            "[00:08.00] Last line\n[00:01.25] First line\n[00:04.00]\n[00:05.50] Middle line",
+            12.0,
+        );
+        let pictures = lyric_picture_lines(&lyrics, 12.0);
+        assert_eq!(
+            pictures
+                .iter()
+                .map(|l| (l.text, l.start, l.end))
+                .collect::<Vec<_>>(),
+            [
+                ("First line", 1.25, 4.0),
+                ("Middle line", 5.5, 8.0),
+                ("Last line", 8.0, 12.0),
+            ],
+        );
+        let lyrics = copy_lyrics(" First line \n\nMiddle line\n Last line ", 12.0);
+        let pictures = lyric_picture_lines(&lyrics, 12.0);
+        assert_eq!(
+            pictures
+                .iter()
+                .map(|l| (l.text, l.start, l.end))
+                .collect::<Vec<_>>(),
+            [
+                ("First line", 0.0, 4.0),
+                ("Middle line", 4.0, 8.0),
+                ("Last line", 8.0, 12.0),
+            ],
+        );
+        let grid: Vec<_> = (0..96).map(|i| i as f64 * 0.5).collect();
+        let downbeats: Vec<_> = grid.iter().step_by(4).copied().collect();
+        assert_eq!(
+            shot_bounds(&grid, &downbeats, 32, 40.0),
+            [(0.0, 16.0), (16.0, 32.0), (32.0, 40.0)],
+            "instrumental pictures hold eight bars",
+        );
+    }
+
+    #[test]
+    fn promo_picture_failure_keeps_its_gap_and_music_length() {
+        use crate::project::{Asset, Canvas};
+
+        let mut p = Project::new("promo", VideoKind::Promo, Canvas::vertical());
+        for (id, kind, duration) in [
+            ("first", AssetKind::Image, 0.0),
+            ("last", AssetKind::Image, 0.0),
+            ("song", AssetKind::Audio, 12.0),
+        ] {
+            p.assets.push(Asset {
+                id: id.into(),
+                path: format!("{id}.test").into(),
+                kind,
+                role: if kind == AssetKind::Audio {
+                    AssetRole::Music
+                } else {
+                    AssetRole::Broll
+                },
+                duration,
+                width: if kind == AssetKind::Audio { 0 } else { 640 },
+                height: if kind == AssetKind::Audio { 0 } else { 360 },
+                fps: 30.0,
+                has_audio: kind == AssetKind::Audio,
+            });
+        }
+        let track = audio_track(&mut p, "music", "Music").unwrap();
+        place_audio(&mut p, &track, "song", 0.0, 0.0, 12.0, 1.0, false).unwrap();
+        let spans = promo_spans(&[], 0.5, 3, 12.0);
+        let lines: Vec<_> = ["First", "Failed", "Last"]
+            .iter()
+            .zip(&spans)
+            .map(|(text, &(start, duration))| PictureLine {
+                text,
+                start,
+                end: start + duration,
+            })
+            .collect();
+        lay_pictures(
+            &mut p,
+            &lines,
+            &[Some("first".into()), None, Some("last".into())],
+        )
+        .unwrap();
+        let clips = &p.tracks.iter().find(|t| t.id == "broll").unwrap().items;
+        assert_eq!(clips.len(), 2);
+        assert_eq!(
+            (clips[0].start, clips[0].end()),
+            (lines[0].start, lines[0].end)
+        );
+        assert_eq!(
+            (clips[1].start, clips[1].end()),
+            (lines[2].start, lines[2].end)
+        );
+        assert!(clips.iter().all(|i| match &i.body {
+            ItemBody::Clip(c) => c.ken_burns.is_some() && c.muted,
+            _ => false,
+        }));
+        assert!(
+            p.main().items.is_empty(),
+            "failed lines must not collapse on the main track"
+        );
+        assert_eq!(p.duration(), 12.0);
     }
 
     #[test]

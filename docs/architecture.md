@@ -384,6 +384,15 @@ pub fn recovery_candidates(hf: &Higgsfield) -> Result<Option<RecoveryReview>>;
 pub fn reconcile(hf: &Higgsfield, confirmation: Option<RecoveryConfirmation<'_>>) -> Result<Vec<String>>; // None is automatic
 pub fn import(ws: &Workspace, project: &mut Project, project_dir: &Path,
               generated: &Generated, at: Option<f64>) -> Result<String>; // None imports only; Some places B-roll
+pub struct PictureLine<'a> { pub text: &'a str, pub start: f64, pub end: f64 }
+pub struct PictureQuote { pub count: usize, pub credits: f64, pub balance: f64, pub remaining_today: f64 }
+pub struct Picture { pub path: PathBuf, pub asset: String }
+pub struct Pictures { pub files: Vec<Option<Picture>>, pub review: Vec<String> }
+pub fn pictures_for_lines(ws: &Workspace, hf: &Higgsfield, lines: &[PictureLine<'_>], style: &str,
+                         project: &mut Project, project_dir: &Path, limits: &Limits,
+                         approve: &mut dyn FnMut(&PictureQuote) -> Result<f64>,
+                         progress: &mut dyn FnMut(&str)) -> Result<Pictures>;
+pub fn picture_estimate(hf: &Higgsfield, canvas: &Canvas) -> Result<f64>;
 ```
 
 `prepare_job` checks the current model list and parameter schema. Pictures default to
@@ -440,6 +449,21 @@ AI-generated. These sources are not flagged by the rights gate. Surfaces import 
 shared asset reader and validated ops; generation itself does not edit or save a project.
 CLI errors expose only the first error line and hint, with private details removed, never raw
 account output. CLI unlimited plans still spend credits on generated media.
+
+`pictures_for_lines` quotes one default-model image for each ordered timed line. Its prompt
+joins the style, the line and "no text, no letters, no logos". Before creating jobs it checks
+each price, the total against the rolling daily allowance and balance, then asks the caller
+to accept that exact total. At most three jobs run at once. Imports use the same validated
+ops and provenance as single generation. Result slots stay in line order, including `None`
+for failed or still-running lines; review names the line, time and resumable job when known.
+`picture_estimate` supplies a free single-picture quote for Studio's pre-transcription estimate.
+`picture_sentences` preserves transcript sentence boundaries and subdivides a sentence longer
+than six seconds or sixteen words at its longest inter-word pause, repeating until each phrase
+fits (a single word cannot be split). Gaps of at least 0.3 seconds are preferred; shorter gaps
+still divide continuous speech. Word indices and timestamps map through source cuts, so missing
+punctuation cannot force a whole narration into one picture. Explainer, Documentary and
+transcribed MusicVideo use this split only when generating.
+
 
 ### `workspace`, `style`, `config`, `agent`
 
@@ -778,8 +802,10 @@ pub struct EditRequest { pub kind: VideoKind, pub sources: Vec<PathBuf>, pub bro
                          pub voice: Option<PathBuf>, pub copy: Option<String>, pub canvas: Option<Canvas>, pub name: Option<String>,
                          pub hook: Option<String>, pub language: Option<String>, pub transcribe: Option<TranscribeOptions>,
                          pub clips: usize, pub render: bool, pub find: bool /* documentary: search footage */,
-                         pub motion: Option<ExplainerMotion>, pub skill: Option<String> /* installed look to apply */ }
-pub fn edit(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str)) -> Result<EditReport>;
+                         pub motion: Option<ExplainerMotion>, pub picture_style: Option<String>,
+                         pub skill: Option<String> /* installed look to apply */ }
+pub fn edit(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str),
+            approve_pictures: &mut dyn FnMut(&generate::PictureQuote) -> Result<f64>) -> Result<EditReport>;
 pub fn check(path: &Path) -> Result<QaReport>; // qa.rs: duration, size, fps, loudness, true peak, black frames, problems
 pub struct Loudness { pub integrated_lufs: Option<f32>, pub true_peak_db: Option<f32> }
 pub fn loudness(path: &Path) -> Result<Loudness>;                               // the audio alone, without decoding the picture
@@ -836,6 +862,32 @@ dialog. For native welcome-screen QA, run
 `VEECUT_STUDIO_SHOTS=<empty-dir> VEECUT_STUDIO_NEW_KIND=explainer veecut --workspace <ws> studio`
 without a project. This captures the explainer controls and exits; project capture remains
 the playback entrypoint.
+
+#### Missing pictures
+
+`picture_style: Some(...)` enables Higgsfield for Explainer, Promo, MusicVideo and Documentary;
+other kinds reject it before creating a project. CLI exposes `--generate-pictures` and optional
+`--picture-style TEXT`. It prints the batch count, price, balance and remaining daily allowance,
+then confirms on a terminal unless `--yes` was given. These CLI consent flags are excluded from
+MCP `edit`; agents use the explicit quote and accepted-credit generation tools.
+
+Explainer generates one picture per surviving narration sentence after the supplied visuals
+have each covered one sentence. The narration video's own picture does not count in this mode.
+Still motion remains Hold, Push or Glide. Timed B-roll overlays preserve later sentence times
+when a generation fails; the large-caption slate remains available for missing pictures.
+Opting out keeps the original repeating visuals and merged short-sentence shots.
+Promo generates only without footage, one picture per copy line at its existing beat timing.
+MusicVideo without footage uses timed LRC, evenly spaced plain lyrics, transcribed lines or
+musical sections. Documentary searches first and generates only for lines whose picture runs
+have no supplied or found material; those lines are labelled AI-generated in review and credits.
+
+Studio's New edit checks Higgsfield and a free image quote on a worker only for these kinds.
+The connected option shows an approximate picture count and price before starting. Its
+accepted cap is the estimate times 1.5, bounded by the current balance and daily allowance;
+each picture must also fit the per-job limit. Changed form inputs invalidate the estimate.
+The actual recipe batch must fit the cap, or no pictures are created. Promo accepts copy
+and music audio; MusicVideo accepts optional lyrics and a song without supplied footage.
+
 
 #### Recipe safeguards (from real-footage QA, 2026-11-04)
 
@@ -1397,6 +1449,7 @@ veecut sample                         put the sample recording in inbox/ (drawn 
 veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE]
             [--voice FILE] [--copy TEXT|FILE] [--name NAME] [--hook TEXT] [--language CODE]
             [--clips N] [--no-render] [--find] [--motion hold|push|glide]
+            [--generate-pictures [--picture-style TEXT] [--yes]]
                                       run the recipe for kind K on the files, or the newest inbox video;
                                       defaults to talking-head-short (talking-head-long for horizontal style);
                                       prints projects, drafts, what it did and what needs review

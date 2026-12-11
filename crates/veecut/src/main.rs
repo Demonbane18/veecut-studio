@@ -236,6 +236,35 @@ fn print_result(
 mod tests {
     use super::*;
 
+    #[test]
+    fn edit_picture_flags_require_explicit_generation_and_stay_out_of_mcp() {
+        let parsed = Cli::try_parse_from([
+            "veecut",
+            "edit",
+            "narration.m4a",
+            "--kind",
+            "explainer",
+            "--generate-pictures",
+            "--picture-style",
+            "paper collage",
+            "--yes",
+            "--no-render",
+        ])
+        .unwrap();
+        let Command::Edit(args) = parsed.command else {
+            panic!("edit command")
+        };
+        assert!(args.generate_pictures && args.yes && args.no_render);
+        assert_eq!(args.picture_style.as_deref(), Some("paper collage"));
+        assert!(Cli::try_parse_from(["veecut", "edit", "--picture-style", "collage"]).is_err());
+        assert!(Cli::try_parse_from(["veecut", "edit", "--yes"]).is_err());
+        let from_mcp: EditArgs = serde_json::from_value(serde_json::json!({
+            "generate_pictures":true, "picture_style":"collage", "yes":true
+        }))
+        .unwrap();
+        assert!(!from_mcp.generate_pictures && !from_mcp.yes && from_mcp.picture_style.is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn render_results_accept_a_closed_pipe_in_text_and_json() {

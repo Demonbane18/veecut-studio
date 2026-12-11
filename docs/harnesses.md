@@ -81,6 +81,14 @@ also places it on B-roll; it requires `add_to_project=true` and finite, non-nega
 Without `at`, import does not change the timeline. Imports save through the same guarded ops
 and undo path as other MCP media tools. Generated files keep their AI provenance and sidecar.
 
+The CLI also supports `edit --generate-pictures [--picture-style TEXT]` for explainer, promo,
+music-video and documentary. It quotes the missing-line batch before creating jobs and asks
+for terminal confirmation; `--yes` accepts that total. These consent flags are not MCP `edit`
+inputs. Through MCP, quote each required picture with `generate_quote`, tell the person the
+combined price, then call `generate` only with their accepted credits. Generation failures
+must keep the recipe's fallback and be named in review, not replaced by another paid attempt.
+
+
 `wait_seconds` must be an integer from 1 to 600, default 120. Out-of-range or fractional values
 are errors, not clamped waits. A timeout returns `running`; the server job is still active.
 Placement must be below 86400 seconds, and the known clip duration must fit before that limit.

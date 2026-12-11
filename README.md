@@ -419,6 +419,34 @@ cannot spend credits. `--json` formats the result but does not grant consent. Ev
 Higgsfield plans charge credits for CLI generations; VeeCut refuses a changed price or a job
 over either configured limit.
 
+To fill missing visuals while making an edit:
+
+```sh
+veecut edit inbox/narration.m4a --kind explainer --generate-pictures --motion glide --no-render
+veecut edit --kind promo --music inbox/music.m4a --copy inbox/copy.txt --generate-pictures
+veecut edit inbox/song.m4a --kind music-video --copy inbox/lyrics.lrc --generate-pictures
+veecut edit inbox/take.mp4 --kind documentary --generate-pictures
+```
+
+Add `--picture-style "paper collage"` to choose the picture style. Explainer uses one picture
+per narration sentence or spoken phrase, after supplied visuals each cover one sentence. Promo makes one per
+copy line only when there is no footage. Music-video uses lyric lines or musical sections
+when there is no footage. Documentary searches free footage first and generates only missing
+lines. VeeCut animates the stills itself. Failed pictures leave the recipe's caption or speaker
+fallback, with the affected line in review; later pictures keep their original times.
+
+Before any jobs start, VeeCut prints the picture count, total credits, balance and allowance
+left today. Confirm in the terminal, or pass `--yes` to accept that quote without prompting.
+The total must fit the daily limit, and each picture must fit the per-job limit. This feature
+sends script text to Higgsfield, not narration audio or local pictures. Your configured
+transcription provider still applies. Review factual illustrations and label realistic AI
+content when publishing.
+
+In Studio's New edit, the connected option **Make missing pictures with Higgsfield** shows an
+estimate before Auto-edit. Spending is capped at 1.5 times that estimate, within your limits
+and balance. If the actual quote exceeds the cap, the edit stops before generating pictures.
+VeeCut never sees your Higgsfield password or token.
+
 ```toml
 # ~/.veecut/config.toml (or $VEECUT_HOME/config.toml)
 [higgsfield]

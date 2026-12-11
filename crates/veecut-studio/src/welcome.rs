@@ -3,8 +3,11 @@
 //! first cut.
 use std::collections::VecDeque;
 
+use anyhow::ensure;
+
 use veecut_engine::{
-    config::Config,
+    config::{self, Config},
+    generate,
     recipes::{self, EditRequest, sample},
     transcribe,
 };
@@ -179,6 +182,240 @@ pub(super) struct Recording {
     info: media::MediaInfo,
     /// The sample recording, which brings its own words, so it needs no speech model.
     sample: bool,
+}
+
+/// New-edit choices and free price checks. No Higgsfield work starts until this form is shown.
+#[derive(Default)]
+pub(super) struct PictureSetup {
+    copy: String,
+    selected: bool,
+    inputs: Option<PictureInputs>,
+    generation: u64,
+    job: Option<(u64, Job<PictureCheck>)>,
+    result: Option<Result<PictureCheck, String>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct PictureInputs {
+    kind: VideoKind,
+    source: Option<PathBuf>,
+    recording: Option<(f64, bool)>,
+    visuals: Vec<PathBuf>,
+    canvas: Canvas,
+    copy: String,
+    find: bool,
+    music: Option<PathBuf>,
+    motion: Option<ExplainerMotion>,
+    skill: Option<String>,
+    name: String,
+}
+
+impl PictureInputs {
+    fn matches(&self, studio: &Studio) -> bool {
+        self.kind == studio.new_kind
+            && self.source == studio.new_source
+            && self.recording == studio.picture_recording()
+            && self.visuals == studio.new_broll
+            && self.canvas == studio.new_canvas
+            && self.copy == studio.new_pictures.copy
+            && self.find == studio.new_find
+            && self.music == studio.new_music
+            && self.motion == studio.new_motion
+            && self.skill == studio.new_skill
+            && self.name == studio.new_name
+    }
+
+    fn count(&self) -> Option<usize> {
+        let (duration, has_video) = self.recording?;
+        Some(picture_count(
+            self.kind,
+            &self.copy,
+            duration,
+            self.visuals.len(),
+            has_video,
+        ))
+    }
+}
+
+struct PictureCheck {
+    readiness: generate::Readiness,
+    estimate: Option<Result<PictureEstimate, String>>,
+}
+
+impl PictureCheck {
+    fn check(canvas: &Canvas, count: Option<usize>) -> Self {
+        let hf = generate::Higgsfield::find();
+        let readiness = hf
+            .as_ref()
+            .map_or(generate::Readiness::NotInstalled, |hf| hf.status());
+        let estimate = match (&hf, &readiness, count) {
+            (Some(hf), generate::Readiness::Ready { credits, .. }, Some(count)) => {
+                let estimate = || -> Result<PictureEstimate> {
+                    let limits = Config::load()?.higgsfield_limits();
+                    let remaining =
+                        (limits.per_day - generate::spent_today(&config::home())).max(0.0);
+                    PictureEstimate::new(
+                        count,
+                        generate::picture_estimate(hf, canvas)?,
+                        *credits,
+                        remaining,
+                        &limits,
+                    )
+                };
+                Some(estimate().map_err(|error| format!("{error:#}")))
+            }
+            _ => None,
+        };
+        Self {
+            readiness,
+            estimate,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PictureEstimate {
+    count: usize,
+    credits: f64,
+    cap: f64,
+}
+
+impl PictureEstimate {
+    fn new(
+        count: usize,
+        unit: f64,
+        balance: f64,
+        remaining: f64,
+        limits: &generate::Limits,
+    ) -> Result<Self> {
+        ensure!(
+            [unit, balance, remaining, limits.per_job, limits.per_day]
+                .iter()
+                .all(|value| value.is_finite() && *value >= 0.0),
+            "Cannot estimate pictures with an invalid price, balance or credit limit."
+        );
+        ensure!(
+            unit <= limits.per_job,
+            "One picture costs {unit:.2} credits, above your {:.2} per-job limit. \
+             Change Higgsfield limits in Generate settings or ~/.veecut/config.toml.",
+            limits.per_job
+        );
+        let credits = count as f64 * unit;
+        ensure!(credits.is_finite(), "The picture estimate is too large.");
+        ensure!(
+            credits <= remaining && credits <= balance,
+            "About {count} pictures cost {credits:.2} credits; you have {balance:.2}, \
+             with {remaining:.2} left today. Reduce the edit or change your limits."
+        );
+        Ok(Self {
+            count,
+            credits,
+            cap: (credits * 1.5).min(remaining).min(balance),
+        })
+    }
+}
+
+impl PictureSetup {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.selected = false;
+        self.result = None;
+    }
+
+    fn set_inputs(&mut self, inputs: Option<PictureInputs>) {
+        if self.inputs != inputs {
+            self.invalidate();
+            self.inputs = inputs;
+        }
+    }
+
+    fn poll(&mut self) {
+        let Some((generation, job)) = &mut self.job else {
+            return;
+        };
+        if let Some(result) = job.finished() {
+            if *generation == self.generation {
+                self.result = Some(result);
+            }
+            self.job = None;
+        }
+    }
+
+    fn estimate(&self) -> Option<&PictureEstimate> {
+        self.result
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .estimate
+            .as_ref()?
+            .as_ref()
+            .ok()
+    }
+}
+
+fn supports_pictures(kind: VideoKind) -> bool {
+    matches!(
+        kind,
+        VideoKind::Explainer | VideoKind::Promo | VideoKind::MusicVideo | VideoKind::Documentary
+    )
+}
+
+fn picture_count(
+    kind: VideoKind,
+    copy: &str,
+    duration: f64,
+    visuals: usize,
+    source_has_video: bool,
+) -> usize {
+    if !supports_pictures(kind) {
+        return 0;
+    }
+    let beat = matches!(kind, VideoKind::Promo | VideoKind::MusicVideo);
+    if beat && (source_has_video || visuals > 0) {
+        return 0;
+    }
+    let lines = if beat {
+        copy.lines().filter(|line| !line.trim().is_empty()).count()
+    } else {
+        0
+    };
+    // An estimate only: narration averages one sentence per four seconds. Actual lines are
+    // quoted before any picture is created, and must fit the accepted hard cap.
+    let count = if lines > 0 {
+        lines
+    } else if duration.is_finite() && duration > 0.0 {
+        (duration / 4.0).ceil() as usize
+    } else {
+        0
+    };
+    count.saturating_sub(visuals)
+}
+
+fn approve_pictures(cap: Option<f64>, quote: &generate::PictureQuote) -> Result<f64> {
+    let cap = cap.context("Picture generation was not approved for this edit.")?;
+    ensure!(
+        [cap, quote.credits, quote.balance, quote.remaining_today]
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.0),
+        "Cannot approve pictures with an invalid quote or credit limit."
+    );
+    ensure!(
+        quote.credits <= cap,
+        "{} pictures cost {:.2} credits, above the {:.2}-credit maximum you accepted. \
+         No pictures were made. Check the estimate again before starting.",
+        quote.count,
+        quote.credits,
+        cap
+    );
+    ensure!(
+        quote.credits <= quote.balance && quote.credits <= quote.remaining_today,
+        "Pictures cost {:.2} credits; you now have {:.2}, with {:.2} left today. \
+         No pictures were made.",
+        quote.credits,
+        quote.balance,
+        quote.remaining_today
+    );
+    Ok(quote.credits)
 }
 
 impl Studio {
@@ -384,12 +621,31 @@ impl Studio {
                 }
             });
         ui.label(recipe_summary(self.new_kind));
+        if matches!(self.new_kind, VideoKind::Promo | VideoKind::MusicVideo) {
+            let promo = self.new_kind == VideoKind::Promo;
+            ui.label(if promo {
+                "Promo copy"
+            } else {
+                "Lyrics (optional)"
+            });
+            ui.add(
+                egui::TextEdit::multiline(&mut self.new_pictures.copy)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(if promo {
+                        "One line per scene. End with your call to action."
+                    } else {
+                        "One lyric line per scene. Timed LRC lyrics also work."
+                    }),
+            );
+        }
         ui.add_space(4.0);
-        self.start_ui(ui);
         egui::CollapsingHeader::new("More options")
             .default_open(false)
             .show(ui, |ui| self.more_options(ui));
         self.inbox_ui(ui);
+        self.picture_options(ui);
+        self.start_ui(ui);
     }
 
     /// One green line when this computer has what the chosen edit needs; otherwise one row per
@@ -432,6 +688,7 @@ impl Studio {
     fn drop_target(&mut self, ui: &mut egui::Ui) {
         let hovering = files_hovering(ui);
         let narration = self.new_kind == VideoKind::Explainer;
+        let music = matches!(self.new_kind, VideoKind::Promo | VideoKind::MusicVideo);
         let mut choose = false;
         egui::Frame::new()
             .fill(if hovering {
@@ -452,12 +709,16 @@ impl Studio {
                     None => {
                         ui.strong(if narration {
                             "Drop your narration here"
+                        } else if music {
+                            "Drop music or a video here"
                         } else {
                             "Drop a video here"
                         });
                         choose = ui
                             .button(if narration {
                                 "Choose narration..."
+                            } else if music {
+                                "Choose music or video..."
                             } else {
                                 "Choose a video..."
                             })
@@ -467,7 +728,7 @@ impl Studio {
                     Some(path) => {
                         ui.strong(filename(path));
                         match self.chosen() {
-                            None => ui.weak("Checking the video..."),
+                            None => ui.weak("Checking the recording..."),
                             Some(Ok(recording)) => ui.label(format!(
                                 "Length {}",
                                 short_duration(recording.info.duration)
@@ -608,6 +869,8 @@ impl Studio {
         let Some(source) = &self.new_source else {
             return Some(if self.new_kind == VideoKind::Explainer {
                 "Choose your narration first."
+            } else if matches!(self.new_kind, VideoKind::Promo | VideoKind::MusicVideo) {
+                "Choose music or a video first."
             } else {
                 "Choose a video first."
             });
@@ -624,12 +887,18 @@ impl Studio {
         if !auto {
             return None;
         }
+        if self.new_kind == VideoKind::Promo && self.new_pictures.copy.trim().is_empty() {
+            return Some("Add the promo copy above, one line per scene.");
+        }
+        if self.new_pictures.selected && self.picture_cap().is_none() {
+            return Some("Check the picture estimate and select the option again before starting.");
+        }
         if self.needs_speech() && ready.is_some_and(|ready| ready.speech.is_some()) {
             return Some("Set up speech to text as shown above, or use Edit by hand instead.");
         }
         match self.chosen() {
             Some(Ok(recording)) => recording_problem(self.new_kind, &recording.info),
-            _ => Some("Checking the video..."),
+            _ => Some("Checking the recording..."),
         }
     }
 
@@ -649,6 +918,143 @@ impl Studio {
     /// its own.
     fn needs_speech(&self) -> bool {
         cuts_on_speech(self.new_kind) && !self.chose_sample()
+    }
+
+    fn picture_recording(&self) -> Option<(f64, bool)> {
+        self.chosen()
+            .and_then(|result| result.as_ref().ok())
+            .map(|recording| (recording.info.duration, recording.info.has_video))
+    }
+
+    fn picture_cap(&self) -> Option<f64> {
+        if !supports_pictures(self.new_kind)
+            || !self
+                .new_pictures
+                .inputs
+                .as_ref()
+                .is_some_and(|inputs| inputs.matches(self))
+        {
+            return None;
+        }
+        self.new_pictures
+            .estimate()
+            .filter(|estimate| estimate.count > 0)
+            .map(|estimate| estimate.cap)
+    }
+
+    fn picture_options(&mut self, ui: &mut egui::Ui) {
+        if !supports_pictures(self.new_kind) {
+            self.new_pictures.set_inputs(None);
+            return;
+        }
+        if !self
+            .new_pictures
+            .inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.matches(self))
+        {
+            self.new_pictures.set_inputs(Some(PictureInputs {
+                kind: self.new_kind,
+                source: self.new_source.clone(),
+                recording: self.picture_recording(),
+                visuals: self.new_broll.clone(),
+                canvas: self.new_canvas.clone(),
+                copy: self.new_pictures.copy.clone(),
+                find: self.new_find,
+                music: self.new_music.clone(),
+                motion: self.new_motion,
+                skill: self.new_skill.clone(),
+                name: self.new_name.clone(),
+            }));
+        }
+        if self.new_pictures.job.is_none() && self.new_pictures.result.is_none() {
+            let inputs = self.new_pictures.inputs.as_ref().expect("supported kind");
+            let canvas = inputs.canvas.clone();
+            let count = inputs.count();
+            self.new_pictures.job = Some((
+                self.new_pictures.generation,
+                Job::spawn(move |_| Ok(PictureCheck::check(&canvas, count))),
+            ));
+        }
+        let Some(result) = &self.new_pictures.result else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Checking Higgsfield and the picture estimate...");
+            });
+            return;
+        };
+        match result {
+            Ok(check) => match &check.readiness {
+                generate::Readiness::Ready { .. } => {
+                    let estimate = check
+                        .estimate
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok());
+                    ui.add_enabled(
+                        estimate.is_some_and(|estimate| estimate.count > 0),
+                        egui::Checkbox::new(
+                            &mut self.new_pictures.selected,
+                            "Make missing pictures with Higgsfield",
+                        ),
+                    );
+                    match &check.estimate {
+                        Some(Ok(estimate)) => {
+                            ui.label(format!(
+                                "about {} pictures, about {:.2} credits; never more than your limits",
+                                estimate.count, estimate.credits
+                            ));
+                            ui.weak(format!(
+                                "Hard maximum: {:.2} credits (1.5 times the estimate, capped by \
+                                 your balance and daily allowance). Each picture must fit your \
+                                 per-job limit.",
+                                estimate.cap
+                            ));
+                            if estimate.count == 0 {
+                                ui.weak("No missing pictures estimated for these inputs.");
+                            } else if matches!(
+                                self.new_kind,
+                                VideoKind::Explainer | VideoKind::Documentary
+                            ) || self.new_pictures.copy.trim().is_empty()
+                            {
+                                ui.weak("Estimate: one picture per four seconds, less supplied visuals.");
+                            }
+                        }
+                        Some(Err(error)) => {
+                            ui.colored_label(theme::WARN, error);
+                        }
+                        None => {
+                            ui.weak("Choose a readable recording to estimate missing pictures.");
+                        }
+                    }
+                }
+                generate::Readiness::NotInstalled => {
+                    ui.weak("Higgsfield pictures are unavailable: install its official CLI first.");
+                    ui.hyperlink_to("Higgsfield CLI setup", "https://higgsfield.ai/cli");
+                }
+                generate::Readiness::SignedOut => {
+                    ui.weak(
+                        "Higgsfield pictures are unavailable while signed out. Open a project \
+                         and connect in Media > Generate, or run `veecut connect higgsfield` \
+                         in a terminal. Then check again.",
+                    );
+                }
+                generate::Readiness::NoWorkspace => {
+                    ui.weak(
+                        "Higgsfield needs a billing workspace. Open a project and choose one \
+                         in Media > Generate, then check again.",
+                    );
+                }
+                generate::Readiness::CheckFailed(error) => {
+                    ui.colored_label(theme::WARN, format!("Higgsfield is unavailable: {error}"));
+                }
+            },
+            Err(error) => {
+                ui.colored_label(theme::WARN, format!("Could not check Higgsfield: {error}"));
+            }
+        }
+        if ui.small_button("Check Higgsfield again").clicked() {
+            self.new_pictures.invalidate();
+        }
     }
 
     fn more_options(&mut self, ui: &mut egui::Ui) {
@@ -692,7 +1098,7 @@ impl Studio {
                 self.name_auto = false;
             }
         });
-        if matches!(self.new_kind, VideoKind::Documentary | VideoKind::Explainer) {
+        if supports_pictures(self.new_kind) {
             ui.separator();
             self.recipe_options(ui);
         }
@@ -718,7 +1124,7 @@ impl Studio {
             return;
         }
         let explainer = self.new_kind == VideoKind::Explainer;
-        let pictures = explainer || self.new_kind == VideoKind::Documentary;
+        let pictures = supports_pictures(self.new_kind);
         let mut hidden_pictures = 0;
         ui.horizontal(|ui| {
             ui.strong("Your files");
@@ -803,7 +1209,7 @@ impl Studio {
 
     fn recipe_options(&mut self, ui: &mut egui::Ui) {
         let ordered = self.new_kind == VideoKind::Explainer;
-        if !ordered {
+        if self.new_kind == VideoKind::Documentary {
             ui.checkbox(&mut self.new_find, "Find free footage online");
         }
         ui.label(if ordered {
@@ -967,6 +1373,18 @@ impl Studio {
         let Some(source) = self.new_source.clone() else {
             return;
         };
+        let accepted = if self.new_pictures.selected {
+            let Some(cap) = self.picture_cap() else {
+                self.new_pictures.invalidate();
+                self.auto_error = Some(
+                    "The picture estimate changed. Check it and select the option again.".into(),
+                );
+                return;
+            };
+            Some(cap)
+        } else {
+            None
+        };
         let mut request = EditRequest::new(self.new_kind);
         request.sources = vec![source];
         request.canvas = Some(self.new_canvas.clone());
@@ -975,12 +1393,19 @@ impl Studio {
         if self.new_kind == VideoKind::Documentary {
             request.find = self.new_find;
         }
-        if matches!(self.new_kind, VideoKind::Documentary | VideoKind::Explainer) {
+        if supports_pictures(self.new_kind) {
             request.broll = self.new_broll.clone();
         }
         if self.new_kind == VideoKind::Explainer {
             request.music = self.new_music.clone();
             request.motion = self.new_motion;
+        }
+        if matches!(self.new_kind, VideoKind::Promo | VideoKind::MusicVideo) {
+            let copy = self.new_pictures.copy.trim();
+            request.copy = (!copy.is_empty()).then(|| copy.to_owned());
+        }
+        if accepted.is_some() {
+            request.picture_style = Some(generate::DEFAULT_PICTURE_STYLE.to_owned());
         }
         // The editor previews in place; render from Export when the edit looks right.
         request.render = false;
@@ -988,7 +1413,9 @@ impl Studio {
         self.auto_error = None;
         self.new_projects.clear();
         self.auto = Some(Job::spawn(move |progress| {
-            recipes::edit(&workspace, &request, progress)
+            recipes::edit(&workspace, &request, progress, &mut |quote| {
+                approve_pictures(accepted, quote)
+            })
         }));
     }
 
@@ -996,6 +1423,7 @@ impl Studio {
     /// recording's probe, the sample clip and a running auto-edit.
     pub(super) fn poll_welcome(&mut self) {
         self.readiness.poll();
+        self.new_pictures.poll();
         self.follow_source();
         if let Some((_, job)) = &mut self.probe {
             job.poll();
@@ -1227,6 +1655,208 @@ pub(super) fn canvas_combo(ui: &mut egui::Ui, id: &str, canvas: &mut Canvas) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_offered_only_for_the_four_supported_kinds() {
+        for &kind in VideoKind::ALL {
+            assert_eq!(
+                supports_pictures(kind),
+                [
+                    VideoKind::Explainer,
+                    VideoKind::Promo,
+                    VideoKind::MusicVideo,
+                    VideoKind::Documentary,
+                ]
+                .contains(&kind),
+                "{kind}"
+            );
+        }
+        assert!(accepts_recording(VideoKind::Promo, InboxKind::Audio));
+        assert!(accepts_recording(VideoKind::MusicVideo, InboxKind::Audio));
+    }
+
+    #[test]
+    fn picture_counts_follow_copy_narration_and_supplied_visuals() {
+        assert_eq!(
+            picture_count(VideoKind::Promo, "First\n \nSecond\nThird", 60.0, 0, false),
+            3
+        );
+        assert_eq!(
+            picture_count(VideoKind::MusicVideo, "Verse\nChorus", 60.0, 0, false),
+            2
+        );
+        for kind in [VideoKind::Promo, VideoKind::MusicVideo] {
+            assert_eq!(picture_count(kind, "One\nTwo", 22.0, 0, true), 0);
+            assert_eq!(picture_count(kind, "One\nTwo", 22.0, 1, false), 0);
+        }
+        assert_eq!(picture_count(VideoKind::MusicVideo, "", 40.0, 0, false), 10);
+        // The narration video's own picture does not fill an enabled explainer.
+        for has_video in [true, false] {
+            assert_eq!(
+                picture_count(VideoKind::Explainer, "", 22.0, 0, has_video),
+                6
+            );
+            assert_eq!(
+                picture_count(VideoKind::Explainer, "", 22.0, 2, has_video),
+                4
+            );
+        }
+        assert_eq!(picture_count(VideoKind::Documentary, "", 40.0, 3, true), 7);
+        assert_eq!(picture_count(VideoKind::Explainer, "", 4.0, 10, false), 0);
+        assert_eq!(picture_count(VideoKind::Vlog, "One", 22.0, 0, false), 0);
+        for duration in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                picture_count(VideoKind::Explainer, "", duration, 0, false),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn picture_estimates_cap_total_without_reducing_the_count() {
+        let limits = generate::Limits {
+            per_job: 2.0,
+            per_day: 20.0,
+        };
+        let estimate = PictureEstimate::new(6, 0.75, 100.0, 20.0, &limits).unwrap();
+        assert_eq!(estimate.count, 6);
+        assert_eq!(estimate.credits, 4.5);
+        assert_eq!(estimate.cap, 6.75);
+        assert!(
+            estimate.cap > limits.per_job,
+            "per-job applies to each picture"
+        );
+        assert_eq!(
+            PictureEstimate::new(6, 0.75, 100.0, 6.0, &limits)
+                .unwrap()
+                .cap,
+            6.0
+        );
+        assert_eq!(
+            PictureEstimate::new(6, 0.75, 5.0, 20.0, &limits)
+                .unwrap()
+                .cap,
+            5.0
+        );
+        assert!(PictureEstimate::new(6, 2.01, 100.0, 20.0, &limits).is_err());
+        assert!(PictureEstimate::new(6, 0.75, 4.0, 20.0, &limits).is_err());
+        assert!(PictureEstimate::new(6, 0.75, 100.0, 4.0, &limits).is_err());
+        for price in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(PictureEstimate::new(6, price, 100.0, 20.0, &limits).is_err());
+        }
+    }
+
+    fn picture_inputs() -> PictureInputs {
+        PictureInputs {
+            kind: VideoKind::Explainer,
+            source: Some(PathBuf::from("narration.m4a")),
+            recording: Some((22.0, false)),
+            visuals: Vec::new(),
+            canvas: Canvas::vertical(),
+            copy: String::new(),
+            find: false,
+            music: None,
+            motion: None,
+            skill: None,
+            name: "Edit".into(),
+        }
+    }
+
+    fn picture_check() -> PictureCheck {
+        PictureCheck {
+            readiness: generate::Readiness::Ready {
+                plan: "test".into(),
+                credits: 100.0,
+            },
+            estimate: Some(Ok(PictureEstimate {
+                count: 6,
+                credits: 4.5,
+                cap: 6.75,
+            })),
+        }
+    }
+
+    #[test]
+    fn changed_picture_inputs_clear_estimates_and_approval() {
+        let changes: [fn(&mut PictureInputs); 12] = [
+            |i| i.kind = VideoKind::Documentary,
+            |i| i.source = Some(PathBuf::from("other.m4a")),
+            |i| i.recording = Some((30.0, false)),
+            |i| i.recording = Some((22.0, true)),
+            |i| i.visuals.push(PathBuf::from("picture.png")),
+            |i| i.canvas = Canvas::landscape(),
+            |i| i.copy = "New line".into(),
+            |i| i.find = true,
+            |i| i.music = Some(PathBuf::from("music.m4a")),
+            |i| i.motion = Some(ExplainerMotion::Hold),
+            |i| i.skill = Some("other-look".into()),
+            |i| i.name = "Other edit".into(),
+        ];
+        for change in changes {
+            let inputs = picture_inputs();
+            let mut setup = PictureSetup::default();
+            setup.set_inputs(Some(inputs.clone()));
+            setup.result = Some(Ok(picture_check()));
+            setup.selected = true;
+            setup.set_inputs(Some(inputs.clone()));
+            assert!(setup.selected);
+            assert!(setup.estimate().is_some());
+            let mut changed = inputs;
+            change(&mut changed);
+            setup.set_inputs(Some(changed));
+            assert!(!setup.selected);
+            assert!(setup.estimate().is_none());
+        }
+    }
+
+    #[test]
+    fn a_late_picture_check_cannot_restore_an_invalidated_choice() {
+        let inputs = picture_inputs();
+        let mut setup = PictureSetup::default();
+        setup.set_inputs(Some(inputs.clone()));
+        let (tx, rx) = mpsc::channel();
+        setup.job = Some((
+            setup.generation,
+            Job {
+                rx,
+                lines: VecDeque::new(),
+                started: Instant::now(),
+                result: None,
+            },
+        ));
+        setup.selected = true;
+        setup.set_inputs(None);
+        setup.set_inputs(Some(inputs));
+        assert!(tx.send(Message::Done(Ok(picture_check()))).is_ok());
+        setup.poll();
+        assert!(setup.job.is_none());
+        assert!(setup.result.is_none());
+        assert!(!setup.selected);
+    }
+
+    #[test]
+    fn actual_picture_quote_must_fit_accepted_cap_and_fresh_allowances() {
+        let mut quote = generate::PictureQuote {
+            count: 9,
+            credits: 6.75,
+            balance: 100.0,
+            remaining_today: 20.0,
+        };
+        assert_eq!(approve_pictures(Some(6.75), &quote).unwrap(), 6.75);
+        quote.credits = 6.750_001;
+        assert!(approve_pictures(Some(6.75), &quote).is_err());
+        quote.credits = 6.0;
+        quote.balance = 5.0;
+        assert!(approve_pictures(Some(6.75), &quote).is_err());
+        quote.balance = 100.0;
+        quote.remaining_today = 5.0;
+        assert!(approve_pictures(Some(6.75), &quote).is_err());
+        quote.remaining_today = 20.0;
+        assert!(approve_pictures(None, &quote).is_err());
+        assert!(approve_pictures(Some(f64::NAN), &quote).is_err());
+        quote.credits = f64::NAN;
+        assert!(approve_pictures(Some(6.75), &quote).is_err());
+    }
 
     #[test]
     fn project_card_age_is_readable() {

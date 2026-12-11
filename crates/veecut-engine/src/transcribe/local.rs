@@ -499,7 +499,22 @@ mod whisper {
                 piece("world.", 1.45),
                 piece("Thanks.", 3.0),
             ];
-            let got: Vec<(String, f64, f64)> = settle(pieces, &pcm)
+            let transcript = crate::transcript::Transcript {
+                asset: "asset-1".into(),
+                provider: "local:large-v3-turbo".into(),
+                language: Some("en".into()),
+                duration: pcm.len() as f64 / SAMPLE_RATE as f64,
+                words: settle(pieces, &pcm),
+            };
+            assert_eq!(transcript.text(), "Hello there. big world.");
+            // The pause is below SENTENCE_GAP, so these boundaries must come from punctuation.
+            let sentences = transcript.sentences();
+            assert_eq!(sentences.len(), 2);
+            assert_eq!(sentences[0].text, "Hello there.");
+            assert_eq!(sentences[1].text, "big world.");
+            assert!(transcript.words.iter().all(|w| w.confidence == Some(0.9)));
+            let got: Vec<(String, f64, f64)> = transcript
+                .words
                 .into_iter()
                 .map(|w| (w.text, w.start, w.end))
                 .collect();

@@ -400,10 +400,8 @@ pub enum SkillsCommand {
         /// List trigger times without changing the project.
         #[arg(long)]
         dry_run: bool,
-        /// Take only this part of the look. `captions`: the caption settings and the fonts they
-        /// need; `music`: the style's music bed, replacing a bed an earlier style added. Nothing
-        /// else in the project changes.
-        #[arg(long, value_parser = ["captions", "music"])]
+        /// Take only one declared section, with its required fonts and assets. Does not record an applied style.
+        #[arg(long, value_parser = look::SECTION_NAMES)]
         only: Option<String>,
         #[command(flatten)]
         project: ProjectArg,
@@ -469,8 +467,7 @@ pub struct SkillsApplyArgs {
     /// List trigger times without changing the project.
     #[serde(default)]
     pub dry_run: bool,
-    /// Take only this part of the look: `captions` (caption settings and the fonts they need) or
-    /// `music` (the style's music bed).
+    /// Take only one declared section, with its required fonts and assets, without recording an applied style.
     #[serde(default)]
     pub only: Option<String>,
     #[serde(flatten)]
@@ -1553,11 +1550,7 @@ impl Ctx {
             }
         }
         if let Some(part) = only.as_deref() {
-            let list = match part {
-                "captions" => look::caption_plan(&p, &skill.dir)?,
-                "music" => look::music_plan(&self.ws, &p, &dir, &skill.dir)?,
-                other => bail!("only takes captions or music, not {other:?}"),
-            };
+            let list = look::section_plan(&self.ws, &p, &dir, &skill.dir, part)?;
             if dry_run {
                 return Ok(Out::new(
                     format!(
@@ -3774,6 +3767,77 @@ pub(crate) mod tests {
         let saved = Project::load(&file).unwrap();
         assert_eq!(saved.assets[1].path, Path::new("elsewhere.mp4"));
         assert!(saved.sources["speech"].blocks_final());
+    }
+
+    #[test]
+    fn cli_skills_only_accepts_every_section() {
+        use clap::Parser as _;
+
+        for section in look::SECTION_NAMES {
+            let cli = crate::Cli::try_parse_from([
+                "veecut",
+                "skills",
+                "apply",
+                "mine",
+                "--only",
+                section,
+                "--dry-run",
+            ])
+            .unwrap();
+            let crate::Command::Skills {
+                command: Some(SkillsCommand::Apply { only, dry_run, .. }),
+            } = cli.command
+            else {
+                panic!("expected skills apply");
+            };
+            assert_eq!(only.as_deref(), Some(section));
+            assert!(dry_run);
+        }
+        assert!(
+            crate::Cli::try_parse_from(["veecut", "skills", "apply", "mine", "--only", "unknown",])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn skills_only_dry_run_then_apply_preserves_other_sections_and_undoes_once() {
+        let (_temp, ctx, dir) = speech_project();
+        let skill = ctx.ws.skill_dirs()[0].join("parts");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: parts\ndescription: Section test\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            skill.join(look::LOOK_FILE),
+            "schema = 2\naspect = '1:1'\n[captions]\nsize = 0.07\n",
+        )
+        .unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let before = std::fs::read(&file).unwrap();
+        let original = Project::load(&file).unwrap();
+        let args = |dry_run| SkillsApplyArgs {
+            name: "parts".into(),
+            only: Some("canvas".into()),
+            dry_run,
+            ..Default::default()
+        };
+        let dry_run = ctx.skill_apply(args(true), false).unwrap();
+        assert_eq!(dry_run.json["only"], "canvas");
+        assert!(dry_run.json["ops"].as_u64().unwrap() > 0);
+        assert_eq!(before, std::fs::read(&file).unwrap());
+        assert!(!dir.join(".history").exists());
+
+        let applied = ctx.skill_apply(args(false), false).unwrap();
+        assert_eq!(applied.json["only"], "canvas");
+        let after = Project::load(&file).unwrap();
+        assert_eq!(after.canvas.width, after.canvas.height);
+        assert_ne!(after.canvas, original.canvas);
+        assert_eq!(after.captions, original.captions);
+        assert_eq!(after.style, original.style);
+        ctx.undo(ProjectArg::default(), false).unwrap();
+        assert_eq!(before, std::fs::read(&file).unwrap());
     }
 
     #[test]

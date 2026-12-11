@@ -87,6 +87,7 @@ pub(super) struct StyleCard {
     facts: String,
     installed: Option<SystemTime>,
     pack: Option<Arc<LookPack>>,
+    sections: Vec<&'static str>,
     unavailable: Option<String>,
 }
 
@@ -139,6 +140,7 @@ impl StyleCard {
             colors,
             facts,
             installed,
+            sections: pack.as_deref().map_or_else(Vec::new, LookPack::sections),
             pack,
             unavailable,
         })
@@ -165,10 +167,33 @@ impl StyleCard {
 pub(crate) enum StyleAction {
     Apply(String, PathBuf),
     Try(String, PathBuf),
-    /// Take only the style's caption settings.
-    Captions(String, PathBuf),
-    /// Take only the style's music bed.
-    Music(String, PathBuf),
+    /// Take only one section declared by the style.
+    Section(String, PathBuf, &'static str),
+}
+
+fn section_menu(ui: &mut egui::Ui, sections: &[&'static str]) -> Option<&'static str> {
+    let mut selected = None;
+    ui.menu_button("Use only…", |ui| {
+        for &section in sections {
+            let label = match section {
+                "canvas" => "Canvas",
+                "look" => "Colour look",
+                "captions" => "Captions",
+                "text" => "Text styles",
+                "clips" => "Clip look",
+                "transitions" => "Transitions",
+                "overlays" => "Overlays",
+                "music" => "Music",
+                "sfx" => "Sound effects",
+                _ => section,
+            };
+            if ui.button(label).clicked() {
+                selected = Some(section);
+                ui.close();
+            }
+        }
+    });
+    selected
 }
 
 /// What a style card carries while it is dragged; dropping it on the picture applies it.
@@ -704,35 +729,15 @@ impl Services {
                                 action =
                                     Some(StyleAction::Try(skill.name.clone(), skill.dir.clone()));
                             }
-                            if card
-                                .pack
-                                .as_ref()
-                                .is_some_and(|pack| pack.captions.is_some())
-                                && ui
-                                    .add_enabled(ready, egui::Button::new("Captions only"))
-                                    .on_hover_text("Use this style's captions and keep everything else as it is.")
-                                    .clicked()
-                            {
-                                action = Some(StyleAction::Captions(
-                                    skill.name.clone(),
-                                    skill.dir.clone(),
-                                ));
-                            }
-                            if card
-                                .pack
-                                .as_ref()
-                                .and_then(|pack| pack.sound.as_ref())
-                                .is_some_and(|sound| sound.music.is_some())
-                                && ui
-                                    .add_enabled(ready, egui::Button::new("Music only"))
-                                    .on_hover_text("Use this style's music and keep everything else as it is.")
-                                    .clicked()
-                            {
-                                action = Some(StyleAction::Music(
-                                    skill.name.clone(),
-                                    skill.dir.clone(),
-                                ));
-                            }
+                            ui.add_enabled_ui(ready && !card.sections.is_empty(), |ui| {
+                                if let Some(section) = section_menu(ui, &card.sections) {
+                                    action = Some(StyleAction::Section(
+                                        skill.name.clone(),
+                                        skill.dir.clone(),
+                                        section,
+                                    ));
+                                }
+                            });
                         });
                     } else {
                         card.show_unavailable(ui);
@@ -1065,6 +1070,104 @@ mod tests {
     use super::*;
 
     #[test]
+    fn section_menu_shows_declared_labels_and_returns_selected_section() {
+        let pack = LookPack {
+            aspect: Some("1:1".into()),
+            captions: Some(Default::default()),
+            ..LookPack::default()
+        };
+        let sections = pack.sections();
+        assert_eq!(sections, ["canvas", "captions"]);
+        let ctx = egui::Context::default();
+        let frame = |sections: &[&'static str], events| {
+            let mut selected = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| selected = section_menu(ui, sections),
+            );
+            output.textures_delta.clear();
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        egui::Rect::from_min_size(text.pos, text.galley.size()).center(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            (selected, labels)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (_, labels) = frame(&sections, Vec::new());
+        let menu = labels
+            .iter()
+            .find(|(label, _)| label == "Use only…")
+            .unwrap()
+            .1;
+        frame(
+            &sections,
+            vec![egui::Event::PointerMoved(menu), button(menu, true)],
+        );
+        frame(&sections, vec![button(menu, false)]);
+        let (_, labels) = frame(&sections, Vec::new());
+        let options: Vec<_> = labels
+            .iter()
+            .filter(|(label, _)| label != "Use only…")
+            .map(|(label, _)| label.as_str())
+            .collect();
+        assert_eq!(options, ["Canvas", "Captions"]);
+        let caption = labels
+            .iter()
+            .find(|(label, _)| label == "Captions")
+            .unwrap()
+            .1;
+        frame(
+            &sections,
+            vec![egui::Event::PointerMoved(caption), button(caption, true)],
+        );
+        assert_eq!(
+            frame(&sections, vec![button(caption, false)]).0,
+            Some("captions")
+        );
+
+        frame(
+            &look::SECTION_NAMES,
+            vec![egui::Event::PointerMoved(menu), button(menu, true)],
+        );
+        frame(&look::SECTION_NAMES, vec![button(menu, false)]);
+        let (_, labels) = frame(&look::SECTION_NAMES, Vec::new());
+        let options: Vec<_> = labels
+            .iter()
+            .filter(|(label, _)| label != "Use only…")
+            .map(|(label, _)| label.as_str())
+            .collect();
+        assert_eq!(
+            options,
+            [
+                "Canvas",
+                "Colour look",
+                "Captions",
+                "Text styles",
+                "Clip look",
+                "Transitions",
+                "Overlays",
+                "Music",
+                "Sound effects",
+            ]
+        );
+    }
+
+    #[test]
     fn packs_without_kinds_are_any_video_not_suited_to_current_kind() {
         assert!(!StyleFilter::ForThisVideo.includes(&[], VideoKind::Explainer));
         assert!(StyleFilter::AnyVideo.includes(&[], VideoKind::Explainer));
@@ -1084,6 +1187,7 @@ mod tests {
             colors: Vec::new(),
             installed: Some(installed),
             pack: None,
+            sections: Vec::new(),
             unavailable: None,
         };
         assert!(card.is_new(installed));

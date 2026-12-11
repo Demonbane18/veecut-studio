@@ -77,16 +77,20 @@ pub(super) fn sound_ops(
     project_dir: &Path,
     skill_dir: &Path,
     pack: &LookPack,
+    only: Option<&str>,
 ) -> Result<Vec<Op>> {
     let Some(sound) = &pack.sound else {
         return Ok(Vec::new());
     };
-    if sound.text.is_none() && sound.cut.is_none() && sound.music.is_none() {
+    let sfx = only.is_none_or(|section| section == "sfx");
+    let music = only.is_none_or(|section| section == "music");
+    if (!sfx || (sound.text.is_none() && sound.cut.is_none())) && (!music || sound.music.is_none())
+    {
         return Ok(Vec::new());
     }
     let mut scratch = project.clone();
     let mut cues = Vec::new();
-    if let Some(spec) = &sound.text {
+    if sfx && let Some(spec) = &sound.text {
         let times = text_starts(project);
         push_cues(
             ws,
@@ -98,7 +102,7 @@ pub(super) fn sound_ops(
             &mut cues,
         )?;
     }
-    if let Some(spec) = &sound.cut {
+    if sfx && let Some(spec) = &sound.cut {
         let times = cut_times(project);
         push_cues(
             ws,
@@ -113,7 +117,8 @@ pub(super) fn sound_ops(
     if !cues.is_empty() {
         sfx::place(ws, &mut scratch, project_dir, &cues, None)?;
     }
-    if let Some(spec) = &sound.music {
+    mark_sound_items(project, &mut scratch, "look-sfx");
+    if music && let Some(spec) = &sound.music {
         add_music(
             ws,
             &mut scratch,
@@ -123,15 +128,19 @@ pub(super) fn sound_ops(
             sound.music_db,
         )?;
     }
-    for ti in 0..scratch.tracks.len() {
-        for ii in 0..scratch.tracks[ti].items.len() {
-            let item = &scratch.tracks[ti].items[ii];
-            if project.item(&item.id).is_none() {
-                scratch.tracks[ti].items[ii].id = scratch.new_id("look-sound");
+    mark_sound_items(project, &mut scratch, "look-music");
+    Ok(audio_diff(project, &scratch))
+}
+
+fn mark_sound_items(before: &Project, after: &mut Project, prefix: &str) {
+    for ti in 0..after.tracks.len() {
+        for ii in 0..after.tracks[ti].items.len() {
+            let item = &after.tracks[ti].items[ii];
+            if before.item(&item.id).is_none() && !item.id.starts_with("look-") {
+                after.tracks[ti].items[ii].id = after.new_id(prefix);
             }
         }
     }
-    Ok(audio_diff(project, &scratch))
 }
 
 fn text_starts(project: &Project) -> Vec<f64> {

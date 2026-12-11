@@ -145,41 +145,32 @@ impl Studio {
                                     Some(StyleAction::Try(name, dir)) => {
                                         self.try_style(&name, &dir)
                                     }
-                                    Some(
-                                        action @ (StyleAction::Captions(..)
-                                        | StyleAction::Music(..)),
-                                    ) => {
-                                        let (part, planned, name) = match action {
-                                            StyleAction::Captions(name, dir) => (
-                                                "captions",
-                                                veecut_engine::look::caption_plan(&doc.project, &dir),
-                                                name,
-                                            ),
-                                            StyleAction::Music(name, dir) => (
-                                                "music",
-                                                veecut_engine::look::music_plan(
-                                                    &self.workspace,
-                                                    &doc.project,
-                                                    doc.dir(),
-                                                    &dir,
-                                                ),
-                                                name,
-                                            ),
-                                            _ => unreachable!("matched above"),
-                                        };
+                                    Some(StyleAction::Section(name, dir, section)) => {
+                                        let planned = veecut_engine::look::section_plan(
+                                            &self.workspace,
+                                            &doc.project,
+                                            doc.dir(),
+                                            &dir,
+                                            section,
+                                        );
                                         match planned {
                                             Ok(ops) => {
+                                                let revision = doc.revision;
                                                 self.apply(ops);
-                                                self.post_status(
-                                                    StatusKind::Success,
-                                                    format!(
-                                                        "Used {}'s {part}. Undo takes it back.",
-                                                        crate::services::style_title(&name)
-                                                    ),
-                                                );
+                                                if self.document.as_ref().is_some_and(|doc| {
+                                                    doc.revision != revision
+                                                }) {
+                                                    self.post_status(
+                                                        StatusKind::Success,
+                                                        format!(
+                                                            "Used {}'s {section} section. Undo takes it back.",
+                                                            crate::services::style_title(&name)
+                                                        ),
+                                                    );
+                                                }
                                             }
                                             Err(error) => self.notice(format!(
-                                                "Could not use that {part}: {error:#}"
+                                                "Could not use that {section} section: {error:#}"
                                             )),
                                         }
                                     }

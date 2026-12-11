@@ -240,6 +240,64 @@ ignored test `render::smoke::compose_bench` prints milliseconds per composed fra
 the frames for one feature at a time (`cargo test -p veecut-engine --release -- --ignored
 compose_bench --nocapture`).
 
+Crop/zoom resizing uses `fast_image_resize`'s Rayon feature. Its horizontal and vertical
+convolution passes share a reusable worker pool; filtering, crop coordinates and alpha
+handling stay the same. ffmpeg already frames each clip at its largest planned zoom, so
+even frames outside a punch-in need resizing back to the output size. Parallelizing that
+existing resize avoids a second framing policy or a cheaper filter. Decoder and encoder
+processes still run alongside it.
+
+Measured on 2026-12-11, Apple M5 (10 cores, 16 GiB), ffmpeg 9.0.2, default draft H.264:
+20 s / 600 frames, 1280x720 source into 1080x1920, two 1.2x punch-ins. Both binaries used
+the repository's optimized dev profile (engine opt-level 1, dependencies 3), based on
+`d61ec99`. Each column is the median of three sequential renders of the same saved project;
+no concurrent build or test ran. `/usr/bin/time -l` includes CLI QA and child processes.
+
+| Measurement | Serial resize | Parallel resize |
+| --- | ---: | ---: |
+| Compose | 5.84 s | 3.06 s |
+| Decode | 1.60 s | 1.63 s |
+| Encoder writes | 0.62 s | 0.65 s |
+| Export stages combined (audio + video + post) | 9.93 s | 7.22 s |
+| Whole CLI wall time, including QA | 10.20 s | 7.65 s |
+| Maximum resident set size | 1377.92 MiB | 1377.80 MiB |
+| Peak memory footprint | 55.17 MiB | 55.58 MiB |
+
+Compose fell 47.6%; whole-command wall time fell 25.0%, with no peak-RSS increase.
+Compose runs were 5.83/5.86/5.84 s before and 2.98/3.06/3.16 s after. All 600 decoded
+export frames had identical `framemd5` hashes. The decode tests also compare one-worker
+and four-worker paths without zoom and with a fractional zoom, on opaque and transparent
+patterns, allowing at most 1/255 per channel. Existing preview/stream pixel-identity,
+grade-reference and clip/mask alignment tests pass.
+
+To repeat, build both revisions with the same profile and keep separate binaries. Create
+the fixture once, using local transcription (the sine is deliberately not speech), then
+reuse that project for both binaries. The recipe adds no punch-ins to this source; the
+explicit ops below exercise the resize throughout the clip:
+
+```sh
+veecut init /tmp/veecut-resize-bench
+ffmpeg -hide_banner -loglevel error \
+  -f lavfi -i testsrc2=size=1280x720:rate=30:duration=20 \
+  -f lavfi -i sine=frequency=440:sample_rate=48000:duration=20 \
+  -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -c:a aac -shortest \
+  /tmp/veecut-resize-bench/inbox/testsrc2.mp4
+veecut --workspace /tmp/veecut-resize-bench edit --kind talking-head-short \
+  --name resize-bench --no-render testsrc2.mp4
+# Use the slug printed by edit:
+project=resize-bench-YYYY-MM-DD
+veecut --workspace /tmp/veecut-resize-bench ops -p "$project" \
+  '[{"op":"add_zoom","at":4,"duration":3,"scale":1.2,"ease":0},{"op":"add_zoom","at":12,"duration":3,"scale":1.2,"ease":0}]'
+# Run this loop with each binary; compare medians, not the fastest run:
+binary=/path/to/veecut
+for run in 1 2 3; do
+  VEECUT_TIMINGS=1 /usr/bin/time -l "$binary" \
+    --workspace /tmp/veecut-resize-bench render -p "$project"
+done
+```
+
+Synthetic media and benchmark outputs stay under `/tmp`, outside git and backups.
+
 ### `graphics`
 
 ```rust
@@ -1302,6 +1360,7 @@ is kept for reading and never run. Each skill lives in both `.agents/skills/<nam
 
 ```rust
 pub const LOOK_FILE: &str = "veecut.toml";
+pub const SECTION_NAMES: [&str; 9] = ["canvas", "look", "captions", "text", "clips", "transitions", "overlays", "music", "sfx"];
 /// Readers accept schemas 1 and 2. New and captured packs use schema 2.
 pub struct LookPack {
     pub schema: u32,
@@ -1333,6 +1392,8 @@ pub struct ApplyInput {
 pub fn plan_report(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, input: &ApplyInput) -> Result<PlanReport>;
 /// Loads, plans and runs one ops::apply_all. Returns the op count.
 pub fn apply(ws: &Workspace, project: &mut Project, project_dir: &Path, skill_dir: &Path, input: &ApplyInput) -> Result<usize>;
+/// Plans one declared section without changing Project.style; the caller applies the ops once.
+pub fn section_plan(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, section: &str) -> Result<Vec<Op>>;
 /// The project's static look settings as a new schema 2 pack.
 pub fn capture(project: &Project) -> LookPack;
 ```
@@ -1349,8 +1410,13 @@ the manifest describe the style itself.
 - A look is one batch. Triggers expand templates into ordinary timeline items. A template reuses
   an overlay track with its `track` name or ID, or creates one with that name and uses it as the ID
   when available. `{word}` strips edge punctuation; `{phrase}` and `{sentence}` preserve it.
-  Nothing resolves templates at render time. Apply records the style name, variables and slots
+  Nothing resolves templates at render time. Full apply records the style name, variables and slots
   in `Project.style` in the same batch; the caller saves one undo step.
+- Full apply and `section_plan` share section planners. Every section returned by
+  `LookPack::sections` is selectable; an undeclared section errors with the available names.
+  Isolated application leaves `Project.style` untouched and includes only the fonts and media
+  dependencies needed by the selected section. The caller runs one atomic `ops::apply_all` batch
+  and saves one undo step. `overlays` includes fixed overlays and trigger-generated layers.
 - An `images` slot cycles its pictures unless it sets `on_empty = "skip"`, which omits layers
   referencing the slot after its last picture. Keyword and emphasis triggers ignore common English
   function words and words spoken for less than `min_word` seconds (default 0.25). `end_before`
@@ -1362,9 +1428,10 @@ the manifest describe the style itself.
   it, the `sfx::bed_volume` rule. New sound assets arrive as `/assets` and `/sources` set ops, and
   pack fonts as a `/fonts` set op with absolute paths.
 - Items a look adds get reserved ids: `look-overlay-*` for overlays and `look-sound-*` for cue and
-  bed clips. Every apply first removes all items whose id starts with `look-`, so applying the same
-  look again, or another one, replaces them instead of stacking. Ordinary text and hand-placed
-  sounds stay; manual items must not use the `look-` prefix.
+  bed clips. Full apply first removes all items whose id starts with `look-`, so applying the same
+  look again, or another one, replaces them instead of stacking. Isolated `music`, `sfx` and
+  `overlays` application replaces only the previous generated content of that section. Ordinary
+  text and hand-placed sounds stay; manual items must not use the `look-` prefix.
 - Clip grade, motion and fit skip the speaker: a main-track video in a talking-head or documentary
   project whose asset has a transcript (`transcript.json` or `transcript-<asset>.json`). They apply
   to images, B-roll and source videos on overlay tracks, explainer main-track clips and documentary
@@ -1394,7 +1461,8 @@ the manifest describe the style itself.
 Studio lists uninstalled first-party add-ons in Styles and Manage skills, with a preview image
 when available. The Styles tab starts with the applied style and Manage skills on one row, then
 search and a category selector on the next. Installed style cards are one per row, with a tall thumbnail; Apply and Try stay
-on the card. Manage skills is a centred modal, the same name as the Styles button and the
+on the card. Use only… lists the pack's declared sections and applies one as a single undo step.
+Manage skills is a centred modal, the same name as the Styles button and the
 first-run welcome button. Skills without a look sit under a closed For agents header. An added
 skill shows its folder name, not a `path:` string. `VEECUT_STUDIO_SKILLS=1` opens that modal for
 a capture. Install runs the same importer in the background. Styles whose requirements
@@ -1578,13 +1646,13 @@ veecut skills add SOURCE             a folder, .zip, .tar.gz, GitHub owner/repo,
                                       inspected, never run; notes list scripts and licence
 veecut skills new NAME [--description T] [--from-project] [-p P]   own skill: SKILL.md + veecut.toml look
 veecut skills check NAME              inspect the manifest, slots, derived capabilities, files and fonts
-veecut skills apply NAME [-p P] [--set KEY=VALUE]... [--slot NAME=VALUE,...]... [--dry-run] [--only captions|music]
+veecut skills apply NAME [-p P] [--set KEY=VALUE]... [--slot NAME=VALUE,...]... [--dry-run] [--only canvas|look|captions|text|clips|transitions|overlays|music|sfx]
                                       apply in one undo step, or list trigger times without saving
                                       image paths start at the current directory (MCP: project folder);
-                                      --only captions takes just the caption settings and the fonts they need
-                                      (`look::caption_plan`); --only music takes just the music bed and
-                                      replaces a bed an earlier look added (`look::music_plan`); both record
-                                      no applied style and change nothing else
+                                      --only selects a declared section via look::section_plan, including
+                                      its required fonts/media, and leaves Project.style untouched;
+                                      music, sfx and overlays replace prior generated content of that section;
+                                      an undeclared section errors with the available names
 veecut edit --skill NAME              style a recipe edit with an installed skill's look
 veecut qa FILE [--words]              --words also re-transcribes the render (local unless the config picked Groq)
                                       and lists missing or changed words, with a cut within 0.25 s or a sound
@@ -1635,9 +1703,10 @@ person accepted; `wait_seconds` defaults to 120 and must be 1 through 600. `add_
 imports the result and optional `at` places it on B-roll. All generation tools confine start
 media to the workspace. There is no MCP `skills add`: installing outside
 content stays a human action. `skills_apply` takes an installed skill `name`, optional `project`,
-`vars` (string values keyed by name), `slots` (ordered arrays of strings keyed by name), and
-`dry_run` (defaults to `false`). Image slot values can be project asset IDs or paths; new file
-paths must resolve inside the workspace for MCP. Relative paths are from the project folder.
+`vars` (string values keyed by name), `slots` (ordered arrays of strings keyed by name),
+`only` (one of the CLI section names, declared by the pack), and `dry_run` (defaults to `false`).
+Image slot values can be project asset IDs or paths; new file paths must resolve inside the
+workspace for MCP. Relative paths are from the project folder.
 Dry runs return `triggers` (each with `on`, `template` and `firings` in seconds) and `ops` (count).
 `edit` takes `skill`.
 `project` accepts the same selectors as CLI `-p`; `frame` and `frames`

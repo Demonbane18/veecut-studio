@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -52,6 +52,19 @@ pub use sound::{Refs as SoundRefs, SoundCue};
 
 use sound::sound_ops;
 
+/// Independently applicable style sections, in the order used by `LookPack::sections`.
+pub const SECTION_NAMES: [&str; 9] = [
+    "canvas",
+    "look",
+    "captions",
+    "text",
+    "clips",
+    "transitions",
+    "overlays",
+    "music",
+    "sfx",
+];
+
 /// Editor API ops with default pack inputs. Does not change `project`.
 pub fn ops_for(
     ws: &Workspace,
@@ -78,7 +91,7 @@ pub fn ops_for_with_input(
     pack: &LookPack,
     input: &ApplyInput,
 ) -> Result<Vec<Op>> {
-    Ok(plan(ws, project, project_dir, skill_dir, pack, input)?.0)
+    Ok(plan(ws, project, project_dir, skill_dir, pack, input, None)?.0)
 }
 
 pub fn plan_report(
@@ -95,69 +108,42 @@ pub fn plan_report(
         skill_dir,
         &load(skill_dir)?,
         input,
+        None,
     )?;
     ops::apply_all(&mut project.clone(), &ops)?;
     Ok(report)
 }
 
-/// Only the caption settings of the pack in `skill_dir`, with the pack's fonts registered so its
-/// caption font draws: "use this style's captions". Nothing else in the project changes, and
-/// `Project.style` is left as it is, since the whole look was not applied.
-pub fn caption_plan(project: &Project, skill_dir: &Path) -> Result<Vec<Op>> {
-    let pack = load(skill_dir)?;
-    let captions = pack
-        .captions
-        .as_ref()
-        .ok_or_else(|| anyhow!("this style has no caption settings"))?;
-    let skill_dir = std::path::absolute(skill_dir)
-        .with_context(|| format!("resolving {}", skill_dir.display()))?;
-    let mut ops = Vec::new();
-    caption_ops(captions, &mut ops)?;
-    ops.extend(font_op(project, &skill_dir, &pack)?);
-    Ok(ops)
-}
-
-/// Only the music bed of the pack in `skill_dir`: "use this style's music". A bed an earlier
-/// look added (a `look-` clip of a music asset) is replaced; cues, captions, text and the user's
-/// own music stay, and `Project.style` is left as it is.
-pub fn music_plan(
+/// Take one declared section, including its font/media dependencies, without recording a style.
+/// Generated overlays, music and cues replace only the selected section's earlier items.
+pub fn section_plan(
     ws: &Workspace,
     project: &Project,
     project_dir: &Path,
     skill_dir: &Path,
+    section: &str,
 ) -> Result<Vec<Op>> {
     let pack = load(skill_dir)?;
-    let Some(sound) = pack.sound.as_ref().filter(|sound| sound.music.is_some()) else {
-        anyhow::bail!("this style has no music");
-    };
-    let skill_dir = std::path::absolute(skill_dir)
-        .with_context(|| format!("resolving {}", skill_dir.display()))?;
-    let mut ops = Vec::new();
-    let mut clean = project.clone();
-    let looked_bed = |item: &Item| {
-        item.id.starts_with("look-")
-            && item
-                .clip()
-                .and_then(|clip| project.asset(&clip.asset))
-                .is_some_and(|asset| asset.role == AssetRole::Music)
-    };
-    for (index, track) in clean.tracks.iter_mut().enumerate() {
-        let before = track.items.len();
-        track.items.retain(|item| !looked_bed(item));
-        if track.items.len() != before {
-            ops.push(set(&format!("/tracks/{index}/items"), &track.items)?);
+    let sections = pack.sections();
+    ensure!(
+        sections.contains(&section),
+        "this style has no {section} section; available sections: {}",
+        if sections.is_empty() {
+            "(none)".into()
+        } else {
+            sections.join(", ")
         }
-    }
-    let only = LookPack {
-        sound: Some(SoundLook {
-            text: None,
-            cut: None,
-            ..sound.clone()
-        }),
-        ..LookPack::default()
-    };
-    ops.extend(sound_ops(ws, &clean, project_dir, &skill_dir, &only)?);
-    Ok(ops)
+    );
+    Ok(plan(
+        ws,
+        project,
+        project_dir,
+        skill_dir,
+        &pack,
+        &ApplyInput::default(),
+        Some(section),
+    )?
+    .0)
 }
 
 /// The `/fonts` set that adds the pack's font files to the project, when any are new.
@@ -183,144 +169,67 @@ fn plan(
     skill_dir: &Path,
     pack: &LookPack,
     input: &ApplyInput,
+    only: Option<&str>,
 ) -> Result<(Vec<Op>, PlanReport)> {
     let skill_dir = std::path::absolute(skill_dir)
         .with_context(|| format!("resolving {}", skill_dir.display()))?;
+    let selected = |section| only.is_none_or(|only| only == section);
     let mut ops = Vec::new();
     let mut clean = project.clone();
     for (index, track) in clean.tracks.iter_mut().enumerate() {
         let before = track.items.len();
-        track.items.retain(|item| !item.id.starts_with("look-"));
+        track.items.retain(|item| {
+            let Some(section) = generated_section(project, item) else {
+                return true;
+            };
+            !(selected(section) || (only == Some("sfx") && item.id.starts_with("look-cue-")))
+        });
         if track.items.len() != before {
             ops.push(set(&format!("/tracks/{index}/items"), &track.items)?);
         }
     }
-    let project = &clean;
-    if let Some(captions) = &pack.captions {
+    if selected("captions")
+        && let Some(captions) = &pack.captions
+    {
         caption_ops(captions, &mut ops)?;
     }
-    if let Some(look) = &pack.look {
+    if selected("look")
+        && let Some(look) = &pack.look
+    {
         ops.push(set("/look", look)?);
     }
-    if let Some(color) = pack.background {
-        ops.push(set("/canvas/background", &color)?);
+    if selected("canvas") {
+        canvas_ops(pack, &mut ops)?;
     }
-    if let Some(aspect) = &pack.aspect {
-        let canvas = Canvas::from_aspect(aspect)
-            .with_context(|| format!("aspect {aspect:?} must be 9:16, 16:9, 4:5 or 1:1"))?;
-        ops.push(set("/canvas/width", &canvas.width)?);
-        ops.push(set("/canvas/height", &canvas.height)?);
+    if selected("text") {
+        text_ops(&clean, pack, &mut ops)?;
     }
-    for (preset, style) in &pack.text {
-        if *style == TextStyle::default() {
-            continue;
-        }
-        for track in &project.tracks {
-            for item in &track.items {
-                if let ItemBody::Text(text) = &item.body
-                    && text.preset == *preset
-                {
-                    ops.push(Op::Patch {
-                        item: item.id.clone(),
-                        patch: json!({ "style": style }),
-                    });
-                }
-            }
-        }
+    if selected("clips") {
+        clip_ops(&clean, project_dir, pack, &mut ops)?;
     }
-    if let Some(clips) = &pack.clips {
-        let patch = clip_patch(clips)?;
-        let mut still_index = 0;
-        for track in &project.tracks {
-            for item in &track.items {
-                let Some(clip) = item.clip() else { continue };
-                if !takes_clip_look(project, project_dir, track, clip) {
-                    continue;
-                }
-                let mut patch = patch.clone();
-                if !clips.still_motions.is_empty()
-                    && project
-                        .asset(&clip.asset)
-                        .is_some_and(|a| a.kind == AssetKind::Image)
-                {
-                    let motion = clips.still_motions[still_index % clips.still_motions.len()];
-                    patch.insert("ken_burns".into(), serde_json::to_value(burns_for(motion))?);
-                    still_index += 1;
-                }
-                if !patch.is_empty() {
-                    ops.push(Op::Patch {
-                        item: item.id.clone(),
-                        patch: Value::Object(patch),
-                    });
-                }
-            }
-        }
+    if selected("transitions") {
+        transition_ops(&clean, pack, &mut ops)?;
     }
-    if let Some(tr) = &pack.transitions {
-        let value = serde_json::to_value(Transition {
-            kind: tr.kind,
-            duration: tr.duration,
-        })?;
-        for (index, item) in project.main().items.iter().enumerate().skip(1) {
-            if index % tr.every == 0 && item.clip().is_some() {
-                ops.push(Op::Patch {
-                    item: item.id.clone(),
-                    patch: json!({ "transition": value }),
-                });
-            }
-        }
+    if only.is_none() || matches!(only, Some("captions" | "text" | "overlays")) {
+        ops.extend(font_op(&clean, &skill_dir, pack)?);
     }
-    ops.extend(font_op(project, &skill_dir, pack)?);
-    let input = expand::inputs(project, pack, input)?;
+    let input = if selected("overlays") {
+        expand::inputs(&clean, pack, input)?
+    } else {
+        ApplyInput::default()
+    };
     let mut decorated = clean;
     ops::apply_all(&mut decorated, &ops)?;
-    let end = decorated.duration();
-    for overlay in &pack.overlays {
-        let until = overlay.end.unwrap_or(end).min(end);
-        if until <= overlay.start {
-            continue;
-        }
-        let mut style =
-            serde_json::to_value(pack.text.get(&overlay.preset).cloned().unwrap_or_default())?;
-        if let Value::Object(overrides) = serde_json::to_value(&overlay.style)? {
-            style
-                .as_object_mut()
-                .expect("text style is an object")
-                .extend(overrides);
-        }
-        let track = decorated
-            .track_of_kind(TrackKind::Text)
-            .map(|i| decorated.tracks[i].id.clone())
-            .map_or_else(
-                || expand::ensure_track(&mut decorated, &mut ops, TrackKind::Text, "Text"),
-                Ok,
-            )?;
-        let item = Item::new(
-            decorated.new_id("look-overlay"),
-            overlay.start,
-            until - overlay.start,
-            ItemBody::Text(Text {
-                text: overlay.text.clone(),
-                preset: overlay.preset,
-                position: overlay.position,
-                style: serde_json::from_value(style)?,
-                anim_in: overlay.anim_in.unwrap_or(overlay.preset.default_anim()),
-                anim_out: overlay.anim_out.unwrap_or(overlay.preset.default_anim()),
-            }),
-        );
-        let add = Op::AddItem { track, item };
-        ops::apply(&mut decorated, &add)?;
-        ops.push(add);
+    if selected("overlays") {
+        overlay_ops(&mut decorated, pack, &mut ops)?;
     }
-    let legacy_sound = sound_ops(ws, &decorated, project_dir, &skill_dir, pack)?;
+    if selected("music") || selected("sfx") {
+        let audio = sound_ops(ws, &decorated, project_dir, &skill_dir, pack, only)?;
+        ops::apply_all(&mut decorated, &audio)?;
+        ops.extend(audio);
+    }
     let mut triggers = Vec::new();
-    if pack.triggers.is_empty() {
-        ops.extend(legacy_sound);
-    } else {
-        if !legacy_sound.is_empty() {
-            ops::apply_all(&mut decorated, &legacy_sound)?;
-            ops.extend(legacy_sound);
-        }
+    if selected("overlays") && !pack.triggers.is_empty() {
         let beats = if pack.triggers.iter().any(|t| t.on == On::Beat) {
             expand::music_beats(&decorated, project_dir)?
         } else {
@@ -352,22 +261,180 @@ fn plan(
             &mut ops,
         )?;
     }
-    let name = skill_dir
-        .file_name()
-        .context("style needs a named folder")?;
-    ops.push(set(
-        "/style",
-        &AppliedStyle {
-            name: name.to_string_lossy().into_owned(),
-            vars: input.vars,
-            slots: input.slots,
-        },
-    )?);
+    if only.is_none() {
+        let name = skill_dir
+            .file_name()
+            .context("style needs a named folder")?;
+        ops.push(set(
+            "/style",
+            &AppliedStyle {
+                name: name.to_string_lossy().into_owned(),
+                vars: input.vars,
+                slots: input.slots,
+            },
+        )?);
+    }
     let report = PlanReport {
         triggers,
         ops: ops.len(),
     };
     Ok((ops, report))
+}
+
+fn generated_section(project: &Project, item: &Item) -> Option<&'static str> {
+    if !item.id.starts_with("look-") {
+        return None;
+    }
+    if item.id.starts_with("look-cue-") {
+        return Some("overlays");
+    }
+    if item.id.starts_with("look-music-") {
+        return Some("music");
+    }
+    if item.id.starts_with("look-sfx-") {
+        return Some("sfx");
+    }
+    // Older full applies used look-sound IDs for both music and cues.
+    Some(
+        match item.clip().and_then(|clip| project.asset(&clip.asset)) {
+            Some(asset) if asset.kind == AssetKind::Audio && asset.role == AssetRole::Music => {
+                "music"
+            }
+            Some(asset) if asset.kind == AssetKind::Audio => "sfx",
+            _ => "overlays",
+        },
+    )
+}
+
+fn canvas_ops(pack: &LookPack, ops: &mut Vec<Op>) -> Result<()> {
+    if let Some(color) = pack.background {
+        ops.push(set("/canvas/background", &color)?);
+    }
+    if let Some(aspect) = &pack.aspect {
+        let canvas = Canvas::from_aspect(aspect)
+            .with_context(|| format!("aspect {aspect:?} must be 9:16, 16:9, 4:5 or 1:1"))?;
+        ops.push(set("/canvas/width", &canvas.width)?);
+        ops.push(set("/canvas/height", &canvas.height)?);
+    }
+    Ok(())
+}
+
+fn text_ops(project: &Project, pack: &LookPack, ops: &mut Vec<Op>) -> Result<()> {
+    for (preset, style) in &pack.text {
+        if *style == TextStyle::default() {
+            continue;
+        }
+        for track in &project.tracks {
+            for item in &track.items {
+                if let ItemBody::Text(text) = &item.body
+                    && text.preset == *preset
+                {
+                    ops.push(Op::Patch {
+                        item: item.id.clone(),
+                        patch: json!({ "style": style }),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn clip_ops(
+    project: &Project,
+    project_dir: &Path,
+    pack: &LookPack,
+    ops: &mut Vec<Op>,
+) -> Result<()> {
+    if let Some(clips) = &pack.clips {
+        let patch = clip_patch(clips)?;
+        let mut still_index = 0;
+        for track in &project.tracks {
+            for item in &track.items {
+                let Some(clip) = item.clip() else { continue };
+                if !takes_clip_look(project, project_dir, track, clip) {
+                    continue;
+                }
+                let mut patch = patch.clone();
+                if !clips.still_motions.is_empty()
+                    && project
+                        .asset(&clip.asset)
+                        .is_some_and(|a| a.kind == AssetKind::Image)
+                {
+                    let motion = clips.still_motions[still_index % clips.still_motions.len()];
+                    patch.insert("ken_burns".into(), serde_json::to_value(burns_for(motion))?);
+                    still_index += 1;
+                }
+                if !patch.is_empty() {
+                    ops.push(Op::Patch {
+                        item: item.id.clone(),
+                        patch: Value::Object(patch),
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn transition_ops(project: &Project, pack: &LookPack, ops: &mut Vec<Op>) -> Result<()> {
+    if let Some(tr) = &pack.transitions {
+        let value = serde_json::to_value(Transition {
+            kind: tr.kind,
+            duration: tr.duration,
+        })?;
+        for (index, item) in project.main().items.iter().enumerate().skip(1) {
+            if index % tr.every == 0 && item.clip().is_some() {
+                ops.push(Op::Patch {
+                    item: item.id.clone(),
+                    patch: json!({ "transition": value }),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn overlay_ops(project: &mut Project, pack: &LookPack, ops: &mut Vec<Op>) -> Result<()> {
+    let end = project.duration();
+    for overlay in &pack.overlays {
+        let until = overlay.end.unwrap_or(end).min(end);
+        if until <= overlay.start {
+            continue;
+        }
+        let mut style =
+            serde_json::to_value(pack.text.get(&overlay.preset).cloned().unwrap_or_default())?;
+        if let Value::Object(overrides) = serde_json::to_value(&overlay.style)? {
+            style
+                .as_object_mut()
+                .expect("text style is an object")
+                .extend(overrides);
+        }
+        let track = project
+            .track_of_kind(TrackKind::Text)
+            .map(|i| project.tracks[i].id.clone())
+            .map_or_else(
+                || expand::ensure_track(project, ops, TrackKind::Text, "Text"),
+                Ok,
+            )?;
+        let item = Item::new(
+            project.new_id("look-overlay"),
+            overlay.start,
+            until - overlay.start,
+            ItemBody::Text(Text {
+                text: overlay.text.clone(),
+                preset: overlay.preset,
+                position: overlay.position,
+                style: serde_json::from_value(style)?,
+                anim_in: overlay.anim_in.unwrap_or(overlay.preset.default_anim()),
+                anim_out: overlay.anim_out.unwrap_or(overlay.preset.default_anim()),
+            }),
+        );
+        let add = Op::AddItem { track, item };
+        ops::apply(project, &add)?;
+        ops.push(add);
+    }
+    Ok(())
 }
 
 /// Loads the pack, plans ops, and applies them atomically. Returns the op count.
@@ -1034,7 +1101,7 @@ text = "HP"
     }
 
     #[test]
-    fn caption_plan_takes_only_the_caption_settings() {
+    fn caption_section_takes_only_the_caption_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let skill = tmp.path().join("look");
         write_pack(
@@ -1045,7 +1112,7 @@ text = "HP"
         project.tracks[2].items.push(hook("manual-hook", None));
         project.normalize();
         let before = project.clone();
-        let ops = caption_plan(&project, &skill).unwrap();
+        let ops = section_plan(&ws(tmp.path()), &project, tmp.path(), &skill, "captions").unwrap();
         ops::apply_all(&mut project, &ops).unwrap();
         let patch = load(&skill).unwrap().captions.unwrap();
         assert_eq!(Some(project.captions.mode), patch.mode);
@@ -1058,9 +1125,10 @@ text = "HP"
         assert!(project.style.is_none());
 
         write_pack(&skill, "schema = 1\nbackground = \"#000000\"\n");
-        let error = caption_plan(&project, &skill).unwrap_err();
+        let error =
+            section_plan(&ws(tmp.path()), &project, tmp.path(), &skill, "captions").unwrap_err();
         assert!(
-            error.to_string().contains("no caption settings"),
+            error.to_string().contains("no captions section"),
             "{error:#}"
         );
     }
@@ -1150,7 +1218,7 @@ text = "HP"
     }
 
     #[test]
-    fn music_plan_takes_only_the_bed_and_replaces_an_earlier_one() {
+    fn music_section_takes_only_the_bed_and_replaces_an_earlier_one() {
         let tmp = tempfile::tempdir().unwrap();
         let workspace = ws(tmp.path());
         let skill = tmp.path().join("look");
@@ -1173,7 +1241,7 @@ text = "HP"
         music.duration = bed.duration;
         project.assets.push(music);
         let before = project.clone();
-        let ops = music_plan(&workspace, &project, tmp.path(), &skill).unwrap();
+        let ops = section_plan(&workspace, &project, tmp.path(), &skill, "music").unwrap();
         ops::apply_all(&mut project, &ops).unwrap();
         let beds = |p: &Project| -> Vec<Item> {
             p.tracks
@@ -1195,13 +1263,317 @@ text = "HP"
         assert!(project.style.is_none());
         assert!(project.item("manual-hook").is_some());
         // Taking the music again replaces the bed instead of stacking a second one.
-        let ops = music_plan(&workspace, &project, tmp.path(), &skill).unwrap();
+        let ops = section_plan(&workspace, &project, tmp.path(), &skill, "music").unwrap();
         ops::apply_all(&mut project, &ops).unwrap();
         assert_eq!(beds(&project).len(), 2);
 
         write_pack(&skill, "schema = 1\n[sound]\ncut = \"kit:blip\"\n");
-        let error = music_plan(&workspace, &project, tmp.path(), &skill).unwrap_err();
+        let error = section_plan(&workspace, &project, tmp.path(), &skill, "music").unwrap_err();
         assert!(error.to_string().contains("no music"), "{error:#}");
+    }
+
+    #[test]
+    fn clip_section_keeps_the_speaker_and_grades_other_documentary_shots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ws(tmp.path());
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("skill/looks/editorial");
+        let mut project = Project::new("doc", VideoKind::Documentary, Canvas::landscape());
+        for id in ["speaker", "cutaway"] {
+            project
+                .assets
+                .push(asset(id, AssetKind::Video, AssetRole::Source));
+            project
+                .main_mut()
+                .items
+                .push(clip(&format!("shot-{id}"), id, 2.0));
+        }
+        std::fs::write(tmp.path().join("transcript-speaker.json"), "{}").unwrap();
+        project.normalize();
+        let before = project.clone();
+        let batch = section_plan(&workspace, &project, tmp.path(), &dir, "clips").unwrap();
+        ops::apply_all(&mut project, &batch).unwrap();
+        assert_eq!(project.item("shot-speaker"), before.item("shot-speaker"));
+        assert_eq!(
+            project
+                .item("shot-cutaway")
+                .unwrap()
+                .clip()
+                .unwrap()
+                .grade
+                .as_ref()
+                .unwrap()
+                .look,
+            TreatLook::SoftMono
+        );
+        let mut rest = project.clone();
+        rest.item_mut("shot-cutaway")
+            .unwrap()
+            .clip_mut()
+            .unwrap()
+            .grade = None;
+        assert_eq!(rest, before);
+    }
+
+    #[test]
+    fn overlay_section_replaces_trigger_layers_and_cues_without_taking_caption_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ws(tmp.path());
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("skill/looks/graphite");
+        let mut project = synthetic_speech();
+        project.tracks[2].items.push(hook("manual-hook", None));
+        project.normalize();
+        let before = project.clone();
+        let batch = section_plan(&workspace, &project, tmp.path(), &dir, "overlays").unwrap();
+        ops::apply_all(&mut project, &batch).unwrap();
+        assert!(generated(&project).any(|item| item.id.starts_with("look-layer-")));
+        assert!(generated(&project).any(|item| item.id.starts_with("look-cue-")));
+        let mut rest = project.clone();
+        for track in &mut rest.tracks {
+            track.items.retain(|item| !item.id.starts_with("look-"));
+        }
+        rest.tracks
+            .retain(|track| before.track(&track.id).is_some());
+        rest.assets = before.assets.clone();
+        rest.sources = before.sources.clone();
+        rest.fonts = before.fonts.clone();
+        // Trigger layers require schema 2; removing them restores the schema-1 fixture.
+        assert_eq!(project.version, 2);
+        rest.version = before.version;
+        assert_eq!(rest, before);
+        let once = project.clone();
+        let batch = section_plan(&workspace, &project, tmp.path(), &dir, "overlays").unwrap();
+        ops::apply_all(&mut project, &batch).unwrap();
+        assert_eq!(project, once);
+    }
+
+    #[test]
+    fn declared_sections_are_isolated_and_repeatable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ws(tmp.path());
+        let builtins = Path::new(env!("CARGO_MANIFEST_DIR")).join("skill/looks");
+        // Built-ins do not currently declare a whole-frame look; keep the rest of Editorial.
+        let colour = tmp.path().join("colour");
+        write_pack(
+            &colour,
+            &format!(
+                "{}\n[look]\npreset = 'warm'\n",
+                include_str!("../../skill/looks/editorial/veecut.toml")
+            ),
+        );
+        for section in SECTION_NAMES {
+            let dir = if section == "look" {
+                colour.clone()
+            } else {
+                builtins.join("arcade")
+            };
+            let mut project = synthetic_speech();
+            project.tracks[2].items.push(hook("manual-hook", None));
+            let mut untouched = hook("manual-other", None);
+            if let ItemBody::Text(text) = &mut untouched.body {
+                text.preset = TextPreset::LowerThird;
+            }
+            project.tracks[2].items.push(untouched);
+            for (id, role) in [("old-bed", AssetRole::Music), ("old-hit", AssetRole::Sfx)] {
+                project.assets.push(asset(id, AssetKind::Audio, role));
+            }
+            project.tracks.push(Track {
+                id: "audio".into(),
+                name: "Audio".into(),
+                kind: TrackKind::Audio,
+                muted: false,
+                hidden: false,
+                items: vec![
+                    clip("look-sound-bed", "old-bed", 1.0),
+                    clip("look-sound-hit", "old-hit", 0.2),
+                    clip("manual-audio", "old-bed", 1.0),
+                ],
+            });
+            project.tracks[2].items.push(hook("look-overlay-old", None));
+            project.style = Some(AppliedStyle {
+                name: "previous".into(),
+                vars: BTreeMap::new(),
+                slots: BTreeMap::new(),
+            });
+            project.version = 2;
+            let bed = sfx::kit(&workspace)
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.sound == sfx::Sound::Chiptune)
+                .unwrap();
+            let mut music = asset("bed", AssetKind::Audio, AssetRole::Music);
+            music.path = bed.path;
+            music.duration = bed.duration;
+            project.assets.push(music);
+            project.normalize();
+            let before = project.clone();
+            let batch = section_plan(&workspace, &project, tmp.path(), &dir, section).unwrap();
+            ops::apply_all(&mut project, &batch).unwrap();
+            assert_ne!(project, before, "{section} must take effect");
+            assert_eq!(project.style, before.style, "{section}");
+            assert_eq!(
+                project.item("manual-other"),
+                before.item("manual-other"),
+                "{section}"
+            );
+            let mut rest = project.clone();
+            match section {
+                "canvas" => {
+                    assert_eq!(project.canvas.width, 1080);
+                    rest.canvas = before.canvas.clone();
+                }
+                "look" => {
+                    assert_eq!(project.look.preset, crate::project::LookPreset::Warm);
+                    rest.look = before.look.clone();
+                }
+                "captions" => {
+                    assert_eq!(project.captions.font, "Press Start 2P");
+                    rest.captions = before.captions.clone();
+                }
+                "text" | "clips" | "transitions" => {
+                    for track in &mut rest.tracks {
+                        for item in &mut track.items {
+                            let old = before.item(&item.id).unwrap();
+                            match (&mut item.body, &old.body, section) {
+                                (ItemBody::Text(text), ItemBody::Text(old), "text") => {
+                                    text.style = old.style.clone();
+                                }
+                                (ItemBody::Clip(clip), ItemBody::Clip(old), "clips") => {
+                                    clip.grade = old.grade.clone();
+                                    clip.fit = old.fit;
+                                    clip.ken_burns = old.ken_burns.clone();
+                                }
+                                (ItemBody::Clip(clip), ItemBody::Clip(old), "transitions") => {
+                                    clip.transition = old.transition.clone();
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if section == "text" {
+                        let ItemBody::Text(text) = &project.item("manual-hook").unwrap().body
+                        else {
+                            panic!()
+                        };
+                        assert_eq!(text.style.font.as_deref(), Some("Press Start 2P"));
+                    } else if section == "clips" {
+                        assert_eq!(
+                            project.main().items[0]
+                                .clip()
+                                .unwrap()
+                                .grade
+                                .as_ref()
+                                .unwrap()
+                                .pixelate,
+                            0.012
+                        );
+                    } else {
+                        assert_eq!(
+                            project.main().items[1]
+                                .clip()
+                                .unwrap()
+                                .transition
+                                .as_ref()
+                                .unwrap()
+                                .kind,
+                            TransitionKind::Pixelate
+                        );
+                    }
+                }
+                "music" | "sfx" | "overlays" => {
+                    let selected = |item: &Item, p: &Project| {
+                        if !item.id.starts_with("look-") {
+                            return false;
+                        }
+                        let role = item.clip().and_then(|c| p.asset(&c.asset)).map(|a| a.role);
+                        match section {
+                            "music" => role == Some(AssetRole::Music),
+                            "sfx" => role == Some(AssetRole::Sfx),
+                            _ => matches!(item.body, ItemBody::Text(_)),
+                        }
+                    };
+                    assert!(
+                        project
+                            .tracks
+                            .iter()
+                            .flat_map(|t| &t.items)
+                            .any(|i| selected(i, &project))
+                    );
+                    let old_id = match section {
+                        "music" => "look-sound-bed",
+                        "sfx" => "look-sound-hit",
+                        _ => "look-overlay-old",
+                    };
+                    assert!(
+                        project.item(old_id).is_none(),
+                        "{section} replaces old items"
+                    );
+                    for track in &mut rest.tracks {
+                        track.items.retain(|item| !selected(item, &project));
+                        if let Some(old) = before.track(&track.id) {
+                            track.items.extend(
+                                old.items
+                                    .iter()
+                                    .filter(|item| selected(item, &before))
+                                    .cloned(),
+                            );
+                            track
+                                .items
+                                .sort_by_key(|item| old.items.iter().position(|i| i.id == item.id));
+                        }
+                    }
+                    rest.tracks.retain(|track| {
+                        before.track(&track.id).is_some() || !track.items.is_empty()
+                    });
+                    for old in &before.assets {
+                        assert_eq!(
+                            project.asset(&old.id),
+                            Some(old),
+                            "{section} preserves existing assets"
+                        );
+                    }
+                    rest.assets = before.assets.clone();
+                    rest.sources = before.sources.clone();
+                }
+                _ => unreachable!(),
+            }
+            if matches!(section, "captions" | "text" | "overlays") {
+                rest.fonts = before.fonts.clone();
+            }
+            rest.normalize();
+            assert_eq!(rest, before, "{section} changed an unrelated part");
+            let once = project.clone();
+            let batch = section_plan(&workspace, &project, tmp.path(), &dir, section).unwrap();
+            ops::apply_all(&mut project, &batch).unwrap();
+            assert_eq!(
+                project, once,
+                "{section} must not stack items or dependencies"
+            );
+        }
+        let error = section_plan(
+            &workspace,
+            &synthetic_speech(),
+            tmp.path(),
+            &builtins.join("editorial"),
+            "music",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("music"), "{error:#}");
+        assert!(
+            error
+                .to_string()
+                .contains("canvas, captions, text, clips, transitions, sfx"),
+            "{error:#}"
+        );
+        assert!(
+            section_plan(
+                &workspace,
+                &synthetic_speech(),
+                tmp.path(),
+                &builtins.join("arcade"),
+                "unknown"
+            )
+            .is_err()
+        );
     }
 
     fn synthetic_speech() -> Project {

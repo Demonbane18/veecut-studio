@@ -242,8 +242,18 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_apply",
-                description: "Apply an installed skill's veecut.toml look to a project as one undo step. Pass vars to override style variables and slots to supply ordered inputs. Set dry_run=true to report trigger times without changing the project. Errors for unknown or agent-only skills. Installing outside content stays a human action.",
-                schema: input_schema::<SkillsApplyArgs>(),
+                description: "Apply an installed skill's veecut.toml look to a project as one undo step. Pass only to use one declared section: canvas, look, captions, text, clips, transitions, overlays, music or sfx; no applied style is recorded. For a full look, pass vars to override style variables and slots to supply ordered inputs. Set dry_run=true to plan without changing the project. Errors for unknown sections or unknown or agent-only skills. Installing outside content stays a human action.",
+                schema: {
+                    let mut schema = input_schema::<SkillsApplyArgs>();
+                    schema["properties"]["only"] = json!({
+                        "description": "Use one section declared by the pack, with its required fonts and assets.",
+                        "anyOf": [
+                            {"type": "string", "enum": veecut_engine::look::SECTION_NAMES},
+                            {"type": "null"}
+                        ]
+                    });
+                    schema
+                },
             },
             Tool {
                 name: "skills_new",
@@ -1581,6 +1591,10 @@ mod tests {
             "string"
         );
         assert_eq!(fields["dry_run"]["type"], "boolean");
+        assert_eq!(
+            fields["only"]["anyOf"][0]["enum"],
+            json!(veecut_engine::look::SECTION_NAMES)
+        );
         assert_eq!(input["required"], json!(["name"]));
         let (_temp, ctx, dir) = crate::commands::tests::speech_project();
         let before = std::fs::read(dir.join("project.json")).unwrap();
@@ -1598,6 +1612,75 @@ mod tests {
         );
         assert_eq!(before, std::fs::read(dir.join("project.json")).unwrap());
         assert!(!dir.join(".history").exists());
+    }
+
+    #[test]
+    fn skills_apply_only_routes_sections_and_reports_unavailable_names() {
+        let (_temp, ctx, dir) = crate::commands::tests::speech_project();
+        let skill = ctx.ws.skill_dirs()[0].join("parts");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: parts\ndescription: MCP sections test\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            skill.join(veecut_engine::look::LOOK_FILE),
+            "schema = 2\naspect = '1:1'\n[captions]\nsize = 0.07\n",
+        )
+        .unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let before = std::fs::read(&file).unwrap();
+        let original = Project::load(&file).unwrap();
+        for section in veecut_engine::look::SECTION_NAMES
+            .into_iter()
+            .chain(["unknown"])
+        {
+            let result = handle(
+                &Some(ctx.ws.root.clone()),
+                "tools/call",
+                &json!({
+                    "name": "skills_apply",
+                    "arguments": {
+                        "project": "my-edit", "name": "parts",
+                        "only": section, "dry_run": true
+                    }
+                }),
+            )
+            .unwrap();
+            let text = result["content"][0]["text"].as_str().unwrap();
+            if ["canvas", "captions"].contains(&section) {
+                assert_ne!(result["isError"], true, "{result}");
+                assert!(text.contains("Dry run") && text.contains(section), "{text}");
+            } else {
+                assert_eq!(result["isError"], true, "{result}");
+                assert!(text.contains(section), "{text}");
+                assert!(
+                    text.contains("canvas") && text.contains("captions"),
+                    "{text}"
+                );
+            }
+        }
+        assert_eq!(before, std::fs::read(&file).unwrap());
+        assert!(!dir.join(".history").exists());
+        call(
+            &Some(ctx.ws.root.clone()),
+            "skills_apply",
+            &json!({"project": "my-edit", "name": "parts", "only": "canvas"}),
+        )
+        .unwrap();
+        let after = Project::load(&file).unwrap();
+        assert_eq!(after.canvas.width, after.canvas.height);
+        assert_ne!(after.canvas, original.canvas);
+        assert_eq!(after.captions, original.captions);
+        assert_eq!(after.style, original.style);
+        call(
+            &Some(ctx.ws.root.clone()),
+            "undo",
+            &json!({"project": "my-edit"}),
+        )
+        .unwrap();
+        assert_eq!(before, std::fs::read(&file).unwrap());
     }
 
     #[test]

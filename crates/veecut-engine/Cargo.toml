@@ -21,7 +21,7 @@ toml.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 cosmic-text = "0.19"
 dirs = "7"
-fast_image_resize = "6"
+fast_image_resize = { version = "6", features = ["rayon"] }
 flate2 = "1"
 hound = "3.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
@@ -35,6 +35,9 @@ tiny-skia = "0.12"
 tract-onnx = "0.23.9"
 ureq = { version = "3", features = ["json"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+rayon = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

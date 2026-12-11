@@ -1669,12 +1669,19 @@ fn login_command(
 
 fn sign_in_page(line: &str) -> Option<PathBuf> {
     let line = line.trim();
-    let value = line
+    let url = line
         .strip_prefix("file://")
-        .or_else(|| line.split_once("file://").map(|(_, p)| p))
-        .or_else(|| line.rsplit_once(": ").map(|(_, p)| p))
-        .unwrap_or(line);
-    let path = Path::new(value.trim().trim_matches(['\'', '"']));
+        .or_else(|| line.split_once("file://").map(|(_, p)| p));
+    let value = match url {
+        Some(rest) => file_url_path(rest.trim().trim_matches(['\'', '"']), cfg!(windows)),
+        None => line
+            .rsplit_once(": ")
+            .map_or(line, |(_, p)| p)
+            .trim()
+            .trim_matches(['\'', '"'])
+            .to_owned(),
+    };
+    let path = Path::new(&value);
     if !path.is_absolute()
         || !matches!(
             path.extension().and_then(|e| e.to_str()),
@@ -1686,6 +1693,44 @@ fn sign_in_page(line: &str) -> Option<PathBuf> {
     path.canonicalize().ok().filter(|p| {
         p.is_file() && matches!(p.extension().and_then(|e| e.to_str()), Some("html" | "htm"))
     })
+}
+
+/// The local path in a `file://` URL's remainder: an optional `localhost`, percent escapes
+/// decoded, and on Windows `/C:/x` becomes `C:/x`. Other hosts (UNC shares) are not local pages.
+fn file_url_path(rest: &str, windows: bool) -> String {
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (
+            bytes[i],
+            bytes.get(i + 1).copied().and_then(hex),
+            bytes.get(i + 2).copied().and_then(hex),
+        ) {
+            (b'%', Some(high), Some(low)) => {
+                decoded.push((high * 16 + low) as u8);
+                i += 3;
+            }
+            (byte, ..) => {
+                decoded.push(byte);
+                i += 1;
+            }
+        }
+    }
+    let path = String::from_utf8_lossy(&decoded).into_owned();
+    let drive = path.as_bytes();
+    if windows
+        && drive.len() > 2
+        && drive[0] == b'/'
+        && drive[1].is_ascii_alphabetic()
+        && drive[2] == b':'
+    {
+        path[1..].to_owned()
+    } else {
+        path
+    }
 }
 
 impl Drop for Services {
@@ -1720,6 +1765,22 @@ mod tests {
         assert!(price.contains("16 credits"));
         let private = generate_error(anyhow::anyhow!("Error: rejected for person@example.test"));
         assert!(!private.contains("person@example.test"));
+    }
+
+    #[test]
+    fn file_urls_become_local_paths_on_each_system() {
+        assert_eq!(
+            file_url_path("/C:/Users/Alice/sign%20in.html", true),
+            "C:/Users/Alice/sign in.html"
+        );
+        assert_eq!(file_url_path("localhost/C:/x.html", true), "C:/x.html");
+        assert_eq!(
+            file_url_path("/tmp/sign%20in.html", false),
+            "/tmp/sign in.html"
+        );
+        // A drive-like start stays as it is on macOS and Linux, and a broken escape is kept.
+        assert_eq!(file_url_path("/C:/x.html", false), "/C:/x.html");
+        assert_eq!(file_url_path("/a%2.html", false), "/a%2.html");
     }
 
     #[cfg(unix)]
@@ -1757,6 +1818,8 @@ mod tests {
         assert!(sign_in_page("https://example.test/login.html").is_none());
         assert!(sign_in_page("file:///missing.html").is_none());
         assert!(sign_in_page(fake.to_str().unwrap()).is_none());
+        let spaced = format!("file://{}", page.display()).replace(' ', "%20");
+        assert_eq!(sign_in_page(&spaced), Some(page.canonicalize().unwrap()));
 
         fs::write(&fake, "#!/bin/sh\nprintf 'Error: rejected for private@example.test\\nHint: Connect again\\n' >&2\nexit 2\n").unwrap();
         let error = login_command(

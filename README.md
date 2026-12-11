@@ -274,8 +274,9 @@ With a project open:
   it and Check price before pressing Generate for the quoted credits. A picture from Files or
   This frame is uploaded to Higgsfield even when checking its price. Generate settings saves
   per-job and daily credit limits. Cancel stops waiting, not the server job; recent jobs can
-  resume after reopening. Results appear in Files with an AI-generated badge and their prompt
-  on hover, ready to drag or Add at playhead. Export reminds you to label realistic AI content.
+  resume after reopening. Results open in Files with the new card selected and scrolled into view,
+  an AI-generated badge and their prompt on hover, ready to drag or Add at playhead. The price
+  and Generate button stay below the scrolling form. Export reminds you to label realistic AI content.
 - With the Documentary kind, New edit adds "Find footage online (free, licence-tracked)" and "Choose B-roll files...".
 - The Footage tab searches the free footage providers with thumbnails. Filter by Any, Videos or Images and tick the providers (Pexels only with `PEXELS_API_KEY`). Each result shows its licence, author, length and why it is flagged, if it is. Add downloads it into the project; Add at playhead also places it on the B-roll track (2 s for a picture, up to 3 s for a video). Downloads run in the background and can be undone.
 - The Sources tab lists every found file with its provider, licence, author and a button to open its page. Approve (I checked the rights) clears a flag; Flag with a reason adds one. Credit lines for the video description sit below with Copy credits.

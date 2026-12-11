@@ -123,6 +123,8 @@ pub(crate) struct Studio {
     workspace: Workspace,
     document: Option<Document>,
     selection: HashSet<String>,
+    selected_file: Option<String>,
+    reveal_file: Option<PathBuf>,
     clipboard: Vec<(String, Item)>,
     tab: Tab,
     media_tab: MediaTab,
@@ -243,6 +245,8 @@ impl Studio {
             workspace,
             document: None,
             selection: HashSet::new(),
+            selected_file: None,
+            reveal_file: None,
             clipboard: Vec::new(),
             tab: Tab::Media,
             media_tab: MediaTab::Files,
@@ -412,6 +416,8 @@ impl Studio {
         self.services.project_opened(&self.workspace, &path);
         self.playback.stop();
         self.selection.clear();
+        self.selected_file = None;
+        self.reveal_file = None;
         self.clipboard.clear();
         self.waveforms.clear();
         self.wave_pending.clear();
@@ -625,6 +631,7 @@ impl Studio {
                         .zip(project.canonicalize().ok())
                         .is_some_and(|(current, origin)| current == origin)
             }) {
+                self.reveal_file = Some(path.clone());
                 let imported = doc.project.assets.iter().any(|asset| {
                     doc.dir()
                         .join(&asset.path)
@@ -1001,6 +1008,7 @@ impl eframe::App for Studio {
                     || self.footage.ready())
                     && self.services.generate.capture_ready()
                     && !self.drops.importing()
+                    && self.reveal_file.is_none()
                     && self.document.as_ref().is_some_and(|doc| {
                         self.texture.as_ref().is_some_and(|texture| {
                             playback::matches_canvas(&doc.project.canvas, texture.size())
@@ -1094,9 +1102,9 @@ fn compact_tabs<T: Copy + PartialEq, const N: usize>(
     selected: &mut T,
     tabs: [(T, &str); N],
 ) {
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().button_padding.x = 4.0;
+        ui.spacing_mut().button_padding.x = 2.0;
         ui.spacing_mut().interact_size.x = 0.0;
         for (tab, title) in tabs {
             ui.selectable_value(selected, tab, title);

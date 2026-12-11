@@ -300,7 +300,37 @@ impl GeneratePanel {
             self.project = file.to_owned();
             self.shape = [project.canvas.width, project.canvas.height];
         }
-        let mut action = self.connection(ui);
+        let mut action = None;
+        if let Some(Readiness::Ready {
+            credits: balance, ..
+        }) = self.readiness
+        {
+            let blocked = self.quote.value.as_ref().is_some_and(|(_, price)| {
+                limit_reason(*price, self.spent, &self.limits, balance).is_some()
+            });
+            let height: f32 = if blocked {
+                150.0
+            } else if self.quote.value.is_some() {
+                80.0
+            } else {
+                42.0
+            };
+            egui::Panel::bottom("generate_price")
+                .exact_size(height.min((ui.available_height() - 60.0).max(40.0)))
+                .frame(egui::Frame::new())
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("generate_price_scroll")
+                        .min_scrolled_height(0.0)
+                        .auto_shrink([false, false])
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            action = self.price_ui(ui);
+                        })
+                });
+        }
+        egui::ScrollArea::vertical().id_salt("generate_form").auto_shrink([false, false]).show(ui, |ui| {
+        action = self.connection(ui).or(action.take());
         ui.separator();
         if let Some(work) = &self.work {
             ui.horizontal_wrapped(|ui| {
@@ -333,40 +363,6 @@ impl GeneratePanel {
         {
             self.error = Some(format!("Could not open the sign-in page: {error}"));
         }
-        if let (
-            Some(Readiness::Ready {
-                credits: balance, ..
-            }),
-            Some((_, price)),
-        ) = (&self.readiness, &self.quote.value)
-        {
-            let price = *price;
-            ui.label(format!(
-                "{} credits · you have {} · {} left today",
-                credits(price),
-                credits(*balance),
-                credits((self.limits.per_day - self.spent).max(0.0))
-            ));
-            let reason = limit_reason(price, self.spent, &self.limits, *balance);
-            if ui
-                .add_enabled(
-                    !self.busy() && !self.checking && reason.is_none(),
-                    theme::primary(format!("Generate for {} credits", credits(price))),
-                )
-                .clicked()
-            {
-                action = Some(Action::Generate);
-            }
-            if let Some(reason) = reason {
-                ui.colored_label(theme::WARN, reason);
-                if ui.small_button("Change limits").clicked() {
-                    self.settings = true;
-                }
-            }
-            ui.separator();
-        }
-        egui::ScrollArea::vertical().id_salt("generate_form").auto_shrink([false, false]).show(ui, |ui| {
-
         if matches!(self.readiness, Some(Readiness::Ready { .. })) {
             ui.add_space(4.0);
             let mut changed = false;
@@ -431,9 +427,6 @@ impl GeneratePanel {
                 self.quote.clear();
                 if matches!(action, Some(Action::Generate)) { action = None; }
             }
-            let available = !self.busy() && !self.checking && !self.models_due && !self.params.is_empty() && !self.prompt.trim().is_empty();
-            if ui.add_enabled(available, egui::Button::new("Check price")).clicked() { action = Some(Action::Quote); }
-            ui.small("CLI generations cost plan credits, including on Unlimited plans.");
         }
         egui::CollapsingHeader::new("Generate settings").open(self.settings.then_some(true)).show(ui, |ui| {
             ui.add_enabled_ui(!self.busy() && !self.checking, |ui| {
@@ -449,6 +442,7 @@ impl GeneratePanel {
             ui.small("Saved in [higgsfield] in VeeCut's config.toml. Daily use covers all workspaces.");
             });
         });
+        ui.small("CLI generations cost plan credits, including on Unlimited plans.");
         if !self.jobs.is_empty() {
             ui.separator(); ui.strong("Recent jobs");
             for job in &self.jobs {
@@ -466,6 +460,58 @@ impl GeneratePanel {
             }
         }
         });
+        if matches!(action, Some(Action::Generate)) && self.quote.value.is_none() {
+            action = None;
+        }
+        action
+    }
+
+    fn price_ui(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+        let mut action = None;
+        ui.separator();
+        let available = !self.busy()
+            && !self.checking
+            && !self.models_due
+            && !self.params.is_empty()
+            && !self.prompt.trim().is_empty();
+        if self.quote.value.is_none()
+            && ui
+                .add_enabled(available, egui::Button::new("Check price"))
+                .clicked()
+        {
+            action = Some(Action::Quote);
+        }
+        if let (
+            Some(Readiness::Ready {
+                credits: balance, ..
+            }),
+            Some((_, price)),
+        ) = (&self.readiness, &self.quote.value)
+        {
+            let price = *price;
+            ui.label(format!(
+                "{} credits · you have {} · {} left today",
+                credits(price),
+                credits(*balance),
+                credits((self.limits.per_day - self.spent).max(0.0))
+            ));
+            let reason = limit_reason(price, self.spent, &self.limits, *balance);
+            if ui
+                .add_enabled(
+                    !self.busy() && !self.checking && reason.is_none(),
+                    theme::primary(format!("Generate for {} credits", credits(price))),
+                )
+                .clicked()
+            {
+                action = Some(Action::Generate);
+            }
+            if let Some(reason) = reason {
+                ui.colored_label(theme::WARN, reason);
+                if ui.small_button("Change limits").clicked() {
+                    self.settings = true;
+                }
+            }
+        }
         action
     }
 

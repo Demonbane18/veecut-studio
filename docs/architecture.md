@@ -1038,7 +1038,10 @@ and Export counts generated timeline clips with a platform-label reminder.
 selects a readiness check, a prompt-only quote, or resuming the newest recorded job. The quote
 prompt comes from `VEECUT_STUDIO_QUERY`. These hooks never create a job or start sign-in; fixture
 states and finished jobs use `VEECUT_HIGGSFIELD` with a fake CLI. Captures wait for the check,
-quote or import before saving, and retain the connection and quote above the scrolling form.
+quote or import before saving. The form scrolls above a pinned price-and-confirmation footer,
+with room reserved for the price and confirmation. The left panel resizes from 280 to 420
+points; tabs stay on one row. Imported Higgsfield results switch to Files, select and reveal
+their card, and name the added file and provider in the status bar.
 
 ### Studio shell and the first edit
 

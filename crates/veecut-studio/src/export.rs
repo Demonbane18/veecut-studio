@@ -232,6 +232,9 @@ impl Studio {
                 });
                 return;
             }
+            // After a successful export the dialog leads with the result; the form for another
+            // export waits under a fold.
+            let saved = !self.export.running && matches!(self.export.result, Some(Ok(_)));
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 200.0).max(160.0))
                 .show(ui, |ui| {
@@ -241,19 +244,34 @@ impl Studio {
                         ui.label(format!("{generated} clips made with Higgsfield (AI-generated). YouTube and TikTok ask you to label realistic AI content."));
                         ui.separator();
                     }
-                    ui.add_enabled_ui(!self.export.running, |ui| {
-                        self.export_form_ui(ui, &project_canvas, reframed, &blockers);
-                    });
+                    if saved {
+                        egui::CollapsingHeader::new("Export another version")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                self.export_form_ui(ui, &project_canvas, reframed, &blockers);
+                                start = ui
+                                    .add_enabled(blockers.is_empty(), theme::primary("Export"))
+                                    .clicked();
+                            });
+                    } else {
+                        ui.add_enabled_ui(!self.export.running, |ui| {
+                            self.export_form_ui(ui, &project_canvas, reframed, &blockers);
+                        });
+                    }
                 });
             ui.separator();
             ui.horizontal(|ui| {
-                start = ui
-                    .add_enabled(
-                        !self.export.running && blockers.is_empty(),
-                        theme::primary("Export"),
-                    )
-                    .clicked();
-                close = ui.button("Close").clicked();
+                if saved {
+                    close = ui.add(theme::primary("Done")).clicked();
+                } else {
+                    start = ui
+                        .add_enabled(
+                            !self.export.running && blockers.is_empty(),
+                            theme::primary("Export"),
+                        )
+                        .clicked();
+                    close = ui.button("Close").clicked();
+                }
             });
         });
         if close || modal.should_close() {
@@ -293,6 +311,22 @@ impl Studio {
                         ui.label(facts);
                         for problem in problems {
                             ui.colored_label(theme::WARN, problem);
+                        }
+                        // The file check is about the file; open review notes are about the edit.
+                        let reviews = self
+                            .document
+                            .as_ref()
+                            .map_or(0, |doc| inspector::pending_reviews(&doc.project).count());
+                        if reviews > 0 {
+                            let notes = if reviews == 1 {
+                                "note remains"
+                            } else {
+                                "notes remain"
+                            };
+                            ui.colored_label(
+                                theme::WARN,
+                                format!("{reviews} edit review {notes}."),
+                            );
                         }
                     }
                     Some(Check::Done(Err(error))) => {
@@ -395,12 +429,23 @@ impl Studio {
                 failed,
             );
             ui.add_space(6.0);
+            let mut review = false;
             for (line, warn) in lines {
                 if warn {
-                    ui.colored_label(theme::WARN, line);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(theme::WARN, &line);
+                        if line.contains("review") {
+                            review = ui.small_button("Review notes").clicked();
+                        }
+                    });
                 } else {
                     ui.label(line);
                 }
+            }
+            if review {
+                // Close the dialog and open the Needs review list; the export settings stay.
+                self.export.open = false;
+                self.right_tab = RightTab::Inspector;
             }
         }
         for (asset, source) in blockers {
@@ -608,7 +653,7 @@ impl Studio {
     }
 }
 
-/// "Checked the file: 1080x1920, 14.2 s, sound level -14.1 LUFS. No problems found.", and each
+/// "Checked the file: 1080x1920, 14.2 s, sound level -14.1 LUFS. File checks passed.", and each
 /// problem the check found as a sentence of its own.
 fn check_sentences(report: &QaReport) -> (String, Vec<String>) {
     let mut facts = format!(
@@ -621,7 +666,7 @@ fn check_sentences(report: &QaReport) -> (String, Vec<String>) {
     }
     facts.push('.');
     if report.problems.is_empty() {
-        facts.push_str(" No problems found.");
+        facts.push_str(" File checks passed.");
     }
     let problems = report
         .problems
@@ -682,7 +727,7 @@ fn export_checks(duration: f64, reviews: usize, failed_notes: usize) -> Vec<(Str
     if reviews > 0 {
         let notes = if reviews == 1 { "note is" } else { "notes are" };
         lines.push((
-            format!("{reviews} review {notes} still open. See the Inspector before you export."),
+            format!("{reviews} review {notes} still open. Check them before you export."),
             true,
         ));
     }
@@ -785,7 +830,7 @@ mod tests {
         let (facts, problems) = check_sentences(&report);
         assert_eq!(
             facts,
-            "Checked the file: 1080x1920, 14.2 s, sound level -14.1 LUFS. No problems found."
+            "Checked the file: 1080x1920, 14.2 s, sound level -14.1 LUFS. File checks passed."
         );
         assert!(problems.is_empty());
 

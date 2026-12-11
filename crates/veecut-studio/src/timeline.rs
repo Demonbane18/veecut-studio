@@ -1892,7 +1892,14 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    timeline.show(ui, &project, &mut selection, playhead, &HashMap::new(), &notes);
+                    timeline.show(
+                        ui,
+                        &project,
+                        &mut selection,
+                        playhead,
+                        &HashMap::new(),
+                        &notes,
+                    );
                 },
             );
             output.drop_without_applying_deltas();

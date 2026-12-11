@@ -170,7 +170,7 @@ impl Studio {
                             guide::current(&self.guide_facts()),
                             Some(guide::Step::Watch)
                         ),
-                    "the draft opened without the guide on \"Watch the draft\""
+                    "the draft opened without the guide on \"Play the draft\""
                 );
                 true
             }
@@ -215,7 +215,7 @@ impl Studio {
                 self.toggle_play(ctx);
                 ensure!(
                     self.guide.watched,
-                    "three seconds of playback did not tick \"Watch the draft\""
+                    "three seconds of playback did not tick \"Play the draft\""
                 );
                 self.open_export();
                 ensure!(self.export.open, "Export did not open");

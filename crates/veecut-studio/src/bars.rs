@@ -292,7 +292,8 @@ impl Studio {
         };
         // ponytail: stats every asset each two seconds; fine for hundreds of assets.
         let tick = (ui.input(|i| i.time) / 2.0) as u64;
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(2));
         let key = (doc.dir().to_path_buf(), doc.revision, tick);
         if self.missing.as_ref().map(|(k, _)| k) != Some(&key) {
             let names = relink::missing(&doc.project, doc.dir())

@@ -755,7 +755,7 @@ impl Studio {
             }
         }
         if let Some(at) = self.playback.position() {
-            // Three seconds of playback finish the guide's "Watch the draft" step.
+            // Three seconds of playback finish the guide's "Play the draft" step.
             if at - self.playback.from >= 3.0 {
                 self.guide.watched = true;
             }

@@ -217,35 +217,52 @@ impl FootagePanel {
         let mut submit = false;
         ui.horizontal(|ui| {
             let button_w = 70.0;
+            let kind_w = 90.0;
             let r = ui.add(
                 TextEdit::singleline(&mut self.query)
                     .hint_text("e.g. rocket launch")
-                    .desired_width((ui.available_width() - button_w - GAP).max(60.0)),
+                    .desired_width(
+                        (ui.available_width() - button_w - kind_w - 2.0 * GAP).max(60.0),
+                    ),
             );
             submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            submit |= ui
-                .add_sized([button_w, 0.0], Button::new("Search"))
-                .clicked();
-        });
-        ui.horizontal_wrapped(|ui| {
-            for (k, label) in [
+            let kinds = [
                 (KindFilter::Any, "All"),
                 (KindFilter::Videos, "Videos"),
                 (KindFilter::Images, "Pictures"),
-            ] {
-                ui.selectable_value(&mut self.kind, k, label);
-            }
+            ];
+            let label = kinds
+                .iter()
+                .find(|(k, _)| *k == self.kind)
+                .map_or("All", |(_, label)| *label);
+            egui::ComboBox::from_id_salt("footage_kind")
+                .selected_text(label)
+                .width(kind_w)
+                .show_ui(ui, |ui| {
+                    for (k, label) in kinds {
+                        ui.selectable_value(&mut self.kind, k, label);
+                    }
+                });
+            submit |= ui
+                .add_sized([button_w, 0.0], Button::new("Search"))
+                .clicked();
         });
         let pexels_off = Provider::ALL
             .iter()
             .position(|provider| *provider == Provider::Pexels)
             .is_some_and(|index| !self.available[index]);
-        if pexels_off {
-            ui.label("Pexels is off until you set PEXELS_API_KEY.");
-        }
-        egui::CollapsingHeader::new("Sources")
+        let header = if pexels_off {
+            "Sources · Pexels not connected"
+        } else {
+            "Sources"
+        };
+        egui::CollapsingHeader::new(header)
+            .id_salt("footage_sources")
             .default_open(false)
             .show(ui, |ui| {
+                if pexels_off {
+                    ui.label("To search Pexels, put PEXELS_API_KEY=your key in the workspace .env file, then restart VeeCut. Keys are free at pexels.com/api.");
+                }
                 for (i, p) in Provider::ALL.into_iter().enumerate() {
                     let name = match p {
                         Provider::Nasa => "NASA",

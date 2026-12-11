@@ -240,6 +240,64 @@ ignored test `render::smoke::compose_bench` prints milliseconds per composed fra
 the frames for one feature at a time (`cargo test -p veecut-engine --release -- --ignored
 compose_bench --nocapture`).
 
+Crop/zoom resizing uses `fast_image_resize`'s Rayon feature. Its horizontal and vertical
+convolution passes share a reusable worker pool; filtering, crop coordinates and alpha
+handling stay the same. ffmpeg already frames each clip at its largest planned zoom, so
+even frames outside a punch-in need resizing back to the output size. Parallelizing that
+existing resize avoids a second framing policy or a cheaper filter. Decoder and encoder
+processes still run alongside it.
+
+Measured on 2026-12-11, Apple M5 (10 cores, 16 GiB), ffmpeg 9.0.2, default draft H.264:
+20 s / 600 frames, 1280x720 source into 1080x1920, two 1.2x punch-ins. Both binaries used
+the repository's optimized dev profile (engine opt-level 1, dependencies 3), based on
+`d61ec99`. Each column is the median of three sequential renders of the same saved project;
+no concurrent build or test ran. `/usr/bin/time -l` includes CLI QA and child processes.
+
+| Measurement | Serial resize | Parallel resize |
+| --- | ---: | ---: |
+| Compose | 5.84 s | 3.06 s |
+| Decode | 1.60 s | 1.63 s |
+| Encoder writes | 0.62 s | 0.65 s |
+| Export stages combined (audio + video + post) | 9.93 s | 7.22 s |
+| Whole CLI wall time, including QA | 10.20 s | 7.65 s |
+| Maximum resident set size | 1377.92 MiB | 1377.80 MiB |
+| Peak memory footprint | 55.17 MiB | 55.58 MiB |
+
+Compose fell 47.6%; whole-command wall time fell 25.0%, with no peak-RSS increase.
+Compose runs were 5.83/5.86/5.84 s before and 2.98/3.06/3.16 s after. All 600 decoded
+export frames had identical `framemd5` hashes. The decode tests also compare one-worker
+and four-worker paths without zoom and with a fractional zoom, on opaque and transparent
+patterns, allowing at most 1/255 per channel. Existing preview/stream pixel-identity,
+grade-reference and clip/mask alignment tests pass.
+
+To repeat, build both revisions with the same profile and keep separate binaries. Create
+the fixture once, using local transcription (the sine is deliberately not speech), then
+reuse that project for both binaries. The recipe adds no punch-ins to this source; the
+explicit ops below exercise the resize throughout the clip:
+
+```sh
+veecut init /tmp/veecut-resize-bench
+ffmpeg -hide_banner -loglevel error \
+  -f lavfi -i testsrc2=size=1280x720:rate=30:duration=20 \
+  -f lavfi -i sine=frequency=440:sample_rate=48000:duration=20 \
+  -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -c:a aac -shortest \
+  /tmp/veecut-resize-bench/inbox/testsrc2.mp4
+veecut --workspace /tmp/veecut-resize-bench edit --kind talking-head-short \
+  --name resize-bench --no-render testsrc2.mp4
+# Use the slug printed by edit:
+project=resize-bench-YYYY-MM-DD
+veecut --workspace /tmp/veecut-resize-bench ops -p "$project" \
+  '[{"op":"add_zoom","at":4,"duration":3,"scale":1.2,"ease":0},{"op":"add_zoom","at":12,"duration":3,"scale":1.2,"ease":0}]'
+# Run this loop with each binary; compare medians, not the fastest run:
+binary=/path/to/veecut
+for run in 1 2 3; do
+  VEECUT_TIMINGS=1 /usr/bin/time -l "$binary" \
+    --workspace /tmp/veecut-resize-bench render -p "$project"
+done
+```
+
+Synthetic media and benchmark outputs stay under `/tmp`, outside git and backups.
+
 ### `graphics`
 
 ```rust

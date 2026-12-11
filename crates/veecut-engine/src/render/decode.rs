@@ -826,6 +826,80 @@ pub(crate) fn is_image(kind: AssetKind) -> bool {
 mod tests {
     use super::*;
 
+    fn compare_serial_and_parallel_resize(scale: f32) {
+        let serial = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let parallel = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pattern.png");
+        for alpha in [false, true] {
+            let image = image::RgbaImage::from_fn(1280, 720, |x, y| {
+                image::Rgba([
+                    (x.wrapping_mul(37) ^ y.wrapping_mul(13)) as u8,
+                    (x + y * 3) as u8,
+                    (x * 7 + y * 17) as u8,
+                    if alpha { (x * 11 + y * 5) as u8 } else { 255 },
+                ])
+            });
+            image.save(&path).unwrap();
+            let req = FrameReq {
+                id: "clip".into(),
+                path: path.clone(),
+                image: true,
+                src_w: 1280,
+                src_h: 720,
+                src_t: 0.0,
+                src_out: 1.0,
+                speed: 1.0,
+                fps: 30.0,
+                fit: Fit::Cover,
+                focus: Point::CENTER,
+                dec_w: 432,
+                dec_h: 768,
+                pad: [0; 3],
+                stretch: false,
+                optional: false,
+            };
+            let render = || {
+                let mut pool = DecoderPool::new(true);
+                let mut pixels = Vec::new();
+                pool.fill(&req, scale, Point::new(0.61, 0.37), 360, 640, &mut pixels)
+                    .unwrap();
+                pixels
+            };
+            // One worker runs the original convolution; four split the same coefficients
+            // across row bands. Include transparent edges and a fractional zoom window.
+            let old = serial.install(render);
+            let fast = parallel.install(render);
+            let worst = old
+                .iter()
+                .zip(&fast)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert_eq!(old.len(), fast.len());
+            assert!(
+                worst <= 1,
+                "scale={scale}, alpha={alpha}, max error={worst}"
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_crop_resize_matches_serial_without_zoom() {
+        compare_serial_and_parallel_resize(1.0);
+    }
+
+    #[test]
+    fn parallel_crop_resize_matches_serial_with_zoom() {
+        compare_serial_and_parallel_resize(1.13);
+    }
+
     #[test]
     fn playing_through_stills_keeps_only_the_current_decode() {
         let dir = tempfile::tempdir().unwrap();

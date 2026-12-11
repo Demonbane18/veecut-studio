@@ -907,7 +907,10 @@ pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>> {
         } else {
             Origin::Own
         };
-        let mut notes = tree_notes(&entry.path())?;
+        // A folder someone made by hand may hold a link the scan refuses; list it anyway, so
+        // one such folder does not hide every other skill and style.
+        let mut notes = tree_notes(&entry.path())
+            .unwrap_or_else(|error| vec![format!("Could not scan this skill's files: {error:#}")]);
         if origin == Origin::BuiltIn {
             license_note(&mut notes, Some("MIT (VeeCut)"));
         } else if let Some(repo) = locked {
@@ -996,14 +999,19 @@ pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport> {
         .into_iter()
         .find(|skill| skill.name == name)
         .ok_or_else(|| anyhow!("skill {name:?} is not installed"))?;
-    let notes = skill.notes;
+    let mut notes = skill.notes;
     let id = match &skill.origin {
         Origin::BuiltIn => format!("builtin/{}", skill.name),
         Origin::Catalog(repo) => format!("{repo}/{}", skill.name),
         Origin::Added(_) | Origin::Own => format!("local/{}", skill.name),
     };
+    // A folder you made yourself may hold links, which the digest refuses; the check still runs.
+    let digest = folder_digest(&skill.dir).unwrap_or_else(|error| {
+        notes.push(format!("No digest: {error:#}"));
+        String::new()
+    });
     let mut report = CheckReport {
-        digest: folder_digest(&skill.dir)?,
+        digest,
         id,
         sections: Vec::new(),
         name: skill.name,
@@ -1973,6 +1981,30 @@ mod tests {
             check(&ws, "bed").unwrap().digest,
             sound_changed,
             "a changed manifest keeps its digest"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hand_made_skill_holding_a_link_does_not_break_the_list_or_its_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let own = ws.skill_dirs()[0].join("linked");
+        skill(&own, "linked");
+        std::os::unix::fs::symlink(own.join("SKILL.md"), own.join("alias.md")).unwrap();
+        // Every other skill and style is still listed.
+        let installed = installed_skills(&ws).unwrap();
+        assert!(installed.iter().any(|skill| skill.name == "veecut-arcade"));
+        let report = check(&ws, "linked").unwrap();
+        assert_eq!(report.id, "local/linked");
+        assert!(report.digest.is_empty());
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.starts_with("No digest")),
+            "{:?}",
+            report.notes
         );
     }
 }

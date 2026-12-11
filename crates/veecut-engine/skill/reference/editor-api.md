@@ -305,6 +305,10 @@ Canvas (`/canvas/...`): `width`, `height` (even numbers from 16 to 8192), `fps` 
 
 Tracks (`/tracks/N/...`): `muted` and `hidden`, where N is the track's place in the `tracks` list of `veecut status --json`, counting from 0.
 
+## Making another version
+
+To change a project for another platform or shape without losing the original, run `veecut copy --name "NAME"` (MCP `copy_project`) and edit the printed slug with `-p SLUG`. Media is shared, not duplicated.
+
 ## Bringing in a new file
 
 `veecut add FILE... [--role ROLE]` brings files into the project and prints their asset ids. FILE is a path or the name of a file in `inbox/`. Roles are `source`, `broll`, `music`, `sfx`, `voice`, `image` and `logo`; without `--role` a video becomes `broll`, a picture `image` and a sound `music`. Then place it with `add_clip`:

@@ -56,6 +56,8 @@ enum Command {
     Edit(EditArgs),
     /// What a project holds: length, tracks, drafts, open notes.
     Status(ProjectArg),
+    /// Copy a project to a new folder (for another version or shape); media is not duplicated.
+    Copy(CopyArgs),
     /// Bring files (B-roll, music, sound effects, images) into a project so ops can place them.
     Add(AddArgs),
     /// Find media files that moved and point the project at them again (one undo step).
@@ -155,6 +157,7 @@ fn main() -> ExitCode {
         Command::Undo(args) => open_project().and_then(|c| c.undo(args, false)),
         Command::Add(args) => open_project().and_then(|c| c.add(args)),
         Command::Relink(args) => open_project().and_then(|c| c.relink(args)),
+        Command::Copy(args) => open_project().and_then(|c| c.copy(args)),
         Command::Redo(args) => open_project().and_then(|c| c.undo(args, true)),
         Command::Render(args) => open_project().and_then(|c| c.render(args, &mut progress)),
         Command::Frame(args) => open_project().and_then(|c| c.frame(args)),

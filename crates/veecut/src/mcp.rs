@@ -156,6 +156,11 @@ fn tools() -> &'static [Tool] {
                 schema: input_schema::<RelinkArgs>(),
             },
             Tool {
+                name: "copy_project",
+                description: "Copy a project to a new folder in projects/ (for another version, platform or shape) and return its slug; pass that slug as project to edit the copy. Media is not duplicated; undo history is not copied.",
+                schema: input_schema::<CopyArgs>(),
+            },
+            Tool {
                 name: "schema",
                 description: "JSON schema of every Editor API operation.",
                 schema: json!({ "type": "object", "properties": {} }),
@@ -533,6 +538,7 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
                 .collect::<Result<_>>()?;
             ctx.relink(args)
         }),
+        "copy_project" => project_call(ws, args, Ctx::copy),
         "edit" => project_call(ws, args, |ctx, mut args: EditArgs| {
             let copy = args
                 .copy

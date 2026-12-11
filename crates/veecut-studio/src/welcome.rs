@@ -562,6 +562,9 @@ impl Studio {
         ui.label(egui::RichText::new("Projects").text_style(theme::title()));
         self.open_other_project(ui);
         let mut open = None;
+        let mut copy = None;
+        let mut reveal = None;
+        let mut rename = None;
         let width = ui.available_width().min(340.0);
         let gap = ui.spacing().item_spacing.x;
         let columns = ((ui.available_width() + gap) / (width + gap))
@@ -647,7 +650,8 @@ impl Studio {
                             ui.id().with(("project_card", &card.path)),
                             egui::Sense::click(),
                         )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Click to open. Right-click to copy it or show its folder.");
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, &card.name)
                     });
@@ -662,6 +666,49 @@ impl Studio {
                     if response.clicked() {
                         open = Some(card.path.clone());
                     }
+                    response.context_menu(|ui| {
+                        if ui.button("Open").clicked() {
+                            open = Some(card.path.clone());
+                            ui.close();
+                        }
+                        if ui
+                            .button("Make a copy")
+                            .on_hover_text("A new project with the same edit, for another version or shape. Media is not duplicated.")
+                            .clicked()
+                        {
+                            copy = Some(card.path.clone());
+                            ui.close();
+                        }
+                        if ui.button("Show in folder").clicked() {
+                            reveal = Some(card.path.join(PROJECT_FILE));
+                            ui.close();
+                        }
+                        ui.separator();
+                        // The draft name lives in egui memory while the menu is open.
+                        let id = egui::Id::unique(("rename_project", &card.path));
+                        let mut draft = ui
+                            .data(|data| data.get_temp::<String>(id))
+                            .unwrap_or_else(|| card.name.clone());
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut draft)
+                                .hint_text("New name")
+                                .desired_width(180.0),
+                        );
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let name = draft.trim().to_owned();
+                        ui.data_mut(|data| data.insert_temp(id, draft));
+                        if (ui
+                            .add_enabled(!name.is_empty() && name != card.name, egui::Button::new("Rename"))
+                            .clicked()
+                            || enter)
+                            && !name.is_empty()
+                            && name != card.name
+                        {
+                            rename = Some((card.path.clone(), name));
+                            ui.data_mut(|data| data.remove::<String>(id));
+                            ui.close();
+                        }
+                    });
                     if matches!(card.thumbnail, Thumbnail::Pending) && ui.is_rect_visible(rect) {
                         card.thumbnail = if self
                             .card_tx
@@ -680,6 +727,37 @@ impl Studio {
             if let Err(error) = self.open_project(path) {
                 self.notice(format!("Could not open the project: {error:#}"));
             }
+        }
+        if let Some(path) = copy {
+            match self.workspace.copy_project(&path, "") {
+                Ok(new) => {
+                    self.refresh_projects();
+                    self.new_projects.insert(new);
+                    self.post_status(StatusKind::Success, "Made a copy. It is marked New.");
+                }
+                Err(error) => self.notice(format!("Could not copy the project: {error:#}")),
+            }
+        }
+        if let Some((path, name)) = rename {
+            let renamed = self.workspace.edit_project(&path, |project| {
+                veecut_engine::ops::apply_all(
+                    project,
+                    &[veecut_engine::ops::Op::Set {
+                        path: "/name".into(),
+                        value: serde_json::json!(name),
+                    }],
+                )
+                .map(drop)
+            });
+            match renamed {
+                Ok(_) => self.refresh_projects(),
+                Err(error) => self.notice(format!("Could not rename the project: {error:#}")),
+            }
+        }
+        if let Some(file) = reveal
+            && let Err(error) = super::export::reveal(&file)
+        {
+            self.notice(format!("Could not show the folder: {error:#}"));
         }
     }
 

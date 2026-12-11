@@ -476,6 +476,10 @@ impl Workspace {
     pub fn open(start: &Path) -> Result<Workspace>;     // walks up to the folder holding .veecut/
     pub fn inbox(&self) -> PathBuf; pub fn outbox(&self) -> PathBuf; pub fn projects(&self) -> PathBuf;
     pub fn create_project(&self, name: &str, kind: VideoKind, canvas: Canvas) -> Result<(PathBuf, Project)>;
+    // A new folder in projects/ named `name` (default "<name> copy") with the project file and its
+    // other files; no .history, .cache, notes or lock. Asset paths that leave the project folder
+    // are rewritten for the new folder; a project this build may not save is copied byte for byte.
+    pub fn copy_project(&self, dir: &Path, name: &str) -> Result<PathBuf>;
     pub fn add_asset(&self, project: &mut Project, project_dir: &Path, file: &Path, role: AssetRole) -> Result<String>;
     // workspace/relink.rs: relink::missing(project, dir) lists assets whose file is gone.
     // find_missing searches folders by file name (depth 6, hidden folders and node_modules
@@ -1143,6 +1147,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
 (top bar, status bar, error banner), `preview.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`,
 `footage_panel.rs` and `flow.rs`.
 
+- **Project cards** open on click; right-click offers Open, Make a copy (`copy_project`, the
+  copy is marked New), Show in folder, and a name field with Rename (a `/name` set through
+  `edit_project`, so it is one undo step in that project).
 - **Welcome.** With no projects yet, one centred column: what will happen, what this computer
   lacks for the chosen kind (ffmpeg and ffprobe from `media`, speech to text from
   `transcribe::status`, each with the engine's fix and Copy), a drop target, "Try the 28-second
@@ -1523,6 +1530,8 @@ veecut relink [--in DIR]... [--dry-run]
 veecut relink --asset ID --file FILE  find missing media by file name (default: under the workspace) and point
                                       the assets at it again, one undo step; a different kind of media, or one
                                       more than 0.5 s shorter, is refused, and two fitting files are not guessed
+veecut copy [--name NAME]             copy the project to a new folder (for another version or shape); prints its
+                                      slug; media stays where it is and undo history is not copied
 veecut transcript [--srt|--vtt|--raw]   sentence source/timeline ranges to milliseconds; captions as SRT/VTT; raw words
 veecut transcript-search "PHRASE"     exact spoken-word matches with word timings and 1-based occurrences
 veecut cut-phrase "PHRASE" [--occurrence N]
@@ -1587,7 +1596,7 @@ veecut studio                         open the desktop editor
 veecut fonts                          list caption and text fonts
 ```
 
-MCP tools: `status`, `add`, `relink` (search folders inside the workspace only), `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
+MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the workspace only), `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
 `transcript_search`, `cut_phrase`, `captions`, `note`, `undo`, `redo`, `skills_search`,
 `skills_install`, `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
 `fetch_footage`, `sources`, `cutout`, `verify_words`, `higgsfield_status`, `generate_models`,

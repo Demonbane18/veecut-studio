@@ -184,6 +184,17 @@ pub struct RelinkArgs {
 
 #[derive(Args, Deserialize, JsonSchema, Default)]
 #[serde(default)]
+pub struct CopyArgs {
+    /// Name of the copy. Default: the project's name plus "copy".
+    #[arg(long)]
+    pub name: Option<String>,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: ProjectArg,
+}
+
+#[derive(Args, Deserialize, JsonSchema, Default)]
+#[serde(default)]
 pub struct TranscriptArgs {
     /// Captions of the edit as SubRip subtitles.
     #[arg(long)]
@@ -1090,6 +1101,22 @@ impl Ctx {
         Ok(Out::new(
             text.trim_end().to_owned(),
             json!({ "relinked": if args.dry_run { 0 } else { list.len() }, "assets": report }),
+        ))
+    }
+
+    /// Copies a project to a new folder in projects/; media stays where it is.
+    pub fn copy(&self, args: CopyArgs) -> Result<Out> {
+        let (dir, _) = self.project(&args.project)?;
+        let copy = self
+            .ws
+            .copy_project(&dir, args.name.as_deref().unwrap_or(""))?;
+        let slug = copy.file_name().unwrap_or_default().to_string_lossy();
+        Ok(Out::new(
+            format!(
+                "Copied to {}. Work on it with -p {slug}; the original is unchanged.",
+                rel(&self.ws, &copy)
+            ),
+            json!({ "project": rel(&self.ws, &copy), "slug": slug }),
         ))
     }
 

@@ -1302,6 +1302,7 @@ is kept for reading and never run. Each skill lives in both `.agents/skills/<nam
 
 ```rust
 pub const LOOK_FILE: &str = "veecut.toml";
+pub const SECTION_NAMES: [&str; 9] = ["canvas", "look", "captions", "text", "clips", "transitions", "overlays", "music", "sfx"];
 /// Readers accept schemas 1 and 2. New and captured packs use schema 2.
 pub struct LookPack {
     pub schema: u32,
@@ -1333,6 +1334,8 @@ pub struct ApplyInput {
 pub fn plan_report(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, input: &ApplyInput) -> Result<PlanReport>;
 /// Loads, plans and runs one ops::apply_all. Returns the op count.
 pub fn apply(ws: &Workspace, project: &mut Project, project_dir: &Path, skill_dir: &Path, input: &ApplyInput) -> Result<usize>;
+/// Plans one declared section without changing Project.style; the caller applies the ops once.
+pub fn section_plan(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, section: &str) -> Result<Vec<Op>>;
 /// The project's static look settings as a new schema 2 pack.
 pub fn capture(project: &Project) -> LookPack;
 ```
@@ -1349,8 +1352,13 @@ the manifest describe the style itself.
 - A look is one batch. Triggers expand templates into ordinary timeline items. A template reuses
   an overlay track with its `track` name or ID, or creates one with that name and uses it as the ID
   when available. `{word}` strips edge punctuation; `{phrase}` and `{sentence}` preserve it.
-  Nothing resolves templates at render time. Apply records the style name, variables and slots
+  Nothing resolves templates at render time. Full apply records the style name, variables and slots
   in `Project.style` in the same batch; the caller saves one undo step.
+- Full apply and `section_plan` share section planners. Every section returned by
+  `LookPack::sections` is selectable; an undeclared section errors with the available names.
+  Isolated application leaves `Project.style` untouched and includes only the fonts and media
+  dependencies needed by the selected section. The caller runs one atomic `ops::apply_all` batch
+  and saves one undo step. `overlays` includes fixed overlays and trigger-generated layers.
 - An `images` slot cycles its pictures unless it sets `on_empty = "skip"`, which omits layers
   referencing the slot after its last picture. Keyword and emphasis triggers ignore common English
   function words and words spoken for less than `min_word` seconds (default 0.25). `end_before`
@@ -1362,9 +1370,10 @@ the manifest describe the style itself.
   it, the `sfx::bed_volume` rule. New sound assets arrive as `/assets` and `/sources` set ops, and
   pack fonts as a `/fonts` set op with absolute paths.
 - Items a look adds get reserved ids: `look-overlay-*` for overlays and `look-sound-*` for cue and
-  bed clips. Every apply first removes all items whose id starts with `look-`, so applying the same
-  look again, or another one, replaces them instead of stacking. Ordinary text and hand-placed
-  sounds stay; manual items must not use the `look-` prefix.
+  bed clips. Full apply first removes all items whose id starts with `look-`, so applying the same
+  look again, or another one, replaces them instead of stacking. Isolated `music`, `sfx` and
+  `overlays` application replaces only the previous generated content of that section. Ordinary
+  text and hand-placed sounds stay; manual items must not use the `look-` prefix.
 - Clip grade, motion and fit skip the speaker: a main-track video in a talking-head or documentary
   project whose asset has a transcript (`transcript.json` or `transcript-<asset>.json`). They apply
   to images, B-roll and source videos on overlay tracks, explainer main-track clips and documentary
@@ -1394,7 +1403,8 @@ the manifest describe the style itself.
 Studio lists uninstalled first-party add-ons in Styles and Manage skills, with a preview image
 when available. The Styles tab starts with the applied style and Manage skills on one row, then
 search and a category selector on the next. Installed style cards are one per row, with a tall thumbnail; Apply and Try stay
-on the card. Manage skills is a centred modal, the same name as the Styles button and the
+on the card. Use only… lists the pack's declared sections and applies one as a single undo step.
+Manage skills is a centred modal, the same name as the Styles button and the
 first-run welcome button. Skills without a look sit under a closed For agents header. An added
 skill shows its folder name, not a `path:` string. `VEECUT_STUDIO_SKILLS=1` opens that modal for
 a capture. Install runs the same importer in the background. Styles whose requirements
@@ -1578,13 +1588,13 @@ veecut skills add SOURCE             a folder, .zip, .tar.gz, GitHub owner/repo,
                                       inspected, never run; notes list scripts and licence
 veecut skills new NAME [--description T] [--from-project] [-p P]   own skill: SKILL.md + veecut.toml look
 veecut skills check NAME              inspect the manifest, slots, derived capabilities, files and fonts
-veecut skills apply NAME [-p P] [--set KEY=VALUE]... [--slot NAME=VALUE,...]... [--dry-run] [--only captions|music]
+veecut skills apply NAME [-p P] [--set KEY=VALUE]... [--slot NAME=VALUE,...]... [--dry-run] [--only canvas|look|captions|text|clips|transitions|overlays|music|sfx]
                                       apply in one undo step, or list trigger times without saving
                                       image paths start at the current directory (MCP: project folder);
-                                      --only captions takes just the caption settings and the fonts they need
-                                      (`look::caption_plan`); --only music takes just the music bed and
-                                      replaces a bed an earlier look added (`look::music_plan`); both record
-                                      no applied style and change nothing else
+                                      --only selects a declared section via look::section_plan, including
+                                      its required fonts/media, and leaves Project.style untouched;
+                                      music, sfx and overlays replace prior generated content of that section;
+                                      an undeclared section errors with the available names
 veecut edit --skill NAME              style a recipe edit with an installed skill's look
 veecut qa FILE [--words]              --words also re-transcribes the render (local unless the config picked Groq)
                                       and lists missing or changed words, with a cut within 0.25 s or a sound
@@ -1635,9 +1645,10 @@ person accepted; `wait_seconds` defaults to 120 and must be 1 through 600. `add_
 imports the result and optional `at` places it on B-roll. All generation tools confine start
 media to the workspace. There is no MCP `skills add`: installing outside
 content stays a human action. `skills_apply` takes an installed skill `name`, optional `project`,
-`vars` (string values keyed by name), `slots` (ordered arrays of strings keyed by name), and
-`dry_run` (defaults to `false`). Image slot values can be project asset IDs or paths; new file
-paths must resolve inside the workspace for MCP. Relative paths are from the project folder.
+`vars` (string values keyed by name), `slots` (ordered arrays of strings keyed by name),
+`only` (one of the CLI section names, declared by the pack), and `dry_run` (defaults to `false`).
+Image slot values can be project asset IDs or paths; new file paths must resolve inside the
+workspace for MCP. Relative paths are from the project folder.
 Dry runs return `triggers` (each with `on`, `template` and `firings` in seconds) and `ops` (count).
 `edit` takes `skill`.
 `project` accepts the same selectors as CLI `-p`; `frame` and `frames`

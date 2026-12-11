@@ -11,7 +11,7 @@ A skill is a folder containing `SKILL.md` with frontmatter `name` and `descripti
 3. Map the style to the fields below. Write fresh instructions and look values. Use bundled fonts and synthesized kit sounds where possible. If a skill needs an effect VeeCut does not have, explain that limit; do not invent a field or run the skill's scripts. Import an authorised finished clip through the normal asset flow when needed.
 4. Put `veecut.toml` beside `SKILL.md`. Relative font and audio files must stay inside that folder. Use upstream fonts with their licence files, never fonts taken from an unlicensed pack. VeeCut does not execute shell commands or download media from TOML.
 5. Run `veecut skills check NAME`. Fix every parse, reference or font error. Run `veecut skills apply NAME -p PROJECT`, then `veecut frame -p PROJECT --at T` at representative moments. Check narrow frames, captions over faces, entrances and cuts. Applying saves one undo step. In Studio, export only when asked.
-6. Iterate using the same file and commands. Reapplying removes the previous look's generated overlays and audio before adding replacements. Ordinary text and manually added sound remain. The `look-` item ID prefix is reserved for generated look items; do not assign it to manual items.
+6. Iterate using the same file and commands. Reapplying a full look removes the previous look's generated overlays and audio before adding replacements. Ordinary text and manually added sound remain. The `look-` item ID prefix is reserved for generated look items; do not assign it to manual items.
 
 List installed skills with `veecut skills list`. `skills check` reports the registry ID (such as `builtin/veecut-arcade` or `local/my-look`), a digest of the installed files, the sections the look declares (`canvas`, `look`, `captions`, `text`, `clips`, `transitions`, `overlays`, `music`, `sfx`), the manifest, slots, capabilities, kinds, fonts and licence notes. `skills remove NAME` removes added or own skills; `skills update` brings added sources and catalog installs up to date: GitHub is asked once per repository, an unchanged source is not copied again, and a skill you changed is kept (remove it and add it again to take the new version).
 
@@ -78,7 +78,9 @@ Easing: `linear`, `in`, `out`, `in_out`, `back`, `expo`, `step`. Blend modes: `n
 
 `glow` blooms bright pixels when `color` is omitted. Set `color` to make a halo from the layer's alpha instead, including around dark and saturated shapes or type.
 
-Run `veecut skills apply NAME -p PROJECT --dry-run` to see firing times without saving an edit. Applying writes regular timeline items and records the style inputs in one undo step. When the user likes only part of a style, add `--only captions` or `--only music` (MCP `only`): it changes that part and nothing else, so one style's captions can be mixed with another's music.
+Run `veecut skills apply NAME -p PROJECT --dry-run` to see firing times without saving an edit. Full application writes regular timeline items and records the style inputs in one undo step.
+
+To use one part, add `--only canvas|look|captions|text|clips|transitions|overlays|music|sfx` (MCP `only`), choosing a single section declared by the pack. An undeclared section errors with the available names. Studio's **Use only…** menu lists those sections. Each isolated application is one undo step, leaves `Project.style` untouched and includes only the selected section's required fonts and media. Music, sfx and overlays replace the previous generated content of that section; overlays includes both fixed overlays and trigger-generated layers.
 
 ## Example: a highlight and a story meter
 

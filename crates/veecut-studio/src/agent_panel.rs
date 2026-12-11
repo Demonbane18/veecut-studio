@@ -760,7 +760,8 @@ impl Services {
     fn send_button(&self, ui: &mut egui::Ui, filled: bool) -> bool {
         let reason = self.send_disabled_reason();
         let label = if self.agent_busy { "Queue" } else { "Send" };
-        let button = if filled {
+        // Disabled Send stays unfilled, the same way a blocked Auto-edit does.
+        let button = if filled && reason.is_none() {
             primary(label)
         } else {
             egui::Button::new(label)
@@ -826,7 +827,18 @@ impl Services {
                     self.now_card(ui, rendering);
                 }
                 self.activity_ui(ui);
-                let action = crate::notes::ui(ui, notes, project, &self.agents);
+                if notes.rows.is_empty() {
+                    ui.label("Try asking:");
+                    for prompt in crate::notes::EXAMPLE_PROMPTS {
+                        if ui.small_button(prompt).clicked() {
+                            self.prompt = prompt.to_owned();
+                            ui.memory_mut(|memory| {
+                                memory.request_focus(egui::Id::new(NOTE_PROMPT_ID))
+                            });
+                        }
+                    }
+                }
+                let action = crate::notes::ui(ui, notes, project, &self.agents, self.agent_busy);
                 if !self.transcript.note.is_empty() {
                     egui::ScrollArea::vertical()
                         .id_salt("agent_conversation")

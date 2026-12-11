@@ -126,7 +126,27 @@ impl Decoder {
     pub(super) fn decode(&mut self, stream: Stream, line: String, emit: &mut dyn FnMut(Output)) {
         let common = &mut self.common;
         match &mut self.state {
-            State::Plain(state) => state.decode(stream, line, emit),
+            State::Plain(state) => {
+                // Gemini CLI prints no event stream; its sign-in and quota errors arrive as
+                // stderr text. They fail the run only with a non-zero exit (not terminal).
+                if stream == Stream::Stderr
+                    && common.agent == Some(AgentKind::Gemini)
+                    && common.failure.is_none()
+                    && let Some(kind) = phrase_kind(
+                        &line.to_lowercase(),
+                        &[
+                            "please set an auth method",
+                            "gemini_api_key",
+                            "login required",
+                        ],
+                        &["quota exceeded", "resource_exhausted", "429"],
+                    )
+                {
+                    common.failure =
+                        Some(common.reported(AgentKind::Gemini, Some(kind), &line, false));
+                }
+                state.decode(stream, line, emit)
+            }
             State::Codex(state) => state.decode(common, stream, line, emit),
             State::OpenCode(state) => state.decode(common, stream, line, emit),
             State::Claude(state) => state.decode(common, stream, line, emit),
@@ -346,6 +366,38 @@ mod tests {
             decode().finish(done(), &stop, &mut |_| {}).unwrap(),
             Outcome::Stopped
         ));
+    }
+
+    #[test]
+    fn gemini_sign_in_and_quota_errors_on_stderr_say_what_to_do() {
+        let failure = |line: &str| {
+            let mut decoder = Decoder::new(Protocol::Plain);
+            decoder.common.agent = Some(AgentKind::Gemini);
+            decoder.decode(Stream::Stderr, line.into(), &mut |_| {});
+            decoder.common.failure.map(|reported| {
+                let kind = unavailable_in(&reported).map(|u| u.kind);
+                (kind, reported.error.to_string())
+            })
+        };
+        let (kind, message) = failure("Please set an Auth method in your /Users/x/.gemini/settings.json or specify one of the following environment variables before running: GEMINI_API_KEY").unwrap();
+        assert_eq!(kind, Some(FailureKind::SignedOut));
+        assert!(
+            message.contains("veecut connect gemini --login"),
+            "{message}"
+        );
+        assert_eq!(
+            failure("Quota exceeded for quota metric").unwrap().0,
+            Some(FailureKind::Limit)
+        );
+        // Other stderr text, and the same words from another agent's plain command, are logs.
+        assert!(failure("Loaded cached credentials.").is_none());
+        let mut other = Decoder::new(Protocol::Plain);
+        other.decode(
+            Stream::Stderr,
+            "Please set an Auth method".into(),
+            &mut |_| {},
+        );
+        assert!(other.common.failure.is_none());
     }
 
     /// Decodes every line as stdout, in order.

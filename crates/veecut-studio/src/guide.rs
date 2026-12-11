@@ -66,6 +66,7 @@ pub(crate) enum Act {
     TryPrompt,
     SetUpAgent,
     SkipAsk,
+    ShowStyles,
     Export,
     OpenVideo,
     ShowFolder,
@@ -201,8 +202,11 @@ fn next_ui(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
                     .clicked()
                     .then_some(Act::SetUpAgent)
             };
+            ui.label("Or change it yourself: pick a look for the whole video, or click any block on the timeline to edit it.");
+            let styles = ui.button("Pick a look").clicked();
             let skip = ui.small_button("Skip this step").clicked();
-            act.or(skip.then_some(Act::SkipAsk))
+            act.or(styles.then_some(Act::ShowStyles))
+                .or(skip.then_some(Act::SkipAsk))
         }
         Step::Export => {
             ui.label(
@@ -291,6 +295,7 @@ impl Studio {
             }
             Act::SetUpAgent => self.right_tab = RightTab::Agent,
             Act::SkipAsk => self.guide.ask_skipped = true,
+            Act::ShowStyles => self.tab = Tab::Styles,
             Act::Export => self.open_export(),
             Act::OpenVideo => {
                 if let Some(path) = &self.guide.exported

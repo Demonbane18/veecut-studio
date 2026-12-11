@@ -1176,8 +1176,8 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   because the project changed since, it says so.
 - **Errors** stay in a banner above the status bar, in full, until dismissed.
 - **Missing media.** When an asset's file is gone, a banner above the status bar names it and
-  offers Look in a folder; matches found there are relinked as one undo step and their
-  waveforms read again. Waveform and playback errors for a missing file are not repeated as
+  offers Look in a folder (and Choose the file when only one is missing); matches found are
+  relinked as one undo step and their waveforms read again. Waveform and playback errors for a missing file are not repeated as
   errors, and the preview says "No preview while media is missing." `VEECUT_STUDIO_RELINK=<folder>`
   runs Look in a folder for a capture.
 - **Timeline and inspector.** A main clip is labelled with the first caption words under it;

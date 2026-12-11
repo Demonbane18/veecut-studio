@@ -14,6 +14,7 @@ use crate::project::{Access, Asset, AssetRole, Canvas, PROJECT_FILE, Project, Vi
 use crate::style::{RULES_HEADER, Style};
 
 pub mod harness;
+pub mod relink;
 
 /// The file that marks a workspace root.
 const MARKER: &str = ".veecut/workspace.toml";
@@ -314,16 +315,7 @@ impl Workspace {
             std::path::absolute(file).with_context(|| format!("resolving {}", file.display()))?;
         let info = media::probe(&file)?;
         let source = crate::footage::source_for(&file)?;
-        let project_dir = std::path::absolute(project_dir)?;
-        // Compared by real location: a workspace reached through a link (macOS's /tmp is
-        // /private/tmp) and a file named by its canonical path are still the same folder.
-        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        let (root, dir, real_file) = (real(&self.root), real(&project_dir), real(&file));
-        let path = if real_file.starts_with(&root) && dir.starts_with(&root) {
-            relative(&dir, &real_file)
-        } else {
-            file
-        };
+        let path = self.stored_path(project_dir, &file)?;
         let id = project.new_id("asset");
         project.assets.push(Asset {
             id: id.clone(),
@@ -340,6 +332,21 @@ impl Workspace {
             project.sources.insert(id.clone(), source);
         }
         Ok(id)
+    }
+
+    /// How a project in `project_dir` records the absolute `file`: relative to the project
+    /// folder when both are inside the workspace, so the workspace can move, else absolute.
+    pub(crate) fn stored_path(&self, project_dir: &Path, file: &Path) -> Result<PathBuf> {
+        let project_dir = std::path::absolute(project_dir)?;
+        // Compared by real location: a workspace reached through a link (macOS's /tmp is
+        // /private/tmp) and a file named by its canonical path are still the same folder.
+        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let (root, dir, real_file) = (real(&self.root), real(&project_dir), real(file));
+        Ok(if real_file.starts_with(&root) && dir.starts_with(&root) {
+            relative(&dir, &real_file)
+        } else {
+            file.to_path_buf()
+        })
     }
 
     /// Reads `project.json` once: the project, whether this build may save it, and the digest of

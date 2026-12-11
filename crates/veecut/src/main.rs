@@ -58,6 +58,8 @@ enum Command {
     Status(ProjectArg),
     /// Bring files (B-roll, music, sound effects, images) into a project so ops can place them.
     Add(AddArgs),
+    /// Find media files that moved and point the project at them again (one undo step).
+    Relink(RelinkArgs),
     /// The transcript, or the captions as SRT or VTT.
     Transcript(TranscriptArgs),
     /// Find exact spoken words and their source/timeline ranges.
@@ -152,6 +154,7 @@ fn main() -> ExitCode {
         Command::Schema => schema(),
         Command::Undo(args) => open_project().and_then(|c| c.undo(args, false)),
         Command::Add(args) => open_project().and_then(|c| c.add(args)),
+        Command::Relink(args) => open_project().and_then(|c| c.relink(args)),
         Command::Redo(args) => open_project().and_then(|c| c.undo(args, true)),
         Command::Render(args) => open_project().and_then(|c| c.render(args, &mut progress)),
         Command::Frame(args) => open_project().and_then(|c| c.frame(args)),

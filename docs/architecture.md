@@ -477,6 +477,15 @@ impl Workspace {
     pub fn inbox(&self) -> PathBuf; pub fn outbox(&self) -> PathBuf; pub fn projects(&self) -> PathBuf;
     pub fn create_project(&self, name: &str, kind: VideoKind, canvas: Canvas) -> Result<(PathBuf, Project)>;
     pub fn add_asset(&self, project: &mut Project, project_dir: &Path, file: &Path, role: AssetRole) -> Result<String>;
+    // workspace/relink.rs: relink::missing(project, dir) lists assets whose file is gone.
+    // find_missing searches folders by file name (depth 6, hidden folders and node_modules
+    // skipped, 50,000 entries at most) and probes each match: exactly one usable file is
+    // `found`, otherwise `problem` says none, several or why the match does not fit.
+    pub fn find_missing(&self, project: &Project, project_dir: &Path, folders: &[PathBuf]) -> Vec<Relink>;
+    // Op::Set of /assets/N with the new path (stored like add_asset) and refreshed probe fields;
+    // the id, role and project.sources provenance stay. Refuses another kind or a file more
+    // than 0.5 s shorter than the asset.
+    pub fn relink_op(&self, project: &Project, project_dir: &Path, id: &str, file: &Path) -> Result<Op>;
     pub fn load_project(&self, project_dir: &Path) -> Result<Loaded>;   // Loaded { project, access, revision: [u8; 32] }
     pub fn save_project(&self, project_dir: &Path, project: &Project) -> Result<()>; // save_project_if(.., None)
     pub fn save_project_if(&self, project_dir: &Path, project: &Project, base: Option<&[u8; 32]>) -> Result<[u8; 32]>;
@@ -1166,6 +1175,11 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   (from the before and after snapshots) with "Show before", and when "Undo this note" is gone
   because the project changed since, it says so.
 - **Errors** stay in a banner above the status bar, in full, until dismissed.
+- **Missing media.** When an asset's file is gone, a banner above the status bar names it and
+  offers Look in a folder (and Choose the file when only one is missing); matches found are
+  relinked as one undo step and their waveforms read again. Waveform and playback errors for a missing file are not repeated as
+  errors, and the preview says "No preview while media is missing." `VEECUT_STUDIO_RELINK=<folder>`
+  runs Look in a folder for a capture.
 - **Timeline and inspector.** A main clip is labelled with the first caption words under it;
   the file name is in the tooltip, and `*emphasis*` marks are stripped from labels. The preview
   clock is `m:ss`; the timeline toolbar does not repeat it. A caption is one text line, with
@@ -1381,8 +1395,12 @@ pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>>;   // fol
 /// SKILL.md plus the given look or a commented schema 2 template, written to both roots.
 /// Refuses existing, unsafe or built-in names.
 pub fn new_skill(ws: &Workspace, name: &str, description: &str, look: Option<LookPack>) -> Result<PathBuf>;
-/// Includes name, kinds, fonts, script/licence notes, manifest, slots, derived capabilities
-/// and a compatibility error if the manifest requires a newer VeeCut.
+/// Includes name, registry `id` (`builtin/NAME`, `OWNER/REPO/NAME` from the catalog, else
+/// `local/NAME`), `digest` (SHA-256 of the installed folder, so a manifest, font or sound change
+/// shows), declared `sections` (`canvas`, `look`, `captions`, `text`, `clips`, `transitions`,
+/// `overlays`, `music`, `sfx`, from `LookPack::sections`), kinds, fonts, script/licence notes,
+/// manifest, slots, derived capabilities and a compatibility error if the manifest requires a
+/// newer VeeCut. These are read-only; nothing in a project records them yet.
 pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport>;
 ```
 
@@ -1501,9 +1519,14 @@ veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] 
                                       run the recipe for kind K on the files, or the newest inbox video;
                                       defaults to talking-head-short (talking-head-long for horizontal style);
                                       prints projects, drafts, what it did and what needs review
-veecut status                         kind, length, tracks and items, drafts, open notes
+veecut status                         kind, length, tracks and items, drafts, open notes; assets whose file is gone
+                                      are marked MISSING (`missing` ids in --json)
 veecut add FILE... [--role source|broll|music|sfx|voice|image|logo]
                                       bring files into the project as assets; prints ids for add_clip
+veecut relink [--in DIR]... [--dry-run]
+veecut relink --asset ID --file FILE  find missing media by file name (default: under the workspace) and point
+                                      the assets at it again, one undo step; a different kind of media, or one
+                                      more than 0.5 s shorter, is refused, and two fitting files are not guessed
 veecut transcript [--srt|--vtt|--raw]   sentence source/timeline ranges to milliseconds; captions as SRT/VTT; raw words
 veecut transcript-search "PHRASE"     exact spoken-word matches with word timings and 1-based occurrences
 veecut cut-phrase "PHRASE" [--occurrence N]
@@ -1568,7 +1591,7 @@ veecut studio                         open the desktop editor
 veecut fonts                          list caption and text fonts
 ```
 
-MCP tools: `status`, `add`, `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
+MCP tools: `status`, `add`, `relink` (search folders inside the workspace only), `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
 `transcript_search`, `cut_phrase`, `captions`, `note`, `undo`, `redo`, `skills_search`,
 `skills_install`, `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
 `fetch_footage`, `sources`, `cutout`, `verify_words`, `higgsfield_status`, `generate_models`,

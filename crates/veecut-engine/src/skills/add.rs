@@ -26,6 +26,16 @@ pub struct InstalledSkill {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckReport {
     pub name: String,
+    /// `builtin/<name>`, `<owner>/<repo>/<name>` for a catalog install, else `local/<name>`.
+    #[serde(default)]
+    pub id: String,
+    /// SHA-256 of the installed folder as on disk (`folder_digest`): any manifest, font or
+    /// sound change gives a new digest.
+    #[serde(default)]
+    pub digest: String,
+    /// Style-block destinations the pack declares (`LookPack::sections`); empty without a look.
+    #[serde(default)]
+    pub sections: Vec<String>,
     pub has_look: bool,
     pub kinds: Vec<VideoKind>,
     pub fonts: Vec<String>,
@@ -987,7 +997,15 @@ pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport> {
         .find(|skill| skill.name == name)
         .ok_or_else(|| anyhow!("skill {name:?} is not installed"))?;
     let notes = skill.notes;
+    let id = match &skill.origin {
+        Origin::BuiltIn => format!("builtin/{}", skill.name),
+        Origin::Catalog(repo) => format!("{repo}/{}", skill.name),
+        Origin::Added(_) | Origin::Own => format!("local/{}", skill.name),
+    };
     let mut report = CheckReport {
+        digest: folder_digest(&skill.dir)?,
+        id,
+        sections: Vec::new(),
         name: skill.name,
         has_look: skill.has_look,
         kinds: Vec::new(),
@@ -1008,6 +1026,7 @@ pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport> {
             }
         };
         report.capabilities = pack.capabilities().into_iter().map(str::to_owned).collect();
+        report.sections = pack.sections().into_iter().map(str::to_owned).collect();
         let undeclared = pack.undeclared_capabilities();
         if !undeclared.is_empty() {
             let requires: Vec<String> = pack
@@ -1895,6 +1914,65 @@ mod tests {
                 .notes
                 .iter()
                 .any(|note| note.contains("requires"))
+        );
+    }
+
+    #[test]
+    fn check_reports_registry_id_sections_and_a_digest_that_follows_resources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let arcade = check(&ws, "veecut-arcade").unwrap();
+        assert_eq!(arcade.id, "builtin/veecut-arcade");
+        assert_eq!(
+            arcade.sections,
+            [
+                "canvas",
+                "captions",
+                "text",
+                "clips",
+                "transitions",
+                "overlays",
+                "music",
+                "sfx"
+            ]
+        );
+        // Editorial supplies cut sounds but no music bed.
+        let editorial = check(&ws, "veecut-editorial").unwrap();
+        assert!(editorial.sections.contains(&"sfx".to_owned()));
+        assert!(!editorial.sections.contains(&"music".to_owned()));
+
+        let source = tmp.path().join("bed");
+        skill(&source, "bed");
+        fs::create_dir_all(source.join("sounds")).unwrap();
+        fs::write(source.join("sounds/bed.wav"), b"first").unwrap();
+        fs::write(
+            source.join("veecut.toml"),
+            "schema = 1\n[sound]\nmusic = \"sounds/bed.wav\"\n",
+        )
+        .unwrap();
+        add(&ws, source.to_str().unwrap()).unwrap();
+        let first = check(&ws, "bed").unwrap();
+        assert_eq!(first.id, "local/bed");
+        assert_eq!(first.sections, ["music"]);
+        assert_eq!(first.digest.len(), 64);
+        assert_eq!(check(&ws, "bed").unwrap().digest, first.digest);
+
+        let installed = ws.skill_dirs()[0].join("bed");
+        fs::write(installed.join("sounds/bed.wav"), b"other").unwrap();
+        let sound_changed = check(&ws, "bed").unwrap().digest;
+        assert_ne!(
+            sound_changed, first.digest,
+            "a changed sound keeps its digest"
+        );
+        fs::write(
+            installed.join("veecut.toml"),
+            "schema = 1\n[sound]\nmusic = \"sounds/bed.wav\"\nmusic_db = -20.0\n",
+        )
+        .unwrap();
+        assert_ne!(
+            check(&ws, "bed").unwrap().digest,
+            sound_changed,
+            "a changed manifest keeps its digest"
         );
     }
 }

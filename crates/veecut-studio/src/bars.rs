@@ -281,6 +281,152 @@ impl Studio {
             self.open_export();
         }
         self.error_banner(ui);
+        self.missing_banner(ui);
+    }
+
+    /// Names the media files the open project cannot find, with Look in a folder.
+    fn missing_banner(&mut self, ui: &mut egui::Ui) {
+        use veecut_engine::workspace::relink;
+        let Some(doc) = &self.document else {
+            return;
+        };
+        let key = (doc.dir().to_path_buf(), doc.revision);
+        if self.missing.as_ref().map(|(k, _)| k) != Some(&key) {
+            let names = relink::missing(&doc.project, doc.dir())
+                .into_iter()
+                .map(|asset| {
+                    let name = asset
+                        .path
+                        .file_name()
+                        .unwrap_or(asset.path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned();
+                    (asset.id.clone(), name)
+                })
+                .collect();
+            self.missing = Some((key, names));
+        }
+        let missing = &self.missing.as_ref().expect("filled above").1;
+        if missing.is_empty() {
+            return;
+        }
+        let one = match missing.as_slice() {
+            [(id, _)] => Some(id.clone()),
+            _ => None,
+        };
+        let message = match missing.as_slice() {
+            [(_, name)] => format!(
+                "{name} is not where this project expects it. Clips that use it show nothing until it is found."
+            ),
+            many => format!(
+                "{} media files are not where this project expects them: {}. Clips that use them show nothing until they are found.",
+                many.len(),
+                many.iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        let (mut look, mut choose) = (false, false);
+        egui::Panel::bottom("missing_media")
+            .frame(
+                panel_frame(ui)
+                    .fill(theme::BG_RAISED)
+                    .inner_margin(egui::Margin::symmetric(theme::PANEL_MARGIN, 8)),
+            )
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(message).color(theme::WARN)).wrap());
+                ui.horizontal(|ui| {
+                    look = ui
+                        .button("Look in a folder...")
+                        .on_hover_text("VeeCut looks for files with the same name in that folder and the folders inside it.")
+                        .clicked();
+                    if one.is_some() {
+                        choose = ui
+                            .button("Choose the file...")
+                            .on_hover_text("Pick the file yourself, for example after renaming it.")
+                            .clicked();
+                    }
+                });
+            });
+        if look && let Some(folder) = rfd::FileDialog::new().pick_folder() {
+            self.relink_from(folder);
+        }
+        if choose
+            && let Some(id) = one
+            && let Some(file) = rfd::FileDialog::new().pick_file()
+        {
+            self.relink_file(&id, &file);
+        }
+    }
+
+    /// Points asset `id` at `file`, as one undo step, or says why the file does not fit.
+    fn relink_file(&mut self, id: &str, file: &std::path::Path) {
+        let Some(doc) = &self.document else {
+            return;
+        };
+        match self.workspace.relink_op(&doc.project, doc.dir(), id, file) {
+            Ok(op) => {
+                self.apply(vec![op]);
+                self.wave_pending.remove(id);
+                self.waveforms.remove(id);
+                self.queue_waveforms();
+                self.post_status(StatusKind::Success, "Found the file. Undo takes it back.");
+            }
+            Err(error) => self.notice(format!("{error:#}")),
+        }
+        self.missing = None;
+    }
+
+    /// Points every missing asset with exactly one usable match under `folder` at it, as one
+    /// undo step, and names what is still missing.
+    pub(super) fn relink_from(&mut self, folder: std::path::PathBuf) {
+        let Some(doc) = &self.document else {
+            return;
+        };
+        // ponytail: walks and probes on the UI thread after the click; a worker if big folders stall it.
+        let found = self
+            .workspace
+            .find_missing(&doc.project, doc.dir(), &[folder]);
+        let mut ops = Vec::new();
+        let mut problems = Vec::new();
+        let mut ids = Vec::new();
+        for entry in found {
+            match entry.found {
+                Some(file) => {
+                    match self
+                        .workspace
+                        .relink_op(&doc.project, doc.dir(), &entry.id, &file)
+                    {
+                        Ok(op) => {
+                            ops.push(op);
+                            ids.push(entry.id);
+                        }
+                        Err(error) => problems.push(format!("{error:#}")),
+                    }
+                }
+                None => problems.extend(entry.problem),
+            }
+        }
+        let relinked = ops.len();
+        if relinked > 0 {
+            self.apply(ops);
+            // Their waveforms failed while the files were missing; read them again.
+            for id in &ids {
+                self.wave_pending.remove(id);
+                self.waveforms.remove(id);
+            }
+            self.queue_waveforms();
+            let noun = if relinked == 1 { "file" } else { "files" };
+            self.post_status(
+                StatusKind::Success,
+                format!("Found {relinked} {noun}. Undo takes it back."),
+            );
+        }
+        for problem in problems {
+            self.notice(problem);
+        }
+        self.missing = None;
     }
 
     /// Small, Medium or Large text, applied at once and saved in `[studio] text_size`.

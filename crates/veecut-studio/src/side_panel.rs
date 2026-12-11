@@ -66,7 +66,7 @@ impl Studio {
                             act =
                                 guide::ui(ui, &self.guide_facts(), self.guide.exported.as_deref());
                             ui.separator();
-                            inspector::receipt(ui, &doc.project);
+                            inspector::receipt(ui, &doc.project, true);
                         } else {
                             let selected = self.selection.iter().next().map(String::as_str);
                             let changes = inspector::show(

@@ -11,7 +11,6 @@ use std::{
 use eframe::egui::{self, ComboBox, DragValue, Id, Response, Slider, TextEdit, Ui, emath::Numeric};
 use serde_json::{Map, Value, json};
 use veecut_engine::{
-    agent::format_timecode,
     graphics::{CaptionPlacement, FaceFit, Graphics, Slot},
     ops::Op,
     project::*,
@@ -108,18 +107,24 @@ pub(crate) fn show(
 ) -> Vec<Op> {
     let mut ops = Vec::new();
     ui.push_id("inspector", |ui| {
-        receipt(ui, project);
-        needs_review(ui, project, &mut ops);
         let found = selected
             .and_then(|id| project.find(id))
             .map(|(t, i)| (&project.tracks[t], &project.tracks[t].items[i]));
         match found {
+            // A selected item comes first; the draft's receipt and review notes follow, folded.
             Some((track, item)) => {
                 ui.push_id(item.id.as_str(), |ui| {
                     item_inspector(ui, project, track, item, dir, playhead, &mut ops)
                 });
+                ui.separator();
+                receipt(ui, project, false);
+                needs_review(ui, project, &mut ops);
             }
-            None => project_inspector(ui, project, &mut ops),
+            None => {
+                receipt(ui, project, true);
+                needs_review(ui, project, &mut ops);
+                project_inspector(ui, project, &mut ops);
+            }
         }
     });
     finish_form(ui, ops)
@@ -134,15 +139,16 @@ pub(crate) fn summary(project: &Project) -> impl Iterator<Item = &str> {
         .filter_map(|marker| marker.note.strip_prefix(AUTO_SUMMARY_PREFIX))
 }
 
-/// What the auto-edit did to the recording. Shown at the top of the Inspector and under the
-/// steps of the Guide tab.
-pub(crate) fn receipt(ui: &mut Ui, project: &Project) {
+/// What the auto-edit did to the recording. Shown in the Inspector (open when nothing is
+/// selected) and under the steps of the Guide tab.
+pub(crate) fn receipt(ui: &mut Ui, project: &Project, open: bool) {
     let mut lines = summary(project).peekable();
     if lines.peek().is_none() {
         return;
     }
     egui::CollapsingHeader::new(egui::RichText::new("What VeeCut did to your recording").heading())
-        .default_open(true)
+        .id_salt(("receipt", open))
+        .default_open(open)
         .show(ui, |ui| {
             for line in lines {
                 ui.label(line);
@@ -168,10 +174,23 @@ fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
     for (index, marker) in pending {
         ui.push_id(("auto_review", index), |ui| {
             ui.group(|ui| {
-                ui.label(marker.note.trim_start_matches(AUTO_REVIEW_PREFIX));
-                if ui.button("Dismiss").clicked() {
-                    ops.push(set(&format!("/markers/{index}/done"), json!(true)));
-                }
+                let note = marker.note.trim_start_matches(AUTO_REVIEW_PREFIX);
+                ui.label(note);
+                ui.horizontal(|ui| {
+                    let at = review_play_at(note);
+                    if ui
+                        .add_enabled(at.is_some(), egui::Button::new("Play this part"))
+                        .on_disabled_hover_text("This note has no place on this edit.")
+                        .clicked()
+                    {
+                        if let Some(at) = at {
+                            request_play(ui.ctx(), at);
+                        }
+                    }
+                    if ui.button("Dismiss").clicked() {
+                        ops.push(set(&format!("/markers/{index}/done"), json!(true)));
+                    }
+                });
             });
         });
     }
@@ -203,25 +222,29 @@ pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
         with_typography(project, dir, |typefaces| {
             ui.label("Font");
             ch |= font_menu(ui, &mut s.font, &typefaces.families);
-            ch |= size_slider(
+            ch |= caption_position(ui, project, &mut s.position, &mut typefaces.graphics);
+        });
+        ch |= color(ui, "Text color", &mut s.color);
+        ch |= color(ui, "Highlight color", &mut s.highlight);
+        ch |= ui.checkbox(&mut s.shadow, "Shadow").changed();
+        ch |= ui.checkbox(&mut s.uppercase, "Uppercase").changed();
+        ch |= ui
+            .checkbox(&mut s.ink_on_light, "Dark text on light pictures")
+            .changed();
+        ch |= section(ui, "Advanced", false, |ui| {
+            let mut ch = size_slider(
                 ui,
                 "Size",
                 &mut s.size,
                 0.01..=0.2,
                 project.canvas.height as f32,
             );
-            ch |= caption_position(ui, project, &mut s.position, &mut typefaces.graphics);
+            ch |= slider(ui, "Custom position", &mut s.position, 0.0..=1.0);
+            ch |= slider(ui, "Outline", &mut s.stroke, 0.0..=0.5);
+            ch |= drag(ui, "Words per page", &mut s.max_words, 1..=12, 0.1, "");
+            ch |= drag(ui, "Line length", &mut s.max_chars, 6..=60, 0.2, "");
+            ch
         });
-        ch |= color(ui, "Text color", &mut s.color);
-        ch |= color(ui, "Highlight color", &mut s.highlight);
-        ch |= slider(ui, "Outline", &mut s.stroke, 0.0..=0.5);
-        ch |= ui.checkbox(&mut s.shadow, "Shadow").changed();
-        ch |= ui.checkbox(&mut s.uppercase, "Uppercase").changed();
-        ch |= ui
-            .checkbox(&mut s.ink_on_light, "Dark text on light pictures")
-            .changed();
-        ch |= drag(ui, "Words per page", &mut s.max_words, 1..=12, 0.1, "");
-        ch |= drag(ui, "Line length", &mut s.max_chars, 6..=60, 0.2, "");
         if ch {
             ops.push(set("/captions", json!(s)));
         }
@@ -298,22 +321,19 @@ fn caption_position(ui: &mut Ui, project: &Project, y: &mut f32, graphics: &mut 
         &project.captions,
         graphics.caption_placements_iter(project),
     );
-    let mut changed = ui
-        .horizontal_wrapped(|ui| {
-            let mut changed = false;
-            for spot in [Spot::Upper, Spot::Middle, Spot::Lower] {
-                let target = Placement::Named(spot).fraction();
-                let selected = (*y - target).abs() < 0.001;
-                if ui.selectable_label(selected, spot_label(spot)).clicked() && !selected {
-                    *y = target;
-                    changed = true;
-                }
+    ui.horizontal_wrapped(|ui| {
+        let mut changed = false;
+        for spot in [Spot::Upper, Spot::Middle, Spot::Lower] {
+            let target = Placement::Named(spot).fraction();
+            let selected = (*y - target).abs() < 0.001;
+            if ui.selectable_label(selected, spot_label(spot)).clicked() && !selected {
+                *y = target;
+                changed = true;
             }
-            changed
-        })
-        .inner;
-    changed |= slider(ui, "Custom", y, 0.0..=1.0);
-    changed
+        }
+        changed
+    })
+    .inner
 }
 
 /// Color adjustments under Styles.
@@ -357,36 +377,45 @@ pub(crate) fn audio(ui: &mut Ui, project: &Project) -> Vec<Op> {
     ui.push_id("inspector_audio", |ui| {
         ui.heading("Audio mix");
         let mut mix = project.audio.clone();
-        let mut ch = drag(
-            ui,
-            "Loudness target",
-            &mut mix.target_lufs,
-            -30.0..=-6.0,
-            0.1,
-            " LUFS",
-        );
-        ch |= drag(
-            ui,
-            "True-peak ceiling",
-            &mut mix.true_peak_db,
-            -9.0..=0.0,
-            0.05,
-            " dBTP",
-        );
-        ch |= drag(
-            ui,
-            "Lower music under voice by",
-            &mut mix.duck_db,
-            0.0..=30.0,
-            0.1,
-            " dB",
-        );
-        ch |= ui
-            .checkbox(
-                &mut mix.voice_cleanup,
-                "Clean up voice (high-pass, noise reduction)",
-            )
+        let mut ch = ui
+            .checkbox(&mut mix.voice_cleanup, "Clean up voice")
+            .on_hover_text("Cuts rumble and hiss.")
             .changed();
+        let mut lower = mix.duck_db > 0.0;
+        if ui
+            .checkbox(&mut lower, "Lower music under speech")
+            .changed()
+        {
+            mix.duck_db = if lower { 12.0 } else { 0.0 };
+            ch = true;
+        }
+        ch |= section(ui, "Advanced", false, |ui| {
+            let mut ch = drag(
+                ui,
+                "Loudness target",
+                &mut mix.target_lufs,
+                -30.0..=-6.0,
+                0.1,
+                " LUFS",
+            );
+            ch |= drag(
+                ui,
+                "True-peak ceiling",
+                &mut mix.true_peak_db,
+                -9.0..=0.0,
+                0.05,
+                " dBTP",
+            );
+            ch |= drag(
+                ui,
+                "How much to lower music",
+                &mut mix.duck_db,
+                0.0..=30.0,
+                0.1,
+                " dB",
+            );
+            ch
+        });
         if ch {
             ops.push(set("/audio", json!(mix)));
         }
@@ -412,6 +441,7 @@ fn project_inspector(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
         ops.push(set("/name", json!(name)));
     }
 
+    ui.weak("Names this edit. It does not re-cut the video.");
     let mut kind = project.kind;
     if pick(
         ui,
@@ -426,7 +456,7 @@ fn project_inspector(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
 
     ui.add_space(8.0);
     ui.separator();
-    ui.strong("Canvas");
+    ui.strong("Shape");
     let mut canvas = project.canvas.clone();
     let mut ch = false;
     ui.horizontal_wrapped(|ui| {
@@ -442,16 +472,20 @@ fn project_inspector(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
             }
         }
     });
-    if drag(ui, "Width", &mut canvas.width, 16..=8192, 2.0, " px") {
-        canvas.width &= !1;
-        ch = true;
-    }
-    if drag(ui, "Height", &mut canvas.height, 16..=8192, 2.0, " px") {
-        canvas.height &= !1;
-        ch = true;
-    }
-    ch |= drag(ui, "Frame rate", &mut canvas.fps, 1.0..=120.0, 0.1, " fps");
     ch |= color(ui, "Background", &mut canvas.background);
+    ch |= section(ui, "Advanced", false, |ui| {
+        let mut ch = false;
+        if drag(ui, "Width", &mut canvas.width, 16..=8192, 2.0, " px") {
+            canvas.width &= !1;
+            ch = true;
+        }
+        if drag(ui, "Height", &mut canvas.height, 16..=8192, 2.0, " px") {
+            canvas.height &= !1;
+            ch = true;
+        }
+        ch |= drag(ui, "Frame rate", &mut canvas.fps, 1.0..=120.0, 0.1, " fps");
+        ch
+    });
     if ch {
         ops.push(set("/canvas", json!(canvas)));
     }
@@ -485,8 +519,8 @@ fn item_inspector(
     ui.weak(format!(
         "{}: {} to {}",
         track.name,
-        format_timecode(item.start, fps),
-        format_timecode(item.end(), fps)
+        crate::timeline::format_clock(item.start),
+        crate::timeline::format_clock(item.end())
     ));
     let mut edited = item.clone();
     let mut changed = match &mut edited.body {
@@ -603,7 +637,7 @@ fn motion_fields(
         for index in 0..len {
             let mut key = motion.keys[index];
             let previous = key;
-            let title = format_timecode(item.start + key_time(&key, item.duration), fps);
+            let title = crate::timeline::format_clock(item.start + key_time(&key, item.duration));
             ui.push_id(index, |ui| {
                 let mut header = egui::CollapsingHeader::new(title)
                     .id_salt("motion-key")
@@ -904,14 +938,15 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
     let sound = asset
         .is_some_and(|a| a.kind == AssetKind::Audio || (a.kind == AssetKind::Video && a.has_audio));
     let mut ch = false;
+    if visual {
+        ui.label("How the picture fills the frame.");
+        ch |= pick(ui, "fit", "Fit", &mut c.fit, Fit::ALL, Fit::label);
+    }
     if asset.is_some_and(|a| a.kind != AssetKind::Image) {
-        let fps = asset
-            .filter(|a| a.fps > 0.0)
-            .map_or(project.canvas.fps, |a| a.fps);
         ui.weak(format!(
             "Source: {} to {}",
-            format_timecode(c.src_in, fps),
-            format_timecode(c.src_out(dur), fps),
+            crate::timeline::format_clock(c.src_in),
+            crate::timeline::format_clock(c.src_out(dur)),
         ));
         ch |= section(ui, "Timing", true, |ui| {
             let mut ch = drag(ui, "Source start", &mut c.src_in, 0.0..=src_max, 0.02, " s");
@@ -939,7 +974,6 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
     let height = project.canvas.height as f32;
     ch |= section(ui, "Picture", true, |ui| {
         let mut ch = slider(ui, "Opacity", &mut c.opacity, 0.0..=1.0);
-        ch |= pick(ui, "fit", "Fit", &mut c.fit, Fit::ALL, Fit::label);
         ch |= optional(ui, "Subject focus", &mut c.focus, Point::CENTER, point);
         ch
     });
@@ -1205,23 +1239,141 @@ fn text_fields(ui: &mut Ui, t: &mut Text, families: &[String], height: f32) -> b
     ch
 }
 
-fn caption_fields(ui: &mut Ui, dur: f64, c: &mut Caption) -> bool {
-    ui.weak("Times are relative to the start of this caption.");
-    let mut ch = false;
-    for (i, w) in c.words.iter_mut().enumerate() {
-        ui.push_id(i, |ui| {
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{}.", i + 1));
-                ch |= draft_widget(ui, &mut w.text, |ui, text| {
-                    ui.add(TextEdit::singleline(text).desired_width(90.0))
-                });
-                ch |= ui.checkbox(&mut w.emphasis, "Emphasis").changed();
-            });
-            ch |= drag(ui, "Start", &mut w.start, 0.0..=dur, 0.01, " s");
-            ch |= drag(ui, "End", &mut w.end, 0.0..=dur, 0.01, " s");
+pub(crate) fn request_play(ctx: &egui::Context, at: f64) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("play-this-part"), at));
+}
+
+pub(crate) fn take_play(ctx: &egui::Context) -> Option<f64> {
+    ctx.data_mut(|data| data.remove_temp(egui::Id::unique("play-this-part")))
+}
+
+fn caption_line(words: &[Word]) -> String {
+    words
+        .iter()
+        .map(|word| word.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn apply_caption_line(words: &mut Vec<Word>, line: &str, duration: f64) {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    if parts.is_empty() {
+        return;
+    }
+    if parts.len() == words.len() {
+        for (word, text) in words.iter_mut().zip(parts) {
+            word.text = text.to_string();
+        }
+        return;
+    }
+    let step = (duration / parts.len() as f64).max(0.01);
+    let old = std::mem::take(words);
+    for (i, text) in parts.iter().enumerate() {
+        let emphasis = old.iter().any(|word| word.text == *text && word.emphasis);
+        let start = i as f64 * step;
+        words.push(Word {
+            text: (*text).to_string(),
+            start,
+            end: (start + step).min(duration.max(start + 0.01)),
+            emphasis,
         });
     }
+}
+
+fn review_play_at(note: &str) -> Option<f64> {
+    let note = note.to_ascii_lowercase();
+    let bytes = note.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let end = end_of_number(&note, i);
+            if looks_like_time(&note, i) && !is_source_time(&note[i..]) {
+                if let Ok(at) = note[i..end].parse::<f64>() {
+                    if at.is_finite() {
+                        return Some(at);
+                    }
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn end_of_number(text: &str, start: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = start;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        let frac = i + 1;
+        if frac < bytes.len() && bytes[frac].is_ascii_digit() {
+            i = frac + 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+    }
+    i
+}
+
+fn looks_like_time(note: &str, start: usize) -> bool {
+    let before = note[..start].trim_end();
+    let after = note[end_of_number(note, start)..].trim_start();
+    (before.ends_with("timeline") || before.ends_with("at"))
+        && (after.starts_with('s') || after.starts_with('-'))
+}
+
+fn is_source_time(from_number: &str) -> bool {
+    let rest = skip_number(from_number).trim_start();
+    let rest = if let Some(rest) = rest.strip_prefix('-') {
+        skip_number(rest.trim_start())
+    } else {
+        rest
+    };
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix('s').unwrap_or(rest);
+    rest.trim_start().starts_with("of the source")
+}
+
+fn skip_number(text: &str) -> &str {
+    &text[end_of_number(text, 0)..]
+}
+fn caption_fields(ui: &mut Ui, dur: f64, c: &mut Caption) -> bool {
+    ui.label("Caption");
+    let mut line = caption_line(&c.words);
+    let mut ch = draft_widget(ui, &mut line, |ui, line| {
+        ui.add(
+            TextEdit::singleline(line)
+                .desired_width(f32::INFINITY)
+                .hint_text("The words in this caption"),
+        )
+    });
+    if ch {
+        apply_caption_line(&mut c.words, &line, dur);
+    }
+    ch |= section(ui, "Word timing", false, |ui| {
+        ui.weak("Times are relative to the start of this caption.");
+        let mut ch = false;
+        for (i, w) in c.words.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{}.", i + 1));
+                    ch |= draft_widget(ui, &mut w.text, |ui, text| {
+                        ui.add(TextEdit::singleline(text).desired_width(90.0))
+                    });
+                    ch |= ui.checkbox(&mut w.emphasis, "Emphasis").changed();
+                });
+                ch |= drag(ui, "Start", &mut w.start, 0.0..=dur, 0.01, " s");
+                ch |= drag(ui, "End", &mut w.end, 0.0..=dur, 0.01, " s");
+            });
+        }
+        ch
+    });
     ch
 }
 
@@ -1886,5 +2038,61 @@ mod tests {
         ops::apply(&mut p, &patch_op(&before, &new).unwrap()).unwrap();
         assert_eq!(p.tracks[2].items[0], new);
         assert!(patch_op(&new, &new).is_none());
+    }
+
+    fn word(text: &str, start: f64, end: f64, emphasis: bool) -> Word {
+        Word {
+            text: text.into(),
+            start,
+            end,
+            emphasis,
+        }
+    }
+
+    #[test]
+    fn caption_line_keeps_timings_when_the_word_count_stays() {
+        let mut words = vec![word("Helo", 0.0, 0.4, false), word("world", 0.4, 0.9, true)];
+        apply_caption_line(&mut words, "Hello world", 0.9);
+        assert_eq!(words[0].text, "Hello");
+        assert_eq!(
+            (words[0].start, words[0].end, words[0].emphasis),
+            (0.0, 0.4, false)
+        );
+        assert_eq!(words[1].text, "world");
+        assert!(words[1].emphasis);
+        apply_caption_line(&mut words, "   ", 0.9);
+        assert_eq!(words.len(), 2);
+    }
+
+    #[test]
+    fn caption_line_spreads_new_words_across_the_caption() {
+        let mut words = vec![word("Hello", 0.0, 1.0, true)];
+        apply_caption_line(&mut words, "Hello there", 1.0);
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0].text, "Hello");
+        assert!(words[0].emphasis);
+        assert_eq!(words[1].text, "there");
+        assert!(!words[1].emphasis);
+        assert!((words[1].start - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn review_play_uses_timeline_time_not_source_time() {
+        assert_eq!(
+            review_play_at("Caption hidden at 2.00-2.50 s. Zoom out."),
+            Some(2.0)
+        );
+        assert_eq!(
+            review_play_at("The face was not found, first at timeline 4.2 s."),
+            Some(4.2)
+        );
+        assert_eq!(
+            review_play_at("Possible repeat kept at 1.20-2.30s of the source: \"hi\"."),
+            None
+        );
+        assert_eq!(
+            review_play_at("Automatic hook: \"Hi\". Check that it works as the opener."),
+            None
+        );
     }
 }

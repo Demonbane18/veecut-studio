@@ -1377,8 +1377,12 @@ pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>>;   // fol
 /// SKILL.md plus the given look or a commented schema 2 template, written to both roots.
 /// Refuses existing, unsafe or built-in names.
 pub fn new_skill(ws: &Workspace, name: &str, description: &str, look: Option<LookPack>) -> Result<PathBuf>;
-/// Includes name, kinds, fonts, script/licence notes, manifest, slots, derived capabilities
-/// and a compatibility error if the manifest requires a newer VeeCut.
+/// Includes name, registry `id` (`builtin/NAME`, `OWNER/REPO/NAME` from the catalog, else
+/// `local/NAME`), `digest` (SHA-256 of the installed folder, so a manifest, font or sound change
+/// shows), declared `sections` (`canvas`, `look`, `captions`, `text`, `clips`, `transitions`,
+/// `overlays`, `music`, `sfx`, from `LookPack::sections`), kinds, fonts, script/licence notes,
+/// manifest, slots, derived capabilities and a compatibility error if the manifest requires a
+/// newer VeeCut. These are read-only; nothing in a project records them yet.
 pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport>;
 ```
 

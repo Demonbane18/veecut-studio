@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::config;
 use crate::footage::{self, MediaKind};
@@ -28,6 +29,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 const LEDGER: &str = "higgsfield-spend.jsonl";
 const JOBS: &str = "higgsfield-jobs.json";
+const RECOVERY_CHANGED: &str = "The pending Higgsfield creation changed or was resolved; run `veecut generate jobs --reconcile` again for a fresh confirmation.";
 const LICENSE: &str = "Made with Higgsfield under your plan";
 pub const IMAGE_MODEL: &str = "gpt_image_2_6";
 pub const VIDEO_MODEL: &str = "seedance_2_5";
@@ -915,6 +917,8 @@ fn read_spend(home: &Path) -> Result<f64> {
 
 #[derive(Serialize, Deserialize)]
 struct PendingCreation {
+    #[serde(default)]
+    creation_id: String,
     workspace: PathBuf,
     job: Job,
     credits: f64,
@@ -931,6 +935,29 @@ pub struct RecoveryCandidate {
     pub created_at: String,
     pub status: String,
     pub inputs_match: bool,
+}
+
+/// The exact creation reviewed before the person is asked to choose a result.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RecoveryReview {
+    pub creation_id: String,
+    pub candidates: Vec<RecoveryCandidate>,
+    pub list_error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RecoveryConfirmation<'a> {
+    pub creation_id: &'a str,
+    pub choice: &'a str,
+}
+
+/// Fingerprints the initial record once. Returned job IDs do not change this identity.
+fn assign_creation_identity(pending: &mut PendingCreation) -> Result<bool> {
+    if !pending.creation_id.is_empty() {
+        return Ok(false);
+    }
+    pending.creation_id = format!("{:x}", Sha256::digest(serde_json::to_vec(pending)?));
+    Ok(true)
 }
 
 fn pending_creation(home: &Path) -> Result<Option<PendingCreation>> {
@@ -1011,12 +1038,33 @@ fn candidates(hf: &Higgsfield, pending: &PendingCreation) -> Result<Vec<Recovery
     Ok(found)
 }
 
-/// Candidate IDs only; prompts and account fields are never echoed by recovery.
-pub fn recovery_candidates(hf: &Higgsfield) -> Result<Vec<RecoveryCandidate>> {
-    match pending_creation(&config::home())? {
-        Some(pending) => candidates(hf, &pending),
-        None => Ok(Vec::new()),
+/// Captures the record identity and candidates together under the spend lock.
+/// A failed list still returns the identity, so a human can confirm a directly checked job ID.
+pub fn recovery_candidates(hf: &Higgsfield) -> Result<Option<RecoveryReview>> {
+    let home = config::home();
+    if !has_pending_creation() {
+        return Ok(None);
     }
+    let _lock = fsutil::lock(&home.join("higgsfield-spend.lock"))?
+        .context("Higgsfield spend control requires file locking on this filesystem")?;
+    let Some(mut pending) = pending_creation(&home)? else {
+        return Ok(None);
+    };
+    if assign_creation_identity(&mut pending)? {
+        fsutil::write_atomic(
+            &home.join("higgsfield-create.json"),
+            &serde_json::to_vec_pretty(&pending)?,
+        )?;
+    }
+    let (candidates, list_error) = match candidates(hf, &pending) {
+        Ok(rows) => (rows, None),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    };
+    Ok(Some(RecoveryReview {
+        creation_id: pending.creation_id,
+        candidates,
+        list_error,
+    }))
 }
 
 fn persist_created(home: &Path, pending: &PendingCreation, ids: &[String]) -> Result<()> {
@@ -1060,9 +1108,24 @@ fn persist_created(home: &Path, pending: &PendingCreation, ids: &[String]) -> Re
     Ok(())
 }
 
-fn reconcile_locked(home: &Path, hf: &Higgsfield, choice: Option<&str>) -> Result<Vec<String>> {
+fn reconcile_locked(
+    home: &Path,
+    hf: &Higgsfield,
+    confirmation: Option<RecoveryConfirmation<'_>>,
+) -> Result<Vec<String>> {
     let Some(mut pending) = pending_creation(home)? else {
+        ensure!(confirmation.is_none(), "{RECOVERY_CHANGED}");
         return Ok(Vec::new());
+    };
+    assign_creation_identity(&mut pending)?;
+    let choice = if let Some(confirmation) = confirmation {
+        ensure!(
+            confirmation.creation_id == pending.creation_id,
+            "{RECOVERY_CHANGED}"
+        );
+        Some(confirmation.choice)
+    } else {
+        None
     };
     if choice == Some("none") {
         ensure!(
@@ -1113,15 +1176,19 @@ fn reconcile_locked(home: &Path, hf: &Higgsfield, choice: Option<&str>) -> Resul
     Ok(ids)
 }
 
-/// Recovers once under the spend lock. Explicit choices are for the human CLI recovery flow.
-pub fn reconcile(hf: &Higgsfield, choice: Option<&str>) -> Result<Vec<String>> {
+/// Recovers under the spend lock. Human confirmation is valid only for the reviewed creation.
+pub fn reconcile(
+    hf: &Higgsfield,
+    confirmation: Option<RecoveryConfirmation<'_>>,
+) -> Result<Vec<String>> {
     let home = config::home();
     if !has_pending_creation() {
+        ensure!(confirmation.is_none(), "{RECOVERY_CHANGED}");
         return Ok(Vec::new());
     }
     let _lock = fsutil::lock(&home.join("higgsfield-spend.lock"))?
         .context("Higgsfield spend control requires file locking on this filesystem")?;
-    reconcile_locked(&home, hf, choice)
+    reconcile_locked(&home, hf, confirmation)
 }
 
 /// An unreadable ledger is treated as fully spent, never as zero credits.
@@ -1260,6 +1327,7 @@ pub fn generate(
     // Do not cancel creation after sending it: first recover and persist the server's job id.
     let uncertain = home.join("higgsfield-create.json");
     let mut pending = PendingCreation {
+        creation_id: String::new(),
         workspace: ws.root.clone(),
         job: job.clone(),
         credits: quote,
@@ -1268,6 +1336,7 @@ pub fn generate(
         display_name: info.display_name,
         job_ids: Vec::new(),
     };
+    assign_creation_identity(&mut pending)?;
     fsutil::write_atomic(&uncertain, &serde_json::to_vec_pretty(&pending)?)?;
     let output = hf.run(&argv, REQUEST_TIMEOUT, None)?
         .context("Higgsfield creation timed out; run `veecut generate jobs --reconcile` to recover it before generating again")?;

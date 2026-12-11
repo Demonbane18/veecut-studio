@@ -9,6 +9,8 @@ mod documentary;
 pub mod sample;
 mod speech;
 
+use std::cell::Cell;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -150,13 +152,66 @@ pub struct EditReport {
     started: Vec<PathBuf>,
 }
 
-/// Runs the recipe for `req.kind`.
+/// What [`edit_until`] returns when the progress callback asks the edit to stop.
+pub const CANCELLED: &str = "auto-edit cancelled";
+
+// ponytail: one stop flag per thread. Fine while one edit runs on a thread.
+thread_local! {
+    static STOP: Cell<bool> = const { Cell::new(false) };
+}
+
+fn stop_requested() -> bool {
+    STOP.with(Cell::get)
+}
+
+fn request_stop() {
+    STOP.with(|stop| stop.set(true));
+}
+
+fn gate() -> Result<()> {
+    if stop_requested() {
+        bail!(CANCELLED);
+    }
+    Ok(())
+}
+
+struct ClearStop;
+
+impl Drop for ClearStop {
+    fn drop(&mut self) {
+        STOP.with(|stop| stop.set(false));
+    }
+}
+
+/// Runs the recipe for `req.kind`. The progress callback cannot stop this entry; use
+/// [`edit_until`] when the caller needs Cancel.
 pub fn edit(
     ws: &Workspace,
     req: &EditRequest,
     progress: &mut dyn FnMut(&str),
     approve_pictures: &mut dyn FnMut(&PictureQuote) -> Result<f64>,
 ) -> Result<EditReport> {
+    edit_until(
+        ws,
+        req,
+        &mut |line| {
+            progress(line);
+            true
+        },
+        approve_pictures,
+    )
+}
+
+/// Like [`edit`], but `progress` returns false to stop. A stopped run deletes project folders
+/// it created and did not finish. A project already saved stays.
+pub fn edit_until(
+    ws: &Workspace,
+    req: &EditRequest,
+    progress: &mut dyn FnMut(&str) -> bool,
+    approve_pictures: &mut dyn FnMut(&PictureQuote) -> Result<f64>,
+) -> Result<EditReport> {
+    let _clear = ClearStop;
+    STOP.with(|stop| stop.set(false));
     if req.motion.is_some() && req.kind != VideoKind::Explainer {
         bail!(
             "motion is only supported for explainer edits; choose --kind explainer or omit motion"
@@ -183,18 +238,28 @@ pub fn edit(
         report: EditReport::default(),
         approve_pictures,
     };
+    let mut forward = |line: &str| {
+        let keep_going = progress(line);
+        if stop_requested() || !keep_going {
+            request_stop();
+        }
+    };
     let result = match req.kind {
         VideoKind::TalkingHeadShort | VideoKind::TalkingHeadLong | VideoKind::Tutorial => {
-            speech::talking_head(&mut job, progress)
+            speech::talking_head(&mut job, &mut forward)
         }
-        VideoKind::Podcast => speech::podcast(&mut job, progress),
-        VideoKind::Clips => speech::clips(&mut job, progress),
-        VideoKind::Explainer => speech::explainer(&mut job, progress),
+        VideoKind::Podcast => speech::podcast(&mut job, &mut forward),
+        VideoKind::Clips => speech::clips(&mut job, &mut forward),
+        VideoKind::Explainer => speech::explainer(&mut job, &mut forward),
         VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => {
-            beat::edit(&mut job, progress)
+            beat::edit(&mut job, &mut forward)
         }
-        VideoKind::Documentary => documentary::edit(&mut job, progress),
+        VideoKind::Documentary => documentary::edit(&mut job, &mut forward),
     };
+    if stop_requested() {
+        discard_unfinished(ws, &job.report);
+        bail!(CANCELLED);
+    }
     if let Err(e) = result {
         discard_unfinished(ws, &job.report);
         return Err(e);
@@ -234,6 +299,7 @@ impl Job<'_> {
         if lines.is_empty() {
             return Ok(Vec::new());
         }
+        gate()?;
         let style = self
             .req
             .picture_style
@@ -296,6 +362,7 @@ impl Job<'_> {
 
     /// Creates the project with the user's style applied and the chosen canvas.
     fn start(&mut self, name: &str, canvas: Canvas) -> Result<(PathBuf, Project)> {
+        gate()?;
         let (dir, mut project) = self
             .ws
             .create_project(name, self.req.kind, canvas.clone())?;
@@ -356,6 +423,7 @@ impl Job<'_> {
         asset_id: &str,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Transcript> {
+        gate()?;
         let path = transcript_path(dir, asset_id);
         if let Ok(t) = Transcript::load(&path)
             && t.asset == asset_id
@@ -394,7 +462,9 @@ impl Job<'_> {
             "Transcribing {}",
             file.file_name().unwrap_or_default().to_string_lossy()
         ));
+        gate()?;
         let transcript = transcribe::transcribe(&file, asset_id, &opts, progress)?;
+        gate()?;
         transcript.save(&path)?;
         Ok(transcript)
     }
@@ -406,6 +476,7 @@ impl Job<'_> {
         project: &mut Project,
         progress: &mut dyn FnMut(&str),
     ) -> Result<()> {
+        gate()?;
         aim_clips_at_faces(project);
         if let Some(name) = self.req.skill.clone() {
             let skill_dir = skill_look_dir(self.ws, &name)?;
@@ -425,6 +496,7 @@ impl Job<'_> {
         project
             .validate()
             .context("the recipe built an invalid project")?;
+        gate()?;
         self.ws.save_project(dir, project)?;
         self.report.projects.push(dir.to_path_buf());
         let length = project.duration();
@@ -479,16 +551,25 @@ impl Job<'_> {
         out: &Path,
         progress: &mut dyn FnMut(&str),
     ) -> Result<()> {
+        gate()?;
         progress(&format!("Rendering {}", out.display()));
+        gate()?;
         let opts = RenderOptions::for_canvas(&project.canvas, Quality::Draft);
         let mut last = -1.0;
         let exported = render::export(project, dir, out, &opts, &mut |p| {
+            if stop_requested() {
+                return false;
+            }
             if p.total > 0.0 && p.done - last >= p.total / 10.0 {
                 last = p.done;
                 progress(&format!("{} {:.0}%", p.stage, 100.0 * p.done / p.total));
+                if stop_requested() {
+                    return false;
+                }
             }
             true
         })?;
+        gate()?;
         match qa::check_with(out, exported.loudness) {
             Ok(report) => self
                 .report
@@ -1267,6 +1348,48 @@ mod tests {
         discard_unfinished(&ws, &job.report);
         assert!(!half.exists());
         assert!(done.exists());
+    }
+
+    #[test]
+    fn cancel_on_the_first_progress_line_leaves_no_project_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        let video = dir.path().join("talk.mp4");
+        let mut cmd = crate::media::ffmpeg_command().unwrap();
+        crate::media::run(
+            cmd.args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=64x36:r=10:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-shortest",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&video),
+        )
+        .unwrap();
+        let mut req = EditRequest::new(VideoKind::TalkingHeadShort);
+        req.sources = vec![video];
+        req.render = false;
+        req.name = Some("cancel-me".into());
+        let error = edit_until(&ws, &req, &mut |_| false, &mut |quote| Ok(quote.credits))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(CANCELLED), "{error}");
+        let left: Vec<_> = std::fs::read_dir(ws.projects())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert!(left.is_empty(), "unfinished project left behind: {left:?}");
     }
 
     #[test]

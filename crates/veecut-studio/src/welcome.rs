@@ -1,8 +1,6 @@
 //! The welcome screen, shown when no project is open: project cards, the new-edit form and the
 //! inbox. The form is the guide's first two steps: add a recording, then let VeeCut make the
 //! first cut.
-use std::sync::{Arc, atomic::AtomicBool};
-
 use std::collections::VecDeque;
 
 use anyhow::ensure;
@@ -43,7 +41,7 @@ pub(super) struct Job<T> {
     started: Instant,
     /// Set once the work has ended.
     pub(super) result: Option<Result<T, String>>,
-    cancel: Arc<AtomicBool>,
+    cancel: generate::Stop,
     /// 0..1 from the latest `NN%` progress line.
     fraction: f32,
     /// Keeps a capture preview open so the wait stays on screen.
@@ -59,26 +57,24 @@ impl<T: Send + 'static> Job<T> {
     pub(super) fn spawn(
         work: impl FnOnce(&mut dyn FnMut(&str)) -> Result<T> + Send + 'static,
     ) -> Self {
-        Self::spawn_until(move |progress| {
-            work(&mut |line| {
-                let _ = progress(line);
-            })
-        })
+        Self::spawn_cancellable(move |progress, _| work(progress))
     }
 
-    /// Like [`Job::spawn`], but the progress callback returns false once Cancel is pressed.
-    pub(super) fn spawn_until(
-        work: impl FnOnce(&mut dyn FnMut(&str) -> bool) -> Result<T> + Send + 'static,
+    /// Runs `work` with the flag Cancel sets, so it can check it between progress lines.
+    pub(super) fn spawn_cancellable(
+        work: impl FnOnce(&mut dyn FnMut(&str), &generate::Stop) -> Result<T> + Send + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancel);
+        let cancel = generate::Stop::default();
+        let flag = cancel.clone();
         thread::spawn(move || {
             let lines = tx.clone();
-            let result = work(&mut |line: &str| {
-                let _ = lines.send(Message::Line(line.to_owned()));
-                !flag.load(Ordering::Relaxed)
-            })
+            let result = work(
+                &mut |line: &str| {
+                    let _ = lines.send(Message::Line(line.to_owned()));
+                },
+                &flag,
+            )
             .map_err(|error| format!("{error:#}"));
             let _ = tx.send(Message::Done(result));
         });
@@ -104,18 +100,18 @@ impl<T: Send + 'static> Job<T> {
             lines,
             started: Instant::now(),
             result: None,
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel: generate::Stop::default(),
             fraction: line_fraction("Model download 40%").unwrap_or(0.0),
             _hold: Some(tx),
         }
     }
 
     fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.stop();
     }
 
     fn cancelling(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        self.cancel.is_stopped()
     }
 
     /// Collects new progress lines and, once the work has ended, its result.
@@ -1631,10 +1627,14 @@ impl Studio {
         let workspace = self.workspace.clone();
         self.auto_error = None;
         self.new_projects.clear();
-        self.auto = Some(Job::spawn_until(move |progress| {
-            recipes::edit_until(&workspace, &request, progress, &mut |quote| {
-                approve_pictures(accepted, quote)
-            })
+        self.auto = Some(Job::spawn_cancellable(move |progress, cancel| {
+            recipes::edit_until(
+                &workspace,
+                &request,
+                progress,
+                &mut |quote| approve_pictures(accepted, quote),
+                cancel,
+            )
         }));
     }
 
@@ -2185,7 +2185,7 @@ mod tests {
                 lines: VecDeque::new(),
                 started: Instant::now(),
                 result: None,
-                cancel: Arc::new(AtomicBool::new(false)),
+                cancel: generate::Stop::default(),
                 fraction: 0.0,
                 _hold: None,
             },

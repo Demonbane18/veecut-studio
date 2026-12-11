@@ -1499,6 +1499,7 @@ mod tests {
             style: crate::style::Style::default(),
             report: super::super::EditReport::default(),
             approve_pictures: &mut |q| Ok(q.credits),
+            cancel: Default::default(),
         };
         assert!(explainer(&mut job, &mut |_| {}).is_err());
         assert!(!dir.path().join("projects").exists());
@@ -1567,6 +1568,7 @@ mod tests {
                 style: crate::style::Style::default(),
                 report: super::super::EditReport::default(),
                 approve_pictures: &mut |q| Ok(q.credits),
+                cancel: Default::default(),
             };
             let mut p = Project::new("t", req.kind, Canvas::vertical());
             add_hook(&mut job, &mut p, &t, None).unwrap();
@@ -1587,6 +1589,7 @@ mod tests {
             style: crate::style::Style::default(),
             report: super::super::EditReport::default(),
             approve_pictures: &mut |q| Ok(q.credits),
+            cancel: Default::default(),
         };
         let mut p = Project::new("t", req.kind, Canvas::vertical());
         add_hook(&mut job, &mut p, &transcript("Nothing fits"), None).unwrap();
@@ -1724,6 +1727,7 @@ mod tests {
             style: crate::style::Style::default(),
             report: super::super::EditReport::default(),
             approve_pictures: &mut |q| Ok(q.credits),
+            cancel: Default::default(),
         };
         let mut p = speech_project();
         add_hook(&mut job, &mut p, &transcript("Kumusta ka."), None).unwrap();
@@ -1747,6 +1751,7 @@ mod tests {
             style: crate::style::Style::default(),
             report: super::super::EditReport::default(),
             approve_pictures: &mut |q| Ok(q.credits),
+            cancel: Default::default(),
         };
         note_reviews(
             &mut job,
@@ -1903,6 +1908,7 @@ mod tests {
                     style: crate::style::Style::default(),
                     report: super::super::EditReport::default(),
                     approve_pictures: &mut |q| Ok(q.credits),
+                    cancel: Default::default(),
                 };
                 let result = match kind {
                     VideoKind::Podcast => podcast(&mut job, &mut |_| {}),

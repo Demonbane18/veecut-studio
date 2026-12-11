@@ -477,14 +477,17 @@ impl Workspace {
     pub fn inbox(&self) -> PathBuf; pub fn outbox(&self) -> PathBuf; pub fn projects(&self) -> PathBuf;
     pub fn create_project(&self, name: &str, kind: VideoKind, canvas: Canvas) -> Result<(PathBuf, Project)>;
     // A new folder in projects/ named `name` (default "<name> copy") with the project file and its
-    // other files; no .history, .cache, notes or lock. Asset paths that leave the project folder
-    // are rewritten for the new folder; a project this build may not save is copied byte for byte.
+    // other files, hidden media folders included; .history, .cache, .veecut, the lock and preview
+    // work files stay behind. Asset paths that leave the project folder are rewritten; a project
+    // this build may not save is copied byte for byte. A folder that holds projects/ is refused.
     pub fn copy_project(&self, dir: &Path, name: &str) -> Result<PathBuf>;
     pub fn add_asset(&self, project: &mut Project, project_dir: &Path, file: &Path, role: AssetRole) -> Result<String>;
     // workspace/relink.rs: relink::missing(project, dir) lists assets whose file is gone.
-    // find_missing searches folders by file name (depth 6, hidden folders and node_modules
-    // skipped, 50,000 entries at most) and probes each match: exactly one usable file is
-    // `found`, otherwise `problem` says none, several or why the match does not fit.
+    // find_missing searches folders by the recorded file name (split on `/` and `\`, so a
+    // Windows-saved path works on macOS; case-insensitive on Windows and macOS; depth 6, hidden
+    // folders and node_modules skipped, 50,000 entries at most), dedupes matches by canonical
+    // path, and probes each: exactly one usable file is `found`, otherwise `problem` says none,
+    // several or why the match does not fit.
     pub fn find_missing(&self, project: &Project, project_dir: &Path, folders: &[PathBuf]) -> Vec<Relink>;
     // Op::Set of /assets/N with the new path (stored like add_asset) and refreshed probe fields;
     // the id, role and project.sources provenance stay. Refuses another kind or a file more
@@ -822,10 +825,13 @@ pub struct EditRequest { pub kind: VideoKind, pub sources: Vec<PathBuf>, pub bro
                          pub skill: Option<String> /* installed look to apply */ }
 pub fn edit(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str),
             approve_pictures: &mut dyn FnMut(&generate::PictureQuote) -> Result<f64>) -> Result<EditReport>;
-pub fn edit_until(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str) -> bool,
-                  approve_pictures: &mut dyn FnMut(&generate::PictureQuote) -> Result<f64>) -> Result<EditReport>;
-// edit_until: progress returns false to stop. Unfinished project folders the run created are deleted.
-// A project already saved stays. The error is recipes::CANCELLED ("auto-edit cancelled").
+pub fn edit_until(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str),
+                  approve_pictures: &mut dyn FnMut(&generate::PictureQuote) -> Result<f64>,
+                  cancel: &generate::Stop) -> Result<EditReport>;
+// edit_until: `cancel` (set from any thread) is read at every step and before saving, and a
+// picture batch (generate::pictures_for_lines_until) checks it before each price check, the
+// approval and every new paid job. Unfinished project folders the run created are deleted;
+// a project already saved stays. The error is recipes::CANCELLED ("auto-edit cancelled").
 pub fn check(path: &Path) -> Result<QaReport>; // qa.rs: duration, size, fps, loudness, true peak, black frames, problems
 pub struct Loudness { pub integrated_lufs: Option<f32>, pub true_peak_db: Option<f32> }
 pub fn loudness(path: &Path) -> Result<Loudness>;                               // the audio alone, without decoding the picture
@@ -1162,7 +1168,7 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   chosen file and says to press Auto-edit. Choosing a style never changes the kind. The first-run
   skills button is Manage skills.
 - **Auto-edit.** Shows a progress bar from the latest `NN%` line, the last six lines, elapsed
-  time, and Cancel. Cancel tells `edit_until` to stop; the chosen file stays so Auto-edit can
+  time, and Cancel. Cancel sets the `generate::Stop` that `edit_until` reads; the chosen file stays so Auto-edit can
   be pressed again. A stopped run deletes project folders it created and did not finish.
   Its summary and review
   lines are stored in the draft as unpinned markers (`Auto-edit summary: `, `Auto-edit

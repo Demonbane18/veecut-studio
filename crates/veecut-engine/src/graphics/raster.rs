@@ -474,7 +474,7 @@ pub(super) fn render_layout(
         for glyph in run.glyphs {
             let physical = glyph.physical((padding, run.line_y + padding), 1.0);
             let span = &spec.spans[glyph.metadata];
-            let color = if spec.ink && span.color == Color::WHITE {
+            let color = if spec.ink && near_white(span.color) {
                 Color::rgb(17, 17, 17)
             } else {
                 span.color
@@ -577,6 +577,12 @@ pub(super) fn blurred(image: &Pixmap, sigma: f32) -> Option<Pixmap> {
         blurred.into_raw(),
         tiny_skia::IntSize::from_wh(image.width(), image.height())?,
     )
+}
+
+/// White, or an off-white such as Editorial's `#EDEBE6`: the colours `ink_on_light` turns dark,
+/// since either would be unreadable on a light picture. Other colours are the author's choice.
+pub(super) fn near_white(color: Color) -> bool {
+    color.r >= 224 && color.g >= 224 && color.b >= 224
 }
 
 #[cfg(test)]

@@ -400,6 +400,10 @@ pub enum SkillsCommand {
         /// List trigger times without changing the project.
         #[arg(long)]
         dry_run: bool,
+        /// Take only this part of the look. `captions`: the caption settings and the fonts they
+        /// need; nothing else in the project changes.
+        #[arg(long, value_parser = ["captions"])]
+        only: Option<String>,
         #[command(flatten)]
         project: ProjectArg,
     },
@@ -464,6 +468,9 @@ pub struct SkillsApplyArgs {
     /// List trigger times without changing the project.
     #[serde(default)]
     pub dry_run: bool,
+    /// Take only this part of the look: `captions` (caption settings and the fonts they need).
+    #[serde(default)]
+    pub only: Option<String>,
     #[serde(flatten)]
     pub project: ProjectArg,
 }
@@ -1482,6 +1489,7 @@ impl Ctx {
             vars,
             slots,
             dry_run,
+            only,
             project,
         } = args;
         let skill = self.installed_skill(&name)?;
@@ -1537,6 +1545,29 @@ impl Ctx {
                 }
             }
         }
+        if let Some(part) = only.as_deref() {
+            if part != "captions" {
+                bail!("only takes captions, not {part:?}");
+            }
+            let list = look::caption_plan(&p, &skill.dir)?;
+            if dry_run {
+                return Ok(Out::new(
+                    format!(
+                        "Dry run for {name}'s captions: {} planned changes.",
+                        list.len()
+                    ),
+                    json!({ "only": "captions", "ops": list.len() }),
+                ));
+            }
+            let changes = list.len();
+            self.save_look_ops(&dir, &p, &list)?;
+            return Ok(Out::new(
+                format!(
+                    "Used {name}'s captions ({changes} changes); nothing else changed. `veecut undo` takes it back."
+                ),
+                json!({ "applied": name, "only": "captions", "changes": changes }),
+            ));
+        }
         if dry_run {
             let report = look::plan_report(&self.ws, &p, &dir, &skill.dir, &input)?;
             let json = serde_json::to_value(&report)?;
@@ -1556,25 +1587,30 @@ impl Ctx {
         let pack = look::load(&skill.dir)?;
         let list = look::ops_for_with_input(&self.ws, &p, &dir, &skill.dir, &pack, &input)?;
         let changes = list.len();
-        ops::apply_all(&mut p.clone(), &list)?;
-        self.ws
-            .edit_project(&dir, |current| {
-                let before = current.sources.clone();
-                let files = if before.is_empty() {
-                    Vec::new()
-                } else {
-                    asset_files(&dir, current)?
-                };
-                apply_computed_ops(&dir, &p, current, &list)?;
-                check_rights(&dir, &before, &files, &[], current)
-            })
-            .map_err(project_error)?;
+        self.save_look_ops(&dir, &p, &list)?;
         Ok(Out::new(
             format!(
                 "Applied look {name} ({changes} changes). `veecut undo` takes it back; `veecut frame` checks a still."
             ),
             json!({ "applied": name, "changes": changes }),
         ))
+    }
+
+    /// Saves a planned look as one undo step, refusing it if it breaks a rights check.
+    fn save_look_ops(&self, dir: &Path, base: &Project, list: &[Op]) -> Result<()> {
+        ops::apply_all(&mut base.clone(), list)?;
+        self.ws
+            .edit_project(dir, |current| {
+                let before = current.sources.clone();
+                let files = if before.is_empty() {
+                    Vec::new()
+                } else {
+                    asset_files(dir, current)?
+                };
+                apply_computed_ops(dir, base, current, list)?;
+                check_rights(dir, &before, &files, &[], current)
+            })
+            .map_err(project_error)
     }
 
     /// Scaffolds an own skill, blank or from the project's current look.
@@ -2620,6 +2656,7 @@ pub fn skills(
             set,
             slot,
             dry_run,
+            only,
             project,
         } => {
             let mut slots: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -2632,6 +2669,7 @@ pub fn skills(
                     vars: set.into_iter().collect(),
                     slots,
                     dry_run,
+                    only,
                     project,
                 },
                 false,
@@ -3901,6 +3939,7 @@ fill = "#FFFFEE"
                 set: Vec::new(),
                 slot: Vec::new(),
                 dry_run: false,
+                only: None,
             }),
             &mut |_| {},
         )

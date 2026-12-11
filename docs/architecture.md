@@ -1135,16 +1135,21 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   button with the reason, before it is pressed. Choosing a style never changes the kind.
 - **Auto-edit.** Shows its last six progress lines and elapsed time. Its summary and review
   lines are stored in the draft as unpinned markers (`Auto-edit summary: `, `Auto-edit
-  review: ` at -1) through `edit_project` before the draft opens, so they are part of the draft
-  and not an undo step. A run that makes several projects returns to the list with them marked
-  New.
+  review: ` at -1). `recipes::edit` writes them (`recipes::save_edit_receipt`, through
+  `edit_project`) on success, so drafts made by the CLI, MCP or an agent carry them too; a second
+  call skips lines already stored. They are part of the draft, not an undo step. A run that makes
+  several projects returns to the list with them marked New.
 - **Guide.** The first tab of the right panel: six steps (add a recording, first cut, watch,
-  review, ask for a change, export). `guide::done` derives each from what Studio already knows,
-  and the status bar names the current step. `[studio] guide = false` hides it.
+  review, ask for a change, export). `guide::done` derives each from what Studio already knows;
+  Review counts only after Watch. The status bar names the current step. "Hide the guide" sits
+  beside the heading and saves `[studio] guide = false`; the status bar then offers "Show guide".
 - **Agent tab.** The note field and Send are pinned to the bottom of the panel and the rest
   scrolls above. Agent, model, effort and fallback fold under one header that names the current
   choice. One line above Send says which agent takes the next note (`next_route`), and the
-  reason Send is off is visible text with Set up.
+  reason Send is off is visible text with Set up; a disabled Send is unfilled. With no notes yet,
+  three example prompts fill the field when clicked. A finished note lists what its ops changed
+  (from the before and after snapshots) with "Show before", and when "Undo this note" is gone
+  because the project changed since, it says so.
 - **Errors** stay in a banner above the status bar, in full, until dismissed.
 - **Playback.** Play starts the picture on the audio device's clock while a separate ffmpeg
   process makes a single-pass preview mix. Sound joins at the current playhead with a short

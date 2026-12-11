@@ -1676,4 +1676,62 @@ mod tests {
         let error = format!("{:#}", ws.check_output(&dangling).unwrap_err());
         assert!(error.contains(&dangling.display().to_string()), "{error}");
     }
+
+    /// Damaged project files (cut short, a value swapped for another type or an extreme number)
+    /// load with an error or as a project that validates; reading one never panics.
+    #[test]
+    fn damaged_project_files_never_panic_when_read() {
+        let mut project = Project::new("Talk", VideoKind::TalkingHeadShort, Canvas::vertical());
+        project.markers.push(crate::project::Marker {
+            at: 1.0,
+            note: "n".into(),
+            done: false,
+            region: None,
+            items: Vec::new(),
+        });
+        let good = project.to_json().unwrap();
+        let file = Path::new("project.json");
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let replacements = ["-1", "1e308", "null", "\"x\"", "[]", "{}", "0", "true"];
+        for round in 0..3_000 {
+            let mut text = good.clone();
+            if next() % 4 == 0 {
+                // Cut short somewhere, as a crash mid-write would.
+                let mut at = (next() % text.len() as u64) as usize;
+                while !text.is_char_boundary(at) {
+                    at -= 1;
+                }
+                text.truncate(at);
+            } else {
+                // Replace one number or literal with something of another kind.
+                let spots: Vec<usize> = text
+                    .match_indices(": ")
+                    .map(|(i, _)| i + 2)
+                    .filter(|&i| !text[i..].starts_with(['{', '[', '"']))
+                    .collect();
+                let at = spots[(next() % spots.len() as u64) as usize];
+                let end = text[at..]
+                    .find([',', '\n', '}'])
+                    .map_or(text.len(), |n| at + n);
+                let with = replacements[(next() % replacements.len() as u64) as usize];
+                text.replace_range(at..end, with);
+            }
+            let read = std::panic::catch_unwind(|| parse_checked(file, text.as_bytes()));
+            let Ok(read) = read else {
+                panic!("round {round} panicked on:\n{text}");
+            };
+            if let Ok((project, _)) = read {
+                assert!(
+                    project.validate().is_ok(),
+                    "round {round} loaded an invalid project"
+                );
+            }
+        }
+    }
 }

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use veecut_engine::{agent::format_timecode, ops::Op, project::*};
+use veecut_engine::{ops::Op, project::*};
 
 use crate::notes::{Notes, State};
 use crate::theme::*;
@@ -1351,8 +1351,10 @@ fn paint_ruler(
         painter.text(
             Pos2::new(x + 4.0, canvas.top() + 3.0),
             Align2::LEFT_TOP,
+            // Zoomed in past one-second ticks the labels stay in the m:ss form used everywhere
+            // else, with hundredths, instead of switching to frame timecode.
             if frames {
-                format_timecode(time, fps)
+                ruler_fine(time)
             } else {
                 ruler_minutes(time)
             },
@@ -1595,6 +1597,17 @@ fn ruler_minutes(time: f64) -> String {
     format_clock(time)
 }
 
+/// `m:ss.hh` for ruler ticks finer than a second.
+fn ruler_fine(time: f64) -> String {
+    let hundredths = (time.max(0.0) * 100.0).round() as u64;
+    format!(
+        "{}:{:02}.{:02}",
+        hundredths / 6_000,
+        hundredths / 100 % 60,
+        hundredths % 100
+    )
+}
+
 /// A placeholder text item of `preset` for 3 seconds from `start`, on the default text track.
 pub(crate) fn preset_text(preset: TextPreset, start: f64) -> Op {
     Op::AddText {
@@ -1663,6 +1676,8 @@ mod tests {
     #[test]
     fn ruler_stays_on_whole_seconds_until_it_can_use_frames() {
         assert_eq!(ruler_minutes(126.0), "2:06");
+        assert_eq!(ruler_fine(61.5), "1:01.50");
+        assert_eq!(ruler_fine(10.0 / 30.0), "0:00.33");
         assert_eq!(ruler_step(2.2), 5.0);
         assert_eq!(ruler_step(0.4), 1.0);
     }

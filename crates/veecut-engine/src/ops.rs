@@ -1781,4 +1781,138 @@ mod tests {
         );
         assert!(error.contains("bogus"), "{error}");
     }
+
+    /// Thousands of random op batches, edge values included (zero, negative, NaN, past the end):
+    /// a batch either fails and leaves the project exactly as it was, or succeeds and leaves a
+    /// project that validates. Nothing panics. Seeded, so a failure names its batch.
+    #[test]
+    fn random_op_batches_never_panic_or_corrupt_the_project() {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let time = |next: &mut dyn FnMut() -> u64| match next() % 8 {
+            0 => 0.0,
+            1 => -1.5,
+            2 => f64::NAN,
+            3 => 1e9,
+            4 => f64::INFINITY,
+            _ => (next() % 3_000) as f64 / 100.0,
+        };
+        let mut applied = 0;
+        for batch in 0..2_000 {
+            let mut p = project();
+            let ids: Vec<String> = p
+                .tracks
+                .iter()
+                .flat_map(|t| &t.items)
+                .map(|i| i.id.clone())
+                .chain(["missing".to_string()])
+                .collect();
+            let mut ops = Vec::new();
+            for _ in 0..(1 + next() % 6) {
+                let item = ids[(next() % ids.len() as u64) as usize].clone();
+                let a = time(&mut next);
+                let b = time(&mut next);
+                // JSON numbers cannot be NaN or infinite; those become null.
+                let num = |x: f64| serde_json::json!(x);
+                ops.push(match next() % 13 {
+                    10 => Op::Patch {
+                        item,
+                        patch: match next() % 4 {
+                            0 => serde_json::json!({ "duration": num(a) }),
+                            1 => serde_json::json!({ "start": num(a) }),
+                            2 => serde_json::json!({ "speed": num(b) }),
+                            _ => serde_json::json!({ "src_in": num(a) }),
+                        },
+                    },
+                    11 => Op::Set {
+                        path: [
+                            "/canvas/fps",
+                            "/captions/size",
+                            "/canvas/width",
+                            "/captions/position",
+                        ][(next() % 4) as usize]
+                            .into(),
+                        value: num(a),
+                    },
+                    12 => Op::Set {
+                        path: format!("/tracks/{}/items/0/duration", next() % 7),
+                        value: num(b),
+                    },
+                    0 => Op::CutRange { from: a, to: b },
+                    1 => Op::Split { at: a, track: None },
+                    2 => Op::Trim {
+                        item,
+                        start: Some(a),
+                        end: (next() % 2 == 0).then_some(b),
+                    },
+                    3 => Op::Move {
+                        item,
+                        start: Some(a),
+                        track: None,
+                        index: (next() % 2 == 0).then_some((next() % 4) as usize),
+                    },
+                    4 => Op::Delete { item },
+                    5 => Op::Duplicate { item },
+                    6 => Op::AddClip {
+                        asset: "a".into(),
+                        track: None,
+                        start: (next() % 2 == 0).then_some(a),
+                        index: None,
+                        src_in: b.abs().min(80.0),
+                        duration: Some(a),
+                        frame: None,
+                        volume: None,
+                        duck: None,
+                    },
+                    7 => Op::AddText {
+                        text: "x".into(),
+                        start: a,
+                        duration: b,
+                        preset: TextPreset::default(),
+                        position: None,
+                        style: None,
+                        anim_in: None,
+                        anim_out: None,
+                        track: None,
+                    },
+                    8 => Op::AddZoom {
+                        at: a,
+                        duration: b,
+                        scale: 1.2,
+                        focus: None,
+                        ease: 0.2,
+                    },
+                    _ => Op::AddMarker {
+                        at: a,
+                        note: "n".into(),
+                    },
+                });
+            }
+            let before = p.clone();
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| apply_all(&mut p, &ops)));
+            let Ok(result) = result else {
+                panic!("batch {batch} panicked: {ops:?}");
+            };
+            match result {
+                Ok(_) => {
+                    applied += 1;
+                    assert!(
+                        p.validate().is_ok(),
+                        "batch {batch} left an invalid project: {:?}\n{ops:?}",
+                        p.validate().err()
+                    );
+                    assert!(p.duration().is_finite(), "batch {batch}: {ops:?}");
+                }
+                Err(_) => assert_eq!(p, before, "batch {batch} failed but changed the project"),
+            }
+        }
+        // The edge values must not make every batch fail; most batches have to do something.
+        assert!(applied > 200, "only {applied} of 2000 batches applied");
+    }
 }

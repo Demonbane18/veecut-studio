@@ -262,6 +262,10 @@ With a project open:
   `veecut frame --at T` reports the caption placement at that time.
 - Check frames stay in the project's `.cache/` by default. `frame` and `frames` refuse
   destinations in `inbox/` or `outbox/`, including symlink aliases.
+- Moved or renamed a recording? Studio names the missing file and offers **Look in a folder**;
+  `veecut relink` (or `--in DIR`) does the same from the terminal, `veecut status` marks the
+  asset MISSING, and agents have a `relink` MCP tool. It matches by file name, refuses a
+  different kind of file or a shorter one, asks when two files fit, and Undo takes it back.
 - Automatic hooks use complete short sentences. If none fits, Auto-edit omits the hook
   and asks for a line in review.
 - Auto-edit decisions stay under **Needs review** in the inspector until dismissed. Play this part jumps to a note that names a timeline time. They

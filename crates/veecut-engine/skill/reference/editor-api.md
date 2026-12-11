@@ -320,6 +320,8 @@ Never copy, move or convert files in `inbox/` to do this; the project points at 
 
 Found footage comes in with `veecut fetch` instead, which also records its source and licence. See `reference/sourcing.md`.
 
+When `veecut status` marks an asset MISSING (the file was moved or renamed), run `veecut relink --dry-run`, then `veecut relink` (add `--in DIR` for a folder outside the workspace). If two files fit, ask which one and use `veecut relink --asset ID --file PATH`. Do not edit asset paths with `set` ops.
+
 ## Sources and rights
 
 `/sources` holds the provenance of every found file, keyed by asset id: `url`, `title`, `author`, `license`, `license_url`, `credit`, `provider`, `flag`, `flag_reason`, `approved` and `retrieved`. `veecut fetch` and the documentary recipe fill it in; `veecut sources` lists it. A final render refuses any flagged source the edit uses that is not `approved`.

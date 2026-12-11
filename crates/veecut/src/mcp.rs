@@ -151,6 +151,11 @@ fn tools() -> &'static [Tool] {
                 schema: input_schema::<AddArgs>(),
             },
             Tool {
+                name: "relink",
+                description: "Find media files the project can no longer open (status lists them under missing) by file name and point the assets at them again, as one undo step. Search folders must be inside this workspace (default: the whole workspace). Or set asset and file to choose the file. A different kind of media, or a shorter one, is refused. Use dry_run to see matches first.",
+                schema: input_schema::<RelinkArgs>(),
+            },
+            Tool {
                 name: "schema",
                 description: "JSON schema of every Editor API operation.",
                 schema: json!({ "type": "object", "properties": {} }),
@@ -520,6 +525,14 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
     match name {
         "status" => project_call(ws, args, Ctx::status),
         "add" => project_call(ws, args, Ctx::add),
+        "relink" => project_call(ws, args, |ctx, mut args: RelinkArgs| {
+            args.folders = args
+                .folders
+                .iter()
+                .map(|folder| ctx.workspace_path(folder))
+                .collect::<Result<_>>()?;
+            ctx.relink(args)
+        }),
         "edit" => project_call(ws, args, |ctx, mut args: EditArgs| {
             let copy = args
                 .copy

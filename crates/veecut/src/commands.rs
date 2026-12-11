@@ -164,6 +164,26 @@ pub struct AddArgs {
 
 #[derive(Args, Deserialize, JsonSchema, Default)]
 #[serde(default)]
+pub struct RelinkArgs {
+    /// Folders to look in for files that moved, by name (repeatable). Default: the workspace.
+    #[arg(long = "in", value_name = "DIR")]
+    pub folders: Vec<PathBuf>,
+    /// Point one asset at a file you choose instead of searching (needs --file).
+    #[arg(long, requires = "file")]
+    pub asset: Option<String>,
+    /// The file for --asset.
+    #[arg(long, requires = "asset")]
+    pub file: Option<PathBuf>,
+    /// Report what would change without saving.
+    #[arg(long)]
+    pub dry_run: bool,
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: ProjectArg,
+}
+
+#[derive(Args, Deserialize, JsonSchema, Default)]
+#[serde(default)]
 pub struct TranscriptArgs {
     /// Captions of the edit as SubRip subtitles.
     #[arg(long)]
@@ -1002,6 +1022,77 @@ impl Ctx {
         Ok(Out::new(text, json!({ "added": added })))
     }
 
+    /// Finds missing media by name and points the project at it again, as one undo step.
+    pub fn relink(&self, args: RelinkArgs) -> Result<Out> {
+        let (dir, base) = self.writable_project(&args.project)?;
+        let mut list = Vec::new();
+        let mut text = String::new();
+        let report = match (&args.asset, &args.file) {
+            (Some(id), Some(file)) => {
+                let file = self.input(file)?;
+                list.push(self.ws.relink_op(&base, &dir, id, &file)?);
+                let _ = writeln!(text, "{id}: {}", rel(&self.ws, &file));
+                json!([{ "id": id, "found": file }])
+            }
+            (None, None) => {
+                let folders = if args.folders.is_empty() {
+                    vec![self.ws.root.clone()]
+                } else {
+                    args.folders.clone()
+                };
+                let found = self.ws.find_missing(&base, &dir, &folders);
+                if found.is_empty() {
+                    return Ok(Out::new(
+                        "Every media file is where the project expects it.",
+                        json!({ "relinked": 0, "assets": [] }),
+                    ));
+                }
+                for entry in &found {
+                    match (&entry.found, &entry.problem) {
+                        (Some(file), _) => {
+                            list.push(self.ws.relink_op(&base, &dir, &entry.id, file)?);
+                            let _ = writeln!(text, "{}: found {}", entry.id, rel(&self.ws, file));
+                        }
+                        (None, problem) => {
+                            let _ = writeln!(
+                                text,
+                                "{}: missing {}. {}",
+                                entry.id,
+                                entry.missing.display(),
+                                problem.as_deref().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                serde_json::to_value(&found)?
+            }
+            _ => bail!("--asset and --file go together"),
+        };
+        if list.is_empty() {
+            let _ = write!(
+                text,
+                "Nothing relinked. Look in another folder with --in DIR, or choose a file with --asset ID --file PATH."
+            );
+        } else if args.dry_run {
+            let _ = write!(text, "Dry run: nothing saved.");
+        } else {
+            self.ws
+                .edit_project(&dir, |current| {
+                    apply_computed_ops(&dir, &base, current, &list)
+                })
+                .map_err(project_error)?;
+            let _ = write!(
+                text,
+                "Relinked {}. `veecut undo` takes it back.",
+                list.len()
+            );
+        }
+        Ok(Out::new(
+            text.trim_end().to_owned(),
+            json!({ "relinked": if args.dry_run { 0 } else { list.len() }, "assets": report }),
+        ))
+    }
+
     pub fn status(&self, args: ProjectArg) -> Result<Out> {
         let (dir, p) = self.project(&args)?;
         let slug = dir
@@ -1051,15 +1142,31 @@ impl Ctx {
                 .collect();
             tracks.push(json!({ "id": t.id, "kind": t.kind, "name": t.name, "muted": t.muted, "hidden": t.hidden, "items": items }));
         }
+        let missing: Vec<&str> = veecut_engine::workspace::relink::missing(&p, &dir)
+            .into_iter()
+            .map(|a| a.id.as_str())
+            .collect();
         for a in &p.assets {
             let _ = writeln!(
                 text,
-                "  asset {}: {} ({:?}, {:?}, {:.1} s)",
+                "  asset {}: {} ({:?}, {:?}, {:.1} s){}",
                 a.id,
                 a.path.display(),
                 a.kind,
                 a.role,
-                a.duration
+                a.duration,
+                if missing.contains(&a.id.as_str()) {
+                    " MISSING"
+                } else {
+                    ""
+                }
+            );
+        }
+        if !missing.is_empty() {
+            let _ = writeln!(
+                text,
+                "  {} media file(s) missing: run `veecut relink` (or --in DIR) to find them",
+                missing.len()
             );
         }
         let _ = writeln!(
@@ -1090,7 +1197,7 @@ impl Ctx {
             "project": rel(&self.ws, &dir), "name": p.name, "kind": p.kind, "canvas": p.canvas, "duration": p.duration(),
             "look": p.look, "captions": p.captions, "audio": p.audio, "assets": p.assets, "tracks": tracks,
             "markers": p.markers, "drafts": drafts.iter().map(|d| rel(&self.ws, d)).collect::<Vec<_>>(),
-            "transcript": dir.join("transcript.json").is_file(),
+            "transcript": dir.join("transcript.json").is_file(), "missing": missing,
         });
         Ok(Out::new(text, json))
     }

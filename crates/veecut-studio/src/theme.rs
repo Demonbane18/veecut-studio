@@ -6,6 +6,8 @@ pub const BG_RAISED: Color32 = Color32::from_rgb(0x1C, 0x1F, 0x24);
 pub const BG_HOVER: Color32 = Color32::from_rgb(0x24, 0x28, 0x30);
 pub const LINE: Color32 = Color32::from_rgb(0x2A, 0x2E, 0x36);
 pub const LINE_STRONG: Color32 = Color32::from_rgb(0x3A, 0x40, 0x4A);
+/// The edge of a button or field at rest.
+pub const FIELD_LINE: Color32 = Color32::from_rgb(0x6B, 0x72, 0x80);
 pub const TEXT: Color32 = Color32::from_rgb(0xE6, 0xE8, 0xEB);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x9B, 0xA1, 0xAA);
 pub const ACCENT: Color32 = Color32::from_rgb(0x74, 0xC2, 0xFF);
@@ -80,15 +82,17 @@ pub fn apply(ctx: &egui::Context) {
                 BG_PANEL,
                 Stroke::new(1.0, LINE),
             ),
+            // Buttons and fields keep a visible edge: about 3.4:1 against BG_RAISED, the
+            // contrast WCAG asks of control boundaries (LINE_STRONG was about 1.5:1).
             (
                 &mut v.widgets.inactive,
                 BG_RAISED,
-                Stroke::new(1.0, LINE_STRONG),
+                Stroke::new(1.0, FIELD_LINE),
             ),
             (
                 &mut v.widgets.hovered,
                 BG_HOVER,
-                Stroke::new(1.0, LINE_STRONG),
+                Stroke::new(1.0, TEXT_MUTED),
             ),
             (&mut v.widgets.active, BG_HOVER, Stroke::new(1.5, ACCENT)),
             (&mut v.widgets.open, BG_HOVER, Stroke::new(1.5, ACCENT)),

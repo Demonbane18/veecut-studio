@@ -195,11 +195,47 @@ pub struct StudioConfig {
     /// Shows the Guide tab and its status-bar line: six steps from a recording to an exported
     /// video. "Hide the guide" turns it off.
     pub guide: bool,
+    /// How large Studio draws its text and controls.
+    pub text_size: TextSize,
 }
 
 impl Default for StudioConfig {
     fn default() -> Self {
-        StudioConfig { guide: true }
+        StudioConfig {
+            guide: true,
+            text_size: TextSize::default(),
+        }
+    }
+}
+
+/// Studio's text size, saved as `[studio] text_size = "small" | "medium" | "large"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextSize {
+    #[default]
+    Small,
+    Medium,
+    Large,
+}
+
+impl TextSize {
+    pub const ALL: [TextSize; 3] = [TextSize::Small, TextSize::Medium, TextSize::Large];
+
+    /// The zoom factor Studio applies.
+    pub fn zoom(self) -> f32 {
+        match self {
+            TextSize::Small => 1.0,
+            TextSize::Medium => 1.15,
+            TextSize::Large => 1.3,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TextSize::Small => "Small",
+            TextSize::Medium => "Medium",
+            TextSize::Large => "Large",
+        }
     }
 }
 
@@ -404,6 +440,20 @@ mod tests {
             old.agent.command(AgentKind::Codex),
             Some(&["my-codex".to_string()][..])
         );
+    }
+
+    #[test]
+    fn studio_text_size_round_trips_and_old_files_keep_the_default() {
+        let mut config = Config::default();
+        assert_eq!(config.studio.text_size, TextSize::Small);
+        config.studio.text_size = TextSize::Large;
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(text.contains("text_size = \"large\""), "{text}");
+        let loaded: Config = toml::from_str(&text).unwrap();
+        assert_eq!(loaded.studio, config.studio);
+        let old: Config = toml::from_str("[studio]\nguide = false\n").unwrap();
+        assert!(!old.studio.guide);
+        assert_eq!(old.studio.text_size, TextSize::Small);
     }
 
     #[test]

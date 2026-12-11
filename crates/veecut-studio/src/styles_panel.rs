@@ -610,85 +610,65 @@ impl Services {
         let stamp = RenderStamp::new(shot.revision, shot.at);
         let ready = !self.skills_busy;
         let previews = &mut self.style_previews;
-        for row in matches.chunks(2) {
-            ui.columns(2, |columns| {
-                for (ui, (skill, card, is_applied)) in columns.iter_mut().zip(row) {
-                    egui::Frame::new()
-                        .fill(BG_RAISED)
-                        .stroke(egui::Stroke::new(1.0, LINE))
-                        .corner_radius(CARD_RADIUS)
-                        .inner_margin(egui::Margin::same(6))
-                        .show(ui, |ui| {
-                            let width = ui.available_width();
-                            ui.add_sized(
-                                [width, 17.0],
-                                egui::Label::new(egui::RichText::new(&card.title).strong())
-                                    .truncate(),
-                            )
-                            .on_hover_text(&card.title);
-                            let (area, _) = ui
-                                .allocate_exact_size(egui::vec2(width, 54.0), egui::Sense::hover());
-                            let displayed = card.pack.as_ref().is_some_and(|pack| {
-                                has_footage
-                                    && previews.image(
-                                        ui,
-                                        area,
-                                        ws,
-                                        &skill.name,
-                                        Some(stamp),
-                                        |previews| PreviewSource::Live {
-                                            project: previews.project(&shot),
-                                            dir: shot.dir.to_path_buf(),
-                                            skill: skill.dir.clone(),
-                                            pack: Arc::clone(pack),
-                                            at: shot.at,
-                                        },
-                                    )
-                            });
-                            if !displayed {
-                                paint_palette(ui, area, &card.colors);
-                            }
-                            ui.add_sized(
-                                [width, 17.0],
-                                egui::Label::new(egui::RichText::new(&card.facts).small())
-                                    .truncate(),
-                            )
-                            .on_hover_text(&card.facts);
-                            ui.horizontal_wrapped(|ui| {
-                                if *is_applied {
-                                    ui.colored_label(OK, "Applied");
+        for (skill, card, is_applied) in &matches {
+            egui::Frame::new()
+                .fill(BG_RAISED)
+                .stroke(egui::Stroke::new(1.0, LINE))
+                .corner_radius(CARD_RADIUS)
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    let width = ui.available_width();
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&card.title).strong()).truncate(),
+                        );
+                        if *is_applied {
+                            ui.colored_label(OK, "Applied");
+                        }
+                        if card.is_new(now) {
+                            ui.colored_label(ACCENT, "New");
+                        }
+                    });
+                    let (area, _) =
+                        ui.allocate_exact_size(egui::vec2(width, 200.0), egui::Sense::hover());
+                    let displayed = card.pack.as_ref().is_some_and(|pack| {
+                        has_footage
+                            && previews.image(ui, area, ws, &skill.name, Some(stamp), |previews| {
+                                PreviewSource::Live {
+                                    project: previews.project(&shot),
+                                    dir: shot.dir.to_path_buf(),
+                                    skill: skill.dir.clone(),
+                                    pack: Arc::clone(pack),
+                                    at: shot.at,
                                 }
-                                if card.is_new(now) {
-                                    ui.colored_label(ACCENT, "New");
-                                }
-                            });
-                            if card.available() {
-                                ui.horizontal_wrapped(|ui| {
-                                    let label = if *is_applied { "Reapply" } else { "Apply" };
-                                    let apply = if *is_applied {
-                                        primary(label)
-                                    } else {
-                                        egui::Button::new(label)
-                                    };
-                                    if ui.add_enabled(ready, apply).clicked() {
-                                        action = Some(StyleAction::Apply(
-                                            skill.name.clone(),
-                                            skill.dir.clone(),
-                                        ));
-                                    }
-                                    if ui.add_enabled(ready, egui::Button::new("Try")).clicked() {
-                                        action = Some(StyleAction::Try(
-                                            skill.name.clone(),
-                                            skill.dir.clone(),
-                                        ));
-                                    }
-                                });
+                            })
+                    });
+                    if !displayed {
+                        paint_palette(ui, area, &card.colors);
+                    }
+                    ui.label(egui::RichText::new(&card.facts).small())
+                        .on_hover_text(&card.facts);
+                    if card.available() {
+                        ui.horizontal(|ui| {
+                            let label = if *is_applied { "Reapply" } else { "Apply" };
+                            let apply = if *is_applied {
+                                primary(label)
                             } else {
-                                card.show_unavailable(ui);
+                                egui::Button::new(label)
+                            };
+                            if ui.add_enabled(ready, apply).clicked() {
+                                action =
+                                    Some(StyleAction::Apply(skill.name.clone(), skill.dir.clone()));
+                            }
+                            if ui.add_enabled(ready, egui::Button::new("Try")).clicked() {
+                                action =
+                                    Some(StyleAction::Try(skill.name.clone(), skill.dir.clone()));
                             }
                         });
-                }
-            });
+                    } else {
+                        card.show_unavailable(ui);
+                    }
+                });
         }
         if let Some(job) = self.style_catalog_ui(ui, ws) {
             self.skill_job(ws, job);

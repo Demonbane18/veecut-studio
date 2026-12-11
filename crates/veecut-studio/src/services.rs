@@ -736,20 +736,29 @@ impl Services {
         ws: &Workspace,
         project: Option<&Project>,
     ) -> Option<(String, PathBuf)> {
+        if std::env::var_os("VEECUT_STUDIO_SKILLS").is_some() {
+            self.manage_skills = true;
+        }
         if !self.manage_skills {
             return None;
         }
-        let mut open = self.manage_skills;
         let mut apply = None;
-        egui::Window::new(egui::RichText::new("Manage skills").text_style(title()))
-            .open(&mut open)
-            .default_width(560.0)
-            .default_height(540.0)
-            .scroll([false, true])
-            .show(ctx, |ui| {
-                apply = self.manage_skills_ui(ui, ws, project);
-            });
-        self.manage_skills = open && apply.is_none();
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("manage_skills")).show(ctx, |ui| {
+            ui.set_width(480.0);
+            ui.label(egui::RichText::new("Manage skills").text_style(title()));
+            let max_height = (ctx.content_rect().height() - 120.0).max(180.0);
+            egui::ScrollArea::vertical()
+                .max_height(max_height)
+                .show(ui, |ui| {
+                    apply = self.manage_skills_ui(ui, ws, project);
+                });
+            ui.separator();
+            close = ui.button("Close").clicked();
+        });
+        if close || modal.should_close() || apply.is_some() {
+            self.manage_skills = false;
+        }
         apply
     }
 
@@ -771,74 +780,44 @@ impl Services {
         });
         if self.my_skills.is_empty() {
             ui.label("No skills installed yet.");
-        }
-        for skill in &self.my_skills {
-            ui.group(|ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if skill.has_look {
-                        ui.strong(style_title(&skill.name))
-                            .on_hover_text(&skill.name);
-                        ui.small("Style");
-                        if let Some(card) = self.style_cards.get(&skill.name) {
-                            card.show_unavailable(ui);
-                        } else {
-                            ui.colored_label(WARN, "Style could not be loaded. Check for details.");
-                        }
-                    } else {
-                        ui.strong(&skill.name);
-                        ui.small("Instructions for agents (no style)");
+        } else {
+            let style_rows: Vec<usize> = self
+                .my_skills
+                .iter()
+                .enumerate()
+                .filter(|(_, skill)| skill.has_look)
+                .map(|(index, _)| index)
+                .collect();
+            let agent_rows: Vec<usize> = self
+                .my_skills
+                .iter()
+                .enumerate()
+                .filter(|(_, skill)| !skill.has_look)
+                .map(|(index, _)| index)
+                .collect();
+            if style_rows.is_empty() {
+                ui.label("No styles installed yet.");
+            }
+            for index in style_rows {
+                self.installed_skill_row(ui, index, project, &mut apply, &mut job, &mut open_error);
+            }
+            egui::CollapsingHeader::new("For agents")
+                .default_open(false)
+                .show(ui, |ui| {
+                    if agent_rows.is_empty() {
+                        ui.label("No agent skills installed.");
                     }
-                    ui.small(match &skill.origin {
-                        skills::Origin::BuiltIn => "Built in".to_string(),
-                        skills::Origin::Catalog(repo) => format!("Catalog: {repo}"),
-                        skills::Origin::Added(source) => format!("Added from {source}"),
-                        skills::Origin::Own => "Your skill".to_string(),
-                    });
-                });
-                if !skill.description.is_empty() {
-                    ui.label(&skill.description);
-                }
-                for note in &skill.notes {
-                    if note.starts_with("No licence file") {
-                        ui.colored_label(WARN, note);
-                    } else {
-                        ui.small(note);
+                    for index in agent_rows {
+                        self.installed_skill_row(
+                            ui,
+                            index,
+                            project,
+                            &mut apply,
+                            &mut job,
+                            &mut open_error,
+                        );
                     }
-                }
-                ui.add_enabled_ui(!self.skills_busy, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if project.is_some()
-                            && self
-                                .style_cards
-                                .get(&skill.name)
-                                .is_some_and(StyleCard::available)
-                            && ui
-                                .button("Apply style")
-                                .on_hover_text("Restyle this project. Undo takes it back.")
-                                .clicked()
-                        {
-                            apply = Some((skill.name.clone(), skill.dir.clone()));
-                        }
-                        if ui.button("Check").clicked() {
-                            job = Some(SkillJob::Check(skill.name.clone()));
-                        }
-                        if matches!(skill.origin, skills::Origin::Added(_) | skills::Origin::Own)
-                            && ui.button("Remove").clicked()
-                        {
-                            job = Some(SkillJob::Remove(skill.name.clone()));
-                        }
-                        if ui.button("Open folder").clicked()
-                            && let Err(error) = open::that(&skill.dir)
-                        {
-                            open_error =
-                                Some(format!("Could not open {}: {error}", skill.dir.display()));
-                        }
-                    });
                 });
-                if let Some(report) = self.checks.get(&skill.name) {
-                    ui.small(report);
-                }
-            });
         }
         if let Some(install) = self.style_catalog_ui(ui, ws) {
             job = Some(install);
@@ -981,6 +960,84 @@ impl Services {
         apply
     }
 
+    fn installed_skill_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        index: usize,
+        project: Option<&Project>,
+        apply: &mut Option<(String, PathBuf)>,
+        job: &mut Option<SkillJob>,
+        open_error: &mut Option<String>,
+    ) {
+        let name = self.my_skills[index].name.clone();
+        let description = self.my_skills[index].description.clone();
+        let origin = self.my_skills[index].origin.clone();
+        let notes = self.my_skills[index].notes.clone();
+        let dir = self.my_skills[index].dir.clone();
+        let has_look = self.my_skills[index].has_look;
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                if has_look {
+                    ui.strong(style_title(&name)).on_hover_text(&name);
+                    ui.small("Style");
+                    if let Some(card) = self.style_cards.get(&name) {
+                        card.show_unavailable(ui);
+                    } else {
+                        ui.colored_label(WARN, "Style could not be loaded. Check for details.");
+                    }
+                } else {
+                    ui.strong(&name);
+                }
+                ui.small(origin_line(&origin));
+            });
+            if !description.is_empty() {
+                ui.label(&description);
+            }
+            for note in &notes {
+                if note.contains("path:") {
+                    continue;
+                }
+                if note.starts_with("No licence file") {
+                    ui.colored_label(WARN, note);
+                } else {
+                    ui.small(note);
+                }
+            }
+            ui.add_enabled_ui(!self.skills_busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if project.is_some()
+                        && self
+                            .style_cards
+                            .get(&name)
+                            .is_some_and(StyleCard::available)
+                        && ui
+                            .button("Apply style")
+                            .on_hover_text("Restyle this project. Undo takes it back.")
+                            .clicked()
+                    {
+                        *apply = Some((name.clone(), dir.clone()));
+                    }
+                    if ui.button("Check").clicked() {
+                        *job = Some(SkillJob::Check(name.clone()));
+                    }
+                    if matches!(origin, skills::Origin::Added(_) | skills::Origin::Own)
+                        && ui.button("Remove").clicked()
+                    {
+                        *job = Some(SkillJob::Remove(name.clone()));
+                    }
+                    if ui.button("Open folder").clicked()
+                        && let Err(error) = open::that(&dir)
+                    {
+                        *open_error = Some(format!("Could not open that folder: {error}"));
+                    }
+                });
+            });
+            if let Some(report) = self.checks.get(&name) {
+                ui.small(report);
+            }
+        });
+    }
+
     pub(crate) fn skill_job(&mut self, ws: &Workspace, job: SkillJob) {
         self.skills_busy = true;
         let root = ws.root.clone();
@@ -1066,6 +1123,39 @@ fn check_text(report: &skills::CheckReport) -> String {
     }
     lines.extend(report.notes.iter().cloned());
     lines.join("\n")
+}
+
+fn origin_line(origin: &skills::Origin) -> String {
+    match origin {
+        skills::Origin::BuiltIn => "Built in".into(),
+        skills::Origin::Catalog(repo) => format!("Catalog: {repo}"),
+        skills::Origin::Added(source) => added_from(source),
+        skills::Origin::Own => "Your skill".into(),
+    }
+}
+
+fn added_from(source: &str) -> String {
+    if let Some(path) = source.strip_prefix("path:") {
+        match Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+        {
+            Some(name) => format!("Added from {name}"),
+            None => "Added from a folder".into(),
+        }
+    } else if source.starts_with("url:")
+        || source.starts_with("http://")
+        || source.starts_with("https://")
+    {
+        "Added from a link".into()
+    } else if source.starts_with("veecut:") {
+        "Added from VeeCut".into()
+    } else if source.contains('/') || source.contains('\\') {
+        "Added from a folder".into()
+    } else {
+        format!("Added from {source}")
+    }
 }
 
 fn send_catalog(tx: &mpsc::Sender<Event>, ws: &Workspace) {
@@ -1746,6 +1836,20 @@ impl Drop for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn added_skills_do_not_show_raw_paths() {
+        let line = added_from("path:/private/tmp/pack");
+        assert_eq!(line, "Added from pack");
+        assert!(!line.contains("path:"));
+        assert!(!line.contains("/private"));
+        assert_eq!(
+            added_from("url:https://example.com/pack.zip"),
+            "Added from a link"
+        );
+        assert_eq!(origin_line(&skills::Origin::BuiltIn), "Built in");
+        assert_eq!(origin_line(&skills::Origin::Own), "Your skill");
+    }
 
     #[test]
     fn resumed_jobs_keep_origin_for_directory_and_file_metadata() {

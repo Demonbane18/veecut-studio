@@ -236,24 +236,33 @@ impl FootagePanel {
                 ui.selectable_value(&mut self.kind, k, label);
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            for (i, p) in Provider::ALL.into_iter().enumerate() {
-                let name = match p {
-                    Provider::Nasa => "NASA",
-                    Provider::Commons => "Commons",
-                    Provider::Archive => "Archive",
-                    Provider::Openverse => "Openverse",
-                    Provider::Pexels => "Pexels",
-                };
-                let r = ui.add_enabled(
-                    self.available[i],
-                    Checkbox::new(&mut self.providers[i], name),
-                );
-                if !self.available[i] {
-                    r.on_disabled_hover_text("Set PEXELS_API_KEY to search Pexels");
+        let pexels_off = Provider::ALL
+            .iter()
+            .position(|provider| *provider == Provider::Pexels)
+            .is_some_and(|index| !self.available[index]);
+        if pexels_off {
+            ui.label("Pexels is off until you set PEXELS_API_KEY.");
+        }
+        egui::CollapsingHeader::new("Sources")
+            .default_open(false)
+            .show(ui, |ui| {
+                for (i, p) in Provider::ALL.into_iter().enumerate() {
+                    let name = match p {
+                        Provider::Nasa => "NASA",
+                        Provider::Commons => "Commons",
+                        Provider::Archive => "Archive",
+                        Provider::Openverse => "Openverse",
+                        Provider::Pexels => "Pexels",
+                    };
+                    let response = ui.add_enabled(
+                        self.available[i],
+                        Checkbox::new(&mut self.providers[i], name),
+                    );
+                    if !self.available[i] {
+                        response.on_disabled_hover_text("Set PEXELS_API_KEY to search Pexels");
+                    }
                 }
-            }
-        });
+            });
         if submit {
             self.start();
         }
@@ -290,8 +299,19 @@ impl FootagePanel {
                 ui.label(line);
             }
         }
-        for w in &self.warnings {
-            ui.colored_label(theme::WARN, w);
+        if !self.warnings.is_empty() {
+            let others = !self.items.is_empty();
+            for warning in &self.warnings {
+                ui.colored_label(theme::WARN, provider_miss_line(warning, others));
+            }
+            egui::CollapsingHeader::new("Details")
+                .id_salt("footage_warning_details")
+                .default_open(false)
+                .show(ui, |ui| {
+                    for warning in &self.warnings {
+                        ui.small(warning);
+                    }
+                });
         }
         if dismiss {
             self.phase = Phase::Idle;
@@ -588,6 +608,20 @@ fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool
     action
 }
 
+fn provider_miss_line(warning: &str, others_shown: bool) -> String {
+    let name = warning
+        .split(':')
+        .next()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("A source");
+    if others_shown {
+        format!("{name} did not answer. Other sources are shown.")
+    } else {
+        format!("{name} did not answer.")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,5 +635,17 @@ mod tests {
         assert_eq!(short_duration(5.4), "0:05");
         assert_eq!(short_duration(125.0), "2:05");
         assert_eq!(short_duration(3725.0), "1:02:05");
+    }
+
+    #[test]
+    fn provider_failures_use_plain_words() {
+        let line = provider_miss_line("Openverse: HTTP 504 from api.openverse.engineering", true);
+        assert_eq!(line, "Openverse did not answer. Other sources are shown.");
+        assert!(!line.contains("504"));
+        assert!(!line.contains("openverse.engineering"));
+        assert_eq!(
+            provider_miss_line("Openverse: timed out", false),
+            "Openverse did not answer."
+        );
     }
 }

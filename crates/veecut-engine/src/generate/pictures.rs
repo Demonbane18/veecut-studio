@@ -13,6 +13,7 @@ use super::{
 };
 use crate::config;
 use crate::project::{Canvas, Project};
+use crate::transcript::{Sentence, Transcript, TranscriptWord};
 use crate::workspace::Workspace;
 
 pub const DEFAULT_PICTURE_STYLE: &str =
@@ -43,6 +44,71 @@ pub struct Picture {
 pub struct Pictures {
     pub files: Vec<Option<Picture>>,
     pub review: Vec<String>,
+}
+
+/// Keeps transcript sentence boundaries, subdividing long phrases for generated pictures.
+/// A phrase is at most six seconds and sixteen words unless one word alone exceeds six seconds.
+pub fn picture_sentences(transcript: &Transcript) -> Vec<Sentence> {
+    let sentences = transcript.sentences();
+    let mut out = Vec::with_capacity(sentences.len());
+    let mut pending = Vec::new();
+    for sentence in sentences {
+        let Some(split) = picture_split(&transcript.words[sentence.first..sentence.end_word])
+        else {
+            out.push(sentence);
+            continue;
+        };
+        let split = sentence.first + split;
+        pending.push((split, sentence.end_word));
+        pending.push((sentence.first, split));
+        while let Some((first, end_word)) = pending.pop() {
+            let words = &transcript.words[first..end_word];
+            if let Some(split) = picture_split(words) {
+                let split = first + split;
+                pending.push((split, end_word));
+                pending.push((first, split));
+                continue;
+            }
+            let capacity =
+                words.iter().map(|word| word.text.len()).sum::<usize>() + words.len() - 1;
+            let mut text = String::with_capacity(capacity);
+            for (index, word) in words.iter().enumerate() {
+                if index > 0 {
+                    text.push(' ');
+                }
+                text.push_str(&word.text);
+            }
+            out.push(Sentence {
+                first,
+                end_word,
+                start: words[0].start,
+                end: words[words.len() - 1].end,
+                text,
+            });
+        }
+    }
+    out
+}
+
+fn picture_split(words: &[TranscriptWord]) -> Option<usize> {
+    if words.len() < 2 || !(words.len() > 16 || words[words.len() - 1].end - words[0].start > 6.0) {
+        return None;
+    }
+    let mut best = 1;
+    let mut longest = words[1].start - words[0].end;
+    for split in 2..words.len() {
+        let gap = words[split].start - words[split - 1].end;
+        // Timestamp subtraction can make equal pauses differ by a few floating-point bits.
+        // Prefer the centre for ties, including continuous speech with zero-length gaps.
+        if gap > longest + 1e-6
+            || ((gap - longest).abs() <= 1e-6
+                && split.abs_diff(words.len() - split) < best.abs_diff(words.len() - best))
+        {
+            best = split;
+            longest = gap;
+        }
+    }
+    Some(best)
 }
 
 fn picture_prompt(style: &str, line: &str) -> String {
@@ -279,6 +345,235 @@ pub fn pictures_for_lines(
         return Err(error);
     }
     Ok(pictures)
+}
+
+#[cfg(test)]
+mod sentence_tests {
+    use super::picture_sentences;
+    use crate::transcript::{Transcript, TranscriptWord};
+
+    fn transcript(words: &[(&str, f64, f64)]) -> Transcript {
+        Transcript {
+            asset: "voice".into(),
+            provider: "test".into(),
+            language: Some("en".into()),
+            duration: words.last().map_or(0.0, |word| word.2),
+            words: words
+                .iter()
+                .map(|&(text, start, end)| TranscriptWord {
+                    text: text.into(),
+                    start,
+                    end,
+                    confidence: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn long_picture_sentence_splits_at_its_longest_pause() {
+        let transcript = transcript(&[
+            ("the", 0.0, 1.1),
+            ("lamp", 1.1, 2.2),
+            ("turns", 2.8, 3.9),
+            ("above", 3.9, 5.0),
+            ("the", 5.0, 6.1),
+            ("dark", 6.1, 7.2),
+            ("sea", 7.2, 8.3),
+        ]);
+        assert_eq!(transcript.sentences().len(), 1);
+        let spans = picture_sentences(&transcript);
+        assert_eq!(spans.len(), 2);
+        assert_eq!((spans[0].first, spans[0].end_word), (0, 2));
+        assert_eq!((spans[0].start, spans[0].end), (0.0, 2.2));
+        assert_eq!(spans[0].text, "the lamp");
+        assert_eq!((spans[1].first, spans[1].end_word), (2, 7));
+        assert_eq!((spans[1].start, spans[1].end), (2.8, 8.3));
+        assert_eq!(spans[1].text, "turns above the dark sea");
+    }
+
+    #[test]
+    fn fast_picture_sentence_splits_over_sixteen_words_even_at_short_pauses() {
+        for pause in [0.3, 0.2] {
+            let mut input = transcript(&[]);
+            input.words =
+                "a single flame was not enough so keepers placed it behind large curved lenses and watched the ships come home"
+                    .split_whitespace()
+                    .enumerate()
+                    .map(|(index, text)| {
+                        let offset = if index >= 4 { pause } else { 0.0 };
+                        TranscriptWord {
+                            text: text.into(),
+                            start: index as f64 * 0.1 + offset,
+                            end: (index + 1) as f64 * 0.1 + offset,
+                            confidence: None,
+                        }
+                    })
+                    .collect();
+            input.duration = 2.0 + pause;
+            assert_eq!(input.words.len(), 20);
+            assert_eq!(input.sentences().len(), 1);
+            let spans = picture_sentences(&input);
+            assert_eq!(
+                spans
+                    .iter()
+                    .map(|span| (span.first, span.end_word))
+                    .collect::<Vec<_>>(),
+                [(0, 4), (4, 20)]
+            );
+            assert_eq!(spans[0].text, "a single flame was");
+            assert_eq!(spans[1].start, input.words[4].start);
+            assert_eq!(spans[1].end, input.words[19].end);
+        }
+    }
+
+    #[test]
+    fn equal_picture_pauses_and_continuous_speech_split_near_the_centre() {
+        for step in [0.01, 0.31] {
+            let mut input = transcript(&[]);
+            input.words = (0..1024)
+                .map(|index| {
+                    let start = index as f64 * step;
+                    TranscriptWord {
+                        text: format!("word{index}"),
+                        start,
+                        end: start + 0.01,
+                        confidence: None,
+                    }
+                })
+                .collect();
+            let spans = picture_sentences(&input);
+            assert_eq!(spans.len(), 64);
+            for (index, span) in spans.iter().enumerate() {
+                assert_eq!((span.first, span.end_word), (index * 16, (index + 1) * 16));
+                assert!(span.end - span.start <= 6.0);
+            }
+        }
+    }
+
+    #[test]
+    fn picture_sentences_keep_existing_boundaries_and_indivisible_words() {
+        for input in [
+            transcript(&[]),
+            transcript(&[("one.", 0.0, 0.5), ("two", 0.5, 0.8), ("three?", 0.8, 1.2)]),
+            transcript(&[("drawn-out", 0.0, 7.5)]),
+        ] {
+            assert_eq!(picture_sentences(&input), input.sentences());
+        }
+        let mut at_limit = transcript(&[]);
+        at_limit.words = (0..16)
+            .map(|index| TranscriptWord {
+                text: format!("word{index}"),
+                start: index as f64 * 0.375,
+                end: (index + 1) as f64 * 0.375,
+                confidence: None,
+            })
+            .collect();
+        assert_eq!(picture_sentences(&at_limit), at_limit.sentences());
+    }
+
+    #[test]
+    fn observed_unpunctuated_narration_gets_bounded_ordered_picture_phrases() {
+        // The 22.479s synthetic lighthouse narration, as returned by local large-v3-turbo.
+        let input = transcript(&[
+            ("lighthouses", 0.0, 0.84),
+            ("guided", 0.84, 1.18),
+            ("ships", 1.18, 1.46),
+            ("long", 1.46, 1.7999999999999998),
+            ("before", 1.7999999999999998, 2.3),
+            ("satellites", 2.3, 2.9000000000000004),
+            ("existed", 2.9000000000000004, 3.2),
+            ("a", 3.48, 3.82),
+            ("single", 3.82, 4.12),
+            ("flame", 4.12, 4.37),
+            ("was", 4.37, 4.58),
+            ("not", 4.58, 4.760000000000001),
+            ("enough", 4.760000000000001, 5.0600000000000005),
+            ("so", 5.5, 5.800000000000001),
+            ("keepers", 5.800000000000001, 6.1000000000000005),
+            ("placed", 6.2, 6.5),
+            ("it", 6.5, 6.74),
+            ("behind", 6.74, 7.140000000000001),
+            ("large", 7.140000000000001, 7.46),
+            ("curved", 7.46, 7.8),
+            ("lenses", 7.8, 8.1),
+            ("the", 8.46, 8.66),
+            ("lens", 8.66, 8.94),
+            ("bent", 8.94, 9.139999999999999),
+            ("the", 9.139999999999999, 9.29),
+            ("light", 9.29, 9.54),
+            ("into", 9.54, 9.739999999999998),
+            ("a", 9.739999999999998, 9.92),
+            ("narrow", 9.92, 10.22),
+            ("beam", 10.22, 10.42),
+            ("that", 10.42, 10.700000000000001),
+            ("sailors", 10.700000000000001, 11.000000000000002),
+            ("could", 11.000000000000002, 11.250000000000002),
+            ("see", 11.250000000000002, 11.400000000000002),
+            ("from", 11.400000000000002, 11.68),
+            ("far", 11.68, 12.040000000000001),
+            ("away", 12.040000000000001, 12.24),
+            ("each", 12.46, 12.96),
+            ("lighthouse", 12.96, 13.32),
+            ("flashed", 13.32, 13.620000000000001),
+            ("in", 13.620000000000001, 13.74),
+            ("its", 13.74, 13.92),
+            ("own", 13.92, 14.139999999999999),
+            ("rhythm", 14.139999999999999, 14.44),
+            ("so", 14.72, 14.98),
+            ("a", 14.98, 15.26),
+            ("captain", 15.26, 15.56),
+            ("knew", 15.56, 16.0),
+            ("exactly", 16.0, 16.34),
+            ("which", 16.34, 16.66),
+            ("coast", 16.66, 16.91),
+            ("was", 16.91, 17.14),
+            ("near", 17.14, 17.34),
+            ("today", 17.6, 18.0),
+            ("most", 18.0, 18.32),
+            ("lights", 18.32, 18.62),
+            ("run", 18.62, 18.77),
+            ("on", 18.77, 18.88),
+            ("their", 18.88, 19.18),
+            ("own", 19.18, 19.34),
+            ("but", 19.6, 19.75),
+            ("the", 19.75, 20.02),
+            ("old", 20.02, 20.4),
+            ("towers", 20.4, 20.7),
+            ("still", 20.7, 21.04),
+            ("stand", 21.04, 21.34),
+            ("watch", 21.34, 21.619999999999997),
+            ("over", 21.619999999999997, 21.819999999999997),
+            ("the", 21.819999999999997, 22.099999999999998),
+            ("sea", 22.099999999999998, 22.26),
+        ]);
+        assert_eq!(input.words.len(), 70);
+        assert_eq!(input.sentences().len(), 1);
+        let spans = picture_sentences(&input);
+        assert!(spans.len() > 1);
+        // The two longest pauses, 0.44s and 0.36s, are selected before the shorter ones.
+        assert_eq!((spans[0].first, spans[0].end_word), (0, 13));
+        assert_eq!((spans[1].first, spans[1].end_word), (13, 21));
+        let mut next = 0;
+        for span in &spans {
+            assert_eq!(span.first, next);
+            assert!(span.end_word > span.first);
+            assert!(span.end_word - span.first <= 16);
+            assert!(span.end - span.start <= 6.0);
+            assert_eq!(span.start, input.words[span.first].start);
+            assert_eq!(span.end, input.words[span.end_word - 1].end);
+            next = span.end_word;
+        }
+        assert_eq!(next, 70);
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            input.text()
+        );
+    }
 }
 
 #[cfg(all(test, unix))]

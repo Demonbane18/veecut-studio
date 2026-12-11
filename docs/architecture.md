@@ -437,6 +437,12 @@ to accept that exact total. At most three jobs run at once. Imports use the same
 ops and provenance as single generation. Result slots stay in line order, including `None`
 for failed or still-running lines; review names the line, time and resumable job when known.
 `picture_estimate` supplies a free single-picture quote for Studio's pre-transcription estimate.
+`picture_sentences` preserves transcript sentence boundaries and subdivides a sentence longer
+than six seconds or sixteen words at its longest inter-word pause, repeating until each phrase
+fits (a single word cannot be split). Gaps of at least 0.3 seconds are preferred; shorter gaps
+still divide continuous speech. Word indices and timestamps map through source cuts, so missing
+punctuation cannot force a whole narration into one picture. Explainer, Documentary and
+transcribed MusicVideo use this split only when generating.
 
 
 ### `workspace`, `style`, `config`, `agent`

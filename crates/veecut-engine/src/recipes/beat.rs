@@ -528,7 +528,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                 None => match job.transcript(&dir, &p, &music_id, progress) {
                     Ok(t) if !t.words.is_empty() => {
                         if make_pictures {
-                            let sentences = t.sentences();
+                            let sentences = crate::generate::picture_sentences(&t);
                             let picture_lines: Vec<_> = sentences
                                 .iter()
                                 .filter(|s| !s.text.trim().is_empty() && s.end.min(total) > s.start)

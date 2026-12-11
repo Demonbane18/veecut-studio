@@ -413,7 +413,7 @@ veecut edit inbox/take.mp4 --kind documentary --generate-pictures
 ```
 
 Add `--picture-style "paper collage"` to choose the picture style. Explainer uses one picture
-per narration sentence, after supplied visuals each cover one sentence. Promo makes one per
+per narration sentence or spoken phrase, after supplied visuals each cover one sentence. Promo makes one per
 copy line only when there is no footage. Music-video uses lyric lines or musical sections
 when there is no footage. Documentary searches free footage first and generates only missing
 lines. VeeCut animates the stills itself. Failed pictures leave the recipe's caption or speaker

@@ -712,7 +712,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
     }
     if job.req.picture_style.is_some() {
         let sentences =
-            super::documentary::timeline_sentences(&transcript, &transcript.placed_words(&p));
+            super::documentary::timeline_sentences(&transcript, &transcript.placed_words(&p), true);
         let lines: Vec<_> = sentences
             .iter()
             .enumerate()

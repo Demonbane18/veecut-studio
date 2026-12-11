@@ -27,7 +27,7 @@ use crate::workspace::Workspace;
 mod pictures;
 pub use pictures::{
     DEFAULT_PICTURE_STYLE, Picture, PictureLine, PictureQuote, Pictures, picture_estimate,
-    pictures_for_lines,
+    picture_sentences, pictures_for_lines,
 };
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);

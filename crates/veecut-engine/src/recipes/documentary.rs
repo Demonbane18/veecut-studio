@@ -1083,7 +1083,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     }
 
     // Picture beats: overlays on the B-roll track, graded, pushed, with their cut effects.
-    let sentences = timeline_sentences(&transcript, &words);
+    let sentences = timeline_sentences(&transcript, &words, make_pictures);
     let mut bindings = Vec::new();
     if make_pictures {
         let existing = material_bindings(&beats, user_files, &by_run);
@@ -1510,12 +1510,21 @@ fn preset_name(preset: TextPreset) -> &'static str {
 }
 
 /// Sentences with their timeline start and end, for the ones that play.
-pub(super) fn timeline_sentences(t: &Transcript, words: &[PlacedWord]) -> Vec<(f64, f64, String)> {
+pub(super) fn timeline_sentences(
+    t: &Transcript,
+    words: &[PlacedWord],
+    pictures: bool,
+) -> Vec<(f64, f64, String)> {
     let at: BTreeMap<usize, &PlacedWord> = words
         .iter()
         .filter_map(|w| Some((w.id.strip_prefix('w')?.parse().ok()?, w)))
         .collect();
-    t.sentences()
+    let sentences = if pictures {
+        crate::generate::picture_sentences(t)
+    } else {
+        t.sentences()
+    };
+    sentences
         .into_iter()
         .filter_map(|s| {
             let first = (s.first..s.end_word).find_map(|i| at.get(&i))?;

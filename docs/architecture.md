@@ -809,6 +809,10 @@ pub struct EditRequest { pub kind: VideoKind, pub sources: Vec<PathBuf>, pub bro
                          pub skill: Option<String> /* installed look to apply */ }
 pub fn edit(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str),
             approve_pictures: &mut dyn FnMut(&generate::PictureQuote) -> Result<f64>) -> Result<EditReport>;
+pub fn edit_until(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str) -> bool,
+                  approve_pictures: &mut dyn FnMut(&generate::PictureQuote) -> Result<f64>) -> Result<EditReport>;
+// edit_until: progress returns false to stop. Unfinished project folders the run created are deleted.
+// A project already saved stays. The error is recipes::CANCELLED ("auto-edit cancelled").
 pub fn check(path: &Path) -> Result<QaReport>; // qa.rs: duration, size, fps, loudness, true peak, black frames, problems
 pub struct Loudness { pub integrated_lufs: Option<f32>, pub true_peak_db: Option<f32> }
 pub fn loudness(path: &Path) -> Result<Loudness>;                               // the audio alone, without decoding the picture
@@ -863,8 +867,7 @@ Documentary each video/picture row has Add to visuals (or Add as B-roll) plus an
 and for Explainer audio rows have Use as music, so a whole edit can be set up without a file
 dialog. For native welcome-screen QA, run
 `VEECUT_STUDIO_SHOTS=<empty-dir> VEECUT_STUDIO_NEW_KIND=explainer veecut --workspace <ws> studio`
-without a project. This captures the explainer controls and exits; project capture remains
-the playback entrypoint.
+without a project. `VEECUT_STUDIO_AUTO_WAIT=1` paints the Auto-edit wait, with its bar and Cancel, and does not start a recipe. Project capture remains the playback entrypoint.
 
 #### Missing pictures
 
@@ -1133,11 +1136,19 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
 
 - **Welcome.** With no projects yet, one centred column: what will happen, what this computer
   lacks for the chosen kind (ffmpeg and ffprobe from `media`, speech to text from
-  `transcribe::status`, each with the engine's fix and Copy), a drop target, "Use the sample
-  clip", the kind, Auto-edit, "Edit by hand instead" and closed "More options". The chosen
-  recording is probed off the UI thread; a recording the kind cannot use is refused beside the
-  button with the reason, before it is pressed. Choosing a style never changes the kind.
-- **Auto-edit.** Shows its last six progress lines and elapsed time. Its summary and review
+  `transcribe::status`, each with the engine's fix and Copy), a drop target, "Try the 28-second
+  sample · no speech download", the kind, Auto-edit, "Edit by hand instead" and closed "More
+  options" (Shape, not Size). Returning welcome draws the two columns left-aligned so only
+  Auto-edit is wide. Each kind uses one noun for its source file (recording, narration, or
+  music). The chosen file is probed off the UI thread. A file missing the stream that kind
+  needs is refused beside the button, before it is pressed; a sound-only file offers Use as
+  narration when another kind can take that audio. After a drop, the status line names the
+  chosen file and says to press Auto-edit. Choosing a style never changes the kind. The first-run
+  skills button is Manage skills.
+- **Auto-edit.** Shows a progress bar from the latest `NN%` line, the last six lines, elapsed
+  time, and Cancel. Cancel tells `edit_until` to stop; the chosen file stays so Auto-edit can
+  be pressed again. A stopped run deletes project folders it created and did not finish.
+  Its summary and review
   lines are stored in the draft as unpinned markers (`Auto-edit summary: `, `Auto-edit
   review: ` at -1). `recipes::edit` writes them (`recipes::save_edit_receipt`, through
   `edit_project`) on success, so drafts made by the CLI, MCP or an agent carry them too; a second

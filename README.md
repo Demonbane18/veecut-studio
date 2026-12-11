@@ -241,7 +241,7 @@ plus optional `occurrence` for the cut.
 
 ## The desktop editor
 
-`veecut studio` opens the editor on the workspace; `veecut studio -p PROJECT` opens one project. The welcome screen lists your projects and inbox videos. Under New edit, pick a name, a kind of video, a canvas and a source file, then choose "Auto-edit with the recipe" (runs the recipe and opens the result, without rendering) or "Create empty edit".
+`veecut studio` opens the editor on the workspace; `veecut studio -p PROJECT` opens one project. The welcome screen lists your projects and inbox videos. Under New edit, pick a name, a kind of video, a Shape and a source file, then choose Auto-edit (runs the recipe and opens the result, without rendering) or Edit by hand instead. Cancel during Auto-edit keeps the chosen file. A file without the picture or sound that kind needs is refused before Auto-edit starts.
 
 With a project open:
 
@@ -270,7 +270,7 @@ With a project open:
 - The Guide tab walks a first edit in six steps, from adding a recording to the exported
   file, and the status bar names the current step. "Hide the guide" turns it off
   (`[studio] guide = false` in `~/.veecut/config.toml`). With no footage of your own, press
-  "Use the sample clip" on the welcome screen or run `veecut sample`: it puts a 28-second
+  "Try the 28-second sample · no speech download" on the welcome screen or run `veecut sample`: it puts a 28-second
   sample recording in `inbox/` that needs no speech model and no network to edit.
 - Export checks the finished file (size, length, loudness, black frames) and keeps the result
   with Open video and Show in folder until the next export.

@@ -643,6 +643,9 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         "an explainer needs narration: pass --voice FILE, an audio source, or a video with audio",
     )?;
     let voice_info = media::probe(&voice)?;
+    if job.req.picture_style.is_some() {
+        visuals.retain(|path| path != &voice);
+    }
     if !voice_info.has_audio {
         bail!(
             "narration source {} has no audio; pass --voice FILE or an audio source",
@@ -689,7 +692,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         }
         None
     };
-    // One shot per sentence, merging sentences shorter than 1.5 s into the next.
+    // Without generation, keep the original merged-shot rhythm.
     let mut starts = vec![0.0];
     for s in transcript.sentences().iter().skip(1) {
         if let Some(t) = to_timeline(s.start)
@@ -704,8 +707,55 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         .enumerate()
         .map(|(i, &s)| (s, starts.get(i + 1).copied().unwrap_or(total)))
         .collect();
-    explainer_picture_style(&mut p, !visual_ids.is_empty());
-    if visual_ids.is_empty() {
+    if job.req.picture_style.is_none() {
+        explainer_picture_style(&mut p, !visual_ids.is_empty());
+    }
+    if job.req.picture_style.is_some() {
+        let sentences =
+            super::documentary::timeline_sentences(&transcript, &transcript.placed_words(&p));
+        let lines: Vec<_> = sentences
+            .iter()
+            .enumerate()
+            .map(|(i, (start, _, text))| crate::generate::PictureLine {
+                text,
+                start: if i == 0 { 0.0 } else { *start },
+                end: sentences.get(i + 1).map_or(total, |s| s.0),
+            })
+            .collect();
+        let supplied = visual_ids.len().min(lines.len());
+        let mut slots: Vec<_> = visual_ids
+            .iter()
+            .take(supplied)
+            .cloned()
+            .map(Some)
+            .collect();
+        slots.extend(job.pictures(&dir, &mut p, &lines[supplied..], progress)?);
+        // A failed line keeps the large caption on a slate; later pictures keep their own times.
+        explainer_picture_style(
+            &mut p,
+            !slots.is_empty() && slots.iter().all(Option::is_some),
+        );
+        for (line, slot) in lines.iter().zip(&slots) {
+            if let Some(id) = slot {
+                lay_explainer_visuals(
+                    &mut p,
+                    std::slice::from_ref(id),
+                    &[(line.start, line.end)],
+                    job.req.motion,
+                    true,
+                )?;
+            }
+        }
+        let used: Vec<_> = slots.into_iter().flatten().collect();
+        job.report
+            .review
+            .extend(explainer_visual_reviews(&p, &used, used.len()));
+        if lines.is_empty() {
+            job.report
+                .review
+                .push("No narration sentences were found, so no pictures were generated.".into());
+        }
+    } else if visual_ids.is_empty() {
         // The words are the picture.
         job.report.review.push("No images or footage were given, so the captions carry the picture. Add visuals with --broll for a richer explainer.".into());
     } else if synced_picture {
@@ -717,7 +767,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             .review
             .extend(explainer_visual_reviews(&p, &visual_ids, 1));
     } else {
-        lay_explainer_visuals(&mut p, &visual_ids, &shots, job.req.motion)?;
+        lay_explainer_visuals(&mut p, &visual_ids, &shots, job.req.motion, false)?;
         job.report.summary.push(format!(
             "{} sentence shots from {} visuals (short footage repeats to fill each shot)",
             shots.len(),
@@ -911,7 +961,7 @@ fn lay_explainer_synced_video(
             (at, cursor)
         })
         .collect();
-    lay_explainer_visuals(p, &[visual.into()], &shots, motion)?;
+    lay_explainer_visuals(p, &[visual.into()], &shots, motion, false)?;
     let ids: Vec<_> = p.main().items.iter().map(|item| item.id.clone()).collect();
     for (id, &(source_start, _)) in ids
         .into_iter()
@@ -928,12 +978,13 @@ fn lay_explainer_synced_video(
     Ok(())
 }
 
-/// Fill every sentence interval before appending the next magnetic main-track shot.
-fn lay_explainer_visuals(
+/// Fill sentence intervals on the magnetic main track, or timed B-roll when gaps must stay.
+pub(super) fn lay_explainer_visuals(
     p: &mut Project,
     visuals: &[String],
     shots: &[(f64, f64)],
     motion: Option<super::ExplainerMotion>,
+    timed: bool,
 ) -> Result<()> {
     use super::ExplainerMotion;
 
@@ -1011,8 +1062,8 @@ fn lay_explainer_visuals(
             }
             edits.push(Op::AddClip {
                 asset: asset.id.clone(),
-                track: Some("main".into()),
-                start: None,
+                track: Some(if timed { "broll" } else { "main" }.into()),
+                start: timed.then_some(start + elapsed),
                 index: None,
                 src_in: cursor[k],
                 duration: Some(len),
@@ -1057,6 +1108,34 @@ mod tests {
     use crate::project::{Asset, Canvas, ItemBody};
     use crate::transcript::TranscriptWord;
 
+    #[test]
+    fn missing_picture_keeps_caption_fallback_and_later_visual_times() {
+        let mut p = explainer_project(1.0);
+        lay_voice(&mut p, "voice", &[(0.0, 10.0)]).unwrap();
+        let slots = [Some("still".to_string()), None, Some("short".to_string())];
+        let shots = [(0.0, 2.0), (2.0, 6.0), (6.0, 10.0)];
+        explainer_picture_style(&mut p, slots.iter().all(Option::is_some));
+        for (slot, &shot) in slots.iter().zip(&shots) {
+            if let Some(id) = slot {
+                lay_explainer_visuals(&mut p, std::slice::from_ref(id), &[shot], None, true)
+                    .unwrap();
+            }
+        }
+        p.validate().unwrap();
+        let pictures = &p.tracks.iter().find(|t| t.id == "broll").unwrap().items;
+        assert_eq!(pictures[0].start, 0.0);
+        assert_eq!(pictures[0].end(), 2.0);
+        assert_eq!(
+            pictures[1].start, 6.0,
+            "failed middle line must not ripple later pictures"
+        );
+        assert_eq!(pictures.last().unwrap().end(), 10.0);
+        assert!(p.main().items.is_empty());
+        assert_eq!(p.captions.position, 0.5);
+        assert_eq!(p.captions.max_words, 1);
+        assert!(p.captions.size >= 0.08);
+    }
+
     fn explainer_project(video_duration: f64) -> Project {
         let mut p = Project::new("explainer", VideoKind::Explainer, Canvas::vertical());
         for (id, kind, duration) in [
@@ -1099,6 +1178,7 @@ mod tests {
                 &["short".into(), "still".into()],
                 &[(0.0, 2.9), (2.9, 6.12), (6.12, 10.0)],
                 motion,
+                false,
             )
             .unwrap();
             p.validate().unwrap();
@@ -1153,14 +1233,15 @@ mod tests {
     fn explainer_rejects_unusable_visuals_and_handles_near_whole_repeats() {
         for duration in [0.0, 1e-7] {
             let mut p = explainer_project(duration);
-            let error = lay_explainer_visuals(&mut p, &["short".into()], &[(0.0, 3.0)], None)
-                .unwrap_err()
-                .to_string();
+            let error =
+                lay_explainer_visuals(&mut p, &["short".into()], &[(0.0, 3.0)], None, false)
+                    .unwrap_err()
+                    .to_string();
             assert!(error.contains("no usable video duration"), "{error}");
             assert!(p.main().items.is_empty());
         }
         let mut p = explainer_project(1.0);
-        lay_explainer_visuals(&mut p, &["short".into()], &[(0.0, 2.0000001)], None).unwrap();
+        lay_explainer_visuals(&mut p, &["short".into()], &[(0.0, 2.0000001)], None, false).unwrap();
         assert!((p.main().items.last().unwrap().end() - 2.0000001).abs() < 1e-9);
     }
 
@@ -1180,6 +1261,7 @@ mod tests {
                     &["still".into()],
                     &shots,
                     Some(ExplainerMotion::Glide),
+                    false,
                 )
                 .unwrap();
                 let clip = p.main().items[shot].clip().unwrap();
@@ -1382,6 +1464,7 @@ mod tests {
             req: &req,
             style: crate::style::Style::default(),
             report: super::super::EditReport::default(),
+            approve_pictures: &mut |q| Ok(q.credits),
         };
         assert!(explainer(&mut job, &mut |_| {}).is_err());
         assert!(!dir.path().join("projects").exists());
@@ -1449,6 +1532,7 @@ mod tests {
                 req: &req,
                 style: crate::style::Style::default(),
                 report: super::super::EditReport::default(),
+                approve_pictures: &mut |q| Ok(q.credits),
             };
             let mut p = Project::new("t", req.kind, Canvas::vertical());
             add_hook(&mut job, &mut p, &t, None).unwrap();
@@ -1468,6 +1552,7 @@ mod tests {
             req: &req,
             style: crate::style::Style::default(),
             report: super::super::EditReport::default(),
+            approve_pictures: &mut |q| Ok(q.credits),
         };
         let mut p = Project::new("t", req.kind, Canvas::vertical());
         add_hook(&mut job, &mut p, &transcript("Nothing fits"), None).unwrap();
@@ -1604,6 +1689,7 @@ mod tests {
             req: &req,
             style: crate::style::Style::default(),
             report: super::super::EditReport::default(),
+            approve_pictures: &mut |q| Ok(q.credits),
         };
         let mut p = speech_project();
         add_hook(&mut job, &mut p, &transcript("Kumusta ka."), None).unwrap();
@@ -1626,6 +1712,7 @@ mod tests {
             req: &req,
             style: crate::style::Style::default(),
             report: super::super::EditReport::default(),
+            approve_pictures: &mut |q| Ok(q.credits),
         };
         note_reviews(
             &mut job,
@@ -1781,6 +1868,7 @@ mod tests {
                     req: &req,
                     style: crate::style::Style::default(),
                     report: super::super::EditReport::default(),
+                    approve_pictures: &mut |q| Ok(q.credits),
                 };
                 let result = match kind {
                     VideoKind::Podcast => podcast(&mut job, &mut |_| {}),

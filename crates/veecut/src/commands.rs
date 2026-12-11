@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
+use std::io::{IsTerminal, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
@@ -28,7 +29,7 @@ use veecut_engine::skills;
 use veecut_engine::style::{self, Format, Style};
 use veecut_engine::transcript::Transcript;
 use veecut_engine::workspace::{Conflict, ReadOnly, Workspace};
-use veecut_engine::{captions, fsutil, look, media, qa, transcribe};
+use veecut_engine::{captions, fsutil, generate, look, media, qa, transcribe};
 
 /// A command's result.
 pub struct Out {
@@ -127,6 +128,21 @@ pub struct EditArgs {
     /// Documentary edits: search free, licence-tracked footage for lines without --broll files.
     #[arg(long)]
     pub find: bool,
+    /// Make missing pictures with Higgsfield for explainer, promo, music-video or documentary.
+    #[arg(long)]
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub generate_pictures: bool,
+    /// Visual style for generated pictures; requires --generate-pictures.
+    #[arg(long, value_name = "TEXT", requires = "generate_pictures")]
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub picture_style: Option<String>,
+    /// Accept the quoted picture cost without a terminal prompt.
+    #[arg(long, requires = "generate_pictures")]
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub yes: bool,
     /// Style the edit with an installed skill's look pack (`veecut skills list --installed`).
     #[arg(long)]
     pub skill: Option<String>,
@@ -887,7 +903,28 @@ impl Ctx {
         req.render = !args.no_render;
         req.find = args.find;
         req.skill = args.skill;
-        let report = recipes::edit(&self.ws, &req, progress)?;
+        req.picture_style = args.generate_pictures.then(|| {
+            args.picture_style
+                .unwrap_or_else(|| generate::DEFAULT_PICTURE_STYLE.into())
+        });
+        let report = recipes::edit(&self.ws, &req, progress, &mut |quote| {
+            let mut output = std::io::stderr().lock();
+            writeln!(
+                output,
+                "{} pictures for {} credits (you have {}; {} left today)",
+                quote.count, quote.credits, quote.balance, quote.remaining_today
+            )?;
+            if !crate::generate_cmd::confirm(
+                quote.credits,
+                args.yes,
+                std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
+                &mut std::io::stdin().lock(),
+                &mut output,
+            )? {
+                bail!("Picture generation cancelled; no jobs were created");
+            }
+            Ok(quote.credits)
+        })?;
         let mut text = String::new();
         for line in &report.summary {
             let _ = writeln!(text, "- {line}");
@@ -2797,7 +2834,7 @@ pub(crate) mod tests {
             render: false,
             ..EditRequest::new(VideoKind::TalkingHeadShort)
         };
-        let report = recipes::edit(&ws, &request, &mut |_| {}).unwrap();
+        let report = recipes::edit(&ws, &request, &mut |_| {}, &mut |q| Ok(q.credits)).unwrap();
         Some((temp, Ctx { ws }, report.projects[0].clone()))
     }
 

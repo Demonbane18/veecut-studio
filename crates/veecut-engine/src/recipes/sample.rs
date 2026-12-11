@@ -536,7 +536,7 @@ mod tests {
             render: false,
             ..EditRequest::new(VideoKind::TalkingHeadShort)
         };
-        let report = edit(&ws, &req, &mut |_| {}).unwrap();
+        let report = edit(&ws, &req, &mut |_| {}, &mut |q| Ok(q.credits)).unwrap();
         let dir = &report.projects[0];
         let project = Project::load(&dir.join("project.json")).unwrap();
         let used = Transcript::load(&dir.join("transcript.json")).unwrap();

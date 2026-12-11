@@ -13,6 +13,7 @@ use super::speech::{cut_summary, note_reviews, set_focus, source_video, stem};
 use super::{Job, SAMPLE_RATE, add_captions, audio_files, pcm, track_face};
 use crate::analyze;
 use crate::footage::{self, MediaKind, Provider, SearchOptions};
+use crate::generate::PictureLine;
 use crate::matte;
 use crate::media;
 use crate::ops::{self, Op};
@@ -892,6 +893,123 @@ struct Material {
     uses: usize,
 }
 
+/// Keep user files on the first runs (three per run), and found files on their own run.
+fn material_bindings(
+    beats: &[Beat],
+    user_files: usize,
+    by_run: &BTreeMap<usize, Vec<usize>>,
+) -> Vec<Option<usize>> {
+    let mut index = 0;
+    beats
+        .iter()
+        .map(|beat| {
+            if beat.kind == BeatKind::Face {
+                return None;
+            }
+            if beat.first_in_run {
+                index = 0;
+            }
+            let first_user = beat.run * 3;
+            let users = user_files.saturating_sub(first_user).min(3);
+            let pick = by_run
+                .get(&beat.run)
+                .filter(|ids| !ids.is_empty())
+                .map(|ids| ids[index % ids.len()])
+                .or_else(|| (users > 0).then(|| first_user + index % users));
+            index += 1;
+            pick
+        })
+        .collect()
+}
+
+/// Request each surviving narration sentence once, only if it overlaps an uncovered run.
+fn missing_picture_lines<'a>(
+    beats: &[Beat],
+    bindings: &[Option<usize>],
+    sentences: &'a [(f64, f64, String)],
+) -> Vec<PictureLine<'a>> {
+    let mut missing = beats
+        .iter()
+        .zip(bindings)
+        .filter(|(beat, pick)| beat.kind == BeatKind::Material && pick.is_none())
+        .peekable();
+    sentences
+        .iter()
+        .filter_map(|(start, end, text)| {
+            while missing.peek().is_some_and(|(beat, _)| beat.end <= *start) {
+                missing.next();
+            }
+            (!text.trim().is_empty()
+                && end > start
+                && missing.peek().is_some_and(|(beat, _)| beat.start < *end))
+            .then_some(PictureLine {
+                text,
+                start: *start,
+                end: *end,
+            })
+        })
+        .collect()
+}
+
+/// Split missing beats at sentence edges. Failed pictures and uncovered gaps keep the speaker.
+fn bind_picture_lines(
+    beats: &[Beat],
+    bindings: &[Option<usize>],
+    lines: &[PictureLine<'_>],
+    pictures: &[Option<usize>],
+) -> Vec<(Beat, Option<usize>)> {
+    let mut out = Vec::new();
+    for (beat, pick) in beats.iter().zip(bindings) {
+        if beat.kind == BeatKind::Face || pick.is_some() {
+            out.push((*beat, *pick));
+            continue;
+        }
+        let mut append = |start, end, picture: Option<usize>| {
+            if end > start {
+                out.push((
+                    Beat {
+                        kind: if picture.is_some() {
+                            BeatKind::Material
+                        } else {
+                            BeatKind::Face
+                        },
+                        start,
+                        end,
+                        ..*beat
+                    },
+                    picture,
+                ));
+            }
+        };
+        let mut cursor = beat.start;
+        let first = lines.partition_point(|line| line.end <= beat.start);
+        for (line, picture) in lines
+            .iter()
+            .zip(pictures)
+            .skip(first)
+            .take_while(|(line, _)| line.start < beat.end)
+        {
+            let start = line.start.max(cursor);
+            let end = line.end.min(beat.end);
+            if end <= start {
+                continue;
+            }
+            append(cursor, start, None);
+            append(start, end, *picture);
+            cursor = end;
+        }
+        append(cursor, beat.end, None);
+    }
+    let mut run = None;
+    for (beat, _) in &mut out {
+        if beat.kind == BeatKind::Material {
+            beat.first_in_run = run != Some(beat.run);
+            run = Some(beat.run);
+        }
+    }
+    out
+}
+
 pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
     let source = source_video(job)?;
     let info = media::probe(&source)?;
@@ -934,13 +1052,19 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         let id = job.ws.add_asset(&mut p, &dir, file, AssetRole::Broll)?;
         materials.push(material(&p, &id));
     }
-    let mut beats = plan_beats(&onsets, total, !materials.is_empty() || job.req.find);
+    let user_files = materials.len();
+    let make_pictures = job.req.picture_style.is_some();
+    let mut beats = plan_beats(
+        &onsets,
+        total,
+        !materials.is_empty() || job.req.find || make_pictures,
+    );
     let mut by_run: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let picture_beats = beats
         .iter()
         .filter(|b| b.kind == BeatKind::Material)
         .count();
-    if job.req.find && materials.len() < picture_beats {
+    if (job.req.find || make_pictures) && materials.len() < picture_beats {
         progress("Finding footage for the pictures");
         find_material(
             job,
@@ -953,15 +1077,35 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             &mut by_run,
             progress,
         );
-        if materials.is_empty() {
+        if materials.is_empty() && !make_pictures {
             beats = plan_beats(&onsets, total, false);
         }
     }
 
     // Picture beats: overlays on the B-roll track, graded, pushed, with their cut effects.
     let sentences = timeline_sentences(&transcript, &words);
+    let mut bindings = Vec::new();
+    if make_pictures {
+        let existing = material_bindings(&beats, user_files, &by_run);
+        let lines = missing_picture_lines(&beats, &existing, &sentences);
+        let pictures = job.pictures(&dir, &mut p, &lines, progress)?;
+        let pictures: Vec<_> = lines.iter().zip(pictures)
+            .map(|(line, picture)| picture.map(|id| {
+                job.report.review.push(format!(
+                    "AI-generated picture for \"{}\" at {:.1}-{:.1}s; check that it fits the narration.",
+                    line.text, line.start, line.end,
+                ));
+                let index = materials.len();
+                materials.push(material(&p, &id));
+                index
+            }))
+            .collect();
+        (beats, bindings) = bind_picture_lines(&beats, &existing, &lines, &pictures)
+            .into_iter()
+            .unzip();
+    }
     let chapter_starts: Vec<f64> = chapter_starts(&transcript, &words);
-    let mut general = (0..materials.len())
+    let mut general = (0..if make_pictures { 0 } else { materials.len() })
         .filter(|i| !by_run.values().any(|v| v.contains(i)))
         .collect::<Vec<_>>()
         .into_iter();
@@ -971,7 +1115,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     let (mut shot, mut index_in_run, mut last_whip, mut first_picture, mut reused) =
         (0usize, 0usize, -100.0, true, 0usize);
     let mut prev_len = 0.0;
-    for beat in &beats {
+    for (beat_index, beat) in beats.iter().enumerate() {
         if beat.kind == BeatKind::Face {
             if beat.start > 0.0 {
                 cues.push(Cue {
@@ -988,14 +1132,21 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             index_in_run = 0;
             prev_len = 0.0;
         }
-        let pick = by_run
-            .get_mut(&beat.run)
-            .and_then(|v| (!v.is_empty()).then(|| v.remove(0)))
-            .or_else(|| general.next())
-            .unwrap_or_else(|| {
-                reused += 1;
-                least_used(&materials)
-            });
+        let pick = if make_pictures {
+            let Some(pick) = bindings[beat_index] else {
+                continue;
+            };
+            pick
+        } else {
+            by_run
+                .get_mut(&beat.run)
+                .and_then(|v| (!v.is_empty()).then(|| v.remove(0)))
+                .or_else(|| general.next())
+                .unwrap_or_else(|| {
+                    reused += 1;
+                    least_used(&materials)
+                })
+        };
         let m = &mut materials[pick];
         let beat_words: Vec<String> = words
             .iter()
@@ -1211,7 +1362,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     };
     if pictures > 0 {
         job.report.summary.push(format!(
-            "Documentary edit: {pictures} found pictures in {} runs, average {:.2} s each; the face is on screen {face_share:.0}% of the time",
+            "Documentary edit: {pictures} pictures in {} runs, average {:.2} s each; the face is on screen {face_share:.0}% of the time",
             beats.iter().filter(|b| b.kind == BeatKind::Material && b.first_in_run).count(),
             (total - face_time) / pictures as f64,
         ));
@@ -1359,7 +1510,7 @@ fn preset_name(preset: TextPreset) -> &'static str {
 }
 
 /// Sentences with their timeline start and end, for the ones that play.
-fn timeline_sentences(t: &Transcript, words: &[PlacedWord]) -> Vec<(f64, f64, String)> {
+pub(super) fn timeline_sentences(t: &Transcript, words: &[PlacedWord]) -> Vec<(f64, f64, String)> {
     let at: BTreeMap<usize, &PlacedWord> = words
         .iter()
         .filter_map(|w| Some((w.id.strip_prefix('w')?.parse().ok()?, w)))
@@ -1833,6 +1984,124 @@ mod tests {
         let beats = plan_beats(&onsets_every(0.3, 20.0), 20.0, false);
         assert_eq!(beats.len(), 1);
         assert_eq!(beats[0].kind, BeatKind::Face);
+    }
+
+    #[test]
+    fn missing_pictures_follow_lines_without_leaking_into_found_runs_or_failed_lines() {
+        let beat = |start, end, run, first_in_run| Beat {
+            kind: BeatKind::Material,
+            start,
+            end,
+            run,
+            first_in_run,
+        };
+        let beats = vec![
+            beat(0.0, 1.0, 0, true),
+            beat(1.0, 2.0, 0, false),
+            beat(2.0, 3.0, 1, true),
+            beat(3.0, 4.0, 1, false),
+            beat(4.0, 5.0, 2, true),
+            beat(5.0, 6.0, 2, false),
+            beat(6.0, 7.0, 3, true),
+            beat(7.0, 8.0, 3, false),
+        ];
+        let found = BTreeMap::from([(1, vec![1]), (3, vec![2])]);
+        let existing = material_bindings(&beats, 1, &found);
+        assert_eq!(
+            existing,
+            [
+                Some(0),
+                Some(0),
+                Some(1),
+                Some(1),
+                None,
+                None,
+                Some(2),
+                Some(2),
+            ]
+        );
+        let sentences = vec![
+            (0.0, 2.0, "User footage".into()),
+            (2.0, 3.5, "Found footage".into()),
+            (3.5, 4.6, "First missing line".into()),
+            (4.6, 5.4, "Failed line".into()),
+            (5.4, 7.5, "Last missing line".into()),
+            (7.5, 8.0, "Another found line".into()),
+        ];
+        let lines = missing_picture_lines(&beats, &existing, &sentences);
+        assert_eq!(
+            lines.iter().map(|line| line.text).collect::<Vec<_>>(),
+            ["First missing line", "Failed line", "Last missing line"],
+        );
+        let bound = bind_picture_lines(&beats, &existing, &lines, &[Some(3), None, Some(4)]);
+        let placements: Vec<_> = bound
+            .iter()
+            .map(|(beat, pick)| (beat.start, beat.end, *pick))
+            .collect();
+        assert_eq!(
+            placements,
+            [
+                (0.0, 1.0, Some(0)),
+                (1.0, 2.0, Some(0)),
+                (2.0, 3.0, Some(1)),
+                (3.0, 4.0, Some(1)),
+                (4.0, 4.6, Some(3)),
+                (4.6, 5.0, None),
+                (5.0, 5.4, None),
+                (5.4, 6.0, Some(4)),
+                (6.0, 7.0, Some(2)),
+                (7.0, 8.0, Some(2)),
+            ]
+        );
+        assert!(
+            bound
+                .iter()
+                .filter(|(_, pick)| pick.is_none())
+                .all(|(beat, _)| beat.kind == BeatKind::Face)
+        );
+        let one_line = vec![(3.5, 7.0, "One sentence over several beats".into())];
+        let lines = missing_picture_lines(&beats, &existing, &one_line);
+        assert_eq!(lines.len(), 1, "one request, not one request per beat");
+        let bound = bind_picture_lines(&beats, &existing, &lines, &[Some(3)]);
+        assert_eq!(bound.iter().filter(|(_, pick)| *pick == Some(3)).count(), 2);
+    }
+
+    #[test]
+    fn user_material_covers_first_runs_and_unspoken_gaps_stay_on_the_speaker() {
+        let beats: Vec<_> = (0..3)
+            .map(|run| Beat {
+                kind: BeatKind::Material,
+                start: run as f64,
+                end: run as f64 + 1.0,
+                run,
+                first_in_run: true,
+            })
+            .collect();
+        let existing = material_bindings(&beats, 4, &BTreeMap::new());
+        assert_eq!(existing, [Some(0), Some(3), None]);
+        let sentences = vec![(2.2, 2.8, "Missing sentence".into())];
+        let lines = missing_picture_lines(&beats, &existing, &sentences);
+        let bound = bind_picture_lines(&beats, &existing, &lines, &[Some(4)]);
+        assert_eq!(
+            bound
+                .iter()
+                .map(|(beat, pick)| (beat.start, beat.end, *pick))
+                .collect::<Vec<_>>(),
+            [
+                (0.0, 1.0, Some(0)),
+                (1.0, 2.0, Some(3)),
+                (2.0, 2.2, None),
+                (2.2, 2.8, Some(4)),
+                (2.8, 3.0, None),
+            ],
+        );
+        let bound = bind_picture_lines(&beats, &existing, &lines, &[None]);
+        assert!(
+            bound
+                .iter()
+                .filter(|(beat, _)| beat.start >= 2.0)
+                .all(|(beat, pick)| beat.kind == BeatKind::Face && pick.is_none())
+        );
     }
 
     #[test]

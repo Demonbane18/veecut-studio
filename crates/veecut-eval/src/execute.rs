@@ -115,10 +115,17 @@ pub fn baselines(root: &Path, manifest_dir: &Path, fixtures: &[&Fixture]) -> Res
                     _ => {}
                 }
             }
-            let report = recipes::edit(&ws, &req, &mut |message| {
-                eprintln!("{}: {message}", fixture.id);
-                progress.push(message.to_string());
-            })?;
+            let report = recipes::edit(
+                &ws,
+                &req,
+                &mut |message| {
+                    eprintln!("{}: {message}", fixture.id);
+                    progress.push(message.to_string());
+                },
+                &mut |_| {
+                    anyhow::bail!("evaluation baselines do not approve paid picture generation")
+                },
+            )?;
             let paths = report
                 .projects
                 .iter()

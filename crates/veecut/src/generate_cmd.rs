@@ -428,7 +428,7 @@ fn create(
     )
 }
 
-fn confirm(
+pub(crate) fn confirm(
     credits: f64,
     yes: bool,
     terminal: bool,
@@ -443,9 +443,7 @@ fn confirm(
         return Ok(true);
     }
     if !terminal {
-        bail!(
-            "generation needs confirmation in a terminal, or --yes to accept {credits} credits; use --cost to quote without creating a job"
-        );
+        bail!("generation needs confirmation in a terminal, or --yes to accept {credits} credits");
     }
     write!(output, "Generate for {credits} credits? [y/N] ")?;
     output.flush()?;

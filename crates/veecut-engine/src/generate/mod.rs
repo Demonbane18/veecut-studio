@@ -24,6 +24,12 @@ use crate::ops::{self, Op};
 use crate::project::{AssetRole, Canvas, Project, Source};
 use crate::workspace::Workspace;
 
+mod pictures;
+pub use pictures::{
+    DEFAULT_PICTURE_STYLE, Picture, PictureLine, PictureQuote, Pictures, picture_estimate,
+    pictures_for_lines,
+};
+
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 const LEDGER: &str = "higgsfield-spend.jsonl";
@@ -1129,6 +1135,22 @@ pub fn spent_today(home: &Path) -> f64 {
     read_spend(home).unwrap_or(f64::INFINITY)
 }
 
+/// Lets batch callers propagate spend refusals rather than treating them as missing pictures.
+#[derive(Debug)]
+struct SpendRefusal(anyhow::Error);
+
+impl std::fmt::Display for SpendRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
+impl std::error::Error for SpendRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
 fn check_limits(quote: f64, accepted: f64, spent: f64, limits: &Limits) -> Result<()> {
     ensure!(
         accepted.is_finite() && accepted >= 0.0,
@@ -1238,7 +1260,13 @@ pub fn generate(
     let info = hf.model(&job.model)?;
     progress("Checking the current price");
     let quote = hf.quote_with(job, &info)?;
-    check_limits(quote, accepted, read_spend(&home)?, limits)?;
+    check_limits(
+        quote,
+        accepted,
+        read_spend(&home).map_err(SpendRefusal)?,
+        limits,
+    )
+    .map_err(SpendRefusal)?;
     let argv = job_args("create", job, &info.params)?;
     let history = ws.root.join(".veecut");
     fs::create_dir_all(&history)?;

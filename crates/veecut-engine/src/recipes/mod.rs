@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::analyze::{self, CutSettings};
 use crate::config::Config;
+use crate::generate::{self, PictureLine, PictureQuote};
 use crate::graphics::{self, FaceFit, Graphics, Slot};
 use crate::ops::{self, Op};
 use crate::project::{
@@ -102,6 +103,8 @@ pub struct EditRequest {
     pub find: bool,
     /// Explainer camera motion; omission preserves the recipe's original motion.
     pub motion: Option<ExplainerMotion>,
+    /// Make missing pictures with Higgsfield, using this style phrase. None keeps local fallbacks.
+    pub picture_style: Option<String>,
     /// Installed skill name. After the recipe builds the project and before render, its look
     /// pack is applied. Missing skill or missing veecut.toml is an error.
     pub skill: Option<String>,
@@ -125,6 +128,7 @@ impl EditRequest {
             render: true,
             find: false,
             motion: None,
+            picture_style: None,
             skill: None,
         }
     }
@@ -151,10 +155,24 @@ pub fn edit(
     ws: &Workspace,
     req: &EditRequest,
     progress: &mut dyn FnMut(&str),
+    approve_pictures: &mut dyn FnMut(&PictureQuote) -> Result<f64>,
 ) -> Result<EditReport> {
     if req.motion.is_some() && req.kind != VideoKind::Explainer {
         bail!(
             "motion is only supported for explainer edits; choose --kind explainer or omit motion"
+        );
+    }
+    if req.picture_style.is_some()
+        && !matches!(
+            req.kind,
+            VideoKind::Explainer
+                | VideoKind::Promo
+                | VideoKind::MusicVideo
+                | VideoKind::Documentary
+        )
+    {
+        bail!(
+            "generated pictures are supported for explainer, promo, music-video and documentary edits"
         );
     }
     let style = Style::load(&ws.style_path())?;
@@ -163,6 +181,7 @@ pub fn edit(
         req,
         style,
         report: EditReport::default(),
+        approve_pictures,
     };
     let result = match req.kind {
         VideoKind::TalkingHeadShort | VideoKind::TalkingHeadLong | VideoKind::Tutorial => {
@@ -198,9 +217,50 @@ pub(crate) struct Job<'a> {
     pub req: &'a EditRequest,
     pub style: Style,
     pub report: EditReport,
+    approve_pictures: &'a mut dyn FnMut(&PictureQuote) -> Result<f64>,
 }
 
 impl Job<'_> {
+    fn pictures(
+        &mut self,
+        dir: &Path,
+        project: &mut Project,
+        lines: &[PictureLine<'_>],
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Vec<Option<String>>> {
+        if lines.is_empty() {
+            return Ok(Vec::new());
+        }
+        let style = self
+            .req
+            .picture_style
+            .as_deref()
+            .context("picture generation is not enabled")?;
+        let hf = generate::Higgsfield::find()
+            .context("Higgsfield is not installed; install its official CLI, then run `veecut connect higgsfield`")?;
+        let pictures = generate::pictures_for_lines(
+            self.ws,
+            &hf,
+            lines,
+            style,
+            project,
+            dir,
+            &Config::load()?.higgsfield_limits(),
+            self.approve_pictures,
+            progress,
+        )?;
+        let count = pictures.files.iter().flatten().count();
+        self.report.summary.push(format!(
+            "{count} AI-generated pictures made with Higgsfield"
+        ));
+        self.report.review.extend(pictures.review);
+        Ok(pictures
+            .files
+            .into_iter()
+            .map(|picture| picture.map(|p| p.asset))
+            .collect())
+    }
+
     /// The canvas for this kind: the request's, else the kind's natural shape, else the style's format.
     fn canvas(&self, source_fps: f64) -> Canvas {
         let mut canvas = match (&self.req.canvas, self.req.kind) {
@@ -1115,8 +1175,28 @@ mod tests {
         };
         let mut req = EditRequest::new(VideoKind::Podcast);
         req.motion = Some(ExplainerMotion::Hold);
-        let error = edit(&ws, &req, &mut |_| {}).unwrap_err().to_string();
+        let error = edit(&ws, &req, &mut |_| {}, &mut |q| Ok(q.credits))
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("only supported for explainer"), "{error}");
+    }
+
+    #[test]
+    fn unsupported_picture_kind_refuses_before_workspace_or_approval() {
+        let ws = Workspace {
+            root: "/nonexistent/veecut-pictures-test".into(),
+        };
+        let mut req = EditRequest::new(VideoKind::Podcast);
+        req.picture_style = Some("paper collage".into());
+        let error = edit(&ws, &req, &mut |_| {}, &mut |_| {
+            panic!("must not quote unsupported kinds")
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("explainer, promo, music-video and documentary"),
+            "{error}"
+        );
     }
 
     fn words(text: &str) -> Transcript {
@@ -1174,6 +1254,7 @@ mod tests {
             req: &req,
             style: Style::default(),
             report: EditReport::default(),
+            approve_pictures: &mut |q| Ok(q.credits),
         };
         let (done, _) = job.start("done", Canvas::vertical()).unwrap();
         job.report.projects.push(done.clone());

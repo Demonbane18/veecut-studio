@@ -295,31 +295,39 @@ impl Studio {
             let names = relink::missing(&doc.project, doc.dir())
                 .into_iter()
                 .map(|asset| {
-                    asset
+                    let name = asset
                         .path
                         .file_name()
                         .unwrap_or(asset.path.as_os_str())
                         .to_string_lossy()
-                        .into_owned()
+                        .into_owned();
+                    (asset.id.clone(), name)
                 })
                 .collect();
             self.missing = Some((key, names));
         }
-        let names = &self.missing.as_ref().expect("filled above").1;
-        if names.is_empty() {
+        let missing = &self.missing.as_ref().expect("filled above").1;
+        if missing.is_empty() {
             return;
         }
-        let message = match names.as_slice() {
-            [one] => format!(
-                "{one} is not where this project expects it. Clips that use it show nothing until it is found."
+        let one = match missing.as_slice() {
+            [(id, _)] => Some(id.clone()),
+            _ => None,
+        };
+        let message = match missing.as_slice() {
+            [(_, name)] => format!(
+                "{name} is not where this project expects it. Clips that use it show nothing until it is found."
             ),
             many => format!(
                 "{} media files are not where this project expects them: {}. Clips that use them show nothing until they are found.",
                 many.len(),
-                many.join(", ")
+                many.iter()
+                    .map(|(_, name)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         };
-        let mut look = false;
+        let (mut look, mut choose) = (false, false);
         egui::Panel::bottom("missing_media")
             .frame(
                 panel_frame(ui)
@@ -328,14 +336,46 @@ impl Studio {
             )
             .show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(message).color(theme::WARN)).wrap());
-                look = ui
-                    .button("Look in a folder...")
-                    .on_hover_text("VeeCut looks for files with the same name in that folder and the folders inside it.")
-                    .clicked();
+                ui.horizontal(|ui| {
+                    look = ui
+                        .button("Look in a folder...")
+                        .on_hover_text("VeeCut looks for files with the same name in that folder and the folders inside it.")
+                        .clicked();
+                    if one.is_some() {
+                        choose = ui
+                            .button("Choose the file...")
+                            .on_hover_text("Pick the file yourself, for example after renaming it.")
+                            .clicked();
+                    }
+                });
             });
         if look && let Some(folder) = rfd::FileDialog::new().pick_folder() {
             self.relink_from(folder);
         }
+        if choose
+            && let Some(id) = one
+            && let Some(file) = rfd::FileDialog::new().pick_file()
+        {
+            self.relink_file(&id, &file);
+        }
+    }
+
+    /// Points asset `id` at `file`, as one undo step, or says why the file does not fit.
+    fn relink_file(&mut self, id: &str, file: &std::path::Path) {
+        let Some(doc) = &self.document else {
+            return;
+        };
+        match self.workspace.relink_op(&doc.project, doc.dir(), id, file) {
+            Ok(op) => {
+                self.apply(vec![op]);
+                self.wave_pending.remove(id);
+                self.waveforms.remove(id);
+                self.queue_waveforms();
+                self.post_status(StatusKind::Success, "Found the file. Undo takes it back.");
+            }
+            Err(error) => self.notice(format!("{error:#}")),
+        }
+        self.missing = None;
     }
 
     /// Points every missing asset with exactly one usable match under `folder` at it, as one

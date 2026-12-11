@@ -122,8 +122,8 @@ type WaveResult = (u64, String, Result<Vec<f32>, String>);
 pub(crate) struct Studio {
     workspace: Workspace,
     document: Option<Document>,
-    /// File names of media the open project cannot find, for (project folder, revision).
-    missing: Option<((PathBuf, u64), Vec<String>)>,
+    /// (asset id, file name) of media the open project cannot find, for (project folder, revision).
+    missing: Option<((PathBuf, u64), Vec<(String, String)>)>,
     selection: HashSet<String>,
     selected_file: Option<String>,
     reveal_file: Option<PathBuf>,

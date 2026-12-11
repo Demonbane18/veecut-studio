@@ -735,14 +735,14 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             &mut p,
             !slots.is_empty() && slots.iter().all(Option::is_some),
         );
-        for (line, slot) in lines.iter().zip(&slots) {
+        for (index, (line, slot)) in lines.iter().zip(&slots).enumerate() {
             if let Some(id) = slot {
                 lay_explainer_visuals(
                     &mut p,
                     std::slice::from_ref(id),
                     &[(line.start, line.end)],
                     job.req.motion,
-                    true,
+                    Some(index),
                 )?;
             }
         }
@@ -767,7 +767,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             .review
             .extend(explainer_visual_reviews(&p, &visual_ids, 1));
     } else {
-        lay_explainer_visuals(&mut p, &visual_ids, &shots, job.req.motion, false)?;
+        lay_explainer_visuals(&mut p, &visual_ids, &shots, job.req.motion, None)?;
         job.report.summary.push(format!(
             "{} sentence shots from {} visuals (short footage repeats to fill each shot)",
             shots.len(),
@@ -961,7 +961,7 @@ fn lay_explainer_synced_video(
             (at, cursor)
         })
         .collect();
-    lay_explainer_visuals(p, &[visual.into()], &shots, motion, false)?;
+    lay_explainer_visuals(p, &[visual.into()], &shots, motion, None)?;
     let ids: Vec<_> = p.main().items.iter().map(|item| item.id.clone()).collect();
     for (id, &(source_start, _)) in ids
         .into_iter()
@@ -978,13 +978,13 @@ fn lay_explainer_synced_video(
     Ok(())
 }
 
-/// Fill sentence intervals on the magnetic main track, or timed B-roll when gaps must stay.
+/// Fill main-track sentences, or timed B-roll starting with the supplied shot index.
 pub(super) fn lay_explainer_visuals(
     p: &mut Project,
     visuals: &[String],
     shots: &[(f64, f64)],
     motion: Option<super::ExplainerMotion>,
-    timed: bool,
+    timed_shot: Option<usize>,
 ) -> Result<()> {
     use super::ExplainerMotion;
 
@@ -1021,7 +1021,11 @@ pub(super) fn lay_explainer_visuals(
                 let canvas = p.canvas.width as f32 / p.canvas.height as f32;
                 let dx = room * (canvas / source).min(1.0);
                 let dy = room * (source / canvas).min(1.0);
-                let direction = if n % 2 == 0 { 1.0 } else { -1.0 };
+                let direction = if (n + timed_shot.unwrap_or(0)).is_multiple_of(2) {
+                    1.0
+                } else {
+                    -1.0
+                };
                 let from = Point::new(0.5 - direction * dx, 0.5 - direction * dy);
                 let to = Point::new(0.5 + direction * dx, 0.5 + direction * dy);
                 Some(KenBurns {
@@ -1062,8 +1066,15 @@ pub(super) fn lay_explainer_visuals(
             }
             edits.push(Op::AddClip {
                 asset: asset.id.clone(),
-                track: Some(if timed { "broll" } else { "main" }.into()),
-                start: timed.then_some(start + elapsed),
+                track: Some(
+                    if timed_shot.is_some() {
+                        "broll"
+                    } else {
+                        "main"
+                    }
+                    .into(),
+                ),
+                start: timed_shot.map(|_| start + elapsed),
                 index: None,
                 src_in: cursor[k],
                 duration: Some(len),
@@ -1115,9 +1126,9 @@ mod tests {
         let slots = [Some("still".to_string()), None, Some("short".to_string())];
         let shots = [(0.0, 2.0), (2.0, 6.0), (6.0, 10.0)];
         explainer_picture_style(&mut p, slots.iter().all(Option::is_some));
-        for (slot, &shot) in slots.iter().zip(&shots) {
+        for (index, (slot, &shot)) in slots.iter().zip(&shots).enumerate() {
             if let Some(id) = slot {
-                lay_explainer_visuals(&mut p, std::slice::from_ref(id), &[shot], None, true)
+                lay_explainer_visuals(&mut p, std::slice::from_ref(id), &[shot], None, Some(index))
                     .unwrap();
             }
         }
@@ -1134,6 +1145,29 @@ mod tests {
         assert_eq!(p.captions.position, 0.5);
         assert_eq!(p.captions.max_words, 1);
         assert!(p.captions.size >= 0.08);
+    }
+
+    #[test]
+    fn separately_generated_stills_keep_alternating_glide_direction() {
+        let mut p = explainer_project(1.0);
+        for index in 0..2 {
+            let start = index as f64 * 3.0;
+            lay_explainer_visuals(
+                &mut p,
+                &["still".into()],
+                &[(start, start + 3.0)],
+                Some(super::super::ExplainerMotion::Glide),
+                Some(index),
+            )
+            .unwrap();
+        }
+        let pictures = &p.tracks.iter().find(|t| t.id == "broll").unwrap().items;
+        let first = pictures[0].clip().unwrap().ken_burns.as_ref().unwrap();
+        let second = pictures[1].clip().unwrap().ken_burns.as_ref().unwrap();
+        assert_ne!(first.from_focus, first.to_focus);
+        assert_eq!(first.from_focus, second.to_focus);
+        assert_eq!(first.to_focus, second.from_focus);
+        assert!(first.smooth && second.smooth);
     }
 
     fn explainer_project(video_duration: f64) -> Project {
@@ -1178,7 +1212,7 @@ mod tests {
                 &["short".into(), "still".into()],
                 &[(0.0, 2.9), (2.9, 6.12), (6.12, 10.0)],
                 motion,
-                false,
+                None,
             )
             .unwrap();
             p.validate().unwrap();
@@ -1233,15 +1267,14 @@ mod tests {
     fn explainer_rejects_unusable_visuals_and_handles_near_whole_repeats() {
         for duration in [0.0, 1e-7] {
             let mut p = explainer_project(duration);
-            let error =
-                lay_explainer_visuals(&mut p, &["short".into()], &[(0.0, 3.0)], None, false)
-                    .unwrap_err()
-                    .to_string();
+            let error = lay_explainer_visuals(&mut p, &["short".into()], &[(0.0, 3.0)], None, None)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("no usable video duration"), "{error}");
             assert!(p.main().items.is_empty());
         }
         let mut p = explainer_project(1.0);
-        lay_explainer_visuals(&mut p, &["short".into()], &[(0.0, 2.0000001)], None, false).unwrap();
+        lay_explainer_visuals(&mut p, &["short".into()], &[(0.0, 2.0000001)], None, None).unwrap();
         assert!((p.main().items.last().unwrap().end() - 2.0000001).abs() < 1e-9);
     }
 
@@ -1261,7 +1294,7 @@ mod tests {
                     &["still".into()],
                     &shots,
                     Some(ExplainerMotion::Glide),
-                    false,
+                    None,
                 )
                 .unwrap();
                 let clip = p.main().items[shot].clip().unwrap();

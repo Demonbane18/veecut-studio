@@ -177,14 +177,14 @@ fn lay_pictures(
     lines: &[PictureLine<'_>],
     pictures: &[Option<String>],
 ) -> Result<()> {
-    for (line, picture) in lines.iter().zip(pictures) {
+    for (index, (line, picture)) in lines.iter().zip(pictures).enumerate() {
         if let Some(id) = picture {
             lay_explainer_visuals(
                 p,
                 std::slice::from_ref(id),
                 &[(line.start, line.end)],
                 None,
-                true,
+                Some(index),
             )?;
         }
     }

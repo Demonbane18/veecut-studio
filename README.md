@@ -247,9 +247,9 @@ With a project open:
 
 - The top bar has the canvas preset, Undo, Redo, Export, and a box to ask a coding agent for a change.
 - The left panel has Media, Text, Captions, Styles and Audio, and can be dragged wider. Media includes Files, Find footage, Generate and Rights. A sound shorter than a second reads "under 1 s".
-- The preview sits in the middle, with play, frame steps and an `HH:MM:SS:FF` timecode.
-- The inspector on the right edits the selected item, or the project when nothing is selected.
-- The timeline at the bottom has the magnetic main track, overlay, text, caption and audio tracks, with waveforms and snapping.
+- The preview sits in the middle, with play, frame steps and one `m:ss` timecode.
+- The inspector on the right edits the selected item, or the project when nothing is selected. A caption is one text line. Video kind does not re-cut the video. The picture's proportions are Shape.
+- The timeline at the bottom has the magnetic main track, overlay, text, caption and audio tracks, with waveforms and snapping. Main clips are labelled with the words under them. Right-click a clip to split, duplicate or delete it. D selects the clip under the playhead.
 - Studio notes apply ops and refresh the preview. Agents render or open a video only when
   the note asks for one. The Agent tab has model and effort pickers, elapsed time, Stop,
   and a readiness Refresh button. Your latest note, reply and reported usage stay visible;
@@ -264,8 +264,7 @@ With a project open:
   destinations in `inbox/` or `outbox/`, including symlink aliases.
 - Automatic hooks use complete short sentences. If none fits, Auto-edit omits the hook
   and asks for a line in review.
-- Auto-edit decisions stay under **Needs review** in the inspector until dismissed. They
-  survive reopening and cuts; Dismiss is saved and supports Undo within the current session.
+- Auto-edit decisions stay under **Needs review** in the inspector until dismissed. Play this part jumps to a note that names a timeline time. They
   What the recipe did is listed above them under **What VeeCut did to your recording**, and
   at the top of the Guide tab.
 - The Guide tab walks a first edit in six steps, from adding a recording to the exported

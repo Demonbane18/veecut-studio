@@ -171,19 +171,22 @@ impl Timeline {
         self.clicked_item = false;
         self.clicked_note = None;
         let old_zoom = self.zoom;
-        let fps = project.canvas.fps;
         let panel = ui.max_rect();
         ui.horizontal_wrapped(|ui| {
             ui.strong("Timeline");
+            let can_split = project
+                .tracks
+                .iter()
+                .flat_map(|track| &track.items)
+                .any(|item| can_split_at(item, *playhead));
             if ui
-                .button("Split")
-                .on_hover_text("Split at the playhead (S)")
+                .add_enabled(can_split, egui::Button::new("Split"))
+                .on_hover_text(format!(
+                    "Split at the playhead ({})",
+                    chord(ui, egui::Modifiers::NONE, egui::Key::S)
+                ))
+                .on_disabled_hover_text("Move the playhead onto a clip to split it.")
                 .clicked()
-                && project
-                    .tracks
-                    .iter()
-                    .flat_map(|t| &t.items)
-                    .any(|i| i.start + 1e-6 < *playhead && i.end() - 1e-6 > *playhead)
             {
                 ops.push(Op::Split {
                     at: *playhead,
@@ -210,20 +213,36 @@ impl Timeline {
             ui.separator();
             ui.checkbox(&mut self.snapping, "Snap")
                 .on_hover_text("Toggle snapping (N). Hold Shift to turn it off while dragging.");
-            if ui.button("-").on_hover_text("Zoom out (Cmd+-)").clicked() {
+            if ui
+                .button("Zoom out")
+                .on_hover_text(format!(
+                    "Zoom out ({})",
+                    chord(ui, egui::Modifiers::COMMAND, egui::Key::Minus)
+                ))
+                .clicked()
+            {
                 self.zoom_out();
             }
-            if ui.button("+").on_hover_text("Zoom in (Cmd+=)").clicked() {
+            if ui
+                .button("Zoom in")
+                .on_hover_text(format!(
+                    "Zoom in ({})",
+                    chord(ui, egui::Modifiers::COMMAND, egui::Key::Equals)
+                ))
+                .clicked()
+            {
                 self.zoom_in();
             }
             if ui
                 .button("Fit")
-                .on_hover_text("Fit the whole edit (Shift+Z)")
+                .on_hover_text(format!(
+                    "Fit the whole edit ({})",
+                    chord(ui, egui::Modifiers::SHIFT, egui::Key::Z)
+                ))
                 .clicked()
             {
                 self.fit_zoom();
             }
-            ui.monospace(format_timecode(*playhead, fps));
         });
 
         let area = ui.available_rect_before_wrap();
@@ -520,11 +539,7 @@ impl Timeline {
                             painter.with_clip_rect(ghost.intersect(time_clip)).text(
                                 ghost.left_top() + Vec2::new(8.0, 7.0),
                                 Align2::LEFT_TOP,
-                                format!(
-                                    "{} to {}",
-                                    format_timecode(start, fps),
-                                    format_timecode(end, fps)
-                                ),
+                                format!("{} to {}", format_clock(start), format_clock(end)),
                                 FontId::monospace(11.0),
                                 TEXT,
                             );
@@ -606,7 +621,7 @@ impl Timeline {
                     if !down {
                         self.gesture = None;
                     }
-                } else if let Some((_, item, rect, _)) = hovered_item {
+                } else if let Some((track, item, rect, _)) = hovered_item {
                     if let Some(pos) = pointer {
                         ui.ctx()
                             .set_cursor_icon(if edge_mode(rect, pos.x) == EditMode::Move {
@@ -617,11 +632,54 @@ impl Timeline {
                     }
                     response.clone().on_hover_text(format!(
                         "{}\n{} to {}\nDrag to move. Drag an edge to trim.",
-                        item_label(item, project),
-                        format_timecode(item.start, fps),
-                        format_timecode(item.end(), fps)
+                        item_tip(item, project, track.kind),
+                        format_clock(item.start),
+                        format_clock(item.end())
                     ));
                 }
+
+                let menu_id = ui.make_persistent_id("clip-menu");
+                if response.secondary_clicked() {
+                    if let Some((_, item, _, _)) = hovered_item {
+                        selection.clear();
+                        selection.insert(item.id.clone());
+                        ui.data_mut(|data| data.insert_temp(menu_id, item.id.clone()));
+                    } else {
+                        ui.data_mut(|data| data.remove_temp::<String>(menu_id));
+                    }
+                }
+                response.context_menu(|ui| {
+                    let Some(id) = ui.data(|data| data.get_temp::<String>(menu_id)) else {
+                        ui.close();
+                        return;
+                    };
+                    let Some((ti, ii)) = project.find(&id) else {
+                        ui.close();
+                        return;
+                    };
+                    let track = &project.tracks[ti];
+                    let item = &track.items[ii];
+                    if ui
+                        .add_enabled(can_split_at(item, *playhead), egui::Button::new("Split"))
+                        .on_disabled_hover_text("Move the playhead onto this clip to split it.")
+                        .clicked()
+                    {
+                        ops.push(Op::Split {
+                            at: *playhead,
+                            track: Some(track.id.clone()),
+                        });
+                        ui.close();
+                    }
+                    if ui.button("Duplicate").clicked() {
+                        ops.push(Op::Duplicate { item: id.clone() });
+                        ui.close();
+                    }
+                    if ui.button("Delete").clicked() {
+                        selection.remove(&id);
+                        ops.push(Op::Delete { item: id });
+                        ui.close();
+                    }
+                });
 
                 if let (Some(asset_id), Some(track), Some(pos)) = (payload, hovered_track, pointer)
                 {
@@ -638,7 +696,7 @@ impl Timeline {
                             painter.text(
                                 pos + Vec2::new(8.0, 8.0),
                                 Align2::LEFT_TOP,
-                                format_timecode(at, fps),
+                                format_clock(at),
                                 FontId::monospace(12.0),
                                 ACCENT,
                             );
@@ -948,17 +1006,118 @@ fn edge_mode(rect: Rect, x: f32) -> EditMode {
     }
 }
 
-fn item_label<'a>(item: &'a Item, project: &'a Project) -> &'a str {
+fn chord(ui: &egui::Ui, modifiers: egui::Modifiers, key: egui::Key) -> String {
+    shortcut_name(modifiers, key, ui.ctx().os().is_mac())
+}
+
+/// Platform name for a chord. `mac` is injected so tests do not depend on the host.
+pub(crate) fn shortcut_name(modifiers: egui::Modifiers, key: egui::Key, mac: bool) -> String {
+    let mut text = egui::ModifierNames::NAMES.format(&modifiers, mac);
+    let key = key.name();
+    if text.is_empty() {
+        key.to_string()
+    } else {
+        text.push('+');
+        text.push_str(key);
+        text
+    }
+}
+
+/// One clock, `m:ss`. Minutes grow past 59 so an hour stays one field.
+pub(crate) fn format_clock(seconds: f64) -> String {
+    let seconds = seconds.max(0.0).round() as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn can_split_at(item: &Item, at: f64) -> bool {
+    item.start + 1e-6 < at && item.end() - 1e-6 > at
+}
+
+/// Paired asterisks are accent marks. An unmatched asterisk stays literal.
+fn strip_emphasis(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('*') {
+        let Some(close) = rest[open + 1..].find('*').map(|i| i + open + 1) else {
+            break;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[open + 1..close]);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn file_name(project: &Project, clip: &Clip) -> String {
+    project
+        .asset(&clip.asset)
+        .and_then(|asset| asset.path.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or(&clip.asset)
+        .to_string()
+}
+
+fn caption_words_under(project: &Project, start: f64, end: f64) -> Option<String> {
+    let page = project
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackKind::Captions)
+        .flat_map(|track| &track.items)
+        .filter(|item| {
+            matches!(item.body, ItemBody::Caption(_))
+                && item.start < end - 1e-6
+                && item.end() > start + 1e-6
+        })
+        .min_by(|a, b| a.start.total_cmp(&b.start))?;
+    let ItemBody::Caption(caption) = &page.body else {
+        return None;
+    };
+    let mut words = Vec::new();
+    let mut len = 0;
+    for word in &caption.words {
+        let text = strip_emphasis(&word.text);
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let add = text.len() + usize::from(!words.is_empty());
+        if !words.is_empty() && (words.len() >= 6 || len + add > 32) {
+            break;
+        }
+        len += add;
+        words.push(text.to_string());
+    }
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+fn item_label(item: &Item, project: &Project, kind: TrackKind) -> String {
     match &item.body {
-        ItemBody::Text(text) => &text.text,
-        ItemBody::Caption(caption) => caption.words.first().map_or("Caption", |w| w.text.as_str()),
-        ItemBody::Shape(_) => "Shape",
-        ItemBody::Adjust(_) => "Adjustment",
-        ItemBody::Clip(clip) => project
-            .asset(&clip.asset)
-            .and_then(|a| a.path.file_name())
-            .and_then(|s| s.to_str())
-            .unwrap_or(&clip.asset),
+        ItemBody::Text(text) => strip_emphasis(&text.text),
+        ItemBody::Caption(caption) => caption
+            .words
+            .first()
+            .map(|word| strip_emphasis(&word.text))
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| "Caption".into()),
+        ItemBody::Shape(_) => "Shape".into(),
+        ItemBody::Adjust(_) => "Adjustment".into(),
+        ItemBody::Clip(clip) => {
+            if kind == TrackKind::Main {
+                if let Some(words) = caption_words_under(project, item.start, item.end()) {
+                    return words;
+                }
+            }
+            file_name(project, clip)
+        }
+    }
+}
+
+fn item_tip(item: &Item, project: &Project, kind: TrackKind) -> String {
+    let label = item_label(item, project, kind);
+    match item.clip().map(|clip| file_name(project, clip)) {
+        Some(file) if file != label => format!("{label}\n{file}"),
+        _ => label,
     }
 }
 
@@ -1064,7 +1223,7 @@ fn paint_item(
     clipped.text(
         Pos2::new(rect.left() + 8.0, rect.top() + 9.0),
         Align2::LEFT_CENTER,
-        item_label(item, project),
+        item_label(item, project, kind),
         FontId::proportional(12.0),
         TEXT,
     );
@@ -1254,8 +1413,8 @@ fn show_gutter(
         };
         let show_kind = !track.items.is_empty() && !track.name.eq_ignore_ascii_case(kind);
         let toggle_rect = Rect::from_center_size(
-            Pos2::new(row.right() - 18.0, row.center().y),
-            Vec2::new(24.0, 20.0),
+            Pos2::new(row.right() - 16.0, row.center().y),
+            Vec2::new(28.0, 24.0),
         );
         let label_clip = Rect::from_min_max(
             Pos2::new(row.left() + 8.0, row.top()),
@@ -1386,8 +1545,7 @@ fn ruler_step(desired: f64) -> f64 {
 }
 
 fn ruler_minutes(time: f64) -> String {
-    let seconds = time.round() as u64;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    format_clock(time)
 }
 
 #[cfg(test)]
@@ -1560,5 +1718,133 @@ mod tests {
             .find(|item| item.id == applied.items[0])
             .unwrap();
         assert_eq!(added.start, landing(&project.tracks[0], 2.0));
+    }
+
+    #[test]
+    fn main_clip_label_uses_caption_words_and_keeps_the_file_in_the_tip() {
+        let mut project = Project::new("t", VideoKind::default(), Canvas::vertical());
+        project.assets.push(veecut_engine::project::Asset {
+            id: "asset-1".into(),
+            path: "inbox/veecut-sample.mp4".into(),
+            kind: veecut_engine::project::AssetKind::Video,
+            role: veecut_engine::project::AssetRole::Source,
+            duration: 28.0,
+            width: 1080,
+            height: 1920,
+            fps: 30.0,
+            has_audio: true,
+        });
+        let clip = Item::new(
+            "clip-1",
+            0.0,
+            4.0,
+            ItemBody::Clip(Clip::new("asset-1", 0.0)),
+        );
+        project.tracks[0].items.push(clip.clone());
+        project.tracks[3].items.push(Item::new(
+            "cap-1",
+            0.2,
+            1.5,
+            ItemBody::Caption(Caption {
+                words: vec![
+                    Word {
+                        text: "Hi".into(),
+                        start: 0.0,
+                        end: 0.3,
+                        emphasis: false,
+                    },
+                    Word {
+                        text: "this".into(),
+                        start: 0.3,
+                        end: 0.6,
+                        emphasis: false,
+                    },
+                    Word {
+                        text: "is".into(),
+                        start: 0.6,
+                        end: 0.8,
+                        emphasis: false,
+                    },
+                    Word {
+                        text: "*VeeCut*".into(),
+                        start: 0.8,
+                        end: 1.2,
+                        emphasis: true,
+                    },
+                ],
+            }),
+        ));
+        assert_eq!(
+            item_label(&clip, &project, TrackKind::Main),
+            "Hi this is VeeCut"
+        );
+        assert_eq!(
+            item_tip(&clip, &project, TrackKind::Main),
+            "Hi this is VeeCut\nveecut-sample.mp4"
+        );
+        // A clip with no caption under it keeps the file name.
+        let later = Item::new(
+            "clip-2",
+            10.0,
+            2.0,
+            ItemBody::Clip(Clip::new("asset-1", 0.0)),
+        );
+        assert_eq!(
+            item_label(&later, &project, TrackKind::Main),
+            "veecut-sample.mp4"
+        );
+    }
+
+    #[test]
+    fn labels_strip_paired_emphasis_marks_and_keep_a_loose_asterisk() {
+        let project = Project::new("t", VideoKind::default(), Canvas::vertical());
+        let text = Item::new(
+            "text-1",
+            0.0,
+            2.0,
+            ItemBody::Text(Text {
+                text: "recording for *VeeCut* and a 2* price".into(),
+                preset: TextPreset::Card,
+                style: TextStyle::default(),
+                position: None,
+                anim_in: Anim::None,
+                anim_out: Anim::None,
+            }),
+        );
+        assert_eq!(
+            item_label(&text, &project, TrackKind::Text),
+            "recording for VeeCut and a 2* price"
+        );
+    }
+
+    #[test]
+    fn shortcut_names_follow_the_platform() {
+        assert_eq!(
+            shortcut_name(egui::Modifiers::COMMAND, egui::Key::Minus, false),
+            "Ctrl+Minus"
+        );
+        assert_eq!(
+            shortcut_name(egui::Modifiers::COMMAND, egui::Key::Equals, true),
+            "Cmd+Equals"
+        );
+        assert_eq!(
+            shortcut_name(egui::Modifiers::SHIFT, egui::Key::Z, false),
+            "Shift+Z"
+        );
+        assert!(!shortcut_name(egui::Modifiers::COMMAND, egui::Key::S, false).contains("Cmd"));
+    }
+
+    #[test]
+    fn split_is_only_possible_inside_a_clip() {
+        let item = Item::new(
+            "clip-1",
+            2.0,
+            4.0,
+            ItemBody::Clip(Clip::new("asset-1", 0.0)),
+        );
+        assert!(!can_split_at(&item, 0.0));
+        assert!(!can_split_at(&item, 2.0));
+        assert!(can_split_at(&item, 3.0));
+        assert!(!can_split_at(&item, 6.0));
     }
 }

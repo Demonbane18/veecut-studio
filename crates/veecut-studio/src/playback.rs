@@ -256,35 +256,39 @@ impl PreviewAudio {
     }
 }
 
-/// The lock file lets another Studio clean interrupted jobs without touching live ones.
+/// A preview mix works in `.preview-<pid>-<n>.part/`, and its lock file `.preview-<pid>-<n>.lock`
+/// beside the folder lets another Studio clean interrupted jobs without touching live ones. The
+/// lock is taken before the folder exists, so a folder never appears without a live lock, and it
+/// sits outside the folder because Windows refuses to rename or remove a folder that holds an
+/// open file.
 struct AudioMix {
     child: Option<Child>,
     directory: PathBuf,
     _lock: Option<File>,
+    lock_path: PathBuf,
     wav: PathBuf,
 }
 
 impl AudioMix {
     fn new(cache: &Path, wav: PathBuf) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let directory = cache.join(format!(
-            ".preview-{}-{}.initializing",
+        let stem = format!(
+            ".preview-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&directory)?;
-        let mut job = Self {
+        );
+        let lock_path = cache.join(format!("{stem}.lock"));
+        let lock = File::create(&lock_path)?;
+        lock.lock()?;
+        // From here on, dropping the job removes what it made, also when the folder fails.
+        let job = Self {
             child: None,
-            directory,
-            _lock: None,
+            directory: cache.join(format!("{stem}.part")),
+            _lock: Some(lock),
+            lock_path,
             wav,
         };
-        let lock = File::create(job.directory.join("lock"))?;
-        lock.lock()?;
-        job._lock = Some(lock);
-        let published = job.directory.with_extension("part");
-        std::fs::rename(&job.directory, &published)?;
-        job.directory = published;
+        std::fs::create_dir(&job.directory)?;
         Ok(job)
     }
 
@@ -317,16 +321,14 @@ impl AudioMix {
 impl Drop for AudioMix {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
+            // Reaped before removing: Windows keeps a folder while a process holds a file in it.
+            // A killed ffmpeg ends at once, so this does not hold up the caller.
             let _ = child.kill();
-            // Reap off-thread. Remove now too, so normal close leaves no partial on Unix.
-            let directory = self.directory.clone();
-            thread::spawn(move || {
-                let _ = child.wait();
-                let _ = std::fs::remove_dir_all(directory);
-            });
+            let _ = child.wait();
         }
-        self._lock.take();
         let _ = std::fs::remove_dir_all(&self.directory);
+        self._lock.take();
+        let _ = std::fs::remove_file(&self.lock_path);
     }
 }
 
@@ -338,19 +340,28 @@ fn legacy_partial(name: &str) -> bool {
         })
 }
 
+/// Removes preview work left by a Studio that is gone: a `.part` folder or `.lock` file whose lock
+/// nobody holds (or that has no lock), and the old single-file partials.
 fn clean_preview_cache(cache: &Path) -> Result<()> {
     std::fs::create_dir_all(cache)?;
     for entry in std::fs::read_dir(cache)? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with(".preview-") && name.ends_with(".part") {
+        let stem = name
+            .strip_suffix(".part")
+            .or_else(|| name.strip_suffix(".lock"))
+            .filter(|stem| stem.starts_with(".preview-"));
+        if let Some(stem) = stem {
+            let lock_path = cache.join(format!("{stem}.lock"));
             let lock = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
-                .open(entry.path().join("lock"));
+                .open(&lock_path);
             if lock.as_ref().is_ok_and(|file| file.try_lock().is_ok()) || lock.is_err() {
-                let _ = std::fs::remove_dir_all(entry.path());
+                drop(lock);
+                let _ = std::fs::remove_dir_all(cache.join(format!("{stem}.part")));
+                let _ = std::fs::remove_file(&lock_path);
             }
         } else if legacy_partial(&name) {
             let _ = std::fs::remove_file(entry.path());
@@ -635,6 +646,8 @@ mod tests {
         drop(job);
         assert!(!directory.exists());
         assert!(!cache.path().join("complete.wav").exists());
+        // Nothing at all is left: no folder, no lock.
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -648,17 +661,21 @@ mod tests {
         let live = cache.path().join(".preview-live.part");
         for dir in [&stale, &live] {
             std::fs::create_dir(dir).unwrap();
-            File::create(dir.join("lock")).unwrap();
             File::create(dir.join("mix.wav")).unwrap();
         }
-        let lock = File::open(live.join("lock")).unwrap();
+        File::create(cache.path().join(".preview-stale.lock")).unwrap();
+        let lock = File::create(cache.path().join(".preview-live.lock")).unwrap();
         lock.lock().unwrap();
+        // A lock left without its folder by a crash goes too.
+        let orphan = cache.path().join(".preview-orphan.lock");
+        File::create(&orphan).unwrap();
         let legacy = cache.path().join("preview-81239.wav");
         let complete = cache.path().join("preview-fast-0123456789abcdef.wav");
         File::create(&legacy).unwrap();
         File::create(&complete).unwrap();
         clean_preview_cache(cache.path()).unwrap();
-        assert!(!stale.exists());
+        assert!(!stale.exists() && !cache.path().join(".preview-stale.lock").exists());
+        assert!(!orphan.exists());
         assert!(!legacy.exists());
         assert!(live.exists());
         assert!(complete.exists());

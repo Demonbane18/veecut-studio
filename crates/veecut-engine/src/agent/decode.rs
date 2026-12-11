@@ -217,6 +217,26 @@ pub(super) fn describe_veecut(action: &str, input: &str) -> Option<StepDescripti
         "frame" | "frames" => (Frame, "Making a check frame", "Made a check frame"),
         "render" => (Render, "Rendering the video", "Rendered the video"),
         "status" => (Read, "Checking the project", "Checked the project"),
+        "higgsfield_status" | "generate_models" => {
+            (Read, "Checking Higgsfield", "Checked Higgsfield")
+        }
+        "generate_quote" => (
+            Read,
+            "Checking the Higgsfield price",
+            "Checked the Higgsfield price",
+        ),
+        // The CLI's `veecut generate ... --cost` only quotes.
+        "generate" if input.contains("--cost") => (
+            Read,
+            "Checking the Higgsfield price",
+            "Checked the Higgsfield price",
+        ),
+        "generate" => (
+            Edit,
+            "Making media with Higgsfield",
+            "Made media with Higgsfield",
+        ),
+        "generate_wait" => (Tool, "Waiting for Higgsfield", "Waited for Higgsfield"),
         _ => return None,
     };
     let mut step = StepDescription::new(kind, running, done, input);

@@ -1022,6 +1022,30 @@ mod tests {
     }
 
     #[test]
+    fn higgsfield_calls_read_as_price_checks_and_generation() {
+        let mut run = Run::open();
+        // As a real omp run made them: device writes for the price and the generation, and a
+        // `veecut generate --cost` command.
+        for (id, path) in [
+            ("q1", "xd://mcp__veecut_generate_quote"),
+            ("g1", "xd://mcp__veecut_generate"),
+        ] {
+            let call = json!({"sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute", "status": "pending", "rawInput": {"path": path, "content": "{}"}});
+            run.send(update(call));
+        }
+        let quote = json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "execute", "status": "pending", "rawInput": {"command": "veecut generate picture --prompt lamp --cost"}});
+        run.send(update(quote));
+        assert_eq!(
+            steps(&run.out),
+            [
+                ("q1", StepKind::Read, "Checking the Higgsfield price", None),
+                ("g1", StepKind::Edit, "Making media with Higgsfield", None),
+                ("c1", StepKind::Read, "Checking the Higgsfield price", None),
+            ]
+        );
+    }
+
+    #[test]
     fn plans_and_context_usage_with_cost_only_in_dollars() {
         let mut run = Run::open();
         let plan = json!({"sessionUpdate": "plan", "entries": [{"content": "Read captions", "priority": "high", "status": "completed"}, {"content": "Resize them", "priority": "medium", "status": "in_progress"}, {"content": "Render", "priority": "low", "status": "pending"}]});

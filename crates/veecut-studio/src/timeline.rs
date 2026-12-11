@@ -619,6 +619,18 @@ impl Timeline {
                         }
                     }
                     if !down {
+                        // A click (no drag) on a caption shows its frame, so the words in the
+                        // inspector can be checked against the picture.
+                        if !gesture.active
+                            && let Some((ti, ii)) = project.find(&gesture.item)
+                        {
+                            let item = &project.tracks[ti].items[ii];
+                            if matches!(item.body, ItemBody::Caption(_))
+                                && !(item.start..item.end()).contains(playhead)
+                            {
+                                *playhead = item.start + (item.duration / 2.0).min(0.05);
+                            }
+                        }
                         self.gesture = None;
                     }
                 } else if let Some((track, item, rect, _)) = hovered_item {
@@ -1838,6 +1850,71 @@ mod tests {
         assert_eq!(*preset, TextPreset::Hook);
         assert!((start - 2.0).abs() < 0.05, "{start}");
         assert_eq!(track.as_deref(), Some(project.tracks[text].id.as_str()));
+    }
+
+    #[test]
+    fn clicking_a_caption_moves_the_playhead_into_it() {
+        let mut project = Project::new("cap", VideoKind::default(), Canvas::vertical());
+        project.tracks[0].items.push(Item::new(
+            "clip-1",
+            0.0,
+            10.0,
+            ItemBody::Clip(Clip::new("asset-1", 0.0)),
+        ));
+        let captions = project
+            .tracks
+            .iter()
+            .position(|track| track.kind == TrackKind::Captions)
+            .unwrap();
+        project.tracks[captions].items.push(Item::new(
+            "cap-1",
+            4.0,
+            2.0,
+            ItemBody::Caption(Caption {
+                words: vec![Word {
+                    text: "Hello".into(),
+                    start: 0.0,
+                    end: 2.0,
+                    emphasis: false,
+                }],
+            }),
+        ));
+        let ctx = egui::Context::default();
+        let mut timeline = Timeline::default();
+        let notes = Notes::default();
+        let mut playhead = 0.0;
+        let mut selection = HashSet::new();
+        let mut frame = |timeline: &mut Timeline, playhead: &mut f64, events: Vec<egui::Event>| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    timeline.show(ui, &project, &mut selection, playhead, &HashMap::new(), &notes);
+                },
+            );
+            output.drop_without_applying_deltas();
+        };
+        frame(&mut timeline, &mut playhead, Vec::new());
+        let geometry = timeline.geometry.unwrap();
+        let row = timeline.row_span(&project, captions).unwrap();
+        let at = Pos2::new(geometry.origin + 5.0 * geometry.pps, row.center());
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut timeline,
+            &mut playhead,
+            vec![egui::Event::PointerMoved(at), button(true)],
+        );
+        frame(&mut timeline, &mut playhead, vec![button(false)]);
+        frame(&mut timeline, &mut playhead, Vec::new());
+        assert!((4.0..6.0).contains(&playhead), "{playhead}");
     }
 
     #[test]

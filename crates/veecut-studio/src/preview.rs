@@ -135,9 +135,12 @@ impl Studio {
                             .desired_width(72.0),
                     );
                     if response.lost_focus() {
-                        match parse_timecode(&self.timecode, fps) {
-                            Some(at) => self.seek(at),
-                            None => self.post_status(StatusKind::Warning, "Enter a time as m:ss."),
+                        match edited_time(&self.timecode, self.playhead, fps) {
+                            None => {}
+                            Some(Some(at)) => self.seek(at),
+                            Some(None) => {
+                                self.post_status(StatusKind::Warning, "Enter a time as m:ss.")
+                            }
                         }
                     }
                     ui.monospace(format!("/ {}", crate::timeline::format_clock(duration)));
@@ -285,6 +288,13 @@ fn parse_timecode(text: &str, fps: f64) -> Option<f64> {
     }
 }
 
+/// The time to seek to when the clock field loses focus: `None` when its text is still the
+/// playhead's (leaving the field without typing must not round the playhead to a whole second),
+/// `Some(None)` when it cannot be read.
+fn edited_time(text: &str, playhead: f64, fps: f64) -> Option<Option<f64>> {
+    (text.trim() != crate::timeline::format_clock(playhead)).then(|| parse_timecode(text, fps))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +313,14 @@ mod tests {
         assert_eq!(parse_timecode("00:00:00:30", 30.0), None);
         assert_eq!(parse_timecode("0:60", 30.0), None);
         assert_eq!(parse_timecode("invalid", 30.0), None);
+    }
+
+    #[test]
+    fn leaving_the_clock_unchanged_keeps_the_frame() {
+        let at = 10.0 / 30.0;
+        let shown = crate::timeline::format_clock(at);
+        assert_eq!(edited_time(&shown, at, 30.0), None);
+        assert_eq!(edited_time("0:03", at, 30.0), Some(Some(3.0)));
+        assert_eq!(edited_time("soon", at, 30.0), Some(None));
     }
 }

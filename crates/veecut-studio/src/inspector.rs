@@ -224,6 +224,13 @@ pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
             ch |= font_menu(ui, &mut s.font, &typefaces.families);
             ch |= caption_position(ui, project, &mut s.position, &mut typefaces.graphics);
         });
+        ch |= size_slider(
+            ui,
+            "Size",
+            &mut s.size,
+            0.01..=0.2,
+            project.canvas.height as f32,
+        );
         ch |= color(ui, "Text color", &mut s.color);
         ch |= color(ui, "Highlight color", &mut s.highlight);
         ch |= ui.checkbox(&mut s.shadow, "Shadow").changed();
@@ -232,14 +239,7 @@ pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
             .checkbox(&mut s.ink_on_light, "Dark text on light pictures")
             .changed();
         ch |= section(ui, "Advanced", false, |ui| {
-            let mut ch = size_slider(
-                ui,
-                "Size",
-                &mut s.size,
-                0.01..=0.2,
-                project.canvas.height as f32,
-            );
-            ch |= slider(ui, "Custom position", &mut s.position, 0.0..=1.0);
+            let mut ch = slider(ui, "Custom position", &mut s.position, 0.0..=1.0);
             ch |= slider(ui, "Outline", &mut s.stroke, 0.0..=0.5);
             ch |= drag(ui, "Words per page", &mut s.max_words, 1..=12, 0.1, "");
             ch |= drag(ui, "Line length", &mut s.max_chars, 6..=60, 0.2, "");

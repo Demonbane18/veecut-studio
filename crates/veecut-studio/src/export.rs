@@ -676,7 +676,7 @@ pub(super) fn reveal(path: &Path) -> Result<()> {
 }
 
 /// What the export form says before Export: the length, review notes still open and agent notes
-/// that failed (their changes are not in the video). `true` marks a warning.
+/// that failed (a failed run may still have saved some of its changes). `true` marks a warning.
 fn export_checks(duration: f64, reviews: usize, failed_notes: usize) -> Vec<(String, bool)> {
     let mut lines = vec![(format!("Length: {}", short_duration(duration)), false)];
     if reviews > 0 {
@@ -689,7 +689,7 @@ fn export_checks(duration: f64, reviews: usize, failed_notes: usize) -> Vec<(Str
     if failed_notes > 0 {
         let notes = if failed_notes == 1 { "note" } else { "notes" };
         lines.push((
-            format!("{failed_notes} agent {notes} failed; those changes are not in this video."),
+            format!("{failed_notes} agent {notes} failed; some of their changes may still be in this video, so check it."),
             true,
         ));
     }

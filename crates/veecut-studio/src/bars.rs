@@ -290,7 +290,10 @@ impl Studio {
         let Some(doc) = &self.document else {
             return;
         };
-        let key = (doc.dir().to_path_buf(), doc.revision);
+        // ponytail: stats every asset each two seconds; fine for hundreds of assets.
+        let tick = (ui.input(|i| i.time) / 2.0) as u64;
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+        let key = (doc.dir().to_path_buf(), doc.revision, tick);
         if self.missing.as_ref().map(|(k, _)| k) != Some(&key) {
             let names = relink::missing(&doc.project, doc.dir())
                 .into_iter()
@@ -303,8 +306,17 @@ impl Studio {
                         .into_owned();
                     (asset.id.clone(), name)
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            let restored = self
+                .missing
+                .as_ref()
+                .is_some_and(|(_, before)| before.iter().any(|old| !names.contains(old)));
             self.missing = Some((key, names));
+            // A file that came back: draw it and read its waveform again.
+            if restored {
+                self.invalidate_preview();
+                self.queue_waveforms();
+            }
         }
         let missing = &self.missing.as_ref().expect("filled above").1;
         if missing.is_empty() {

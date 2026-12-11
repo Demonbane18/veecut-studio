@@ -301,7 +301,8 @@ impl Workspace {
     }
 
     /// Probes `file` and adds it as `asset-N`, importing any adjacent `.source.json` provenance.
-    /// Files inside the workspace stay relative to the project folder. Does not save.
+    /// Files inside the workspace stay relative to the project folder, so the workspace can move
+    /// to another folder or computer. Does not save.
     pub fn add_asset(
         &self,
         project: &mut Project,
@@ -314,8 +315,12 @@ impl Workspace {
         let info = media::probe(&file)?;
         let source = crate::footage::source_for(&file)?;
         let project_dir = std::path::absolute(project_dir)?;
-        let path = if file.starts_with(&self.root) && project_dir.starts_with(&self.root) {
-            relative(&project_dir, &file)
+        // Compared by real location: a workspace reached through a link (macOS's /tmp is
+        // /private/tmp) and a file named by its canonical path are still the same folder.
+        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let (root, dir, real_file) = (real(&self.root), real(&project_dir), real(&file));
+        let path = if real_file.starts_with(&root) && dir.starts_with(&root) {
+            relative(&dir, &real_file)
         } else {
             file
         };
@@ -1057,6 +1062,39 @@ mod tests {
         assert_eq!(asset.path, Path::new("../../inbox/clip.mp4"));
         assert!(project.asset_path(&dir, asset).is_file());
         assert!(asset.has_audio && asset.duration > 0.9);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn assets_stay_relative_when_the_workspace_is_reached_through_a_link() {
+        let Ok(ffmpeg) = media::ffmpeg() else { return };
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        Workspace::init(&real).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // Opened through the link, given the file by its canonical path, as an importer that
+        // canonicalizes would.
+        let ws = Workspace::init(&link).unwrap();
+        let picture = real.join("footage").join("still.png");
+        fs::create_dir_all(picture.parent().unwrap()).unwrap();
+        let made = std::process::Command::new(ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=16x16"])
+            .args(["-frames:v", "1"])
+            .arg(&picture)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (dir, mut project) = ws
+            .create_project("a", VideoKind::Explainer, Canvas::vertical())
+            .unwrap();
+        let canonical = fs::canonicalize(&picture).unwrap();
+        let id = ws
+            .add_asset(&mut project, &dir, &canonical, AssetRole::Broll)
+            .unwrap();
+        let asset = project.asset(&id).unwrap();
+        assert_eq!(asset.path, Path::new("../../footage/still.png"));
+        assert!(project.asset_path(&dir, asset).is_file());
     }
 
     #[test]

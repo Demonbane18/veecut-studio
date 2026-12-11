@@ -351,9 +351,14 @@ fn resolves_npm_launcher_to_vendor_and_refuses_bare_cmd() {
     assert_eq!(hf.program, fs::canonicalize(binary).unwrap());
     assert!(hf.npm);
     assert!(!hf.blocked_shim);
+    // A `.cmd` with no vendored binary beside it is refused rather than run through cmd.exe.
+    // It lives in its own folder: on Windows the step above already made `vendor/hf.exe`.
+    let bare = tempfile::tempdir().unwrap();
+    let lone = bare.path().join("higgsfield.cmd");
+    fs::write(&lone, "must not run cmd.exe").unwrap();
+    assert!(Higgsfield::resolve(&lone).unwrap().blocked_shim);
     let shim = tmp.path().join("higgsfield.cmd");
     fs::write(&shim, "must not run cmd.exe").unwrap();
-    assert!(Higgsfield::resolve(&shim).unwrap().blocked_shim);
     fs::write(cli.join("vendor/hf.exe"), "native").unwrap();
     assert!(!Higgsfield::resolve(&shim).unwrap().blocked_shim);
     let extensionless = tmp.path().join("higgsfield");

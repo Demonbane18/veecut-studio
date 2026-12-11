@@ -94,7 +94,7 @@ fn picture_split(words: &[TranscriptWord]) -> Option<usize> {
     if words.len() < 2 || !(words.len() > 16 || words[words.len() - 1].end - words[0].start > 6.0) {
         return None;
     }
-    let mut best = 1;
+    let mut best: usize = 1;
     let mut longest = words[1].start - words[0].end;
     for split in 2..words.len() {
         let gap = words[split].start - words[split - 1].end;

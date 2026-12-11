@@ -540,9 +540,8 @@ fn lock_project(project_dir: &Path) -> Result<Option<fs::File>> {
     fsutil::lock(&project_dir.join(PROJECT_LOCK))
 }
 
-/// Refuses a `project.json` that is a link. Saves would write through it while the lock and the
-/// history stay in this folder, so two projects could share one file under separate locks, and
-/// an undo would replace the link itself.
+/// Refuses a linked `project.json`. Saves and undo replace directory entries, so accepting a
+/// link would silently detach this project from its target; history requires a real project file.
 fn refuse_link(file: &Path) -> Result<()> {
     if let Ok(target) = fs::read_link(file) {
         bail!(

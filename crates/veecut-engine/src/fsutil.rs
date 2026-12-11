@@ -13,10 +13,10 @@ use anyhow::{Context, Result, bail};
 /// `path` is left as it was. Once the new file is in place, nothing makes this report a failure,
 /// so a caller never undoes a save that happened.
 ///
-/// A symlink at `path` keeps pointing at its target, which gets the new bytes; a link to a missing
-/// file is an error and is never replaced by a regular file. An existing file must be one this
-/// user could rewrite in place, and on Unix it keeps its permissions. When only the folder is not
-/// writable, the file is rewritten in place as VeeCut did before, without the crash safety.
+/// A leaf symlink at `path`, including a dangling link, is replaced without touching its target.
+/// An existing regular file must be one this user could rewrite in place, and on Unix it keeps
+/// its permissions. A folder that cannot create a sibling temp file is refused; there is no
+/// non-atomic in-place fallback.
 // ponytail: a replaced file keeps its mode bits but not hard links, owner, ACLs or extended
 // attributes; copy those onto the temp file before the rename if someone depends on them.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -30,18 +30,12 @@ pub(crate) fn write_atomic_like(path: &Path, bytes: &[u8], like: &Path) -> Resul
 }
 
 fn replace(path: &Path, bytes: &[u8], like: Option<&Path>) -> Result<()> {
-    let target = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_symlink() => fs::canonicalize(path)
-            .with_context(|| format!("following the link {}", path.display()))?,
-        _ => path.to_path_buf(),
-    };
-    let dir = match target.parent() {
+    let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),
     };
-    ensure_writable(&target)?;
-    let existing = fs::metadata(&target).is_ok_and(|meta| meta.is_file());
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    ensure_writable(path)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let prefix = format!(".{name}.");
     let mut builder = tempfile::Builder::new();
     builder.prefix(&prefix).suffix(".tmp");
@@ -51,19 +45,14 @@ fn replace(path: &Path, bytes: &[u8], like: Option<&Path>) -> Result<()> {
         // What `fs::write` gives a new file (0666 less the umask), not tempfile's 0600.
         builder.permissions(fs::Permissions::from_mode(0o666));
     }
-    let mut tmp = match builder.tempfile_in(dir) {
-        Ok(tmp) => tmp,
-        Err(e) if e.kind() == ErrorKind::PermissionDenied && existing => {
-            return write_in_place(&target, bytes)
-                .with_context(|| format!("writing {}", path.display()));
-        }
-        Err(e) => {
-            return Err(e).with_context(|| format!("creating a temp file in {}", dir.display()));
-        }
-    };
+    let mut tmp = builder
+        .tempfile_in(dir)
+        .with_context(|| format!("creating a temp file in {}", dir.display()))?;
     // Set before any byte is written, so private contents are never readable by others.
     #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(like.unwrap_or(target.as_path())) {
+    if let Ok(meta) = fs::symlink_metadata(like.unwrap_or(path))
+        && meta.is_file()
+    {
         tmp.as_file()
             .set_permissions(meta.permissions())
             .with_context(|| format!("copying the permissions of {}", path.display()))?;
@@ -81,7 +70,7 @@ fn replace(path: &Path, bytes: &[u8], like: Option<&Path>) -> Result<()> {
         .map_err(|e| e.error)
         .with_context(|| format!("saving {}", path.display()))?;
     drop(file);
-    if let Err(e) = fs::rename(&kept, &target) {
+    if let Err(e) = fs::rename(&kept, path) {
         let _ = fs::remove_file(&kept);
         return Err(e).with_context(|| format!("saving {}", path.display()));
     }
@@ -89,12 +78,11 @@ fn replace(path: &Path, bytes: &[u8], like: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a file this user could not rewrite in place, which the in-place writes VeeCut used
-/// to do needed: one marked read-only, or one this user has no write access to. Replacing it
-/// through its folder would get around that protection. A missing file, or anything that is not
-/// a regular file, passes.
+/// Refuses a regular file marked read-only or one this user has no write access to. Replacing it
+/// through its folder would bypass that protection. Missing files and non-regular entries,
+/// including leaf symlinks, pass without following them.
 pub(crate) fn ensure_writable(path: &Path) -> Result<()> {
-    let Ok(meta) = fs::metadata(path) else {
+    let Ok(meta) = fs::symlink_metadata(path) else {
         return Ok(());
     };
     if !meta.is_file() {
@@ -103,22 +91,24 @@ pub(crate) fn ensure_writable(path: &Path) -> Result<()> {
     if meta.permissions().readonly() {
         bail!("{} is read-only", path.display());
     }
-    match fs::OpenOptions::new().write(true).open(path) {
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    match options.open(path) {
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
             Err(e).with_context(|| format!("{} is not writable", path.display()))
         }
         _ => Ok(()),
     }
-}
-
-/// Rewrites `path` in place: no crash safety, but it needs write access to the file only.
-fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(path)?;
-    file.write_all(bytes)?;
-    sync(&file)
 }
 
 /// Flushes `file` so a rename that follows cannot reach the disk before its data. A file system
@@ -269,35 +259,92 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn keeps_permissions_and_writes_through_symlinks() {
+    fn write_atomic_keeps_existing_permissions() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().join("shared-style.toml");
-        fs::write(&real, "old").unwrap();
-        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
-        let link = tmp.path().join("my-style.toml");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        write_atomic(&link, b"new").unwrap();
-        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
-        assert_eq!(fs::read(&real).unwrap(), b"new");
-        let mode = fs::metadata(&real).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o640);
+        let path = tmp.path().join("my-style.toml");
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_link_to_a_missing_file_stays_a_link() {
+    fn hf_download_001_write_atomic_replaces_leaf_symlink_without_touching_target() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("private.toml");
+        fs::write(&target, b"outside bytes").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = tmp.path().join("my-style.toml");
+        symlink(&target, &link).unwrap();
+
+        write_atomic(&link, b"new workspace bytes").unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"outside bytes");
+        assert!(!fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&link).unwrap(), b"new workspace bytes");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(names(tmp.path()), ["my-style.toml"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hf_download_001_write_atomic_replaces_dangling_leaf_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("missing.toml");
         let link = tmp.path().join("config.toml");
-        std::os::unix::fs::symlink(tmp.path().join("dotfiles/config.toml"), &link).unwrap();
-        assert!(write_atomic(&link, b"new").is_err());
-        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_atomic(&link, b"new").unwrap();
+
+        assert!(!target.exists());
+        assert!(!fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&link).unwrap(), b"new");
         assert_eq!(names(tmp.path()), ["config.toml"]);
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_writable_file_in_a_read_only_folder_is_rewritten_in_place() {
+    fn hf_download_001_write_atomic_never_follows_leaf_symlink_from_read_only_folder() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("private.toml");
+        fs::write(&target, b"outside bytes").unwrap();
+        let dir = tmp.path().join("locked");
+        fs::create_dir(&dir).unwrap();
+        let link = dir.join("my-style.toml");
+        symlink(&target, &link).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = write_atomic(&link, b"new");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"outside bytes");
+        if result.is_ok() {
+            // Root may replace the link even in a read-only folder.
+            assert!(!fs::symlink_metadata(&link).unwrap().is_symlink());
+            assert_eq!(fs::read(&link).unwrap(), b"new");
+        } else {
+            assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        }
+        assert_eq!(names(&dir), ["my-style.toml"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hf_download_001_write_atomic_refuses_nonatomic_read_only_folder_fallback() {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("shared");
@@ -305,10 +352,16 @@ mod tests {
         let path = dir.join("my-style.toml");
         fs::write(&path, "old").unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let can_create = tempfile::NamedTempFile::new_in(&dir).is_ok();
         let written = write_atomic(&path, b"new");
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        written.unwrap();
-        assert_eq!(fs::read(&path).unwrap(), b"new");
+        if can_create {
+            written.unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+        } else {
+            assert!(written.is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"old");
+        }
         assert_eq!(names(&dir), ["my-style.toml"]);
     }
 

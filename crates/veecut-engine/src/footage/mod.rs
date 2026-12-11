@@ -311,6 +311,36 @@ struct Sidecar {
     candidate: Candidate,
 }
 
+fn download_dir(ws: &Workspace) -> Result<PathBuf> {
+    let root = fs::canonicalize(&ws.root)
+        .with_context(|| format!("resolving workspace {}", ws.root.display()))?;
+    let dir = ws.footage();
+    match fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
+    }
+    let meta = fs::symlink_metadata(&dir)?;
+    ensure!(
+        !meta.is_symlink(),
+        "footage directory must not be a symbolic link: {}",
+        dir.display()
+    );
+    ensure!(
+        meta.is_dir(),
+        "{} is not a footage directory",
+        dir.display()
+    );
+    ensure!(
+        fs::canonicalize(&dir)?.starts_with(&root),
+        "footage directory must stay inside workspace {}",
+        root.display()
+    );
+    // ponytail: path checks stop planted links, not live directory swaps; use directory handles
+    // for confinement against a writer swapping directories during the download.
+    Ok(dir)
+}
+
 /// Downloads a candidate into `<ws>/footage/<provider>-<id>.<ext>` through a `.part` file,
 /// within [`VIDEO_CAP`] or [`IMAGE_CAP`], checks that ffprobe reads it as the expected kind
 /// and writes `<file>.source.json`. An earlier download of the same id is reused.
@@ -320,8 +350,7 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
         .with_context(|| format!("{id:?} is not a footage id; ids look like nasa:PIA01637"))?;
     let provider = Provider::parse(provider)?;
     ensure!(!key.trim().is_empty(), "{id:?} has no id after the colon");
-    let dir = ws.footage();
-    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let dir = download_dir(ws)?;
     let stem = format!("{}-{}", provider.as_str(), file_safe(key));
     if let Some(done) = existing(&dir, &stem)? {
         return Ok(done);
@@ -371,7 +400,7 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
         source: source.clone(),
         candidate: candidate.clone(),
     })?;
-    fs::write(&sidecar, text + "\n").with_context(|| format!("writing {}", sidecar.display()))?;
+    crate::fsutil::write_atomic(&sidecar, (text + "\n").as_bytes())?;
     Ok(Fetched {
         path,
         source,
@@ -394,8 +423,7 @@ pub(crate) fn fetch_generated(
         url.starts_with("https://"),
         "Higgsfield result URL must use https://"
     );
-    let dir = ws.footage();
-    fs::create_dir_all(&dir)?;
+    let dir = download_dir(ws)?;
     let stem = format!("higgsfield-{}", file_safe(id));
     let part = dir.join(format!("{stem}.part"));
     let cap = match kind {
@@ -662,6 +690,19 @@ fn get_bytes(url: &str, cap: u64) -> Result<Vec<u8>> {
     Ok(resp.body_mut().with_config().limit(cap).read_to_vec()?)
 }
 
+fn create_download_part(part: &Path) -> Result<fs::File> {
+    match fs::remove_file(part) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing {}", part.display())),
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(part)
+        .with_context(|| format!("creating {}", part.display()))
+}
+
 /// Streams `url` into `part`, at most `cap` bytes, and returns the file extension its first
 /// bytes show. Redirects are followed; an HTML check page or the wrong kind of file is refused.
 fn download(
@@ -724,9 +765,7 @@ fn download(
         );
     }
     let mut body = resp.into_body().into_reader();
-    let mut file = BufWriter::new(
-        fs::File::create(part).with_context(|| format!("creating {}", part.display()))?,
-    );
+    let mut file = BufWriter::new(create_download_part(part)?);
     let mut buf = vec![0u8; 1 << 16];
     let mut head = Vec::with_capacity(16);
     let mut total = 0u64;
@@ -853,6 +892,146 @@ fn clip_text(text: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use crate::project::{Asset, Canvas, Item, VideoKind};
+
+    #[cfg(unix)]
+    fn download_over_planted_part(stem: &str) {
+        use std::os::unix::fs::symlink;
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let dir = workspace.path().join("footage");
+        fs::create_dir(&dir).unwrap();
+        let target = outside.path().join("keep.bin");
+        fs::write(&target, b"outside bytes").unwrap();
+        let part = dir.join(format!("{stem}.part"));
+        symlink(&target, &part).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(2, 2))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        // The real streaming writer uses this same held file, without a network fixture.
+        let mut file = create_download_part(&part).unwrap();
+        file.write_all(&png).unwrap();
+        drop(file);
+
+        assert_eq!(fs::read(&target).unwrap(), b"outside bytes");
+        assert!(!fs::symlink_metadata(&part).unwrap().is_symlink());
+        assert_eq!(fs::read(&part).unwrap(), png);
+        assert!(
+            part.canonicalize()
+                .unwrap()
+                .starts_with(workspace.path().canonicalize().unwrap())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hf_download_001_generated_part_preserves_outside_target() {
+        download_over_planted_part("higgsfield-synthetic");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hf_download_001_found_part_preserves_outside_target() {
+        download_over_planted_part("nasa-synthetic");
+    }
+
+    #[cfg(unix)]
+    fn write_over_planted_sidecar(stem: &str) {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("keep.json");
+        fs::write(&target, b"outside bytes").unwrap();
+        let media = workspace.path().join(format!("{stem}.png"));
+        image::RgbaImage::new(2, 2).save(&media).unwrap();
+        let sidecar = sidecar_path(&media);
+        std::os::unix::fs::symlink(&target, &sidecar).unwrap();
+        let bytes = serde_json::to_vec(&Source::default()).unwrap();
+
+        crate::fsutil::write_atomic(&sidecar, &bytes).unwrap();
+
+        assert_eq!(fs::read(&target).unwrap(), b"outside bytes");
+        assert!(!fs::symlink_metadata(&sidecar).unwrap().is_symlink());
+        assert_eq!(fs::read(&sidecar).unwrap(), bytes);
+        assert!(
+            sidecar
+                .canonicalize()
+                .unwrap()
+                .starts_with(workspace.path().canonicalize().unwrap())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hf_download_001_generated_sidecar_preserves_outside_target() {
+        write_over_planted_sidecar("higgsfield-synthetic");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hf_download_001_found_sidecar_preserves_outside_target() {
+        write_over_planted_sidecar("nasa-synthetic");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hf_download_001_generated_refuses_symlinked_footage_before_download() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: workspace.path().into(),
+        };
+        let target = outside.path().join("higgsfield-synthetic.part");
+        fs::write(&target, b"outside bytes").unwrap();
+        std::os::unix::fs::symlink(outside.path(), ws.footage()).unwrap();
+        let stop = crate::generate::Stop::default();
+        stop.stop(); // Baseline stops before networking, but misses the planted folder.
+
+        let error = fetch_generated(
+            &ws,
+            "synthetic",
+            "https://127.0.0.1:9/synthetic.png",
+            MediaKind::Image,
+            &Source::default(),
+            &stop,
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap_err();
+
+        assert_eq!(fs::read(&target).unwrap(), b"outside bytes");
+        assert!(error.to_string().contains("symbolic link"), "{error:#}");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hf_download_001_found_refuses_symlinked_footage_before_cache_reuse() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: workspace.path().into(),
+        };
+        let media = outside.path().join("nasa-synthetic.png");
+        image::RgbaImage::new(2, 2).save(&media).unwrap();
+        // A failed fixture probe must stop this test before provider resolution can run.
+        media::probe(&media).expect("synthetic PNG must be readable");
+        let bytes = fs::read(&media).unwrap();
+        let sidecar = serde_json::to_vec(&Sidecar {
+            source: Source::default(),
+            candidate: Candidate::new(Provider::Nasa, "synthetic", MediaKind::Image),
+        })
+        .unwrap();
+        fs::write(sidecar_path(&media), &sidecar).unwrap();
+        std::os::unix::fs::symlink(outside.path(), ws.footage()).unwrap();
+
+        let result = fetch(&ws, "nasa:synthetic");
+
+        assert_eq!(fs::read(&media).unwrap(), bytes);
+        assert_eq!(fs::read(sidecar_path(&media)).unwrap(), sidecar);
+        let error = result.expect_err("symlinked footage must be refused");
+        assert!(error.to_string().contains("symbolic link"), "{error:#}");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 2);
+    }
 
     fn flagged(reason: &str) -> Source {
         Source {

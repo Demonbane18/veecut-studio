@@ -2,6 +2,7 @@
 
 mod app;
 mod capture;
+mod generate_panel;
 mod inspector;
 mod notes;
 mod playback;
@@ -24,10 +25,13 @@ pub struct StudioOptions {
 /// `02-playback.png` from its own framebuffer, then opens the Agent tab and saves
 /// `03-agent.png` (agent, model and effort pickers), then closes. Playback captures are one
 /// second apart. The hook is inactive when the variable is unset and never captures other windows.
-/// Set `VEECUT_STUDIO_TAB=media|footage|sources|text|captions|styles|audio|agent|guide|inspector`
+/// Set `VEECUT_STUDIO_TAB=media|footage|generate|sources|text|captions|styles|audio|agent|guide|inspector`
 /// to capture only the selected tab and close.
 /// `VEECUT_STUDIO_SELECT` selects an item id; `VEECUT_STUDIO_QUERY` supplies the real Footage
 /// search (default `moon`). Footage captures wait for the search and thumbnails to finish.
+/// Generate reads `VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`: real readiness, a
+/// prompt-only price check, or resuming an existing job (use a fake CLI for fixtures). It never
+/// creates a job or signs in. `VEECUT_STUDIO_QUERY` fills its prompt.
 /// `VEECUT_STUDIO_AT` seeks to a nonnegative time in seconds before the first capture.
 /// Use `VEECUT_STUDIO_SIZE=960x640` to set the window size in logical points (minimum 960×640).
 /// `VEECUT_STUDIO_DIALOG=export` opens the Export dialog without exporting.
@@ -50,10 +54,16 @@ pub struct StudioOptions {
 pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
     let size = capture::window_size()?;
     let app = app::Studio::new(opts)?;
+    // Capture geometry is explicit; AppKit can constrain the initial window to its work area.
+    let exact_capture = cfg!(target_os = "macos")
+        && (std::env::var_os("VEECUT_STUDIO_SHOTS").is_some()
+            || std::env::var_os("VEECUT_STUDIO_FLOW").is_some());
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("VeeCut Studio")
             .with_inner_size(size)
+            .with_decorations(!exact_capture)
+            .with_clamp_size_to_monitor_size(!exact_capture)
             .with_min_inner_size([960.0, 640.0]),
         ..Default::default()
     };

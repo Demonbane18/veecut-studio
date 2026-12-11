@@ -716,7 +716,22 @@ impl Studio {
                 .find(|item| matches!(&item.body, ItemBody::Clip(clip) if clip.asset == *id))
                 .map(|item| format!("Added {name} at {}.", short_duration(item.start))),
             _ if added.iter().all(|(id, _)| doc.project.asset(id).is_some()) => Some(match added {
-                [(_, name)] => format!("Added {name} to Files."),
+                [(id, name)] => {
+                    let generated =
+                        doc.project.sources.get(id).is_some_and(|source| {
+                            source.provider.eq_ignore_ascii_case("higgsfield")
+                        });
+                    if generated {
+                        self.selected_file = Some(id.clone());
+                        self.reveal_file = doc
+                            .project
+                            .asset(id)
+                            .map(|asset| doc.dir().join(&asset.path));
+                        format!("Added {name} from Higgsfield to Files.")
+                    } else {
+                        format!("Added {name} to Files.")
+                    }
+                }
                 _ => format!("Added {} files to Files.", added.len()),
             }),
             _ => None,

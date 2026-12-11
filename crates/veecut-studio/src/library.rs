@@ -3,13 +3,14 @@
 use super::*;
 use crate::services::StyleAction;
 
-const MEDIA_WIDTH: f32 = 260.0;
+const MEDIA_WIDTH: f32 = 280.0;
 
 impl Studio {
     pub(super) fn left_panel(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("library")
-            .exact_size(MEDIA_WIDTH)
-            .resizable(false)
+            .default_size(MEDIA_WIDTH)
+            .size_range(280.0..=420.0)
+            .resizable(true)
             .frame(panel_frame(ui))
             .show(ui, |ui| {
                 self.drops.files = Some(ui.max_rect());
@@ -44,9 +45,39 @@ impl Studio {
                         [
                             (MediaTab::Files, "Files"),
                             (MediaTab::Footage, "Find footage"),
+                            (MediaTab::Generate, "Generate"),
                             (MediaTab::Rights, rights.as_str()),
                         ],
                     );
+                }
+                if self.tab == Tab::Media && self.media_tab == MediaTab::Generate {
+                    if let Some(doc) = &self.document {
+                        let action = self
+                            .services
+                            .generate
+                            .show(ui, &doc.project, doc.dir(), &doc.path)
+                            .or_else(|| self.services.generate.automatic_action());
+                        if let Some(action) = action {
+                            if matches!(action, crate::generate_panel::Action::Frame) {
+                                self.services.generate_frame(
+                                    doc.preview_project(self.style_trial.as_ref()),
+                                    doc.path.clone(),
+                                    self.playhead,
+                                    ui.ctx(),
+                                );
+                            } else {
+                                self.services.generate_action(
+                                    action,
+                                    &self.workspace,
+                                    &doc.project,
+                                    &doc.path,
+                                    self.playhead,
+                                    ui.ctx(),
+                                );
+                            }
+                        }
+                    }
+                    return;
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("library_scroll")
@@ -61,6 +92,7 @@ impl Studio {
                                     self.fetch_footage(id, at_playhead);
                                 }
                             }
+                            MediaTab::Generate => {}
                             MediaTab::Rights => {
                                 if self.sources_ui(ui) {
                                     self.media_tab = MediaTab::Footage;
@@ -150,22 +182,78 @@ impl Studio {
             ui.weak("Drag a file onto a track, or add it at the playhead.");
         }
         let mut add = None;
+        let mut select = None;
         if let Some(doc) = &self.document {
-            for asset in &doc.project.assets {
-                ui.group(|ui| {
-                    ui.dnd_drag_source(
-                        egui::Id::unique(("asset", &asset.id)),
-                        asset.id.clone(),
-                        |ui| {
-                            ui.strong(filename(&asset.path));
-                        },
-                    );
-                    ui.weak(asset_details(asset));
-                    if ui.button("Add at playhead").clicked() {
-                        add = Some(asset.id.clone());
-                    }
-                });
+            let reveal = self.reveal_file.as_ref().and_then(|path| {
+                let path = path.canonicalize().ok()?;
+                doc.project
+                    .assets
+                    .iter()
+                    .find(|asset| {
+                        doc.dir().join(&asset.path).canonicalize().ok().as_ref() == Some(&path)
+                    })
+                    .map(|asset| asset.id.clone())
+            });
+            if let Some(id) = &reveal {
+                self.selected_file = Some(id.clone());
             }
+            for asset in &doc.project.assets {
+                let selected = self.selected_file.as_deref() == Some(asset.id.as_str());
+                let stroke = if selected {
+                    ui.visuals().selection.stroke
+                } else {
+                    ui.visuals().widgets.noninteractive.bg_stroke
+                };
+                let card = egui::Frame::group(ui.style())
+                    .stroke(stroke)
+                    .show(ui, |ui| {
+                        ui.dnd_drag_source(
+                            egui::Id::unique(("asset", &asset.id)),
+                            asset.id.clone(),
+                            |ui| {
+                                if ui
+                                    .selectable_label(selected, filename(&asset.path))
+                                    .clicked()
+                                {
+                                    select = Some(asset.id.clone());
+                                }
+                            },
+                        );
+                        ui.weak(asset_details(asset));
+                        if let Some(source) = doc.project.sources.get(&asset.id)
+                            && source.provider.eq_ignore_ascii_case("higgsfield")
+                        {
+                            ui.label(
+                                egui::RichText::new("Made with Higgsfield").color(theme::ACCENT),
+                            )
+                            .on_hover_text(
+                                source
+                                    .credit
+                                    .as_deref()
+                                    .unwrap_or("AI-generated with Higgsfield"),
+                            );
+                            ui.small("AI-generated");
+                        }
+                        if ui.button("Add at playhead").clicked() {
+                            add = Some(asset.id.clone());
+                        }
+                    });
+                if reveal.as_deref() == Some(asset.id.as_str()) {
+                    card.response.scroll_to_me_animation(
+                        Some(egui::Align::Center),
+                        egui::style::ScrollAnimation::none(),
+                    );
+                    let visible = card.response.rect.intersect(ui.clip_rect()).height();
+                    if visible + 1.0 >= card.response.rect.height().min(ui.clip_rect().height()) {
+                        self.reveal_file = None;
+                    } else {
+                        ui.ctx().request_discard("revealing the generated file");
+                    }
+                }
+            }
+        }
+        if let Some(id) = select {
+            self.selected_file = Some(id);
         }
         if let Some(asset) = add {
             self.apply(vec![add_clip(asset, self.playhead)]);

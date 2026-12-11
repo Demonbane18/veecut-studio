@@ -84,6 +84,7 @@ enum Tab {
 enum MediaTab {
     Files,
     Footage,
+    Generate,
     Rights,
 }
 
@@ -122,6 +123,8 @@ pub(crate) struct Studio {
     workspace: Workspace,
     document: Option<Document>,
     selection: HashSet<String>,
+    selected_file: Option<String>,
+    reveal_file: Option<PathBuf>,
     clipboard: Vec<(String, Item)>,
     tab: Tab,
     media_tab: MediaTab,
@@ -242,6 +245,8 @@ impl Studio {
             workspace,
             document: None,
             selection: HashSet::new(),
+            selected_file: None,
+            reveal_file: None,
             clipboard: Vec::new(),
             tab: Tab::Media,
             media_tab: MediaTab::Files,
@@ -334,6 +339,14 @@ impl Studio {
             match std::env::var("VEECUT_STUDIO_TAB").as_deref() {
                 Ok("footage") => studio.media_tab = MediaTab::Footage,
                 Ok("sources") => studio.media_tab = MediaTab::Rights,
+                Ok("generate") => {
+                    studio.media_tab = MediaTab::Generate;
+                    studio.services.generate.capture = Some(capture::GenerateShot::from_env()?);
+                    studio.services.generate.prompt = std::env::var("VEECUT_STUDIO_QUERY")
+                        .unwrap_or_else(|_| {
+                            "A quiet forest at sunrise, soft mist between the trees".into()
+                        });
+                }
                 Ok("text") => studio.tab = Tab::Text,
                 Ok("captions") => studio.tab = Tab::Captions,
                 Ok("styles" | "skills") => studio.tab = Tab::Styles,
@@ -403,6 +416,8 @@ impl Studio {
         self.services.project_opened(&self.workspace, &path);
         self.playback.stop();
         self.selection.clear();
+        self.selected_file = None;
+        self.reveal_file = None;
         self.clipboard.clear();
         self.waveforms.clear();
         self.wave_pending.clear();
@@ -599,6 +614,40 @@ impl Studio {
         self.poll_import();
         self.note_draft.poll();
         let reload = self.services.poll(ctx);
+        let generate_visible = self.document.is_some()
+            && self.tab == Tab::Media
+            && self.media_tab == MediaTab::Generate;
+        self.services
+            .generate_active(ctx, &self.workspace, generate_visible);
+        if !self.drops.importing()
+            && let Some((project, path)) = self.services.generate.imports.pop()
+        {
+            if let Some(doc) = self.document.as_ref().filter(|doc| {
+                doc.path == project
+                    || doc
+                        .path
+                        .canonicalize()
+                        .ok()
+                        .zip(project.canonicalize().ok())
+                        .is_some_and(|(current, origin)| current == origin)
+            }) {
+                self.reveal_file = Some(path.clone());
+                let imported = doc.project.assets.iter().any(|asset| {
+                    doc.dir()
+                        .join(&asset.path)
+                        .canonicalize()
+                        .ok()
+                        .zip(path.canonicalize().ok())
+                        .is_some_and(|(existing, generated)| existing == generated)
+                });
+                if !imported {
+                    self.import_files(ctx, vec![path]);
+                }
+                self.media_tab = MediaTab::Files;
+            } else {
+                self.services.generate.message = Some("Finished file is in the workspace. Reopen its project and choose Show in Files.".into());
+            }
+        }
         if let Some((message, error)) = self.services.notice.take() {
             if error {
                 self.notice(message);
@@ -957,6 +1006,9 @@ impl eframe::App for Studio {
                 || ((self.tab != Tab::Media
                     || self.media_tab != MediaTab::Footage
                     || self.footage.ready())
+                    && self.services.generate.capture_ready()
+                    && !self.drops.importing()
+                    && self.reveal_file.is_none()
                     && self.document.as_ref().is_some_and(|doc| {
                         self.texture.as_ref().is_some_and(|texture| {
                             playback::matches_canvas(&doc.project.canvas, texture.size())
@@ -1052,7 +1104,7 @@ fn compact_tabs<T: Copy + PartialEq, const N: usize>(
 ) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().button_padding.x = 4.0;
+        ui.spacing_mut().button_padding.x = 2.0;
         ui.spacing_mut().interact_size.x = 0.0;
         for (tab, title) in tabs {
             ui.selectable_value(selected, tab, title);

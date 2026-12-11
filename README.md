@@ -239,7 +239,7 @@ plus optional `occurrence` for the cut.
 With a project open:
 
 - The top bar has the canvas preset, Undo, Redo, Export, and a box to ask a coding agent for a change.
-- The left panel has the Media, Footage, Sources, Text, Captions, Look & Audio, Skills and Agent tabs.
+- The left panel has Media, Text, Captions, Styles and Audio. Media includes Files, Find footage, Generate and Rights.
 - The preview sits in the middle, with play, frame steps and an `HH:MM:SS:FF` timecode.
 - The inspector on the right edits the selected item, or the project when nothing is selected.
 - The timeline at the bottom has the magnetic main track, overlay, text, caption and audio tracks, with waveforms and snapping.
@@ -268,6 +268,15 @@ With a project open:
   sample recording in `inbox/` that needs no speech model and no network to edit.
 - Export checks the finished file (size, length, loudness, black frames) and keeps the result
   with Open video and Show in folder until the next export.
+- Media > Generate connects your Higgsfield account through its official CLI. Install it using
+  the command shown, press Connect Higgsfield, then approve sign-in in your browser. VeeCut never
+  sees your password or token; Higgsfield keeps your sign-in. Choose Picture or Video, describe
+  it and Check price before pressing Generate for the quoted credits. A picture from Files or
+  This frame is uploaded to Higgsfield even when checking its price. Generate settings saves
+  per-job and daily credit limits. Cancel stops waiting, not the server job; recent jobs can
+  resume after reopening. Results open in Files with the new card selected and scrolled into view,
+  an AI-generated badge and their prompt on hover, ready to drag or Add at playhead. The price
+  and Generate button stay below the scrolling form. Export reminds you to label realistic AI content.
 - With the Documentary kind, New edit adds "Find footage online (free, licence-tracked)" and "Choose B-roll files...".
 - The Footage tab searches the free footage providers with thumbnails. Filter by Any, Videos or Images and tick the providers (Pexels only with `PEXELS_API_KEY`). Each result shows its licence, author, length and why it is flagged, if it is. Add downloads it into the project; Add at playhead also places it on the B-roll track (2 s for a picture, up to 3 s for a video). Downloads run in the background and can be undone.
 - The Sources tab lists every found file with its provider, licence, author and a button to open its page. Approve (I checked the rights) clears a flag; Flag with a reason adds one. Credit lines for the video description sit below with Copy credits.

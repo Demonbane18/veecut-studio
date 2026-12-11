@@ -1571,7 +1571,8 @@ Graphics V3 (see CREDITS.md); the code is new.
 
 Commands that work on a project take `-p/--project P` (a slug, a project folder or a
 `project.json` path); without it they use the most recently changed project in the workspace.
-CLI and MCP share this resolver. Folder and file paths may be absolute, relative to the
+A name without the slug's date suffix resolves when exactly one project carries it; several
+matches are an error listing their slugs. CLI and MCP share this resolver. Folder and file paths may be absolute, relative to the
 current directory or relative to the workspace. CLI `-p` works before or after the
 subcommand. Without `--workspace`, an existing folder or `project.json` path discovers its
 owning workspace, even from outside a workspace. An explicit `--workspace DIR` is

@@ -1146,6 +1146,18 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   choice. One line above Send says which agent takes the next note (`next_route`), and the
   reason Send is off is visible text with Set up.
 - **Errors** stay in a banner above the status bar, in full, until dismissed.
+- **Timeline and inspector.** A main clip is labelled with the first caption words under it;
+  the file name is in the tooltip, and `*emphasis*` marks are stripped from labels. The preview
+  clock is `m:ss`; the timeline toolbar does not repeat it. A caption is one text line, with
+  word timings under a closed Word timing fold. Caption size, loudness and peak numbers sit
+  under Advanced. Video kind says it does not re-cut the video. The picture's proportions are
+  Shape; width, height and frame rate are under Advanced. Clip Fit is at the top of the clip
+  inspector. Review rows have Play this part next to Dismiss when the note names a timeline
+  time. Zoom buttons are named, and shortcut names follow the platform. Right-click a clip for
+  Split, Duplicate and Delete. Split is off unless the playhead is inside a clip. D selects the
+  clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
+  item selected, its controls come first and the auto-edit receipt follows folded; with nothing
+  selected the receipt is open above the project settings.
 - **Playback.** Play starts the picture on the audio device's clock while a separate ffmpeg
   process makes a single-pass preview mix. Sound joins at the current playhead with a short
   fade-in. Preview keeps the project's mixing, fades and ducking, limits sample peaks to

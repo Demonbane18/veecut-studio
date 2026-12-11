@@ -60,6 +60,8 @@ them. Don't post, publish or upload anything.
 
 [Download the macOS Apple Silicon ZIP](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-macos-arm64.zip) from [VeeCut Studio v0.1.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0). The public ZIP includes the app and CLI. For development builds, sign in to GitHub and download the `veecut-macos-arm64` artifact from a successful [Package macOS run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-macos.yml?query=branch%3Amain) on `main`.
 
+Want the newest features? The [v0.2.0 pre-release](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.2.0) has everything since v0.1.0 (guided first edit, styles you can mix part by part, drag and drop, Higgsfield, faster export). It passes CI on macOS, Ubuntu and Windows and was tried by hand on a Mac.
+
 1. Install FFmpeg and ffprobe with `brew install ffmpeg`.
 2. Unzip the package, move `VeeCut Studio.app` to Applications, and open it. The app uses `~/Movies/VeeCut` as its workspace.
 3. To use the CLI, run `./veecut --help` from the extracted folder or put `veecut` on your `PATH`. You don't need Rust to run the app or the CLI.
@@ -91,6 +93,8 @@ Crop and zoom resizing uses parallel workers without changing the filter. The [r
 ### Windows
 
 [Download the Windows x64 ZIP](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-windows-x64.zip) ([release notes](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0) and [SHA-256 checksum](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-windows-x64.zip.sha256)). Extract it and run `veecut.exe`. The prebuilt ZIP requires neither a GitHub sign-in nor Rust. The executable is unsigned, so SmartScreen may warn the first time you run it.
+
+The [v0.2.0 pre-release](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.2.0) has a newer Windows ZIP with its checksum. It passes CI on Windows but has not been tried by hand on a Windows PC yet.
 
 For development builds, sign in to GitHub and download the `veecut-windows-x64` artifact from a successful [Package Windows run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-windows.yml?query=branch%3Amain) on `main`.
 

@@ -110,6 +110,13 @@ veecut studio               # opens the desktop editor on the same projects
 
 Transcription runs locally with whisper.cpp; the first run downloads a model to `~/.veecut/models`. For faster transcription, put a free Groq key from https://console.groq.com/keys in the workspace `.env` as `GROQ_API_KEY=...`. With the key set, audio is uploaded to Groq.
 
+Workspace `.env` accepts only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`,
+`PIXABAY_API_KEY` and `FREESOUND_API_KEY`. The last two are kept for compatibility;
+this build does not use them. Existing process values, including empty ones, win.
+Every other parsed key is ignored with a warning naming the key, never its value.
+Set `VEECUT_HOME`, `VEECUT_HIGGSFIELD`, executable paths and other process settings
+in your shell before starting VeeCut, not in a workspace `.env`.
+
 ## Using it with a coding agent
 
 `veecut init` copies the VeeCut skill into `.agents/skills/veecut/` and `.claude/skills/veecut/`, writes `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` so agents use it, and registers `veecut mcp` as an MCP server where each agent looks for one: `.mcp.json` (Claude Code, Qwen Code), `.codex/config.toml` (Codex), `.gemini/settings.json` (Gemini CLI), `opencode.json` (OpenCode), `.grok/config.toml` (Grok) and `.pi/mcp.json` (pi). VeeCut owns one block or one entry in each of these files and keeps everything else you wrote. Your agent still asks you to trust the folder or approve the server; VeeCut never answers that for you. `veecut connect` shows the state of these files, and [docs/harnesses.md](docs/harnesses.md) lists which agent reads which file and what was checked against the real CLI. Workflow and reference paths are relative to the loaded `SKILL.md` directory, never the workspace root.
@@ -434,6 +441,8 @@ created. Clearing the record
 allows another paid generation; a job that already exists may still have cost credits.
 Recovery never needs manual edits to the jobs file or spend ledger, and `--yes` cannot
 answer the recovery prompt.
+The prompt shows the creation's fingerprint. If another window replaces or resolves that
+creation while you decide, your old answer is refused; run the recovery command again.
 
 ### Cut-out and the mega word
 

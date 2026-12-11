@@ -55,12 +55,19 @@ my-videos/
                            register `veecut mcp` with the coding agents that read them; VeeCut owns one
                            entry in each (see harnesses.md for readers and what was verified)
   skills.lock.json         catalog skills pinned to commits; added skills with source, SHA-256 and notes
-  .env                     GROQ_API_KEY, GITHUB_TOKEN, PEXELS_API_KEY (optional, never committed)
+  .env                     supported provider keys only (optional, never committed)
 ```
 
 Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
 `catalog.json`, `higgsfield-spend.jsonl` (quoted spend across workspaces, rolling 24 hours)
 and `models/` (whisper models and the MODNet cut-out model).
+
+Workspace `.env` loads only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`,
+`PIXABAY_API_KEY` and `FREESOUND_API_KEY`. The last two are retained for compatibility
+and have no consumer in this build. Existing process values, including empty ones, win.
+Every other parsed key is ignored with a warning naming only the key. `VEECUT_*`,
+`PATH`, loader and interpreter controls come only from the inherited process environment;
+a workspace cannot choose the Higgsfield executable, configuration home or spend ledger.
 
 ## Project model (`project.rs`, done)
 
@@ -371,7 +378,10 @@ pub fn spent_today(home: &Path) -> f64;
 pub fn confined_image(ws: &Workspace, path: &Path) -> Result<PathBuf>;
 pub fn snapshot_image(ws: &Workspace, path: &Path) -> Result<ConfinedUpload>; // owns a temporary copy; path() is CLI input
 pub fn validate_placement(job: &Job, media: Media, at: f64) -> Result<()>;
-pub fn reconcile(hf: &Higgsfield, choice: Option<&str>) -> Result<Vec<String>>; // None is automatic; explicit choice is human-only
+pub struct RecoveryConfirmation<'a> { pub creation_id: &'a str, pub choice: &'a str }
+pub struct RecoveryReview { pub creation_id: String, pub candidates: Vec<RecoveryCandidate>, pub list_error: Option<String> }
+pub fn recovery_candidates(hf: &Higgsfield) -> Result<Option<RecoveryReview>>;
+pub fn reconcile(hf: &Higgsfield, confirmation: Option<RecoveryConfirmation<'_>>) -> Result<Vec<String>>; // None is automatic
 pub fn import(ws: &Workspace, project: &mut Project, project_dir: &Path,
               generated: &Generated, at: Option<f64>) -> Result<String>; // None imports only; Some places B-roll
 ```
@@ -409,8 +419,18 @@ An ambiguous or unavailable list keeps spending blocked;
 The person can also enter a job ID checked in Higgsfield when the recent list is incomplete or
 unavailable. A free `generate get` must verify that ID, model and prompt before it is recorded.
 Selecting `none` explicitly confirms no job was created; it is never an automatic guess.
+Each creation has a stored fingerprint, shown with the recovery candidates. Confirmation carries
+that identity back to the engine, which compares it under the spend lock before changing the
+record or ledger. If another session resolved or replaced the creation, the stale answer is
+refused and asks for a fresh prompt. Older pending records receive an identity when reviewed.
 Waiting, lock acquisition and downloading share the caller's deadline and cancellation flag.
 Cancel leaves the job resumable; it never cancels or refunds the job on Higgsfield.
+
+Found and generated downloads reject a symlinked `footage/` directory or one resolving outside
+the workspace. They unlink an existing `.part` entry without touching its target, create the
+replacement exclusively, and publish media and sidecars by rename. The shared atomic writer
+replaces planted sidecar links instead of following them. These path checks cover planted links;
+a writer actively swapping parent directories remains a documented directory-handle limitation.
 
 Results reuse footage's `.part` download, size caps, file-signature sniff and ffprobe check.
 Only HTTPS is accepted, including redirects. VeeCut names files `footage/higgsfield-<job-id>.<ext>`
@@ -458,7 +478,7 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // Config::agent_selection(kind) resolves per-agent defaults; set_agent_selection(kind, selection) changes the saved choice.
 // [agent] fallback = ["codex", "opencode"]; Config.agent.fallback_for(first) is the chain: known names in order, without `first`, no repeats.
 // [studio] guide = false hides Studio's guide (Config.studio.guide, default true).
-pub fn load_dotenv(root: &Path); // sets variables from <root>/.env that are not already set
+pub fn load_dotenv(root: &Path); // provider-key allowlist only; inherited values win; other keys warn by name
 // agent/
 pub enum AgentKind { OpenCode, Claude, Codex, Antigravity, Gemini, OhMyPi, Acp }
 pub enum Readiness { Ready, NotInstalled, SignedOut, CheckFailed, Unverified }
@@ -667,11 +687,12 @@ The editor, the CLI and agents write the same files, so every save follows these
 - **Whole files.** `project.json`, undo snapshots, `transcript.json`, `my-style.toml`,
   `config.toml`, `skills.lock.json`, the catalog, the notes index and the files `init` maintains
   (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `opencode.json`) are written by `fsutil::write_atomic`:
-  a uniquely named temp file in the same folder, flushed, then renamed over the target. A crash
-  or a full disk leaves the old file whole. The write follows a symlink to its target and keeps
-  the target's Unix permissions. It refuses a read-only target and a link whose target is
-  missing. When only the folder is read-only it rewrites the file in place, without the crash
-  safety. Hard links, owner, ACLs and extended attributes are not kept.
+  an exclusively created, randomly named temp file in the same folder, flushed, then renamed
+  over the target. A crash or a full disk leaves the old file whole. A leaf symlink, including a
+  dangling link, is replaced without modifying its target or inheriting its permissions.
+  Regular files retain their Unix permissions and read-only protection. The parent directory
+  must allow creating a sibling temp file; there is no non-atomic in-place fallback.
+  Hard links, owner, ACLs and extended attributes are not kept.
 - **Flushing.** `F_BARRIERFSYNC` on Apple systems, then `fsync`, and `sync_all` elsewhere; the
   folder is flushed after the rename where the system allows. A file system that cannot flush
   (some network shares) is not an error. Only a real I/O error fails the save.

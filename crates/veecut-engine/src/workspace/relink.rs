@@ -53,8 +53,11 @@ impl Workspace {
         if missing.is_empty() {
             return Vec::new();
         }
-        let names: Vec<_> = missing.iter().filter_map(|a| a.path.file_name()).collect();
-        let mut matches: Vec<(std::ffi::OsString, PathBuf)> = Vec::new();
+        let names: Vec<String> = missing
+            .iter()
+            .map(|a| name_key(&recorded_name(&a.path)))
+            .collect();
+        let mut matches: Vec<(String, PathBuf)> = Vec::new();
         let mut budget = MAX_ENTRIES;
         for folder in folders {
             collect(folder, &names, 0, &mut budget, &mut matches);
@@ -62,10 +65,11 @@ impl Workspace {
         missing
             .into_iter()
             .map(|asset| {
-                let name = asset.path.file_name().unwrap_or_default();
+                let name = recorded_name(&asset.path);
+                let key = name_key(&name);
                 let mut same: Vec<&PathBuf> = matches
                     .iter()
-                    .filter(|(found, _)| found.as_os_str() == name)
+                    .filter(|(found, _)| *found == key)
                     .map(|(_, path)| path)
                     .collect();
                 same.sort();
@@ -77,17 +81,14 @@ impl Workspace {
                     .collect();
                 let (found, problem) = match (usable.as_slice(), same.as_slice()) {
                     ([one], _) => (Some((*one).clone()), None),
-                    ([], []) => (
-                        None,
-                        Some(format!("No file named {} was found.", name.display())),
-                    ),
+                    ([], []) => (None, Some(format!("No file named {name} was found."))),
                     ([], [only]) => (None, fits(asset, only).err().map(|e| format!("{e:#}"))),
                     ([], several) | (several, _) => (
                         None,
                         Some(format!(
                             "{} files named {} fit; choose one: {}",
                             several.len(),
-                            name.display(),
+                            name,
                             several
                                 .iter()
                                 .map(|p| p.display().to_string())
@@ -104,6 +105,25 @@ impl Workspace {
                 }
             })
             .collect()
+    }
+}
+
+/// The file name an asset path records, whichever system saved it: a project from Windows keeps
+/// `..\..\inbox\clip.mp4`, which `Path::file_name` on macOS reads as one name.
+fn recorded_name(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// How names are compared: without case where the usual file systems are (Windows, macOS).
+fn name_key(name: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) {
+        name.to_lowercase()
+    } else {
+        name.to_owned()
     }
 }
 
@@ -180,10 +200,10 @@ fn fits(asset: &Asset, file: &Path) -> Result<media::MediaInfo> {
 
 fn collect(
     dir: &Path,
-    names: &[&std::ffi::OsStr],
+    names: &[String],
     depth: usize,
     budget: &mut usize,
-    out: &mut Vec<(std::ffi::OsString, PathBuf)>,
+    out: &mut Vec<(String, PathBuf)>,
 ) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -202,8 +222,14 @@ fn collect(
             if !skip && depth < MAX_DEPTH {
                 collect(&entry.path(), names, depth + 1, budget, out);
             }
-        } else if names.contains(&name.as_os_str()) {
-            out.push((name, entry.path()));
+        } else {
+            let key = name_key(&name.to_string_lossy());
+            if names.contains(&key) {
+                // One file reached by two spellings (/tmp and /private/tmp, or a `\\?\` path)
+                // must not look like two.
+                let path = entry.path();
+                out.push((key, fs::canonicalize(&path).unwrap_or(path)));
+            }
         }
     }
 }
@@ -249,7 +275,18 @@ mod tests {
         let found = ws.find_missing(&project, &dir, &[tmp.path().join("elsewhere")]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, id);
-        assert_eq!(found[0].found.as_deref(), Some(moved.as_path()));
+        let canonical = fs::canonicalize(&moved).unwrap();
+        assert_eq!(found[0].found.as_deref(), Some(canonical.as_path()));
+        // The same folder named twice, once through a link where the system has one, is one file.
+        let again = ws.find_missing(
+            &project,
+            &dir,
+            &[
+                tmp.path().join("elsewhere"),
+                canonical.parent().unwrap().to_path_buf(),
+            ],
+        );
+        assert_eq!(again[0].found.as_deref(), Some(canonical.as_path()));
 
         let op = ws.relink_op(&project, &dir, &id, &moved).unwrap();
         ops::apply_all(&mut project, &[op]).unwrap();
@@ -289,5 +326,43 @@ mod tests {
                 .unwrap()
                 .starts_with("2 files named voice.m4a fit")
         );
+    }
+
+    #[test]
+    fn names_saved_on_windows_and_case_changes_still_match() {
+        assert_eq!(
+            recorded_name(Path::new("..\\..\\inbox\\Clip.MP4")),
+            "Clip.MP4"
+        );
+        assert_eq!(recorded_name(Path::new("../../inbox/clip.mp4")), "clip.mp4");
+        assert_eq!(
+            recorded_name(Path::new("C:\\Media\\take 2.mov")),
+            "take 2.mov"
+        );
+        if cfg!(any(windows, target_os = "macos")) {
+            assert_eq!(name_key("Clip.MP4"), name_key("clip.mp4"));
+        } else {
+            assert_ne!(name_key("Clip.MP4"), name_key("clip.mp4"));
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(&tmp.path().join("ws")).unwrap();
+        let (dir, mut project) = ws
+            .create_project("rl", VideoKind::Podcast, Canvas::vertical())
+            .unwrap();
+        let original = ws.inbox().join("voice.m4a");
+        tone(&original, 2.0);
+        let id = ws
+            .add_asset(&mut project, &dir, &original, AssetRole::Voice)
+            .unwrap();
+        fs::remove_file(&original).unwrap();
+        // As a project saved on Windows records it.
+        project.assets[0].path = PathBuf::from("..\\..\\inbox\\Voice.M4A");
+        tone(&tmp.path().join("moved/voice.m4a"), 2.0);
+        let found = ws.find_missing(&project, &dir, &[tmp.path().join("moved")]);
+        assert_eq!(found[0].id, id);
+        if cfg!(any(windows, target_os = "macos")) {
+            assert!(found[0].found.is_some(), "{:?}", found[0].problem);
+        }
     }
 }

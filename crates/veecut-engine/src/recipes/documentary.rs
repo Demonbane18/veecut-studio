@@ -1088,7 +1088,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     if make_pictures {
         let existing = material_bindings(&beats, user_files, &by_run);
         let lines = missing_picture_lines(&beats, &existing, &sentences);
-        let pictures = job.pictures(&dir, &mut p, &lines, progress)?;
+        let topic = sentences.first().map_or("", |sentence| sentence.2.as_str());
+        let pictures = job.pictures(&dir, &mut p, &lines, topic, progress)?;
         let pictures: Vec<_> = lines.iter().zip(pictures)
             .map(|(line, picture)| picture.map(|id| {
                 job.report.review.push(format!(

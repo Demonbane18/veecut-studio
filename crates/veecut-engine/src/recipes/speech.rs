@@ -729,7 +729,8 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             .cloned()
             .map(Some)
             .collect();
-        slots.extend(job.pictures(&dir, &mut p, &lines[supplied..], progress)?);
+        let topic = lines.first().map_or("", |line| line.text);
+        slots.extend(job.pictures(&dir, &mut p, &lines[supplied..], topic, progress)?);
         // A failed line keeps the large caption on a slate; later pictures keep their own times.
         explainer_picture_style(
             &mut p,

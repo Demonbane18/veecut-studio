@@ -221,11 +221,14 @@ pub(crate) struct Job<'a> {
 }
 
 impl Job<'_> {
+    /// `topic` is the video's opening line (or name) from the recipe's full list, so pictures for
+    /// later lines stay on the subject.
     fn pictures(
         &mut self,
         dir: &Path,
         project: &mut Project,
         lines: &[PictureLine<'_>],
+        topic: &str,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Vec<Option<String>>> {
         if lines.is_empty() {
@@ -242,6 +245,7 @@ impl Job<'_> {
             self.ws,
             &hf,
             lines,
+            topic,
             style,
             project,
             dir,

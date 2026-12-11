@@ -455,7 +455,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                         end: start + duration,
                     })
                     .collect();
-                let pictures = job.pictures(&dir, &mut p, &picture_lines, progress)?;
+                let topic = picture_lines.first().map_or("", |line| line.text);
+                let pictures = job.pictures(&dir, &mut p, &picture_lines, topic, progress)?;
                 lay_pictures(&mut p, &picture_lines, &pictures)?;
             }
             for (n, (line, &(start, duration))) in lines.iter().zip(&spans).enumerate() {
@@ -519,7 +520,9 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                 Some(l) => {
                     if make_pictures {
                         let picture_lines = lyric_picture_lines(&l, total);
-                        let pictures = job.pictures(&dir, &mut p, &picture_lines, progress)?;
+                        let topic = picture_lines.first().map_or("", |line| line.text);
+                        let pictures =
+                            job.pictures(&dir, &mut p, &picture_lines, topic, progress)?;
                         lay_pictures(&mut p, &picture_lines, &pictures)?;
                     }
                     let n = lyric_captions(&mut p, &l, total)?;
@@ -538,7 +541,9 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                                     end: s.end.min(total),
                                 })
                                 .collect();
-                            let pictures = job.pictures(&dir, &mut p, &picture_lines, progress)?;
+                            let topic = picture_lines.first().map_or("", |line| line.text);
+                            let pictures =
+                                job.pictures(&dir, &mut p, &picture_lines, topic, progress)?;
                             lay_pictures(&mut p, &picture_lines, &pictures)?;
                         }
                         add_captions(job, &mut p, &t)?;
@@ -559,7 +564,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                                 .zip(&sections)
                                 .map(|(text, &(start, end))| PictureLine { text, start, end })
                                 .collect();
-                            let pictures = job.pictures(&dir, &mut p, &picture_lines, progress)?;
+                            let pictures =
+                                job.pictures(&dir, &mut p, &picture_lines, &track, progress)?;
                             lay_pictures(&mut p, &picture_lines, &pictures)?;
                         }
                         job.report.review.push(

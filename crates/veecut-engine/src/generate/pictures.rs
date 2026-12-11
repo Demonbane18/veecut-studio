@@ -111,12 +111,17 @@ fn picture_split(words: &[TranscriptWord]) -> Option<usize> {
     Some(best)
 }
 
-fn picture_prompt(style: &str, line: &str) -> String {
-    format!(
-        "{}. {}. no text, no letters, no logos",
-        style.trim().trim_end_matches('.'),
-        line.trim().trim_end_matches('.')
-    )
+/// The prompt for one line. Lines after the opening carry the video's topic, so a phrase such as
+/// "keepers placed it behind curved lenses" stays about lighthouses instead of a zoo.
+fn picture_prompt(style: &str, topic: &str, line: &str) -> String {
+    let style = style.trim().trim_end_matches('.');
+    let topic = topic.trim().trim_end_matches('.');
+    let line = line.trim().trim_end_matches('.');
+    if topic.is_empty() || topic == line {
+        format!("{style}. {line}. no text, no letters, no logos")
+    } else {
+        format!("{style}. In a video about \"{topic}\": {line}. no text, no letters, no logos")
+    }
 }
 
 /// A prompt-only estimate for one default picture. The batch quotes every actual line again.
@@ -125,7 +130,7 @@ pub fn picture_estimate(hf: &Higgsfield, canvas: &Canvas) -> Result<f64> {
         hf,
         super::Media::Image,
         None,
-        &picture_prompt(DEFAULT_PICTURE_STYLE, "a scene from the story"),
+        &picture_prompt(DEFAULT_PICTURE_STYLE, "", "a scene from the story"),
         None,
         BTreeMap::new(),
         Some(canvas),
@@ -140,11 +145,13 @@ enum Event {
 
 /// Quotes and approves the whole batch before creating jobs. Imports only; callers place clips.
 /// Failed, still-running and unstarted lines retain their input slots and receive review notes.
+/// `topic` is the video's opening line (or name), which every picture prompt keeps in view.
 #[allow(clippy::too_many_arguments)]
 pub fn pictures_for_lines(
     ws: &Workspace,
     hf: &Higgsfield,
     lines: &[PictureLine<'_>],
+    topic: &str,
     style: &str,
     project: &mut Project,
     project_dir: &Path,
@@ -156,8 +163,8 @@ pub fn pictures_for_lines(
         return Ok(Pictures::default());
     }
     ensure!(
-        !style.trim().is_empty() && !style.contains('\0'),
-        "picture style must be nonempty and contain no null characters"
+        !style.trim().is_empty() && !style.contains('\0') && !topic.contains('\0'),
+        "picture style must be nonempty, and style and topic must contain no null characters"
     );
     let mut previous_end = 0.0;
     for (index, line) in lines.iter().enumerate() {
@@ -183,7 +190,7 @@ pub fn pictures_for_lines(
         hf,
         super::Media::Image,
         None,
-        &picture_prompt(style, lines[0].text),
+        &picture_prompt(style, topic, lines[0].text),
         None,
         BTreeMap::new(),
         Some(&project.canvas),
@@ -194,7 +201,7 @@ pub fn pictures_for_lines(
     let mut total = 0.0;
     for line in lines {
         let mut job = template.clone();
-        job.prompt = picture_prompt(style, line.text);
+        job.prompt = picture_prompt(style, topic, line.text);
         let credits = hf.quote(&job)?;
         total += credits;
         jobs.push((job, credits));
@@ -771,7 +778,7 @@ fi
                 &super::super::JobRecord {
                     job_id: format!("picture-{index}"),
                     model: super::super::IMAGE_MODEL.into(),
-                    prompt: picture_prompt(DEFAULT_PICTURE_STYLE, line.text),
+                    prompt: picture_prompt(DEFAULT_PICTURE_STYLE, "", line.text),
                     params: [("aspect_ratio".into(), "3:4".into())].into(),
                     credits: match index {
                         0 => 0.5,
@@ -788,6 +795,27 @@ fi
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn later_picture_prompts_keep_the_video_topic() {
+        // From a paid run: "keepers placed it behind curved lenses" alone drew zookeepers and a
+        // snow leopard in a lighthouse explainer.
+        let topic = "Lighthouses guided ships long before satellites existed.";
+        let later = picture_prompt("ink.", topic, "keepers placed it behind curved lenses");
+        assert_eq!(
+            later,
+            "ink. In a video about \"Lighthouses guided ships long before satellites existed\": keepers placed it behind curved lenses. no text, no letters, no logos"
+        );
+        // The opening line itself, and a batch without a topic, stay plain.
+        assert_eq!(
+            picture_prompt("ink", topic, topic),
+            "ink. Lighthouses guided ships long before satellites existed. no text, no letters, no logos"
+        );
+        assert_eq!(
+            picture_prompt("ink", "", "rain"),
+            "ink. rain. no text, no letters, no logos"
+        );
     }
 
     #[test]
@@ -865,6 +893,7 @@ fi
                     &ws,
                     &hf,
                     &lines[..3],
+                    "",
                     "ink illustration.",
                     &mut project,
                     &dir,
@@ -917,6 +946,7 @@ fi
                     &hf,
                     &[],
                     "",
+                    "",
                     &mut project,
                     &dir,
                     &limits,
@@ -960,6 +990,7 @@ fi
                             &ws,
                             &hf,
                             &[invalid],
+                            "",
                             DEFAULT_PICTURE_STYLE,
                             &mut project,
                             &dir,
@@ -985,6 +1016,7 @@ fi
                             &ws,
                             &hf,
                             &bad,
+                            "",
                             DEFAULT_PICTURE_STYLE,
                             &mut project,
                             &dir,
@@ -1001,6 +1033,7 @@ fi
                             &ws,
                             &hf,
                             &lines,
+                            "",
                             style,
                             &mut project,
                             &dir,
@@ -1051,6 +1084,7 @@ fi
                     &ws,
                     &hf,
                     &lines[..3],
+                    "",
                     DEFAULT_PICTURE_STYLE,
                     &mut project,
                     &dir,
@@ -1107,6 +1141,7 @@ fi
                     &ws,
                     &hf,
                     lines,
+                    "",
                     DEFAULT_PICTURE_STYLE,
                     &mut project,
                     &dir,

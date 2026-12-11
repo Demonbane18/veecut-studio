@@ -12,8 +12,8 @@
 //! at 679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7. All three retain their upstream OFL text.
 //! Documentary type sizes and six-frame keyword blur are from NextPhase Editor V1's published
 //! measurements. Reveal shapes the complete page, then hides future words without moving slots.
-//! `ink_on_light` changes white unboxed copy to dark ink on sampled light pictures; custom
-//! colours remain intact. Placement and caption reports use the same complete-page bounds.
+//! `ink_on_light` changes white or near-white (every channel at least 224) unboxed copy to dark
+//! ink on sampled light pictures; other colours remain intact. Placement and caption reports use the same complete-page bounds.
 //! Run ignored `documentary_proof` for documentary PNGs and a warm draw benchmark.
 //! Run the ignored `visual_proof` test for PNG samples and a warm-frame draw benchmark.
 //! Captions share one slot chosen against the full face track; see `placement.rs` for collision
@@ -712,7 +712,7 @@ impl Graphics {
         } else if project.captions.ink_on_light
             && text.preset != TextPreset::Plain
             && text.style.background.or(defaults.background).is_none()
-            && text.style.color.unwrap_or(defaults.color) == Color::WHITE
+            && raster::near_white(text.style.color.unwrap_or(defaults.color))
             && transformed_region(frame, keyed)
                 .is_some_and(|region| contrast::light_picture(target, region))
             && let Some(ink) = self.text_layer(

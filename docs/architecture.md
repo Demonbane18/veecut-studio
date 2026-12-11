@@ -1174,6 +1174,8 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   review, ask for a change, export). `guide::done` derives each from what Studio already knows;
   Review counts only after Watch. The status bar names the current step. "Hide the guide" sits
   beside the heading and saves `[studio] guide = false`; the status bar then offers "Show guide".
+  The Ask step also offers Pick a look (opens Styles), so a person without an agent can finish
+  it by applying a style or editing a block by hand; any undoable change completes the step.
 - **Agent tab.** The note field and Send are pinned to the bottom of the panel and the rest
   scrolls above. Agent, model, effort and fallback fold under one header that names the current
   choice. One line above Send says which agent takes the next note (`next_route`), and the

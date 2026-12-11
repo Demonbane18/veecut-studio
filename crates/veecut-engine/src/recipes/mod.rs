@@ -6,8 +6,10 @@
 
 mod beat;
 mod documentary;
+mod receipt;
 pub mod sample;
 mod speech;
+pub use receipt::save_edit_receipt;
 
 use std::path::{Path, PathBuf};
 
@@ -195,11 +197,23 @@ pub fn edit(
         }
         VideoKind::Documentary => documentary::edit(&mut job, progress),
     };
-    if let Err(e) = result {
-        discard_unfinished(ws, &job.report);
-        return Err(e);
+    let report = match result {
+        Ok(()) => job.report,
+        Err(e) => {
+            discard_unfinished(ws, &job.report);
+            return Err(e);
+        }
+    };
+    // Success path only. A cancel or a failed recipe returns above and leaves no receipt.
+    for dir in &report.projects {
+        if let Err(error) = save_edit_receipt(ws, dir, &report.summary, &report.review) {
+            eprintln!(
+                "Could not save the review notes with {}: {error:#}",
+                dir.display()
+            );
+        }
     }
-    Ok(job.report)
+    Ok(report)
 }
 
 /// A failed edit must not leave an empty project behind: drops every folder the run created and

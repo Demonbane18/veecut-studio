@@ -267,9 +267,9 @@ impl Studio {
                             && self.document.is_some()
                             && ui.button("Show").clicked();
                     } else if let Some(line) = self.guide_line() {
-                        // Idle, the status bar names the guide's current step, which opens it.
+                        // Idle, the status bar names the current step, or "Show guide" once hidden.
                         if ui.link(line).clicked() {
-                            self.right_tab = RightTab::Guide;
+                            self.show_guide();
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

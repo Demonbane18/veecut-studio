@@ -25,6 +25,12 @@ use crate::{playback, theme};
 const DIR: &str = ".veecut/notes";
 const LIMIT: usize = 64;
 
+pub(crate) const EXAMPLE_PROMPTS: [&str; 3] = [
+    "Make the captions bigger",
+    "Cut the long pause at the start",
+    "Lower the music when I am talking",
+];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum State {
@@ -54,6 +60,15 @@ pub(crate) struct Note {
     targets: Vec<(String, f64, f64)>,
     can_undo: bool,
     share_frame: bool,
+    /// What the ops changed, from the before and after snapshots.
+    #[serde(default)]
+    changes: Vec<String>,
+    /// Short description of the project before this note ran.
+    #[serde(default)]
+    before_summary: Option<String>,
+    /// `revision` of after.json, so a later edit can explain why undo is gone.
+    #[serde(default)]
+    after_revision: Option<u64>,
 }
 
 impl Note {
@@ -149,6 +164,9 @@ impl Notes {
         if notes.recover() {
             notes.save(dir)?;
         }
+        for note in &mut notes.rows {
+            fill_receipt(note, dir);
+        }
         Ok(notes)
     }
 
@@ -232,6 +250,9 @@ impl Notes {
             share_frame,
             targets,
             can_undo: false,
+            changes: Vec::new(),
+            before_summary: None,
+            after_revision: None,
         };
         if let Some(picture) = picture {
             let path = dir.join(note.path("png"));
@@ -265,6 +286,9 @@ impl Notes {
             cost: None,
             message: None,
             can_undo: false,
+            changes: Vec::new(),
+            before_summary: None,
+            after_revision: None,
             ..failed.clone()
         };
         if let Some(frame) = &failed.frame_path {
@@ -373,6 +397,7 @@ impl Notes {
             .iter()
             .position(|note| note.id == id)
             .context("note no longer exists")?;
+        fill_receipt(&mut self.rows[index], dir);
         let note = &mut self.rows[index];
         let sent = (
             std::mem::replace(&mut note.agent, agent),
@@ -431,6 +456,7 @@ pub(crate) fn ui(
     notes: &Notes,
     project: &Project,
     agents: &[AgentStatus],
+    agent_busy: bool,
 ) -> Option<Action> {
     if notes.rows.is_empty() {
         return None;
@@ -443,62 +469,242 @@ pub(crate) fn ui(
             action = Some(Action::Resume);
         }
     }
-    egui::ScrollArea::vertical().id_salt("review_notes").max_height(166.0).show(ui, |ui| {
-        for note in notes.rows.iter().rev() {
-            ui.push_id(note.id, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.small_button(time_label(note.marker.at)).clicked() { action = Some(Action::Seek(note.id)); }
-                    if ui.add(egui::Label::new(&note.marker.note).sense(egui::Sense::click())).clicked() {
-                        action = Some(Action::Seek(note.id));
-                    }
-                });
-                let (state, color) = match note.state {
-                    State::Queued => ("Queued", theme::TEXT_MUTED),
-                    State::Working => ("Working", theme::ACCENT),
-                    State::Done => ("Done", theme::OK),
-                    State::Failed => ("Failed", theme::BAD),
-                    State::Undone => ("Undone", theme::TEXT_MUTED),
-                    State::Unknown => ("Unknown", theme::WARN),
-                };
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(color, state);
-                    ui.weak(ran_with(note.agent, &note.model));
-                    match (note.cost, note.agent.cost_note()) {
-                        (Some(cost), Some(what)) => ui.weak(format!("${cost:.4} {what}")),
-                        (Some(0.0), _) => ui.weak("Free"),
-                        (Some(cost), _) => ui.weak(format!("${cost:.4} reported")),
-                        (None, _) => ui.weak("Cost not reported"),
-                    };
-                });
-                if let Some(message) = &note.message { ui.label(message); }
-                if note.target_missing(project) { ui.colored_label(theme::WARN, "A target was moved or removed."); }
-                if note.state == State::Failed && agents.iter().any(AgentStatus::can_run) {
+    egui::ScrollArea::vertical()
+        .id_salt("review_notes")
+        .max_height(280.0)
+        .show(ui, |ui| {
+            for note in notes.rows.iter().rev() {
+                ui.push_id(note.id, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.weak("Send again with");
-                        for status in agents.iter().filter(|status| status.can_run()) {
-                            if ui.small_button(status.kind.label()).clicked() {
-                                action = Some(Action::SendAgain(note.id, status.kind));
-                            }
+                        if ui.small_button(time_label(note.marker.at)).clicked() {
+                            action = Some(Action::Seek(note.id));
+                        }
+                        if ui
+                            .add(egui::Label::new(&note.marker.note).sense(egui::Sense::click()))
+                            .clicked()
+                        {
+                            action = Some(Action::Seek(note.id));
                         }
                     });
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if note.local_frame().is_some() && ui.small_button("Open original frame").clicked() {
-                        action = Some(Action::OpenFrame(note.id));
+                    let (state, color) = match note.state {
+                        State::Queued => ("Queued", theme::TEXT_MUTED),
+                        State::Working => ("Working", theme::ACCENT),
+                        State::Done => ("Done", theme::OK),
+                        State::Failed => ("Failed", theme::BAD),
+                        State::Undone => ("Undone", theme::TEXT_MUTED),
+                        State::Unknown => ("Unknown", theme::WARN),
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(color, state);
+                        ui.weak(ran_with(note.agent, &note.model));
+                        match (note.cost, note.agent.cost_note()) {
+                            (Some(cost), Some(what)) => ui.weak(format!("${cost:.4} {what}")),
+                            (Some(0.0), _) => ui.weak("Free"),
+                            (Some(cost), _) => ui.weak(format!("${cost:.4} reported")),
+                            (None, _) => ui.weak("Cost not reported"),
+                        };
+                    });
+                    if let Some(message) = &note.message {
+                        ui.label(message);
                     }
-                    if note.can_undo
-                        && ui.small_button("Undo this note").on_hover_text("Restore the project before this run, if no other edits followed.").clicked() {
-                        action = Some(Action::Undo(note.id));
+                    if note.target_missing(project) {
+                        ui.colored_label(theme::WARN, "A target was moved or removed.");
                     }
-                    if note.state != State::Working && ui.small_button(if note.state == State::Queued { "Cancel" } else { "Remove" }).clicked() {
-                        action = Some(Action::Remove(note.id));
+                    if note.state == State::Failed && agents.iter().any(AgentStatus::can_run) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak("Send again with");
+                            for status in agents.iter().filter(|status| status.can_run()) {
+                                if ui.small_button(status.kind.label()).clicked() {
+                                    action = Some(Action::SendAgain(note.id, status.kind));
+                                }
+                            }
+                        });
                     }
+                    if !note.changes.is_empty() {
+                        ui.weak("Changed");
+                        for line in &note.changes {
+                            ui.label(line);
+                        }
+                    }
+                    if note.before_summary.is_some() {
+                        let shown = egui::Id::new(("note_before", note.id));
+                        let open = ui.data(|data| data.get_temp::<bool>(shown).unwrap_or(false));
+                        if ui
+                            .small_button(if open { "Hide before" } else { "Show before" })
+                            .clicked()
+                        {
+                            ui.data_mut(|data| data.insert_temp(shown, !open));
+                        }
+                        if open {
+                            ui.weak(note.before_summary.as_deref().unwrap_or(""));
+                        }
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if note.local_frame().is_some()
+                            && ui.small_button("Open original frame").clicked()
+                        {
+                            action = Some(Action::OpenFrame(note.id));
+                        }
+                        if let Some(why) = undo_block(note, revision(project), agent_busy) {
+                            ui.weak(why);
+                        } else if note.can_undo
+                            && ui
+                                .small_button("Undo this note")
+                                .on_hover_text("Restore the project before this run.")
+                                .clicked()
+                        {
+                            action = Some(Action::Undo(note.id));
+                        }
+                        if note.state != State::Working
+                            && ui
+                                .small_button(if note.state == State::Queued {
+                                    "Cancel"
+                                } else {
+                                    "Remove"
+                                })
+                                .clicked()
+                        {
+                            action = Some(Action::Remove(note.id));
+                        }
+                    });
+                    ui.separator();
                 });
-                ui.separator();
-            });
-        }
-    });
+            }
+        });
     action
+}
+
+fn fill_receipt(note: &mut Note, dir: &Path) {
+    let Ok(after) = Project::load(&note.after(dir)) else {
+        return;
+    };
+    if note.after_revision.is_none() {
+        note.after_revision = revision(&after);
+    }
+    if note.changes.is_empty() {
+        if let Ok(before) = Project::load(&note.before(dir)) {
+            note.changes = change_lines(&before, &after);
+            note.before_summary = Some(snapshot_line(&before));
+        }
+    }
+}
+
+fn snapshot_line(project: &Project) -> String {
+    format!(
+        "{} · {} clips on Main",
+        clock(project.duration()),
+        project.main().items.len()
+    )
+}
+
+fn clock(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+/// What the ops changed, read from the snapshots the note already saves.
+pub(crate) fn change_lines(before: &Project, after: &Project) -> Vec<String> {
+    let mut lines = Vec::new();
+    let (from, to) = (before.duration(), after.duration());
+    if (from - to).abs() >= 0.05 {
+        lines.push(format!("Length {} to {}", clock(from), clock(to)));
+    }
+    if before.canvas != after.canvas {
+        lines.push(format!(
+            "Shape {} to {}",
+            before.canvas.aspect_name(),
+            after.canvas.aspect_name()
+        ));
+    }
+    if before.captions != after.captions {
+        lines.push("Caption look changed".into());
+    }
+    if before.audio != after.audio {
+        lines.push("Audio mix changed".into());
+    }
+    for track in &after.tracks {
+        let old = before.tracks.iter().find(|item| item.id == track.id);
+        let old_items = old.map(|item| item.items.as_slice()).unwrap_or(&[]);
+        let added = track
+            .items
+            .iter()
+            .filter(|item| old_items.iter().all(|kept| kept.id != item.id))
+            .count();
+        let removed = old_items
+            .iter()
+            .filter(|item| track.items.iter().all(|kept| kept.id != item.id))
+            .count();
+        let changed = track
+            .items
+            .iter()
+            .filter(|item| {
+                old_items
+                    .iter()
+                    .any(|kept| kept.id == item.id && kept != *item)
+            })
+            .count();
+        if let Some(line) = count_line(&track.name, added, removed, changed) {
+            lines.push(line);
+        }
+    }
+    for track in &before.tracks {
+        if after.tracks.iter().all(|item| item.id != track.id) {
+            lines.push(format!("Removed {}", track.name));
+        }
+    }
+    if lines.is_empty() {
+        lines.push("No timeline change saved.".into());
+    }
+    lines
+}
+
+fn count_line(name: &str, added: usize, removed: usize, changed: usize) -> Option<String> {
+    let mut parts = Vec::new();
+    if added > 0 {
+        parts.push(format!("{added} added"));
+    }
+    if removed > 0 {
+        parts.push(format!("{removed} removed"));
+    }
+    if changed > 0 {
+        parts.push(format!("{changed} changed"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("{name}: {}", parts.join(", ")))
+    }
+}
+
+/// Why Undo this note is not shown. None means the button can be pressed.
+fn undo_block(
+    note: &Note,
+    project_revision: Option<u64>,
+    agent_busy: bool,
+) -> Option<&'static str> {
+    if !matches!(note.state, State::Done | State::Failed | State::Undone) {
+        return None;
+    }
+    if note.state == State::Undone {
+        return Some("Undo this note is not available: this note was already taken back.");
+    }
+    if !note.can_undo {
+        return Some(
+            "Undo this note is not available: this run did not leave an edit to take back.",
+        );
+    }
+    if agent_busy {
+        return Some("Undo this note is not available: wait for the agent to finish.");
+    }
+    if note.after_revision.is_none() {
+        return Some("Undo this note is not available: this note did not save its result.");
+    }
+    if note.after_revision != project_revision {
+        return Some(
+            "Undo this note is not available: a later edit changed the project. Undo those edits first.",
+        );
+    }
+    None
 }
 
 #[derive(Default)]
@@ -1213,5 +1419,72 @@ mod tests {
         notes.storage_error = false;
         notes.remove(dir, id).unwrap();
         assert!(notes.get(id).is_none() && !frame.exists());
+    }
+
+    #[test]
+    fn a_finished_note_lists_the_ops_change_and_why_undo_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let before = Project::new("Before", VideoKind::default(), Canvas::square());
+        let mut after = before.clone();
+        after.captions.size = 0.08;
+        let mut notes = Notes::default();
+        let id = notes
+            .enqueue(
+                dir,
+                &before,
+                Marker {
+                    at: 1.0,
+                    note: "Bigger captions".into(),
+                    done: false,
+                    region: None,
+                    items: Vec::new(),
+                },
+                None,
+                true,
+                AgentKind::OpenCode,
+                Selection::default(),
+                None,
+                false,
+            )
+            .unwrap();
+        before.save(&notes.get(id).unwrap().before(dir)).unwrap();
+        after.save(&notes.get(id).unwrap().after(dir)).unwrap();
+        notes
+            .transition(dir, id, State::Working, None, None)
+            .unwrap();
+        notes
+            .finish(
+                dir,
+                id,
+                State::Done,
+                None,
+                None,
+                (AgentKind::OpenCode, Selection::default()),
+            )
+            .unwrap();
+        let note = Notes::open(dir).unwrap().get(id).unwrap().clone();
+        assert!(
+            note.changes
+                .iter()
+                .any(|line| line == "Caption look changed"),
+            "{:?}",
+            note.changes
+        );
+        assert_eq!(
+            note.before_summary.as_deref(),
+            Some("0:00 · 0 clips on Main")
+        );
+        assert!(undo_block(&note, revision(&after), false).is_none());
+        assert_eq!(
+            undo_block(&note, revision(&before), false),
+            Some(
+                "Undo this note is not available: a later edit changed the project. Undo those edits first."
+            )
+        );
+        assert_eq!(
+            undo_block(&note, revision(&after), true),
+            Some("Undo this note is not available: wait for the agent to finish.")
+        );
     }
 }

@@ -50,6 +50,8 @@ pub(crate) struct Facts<'a> {
     pub first_cut: Option<&'a str>,
     pub watched: bool,
     pub pending_reviews: usize,
+    /// The draft stored an auto-edit receipt. Older drafts have none.
+    pub review_saved: bool,
     /// An agent note finished, or the draft was edited.
     pub changed: bool,
     /// An agent, or one of its backups, can take a note.
@@ -70,14 +72,15 @@ pub(crate) enum Act {
     Hide,
 }
 
-const TRY_PROMPT: &str = "Make the captions bigger";
+const TRY_PROMPT: &str = crate::notes::EXAMPLE_PROMPTS[0];
 
 pub(crate) fn done(step: Step, facts: &Facts) -> bool {
     match step {
         Step::Add => facts.has_source,
         Step::AutoEdit => facts.has_draft,
         Step::Watch => facts.watched,
-        Step::Review => facts.pending_reviews == 0,
+        // Not before Watch, even when this draft has no open notes.
+        Step::Review => facts.watched && facts.pending_reviews == 0,
         Step::Ask => facts.changed || facts.ask_skipped,
         Step::Export => facts.exported,
     }
@@ -93,7 +96,15 @@ pub(crate) fn current(facts: &Facts) -> Option<Step> {
 pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts, saved: Option<&Path>) -> Option<Act> {
     let next = current(facts);
     let mut act = None;
-    ui.heading("Your first video");
+    ui.horizontal_wrapped(|ui| {
+        ui.heading("Your first video");
+        if ui
+            .link(egui::RichText::new("Hide the guide").small())
+            .clicked()
+        {
+            act = Some(Act::Hide);
+        }
+    });
     for (index, step) in STEPS.into_iter().enumerate() {
         let mut checked = done(step, facts);
         ui.horizontal(|ui| {
@@ -112,18 +123,15 @@ pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts, saved: Option<&Path>) -> Opti
             });
         } else if step == Step::Review && checked && facts.has_draft {
             ui.indent(step.title(), |ui| {
-                ui.weak("Nothing to check on this draft.");
+                ui.weak(if facts.review_saved {
+                    "Nothing to check on this draft."
+                } else {
+                    "No review information saved."
+                });
             });
         }
     }
-    ui.add_space(8.0);
     if next.is_some() {
-        if ui
-            .link(egui::RichText::new("Hide the guide").small())
-            .clicked()
-        {
-            act = Some(Act::Hide);
-        }
         return act;
     }
     ui.separator();
@@ -139,9 +147,6 @@ pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts, saved: Option<&Path>) -> Opti
             if ui.button("Show in folder").clicked() {
                 act = Some(Act::ShowFolder);
             }
-        }
-        if ui.button("Hide the guide").clicked() {
-            act = Some(Act::Hide);
         }
     });
     act
@@ -234,12 +239,16 @@ impl Guide {
 impl Studio {
     pub(super) fn guide_facts(&self) -> Facts<'_> {
         let doc = self.document.as_ref();
+        let (pending_reviews, review_saved) = doc
+            .map(|doc| review_counts(&doc.project))
+            .unwrap_or((0, false));
         Facts {
             has_source: self.new_source.is_some() || doc.is_some(),
             has_draft: doc.is_some_and(|doc| doc.project.duration() > 0.0),
             first_cut: doc.and_then(|doc| inspector::summary(&doc.project).next()),
             watched: self.guide.watched,
-            pending_reviews: doc.map_or(0, |doc| inspector::pending_reviews(&doc.project).count()),
+            pending_reviews,
+            review_saved,
             changed: doc.is_some_and(|doc| !doc.undo.is_empty())
                 || self.notes.rows.iter().any(|note| note.state == State::Done),
             // While the first check runs, assume an agent will be ready rather than say none is.
@@ -254,10 +263,14 @@ impl Studio {
     }
 
     /// The status bar's line naming the current step, such as "Step 3 of 6: Watch the draft".
-    /// None while the guide is hidden or finished.
+    /// "Show guide" while it is hidden and a project is open. None on the welcome screen, or
+    /// once every step is done.
     pub(super) fn guide_line(&self) -> Option<String> {
-        if !self.guide.on {
+        if self.document.is_none() {
             return None;
+        }
+        if !self.guide.on {
+            return Some("Show guide".into());
         }
         let step = current(&self.guide_facts())?;
         Some(format!(
@@ -304,16 +317,48 @@ impl Studio {
         if self.right_tab == RightTab::Guide {
             self.right_tab = RightTab::Inspector;
         }
+        self.save_guide_flag(false);
+    }
+
+    /// Brings the guide back in this session and later ones. The status bar calls this when
+    /// its link says "Show guide".
+    pub(super) fn show_guide(&mut self) {
+        self.right_tab = RightTab::Guide;
+        if self.guide.on {
+            return;
+        }
+        self.guide.on = true;
+        self.save_guide_flag(true);
+    }
+
+    fn save_guide_flag(&mut self, on: bool) {
         let saved = Config::load().and_then(|mut config| {
-            config.studio.guide = false;
+            config.studio.guide = on;
             config.save()
         });
         if let Err(error) = saved {
+            let which = if on { "shown" } else { "hidden" };
+            let back = if on {
+                "stays hidden next time"
+            } else {
+                "comes back next time"
+            };
             self.notice(format!(
-                "Could not save that the guide is hidden, so it comes back next time: {error:#}"
+                "Could not save that the guide is {which}, so it {back}: {error:#}"
             ));
         }
     }
+}
+
+fn review_counts(project: &Project) -> (usize, bool) {
+    (
+        inspector::pending_reviews(project).count(),
+        project.markers.iter().any(|marker| {
+            marker.at == AUTO_REVIEW_AT
+                && (marker.note.starts_with(AUTO_SUMMARY_PREFIX)
+                    || marker.note.starts_with(AUTO_REVIEW_PREFIX))
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -360,9 +405,15 @@ mod tests {
             assert_eq!(done(Step::Ask, &facts), asked);
         }
 
-        // A draft without review notes has nothing to check; an earlier step left open comes
-        // first, whatever is done after it.
-        assert!(done(Step::Review, &Facts::default()));
+        // Review waits for Watch. An earlier step left open still comes first.
+        assert!(!done(Step::Review, &Facts::default()));
+        assert!(done(
+            Step::Review,
+            &Facts {
+                watched: true,
+                ..Facts::default()
+            }
+        ));
         let skipped_ahead = Facts {
             has_source: true,
             watched: true,
@@ -370,5 +421,54 @@ mod tests {
             ..Facts::default()
         };
         assert_eq!(current(&skipped_ahead), Some(Step::AutoEdit));
+    }
+
+    #[test]
+    fn a_cli_draft_review_appears_in_the_guide() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().into(),
+        };
+        let (dir, _) = ws
+            .create_project("cli", VideoKind::TalkingHeadShort, Canvas::vertical())
+            .unwrap();
+        let review = "Automatic hook: \"Hi!\". Check that it works as the opener.".to_string();
+        veecut_engine::recipes::save_edit_receipt(
+            &ws,
+            &dir,
+            &["Cut 4 pauses: 28.0s to 17.6s".into()],
+            &[review],
+        )
+        .unwrap();
+        // A second save, as Studio does after edit, must not duplicate the notes.
+        veecut_engine::recipes::save_edit_receipt(
+            &ws,
+            &dir,
+            &["Cut 4 pauses: 28.0s to 17.6s".into()],
+            &["Automatic hook: \"Hi!\". Check that it works as the opener.".into()],
+        )
+        .unwrap();
+        let project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
+        let (pending, saved) = review_counts(&project);
+        assert!(saved);
+        assert_eq!(pending, 1);
+        let stored = inspector::pending_reviews(&project).next().unwrap().1;
+        assert!(stored.note.contains("Automatic hook"));
+        let before_watch = Facts {
+            has_source: true,
+            has_draft: true,
+            watched: false,
+            pending_reviews: pending,
+            review_saved: saved,
+            ..Facts::default()
+        };
+        assert!(!done(Step::Review, &before_watch));
+        assert_eq!(current(&before_watch), Some(Step::Watch));
+        let after_watch = Facts {
+            watched: true,
+            ..before_watch
+        };
+        assert!(!done(Step::Review, &after_watch));
+        assert_eq!(current(&after_watch), Some(Step::Review));
     }
 }

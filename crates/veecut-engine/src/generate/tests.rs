@@ -662,10 +662,79 @@ fn fake_cli_process() {
                 result
             );
         }
+        "stale-recovery" => {
+            let home = config::home();
+            fs::create_dir_all(&home).unwrap();
+            fs::write(ws.root.join("list.json"), "[]").unwrap();
+            let marker = home.join("higgsfield-create.json");
+            let creation = |prompt: &str, at: &str| {
+                serde_json::json!({
+                    "workspace": ws.root, "job": Job {
+                        prompt: prompt.into(), ..job.clone()
+                    },
+                    "credits": 0.75, "created_at": at, "media": "image",
+                    "display_name": "GPT Image 2.6", "job_ids": [],
+                })
+            };
+            fs::write(
+                &marker,
+                serde_json::to_vec(&creation("request A", "2026-12-11T00:00:00Z")).unwrap(),
+            )
+            .unwrap();
+            let first_session = recovery_candidates(&hf).unwrap().unwrap();
+            let second_session = recovery_candidates(&hf).unwrap().unwrap();
+            assert_eq!(first_session.creation_id, second_session.creation_id);
+            let stored: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+            assert_eq!(stored["creation_id"], first_session.creation_id);
+            reconcile(
+                &hf,
+                Some(RecoveryConfirmation {
+                    creation_id: &first_session.creation_id,
+                    choice: "none",
+                }),
+            )
+            .unwrap();
+            let replacement =
+                serde_json::to_vec(&creation("request B", "2026-12-11T00:00:01Z")).unwrap();
+            fs::write(&marker, &replacement).unwrap();
+            let stale = reconcile(
+                &hf,
+                Some(RecoveryConfirmation {
+                    creation_id: &second_session.creation_id,
+                    choice: "none",
+                }),
+            )
+            .unwrap_err();
+            assert!(stale.to_string().contains("changed"), "{stale}");
+            let stale_job = reconcile(
+                &hf,
+                Some(RecoveryConfirmation {
+                    creation_id: &second_session.creation_id,
+                    choice: "fake-job-1",
+                }),
+            )
+            .unwrap_err();
+            assert!(stale_job.to_string().contains("changed"), "{stale_job}");
+            assert_eq!(fs::read(&marker).unwrap(), replacement);
+            assert_eq!(spent_today(&home), 0.0);
+            assert!(jobs(&ws).unwrap().is_empty());
+            let fresh = recovery_candidates(&hf).unwrap().unwrap();
+            assert_ne!(fresh.creation_id, second_session.creation_id);
+            reconcile(
+                &hf,
+                Some(RecoveryConfirmation {
+                    creation_id: &fresh.creation_id,
+                    choice: "none",
+                }),
+            )
+            .unwrap();
+            assert!(!marker.exists());
+        }
         "recover" => {
             let home = config::home();
             fs::create_dir_all(&home).unwrap();
             let pending = PendingCreation {
+                creation_id: String::new(),
                 workspace: ws.root.clone(),
                 job: job.clone(),
                 credits: 0.75,
@@ -752,9 +821,17 @@ fn fake_cli_process() {
                     .contains("jobs --reconcile")
             );
             assert!(marker.exists());
-            assert_eq!(recovery_candidates(&hf).unwrap().len(), 2);
+            let review = recovery_candidates(&hf).unwrap().unwrap();
+            assert_eq!(review.candidates.len(), 2);
             assert_eq!(
-                reconcile(&hf, Some("candidate-b")).unwrap(),
+                reconcile(
+                    &hf,
+                    Some(RecoveryConfirmation {
+                        creation_id: &review.creation_id,
+                        choice: "candidate-b",
+                    })
+                )
+                .unwrap(),
                 vec!["candidate-b"]
             );
             assert_eq!(spent_today(&home), 1.5);
@@ -776,17 +853,42 @@ fn fake_cli_process() {
             assert_eq!(spent_today(&home), 1.5);
             // The human can clear a known-no-job marker even while the list is unavailable.
             fs::write(&listing, "not json").unwrap();
-            assert!(recovery_candidates(&hf).is_err());
+            let review = recovery_candidates(&hf).unwrap().unwrap();
+            assert!(review.list_error.is_some());
             assert_eq!(
-                reconcile(&hf, Some("not-in-recent-list")).unwrap(),
+                reconcile(
+                    &hf,
+                    Some(RecoveryConfirmation {
+                        creation_id: &review.creation_id,
+                        choice: "not-in-recent-list",
+                    })
+                )
+                .unwrap(),
                 vec!["not-in-recent-list"]
             );
             assert_eq!(spent_today(&home), 2.25);
             assert!(!marker.exists());
             fs::write(&marker, serde_json::to_vec(&mismatch).unwrap()).unwrap();
-            assert!(reconcile(&hf, Some("none")).unwrap().is_empty());
+            let review = recovery_candidates(&hf).unwrap().unwrap();
+            assert!(
+                reconcile(
+                    &hf,
+                    Some(RecoveryConfirmation {
+                        creation_id: &review.creation_id,
+                        choice: "none",
+                    })
+                )
+                .unwrap()
+                .is_empty()
+            );
             assert!(!marker.exists());
         }
         _ => panic!("unknown fake scenario"),
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn hf_recovery_001_stale_session_cannot_clear_new_creation() {
+    subprocess("stale-recovery");
 }

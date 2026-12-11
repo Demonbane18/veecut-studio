@@ -259,13 +259,24 @@ impl Config {
     }
 }
 
-/// Sets variables from `<root>/.env` that are not already set. Missing file is fine; lines that
-/// do not parse are skipped. Never prints values.
+/// Loads supported provider keys from `<root>/.env` without replacing existing process values.
+/// Other parsed keys warn by name only. Missing files and malformed lines are skipped.
 pub fn load_dotenv(root: &Path) {
     let Ok(text) = std::fs::read_to_string(root.join(".env")) else {
         return;
     };
     for (key, value) in parse_dotenv(&text) {
+        if !matches!(
+            key.as_str(),
+            "GROQ_API_KEY"
+                | "PEXELS_API_KEY"
+                | "PIXABAY_API_KEY"
+                | "FREESOUND_API_KEY"
+                | "GITHUB_TOKEN"
+        ) {
+            eprintln!("warning: ignoring unsupported workspace .env key: {key}");
+            continue;
+        }
         if std::env::var_os(&key).is_none() {
             // SAFETY: called at startup before VeeCut starts threads that read the environment.
             unsafe { std::env::set_var(key, value) };
@@ -533,5 +544,155 @@ UNCLOSED="oops
         assert_eq!(get("BAD KEY"), None);
         assert_eq!(get("UNCLOSED"), None);
         assert_eq!(pairs.len(), 5);
+    }
+
+    const DOTENV_PROVIDER_KEYS: &[&str] = &[
+        "GROQ_API_KEY",
+        "PEXELS_API_KEY",
+        "PIXABAY_API_KEY",
+        "FREESOUND_API_KEY",
+        "GITHUB_TOKEN",
+    ];
+    const DOTENV_PROCESS_KEYS: &[&str] = &[
+        "VEECUT_HIGGSFIELD",
+        "VEECUT_HOME",
+        "VEECUT_FFMPEG",
+        "VEECUT_FFPROBE",
+        "VEECUT_LOCAL_CPU_ONLY",
+        "VEECUT_AGENT_RUN",
+        "VEECUT_FUTURE_SETTING",
+        "PATH",
+        "PATHEXT",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "XDG_CONFIG_HOME",
+        "CODEX_HOME",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "BASH_ENV",
+        "ENV",
+        "HIGGSFIELD_INSTALL_METHOD",
+        "UNSUPPORTED_API_KEY",
+        "UNSUPPORTED_TOKEN",
+        "GROQ_API_KEY_EXTRA",
+    ];
+
+    fn dotenv_subprocess(case: &str) {
+        let root = tempfile::tempdir().unwrap();
+        let text = DOTENV_PROVIDER_KEYS
+            .iter()
+            .chain(DOTENV_PROCESS_KEYS)
+            .map(|key| format!("{key}=workspace-value-must-stay-private\n"))
+            .collect::<String>();
+        std::fs::write(root.path().join(".env"), text).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "config::tests::hf_env_001_dotenv_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env_clear()
+            .env("VEECUT_TEST_DOTENV_CASE", case)
+            .current_dir(root.path());
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            child.env("SystemRoot", system_root);
+        }
+        if case == "inherited" {
+            for key in DOTENV_PROVIDER_KEYS {
+                child.env(key, "inherited-provider-value");
+            }
+            child
+                .env("GITHUB_TOKEN", "")
+                .env("VEECUT_HIGGSFIELD", std::env::current_exe().unwrap())
+                .env("VEECUT_HOME", root.path().join("trusted-spend-home"))
+                .env("PATH", root.path().join("trusted-programs"));
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!stderr.contains("workspace-value-must-stay-private"));
+        assert!(!stderr.contains("inherited-provider-value"));
+        let warnings: Vec<_> = stderr.lines().collect();
+        assert_eq!(warnings.len(), DOTENV_PROCESS_KEYS.len(), "{stderr}");
+        for key in DOTENV_PROCESS_KEYS {
+            assert_eq!(
+                warnings
+                    .iter()
+                    .filter(|line| line.ends_with(&format!(": {key}")))
+                    .count(),
+                1,
+                "one key-only warning required for {key}: {stderr}"
+            );
+        }
+    }
+
+    #[test]
+    fn hf_env_001_dotenv_rejects_process_controls_and_loads_provider_keys() {
+        dotenv_subprocess("workspace");
+    }
+
+    #[test]
+    fn hf_env_001_dotenv_preserves_inherited_overrides() {
+        dotenv_subprocess("inherited");
+    }
+
+    #[test]
+    fn hf_env_001_dotenv_child() {
+        let Ok(case) = std::env::var("VEECUT_TEST_DOTENV_CASE") else {
+            return;
+        };
+        let before: Vec<_> = DOTENV_PROCESS_KEYS.iter().map(std::env::var_os).collect();
+        let original_home = home();
+        load_dotenv(&std::env::current_dir().unwrap());
+        let changed: Vec<_> = DOTENV_PROCESS_KEYS
+            .iter()
+            .zip(before)
+            .filter(|(key, value)| std::env::var_os(key) != *value)
+            .map(|(key, _)| *key)
+            .collect();
+        assert!(
+            changed.is_empty(),
+            "workspace .env set process controls: {changed:?}"
+        );
+        assert_eq!(home(), original_home, "workspace changed global spend home");
+        for key in DOTENV_PROVIDER_KEYS {
+            let expected = if case == "inherited" {
+                if *key == "GITHUB_TOKEN" {
+                    ""
+                } else {
+                    "inherited-provider-value"
+                }
+            } else {
+                "workspace-value-must-stay-private"
+            };
+            assert!(
+                std::env::var(key).is_ok_and(|value| value == expected),
+                "provider key missing or inherited value replaced: {key}"
+            );
+        }
+        if case == "inherited" {
+            let hf = crate::generate::Higgsfield::find().expect("inherited executable kept");
+            assert_eq!(
+                hf.login().get_program(),
+                std::env::current_exe().unwrap().canonicalize().unwrap()
+            );
+        } else {
+            assert!(crate::generate::Higgsfield::find().is_none());
+        }
     }
 }

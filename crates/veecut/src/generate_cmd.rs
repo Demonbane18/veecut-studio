@@ -190,17 +190,15 @@ fn reconcile_creation(interactive: bool) -> Result<Vec<String>> {
         output,
         "Higgsfield may have created a paid job before VeeCut could save its ID."
     )?;
-    let candidates = match generate::recovery_candidates(&hf) {
-        Ok(candidates) => candidates,
-        Err(error) => {
-            writeln!(
-                output,
-                "Could not list matching jobs: {}",
-                generate::safe_error(&format!("{error:#}"))
-            )?;
-            Vec::new()
-        }
+    let Some(review) = generate::recovery_candidates(&hf)? else {
+        writeln!(output, "No pending Higgsfield creation remains.")?;
+        return Ok(Vec::new());
     };
+    writeln!(output, "Creation: {}", review.creation_id)?;
+    if let Some(error) = &review.list_error {
+        writeln!(output, "Could not list matching jobs: {error}")?;
+    }
+    let candidates = &review.candidates;
     if candidates.is_empty() {
         writeln!(
             output,
@@ -208,7 +206,7 @@ fn reconcile_creation(interactive: bool) -> Result<Vec<String>> {
         )?;
     } else {
         writeln!(output, "Matching jobs:")?;
-        for job in &candidates {
+        for job in candidates {
             writeln!(output, "{}  {}  {}", job.job_id, job.created_at, job.status)?;
         }
     }
@@ -224,7 +222,13 @@ fn reconcile_creation(interactive: bool) -> Result<Vec<String>> {
     if choice.is_empty() {
         bail!("Recovery cancelled. The pending creation record is unchanged.");
     }
-    let recovered = generate::reconcile(&hf, Some(choice))?;
+    let recovered = generate::reconcile(
+        &hf,
+        Some(generate::RecoveryConfirmation {
+            creation_id: &review.creation_id,
+            choice,
+        }),
+    )?;
     if choice == "none" {
         writeln!(
             output,

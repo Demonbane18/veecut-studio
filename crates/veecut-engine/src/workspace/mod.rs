@@ -319,12 +319,27 @@ impl Workspace {
             "" => format!("{} copy", loaded.project.name),
             n => n.to_owned(),
         };
+        // A folder that holds projects/ (a workspace root saved as a project) would copy its own
+        // copy forever.
+        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if real(&self.projects()).starts_with(real(dir)) {
+            bail!(
+                "{} holds the workspace's projects folder; copy a project folder instead",
+                dir.display()
+            );
+        }
         let target = self.new_project_dir(&name)?;
         let copied = (|| -> Result<()> {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
                 let file_name = entry.file_name();
-                if file_name.to_string_lossy().starts_with('.') || file_name == PROJECT_FILE {
+                let text = file_name.to_string_lossy();
+                // Only the project's own state stays behind; hidden folders of media the
+                // project uses are copied with it.
+                let state = [".history", ".cache", ".veecut", ".project.lock"]
+                    .contains(&text.as_ref())
+                    || text.starts_with(".preview-");
+                if state || file_name == PROJECT_FILE {
                     continue;
                 }
                 copy_tree(&entry.path(), &target.join(&file_name))?;
@@ -1222,6 +1237,41 @@ mod tests {
         assert_eq!(copied.name, "Talk again");
         assert!(copied.asset_path(&copy, &copied.assets[0]).is_file());
         assert_eq!(copied.assets[0].path, Path::new("../../inbox/clip.mp4"));
+    }
+
+    #[test]
+    fn a_copy_keeps_hidden_project_media_and_refuses_a_folder_holding_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let (dir, mut project) = ws
+            .create_project("Talk", VideoKind::Vlog, Canvas::vertical())
+            .unwrap();
+        fs::create_dir_all(dir.join(".media")).unwrap();
+        fs::write(dir.join(".media/clip.mp4"), b"not decoded here").unwrap();
+        project.assets.push(Asset {
+            id: "asset-1".into(),
+            path: ".media/clip.mp4".into(),
+            kind: crate::project::AssetKind::Video,
+            role: AssetRole::Source,
+            duration: 1.0,
+            width: 64,
+            height: 64,
+            fps: 30.0,
+            has_audio: false,
+        });
+        ws.save_project(&dir, &project).unwrap();
+        let copy = ws.copy_project(&dir, "").unwrap();
+        let copied = Project::load(&copy.join(PROJECT_FILE)).unwrap();
+        assert!(copied.asset_path(&copy, &copied.assets[0]).is_file());
+        assert!(!copy.join(".history").exists());
+
+        // The workspace root saved as a project would copy its own copy forever.
+        Project::new("root", VideoKind::Vlog, Canvas::vertical())
+            .save(&ws.root.join(PROJECT_FILE))
+            .unwrap();
+        let before = ws.list_projects().unwrap().len();
+        assert!(ws.copy_project(&ws.root, "").is_err());
+        assert_eq!(ws.list_projects().unwrap().len(), before);
     }
 
     #[test]

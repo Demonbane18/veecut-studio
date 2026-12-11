@@ -43,7 +43,7 @@ struct Cli {
 enum Command {
     /// Set up a workspace: inbox, outbox, projects, your style and rules, the agent skill.
     Init {
-        /// Folder to set up. Default: the current folder.
+        /// Folder to set up. Default: the --workspace folder, else the current folder.
         dir: Option<PathBuf>,
     },
     /// Check ffmpeg, transcription, agents, Higgsfield and the skills catalog.
@@ -138,7 +138,7 @@ fn main() -> ExitCode {
         let _ = writeln!(std::io::stderr(), "  {msg}");
     };
     let result = match cli.command {
-        Command::Init { dir } => init(dir.as_deref()),
+        Command::Init { dir } => init(dir.as_deref().or(ws)),
         Command::Doctor => connect_cmd::doctor(ws),
         Command::Connect(args) => connect_cmd::connect(args, cli.json, ws),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),

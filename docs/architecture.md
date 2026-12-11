@@ -1439,7 +1439,8 @@ the git commit it was built from (`0.1.0 (e6425bc)`, stamped by `crates/veecut/b
 `unknown` outside a git checkout), so installs on different machines can be compared.
 
 ```
-veecut init [DIR]                     set up a workspace (folders, built-in skill, agent config)
+veecut init [DIR]                     set up a workspace (folders, built-in skill, agent config) in DIR, else the
+                                      --workspace folder, else the current folder
 veecut doctor                         check ffmpeg, transcription, the cut-out model, agents, the skills catalog and,
                                       inside a workspace, the files that connect coding agents to it
 veecut connect [AGENT] [--login]      each agent's readiness and next step, then the workspace's agent files; with

@@ -142,6 +142,22 @@ impl Timeline {
         Some((index, landing(&project.tracks[index], time)))
     }
 
+    /// The visible vertical span of track `index`'s row, as last drawn.
+    pub(crate) fn row_span(&self, project: &Project, index: usize) -> Option<egui::Rangef> {
+        let geometry = self.geometry?;
+        let mut row_top = geometry.top + RULER;
+        for (i, _) in ordered_tracks(project) {
+            let row_bottom = row_top + self.rows.get(i)?.height();
+            if i == index {
+                let visible = geometry.tracks.y_range();
+                let span = egui::Rangef::new(row_top.max(visible.min), row_bottom.min(visible.max));
+                return (span.min < span.max).then_some(span);
+            }
+            row_top = row_bottom;
+        }
+        None
+    }
+
     pub(crate) fn show(
         &mut self,
         ui: &mut egui::Ui,

@@ -957,10 +957,12 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   fade-in. Preview keeps the project's mixing, fades and ducking, limits sample peaks to
   -6 dBFS without boosting quiet sound, and skips export's measured loudness passes. Export
   audio is unchanged. Completed mixes use `preview-fast-<hash>.wav` in `.cache`; a mix in
-  progress stays in a locked `.preview-*.part` folder and is renamed only after success.
-  Close kills the mixer and removes its partial output without waiting for the process.
-  Opening a project removes abandoned preview folders and old PID-named preview WAVs;
-  locked folders from another running Studio are left alone. `VEECUT_TIMINGS=1` reports
+  progress works in a `.preview-<pid>-<n>.part` folder whose lock file, `.preview-<pid>-<n>.lock`,
+  sits beside it and is taken before the folder exists (Windows refuses to rename or remove a
+  folder holding an open file). The finished WAV is renamed out of the folder.
+  Close kills and reaps the mixer, then removes the folder and the lock.
+  Opening a project removes abandoned preview folders and lock files and old PID-named preview
+  WAVs; work whose lock another running Studio holds is left alone. `VEECUT_TIMINGS=1` reports
   `first play: video after X s, sound after Y s` from Play to the first advancing frame and
   the sound join. For a cold-cache playback check without a window, run
   `VEECUT_PLAY_PROJECT=/copied/project.json VEECUT_TIMINGS=1 cargo test -p veecut-studio --release preview_first_play_benchmark -- --ignored --nocapture`.

@@ -11,8 +11,6 @@ pub mod sample;
 mod speech;
 pub use receipt::save_edit_receipt;
 
-use std::cell::Cell;
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -154,39 +152,10 @@ pub struct EditReport {
     started: Vec<PathBuf>,
 }
 
-/// What [`edit_until`] returns when the progress callback asks the edit to stop.
+/// What [`edit_until`] returns when it is cancelled.
 pub const CANCELLED: &str = "auto-edit cancelled";
 
-// ponytail: one stop flag per thread. Fine while one edit runs on a thread.
-thread_local! {
-    static STOP: Cell<bool> = const { Cell::new(false) };
-}
-
-fn stop_requested() -> bool {
-    STOP.with(Cell::get)
-}
-
-fn request_stop() {
-    STOP.with(|stop| stop.set(true));
-}
-
-fn gate() -> Result<()> {
-    if stop_requested() {
-        bail!(CANCELLED);
-    }
-    Ok(())
-}
-
-struct ClearStop;
-
-impl Drop for ClearStop {
-    fn drop(&mut self) {
-        STOP.with(|stop| stop.set(false));
-    }
-}
-
-/// Runs the recipe for `req.kind`. The progress callback cannot stop this entry; use
-/// [`edit_until`] when the caller needs Cancel.
+/// Runs the recipe for `req.kind`. It cannot be cancelled; use [`edit_until`] for Cancel.
 pub fn edit(
     ws: &Workspace,
     req: &EditRequest,
@@ -196,24 +165,22 @@ pub fn edit(
     edit_until(
         ws,
         req,
-        &mut |line| {
-            progress(line);
-            true
-        },
+        progress,
         approve_pictures,
+        &generate::Stop::default(),
     )
 }
 
-/// Like [`edit`], but `progress` returns false to stop. A stopped run deletes project folders
-/// it created and did not finish. A project already saved stays.
+/// Like [`edit`], but stops once `cancel` is set, from any thread: between steps, before
+/// saving, and inside a picture batch before any further paid job. A stopped run deletes
+/// project folders it created and did not finish; a project already saved stays.
 pub fn edit_until(
     ws: &Workspace,
     req: &EditRequest,
-    progress: &mut dyn FnMut(&str) -> bool,
+    progress: &mut dyn FnMut(&str),
     approve_pictures: &mut dyn FnMut(&PictureQuote) -> Result<f64>,
+    cancel: &generate::Stop,
 ) -> Result<EditReport> {
-    let _clear = ClearStop;
-    STOP.with(|stop| stop.set(false));
     if req.motion.is_some() && req.kind != VideoKind::Explainer {
         bail!(
             "motion is only supported for explainer edits; choose --kind explainer or omit motion"
@@ -239,13 +206,9 @@ pub fn edit_until(
         style,
         report: EditReport::default(),
         approve_pictures,
+        cancel: cancel.clone(),
     };
-    let mut forward = |line: &str| {
-        let keep_going = progress(line);
-        if stop_requested() || !keep_going {
-            request_stop();
-        }
-    };
+    let mut forward = |line: &str| progress(line);
     let result = match req.kind {
         VideoKind::TalkingHeadShort | VideoKind::TalkingHeadLong | VideoKind::Tutorial => {
             speech::talking_head(&mut job, &mut forward)
@@ -258,7 +221,7 @@ pub fn edit_until(
         }
         VideoKind::Documentary => documentary::edit(&mut job, &mut forward),
     };
-    if stop_requested() {
+    if cancel.is_stopped() {
         discard_unfinished(ws, &job.report);
         bail!(CANCELLED);
     }
@@ -297,6 +260,17 @@ pub(crate) struct Job<'a> {
     pub style: Style,
     pub report: EditReport,
     approve_pictures: &'a mut dyn FnMut(&PictureQuote) -> Result<f64>,
+    cancel: generate::Stop,
+}
+
+impl Job<'_> {
+    /// Fails with [`CANCELLED`] once the edit was cancelled.
+    fn gate(&self) -> Result<()> {
+        if self.cancel.is_stopped() {
+            bail!(CANCELLED);
+        }
+        Ok(())
+    }
 }
 
 impl Job<'_> {
@@ -313,7 +287,7 @@ impl Job<'_> {
         if lines.is_empty() {
             return Ok(Vec::new());
         }
-        gate()?;
+        self.gate()?;
         let style = self
             .req
             .picture_style
@@ -321,7 +295,7 @@ impl Job<'_> {
             .context("picture generation is not enabled")?;
         let hf = generate::Higgsfield::find()
             .context("Higgsfield is not installed; install its official CLI, then run `veecut connect higgsfield`")?;
-        let pictures = generate::pictures_for_lines(
+        let pictures = generate::pictures_for_lines_until(
             self.ws,
             &hf,
             lines,
@@ -332,6 +306,7 @@ impl Job<'_> {
             &Config::load()?.higgsfield_limits(),
             self.approve_pictures,
             progress,
+            &self.cancel,
         )?;
         let count = pictures.files.iter().flatten().count();
         self.report.summary.push(format!(
@@ -376,7 +351,7 @@ impl Job<'_> {
 
     /// Creates the project with the user's style applied and the chosen canvas.
     fn start(&mut self, name: &str, canvas: Canvas) -> Result<(PathBuf, Project)> {
-        gate()?;
+        self.gate()?;
         let (dir, mut project) = self
             .ws
             .create_project(name, self.req.kind, canvas.clone())?;
@@ -437,7 +412,7 @@ impl Job<'_> {
         asset_id: &str,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Transcript> {
-        gate()?;
+        self.gate()?;
         let path = transcript_path(dir, asset_id);
         if let Ok(t) = Transcript::load(&path)
             && t.asset == asset_id
@@ -476,9 +451,9 @@ impl Job<'_> {
             "Transcribing {}",
             file.file_name().unwrap_or_default().to_string_lossy()
         ));
-        gate()?;
+        self.gate()?;
         let transcript = transcribe::transcribe(&file, asset_id, &opts, progress)?;
-        gate()?;
+        self.gate()?;
         transcript.save(&path)?;
         Ok(transcript)
     }
@@ -490,7 +465,7 @@ impl Job<'_> {
         project: &mut Project,
         progress: &mut dyn FnMut(&str),
     ) -> Result<()> {
-        gate()?;
+        self.gate()?;
         aim_clips_at_faces(project);
         if let Some(name) = self.req.skill.clone() {
             let skill_dir = skill_look_dir(self.ws, &name)?;
@@ -510,7 +485,7 @@ impl Job<'_> {
         project
             .validate()
             .context("the recipe built an invalid project")?;
-        gate()?;
+        self.gate()?;
         self.ws.save_project(dir, project)?;
         self.report.projects.push(dir.to_path_buf());
         let length = project.duration();
@@ -565,25 +540,26 @@ impl Job<'_> {
         out: &Path,
         progress: &mut dyn FnMut(&str),
     ) -> Result<()> {
-        gate()?;
+        self.gate()?;
         progress(&format!("Rendering {}", out.display()));
-        gate()?;
+        self.gate()?;
         let opts = RenderOptions::for_canvas(&project.canvas, Quality::Draft);
         let mut last = -1.0;
+        let cancel = self.cancel.clone();
         let exported = render::export(project, dir, out, &opts, &mut |p| {
-            if stop_requested() {
+            if cancel.is_stopped() {
                 return false;
             }
             if p.total > 0.0 && p.done - last >= p.total / 10.0 {
                 last = p.done;
                 progress(&format!("{} {:.0}%", p.stage, 100.0 * p.done / p.total));
-                if stop_requested() {
+                if cancel.is_stopped() {
                     return false;
                 }
             }
             true
         })?;
-        gate()?;
+        self.gate()?;
         match qa::check_with(out, exported.loudness) {
             Ok(report) => self
                 .report
@@ -1354,6 +1330,7 @@ mod tests {
             style: Style::default(),
             report: EditReport::default(),
             approve_pictures: &mut |q| Ok(q.credits),
+            cancel: Default::default(),
         };
         let (done, _) = job.start("done", Canvas::vertical()).unwrap();
         job.report.projects.push(done.clone());
@@ -1394,9 +1371,16 @@ mod tests {
         req.sources = vec![video];
         req.render = false;
         req.name = Some("cancel-me".into());
-        let error = edit_until(&ws, &req, &mut |_| false, &mut |quote| Ok(quote.credits))
-            .unwrap_err()
-            .to_string();
+        let cancel = generate::Stop::default();
+        let error = edit_until(
+            &ws,
+            &req,
+            &mut |_| cancel.stop(),
+            &mut |quote| Ok(quote.credits),
+            &cancel,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains(CANCELLED), "{error}");
         let left: Vec<_> = std::fs::read_dir(ws.projects())
             .unwrap()
@@ -1404,6 +1388,16 @@ mod tests {
             .map(|entry| entry.file_name())
             .collect();
         assert!(left.is_empty(), "unfinished project left behind: {left:?}");
+
+        // The flag is read at every step, not only when a progress line arrives: one set
+        // without any further line (as Studio's Cancel button does) stops the edit too.
+        let silent = generate::Stop::default();
+        silent.stop();
+        let error = edit_until(&ws, &req, &mut |_| {}, &mut |q| Ok(q.credits), &silent)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(CANCELLED), "{error}");
+        assert_eq!(std::fs::read_dir(ws.projects()).unwrap().count(), 0);
     }
 
     #[test]

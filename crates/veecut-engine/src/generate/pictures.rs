@@ -164,6 +164,41 @@ pub fn pictures_for_lines(
     approve: &mut dyn FnMut(&PictureQuote) -> Result<f64>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Pictures> {
+    pictures_for_lines_until(
+        ws,
+        hf,
+        lines,
+        topic,
+        style,
+        project,
+        project_dir,
+        limits,
+        approve,
+        progress,
+        &Stop::default(),
+    )
+}
+
+/// [`pictures_for_lines`] that `cancel` stops: no price check, approval or new paid job starts
+/// once it is set, and running waits end (their jobs stay resumable).
+#[allow(clippy::too_many_arguments)]
+pub fn pictures_for_lines_until(
+    ws: &Workspace,
+    hf: &Higgsfield,
+    lines: &[PictureLine<'_>],
+    topic: &str,
+    style: &str,
+    project: &mut Project,
+    project_dir: &Path,
+    limits: &Limits,
+    approve: &mut dyn FnMut(&PictureQuote) -> Result<f64>,
+    progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
+) -> Result<Pictures> {
+    let cancelled = || -> Result<()> {
+        ensure!(!cancel.is_stopped(), "picture generation cancelled");
+        Ok(())
+    };
     if lines.is_empty() {
         return Ok(Pictures::default());
     }
@@ -205,6 +240,7 @@ pub fn pictures_for_lines(
     let mut jobs = Vec::with_capacity(lines.len());
     let mut total = 0.0;
     for line in lines {
+        cancelled()?;
         let mut job = template.clone();
         job.prompt = picture_prompt(style, topic, line.text);
         let credits = hf.quote(&job)?;
@@ -232,6 +268,7 @@ pub fn pictures_for_lines(
         total <= balance,
         "{total} credits for pictures exceeds the Higgsfield balance of {balance}"
     );
+    cancelled()?;
     let accepted = approve(&PictureQuote {
         count: lines.len(),
         credits: total,
@@ -239,6 +276,7 @@ pub fn pictures_for_lines(
         remaining_today: limits.per_day - spent,
     })?;
     check_limits(total, accepted, spent, &batch_limits)?;
+    cancelled()?;
 
     let next = AtomicUsize::new(0);
     let stop = Stop::default();
@@ -252,7 +290,7 @@ pub fn pictures_for_lines(
             let next = &next;
             let stop = &stop;
             scope.spawn(move || {
-                while !stop.is_stopped() {
+                while !stop.is_stopped() && !cancel.is_stopped() {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some((job, credits)) = jobs.get(index) else {
                         break;
@@ -285,6 +323,10 @@ pub fn pictures_for_lines(
         }
         drop(sender);
         for event in receiver {
+            // Cancel also ends the waits under way; their jobs stay in history to resume.
+            if cancel.is_stopped() {
+                stop.stop();
+            }
             match event {
                 Event::Progress(index, message) => {
                     progress(&format!(
@@ -888,6 +930,11 @@ fi
     }
 
     #[test]
+    fn cancel_during_approval_starts_no_paid_job() {
+        subprocess("cancel");
+    }
+
+    #[test]
     fn fake_picture_process() {
         let Ok(case) = std::env::var("HIGGSFIELD_PICTURES_CASE") else {
             return;
@@ -955,6 +1002,30 @@ fi
                         .count(),
                     3
                 );
+                assert!(!ws.root.join("created").exists());
+                assert!(project.assets.is_empty());
+            }
+            "cancel" => {
+                // Cancel pressed while the price was being approved: nothing is created.
+                let cancel = Stop::default();
+                let error = pictures_for_lines_until(
+                    &ws,
+                    &hf,
+                    &lines[..3],
+                    "",
+                    "ink illustration.",
+                    &mut project,
+                    &dir,
+                    &limits,
+                    &mut |quote| {
+                        cancel.stop();
+                        Ok(quote.credits)
+                    },
+                    &mut |_| {},
+                    &cancel,
+                )
+                .unwrap_err();
+                assert!(error.to_string().contains("cancelled"), "{error:#}");
                 assert!(!ws.root.join("created").exists());
                 assert!(project.assets.is_empty());
             }

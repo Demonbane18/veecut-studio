@@ -419,6 +419,10 @@ cannot spend credits. `--json` formats the result but does not grant consent. Ev
 Higgsfield plans charge credits for CLI generations; VeeCut refuses a changed price or a job
 over either configured limit.
 
+What it cost on 2026-12-11 (Ultra plan; prices change, so `--cost` is the source): a picture with
+the default model 0.75 credits; a 5-second draft video 15 credits (480x854), a full 720p one 35;
+a 22-second explainer with six generated pictures 4.5 credits and about two minutes.
+
 To fill missing visuals while making an edit:
 
 ```sh
@@ -544,7 +548,7 @@ Creators share free video skills as Drive folders. These two were tested with Ve
 | Skill | By | Licence | What VeeCut does with it |
 | --- | --- | --- | --- |
 | [Skylight](https://drive.google.com/drive/folders/1eoeFQKOTJ8IDDCpgtKWhz9ExG622jLaZ): a long podcast into a premium 9:16 clip | Final Phase | MIT | Its own pipeline (Node, Python, HyperFrames) is not run. The built-in `veecut-skylight` look recreates its caption, colour and cut style natively; the add-on's `SKILL.md` stays available to agents as reference. A free model (Hy4 flash Free) made a 22.6 s Skylight-style clip from a 17-minute NASA podcast in about 6 minutes. |
-| [Drama Autopilot](https://drive.google.com/drive/folders/1FOPljXnhjRbP9KLHIsB_Jg9dR2u1TPMV): a whole AI short-drama series | Not named in the pack | None: personal use only | An agent-only skill: it needs the Higgsfield connector and paid Higgsfield credits, which VeeCut does not provide. Import its finished episodes as ordinary media to edit them in VeeCut. |
+| [Drama Autopilot](https://drive.google.com/drive/folders/1FOPljXnhjRbP9KLHIsB_Jg9dR2u1TPMV): a whole AI short-drama series | Not named in the pack | None: personal use only | An agent-only skill built on Higgsfield's `/short-drama` flow, which exists only in [Higgsfield's MCP connector](https://higgsfield.ai/mcp), not in its CLI or in VeeCut's Higgsfield tools. Run it in an agent connected to that MCP server, then import the finished episodes as ordinary media to edit them in VeeCut. |
 
 VeeCut's built-in looks contain none of these packs' code, art, sounds or fonts. See [CREDITS.md](CREDITS.md#creator-add-on-skills).
 

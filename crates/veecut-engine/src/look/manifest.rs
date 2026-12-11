@@ -183,6 +183,34 @@ pub struct LookPack {
 }
 
 impl LookPack {
+    /// The style-block destinations this pack declares content for, in a fixed order: `canvas`
+    /// (aspect or background), `look`, `captions`, `text`, `clips`, `transitions`, `overlays`
+    /// (fixed overlays or triggers), `music` and `sfx` (text or cut cues). Fonts and media are
+    /// dependencies, not sections.
+    pub fn sections(&self) -> Vec<&'static str> {
+        let sound = self.sound.as_ref();
+        [
+            ("canvas", self.aspect.is_some() || self.background.is_some()),
+            ("look", self.look.is_some()),
+            ("captions", self.captions.is_some()),
+            ("text", !self.text.is_empty()),
+            ("clips", self.clips.is_some()),
+            ("transitions", self.transitions.is_some()),
+            (
+                "overlays",
+                !self.overlays.is_empty() || !self.triggers.is_empty(),
+            ),
+            ("music", sound.is_some_and(|s| s.music.is_some())),
+            (
+                "sfx",
+                sound.is_some_and(|s| s.text.is_some() || s.cut.is_some()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, declared)| declared.then_some(name))
+        .collect()
+    }
+
     /// The [`CAPS`] entries the content uses, in table order. A `{var}` token that makes up a
     /// whole value counts as its default; a preset, grade, transition or sound that a slot fills
     /// in at apply time is not seen.

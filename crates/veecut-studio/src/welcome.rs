@@ -564,6 +564,7 @@ impl Studio {
         let mut open = None;
         let mut copy = None;
         let mut reveal = None;
+        let mut rename = None;
         let width = ui.available_width().min(340.0);
         let gap = ui.spacing().item_spacing.x;
         let columns = ((ui.available_width() + gap) / (width + gap))
@@ -682,6 +683,31 @@ impl Studio {
                             reveal = Some(card.path.join(PROJECT_FILE));
                             ui.close();
                         }
+                        ui.separator();
+                        // The draft name lives in egui memory while the menu is open.
+                        let id = egui::Id::unique(("rename_project", &card.path));
+                        let mut draft = ui
+                            .data(|data| data.get_temp::<String>(id))
+                            .unwrap_or_else(|| card.name.clone());
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut draft)
+                                .hint_text("New name")
+                                .desired_width(180.0),
+                        );
+                        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let name = draft.trim().to_owned();
+                        ui.data_mut(|data| data.insert_temp(id, draft));
+                        if (ui
+                            .add_enabled(!name.is_empty() && name != card.name, egui::Button::new("Rename"))
+                            .clicked()
+                            || enter)
+                            && !name.is_empty()
+                            && name != card.name
+                        {
+                            rename = Some((card.path.clone(), name));
+                            ui.data_mut(|data| data.remove::<String>(id));
+                            ui.close();
+                        }
                     });
                     if matches!(card.thumbnail, Thumbnail::Pending) && ui.is_rect_visible(rect) {
                         card.thumbnail = if self
@@ -710,6 +736,22 @@ impl Studio {
                     self.post_status(StatusKind::Success, "Made a copy. It is marked New.");
                 }
                 Err(error) => self.notice(format!("Could not copy the project: {error:#}")),
+            }
+        }
+        if let Some((path, name)) = rename {
+            let renamed = self.workspace.edit_project(&path, |project| {
+                veecut_engine::ops::apply_all(
+                    project,
+                    &[veecut_engine::ops::Op::Set {
+                        path: "/name".into(),
+                        value: serde_json::json!(name),
+                    }],
+                )
+                .map(drop)
+            });
+            match renamed {
+                Ok(_) => self.refresh_projects(),
+                Err(error) => self.notice(format!("Could not rename the project: {error:#}")),
             }
         }
         if let Some(file) = reveal

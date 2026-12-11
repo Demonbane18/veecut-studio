@@ -1148,7 +1148,8 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
 `footage_panel.rs` and `flow.rs`.
 
 - **Project cards** open on click; right-click offers Open, Make a copy (`copy_project`, the
-  copy is marked New) and Show in folder.
+  copy is marked New), Show in folder, and a name field with Rename (a `/name` set through
+  `edit_project`, so it is one undo step in that project).
 - **Welcome.** With no projects yet, one centred column: what will happen, what this computer
   lacks for the chosen kind (ffmpeg and ffprobe from `media`, speech to text from
   `transcribe::status`, each with the engine's fix and Copy), a drop target, "Try the 28-second

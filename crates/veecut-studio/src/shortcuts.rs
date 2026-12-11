@@ -31,6 +31,7 @@ pub(super) enum Command {
     ZoomIn,
     ZoomOut,
     Fit,
+    SelectClip,
     PreviousCut,
     NextCut,
     AddNote,
@@ -118,6 +119,11 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
     ("Zoom out", Command::ZoomOut, &[(CMD, Key::Minus)]),
     ("Fit the timeline", Command::Fit, &[(SHIFT, Key::Z)]),
     (
+        "Select the clip under the playhead",
+        Command::SelectClip,
+        &[(PLAIN, Key::D)],
+    ),
+    (
         "Previous cut",
         Command::PreviousCut,
         &[(PLAIN, Key::ArrowUp)],
@@ -184,7 +190,7 @@ fn command_for_key(mut key: Key, mut modifiers: Modifiers) -> Option<Command> {
 }
 
 fn shortcut_key(ctx: &egui::Context, (modifiers, key): Binding) -> String {
-    ctx.format_shortcut(&egui::KeyboardShortcut::new(modifiers, key))
+    crate::timeline::shortcut_name(modifiers, key, ctx.os().is_mac())
 }
 
 fn shortcut_keys(ctx: &egui::Context, keys: &[Binding]) -> String {
@@ -348,6 +354,20 @@ impl Studio {
                         self.right_tab = RightTab::Inspector;
                     }
                 }
+                Command::SelectClip => {
+                    let id = self.document.as_ref().and_then(|doc| {
+                        doc.project
+                            .main_at(self.playhead)
+                            .map(|(_, item)| item.id.clone())
+                    });
+                    if let Some(id) = id {
+                        self.selection.clear();
+                        self.selection.insert(id);
+                        self.right_tab = RightTab::Inspector;
+                    } else if self.document.is_some() {
+                        self.post_status(StatusKind::Warning, "No clip under the playhead.");
+                    }
+                }
                 Command::Save => {
                     self.apply(inspector::take_draft(ctx));
                     match self.save() {
@@ -455,6 +475,7 @@ mod tests {
         assert_eq!(command_for_key(Key::Slash, SHIFT), Some(Command::Shortcuts));
         assert_eq!(command_for_key(Key::S, CMD), Some(Command::Save));
         assert_eq!(command_for_key(Key::S, PLAIN), Some(Command::Split));
+        assert_eq!(command_for_key(Key::D, PLAIN), Some(Command::SelectClip));
     }
 
     #[test]

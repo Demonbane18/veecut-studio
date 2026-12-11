@@ -5,6 +5,13 @@ use super::*;
 impl Studio {
     pub(super) fn preview(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if let Some(at) = crate::inspector::take_play(&ctx) {
+            if self.playback.playing {
+                self.toggle_play(&ctx);
+            }
+            self.seek(at);
+            self.toggle_play(&ctx);
+        }
         egui::CentralPanel::default()
             .frame(panel_frame(ui).fill(theme::BG_APP))
             .show(ui, |ui| {
@@ -85,24 +92,23 @@ impl Studio {
                     if transport_button(ui, Transport::Forward) {
                         self.seek(self.playhead + 1.0 / fps);
                     }
-                    let id = egui::Id::new("preview_timecode");
+                    let id = egui::Id::unique("preview_timecode");
                     if !ui.memory(|memory| memory.has_focus(id)) {
-                        self.timecode = format_timecode(self.playhead, fps);
+                        self.timecode = crate::timeline::format_clock(self.playhead);
                     }
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut self.timecode)
                             .id(id)
                             .font(egui::TextStyle::Monospace)
-                            .desired_width(110.0),
+                            .desired_width(72.0),
                     );
                     if response.lost_focus() {
                         match parse_timecode(&self.timecode, fps) {
                             Some(at) => self.seek(at),
-                            None => self
-                                .post_status(StatusKind::Warning, "Enter a time as HH:MM:SS:FF."),
+                            None => self.post_status(StatusKind::Warning, "Enter a time as m:ss."),
                         }
                     }
-                    ui.monospace(format!("/ {}", format_timecode(duration, fps)));
+                    ui.monospace(format!("/ {}", crate::timeline::format_clock(duration)));
                     if self.playback.playing && self.playback.player.is_none() {
                         ui.spinner();
                         ui.label("Starting playback...");
@@ -207,22 +213,44 @@ fn transport_button(ui: &mut egui::Ui, kind: Transport) -> bool {
 }
 
 fn parse_timecode(text: &str, fps: f64) -> Option<f64> {
-    let mut parts = text.split(':');
-    let hours = parts.next()?.parse::<u64>().ok()?;
-    let minutes = parts.next()?.parse::<u64>().ok()?;
-    let seconds = parts.next()?.parse::<u64>().ok()?;
-    let frames = parts.next()?.parse::<u64>().ok()?;
-    let nominal = fps.round().max(1.0) as u64;
-    if parts.next().is_some() || minutes >= 60 || seconds >= 60 || frames >= nominal {
-        return None;
+    let text = text.trim();
+    let parts: Vec<&str> = text.split(':').collect();
+    let number = |part: &str| {
+        part.parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+    };
+    match parts.as_slice() {
+        [minutes, seconds] => {
+            let minutes = number(minutes)?;
+            let seconds = number(seconds)?;
+            (seconds < 60.0).then_some(minutes * 60.0 + seconds)
+        }
+        [hours, minutes, seconds] => {
+            let hours = number(hours)?;
+            let minutes = number(minutes)?;
+            let seconds = number(seconds)?;
+            (minutes < 60.0 && seconds < 60.0).then_some(hours * 3600.0 + minutes * 60.0 + seconds)
+        }
+        [hours, minutes, seconds, frames] => {
+            let hours = hours.parse::<u64>().ok()?;
+            let minutes = minutes.parse::<u64>().ok()?;
+            let seconds = seconds.parse::<u64>().ok()?;
+            let frames = frames.parse::<u64>().ok()?;
+            let nominal = fps.round().max(1.0) as u64;
+            if minutes >= 60 || seconds >= 60 || frames >= nominal {
+                return None;
+            }
+            let frames = hours
+                .checked_mul(3600)?
+                .checked_add(minutes * 60)?
+                .checked_add(seconds)?
+                .checked_mul(nominal)?
+                .checked_add(frames)?;
+            Some(frames as f64 / fps)
+        }
+        _ => None,
     }
-    let frames = hours
-        .checked_mul(3600)?
-        .checked_add(minutes * 60)?
-        .checked_add(seconds)?
-        .checked_mul(nominal)?
-        .checked_add(frames)?;
-    Some(frames as f64 / fps)
 }
 
 #[cfg(test)]
@@ -236,8 +264,12 @@ mod tests {
             let roundtrip = parse_timecode(&format_timecode(at, fps), fps).unwrap();
             assert!((roundtrip - at).abs() <= 0.5 / fps + 1e-6);
         }
+        assert_eq!(parse_timecode("0:03", 30.0), Some(3.0));
+        assert_eq!(parse_timecode("1:02:03", 30.0), Some(3723.0));
+        assert_eq!(parse_timecode("90:05", 30.0), Some(5405.0));
         assert_eq!(parse_timecode("00:60:00:00", 30.0), None);
         assert_eq!(parse_timecode("00:00:00:30", 30.0), None);
+        assert_eq!(parse_timecode("0:60", 30.0), None);
         assert_eq!(parse_timecode("invalid", 30.0), None);
     }
 }

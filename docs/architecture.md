@@ -1102,8 +1102,9 @@ and pulls it 8 dB under black cards.
 #### Studio additions
 
 Footage tab (`footage_panel.rs`): one `footage::search` worker and at most 3 thumbnail downloads,
-answers tagged by search generation. Provider checkboxes sit under a closed Sources header so the
-results stay in view. If Pexels has no key, the panel says so on the page, not only on hover. A
+answers tagged by search generation. The query, an All/Videos/Pictures selector and Search share
+one row; provider checkboxes sit under a closed "Sources" header (or "Sources · Pexels not
+connected", with how to add the key inside) so the results stay in view. A
 provider that fails says "Openverse did not answer. Other sources are shown." when other results
 are on screen; the raw error is under Details. Add and Add at playhead fetch on a background thread and merge
 only `assets`, `sources` and `tracks` through the undo path, refusing if those changed meanwhile.
@@ -1176,9 +1177,11 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   `edit_project`) on success, so drafts made by the CLI, MCP or an agent carry them too; a second
   call skips lines already stored. They are part of the draft, not an undo step. A run that makes
   several projects returns to the list with them marked New.
-- **Guide.** The first tab of the right panel: six steps (add a recording, first cut, watch,
-  review, ask for a change, export). `guide::done` derives each from what Studio already knows;
-  Review counts only after Watch. The status bar names the current step. "Hide the guide" sits
+- **Guide.** The first tab of the right panel: six steps (add a recording, first cut, play the
+  draft, review, ask for a change, export). `guide::done` derives each from what Studio already
+  knows; Review counts only after the draft has played three seconds. The current step and its
+  button come first ("Step 3 of 6: Play the draft"), every step with its check box sits under a
+  closed All steps fold. The status bar names the current step. "Hide the guide" sits
   beside the heading and saves `[studio] guide = false`; the status bar then offers "Show guide".
   The Ask step also offers Pick a look (opens Styles), so a person without an agent can finish
   it by applying a style or editing a block by hand; any undoable change completes the step.
@@ -1192,14 +1195,17 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
 - **Errors** stay in a banner above the status bar, in full, until dismissed.
 - **Missing media.** When an asset's file is gone, a banner above the status bar names it and
   offers Look in a folder (and Choose the file when only one is missing); matches found are
-  relinked as one undo step and their waveforms read again. Waveform and playback errors for a missing file are not repeated as
-  errors, and the preview says "No preview while media is missing." `VEECUT_STUDIO_RELINK=<folder>`
+  relinked as one undo step and their waveforms read again. The check reruns every two seconds,
+  so media moved or restored outside Studio shows up; a file that comes back is drawn and its
+  waveform read. Waveform and playback errors for a missing file are not repeated as errors,
+  and the preview says "No preview while media is missing." `VEECUT_STUDIO_RELINK=<folder>`
   runs Look in a folder for a capture.
 - **Timeline and inspector.** A main clip is labelled with the first caption words under it;
   the file name is in the tooltip, and `*emphasis*` marks are stripped from labels. The preview
-  clock is `m:ss`; the timeline toolbar does not repeat it. A caption is one text line, with
-  word timings under a closed Word timing fold. Caption size, loudness and peak numbers sit
-  under Advanced. Video kind says it does not re-cut the video. The picture's proportions are
+  clock is `m:ss`; leaving it without typing does not move the playhead. The timeline toolbar
+  does not repeat it. Clicking a caption block (without dragging) moves the playhead into it. A
+  caption is one text line, with word timings under a closed Word timing fold. Caption size is
+  a basic control; loudness and peak numbers sit under Advanced. Video kind says it does not re-cut the video. The picture's proportions are
   Shape; width, height and frame rate are under Advanced. Clip Fit is at the top of the clip
   inspector. Review rows have Play this part next to Dismiss when the note names a timeline
   time. Zoom buttons are named, and shortcut names follow the platform. Right-click a clip for
@@ -1238,11 +1244,16 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   reached through `VEECUT_STUDIO_DROP` and `VEECUT_STUDIO_DROP_ZONE` until that changes.
 - **Export.** A centred modal. "Best quality" is the default and "Quick draft" the other
   choice. A style being tried is applied or dropped before the form shows. After the render the
-  worker runs `qa::check` on the file and the dialog shows what it found. The result, with Open
-  video and Show in folder, stays until the next export or another project; "Video exported.
+  worker runs `qa::check` on the file and the dialog shows what it found ("File checks passed",
+  with any open edit review notes named beside it). After a successful export the dialog leads
+  with Open video, Show in folder and Done; the form for another export is folded under Export
+  another version. The result stays until the next export or another project; "Video exported.
   Show" in the status bar reopens it. When the export shape differs from the project's, the
   dialog shows a frame in that shape. Above Export it lists the length, review notes still open
-  and agent notes that failed, and a flagged footage row links to its source page and licence.
+  (with Review notes, which closes the dialog on the Inspector) and agent notes that failed
+  (whose partial changes may remain), and a flagged footage row links to its source page and
+  licence. The Generate tab shows Higgsfield's balance in one line, with plan, today's spend,
+  Sign out and Check again folded under Account.
 - **Text size.** Small, Medium or Large in the status bar sets egui's zoom factor at once and
   saves `[studio] text_size`; controls at rest have a 3.4:1 outline (`theme::FIELD_LINE`).
 - **Startup** loads the skills catalog independently of agent checks, so the welcome screen,
@@ -1381,7 +1392,8 @@ the manifest describe the style itself.
 | Third-party | Installed explicitly with `veecut skills add SOURCE`. Never embedded or included in the first-party style index. The importer reports licence notes and does not run scripts. |
 
 Studio lists uninstalled first-party add-ons in Styles and Manage skills, with a preview image
-when available. Installed style cards are one per row, with a tall thumbnail; Apply and Try stay
+when available. The Styles tab starts with the applied style and Manage skills on one row, then
+search and a category selector on the next. Installed style cards are one per row, with a tall thumbnail; Apply and Try stay
 on the card. Manage skills is a centred modal, the same name as the Styles button and the
 first-run welcome button. Skills without a look sit under a closed For agents header. An added
 skill shows its folder name, not a `path:` string. `VEECUT_STUDIO_SKILLS=1` opens that modal for

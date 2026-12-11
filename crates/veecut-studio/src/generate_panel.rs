@@ -565,20 +565,29 @@ impl GeneratePanel {
                     ui.small("No workspaces found. Check your account at higgsfield.ai.");
                 }
             }
-            Some(Readiness::Ready {
-                plan,
-                credits: balance,
-            }) => {
-                let mut plan = plan.clone();
-                if let Some(first) = plan.get_mut(..1) {
-                    first.make_ascii_uppercase();
-                }
-                ui.label(format!(
-                    "Higgsfield · {plan} plan · {} credits",
-                    credits(*balance)
-                ));
+            // Drawn below, folded, so the prompt keeps its room in a small window.
+            Some(Readiness::Ready { .. }) => {}
+            Some(Readiness::CheckFailed(error)) => {
+                ui.colored_label(theme::WARN, error);
+            }
+        }
+        let ready = match &self.readiness {
+            Some(Readiness::Ready { plan, credits }) => Some((plan.clone(), *credits)),
+            _ => None,
+        };
+        let Some((mut plan, balance)) = ready else {
+            return self.account_buttons(ui, false).or(action);
+        };
+        if let Some(first) = plan.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        ui.label(format!("Higgsfield · {} credits", credits(balance)));
+        egui::CollapsingHeader::new("Account")
+            .id_salt("higgsfield_account")
+            .default_open(self.sign_out)
+            .show(ui, |ui| {
                 ui.small(format!(
-                    "Today: {} of {} credits",
+                    "{plan} plan · today {} of {} credits",
                     credits(self.spent),
                     credits(self.limits.per_day)
                 ));
@@ -597,13 +606,18 @@ impl GeneratePanel {
                         }
                     });
                 }
-            }
-            Some(Readiness::CheckFailed(error)) => {
-                ui.colored_label(theme::WARN, error);
-            }
-        }
+                if let Some(chosen) = self.account_buttons(ui, true) {
+                    action = Some(chosen);
+                }
+            });
+        action
+    }
+
+    /// Sign out (when connected) and Check again.
+    fn account_buttons(&mut self, ui: &mut egui::Ui, ready: bool) -> Option<Action> {
+        let mut action = None;
         ui.horizontal_wrapped(|ui| {
-            if matches!(self.readiness, Some(Readiness::Ready { .. }))
+            if ready
                 && !self.sign_out
                 && ui
                     .add_enabled(

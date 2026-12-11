@@ -541,14 +541,17 @@ impl Services {
         let has_footage = project.duration() > 0.0;
         self.style_previews.poll(ui.ctx());
         let applied = project.style.as_ref().map(|style| style.name.as_str());
-        if let Some(name) = applied {
-            let title = self.style_cards.get(name).map_or_else(
-                || style_title(name).into(),
-                |card| std::borrow::Cow::Borrowed(card.title.as_str()),
-            );
-            ui.label(format!("Style: {title}"));
-        }
-        if ui.button("Manage skills").clicked() {
+        let current = applied.map(|name| {
+            self.style_cards
+                .get(name)
+                .map_or_else(|| style_title(name), |card| card.title.clone())
+        });
+        let mut manage = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(current.map_or("No style yet".to_owned(), |title| format!("Style: {title}")));
+            manage = ui.button("Manage skills").clicked();
+        });
+        if manage {
             self.open_manage_skills();
         }
         if self.style_cards.is_empty() {
@@ -566,15 +569,24 @@ impl Services {
             return None;
         }
 
-        ui.add(
-            egui::TextEdit::singleline(&mut self.style_query)
-                .hint_text("Search styles")
-                .desired_width(f32::INFINITY),
-        );
-        ui.horizontal_wrapped(|ui| {
-            for (value, label) in StyleFilter::CHIPS {
-                ui.selectable_value(&mut self.style_filter, value, label);
-            }
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.style_query)
+                    .hint_text("Search styles")
+                    .desired_width((ui.available_width() - 150.0).max(80.0)),
+            );
+            let label = StyleFilter::CHIPS
+                .iter()
+                .find(|(value, _)| *value == self.style_filter)
+                .map_or("All", |(_, label)| *label);
+            egui::ComboBox::from_id_salt("style_filter")
+                .selected_text(label)
+                .width(140.0)
+                .show_ui(ui, |ui| {
+                    for (value, label) in StyleFilter::CHIPS {
+                        ui.selectable_value(&mut self.style_filter, value, label);
+                    }
+                });
         });
         let query = self.style_query.trim().to_lowercase();
         let mut matches = Vec::new();

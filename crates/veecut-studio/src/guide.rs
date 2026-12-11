@@ -31,7 +31,7 @@ impl Step {
         match self {
             Step::Add => "Add your recording",
             Step::AutoEdit => "Let VeeCut make the first cut",
-            Step::Watch => "Watch the draft",
+            Step::Watch => "Play the draft",
             Step::Review => "Check what VeeCut was unsure about",
             Step::Ask => "Ask for a change",
             Step::Export => "Export your video",
@@ -92,8 +92,9 @@ pub(crate) fn current(facts: &Facts) -> Option<Step> {
     STEPS.into_iter().find(|&step| !done(step, facts))
 }
 
-/// The steps with a check box each, what to do on the current one, and the end card once all
-/// are done. `saved` is the exported video.
+/// The current step and its button first, so they stay in view in a small window, then the end
+/// card once all are done, then every step with its check box under a fold. `saved` is the
+/// exported video.
 pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts, saved: Option<&Path>) -> Option<Act> {
     let next = current(facts);
     let mut act = None;
@@ -106,50 +107,61 @@ pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts, saved: Option<&Path>) -> Opti
             act = Some(Act::Hide);
         }
     });
-    for (index, step) in STEPS.into_iter().enumerate() {
-        let mut checked = done(step, facts);
-        ui.horizontal(|ui| {
-            ui.add_enabled(false, egui::Checkbox::without_text(&mut checked));
-            let title = format!("{}. {}", index + 1, step.title());
-            ui.add(egui::Label::new(egui::RichText::new(title).strong()).wrap());
+    if let Some(step) = next {
+        let index = STEPS.iter().position(|s| *s == step).unwrap_or(0);
+        ui.strong(format!(
+            "Step {} of {}: {}",
+            index + 1,
+            STEPS.len(),
+            step.title()
+        ));
+        if let Some(chosen) = next_ui(ui, step, facts) {
+            act = Some(chosen);
+        }
+    } else {
+        ui.strong(match saved.and_then(Path::parent) {
+            Some(folder) => format!("Your video is saved in {}.", folder.display()),
+            None => "Your video is saved.".to_owned(),
         });
-        if next == Some(step) {
-            ui.indent(step.title(), |ui| act = next_ui(ui, step, facts));
-        } else if step == Step::AutoEdit
-            && checked
-            && let Some(line) = facts.first_cut
-        {
-            ui.indent(step.title(), |ui| {
-                ui.weak(line);
-            });
-        } else if step == Step::Review && checked && facts.has_draft {
-            ui.indent(step.title(), |ui| {
-                ui.weak(if facts.review_saved {
-                    "Nothing to check on this draft."
-                } else {
-                    "No review information saved."
+        ui.horizontal_wrapped(|ui| {
+            if saved.is_some() {
+                if ui.button("Open video").clicked() {
+                    act = Some(Act::OpenVideo);
+                }
+                if ui.button("Show in folder").clicked() {
+                    act = Some(Act::ShowFolder);
+                }
+            }
+        });
+    }
+    egui::CollapsingHeader::new("All steps")
+        .default_open(false)
+        .show(ui, |ui| {
+            for (index, step) in STEPS.into_iter().enumerate() {
+                let mut checked = done(step, facts);
+                ui.horizontal(|ui| {
+                    ui.add_enabled(false, egui::Checkbox::without_text(&mut checked));
+                    let title = format!("{}. {}", index + 1, step.title());
+                    ui.add(egui::Label::new(title).wrap());
                 });
-            });
-        }
-    }
-    if next.is_some() {
-        return act;
-    }
-    ui.separator();
-    ui.strong(match saved.and_then(Path::parent) {
-        Some(folder) => format!("Your video is saved in {}.", folder.display()),
-        None => "Your video is saved.".to_owned(),
-    });
-    ui.horizontal_wrapped(|ui| {
-        if saved.is_some() {
-            if ui.button("Open video").clicked() {
-                act = Some(Act::OpenVideo);
+                if step == Step::AutoEdit
+                    && checked
+                    && let Some(line) = facts.first_cut
+                {
+                    ui.indent(step.title(), |ui| {
+                        ui.weak(line);
+                    });
+                } else if step == Step::Review && checked && facts.has_draft {
+                    ui.indent(step.title(), |ui| {
+                        ui.weak(if facts.review_saved {
+                            "Nothing to check on this draft."
+                        } else {
+                            "No review information saved."
+                        });
+                    });
+                }
             }
-            if ui.button("Show in folder").clicked() {
-                act = Some(Act::ShowFolder);
-            }
-        }
-    });
+        });
     act
 }
 
@@ -266,7 +278,7 @@ impl Studio {
         }
     }
 
-    /// The status bar's line naming the current step, such as "Step 3 of 6: Watch the draft".
+    /// The status bar's line naming the current step, such as "Step 3 of 6: Play the draft".
     /// "Show guide" while it is hidden and a project is open. None on the welcome screen, or
     /// once every step is done.
     pub(super) fn guide_line(&self) -> Option<String> {

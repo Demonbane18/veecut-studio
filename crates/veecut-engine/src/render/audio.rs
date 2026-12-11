@@ -164,7 +164,11 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
                 window_fades(item, clip, local, hear_dur, overlap_in, overlap_out);
             let path = project.asset_path(dir, asset);
             if !path.is_file() {
-                bail!("{} does not exist (asset {})", path.display(), asset.id);
+                bail!(
+                    "{} does not exist (asset {}). If it moved, `veecut relink` finds it.",
+                    path.display(),
+                    asset.id
+                );
             }
             out.push(Aud {
                 path,

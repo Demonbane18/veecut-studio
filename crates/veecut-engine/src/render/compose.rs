@@ -707,7 +707,11 @@ fn asset_source<'a>(
         .ok_or_else(|| anyhow!("{what} uses asset {id:?}, which the project does not have"))?;
     let path = project.asset_path(dir, asset);
     if !path.is_file() {
-        bail!("{} does not exist (asset {})", path.display(), asset.id);
+        bail!(
+            "{} does not exist (asset {}). If it moved, `veecut relink` finds it.",
+            path.display(),
+            asset.id
+        );
     }
     Ok((asset, path))
 }

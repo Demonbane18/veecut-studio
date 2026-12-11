@@ -1615,7 +1615,9 @@ veecut agent "PROMPT" [--with opencode|claude|codex|antigravity|gemini|omp|acp] 
                                       runs the agent, then the `[agent] fallback` agents when it cannot work;
                                       the reply goes to stdout; each tool step, the agent's own error output
                                       and any switch go to stderr; --log adds the raw protocol lines;
-                                      --json prints one document: agent, answer, switched, usage
+                                      --json prints one document: agent, answer, switched, usage;
+                                      with -p the prompt names that project and asks for -p on every
+                                      veecut command, so the agent does not edit the newest project instead
 veecut agent --models [--with AGENT]    list models and efforts; OpenCode and Antigravity query the CLI
 veecut mcp                            MCP server on stdio (tools below)
 veecut studio                         open the desktop editor

@@ -517,6 +517,11 @@ pub struct AgentArgs {
     /// Also print everything the agent writes: its protocol lines and its error output.
     #[arg(long)]
     pub log: bool,
+    /// With -p, the agent is told to work on that project; otherwise it picks the most recently
+    /// changed one, as every veecut command does.
+    #[command(flatten)]
+    #[serde(flatten)]
+    pub project: ProjectArg,
 }
 
 fn kind_of(s: &str) -> Result<VideoKind> {
@@ -1993,6 +1998,17 @@ impl Ctx {
         let Some(prompt) = args.prompt.as_deref() else {
             bail!("say what the agent should do, or use --models");
         };
+        // Without this the agent's own veecut commands edit the most recently changed project,
+        // which after a copy or another edit is not necessarily the one asked for.
+        let scoped;
+        let prompt = match args.project.project {
+            Some(_) => {
+                let (dir, _) = self.project(&args.project)?;
+                scoped = project_prompt(&dir, prompt);
+                scoped.as_str()
+            }
+            None => prompt,
+        };
         let saved = config.agent_selection(kind);
         let selection = agent::Selection {
             model: pick(saved.model, args.model.as_deref(), "--model")?,
@@ -2864,8 +2880,18 @@ pub fn agent_command(workspace: Option<&Path>, args: AgentArgs, json: bool) -> R
     if args.models {
         agent_models_for(&args)
     } else {
-        Ctx::open(workspace).and_then(|ctx| ctx.agent(args, json))
+        Ctx::open_project(workspace, args.project.project.as_deref())
+            .and_then(|ctx| ctx.agent(args, json))
     }
+}
+
+/// `prompt` for an agent run on the project in `dir`: every veecut command it runs takes that
+/// project.
+fn project_prompt(dir: &Path, prompt: &str) -> String {
+    let dir = dir.display();
+    format!(
+        "Project: {dir}\nWork only on this project: pass -p \"{dir}\" to every veecut command (MCP tools: project).\n\n{prompt}"
+    )
 }
 
 /// An agent by short name or label, for `--with` and `veecut connect`.
@@ -3971,5 +3997,23 @@ fill = "#FFFFEE"
             "{}",
             listed.text
         );
+    }
+
+    #[test]
+    fn agent_with_a_project_tells_the_agent_which_one() {
+        use clap::Parser;
+        let cli = crate::Cli::try_parse_from(["veecut", "-p", "talk", "agent", "make it shorter"])
+            .unwrap();
+        let crate::Command::Agent(args) = cli.command else {
+            panic!("expected agent")
+        };
+        assert_eq!(args.project.project.as_deref(), Some("talk"));
+        let prompt = project_prompt(Path::new("/w/projects/talk"), "make it shorter");
+        assert!(
+            prompt.starts_with("Project: /w/projects/talk\n"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("-p \"/w/projects/talk\""), "{prompt}");
+        assert!(prompt.ends_with("make it shorter"));
     }
 }

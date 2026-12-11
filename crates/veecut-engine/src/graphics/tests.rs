@@ -1541,6 +1541,15 @@ fn ink_switches_only_white_on_light_pictures() {
             .chunks_exact(4)
             .any(|p| p[..3] == [200, 20, 100])
     );
+    // An off-white like Editorial's #EDEBE6 is white for this purpose: light on light is unreadable.
+    p.captions.color = Color::rgb(0xED, 0xEB, 0xE6);
+    let off_white = render(&mut g, &p, true);
+    assert!(
+        off_white
+            .data()
+            .chunks_exact(4)
+            .any(|p| p[..3] == [17, 17, 17])
+    );
     p.tracks[3].items.clear();
     p.tracks[2]
         .items

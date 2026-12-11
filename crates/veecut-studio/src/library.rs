@@ -101,25 +101,24 @@ impl Studio {
                         },
                         Tab::Text => {
                             ui.heading("Text presets");
-                            ui.label("Pick a preset to add text at the playhead. Hover a name to see what it does.");
+                            ui.label("Click a preset to add text at the playhead, or drag it onto the timeline. Hover a name to see what it does.");
                             for &preset in TextPreset::ALL {
-                                let label = preset.label();
-                                if ui
-                                    .button(label)
-                                    .on_hover_text(preset_hint(preset))
-                                    .clicked()
-                                {
-                                    self.apply(vec![Op::AddText {
-                                        text: format!("Your {} here", label.to_lowercase()),
-                                        start: self.playhead,
-                                        duration: 3.0,
+                                let mut clicked = false;
+                                ui.dnd_drag_source(
+                                    egui::Id::unique(("text_preset", preset.label())),
+                                    preset,
+                                    |ui| {
+                                        clicked = ui
+                                            .button(preset.label())
+                                            .on_hover_text(preset_hint(preset))
+                                            .clicked();
+                                    },
+                                );
+                                if clicked {
+                                    self.apply(vec![crate::timeline::preset_text(
                                         preset,
-                                        position: None,
-                                        style: None,
-                                        anim_in: None,
-                                        anim_out: None,
-                                        track: None,
-                                    }]);
+                                        self.playhead,
+                                    )]);
                                 }
                             }
                         }

@@ -27,7 +27,7 @@ use crate::theme::{WARN, title};
 #[cfg(test)]
 use agent_panel::quiet_for;
 use styles_panel::{ApplyDialog, StyleCard, StyleFilter, StylePreviews};
-pub(crate) use styles_panel::{StyleAction, StyleShot, StyleTrial, style_title};
+pub(crate) use styles_panel::{StyleAction, StyleDrop, StyleShot, StyleTrial, style_title};
 use veecut_engine::generate::{self, Higgsfield};
 
 enum Event {

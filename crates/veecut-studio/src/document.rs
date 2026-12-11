@@ -238,29 +238,17 @@ pub(super) fn locked_message(field: &str) -> String {
     )
 }
 
-/// Writes an auto-edit's receipt into the project it made, before Studio opens it: the summary
-/// lines say what the recipe did, the review lines what it left for a person to check. Both are
-/// unpinned markers, so they stay off the timeline and survive cuts, and being part of the draft
-/// they are not an edit Undo takes back.
+/// Writes an auto-edit's receipt into the project it made. `recipes::edit` already does this
+/// before it returns, so CLI and agent drafts have the same markers. A second call skips lines
+/// already stored. Markers stay off the timeline (`at` -1) and are part of the draft, not an
+/// undo step Studio takes back.
 pub(super) fn store_report(
     ws: &Workspace,
     dir: &Path,
     summary: &[String],
     review: &[String],
 ) -> Result<()> {
-    let changes: Vec<_> = summary
-        .iter()
-        .map(|text| (AUTO_SUMMARY_PREFIX, text))
-        .chain(review.iter().map(|text| (AUTO_REVIEW_PREFIX, text)))
-        .map(|(prefix, text)| Op::AddMarker {
-            at: AUTO_REVIEW_AT,
-            note: format!("{prefix}{text}"),
-        })
-        .collect();
-    if changes.is_empty() {
-        return Ok(());
-    }
-    ws.edit_project(dir, |project| ops::apply_all(project, &changes).map(drop))
+    veecut_engine::recipes::save_edit_receipt(ws, dir, summary, review)
 }
 
 pub(super) fn mtime(path: &Path) -> Option<SystemTime> {

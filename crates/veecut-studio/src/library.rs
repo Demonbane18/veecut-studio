@@ -145,22 +145,41 @@ impl Studio {
                                     Some(StyleAction::Try(name, dir)) => {
                                         self.try_style(&name, &dir)
                                     }
-                                    Some(StyleAction::Captions(name, dir)) => {
-                                        let planned =
-                                            veecut_engine::look::caption_plan(&doc.project, &dir);
+                                    Some(
+                                        action @ (StyleAction::Captions(..)
+                                        | StyleAction::Music(..)),
+                                    ) => {
+                                        let (part, planned, name) = match action {
+                                            StyleAction::Captions(name, dir) => (
+                                                "captions",
+                                                veecut_engine::look::caption_plan(&doc.project, &dir),
+                                                name,
+                                            ),
+                                            StyleAction::Music(name, dir) => (
+                                                "music",
+                                                veecut_engine::look::music_plan(
+                                                    &self.workspace,
+                                                    &doc.project,
+                                                    doc.dir(),
+                                                    &dir,
+                                                ),
+                                                name,
+                                            ),
+                                            _ => unreachable!("matched above"),
+                                        };
                                         match planned {
                                             Ok(ops) => {
                                                 self.apply(ops);
                                                 self.post_status(
                                                     StatusKind::Success,
                                                     format!(
-                                                        "Used {}'s captions. Undo takes it back.",
+                                                        "Used {}'s {part}. Undo takes it back.",
                                                         crate::services::style_title(&name)
                                                     ),
                                                 );
                                             }
                                             Err(error) => self.notice(format!(
-                                                "Could not use those captions: {error:#}"
+                                                "Could not use that {part}: {error:#}"
                                             )),
                                         }
                                     }

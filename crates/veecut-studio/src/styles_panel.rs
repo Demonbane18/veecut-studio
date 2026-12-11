@@ -167,6 +167,8 @@ pub(crate) enum StyleAction {
     Try(String, PathBuf),
     /// Take only the style's caption settings.
     Captions(String, PathBuf),
+    /// Take only the style's music bed.
+    Music(String, PathBuf),
 }
 
 /// What a style card carries while it is dragged; dropping it on the picture applies it.
@@ -712,6 +714,21 @@ impl Services {
                                     .clicked()
                             {
                                 action = Some(StyleAction::Captions(
+                                    skill.name.clone(),
+                                    skill.dir.clone(),
+                                ));
+                            }
+                            if card
+                                .pack
+                                .as_ref()
+                                .and_then(|pack| pack.sound.as_ref())
+                                .is_some_and(|sound| sound.music.is_some())
+                                && ui
+                                    .add_enabled(ready, egui::Button::new("Music only"))
+                                    .on_hover_text("Use this style's music and keep everything else as it is.")
+                                    .clicked()
+                            {
+                                action = Some(StyleAction::Music(
                                     skill.name.clone(),
                                     skill.dir.clone(),
                                 ));

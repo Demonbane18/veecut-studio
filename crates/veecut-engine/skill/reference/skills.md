@@ -78,7 +78,7 @@ Easing: `linear`, `in`, `out`, `in_out`, `back`, `expo`, `step`. Blend modes: `n
 
 `glow` blooms bright pixels when `color` is omitted. Set `color` to make a halo from the layer's alpha instead, including around dark and saturated shapes or type.
 
-Run `veecut skills apply NAME -p PROJECT --dry-run` to see firing times without saving an edit. Applying writes regular timeline items and records the style inputs in one undo step. When the user likes only a style's captions, add `--only captions` (MCP `only: "captions"`): it changes the caption settings and fonts and nothing else.
+Run `veecut skills apply NAME -p PROJECT --dry-run` to see firing times without saving an edit. Applying writes regular timeline items and records the style inputs in one undo step. When the user likes only part of a style, add `--only captions` or `--only music` (MCP `only`): it changes that part and nothing else, so one style's captions can be mixed with another's music.
 
 ## Example: a highlight and a story meter
 

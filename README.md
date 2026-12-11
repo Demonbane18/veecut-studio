@@ -509,7 +509,7 @@ VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veec
 
 A skill is a folder with a `SKILL.md` that tells agents how to edit. A skill with a `veecut.toml` look pack also appears as a style. Applying it changes the project in one undo step.
 
-In Studio's Styles tab, use **For this video** to show styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. These groups come from the video kinds each pack lists. Each installed style is one card, with a tall preview and Apply and Try on the card; dragging the preview onto the picture applies it too. **Captions only** takes just a style's captions and leaves the rest of your edit alone. **Manage skills** opens a window of the same name: styles in the list, other skills under For agents.
+In Studio's Styles tab, use **For this video** to show styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. These groups come from the video kinds each pack lists. Each installed style is one card, with a tall preview and Apply and Try on the card; dragging the preview onto the picture applies it too. **Captions only** and **Music only** take just that part of a style and leave the rest of your edit alone, so you can mix one style's captions with another's music. **Manage skills** opens a window of the same name: styles in the list, other skills under For agents.
 
 Schema 2 styles can take inputs such as pictures or an accent colour and place keyed layers and sounds at events such as spoken words, cuts or beats. Older schema 1 styles still load. Run `skills apply --dry-run` to see when each trigger fires before changing the project.
 
@@ -517,7 +517,7 @@ Schema 2 styles can take inputs such as pictures or an accent colour and place k
 veecut skills add ~/Downloads/a-skill.zip        # or a folder, .tar.gz, GitHub owner/repo, Google Drive file or folder, or https link
 veecut skills list --installed                   # every skill here, marked look or agent-only, with licence warnings
 veecut skills check NAME                         # id, digest, the parts it styles, slots, engine requirements, files and fonts
-veecut skills apply NAME -p SLUG                 # restyle a project; veecut undo takes it back (--only captions for just its captions)
+veecut skills apply NAME -p SLUG                 # restyle a project; veecut undo takes it back (--only captions or --only music for one part)
 veecut edit --skill NAME                         # run the recipe, then apply the look before the draft renders
 veecut skills new my-look --from-project -p SLUG # save this project's look as your own skill
 veecut skills remove NAME

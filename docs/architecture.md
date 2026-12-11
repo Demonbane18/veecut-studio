@@ -1578,11 +1578,13 @@ veecut skills add SOURCE             a folder, .zip, .tar.gz, GitHub owner/repo,
                                       inspected, never run; notes list scripts and licence
 veecut skills new NAME [--description T] [--from-project] [-p P]   own skill: SKILL.md + veecut.toml look
 veecut skills check NAME              inspect the manifest, slots, derived capabilities, files and fonts
-veecut skills apply NAME [-p P] [--set KEY=VALUE]... [--slot NAME=VALUE,...]... [--dry-run] [--only captions]
+veecut skills apply NAME [-p P] [--set KEY=VALUE]... [--slot NAME=VALUE,...]... [--dry-run] [--only captions|music]
                                       apply in one undo step, or list trigger times without saving
                                       image paths start at the current directory (MCP: project folder);
                                       --only captions takes just the caption settings and the fonts they need
-                                      (`look::caption_plan`), records no applied style and changes nothing else
+                                      (`look::caption_plan`); --only music takes just the music bed and
+                                      replaces a bed an earlier look added (`look::music_plan`); both record
+                                      no applied style and change nothing else
 veecut edit --skill NAME              style a recipe edit with an installed skill's look
 veecut qa FILE [--words]              --words also re-transcribes the render (local unless the config picked Groq)
                                       and lists missing or changed words, with a cut within 0.25 s or a sound

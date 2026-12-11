@@ -401,8 +401,9 @@ pub enum SkillsCommand {
         #[arg(long)]
         dry_run: bool,
         /// Take only this part of the look. `captions`: the caption settings and the fonts they
-        /// need; nothing else in the project changes.
-        #[arg(long, value_parser = ["captions"])]
+        /// need; `music`: the style's music bed, replacing a bed an earlier style added. Nothing
+        /// else in the project changes.
+        #[arg(long, value_parser = ["captions", "music"])]
         only: Option<String>,
         #[command(flatten)]
         project: ProjectArg,
@@ -468,7 +469,8 @@ pub struct SkillsApplyArgs {
     /// List trigger times without changing the project.
     #[serde(default)]
     pub dry_run: bool,
-    /// Take only this part of the look: `captions` (caption settings and the fonts they need).
+    /// Take only this part of the look: `captions` (caption settings and the fonts they need) or
+    /// `music` (the style's music bed).
     #[serde(default)]
     pub only: Option<String>,
     #[serde(flatten)]
@@ -1551,26 +1553,27 @@ impl Ctx {
             }
         }
         if let Some(part) = only.as_deref() {
-            if part != "captions" {
-                bail!("only takes captions, not {part:?}");
-            }
-            let list = look::caption_plan(&p, &skill.dir)?;
+            let list = match part {
+                "captions" => look::caption_plan(&p, &skill.dir)?,
+                "music" => look::music_plan(&self.ws, &p, &dir, &skill.dir)?,
+                other => bail!("only takes captions or music, not {other:?}"),
+            };
             if dry_run {
                 return Ok(Out::new(
                     format!(
-                        "Dry run for {name}'s captions: {} planned changes.",
+                        "Dry run for {name}'s {part}: {} planned changes.",
                         list.len()
                     ),
-                    json!({ "only": "captions", "ops": list.len() }),
+                    json!({ "only": part, "ops": list.len() }),
                 ));
             }
             let changes = list.len();
             self.save_look_ops(&dir, &p, &list)?;
             return Ok(Out::new(
                 format!(
-                    "Used {name}'s captions ({changes} changes); nothing else changed. `veecut undo` takes it back."
+                    "Used {name}'s {part} ({changes} changes); nothing else changed. `veecut undo` takes it back."
                 ),
-                json!({ "applied": name, "only": "captions", "changes": changes }),
+                json!({ "applied": name, "only": part, "changes": changes }),
             ));
         }
         if dry_run {

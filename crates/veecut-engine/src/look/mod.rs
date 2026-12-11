@@ -117,6 +117,49 @@ pub fn caption_plan(project: &Project, skill_dir: &Path) -> Result<Vec<Op>> {
     Ok(ops)
 }
 
+/// Only the music bed of the pack in `skill_dir`: "use this style's music". A bed an earlier
+/// look added (a `look-` clip of a music asset) is replaced; cues, captions, text and the user's
+/// own music stay, and `Project.style` is left as it is.
+pub fn music_plan(
+    ws: &Workspace,
+    project: &Project,
+    project_dir: &Path,
+    skill_dir: &Path,
+) -> Result<Vec<Op>> {
+    let pack = load(skill_dir)?;
+    let Some(sound) = pack.sound.as_ref().filter(|sound| sound.music.is_some()) else {
+        anyhow::bail!("this style has no music");
+    };
+    let skill_dir = std::path::absolute(skill_dir)
+        .with_context(|| format!("resolving {}", skill_dir.display()))?;
+    let mut ops = Vec::new();
+    let mut clean = project.clone();
+    let looked_bed = |item: &Item| {
+        item.id.starts_with("look-")
+            && item
+                .clip()
+                .and_then(|clip| project.asset(&clip.asset))
+                .is_some_and(|asset| asset.role == AssetRole::Music)
+    };
+    for (index, track) in clean.tracks.iter_mut().enumerate() {
+        let before = track.items.len();
+        track.items.retain(|item| !looked_bed(item));
+        if track.items.len() != before {
+            ops.push(set(&format!("/tracks/{index}/items"), &track.items)?);
+        }
+    }
+    let only = LookPack {
+        sound: Some(SoundLook {
+            text: None,
+            cut: None,
+            ..sound.clone()
+        }),
+        ..LookPack::default()
+    };
+    ops.extend(sound_ops(ws, &clean, project_dir, &skill_dir, &only)?);
+    Ok(ops)
+}
+
 /// The `/fonts` set that adds the pack's font files to the project, when any are new.
 fn font_op(project: &Project, skill_dir: &Path, pack: &LookPack) -> Result<Option<Op>> {
     let mut fonts = project.fonts.clone();
@@ -1104,6 +1147,61 @@ text = "HP"
                 .all(|item| !item.id.starts_with("look-"))
         );
         assert_eq!(project.item("manual-audio"), Some(&manual));
+    }
+
+    #[test]
+    fn music_plan_takes_only_the_bed_and_replaces_an_earlier_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = ws(tmp.path());
+        let skill = tmp.path().join("look");
+        write_pack(&skill, include_str!("../../skill/looks/arcade/veecut.toml"));
+        let mut project = Project::new("test", VideoKind::Explainer, Canvas::vertical());
+        let mut pic = asset("pic", AssetKind::Image, AssetRole::Image);
+        pic.duration = 40.0;
+        project.assets.push(pic);
+        project.main_mut().items.push(clip("c1", "pic", 18.0));
+        project.main_mut().items.push(clip("c2", "pic", 18.0));
+        project.tracks[2].items.push(hook("manual-hook", None));
+        project.normalize();
+        let bed = sfx::kit(&workspace)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.sound == sfx::Sound::Chiptune)
+            .unwrap();
+        let mut music = asset("bed", AssetKind::Audio, AssetRole::Music);
+        music.path = bed.path;
+        music.duration = bed.duration;
+        project.assets.push(music);
+        let before = project.clone();
+        let ops = music_plan(&workspace, &project, tmp.path(), &skill).unwrap();
+        ops::apply_all(&mut project, &ops).unwrap();
+        let beds = |p: &Project| -> Vec<Item> {
+            p.tracks
+                .iter()
+                .flat_map(|t| &t.items)
+                .filter(|i| i.id.starts_with("look-"))
+                .cloned()
+                .collect()
+        };
+        let first = beds(&project);
+        assert_eq!(first.len(), 2, "the bed loops over the 36 s edit");
+        assert!(
+            first
+                .iter()
+                .all(|i| i.clip().is_some_and(|c| c.asset == "bed"))
+        );
+        // No text, cues, captions or style from the rest of Arcade.
+        assert_eq!(project.captions, before.captions);
+        assert!(project.style.is_none());
+        assert!(project.item("manual-hook").is_some());
+        // Taking the music again replaces the bed instead of stacking a second one.
+        let ops = music_plan(&workspace, &project, tmp.path(), &skill).unwrap();
+        ops::apply_all(&mut project, &ops).unwrap();
+        assert_eq!(beds(&project).len(), 2);
+
+        write_pack(&skill, "schema = 1\n[sound]\ncut = \"kit:blip\"\n");
+        let error = music_plan(&workspace, &project, tmp.path(), &skill).unwrap_err();
+        assert!(error.to_string().contains("no music"), "{error:#}");
     }
 
     fn synthetic_speech() -> Project {

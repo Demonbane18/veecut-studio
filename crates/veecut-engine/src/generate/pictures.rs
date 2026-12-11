@@ -8,8 +8,8 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail, ensure};
 
 use super::{
-    Higgsfield, Limits, Outcome, Readiness, SpendRefusal, Stop, check_limits, generate, import,
-    prepare_job, read_spend,
+    DownloadFailed, Higgsfield, Limits, Outcome, Readiness, SpendRefusal, Stop, check_limits,
+    generate, import, prepare_job, read_spend,
 };
 use crate::config;
 use crate::project::{Canvas, Project};
@@ -331,7 +331,19 @@ pub fn pictures_for_lines(
                 None
             }
             Some(Err(error)) => {
-                let message = note(&format!("{error:#}"));
+                let message = match error.downcast_ref::<DownloadFailed>() {
+                    // Paid and finished: say exactly how to fetch it into this slot for free.
+                    Some(failed) => note(&format!(
+                        "Higgsfield made it, but the file did not download; fetch it (free) with `veecut generate wait {} -p {} --add --at {:.2}`",
+                        failed.job_id,
+                        project_dir.file_name().map_or_else(
+                            || project_dir.display().to_string(),
+                            |name| { name.to_string_lossy().into_owned() }
+                        ),
+                        line.start
+                    )),
+                    None => note(&format!("{error:#}")),
+                };
                 if error.is::<SpendRefusal>() {
                     refusal.get_or_insert_with(|| anyhow!(message));
                 } else {

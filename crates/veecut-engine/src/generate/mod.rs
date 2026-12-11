@@ -1218,6 +1218,23 @@ impl std::error::Error for SpendRefusal {
     }
 }
 
+/// A paid job that finished on Higgsfield but whose file did not download after a retry. Fetching
+/// it again is free, so the message names the command that does.
+#[derive(Debug)]
+pub struct DownloadFailed {
+    pub job_id: String,
+}
+
+impl std::fmt::Display for DownloadFailed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Higgsfield job {} finished, but its file did not download; fetch it again (free) with `veecut generate wait {}`",
+            self.job_id, self.job_id
+        )
+    }
+}
+
 fn check_limits(quote: f64, accepted: f64, spent: f64, limits: &Limits) -> Result<()> {
     ensure!(
         accepted.is_finite() && accepted >= 0.0,
@@ -1515,22 +1532,38 @@ pub fn resume(
             job_id: job_id.into(),
         });
     };
-    let path = match footage::fetch_generated(
-        ws,
-        job_id,
-        url,
-        record.media.into(),
-        &source,
-        stop,
-        deadline,
-    ) {
+    let fetch = || {
+        footage::fetch_generated(
+            ws,
+            job_id,
+            url,
+            record.media.into(),
+            &source,
+            stop,
+            deadline,
+        )
+    };
+    // The job is paid and finished, so downloading again costs nothing: one more try covers a
+    // passing network or CDN hiccup before anyone has to step in.
+    let fetched = fetch().or_else(|first| {
+        if stop.is_stopped() || Instant::now() >= deadline {
+            return Err(first);
+        }
+        thread::sleep(Duration::from_secs(1));
+        fetch()
+    });
+    let path = match fetched {
         Ok(path) => path,
         Err(_) if stop.is_stopped() || Instant::now() >= deadline => {
             return Ok(Outcome::Running {
                 job_id: job_id.into(),
             });
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            return Err(error.context(DownloadFailed {
+                job_id: job_id.into(),
+            }));
+        }
     };
     record.status = "completed".into();
     record.path = Some(path.clone());

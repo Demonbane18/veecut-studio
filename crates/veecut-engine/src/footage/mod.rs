@@ -731,8 +731,11 @@ fn download(
                 .map(|time| time.min(Duration::from_secs(5)))
                 .unwrap_or(Duration::from_secs(15)),
         ))
+        // Stop and the deadline are checked between chunks. A read may wait up to 15 s, so a
+        // stalled connection can hold a Stop that long; one second failed healthy but slow CDN
+        // answers (a paid batch lost a finished picture to it).
         .timeout_per_read(Some(if stop.is_some() {
-            Duration::from_secs(1)
+            Duration::from_secs(15)
         } else {
             Duration::from_secs(60)
         }))
@@ -741,15 +744,11 @@ fn download(
         .map_err(|e| {
             if https_only {
                 match e {
-                    ureq::Error::StatusCode(code) => anyhow!(
-                        "Higgsfield result answered HTTP {code}; resume the job to try again"
-                    ),
-                    ureq::Error::Timeout(_) => {
-                        anyhow!("Higgsfield result download timed out; resume the job")
+                    ureq::Error::StatusCode(code) => {
+                        anyhow!("Higgsfield result answered HTTP {code}")
                     }
-                    _ => anyhow!(
-                        "could not download the Higgsfield result over HTTPS; resume the job"
-                    ),
+                    ureq::Error::Timeout(_) => anyhow!("Higgsfield result download timed out"),
+                    _ => anyhow!("could not download the Higgsfield result over HTTPS"),
                 }
             } else {
                 http_error(url, e)
@@ -892,6 +891,47 @@ fn clip_text(text: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use crate::project::{Asset, Canvas, Item, VideoKind};
+
+    #[test]
+    fn a_download_that_can_be_stopped_waits_for_a_slow_first_byte() {
+        // A server that takes 1.5 s to answer, as a busy CDN can.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/result.png", listener.local_addr().unwrap());
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(2, 2))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let body = png.into_inner();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("result.part");
+        let stop = crate::generate::Stop::default();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let ext = download(
+            &url,
+            &part,
+            IMAGE_CAP,
+            MediaKind::Image,
+            false,
+            Some(&stop),
+            Some(deadline),
+        )
+        .unwrap();
+        assert_eq!(ext, "png");
+        server.join().unwrap();
+    }
 
     #[cfg(unix)]
     fn download_over_planted_part(stem: &str) {

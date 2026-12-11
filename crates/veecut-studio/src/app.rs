@@ -122,6 +122,8 @@ type WaveResult = (u64, String, Result<Vec<f32>, String>);
 pub(crate) struct Studio {
     workspace: Workspace,
     document: Option<Document>,
+    /// File names of media the open project cannot find, for (project folder, revision).
+    missing: Option<((PathBuf, u64), Vec<String>)>,
     selection: HashSet<String>,
     selected_file: Option<String>,
     reveal_file: Option<PathBuf>,
@@ -245,6 +247,7 @@ impl Studio {
         let mut studio = Self {
             workspace,
             document: None,
+            missing: None,
             selection: HashSet::new(),
             selected_file: None,
             reveal_file: None,
@@ -388,6 +391,9 @@ impl Studio {
             if let Ok(message) = std::env::var("VEECUT_STUDIO_ERROR") {
                 studio.notice(message);
             }
+            if let Some(folder) = std::env::var_os("VEECUT_STUDIO_RELINK") {
+                studio.relink_from(folder.into());
+            }
         }
         Ok(studio)
     }
@@ -495,14 +501,12 @@ impl Studio {
     fn queue_waveforms(&mut self) {
         if let Some(doc) = &self.document {
             for asset in &doc.project.assets {
+                let path = doc.project.asset_path(doc.dir(), asset);
+                // A missing file is named once by the missing-media banner, not by each reader.
                 if (asset.has_audio || asset.kind == AssetKind::Audio)
+                    && path.is_file()
                     && self.wave_pending.insert(asset.id.clone())
                 {
-                    let path = if asset.path.is_absolute() {
-                        asset.path.clone()
-                    } else {
-                        doc.dir().join(&asset.path)
-                    };
                     let _ = self.wave_tx.send((self.epoch, asset.id.clone(), path));
                 }
             }
@@ -708,7 +712,14 @@ impl Studio {
                     if generation == self.playback.generation() =>
                 {
                     self.playback.stop();
-                    self.notice(error);
+                    // With media missing, the banner already says why nothing plays.
+                    if !self
+                        .missing
+                        .as_ref()
+                        .is_some_and(|(_, names)| !names.is_empty())
+                    {
+                        self.notice(error);
+                    }
                 }
                 _ => {}
             }
@@ -1004,7 +1015,12 @@ impl eframe::App for Studio {
         if let Some(capture) = &mut self.capture
             && !ctx.will_discard()
         {
+            // With media missing, no preview frame or waveform will arrive; the banner is the shot.
             let preview_ready = self.document.is_none()
+                || self
+                    .missing
+                    .as_ref()
+                    .is_some_and(|(_, names)| !names.is_empty())
                 || ((self.tab != Tab::Media
                     || self.media_tab != MediaTab::Footage
                     || self.footage.ready())

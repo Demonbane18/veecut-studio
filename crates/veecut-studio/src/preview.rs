@@ -74,9 +74,14 @@ impl Studio {
                         ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
                             egui::Layout::centered_and_justified(egui::Direction::TopDown),
                         ));
+                    let missing = self.missing.as_ref().is_some_and(|(_, n)| !n.is_empty());
                     placeholder.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Preparing preview...");
+                        if missing {
+                            ui.weak("No preview while media is missing.");
+                        } else {
+                            ui.spinner();
+                            ui.label("Preparing preview...");
+                        }
                     });
                 }
                 ui.horizontal(|ui| {

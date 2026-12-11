@@ -37,6 +37,8 @@ pub struct StudioOptions {
 /// `VEECUT_STUDIO_DIALOG=export` opens the Export dialog without exporting.
 /// `VEECUT_STUDIO_ERROR=<message>` shows an error in the banner above the status bar. Either
 /// option saves only `00-paused.png` and closes.
+/// `VEECUT_STUDIO_RELINK=<folder>` runs the missing-media banner's Look in a folder on that
+/// folder before the first capture, as if it had been chosen in the dialog.
 /// Run without a project and set `VEECUT_STUDIO_NEW_KIND=explainer` (or another kind) to capture
 /// the welcome screen. Before the first screenshot, the hook gives the style list and visible
 /// thumbnails up to 15 seconds to load.

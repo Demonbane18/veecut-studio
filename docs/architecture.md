@@ -451,7 +451,9 @@ CLI errors expose only the first error line and hint, with private details remov
 account output. CLI unlimited plans still spend credits on generated media.
 
 `pictures_for_lines` quotes one default-model image for each ordered timed line. Its prompt
-joins the style, the line and "no text, no letters, no logos". Before creating jobs it checks
+joins the style, the topic (the recipe's opening line or the track name, as "A scene about
+…" for every later line, so a phrase keeps its subject), the line, and "one single image, not a
+collage or panels, no text, no letters, no logos". Before creating jobs it checks
 each price, the total against the rolling daily allowance and balance, then asks the caller
 to accept that exact total. At most three jobs run at once. Imports use the same validated
 ops and provenance as single generation. Result slots stay in line order, including `None`

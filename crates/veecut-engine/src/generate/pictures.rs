@@ -111,16 +111,21 @@ fn picture_split(words: &[TranscriptWord]) -> Option<usize> {
     Some(best)
 }
 
-/// The prompt for one line. Lines after the opening carry the video's topic, so a phrase such as
+/// What every picture prompt ends with. "Collage or panels" is named because a paid run got
+/// storyboard grids when the prompt mentioned a video.
+const PICTURE_RULES: &str =
+    "one single image, not a collage or panels, no text, no letters, no logos";
+
+/// The prompt for one line. Lines after the opening carry the topic, so a phrase such as
 /// "keepers placed it behind curved lenses" stays about lighthouses instead of a zoo.
 fn picture_prompt(style: &str, topic: &str, line: &str) -> String {
     let style = style.trim().trim_end_matches('.');
     let topic = topic.trim().trim_end_matches('.');
     let line = line.trim().trim_end_matches('.');
     if topic.is_empty() || topic == line {
-        format!("{style}. {line}. no text, no letters, no logos")
+        format!("{style}. {line}. {PICTURE_RULES}")
     } else {
-        format!("{style}. In a video about \"{topic}\": {line}. no text, no letters, no logos")
+        format!("{style}. A scene about \"{topic}\": {line}. {PICTURE_RULES}")
     }
 }
 
@@ -810,23 +815,24 @@ fi
     }
 
     #[test]
-    fn later_picture_prompts_keep_the_video_topic() {
-        // From a paid run: "keepers placed it behind curved lenses" alone drew zookeepers and a
-        // snow leopard in a lighthouse explainer.
+    fn later_picture_prompts_keep_the_topic_in_one_single_image() {
+        // From paid runs: "keepers placed it behind curved lenses" alone drew zookeepers and a
+        // snow leopard in a lighthouse explainer, and "In a video about" drew storyboard grids.
         let topic = "Lighthouses guided ships long before satellites existed.";
         let later = picture_prompt("ink.", topic, "keepers placed it behind curved lenses");
         assert_eq!(
             later,
-            "ink. In a video about \"Lighthouses guided ships long before satellites existed\": keepers placed it behind curved lenses. no text, no letters, no logos"
+            "ink. A scene about \"Lighthouses guided ships long before satellites existed\": keepers placed it behind curved lenses. one single image, not a collage or panels, no text, no letters, no logos"
         );
+        assert!(!later.contains("video"));
         // The opening line itself, and a batch without a topic, stay plain.
         assert_eq!(
             picture_prompt("ink", topic, topic),
-            "ink. Lighthouses guided ships long before satellites existed. no text, no letters, no logos"
+            "ink. Lighthouses guided ships long before satellites existed. one single image, not a collage or panels, no text, no letters, no logos"
         );
         assert_eq!(
             picture_prompt("ink", "", "rain"),
-            "ink. rain. no text, no letters, no logos"
+            "ink. rain. one single image, not a collage or panels, no text, no letters, no logos"
         );
     }
 
@@ -925,9 +931,9 @@ fi
                 assert!(error.to_string().contains("test approval denied"));
                 assert_eq!(approvals, 1);
                 for (index, expected) in [
-                    "ink illustration. line-0: harbour. no text, no letters, no logos\n",
-                    "ink illustration. line-1: rain. no text, no letters, no logos\n",
-                    "ink illustration. line-2: traffic. no text, no letters, no logos\n",
+                    "ink illustration. line-0: harbour. one single image, not a collage or panels, no text, no letters, no logos\n",
+                    "ink illustration. line-1: rain. one single image, not a collage or panels, no text, no letters, no logos\n",
+                    "ink illustration. line-2: traffic. one single image, not a collage or panels, no text, no letters, no logos\n",
                 ]
                 .into_iter()
                 .enumerate()
@@ -1062,7 +1068,7 @@ fi
                 assert_eq!(picture_estimate(&hf, &project.canvas).unwrap(), 0.75);
                 assert_eq!(
                     fs::read_to_string(ws.root.join("quote-estimate")).unwrap(),
-                    "documentary illustration, natural light, clear composition. a scene from the story. no text, no letters, no logos\n"
+                    "documentary illustration, natural light, clear composition. a scene from the story. one single image, not a collage or panels, no text, no letters, no logos\n"
                 );
                 assert!(!ws.root.join("created").exists());
             }

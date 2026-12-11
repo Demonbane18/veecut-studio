@@ -562,6 +562,8 @@ impl Studio {
         ui.label(egui::RichText::new("Projects").text_style(theme::title()));
         self.open_other_project(ui);
         let mut open = None;
+        let mut copy = None;
+        let mut reveal = None;
         let width = ui.available_width().min(340.0);
         let gap = ui.spacing().item_spacing.x;
         let columns = ((ui.available_width() + gap) / (width + gap))
@@ -647,7 +649,8 @@ impl Studio {
                             ui.id().with(("project_card", &card.path)),
                             egui::Sense::click(),
                         )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Click to open. Right-click to copy it or show its folder.");
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, &card.name)
                     });
@@ -662,6 +665,24 @@ impl Studio {
                     if response.clicked() {
                         open = Some(card.path.clone());
                     }
+                    response.context_menu(|ui| {
+                        if ui.button("Open").clicked() {
+                            open = Some(card.path.clone());
+                            ui.close();
+                        }
+                        if ui
+                            .button("Make a copy")
+                            .on_hover_text("A new project with the same edit, for another version or shape. Media is not duplicated.")
+                            .clicked()
+                        {
+                            copy = Some(card.path.clone());
+                            ui.close();
+                        }
+                        if ui.button("Show in folder").clicked() {
+                            reveal = Some(card.path.join(PROJECT_FILE));
+                            ui.close();
+                        }
+                    });
                     if matches!(card.thumbnail, Thumbnail::Pending) && ui.is_rect_visible(rect) {
                         card.thumbnail = if self
                             .card_tx
@@ -680,6 +701,21 @@ impl Studio {
             if let Err(error) = self.open_project(path) {
                 self.notice(format!("Could not open the project: {error:#}"));
             }
+        }
+        if let Some(path) = copy {
+            match self.workspace.copy_project(&path, "") {
+                Ok(new) => {
+                    self.refresh_projects();
+                    self.new_projects.insert(new);
+                    self.post_status(StatusKind::Success, "Made a copy. It is marked New.");
+                }
+                Err(error) => self.notice(format!("Could not copy the project: {error:#}")),
+            }
+        }
+        if let Some(file) = reveal
+            && let Err(error) = super::export::reveal(&file)
+        {
+            self.notice(format!("Could not show the folder: {error:#}"));
         }
     }
 

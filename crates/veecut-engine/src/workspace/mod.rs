@@ -272,6 +272,15 @@ impl Workspace {
             "" => "Untitled",
             n => n,
         };
+        let dir = self.new_project_dir(name)?;
+        let project = Project::new(name, kind, canvas);
+        self.save_project(&dir, &project)?;
+        Ok((dir, project))
+    }
+
+    /// A new empty folder in `projects/` named for `name` and today's date, with `-2`, `-3`...
+    /// when taken.
+    fn new_project_dir(&self, name: &str) -> Result<PathBuf> {
         let base = format!(
             "{}-{}",
             slugify(name),
@@ -296,9 +305,57 @@ impl Workspace {
         };
         // The new folder is an entry in `projects/`; flush it so the project survives a power cut.
         fsutil::sync_dir(&projects);
-        let project = Project::new(name, kind, canvas);
-        self.save_project(&dir, &project)?;
-        Ok((dir, project))
+        Ok(dir)
+    }
+
+    /// Copies the project in `dir` to a new folder in `projects/` named `name`: the project file
+    /// and the other files it keeps (transcripts, face data), without its undo history, caches,
+    /// notes or lock. Media stays where it is; asset paths that leave the project folder are
+    /// rewritten for the new folder. A project this build may not save is copied byte for byte
+    /// and keeps its name. Returns the new folder.
+    pub fn copy_project(&self, dir: &Path, name: &str) -> Result<PathBuf> {
+        let loaded = self.load_project(dir)?;
+        let name = match name.trim() {
+            "" => format!("{} copy", loaded.project.name),
+            n => n.to_owned(),
+        };
+        let target = self.new_project_dir(&name)?;
+        let copied = (|| -> Result<()> {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let file_name = entry.file_name();
+                if file_name.to_string_lossy().starts_with('.') || file_name == PROJECT_FILE {
+                    continue;
+                }
+                copy_tree(&entry.path(), &target.join(&file_name))?;
+            }
+            let file = target.join(PROJECT_FILE);
+            match loaded.access {
+                Access::ReadWrite => {
+                    let mut project = loaded.project;
+                    project.name = name;
+                    for asset in &mut project.assets {
+                        let leaves = asset.path.is_relative()
+                            && asset.path.components().next()
+                                == Some(std::path::Component::ParentDir);
+                        if leaves {
+                            asset.path = self.stored_path(&target, &dir.join(&asset.path))?;
+                        }
+                    }
+                    project.save(&file)?;
+                }
+                Access::ReadOnly { .. } => {
+                    fs::copy(dir.join(PROJECT_FILE), &file)?;
+                }
+            }
+            fsutil::sync_dir(&target);
+            Ok(())
+        })();
+        if let Err(error) = copied {
+            let _ = fs::remove_dir_all(&target);
+            return Err(error.context(format!("copying {}", dir.display())));
+        }
+        Ok(target)
     }
 
     /// Probes `file` and adds it as `asset-N`, importing any adjacent `.source.json` provenance.
@@ -872,6 +929,24 @@ fn write_new(path: &Path, text: &str) -> Result<()> {
     }
 }
 
+/// Copies a file, or a folder and everything in it, to `to`. Links are not followed or copied.
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    let kind = fs::symlink_metadata(from)?.file_type();
+    if kind.is_symlink() {
+        return Ok(());
+    }
+    if kind.is_dir() {
+        fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
+        for entry in fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    } else {
+        fs::copy(from, to).with_context(|| format!("copying to {}", to.display()))?;
+    }
+    Ok(())
+}
+
 /// Lowercase ASCII words joined by dashes, at most 40 characters; `video` when nothing is left.
 fn slugify(name: &str) -> String {
     let mut slug = String::new();
@@ -1101,6 +1176,52 @@ mod tests {
         let asset = project.asset(&id).unwrap();
         assert_eq!(asset.path, Path::new("../../footage/still.png"));
         assert!(project.asset_path(&dir, asset).is_file());
+    }
+
+    #[test]
+    fn a_copied_project_keeps_its_media_and_files_but_not_its_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        fs::write(ws.inbox().join("clip.mp4"), b"not decoded here").unwrap();
+        let asset = |path: &str| Asset {
+            id: "asset-1".into(),
+            path: path.into(),
+            kind: crate::project::AssetKind::Video,
+            role: AssetRole::Source,
+            duration: 1.0,
+            width: 64,
+            height: 64,
+            fps: 30.0,
+            has_audio: false,
+        };
+        let (dir, mut project) = ws
+            .create_project("Talk", VideoKind::Vlog, Canvas::vertical())
+            .unwrap();
+        project.assets.push(asset("../../inbox/clip.mp4"));
+        ws.save_project(&dir, &project).unwrap();
+        fs::write(dir.join("transcript.json"), b"{}").unwrap();
+        assert!(dir.join(".history").is_dir());
+
+        let copy = ws.copy_project(&dir, "").unwrap();
+        assert_ne!(copy, dir);
+        let copied = Project::load(&copy.join(PROJECT_FILE)).unwrap();
+        assert_eq!(copied.name, "Talk copy");
+        assert!(copied.asset_path(&copy, &copied.assets[0]).is_file());
+        assert!(copy.join("transcript.json").is_file());
+        assert!(!copy.join(".history").exists());
+        assert_eq!(Project::load(&dir.join(PROJECT_FILE)).unwrap().name, "Talk");
+
+        // A project kept outside projects/ gets its media paths rewritten for the new folder.
+        let outside = tmp.path().join("x/y/talk");
+        fs::create_dir_all(&outside).unwrap();
+        let mut far = project.clone();
+        far.assets = vec![asset("../../../inbox/clip.mp4")];
+        far.save(&outside.join(PROJECT_FILE)).unwrap();
+        let copy = ws.copy_project(&outside, "Talk again").unwrap();
+        let copied = Project::load(&copy.join(PROJECT_FILE)).unwrap();
+        assert_eq!(copied.name, "Talk again");
+        assert!(copied.asset_path(&copy, &copied.assets[0]).is_file());
+        assert_eq!(copied.assets[0].path, Path::new("../../inbox/clip.mp4"));
     }
 
     #[test]

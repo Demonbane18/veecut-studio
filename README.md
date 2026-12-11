@@ -266,6 +266,9 @@ With a project open:
   `veecut relink` (or `--in DIR`) does the same from the terminal, `veecut status` marks the
   asset MISSING, and agents have a `relink` MCP tool. It matches by file name, refuses a
   different kind of file or a shorter one, asks when two files fit, and Undo takes it back.
+- Need a second version, say a 16:9 cut of a 9:16 edit? Right-click a project on the welcome
+  screen and choose **Make a copy**, or run `veecut copy --name "Wide version"`. The copy has
+  the same edit and points at the same media; the original stays as it is.
 - Automatic hooks use complete short sentences. If none fits, Auto-edit omits the hook
   and asks for a line in review.
 - Auto-edit decisions stay under **Needs review** in the inspector until dismissed. Play this part jumps to a note that names a timeline time. They

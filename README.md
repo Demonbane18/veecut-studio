@@ -234,7 +234,8 @@ ranges. If wording occurs more than once, choose the 1-based `--occurrence N`.
 Without a selection, an ambiguous cut refuses to change the project.
 Cuts use the transcript's word timings and can be undone with `veecut undo`.
 
-CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. Omit the
+CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. The name
+alone (`-p my-edit` for `my-edit-2026-12-11`) works when only one project carries it. Omit the
 selector to use the most recently changed project. CLI `-p` works before or after the
 subcommand; an existing project path can find its workspace from outside it. An explicit
 `--workspace` takes precedence, and MCP stays in its server workspace. Paths cannot escape

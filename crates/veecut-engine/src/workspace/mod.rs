@@ -552,6 +552,32 @@ impl Workspace {
                 }
             }
         }
+        // Slugs end in the creation date (`my-edit-2026-12-11`), so the name alone finds a
+        // project when only one carries it.
+        let named: Vec<_> = self
+            .list_projects()?
+            .into_iter()
+            .filter(|(slug, _)| {
+                slug.strip_prefix(selector)
+                    .and_then(|rest| rest.strip_prefix('-'))
+                    .is_some_and(|date| {
+                        date.len() >= 10
+                            && date[..10].bytes().all(|b| b.is_ascii_digit() || b == b'-')
+                    })
+            })
+            .collect();
+        match named.as_slice() {
+            [(_, dir)] => return self.checked_project_dir(dir.clone()),
+            [] => {}
+            several => bail!(
+                "more than one project is called {selector:?}: {}; pass the full slug with -p",
+                several
+                    .iter()
+                    .map(|(slug, _)| slug.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
         bail!(
             "no project {selector:?}; use a slug, project folder or project.json path, for example `veecut status -p my-edit`, `veecut status -p projects/my-edit` or `veecut status -p projects/my-edit/project.json`. Available projects are in {}",
             self.projects().display()
@@ -1038,6 +1064,31 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_project_name_without_its_date_finds_the_only_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let save = |slug: &str| {
+            let dir = ws.projects().join(slug);
+            fs::create_dir_all(&dir).unwrap();
+            Project::new(slug, VideoKind::default(), Canvas::new(1080, 1920))
+                .save(&dir.join(PROJECT_FILE))
+                .unwrap();
+            dir.canonicalize().unwrap()
+        };
+        let talk = save("talk-2026-12-11");
+        save("talk-short-2026-12-11");
+        assert_eq!(ws.resolve_project(Some("talk")).unwrap(), talk);
+        // "talk" must not reach a different name that merely starts with it.
+        assert!(ws.resolve_project(Some("talk-sh")).is_err());
+        save("talk-2026-12-12");
+        let error = ws.resolve_project(Some("talk")).unwrap_err().to_string();
+        assert!(
+            error.contains("talk-2026-12-11") && error.contains("talk-2026-12-12"),
+            "{error}"
+        );
     }
 
     #[test]

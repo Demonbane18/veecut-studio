@@ -246,7 +246,7 @@ plus optional `occurrence` for the cut.
 With a project open:
 
 - The top bar has the canvas preset, Undo, Redo, Export, and a box to ask a coding agent for a change.
-- The left panel has Media, Text, Captions, Styles and Audio. Media includes Files, Find footage, Generate and Rights.
+- The left panel has Media, Text, Captions, Styles and Audio, and can be dragged wider. Media includes Files, Find footage, Generate and Rights. A sound shorter than a second reads "under 1 s".
 - The preview sits in the middle, with play, frame steps and an `HH:MM:SS:FF` timecode.
 - The inspector on the right edits the selected item, or the project when nothing is selected.
 - The timeline at the bottom has the magnetic main track, overlay, text, caption and audio tracks, with waveforms and snapping.
@@ -285,11 +285,11 @@ With a project open:
   an AI-generated badge and their prompt on hover, ready to drag or Add at playhead. The price
   and Generate button stay below the scrolling form. Export reminds you to label realistic AI content.
 - With the Documentary kind, New edit adds "Find footage online (free, licence-tracked)" and "Choose B-roll files...".
-- The Footage tab searches the free footage providers with thumbnails. Filter by Any, Videos or Images and tick the providers (Pexels only with `PEXELS_API_KEY`). Each result shows its licence, author, length and why it is flagged, if it is. Add downloads it into the project; Add at playhead also places it on the B-roll track (2 s for a picture, up to 3 s for a video). Downloads run in the background and can be undone.
+- The Footage tab searches the free footage providers with thumbnails. Filter by Any, Videos or Images. The source list is folded; Pexels stays off, with a visible note, until `PEXELS_API_KEY` is set. If one source does not answer, the panel says so in plain words and still shows the other results. Each result shows its licence, author, length and why it is flagged, if it is. Add downloads it into the project; Add at playhead also places it on the B-roll track (2 s for a picture, up to 3 s for a video). Downloads run in the background and can be undone.
 - The Sources tab lists every found file with its provider, licence, author and a button to open its page. Approve (I checked the rights) clears a flag; Flag with a reason adds one. Credit lines for the video description sit below with Copy credits.
 - Exporting at final quality lists flagged sources nobody approved and stays disabled until each is approved or no longer used.
 - In the inspector, clips have a Grade section (Look, Pixelate, Halftone, Vignette and Recolor; Soft mono is one of the looks) and the transitions Negative, Glitch, Tiles, Focus, Whip and Pixelate. On overlay tracks the transition is how the clip enters; picking a kind fills in its usual length. A cut-out clip shows its Mask with an Outline slider and Remove mask. A selected video clip on the main track offers "Cut out the speaker": a length from the playhead, an outline and an optional mega word.
-- Text has the Keyword, Chapter, Shock, Black card, Mega, Marker and Meter presets. Marker wipes a highlighter band in behind its words; Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress. Captions have the Reveal mode and an "Ink on light pictures" switch.
+- Text has the Keyword, Chapter, Shock, Black card, Mega, Marker and Meter presets, and every preset name explains itself on hover. Marker wipes a highlighter band in behind its words; Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress. Captions start with Edit caption words, which opens the caption at the playhead, with Previous and Next. Captions also have the Reveal mode and an "Ink on light pictures" switch.
 
 Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 
@@ -321,6 +321,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_SELECT=<item id>` | Selects that item first, so the inspector shows it |
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there before the first screenshot |
 | `VEECUT_STUDIO_QUERY=<words>` | The Footage tab's search, run for real (default `moon`); the screenshot waits for the results and thumbnails |
+| `VEECUT_STUDIO_SKILLS=1` | Opens the Manage skills window |
 
 To check the whole first edit in one go, run `VEECUT_STUDIO_FLOW=<empty directory> veecut studio` in a workspace without projects. The editor makes the sample clip, runs Auto-edit, plays three seconds without sound, exports at the default quality, checks the file, closes the dialog and finds the video again. It saves a screenshot of each step and exits with an error if a step fails. It needs no network, speech model or agent account.
 
@@ -501,7 +502,7 @@ VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veec
 
 A skill is a folder with a `SKILL.md` that tells agents how to edit. A skill with a `veecut.toml` look pack also appears as a style. Applying it changes the project in one undo step.
 
-In Studio's Styles tab, use **For this video** to show styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. These groups come from the video kinds each pack lists. Use **Manage skills** to add, check, remove or create a skill.
+In Studio's Styles tab, use **For this video** to show styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. These groups come from the video kinds each pack lists. Each installed style is one card, with a tall preview and Apply and Try on the card. **Manage skills** opens a window of the same name: styles in the list, other skills under For agents.
 
 Schema 2 styles can take inputs such as pictures or an accent colour and place keyed layers and sounds at events such as spoken words, cuts or beats. Older schema 1 styles still load. Run `skills apply --dry-run` to see when each trigger fires before changing the project.
 

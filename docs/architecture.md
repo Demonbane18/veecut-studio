@@ -1079,7 +1079,10 @@ and pulls it 8 dB under black cards.
 #### Studio additions
 
 Footage tab (`footage_panel.rs`): one `footage::search` worker and at most 3 thumbnail downloads,
-answers tagged by search generation; Add and Add at playhead fetch on a background thread and merge
+answers tagged by search generation. Provider checkboxes sit under a closed Sources header so the
+results stay in view. If Pexels has no key, the panel says so on the page, not only on hover. A
+provider that fails says "Openverse did not answer. Other sources are shown." when other results
+are on screen; the raw error is under Details. Add and Add at playhead fetch on a background thread and merge
 only `assets`, `sources` and `tracks` through the undo path, refusing if those changed meanwhile.
 Sources tab: rights table, Approve and Flag through `set` ops on `/sources/<asset>/...`, credits with
 Copy. Final-quality export lists `blocking_sources` with Approve buttons and calls `check_final`.
@@ -1168,7 +1171,7 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   shows the time the clip will start at, which on the main track is the next cut. On the
   welcome screen media goes to the inbox and the first usable recording is chosen. In the
   editor one media file is imported and placed, as one undo step; several go to Files; a
-  project folder opens; a skill opens the Styles and skills window with the add job running;
+  project folder opens; a skill opens the Manage skills window with the add job running;
   anything else is named in the error banner. Imports are probed on a worker, and a result for
   a project that was closed meanwhile is dropped. winit reports no pointer position during a
   file drag, so a real drop lands on the whole window (media at the playhead); the zones are
@@ -1315,7 +1318,11 @@ the manifest describe the style itself.
 | Third-party | Installed explicitly with `veecut skills add SOURCE`. Never embedded or included in the first-party style index. The importer reports licence notes and does not run scripts. |
 
 Studio lists uninstalled first-party add-ons in Styles and Manage skills, with a preview image
-when available. Install runs the same importer in the background. Styles whose requirements
+when available. Installed style cards are one per row, with a tall thumbnail; Apply and Try stay
+on the card. Manage skills is a centred modal, the same name as the Styles button and the
+first-run welcome button. Skills without a look sit under a closed For agents header. An added
+skill shows its folder name, not a `path:` string. `VEECUT_STUDIO_SKILLS=1` opens that modal for
+a capture. Install runs the same importer in the background. Styles whose requirements
 are missing show "Needs a newer VeeCut." Apply opens a picker for slots and colours when the
 style offers them. Picture slots start with the project's pictures in asset order and also
 offer pictures from the workspace inbox.

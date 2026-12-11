@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -98,6 +98,39 @@ pub fn plan_report(
     )?;
     ops::apply_all(&mut project.clone(), &ops)?;
     Ok(report)
+}
+
+/// Only the caption settings of the pack in `skill_dir`, with the pack's fonts registered so its
+/// caption font draws: "use this style's captions". Nothing else in the project changes, and
+/// `Project.style` is left as it is, since the whole look was not applied.
+pub fn caption_plan(project: &Project, skill_dir: &Path) -> Result<Vec<Op>> {
+    let pack = load(skill_dir)?;
+    let captions = pack
+        .captions
+        .as_ref()
+        .ok_or_else(|| anyhow!("this style has no caption settings"))?;
+    let skill_dir = std::path::absolute(skill_dir)
+        .with_context(|| format!("resolving {}", skill_dir.display()))?;
+    let mut ops = Vec::new();
+    caption_ops(captions, &mut ops)?;
+    ops.extend(font_op(project, &skill_dir, &pack)?);
+    Ok(ops)
+}
+
+/// The `/fonts` set that adds the pack's font files to the project, when any are new.
+fn font_op(project: &Project, skill_dir: &Path, pack: &LookPack) -> Result<Option<Op>> {
+    let mut fonts = project.fonts.clone();
+    for rel in &pack.fonts {
+        let path = skill_dir.join(rel).to_string_lossy().to_string();
+        if !fonts.iter().any(|have| have == &path) {
+            fonts.push(path);
+        }
+    }
+    Ok(if fonts == project.fonts {
+        None
+    } else {
+        Some(set("/fonts", &fonts)?)
+    })
 }
 
 fn plan(
@@ -194,18 +227,7 @@ fn plan(
             }
         }
     }
-    if !pack.fonts.is_empty() {
-        let mut fonts = project.fonts.clone();
-        for rel in &pack.fonts {
-            let path = skill_dir.join(rel).to_string_lossy().to_string();
-            if !fonts.iter().any(|have| have == &path) {
-                fonts.push(path);
-            }
-        }
-        if fonts != project.fonts {
-            ops.push(set("/fonts", &fonts)?);
-        }
-    }
+    ops.extend(font_op(project, &skill_dir, pack)?);
     let input = expand::inputs(project, pack, input)?;
     let mut decorated = clean;
     ops::apply_all(&mut decorated, &ops)?;
@@ -966,6 +988,38 @@ text = "HP"
         );
         assert!(apply(&ws(tmp.path()), &mut project, tmp.path(), &skill).is_err());
         assert_eq!(serde_json::to_value(&project).unwrap(), json);
+    }
+
+    #[test]
+    fn caption_plan_takes_only_the_caption_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill = tmp.path().join("look");
+        write_pack(
+            &skill,
+            include_str!("../../skill/looks/editorial/veecut.toml"),
+        );
+        let mut project = Project::new("test", VideoKind::Explainer, Canvas::vertical());
+        project.tracks[2].items.push(hook("manual-hook", None));
+        project.normalize();
+        let before = project.clone();
+        let ops = caption_plan(&project, &skill).unwrap();
+        ops::apply_all(&mut project, &ops).unwrap();
+        let patch = load(&skill).unwrap().captions.unwrap();
+        assert_eq!(Some(project.captions.mode), patch.mode);
+        assert_eq!(Some(project.captions.highlight), patch.highlight);
+        // Nothing but the captions (and fonts) changed, and no style is recorded as applied.
+        let mut rest = project.clone();
+        rest.captions = before.captions.clone();
+        rest.fonts = before.fonts.clone();
+        assert_eq!(rest, before);
+        assert!(project.style.is_none());
+
+        write_pack(&skill, "schema = 1\nbackground = \"#000000\"\n");
+        let error = caption_plan(&project, &skill).unwrap_err();
+        assert!(
+            error.to_string().contains("no caption settings"),
+            "{error:#}"
+        );
     }
 
     #[test]

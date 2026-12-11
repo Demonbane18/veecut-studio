@@ -165,6 +165,8 @@ impl StyleCard {
 pub(crate) enum StyleAction {
     Apply(String, PathBuf),
     Try(String, PathBuf),
+    /// Take only the style's caption settings.
+    Captions(String, PathBuf),
 }
 
 /// What a style card carries while it is dragged; dropping it on the picture applies it.
@@ -687,6 +689,20 @@ impl Services {
                             if ui.add_enabled(ready, egui::Button::new("Try")).clicked() {
                                 action =
                                     Some(StyleAction::Try(skill.name.clone(), skill.dir.clone()));
+                            }
+                            if card
+                                .pack
+                                .as_ref()
+                                .is_some_and(|pack| pack.captions.is_some())
+                                && ui
+                                    .add_enabled(ready, egui::Button::new("Captions only"))
+                                    .on_hover_text("Use this style's captions and keep everything else as it is.")
+                                    .clicked()
+                            {
+                                action = Some(StyleAction::Captions(
+                                    skill.name.clone(),
+                                    skill.dir.clone(),
+                                ));
                             }
                         });
                     } else {

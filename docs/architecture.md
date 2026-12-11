@@ -1385,7 +1385,11 @@ offer pictures from the workspace inbox.
 Visible installed styles use the same compositor as the main preview. One background worker
 draws thumbnails at 320 pixels on the long side, cached by style, project revision and playhead
 rounded to half a second. Try plays the style on a scratch copy. Apply commits the planned
-ops as one undo step; Cancel leaves `project.json` unchanged.
+ops as one undo step; Cancel leaves `project.json` unchanged. A card's preview is a drag source
+(`StyleDrop`); dropping it on the picture outlines the picture while it hovers and then runs the
+same path as Apply. Text presets are drag sources too: dropped on the timeline they add the
+preset's placeholder text (`timeline::preset_text`, also what a click adds) at the pointer's
+time, on the hovered text track or the default one.
 
 ### Importing skills (`skills/add.rs`)
 

@@ -167,6 +167,13 @@ pub(crate) enum StyleAction {
     Try(String, PathBuf),
 }
 
+/// What a style card carries while it is dragged; dropping it on the picture applies it.
+pub(crate) struct StyleDrop {
+    pub name: String,
+    pub title: String,
+    pub dir: PathBuf,
+}
+
 pub(crate) type ProjectRevision = (u64, u64);
 
 pub(crate) struct StyleShot<'a> {
@@ -629,8 +636,25 @@ impl Services {
                             ui.colored_label(ACCENT, "New");
                         }
                     });
-                    let (area, _) =
-                        ui.allocate_exact_size(egui::vec2(width, 200.0), egui::Sense::hover());
+                    let can_apply = card.available() && ready;
+                    let (area, picture) = ui.allocate_exact_size(
+                        egui::vec2(width, 200.0),
+                        if can_apply {
+                            egui::Sense::drag()
+                        } else {
+                            egui::Sense::hover()
+                        },
+                    );
+                    if can_apply {
+                        picture
+                            .on_hover_cursor(egui::CursorIcon::Grab)
+                            .on_hover_text("Drag onto the picture to apply this style.")
+                            .dnd_set_drag_payload(StyleDrop {
+                                name: skill.name.clone(),
+                                title: card.title.clone(),
+                                dir: skill.dir.clone(),
+                            });
+                    }
                     let displayed = card.pack.as_ref().is_some_and(|pack| {
                         has_footage
                             && previews.image(ui, area, ws, &skill.name, Some(stamp), |previews| {

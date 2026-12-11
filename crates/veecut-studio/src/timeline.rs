@@ -727,6 +727,41 @@ impl Timeline {
                     }
                 }
 
+                // A text preset dragged from the Text tab lands at the pointer's time, on the
+                // hovered text track or else the default one.
+                if let (Some(preset), Some(pos)) =
+                    (egui::DragAndDrop::payload::<TextPreset>(ui.ctx()), pointer)
+                    && inside
+                {
+                    let at = x_to_time(pos.x, origin, pps).clamp(0.0, project.duration());
+                    let track = hovered_track.filter(|track| track.kind == TrackKind::Text);
+                    painter.vline(
+                        time_to_x(at, origin, pps),
+                        canvas.top() + RULER..=canvas.bottom(),
+                        Stroke::new(2.0, ACCENT),
+                    );
+                    painter.text(
+                        pos + Vec2::new(8.0, 8.0),
+                        Align2::LEFT_TOP,
+                        format!(
+                            "Add {} on {} at {}",
+                            preset.label(),
+                            track.map_or("Text", |track| track.name.as_str()),
+                            format_clock(at)
+                        ),
+                        FontId::proportional(12.0),
+                        ACCENT,
+                    );
+                    if ui.input(|i| i.pointer.any_released()) {
+                        egui::DragAndDrop::take_payload::<TextPreset>(ui.ctx());
+                        let mut op = preset_text(*preset, at);
+                        if let (Op::AddText { track: target, .. }, Some(track)) = (&mut op, track) {
+                            *target = Some(track.id.clone());
+                        }
+                        ops.push(op);
+                    }
+                }
+
                 let x = time_to_x(*playhead, origin, pps);
                 painter.vline(x, canvas.y_range(), Stroke::new(1.5, PLAYHEAD));
                 painter.add(egui::Shape::convex_polygon(
@@ -1548,6 +1583,21 @@ fn ruler_minutes(time: f64) -> String {
     format_clock(time)
 }
 
+/// A placeholder text item of `preset` for 3 seconds from `start`, on the default text track.
+pub(crate) fn preset_text(preset: TextPreset, start: f64) -> Op {
+    Op::AddText {
+        text: format!("Your {} here", preset.label().to_lowercase()),
+        start,
+        duration: 3.0,
+        preset,
+        position: None,
+        style: None,
+        anim_in: None,
+        anim_out: None,
+        track: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1718,6 +1768,76 @@ mod tests {
             .find(|item| item.id == applied.items[0])
             .unwrap();
         assert_eq!(added.start, landing(&project.tracks[0], 2.0));
+    }
+
+    #[test]
+    fn a_text_preset_dropped_on_the_text_row_adds_it_there_at_that_time() {
+        let mut project = Project::new("drop", VideoKind::default(), Canvas::vertical());
+        project.tracks[0].items.push(Item::new(
+            "clip-1",
+            0.0,
+            10.0,
+            ItemBody::Clip(Clip::new("asset-1", 0.0)),
+        ));
+        let text = project
+            .tracks
+            .iter()
+            .position(|track| track.kind == TrackKind::Text)
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut timeline = Timeline::default();
+        let notes = Notes::default();
+        let frame = |timeline: &mut Timeline, events: Vec<egui::Event>| {
+            let mut ops = Vec::new();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ops = timeline.show(
+                        ui,
+                        &project,
+                        &mut HashSet::new(),
+                        &mut 0.0,
+                        &HashMap::new(),
+                        &notes,
+                    );
+                },
+            );
+            output.drop_without_applying_deltas();
+            ops
+        };
+        assert!(frame(&mut timeline, Vec::new()).is_empty());
+        let geometry = timeline.geometry.unwrap();
+        let row = timeline.row_span(&project, text).unwrap();
+        let at = Pos2::new(geometry.origin + 2.0 * geometry.pps, row.center());
+        egui::DragAndDrop::set_payload(&ctx, TextPreset::Hook);
+        assert!(frame(&mut timeline, vec![egui::Event::PointerMoved(at)]).is_empty());
+        let ops = frame(
+            &mut timeline,
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let [
+            Op::AddText {
+                start,
+                preset,
+                track,
+                ..
+            },
+        ] = ops.as_slice()
+        else {
+            panic!("expected one add_text, got {ops:?}");
+        };
+        assert_eq!(*preset, TextPreset::Hook);
+        assert!((start - 2.0).abs() < 0.05, "{start}");
+        assert_eq!(track.as_deref(), Some(project.tracks[text].id.as_str()));
     }
 
     #[test]

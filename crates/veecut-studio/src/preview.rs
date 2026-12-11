@@ -84,6 +84,33 @@ impl Studio {
                         }
                     });
                 }
+                // A style card dragged from Styles applies when it is dropped on the picture,
+                // the same as its Apply button.
+                if let Some(style) = egui::DragAndDrop::payload::<crate::services::StyleDrop>(&ctx)
+                {
+                    let over = ui
+                        .input(|i| i.pointer.interact_pos())
+                        .is_some_and(|pos| rect.contains(pos));
+                    let painter = ui.painter();
+                    painter.rect_stroke(
+                        rect.shrink(2.0),
+                        6.0,
+                        egui::Stroke::new(if over { 3.0 } else { 1.0 }, theme::ACCENT),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.text(
+                        rect.center_top() + egui::vec2(0.0, 12.0),
+                        egui::Align2::CENTER_TOP,
+                        format!("Drop to apply {}", style.title),
+                        egui::FontId::proportional(14.0),
+                        theme::ACCENT,
+                    );
+                    if over && ui.input(|i| i.pointer.any_released()) {
+                        egui::DragAndDrop::take_payload::<crate::services::StyleDrop>(&ctx);
+                        self.apply(inspector::take_draft(&ctx));
+                        self.configure_style(style.name.clone(), style.dir.clone());
+                    }
+                }
                 ui.horizontal(|ui| {
                     if transport_button(ui, Transport::Start) {
                         self.seek(0.0);

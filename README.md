@@ -296,7 +296,7 @@ With a project open:
 - The Sources tab lists every found file with its provider, licence, author and a button to open its page. Approve (I checked the rights) clears a flag; Flag with a reason adds one. Credit lines for the video description sit below with Copy credits.
 - Exporting at final quality lists flagged sources nobody approved and stays disabled until each is approved or no longer used.
 - In the inspector, clips have a Grade section (Look, Pixelate, Halftone, Vignette and Recolor; Soft mono is one of the looks) and the transitions Negative, Glitch, Tiles, Focus, Whip and Pixelate. On overlay tracks the transition is how the clip enters; picking a kind fills in its usual length. A cut-out clip shows its Mask with an Outline slider and Remove mask. A selected video clip on the main track offers "Cut out the speaker": a length from the playhead, an outline and an optional mega word.
-- Text has the Keyword, Chapter, Shock, Black card, Mega, Marker and Meter presets, and every preset name explains itself on hover. Marker wipes a highlighter band in behind its words; Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress. Captions start with Edit caption words, which opens the caption at the playhead, with Previous and Next. Captions also have the Reveal mode and an "Ink on light pictures" switch.
+- Text has the Keyword, Chapter, Shock, Black card, Mega, Marker and Meter presets, and every preset name explains itself on hover. Click one to add it at the playhead, or drag it onto the timeline to place it at that time. Marker wipes a highlighter band in behind its words; Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress. Captions start with Edit caption words, which opens the caption at the playhead, with Previous and Next. Captions also have the Reveal mode and an "Ink on light pictures" switch.
 
 Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 
@@ -509,7 +509,7 @@ VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veec
 
 A skill is a folder with a `SKILL.md` that tells agents how to edit. A skill with a `veecut.toml` look pack also appears as a style. Applying it changes the project in one undo step.
 
-In Studio's Styles tab, use **For this video** to show styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. These groups come from the video kinds each pack lists. Each installed style is one card, with a tall preview and Apply and Try on the card. **Manage skills** opens a window of the same name: styles in the list, other skills under For agents.
+In Studio's Styles tab, use **For this video** to show styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. These groups come from the video kinds each pack lists. Each installed style is one card, with a tall preview and Apply and Try on the card; dragging the preview onto the picture applies it too. **Manage skills** opens a window of the same name: styles in the list, other skills under For agents.
 
 Schema 2 styles can take inputs such as pictures or an accent colour and place keyed layers and sounds at events such as spoken words, cuts or beats. Older schema 1 styles still load. Run `skills apply --dry-run` to see when each trigger fires before changing the project.
 

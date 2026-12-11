@@ -2524,7 +2524,10 @@ pub fn skills(
                     let _ = write!(text, "{label}: {}", m.tags.join(", "));
                 }
             }
-            let _ = write!(text, "\nId: {} (digest {})", r.id, &r.digest[..12]);
+            let _ = write!(text, "\nId: {}", r.id);
+            if let Some(short) = r.digest.get(..12) {
+                let _ = write!(text, " (digest {short})");
+            }
             if !r.sections.is_empty() {
                 let _ = write!(text, "\nSections: {}", r.sections.join(", "));
             }

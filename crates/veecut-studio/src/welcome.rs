@@ -1,6 +1,8 @@
 //! The welcome screen, shown when no project is open: project cards, the new-edit form and the
 //! inbox. The form is the guide's first two steps: add a recording, then let VeeCut make the
 //! first cut.
+use std::sync::{Arc, atomic::AtomicBool};
+
 use std::collections::VecDeque;
 
 use anyhow::ensure;
@@ -41,6 +43,11 @@ pub(super) struct Job<T> {
     started: Instant,
     /// Set once the work has ended.
     pub(super) result: Option<Result<T, String>>,
+    cancel: Arc<AtomicBool>,
+    /// 0..1 from the latest `NN%` progress line.
+    fraction: f32,
+    /// Keeps a capture preview open so the wait stays on screen.
+    _hold: Option<mpsc::Sender<Message<T>>>,
 }
 
 enum Message<T> {
@@ -52,11 +59,25 @@ impl<T: Send + 'static> Job<T> {
     pub(super) fn spawn(
         work: impl FnOnce(&mut dyn FnMut(&str)) -> Result<T> + Send + 'static,
     ) -> Self {
+        Self::spawn_until(move |progress| {
+            work(&mut |line| {
+                let _ = progress(line);
+            })
+        })
+    }
+
+    /// Like [`Job::spawn`], but the progress callback returns false once Cancel is pressed.
+    pub(super) fn spawn_until(
+        work: impl FnOnce(&mut dyn FnMut(&str) -> bool) -> Result<T> + Send + 'static,
+    ) -> Self {
         let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
         thread::spawn(move || {
             let lines = tx.clone();
             let result = work(&mut |line: &str| {
                 let _ = lines.send(Message::Line(line.to_owned()));
+                !flag.load(Ordering::Relaxed)
             })
             .map_err(|error| format!("{error:#}"));
             let _ = tx.send(Message::Done(result));
@@ -66,7 +87,35 @@ impl<T: Send + 'static> Job<T> {
             lines: VecDeque::new(),
             started: Instant::now(),
             result: None,
+            cancel,
+            fraction: 0.0,
+            _hold: None,
         }
+    }
+
+    /// A still wait for the capture hook: bar at 40%, Cancel, no worker.
+    fn shown_wait() -> Self {
+        let (tx, rx) = mpsc::channel();
+        let mut lines = VecDeque::new();
+        lines.push_back("Transcribing recording.mp4".into());
+        lines.push_back("Model download 40%".into());
+        Job {
+            rx,
+            lines,
+            started: Instant::now(),
+            result: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            fraction: line_fraction("Model download 40%").unwrap_or(0.0),
+            _hold: Some(tx),
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    fn cancelling(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
     }
 
     /// Collects new progress lines and, once the work has ended, its result.
@@ -74,6 +123,9 @@ impl<T: Send + 'static> Job<T> {
         loop {
             match self.rx.try_recv() {
                 Ok(Message::Line(line)) => {
+                    if let Some(fraction) = line_fraction(&line) {
+                        self.fraction = fraction;
+                    }
                     if self.lines.len() == 6 {
                         self.lines.pop_front();
                     }
@@ -96,6 +148,21 @@ impl<T: Send + 'static> Job<T> {
         self.poll();
         self.result.take()
     }
+}
+
+/// Latest `NN%` in a progress line, as 0..1.
+fn line_fraction(line: &str) -> Option<f32> {
+    let (head, _) = line.rsplit_once('%')?;
+    let digits: String = head
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let n: u32 = digits.chars().rev().collect::<String>().parse().ok()?;
+    (n <= 100).then_some(n as f32 / 100.0)
 }
 
 /// What Auto-edit needs that this computer lacks, from the engine's own checks.
@@ -435,7 +502,7 @@ impl Studio {
                                 ui.separator();
                                 ui.horizontal_wrapped(|ui| {
                                     self.open_other_project(ui);
-                                    if ui.button("Styles and skills").clicked() {
+                                    if ui.button("Manage skills").clicked() {
                                         self.services.open_manage_skills();
                                     }
                                 });
@@ -452,9 +519,29 @@ impl Studio {
                             }
                         });
                         ui.separator();
-                        ui.columns(2, |columns| {
-                            self.projects_ui(&mut columns[0]);
-                            self.new_edit_ui(&mut columns[1], false);
+                        let gap = ui.spacing().item_spacing.x;
+                        let width = ((ui.available_width() - gap) / 2.0).max(1.0);
+                        let height = ui.available_height();
+                        // Min, not columns(): justified columns stretch every button into a bar.
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(width, height),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_min_width(width);
+                                    ui.set_max_width(width);
+                                    self.projects_ui(ui);
+                                },
+                            );
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(width, height),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_min_width(width);
+                                    ui.set_max_width(width);
+                                    self.new_edit_ui(ui, false);
+                                },
+                            );
                         });
                     }
                 });
@@ -600,10 +687,7 @@ impl Studio {
     fn new_edit_ui(&mut self, ui: &mut egui::Ui, first_run: bool) {
         if first_run {
             ui.label(egui::RichText::new("Make your first video").text_style(theme::title()));
-            ui.label(
-                "Drop in a recording. VeeCut cuts the pauses, adds captions and opens a draft \
-                 you can change.",
-            );
+            ui.label(drop_in(self.new_kind));
         } else {
             ui.label(egui::RichText::new("New edit").text_style(theme::title()));
         }
@@ -687,8 +771,6 @@ impl Studio {
     /// chosen it shows the file, its length and Change.
     fn drop_target(&mut self, ui: &mut egui::Ui) {
         let hovering = files_hovering(ui);
-        let narration = self.new_kind == VideoKind::Explainer;
-        let music = matches!(self.new_kind, VideoKind::Promo | VideoKind::MusicVideo);
         let mut choose = false;
         egui::Frame::new()
             .fill(if hovering {
@@ -707,28 +789,14 @@ impl Studio {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| match &self.new_source {
                     None => {
-                        ui.strong(if narration {
-                            "Drop your narration here"
-                        } else if music {
-                            "Drop music or a video here"
-                        } else {
-                            "Drop a video here"
-                        });
-                        choose = ui
-                            .button(if narration {
-                                "Choose narration..."
-                            } else if music {
-                                "Choose music or video..."
-                            } else {
-                                "Choose a video..."
-                            })
-                            .clicked();
+                        ui.strong(drop_title(self.new_kind));
+                        choose = ui.button(choose_label(self.new_kind)).clicked();
                         ui.weak("VeeCut never changes your original file.");
                     }
                     Some(path) => {
                         ui.strong(filename(path));
                         match self.chosen() {
-                            None => ui.weak("Checking the recording..."),
+                            None => ui.weak(checking_source(self.new_kind)),
                             Some(Ok(recording)) => ui.label(format!(
                                 "Length {}",
                                 short_duration(recording.info.duration)
@@ -753,7 +821,7 @@ impl Studio {
             if inbox_kind(&path).is_some_and(|kind| accepts_recording(self.new_kind, kind)) {
                 self.new_source = Some(path);
             } else {
-                self.notice("This kind of video cannot use that recording.");
+                self.notice(wrong_file(self.new_kind));
             }
         }
     }
@@ -771,8 +839,8 @@ impl Studio {
             });
         } else if !self.chose_sample() {
             ui.horizontal_wrapped(|ui| {
-                ui.label("No video handy?");
-                if ui.button("Use the sample clip").clicked() {
+                ui.label(handy_label(self.new_kind));
+                if ui.button(SAMPLE_BUTTON).clicked() {
                     self.use_sample();
                 }
             });
@@ -790,6 +858,7 @@ impl Studio {
     /// Auto-edit and Edit by hand, with what keeps them from starting, the running edit's
     /// progress, or its failure right under the primary button.
     fn start_ui(&mut self, ui: &mut egui::Ui) {
+        self.show_capture_wait();
         let auto_blocked = self.blocked(true);
         // Disabled accent text on the accent fill is unreadable, so a blocked button is unfilled.
         let button = match auto_blocked {
@@ -806,16 +875,52 @@ impl Studio {
         {
             self.start_auto_edit();
         }
-        if let Some(job) = &self.auto {
+        if self.auto.is_some() {
+            let cancelling = self.auto.as_ref().is_some_and(Job::cancelling);
+            let fraction = self.auto.as_ref().map(|job| job.fraction).unwrap_or(0.0);
+            let latest = self
+                .auto
+                .as_ref()
+                .and_then(|job| job.lines.back().cloned())
+                .unwrap_or_else(|| "Starting".into());
+            let lines: Vec<String> = self
+                .auto
+                .as_ref()
+                .map(|job| job.lines.iter().cloned().collect())
+                .unwrap_or_default();
+            let elapsed = self
+                .auto
+                .as_ref()
+                .map(|job| job.started.elapsed().as_secs_f64())
+                .unwrap_or(0.0);
             ui.horizontal(|ui| {
-                ui.spinner();
+                if !cancelling {
+                    ui.spinner();
+                }
                 ui.label(format!(
-                    "Auto-editing, {} so far",
-                    short_duration(job.started.elapsed().as_secs_f64())
+                    "{}, {} so far",
+                    if cancelling {
+                        "Cancelling"
+                    } else {
+                        "Auto-editing"
+                    },
+                    short_duration(elapsed)
                 ));
             });
-            for line in &job.lines {
+            ui.add(
+                egui::ProgressBar::new(fraction)
+                    .show_percentage()
+                    .text(&latest),
+            );
+            for line in &lines {
                 ui.weak(line);
+            }
+            if ui
+                .add_enabled(!cancelling, egui::Button::new("Cancel"))
+                .clicked()
+                && let Some(job) = &self.auto
+            {
+                job.cancel();
             }
         } else {
             if let Some(error) = &self.auto_error {
@@ -824,11 +929,15 @@ impl Studio {
             match auto_blocked {
                 Some(reason) => {
                     ui.label(reason);
+                    if self.offer_narration() && ui.button("Use as narration").clicked() {
+                        self.new_kind = VideoKind::Explainer;
+                    }
                 }
                 None if self.auto_error.is_none() => {
-                    ui.weak(
-                        "Auto-edit opens a draft in the editor. Longer recordings take more time.",
-                    );
+                    ui.weak(format!(
+                        "Auto-edit opens a draft in the editor. A longer {} takes more time.",
+                        source_noun(self.new_kind)
+                    ));
                 }
                 None => {}
             }
@@ -838,13 +947,39 @@ impl Studio {
                 self.blocked(false).is_none(),
                 egui::Button::new("Edit by hand instead"),
             )
-            .on_hover_text("Opens the whole recording without automatic cuts or captions.")
+            .on_hover_text(format!(
+                "Opens the whole {} without automatic cuts or captions.",
+                source_noun(self.new_kind)
+            ))
             .clicked()
         {
             if let Err(error) = self.create_project() {
                 self.notice(format!("Could not start the edit: {error:#}"));
             }
         }
+    }
+
+    /// Capture hook only: paints the Auto-edit wait with a bar and Cancel.
+    fn show_capture_wait(&mut self) {
+        if self.auto.is_some()
+            || std::env::var_os("VEECUT_STUDIO_AUTO_WAIT").is_none()
+            || std::env::var_os("VEECUT_STUDIO_SHOTS").is_none()
+        {
+            return;
+        }
+        self.auto = Some(Job::shown_wait());
+    }
+
+    fn offer_narration(&self) -> bool {
+        let Some(Ok(recording)) = self.chosen() else {
+            return false;
+        };
+        narration_switch(
+            self.new_kind,
+            recording.info.has_audio,
+            recording.info.has_video,
+            self.blocked(true).is_some(),
+        )
     }
 
     /// What keeps an edit from starting, as the next thing to do. `auto` adds what only
@@ -867,16 +1002,10 @@ impl Studio {
             return Some("Install what is missing above, then restart VeeCut.");
         }
         let Some(source) = &self.new_source else {
-            return Some(if self.new_kind == VideoKind::Explainer {
-                "Choose your narration first."
-            } else if matches!(self.new_kind, VideoKind::Promo | VideoKind::MusicVideo) {
-                "Choose music or a video first."
-            } else {
-                "Choose a video first."
-            });
+            return Some(missing_source(self.new_kind));
         };
         if inbox_kind(source).is_some_and(|kind| !accepts_recording(self.new_kind, kind)) {
-            return Some("This kind of video cannot use this file. Choose another file or kind.");
+            return Some(wrong_file(self.new_kind));
         }
         if let Some(Err(_)) = self.chosen() {
             return Some("VeeCut cannot read this file. Choose another one.");
@@ -897,8 +1026,18 @@ impl Studio {
             return Some("Set up speech to text as shown above, or use Edit by hand instead.");
         }
         match self.chosen() {
-            Some(Ok(recording)) => recording_problem(self.new_kind, &recording.info),
-            _ => Some("Checking the recording..."),
+            Some(Ok(recording)) => {
+                if let Some(problem) = recording_problem(self.new_kind, &recording.info) {
+                    return Some(problem);
+                }
+                picture_gap(
+                    self.new_kind,
+                    recording.info.has_video,
+                    !self.new_broll.is_empty(),
+                    self.new_pictures.selected,
+                )
+            }
+            _ => Some(checking_source(self.new_kind)),
         }
     }
 
@@ -1059,7 +1198,7 @@ impl Studio {
 
     fn more_options(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label("Size");
+            ui.label("Shape");
             canvas_combo(ui, "new_canvas", &mut self.new_canvas);
             ui.label("Style");
             let chosen = self.new_skill.clone();
@@ -1151,14 +1290,12 @@ impl Studio {
                             let selected = self.new_source.as_ref() == Some(path);
                             let label = if selected {
                                 "Selected"
-                            } else if explainer {
-                                "Use as narration"
                             } else {
-                                "Use as recording"
+                                use_as_label(self.new_kind)
                             };
                             if ui
                                 .add_enabled(!selected, egui::Button::new(label))
-                                .on_disabled_hover_text("This is already your recording.")
+                                .on_disabled_hover_text(already_chosen(self.new_kind))
                                 .clicked()
                             {
                                 self.new_source = Some(path.clone());
@@ -1195,7 +1332,7 @@ impl Studio {
                 }
             });
         if !shown {
-            ui.weak("No recordings in the inbox for this kind of video.");
+            ui.weak(inbox_empty(self.new_kind));
         }
         if hidden_pictures > 0 {
             let noun = if hidden_pictures == 1 {
@@ -1330,7 +1467,11 @@ impl Studio {
                     }
                 }
                 if copied {
-                    self.post_status(StatusKind::Success, "Files are in the inbox.");
+                    let message = self.new_source.as_ref().map_or_else(
+                        || "Files are in the inbox.".to_string(),
+                        |path| format!("{} chosen. Press Auto-edit.", filename(path)),
+                    );
+                    self.post_status(StatusKind::Success, message);
                 }
             }
             Err(message) => self.notice(message),
@@ -1412,8 +1553,8 @@ impl Studio {
         let workspace = self.workspace.clone();
         self.auto_error = None;
         self.new_projects.clear();
-        self.auto = Some(Job::spawn(move |progress| {
-            recipes::edit(&workspace, &request, progress, &mut |quote| {
+        self.auto = Some(Job::spawn_until(move |progress| {
+            recipes::edit_until(&workspace, &request, progress, &mut |quote| {
                 approve_pictures(accepted, quote)
             })
         }));
@@ -1475,7 +1616,17 @@ impl Studio {
         let report = match result {
             Ok(report) => report,
             Err(error) => {
-                self.auto_error = Some(format!("Auto-edit failed: {error}"));
+                if error.contains(recipes::CANCELLED) {
+                    self.post_status(
+                        StatusKind::Status,
+                        format!(
+                            "Auto-edit cancelled. The {} is still chosen. Press Auto-edit to try again.",
+                            source_noun(self.new_kind)
+                        ),
+                    );
+                } else {
+                    self.auto_error = Some(format!("Auto-edit failed: {error}"));
+                }
                 return;
             }
         };
@@ -1598,8 +1749,142 @@ fn cuts_on_speech(kind: VideoKind) -> bool {
 
 /// Why the recipe for `kind` cannot use this recording, when it cannot.
 fn recording_problem(kind: VideoKind, info: &media::MediaInfo) -> Option<&'static str> {
-    (cuts_on_speech(kind) && !info.has_audio)
-        .then_some("This video has no sound. Choose another video, or use Edit by hand instead.")
+    if kind_needs_picture(kind) && !info.has_video {
+        return Some(NO_PICTURE);
+    }
+    if cuts_on_speech(kind) && !info.has_audio {
+        return Some(no_sound(kind));
+    }
+    None
+}
+
+const SAMPLE_BUTTON: &str = "Try the 28-second sample · no speech download";
+const NO_PICTURE: &str = "This file has sound but no picture. This kind needs a picture.";
+
+/// The one word for the file this kind starts from.
+fn source_noun(kind: VideoKind) -> &'static str {
+    match kind {
+        VideoKind::Explainer => "narration",
+        VideoKind::Promo | VideoKind::MusicVideo => "music",
+        _ => "recording",
+    }
+}
+
+fn drop_in(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => {
+            "Drop in narration. VeeCut cuts the pauses, adds captions and opens a draft you can change."
+        }
+        "music" => "Drop in music. VeeCut cuts to the beat and opens a draft you can change.",
+        _ => {
+            "Drop in a recording. VeeCut cuts the pauses, adds captions and opens a draft you can change."
+        }
+    }
+}
+
+fn drop_title(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => "Drop your narration here",
+        "music" => "Drop your music here",
+        _ => "Drop your recording here",
+    }
+}
+
+fn choose_label(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => "Choose narration...",
+        "music" => "Choose music...",
+        _ => "Choose a recording...",
+    }
+}
+
+fn missing_source(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => "Choose your narration first.",
+        "music" => "Choose your music first.",
+        _ => "Choose a recording first.",
+    }
+}
+
+fn checking_source(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => "Checking the narration...",
+        "music" => "Checking the music...",
+        _ => "Checking the recording...",
+    }
+}
+
+fn use_as_label(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => "Use as narration",
+        "music" => "Use as music",
+        _ => "Use as recording",
+    }
+}
+
+fn handy_label(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => "No narration handy?",
+        "music" => "No music handy?",
+        _ => "No recording handy?",
+    }
+}
+
+fn inbox_empty(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => "No narration in the inbox for this kind.",
+        "music" => "No music in the inbox for this kind.",
+        _ => "No recordings in the inbox for this kind.",
+    }
+}
+
+fn already_chosen(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => "This is already your narration.",
+        "music" => "This is already your music.",
+        _ => "This is already your recording.",
+    }
+}
+
+fn wrong_file(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => "This kind cannot use that narration.",
+        "music" => "This kind cannot use that music.",
+        _ => "This kind cannot use that recording.",
+    }
+}
+
+fn no_sound(kind: VideoKind) -> &'static str {
+    match source_noun(kind) {
+        "narration" => {
+            "This narration has no sound. Choose another narration, or use Edit by hand instead."
+        }
+        _ => "This recording has no sound. Choose another recording, or use Edit by hand instead.",
+    }
+}
+
+fn kind_needs_picture(kind: VideoKind) -> bool {
+    !matches!(
+        kind,
+        VideoKind::Explainer | VideoKind::Promo | VideoKind::Vlog | VideoKind::MusicVideo
+    )
+}
+
+fn picture_gap(
+    kind: VideoKind,
+    has_video: bool,
+    extra_visuals: bool,
+    making_pictures: bool,
+) -> Option<&'static str> {
+    if has_video || extra_visuals || making_pictures {
+        return None;
+    }
+    matches!(kind, VideoKind::Vlog | VideoKind::MusicVideo)
+        .then_some("This file has no picture. Add footage, or use it as narration.")
+}
+
+fn narration_switch(kind: VideoKind, has_audio: bool, has_video: bool, blocked: bool) -> bool {
+    blocked && kind != VideoKind::Explainer && has_audio && !has_video
 }
 
 /// The kind a style offers to switch to: its first suited kind, unless it suits the chosen one.
@@ -1822,6 +2107,9 @@ mod tests {
                 lines: VecDeque::new(),
                 started: Instant::now(),
                 result: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+                fraction: 0.0,
+                _hold: None,
             },
         ));
         setup.selected = true;
@@ -1951,6 +2239,80 @@ mod tests {
             );
             assert_eq!(recording_problem(kind, &voiced), None, "{kind}");
         }
+    }
+
+    #[test]
+    fn a_sound_only_file_is_refused_before_auto_edit_when_a_picture_is_required() {
+        let sound_only = media::MediaInfo {
+            kind: AssetKind::Audio,
+            duration: 12.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_video: false,
+            has_audio: true,
+            audio_channels: 1,
+            audio_rate: 48_000,
+        };
+        for kind in [
+            VideoKind::TalkingHeadShort,
+            VideoKind::TalkingHeadLong,
+            VideoKind::Tutorial,
+            VideoKind::Podcast,
+            VideoKind::Clips,
+            VideoKind::Documentary,
+        ] {
+            assert!(recording_problem(kind, &sound_only).is_some(), "{kind}");
+            assert!(narration_switch(kind, true, false, true), "{kind}");
+        }
+        assert_eq!(recording_problem(VideoKind::Explainer, &sound_only), None);
+        assert!(!narration_switch(VideoKind::Explainer, true, false, false));
+        assert_eq!(recording_problem(VideoKind::Promo, &sound_only), None);
+        assert!(picture_gap(VideoKind::MusicVideo, false, false, false).is_some());
+        assert!(picture_gap(VideoKind::Vlog, false, false, false).is_some());
+        assert!(picture_gap(VideoKind::MusicVideo, false, true, false).is_none());
+        assert!(picture_gap(VideoKind::Promo, false, false, false).is_none());
+    }
+
+    #[test]
+    fn each_kind_uses_one_noun_for_its_source() {
+        for &kind in VideoKind::ALL {
+            let noun = source_noun(kind);
+            let lines = [
+                drop_in(kind),
+                drop_title(kind),
+                choose_label(kind),
+                missing_source(kind),
+                checking_source(kind),
+                use_as_label(kind),
+                handy_label(kind),
+                inbox_empty(kind),
+                already_chosen(kind),
+                wrong_file(kind),
+            ];
+            for line in lines {
+                let lower = line.to_ascii_lowercase();
+                assert!(lower.contains(noun), "{kind} missing {noun} in {line}");
+                for other in ["narration", "music", "recording", "video"] {
+                    if other != noun {
+                        assert!(!lower.contains(other), "{kind} mixes {other} into {line}");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            SAMPLE_BUTTON,
+            "Try the 28-second sample · no speech download"
+        );
+    }
+
+    #[test]
+    fn progress_percent_comes_from_the_latest_line() {
+        assert_eq!(line_fraction("Model download 40%"), Some(0.4));
+        assert_eq!(line_fraction("Transcribing: 100%"), Some(1.0));
+        assert_eq!(line_fraction("video 0%"), Some(0.0));
+        assert_eq!(line_fraction("Transcribing clip.mp4"), None);
+        assert_eq!(line_fraction("Model download 140%"), None);
     }
 
     #[test]

@@ -72,6 +72,10 @@ pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
         native,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
+            let text_size = veecut_engine::config::Config::load()
+                .map(|config| config.studio.text_size)
+                .unwrap_or_default();
+            cc.egui_ctx.set_zoom_factor(text_size.zoom());
             Ok(Box::new(app))
         }),
     )

@@ -382,6 +382,27 @@ impl Studio {
         {
             self.export.set_path(&path);
         }
+        if let Some(doc) = &self.document {
+            let failed = self
+                .notes
+                .rows
+                .iter()
+                .filter(|note| note.state == crate::notes::State::Failed)
+                .count();
+            let lines = export_checks(
+                doc.project.duration(),
+                inspector::pending_reviews(&doc.project).count(),
+                failed,
+            );
+            ui.add_space(6.0);
+            for (line, warn) in lines {
+                if warn {
+                    ui.colored_label(theme::WARN, line);
+                } else {
+                    ui.label(line);
+                }
+            }
+        }
         for (asset, source) in blockers {
             ui.colored_label(
                 theme::WARN,
@@ -394,6 +415,15 @@ impl Studio {
                         .unwrap_or("Rights need review")
                 ),
             );
+            // The evidence for the decision sits next to the button that makes it.
+            ui.horizontal_wrapped(|ui| {
+                if !source.url.is_empty() {
+                    ui.hyperlink_to("Open the source page", &source.url);
+                }
+                if !source.license.is_empty() {
+                    ui.small(format!("Licence: {}", source.license));
+                }
+            });
             if ui.button("Approve rights for this footage").clicked() {
                 self.apply(vec![documentary::source_set(
                     asset,
@@ -645,9 +675,42 @@ pub(super) fn reveal(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// What the export form says before Export: the length, review notes still open and agent notes
+/// that failed (their changes are not in the video). `true` marks a warning.
+fn export_checks(duration: f64, reviews: usize, failed_notes: usize) -> Vec<(String, bool)> {
+    let mut lines = vec![(format!("Length: {}", short_duration(duration)), false)];
+    if reviews > 0 {
+        let notes = if reviews == 1 { "note is" } else { "notes are" };
+        lines.push((
+            format!("{reviews} review {notes} still open. See the Inspector before you export."),
+            true,
+        ));
+    }
+    if failed_notes > 0 {
+        let notes = if failed_notes == 1 { "note" } else { "notes" };
+        lines.push((
+            format!("{failed_notes} agent {notes} failed; those changes are not in this video."),
+            true,
+        ));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_names_the_length_and_what_is_still_open() {
+        assert_eq!(
+            export_checks(17.6, 0, 0),
+            vec![("Length: 0:18".to_string(), false)]
+        );
+        let lines = export_checks(65.0, 1, 2);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].1 && lines[1].0.starts_with("1 review note is still open"));
+        assert!(lines[2].1 && lines[2].0.starts_with("2 agent notes failed"));
+    }
 
     #[test]
     fn a_finished_export_stays_until_the_next_export_or_another_project() {

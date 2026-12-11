@@ -144,6 +144,7 @@ impl Studio {
                     let mut canvas = doc.project.canvas.clone();
                     let can_undo = !doc.undo.is_empty();
                     let can_redo = !doc.redo.is_empty();
+                    ui.label("Shape");
                     if canvas_combo(ui, "top_canvas", &mut canvas) {
                         self.apply(vec![Op::Set {
                             path: "/canvas".into(),
@@ -271,12 +272,46 @@ impl Studio {
                             self.right_tab = RightTab::Guide;
                         }
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.text_size_choice(ui);
+                    });
                 });
             });
         if show_export {
             self.open_export();
         }
         self.error_banner(ui);
+    }
+
+    /// Small, Medium or Large text, applied at once and saved in `[studio] text_size`.
+    fn text_size_choice(&mut self, ui: &mut egui::Ui) {
+        use veecut_engine::config::{Config, TextSize};
+        let current = TextSize::ALL
+            .into_iter()
+            .min_by(|a, b| {
+                (a.zoom() - ui.ctx().zoom_factor())
+                    .abs()
+                    .total_cmp(&(b.zoom() - ui.ctx().zoom_factor()).abs())
+            })
+            .unwrap_or_default();
+        let mut chosen = current;
+        egui::ComboBox::from_id_salt("text_size")
+            .selected_text(format!("Text size: {}", current.label()))
+            .show_ui(ui, |ui| {
+                for size in TextSize::ALL {
+                    ui.selectable_value(&mut chosen, size, size.label());
+                }
+            });
+        if chosen != current {
+            ui.ctx().set_zoom_factor(chosen.zoom());
+            let saved = Config::load().and_then(|mut config| {
+                config.studio.text_size = chosen;
+                config.save()
+            });
+            if let Err(error) = saved {
+                self.notice(format!("Could not save the text size: {error:#}"));
+            }
+        }
     }
 
     /// The oldest error, wrapped in full above the status bar, with Copy and Dismiss.

@@ -504,6 +504,7 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // Config::agent_selection(kind) resolves per-agent defaults; set_agent_selection(kind, selection) changes the saved choice.
 // [agent] fallback = ["codex", "opencode"]; Config.agent.fallback_for(first) is the chain: known names in order, without `first`, no repeats.
 // [studio] guide = false hides Studio's guide (Config.studio.guide, default true).
+// [studio] text_size = "small" | "medium" | "large" (TextSize::zoom: 1.0, 1.15, 1.3); the status bar's Text size choice saves it.
 pub fn load_dotenv(root: &Path); // provider-key allowlist only; inherited values win; other keys warn by name
 // agent/
 pub enum AgentKind { OpenCode, Claude, Codex, Antigravity, Gemini, OhMyPi, Acp }
@@ -1165,7 +1166,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   function, `resolve`, decides what a drop does from the screen and the zone under the pointer
   (whole window, timeline, picture, left panel), and both the hover layer and the drop use it.
   The hover layer dims the window, outlines the zone and names the result; on the timeline it
-  shows the time the clip will start at, which on the main track is the next cut. On the
+  names the file, the receiving track and the time the clip will start at (on the main track the
+  next cut), adds "later clips move" when the insert pushes main-track clips along, and draws the
+  insertion line on the receiving row only (across all rows when the engine picks the track). On the
   welcome screen media goes to the inbox and the first usable recording is chosen. In the
   editor one media file is imported and placed, as one undo step; several go to Files; a
   project folder opens; a skill opens the Styles and skills window with the add job running;
@@ -1178,7 +1181,10 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   worker runs `qa::check` on the file and the dialog shows what it found. The result, with Open
   video and Show in folder, stays until the next export or another project; "Video exported.
   Show" in the status bar reopens it. When the export shape differs from the project's, the
-  dialog shows a frame in that shape.
+  dialog shows a frame in that shape. Above Export it lists the length, review notes still open
+  and agent notes that failed, and a flagged footage row links to its source page and licence.
+- **Text size.** Small, Medium or Large in the status bar sets egui's zoom factor at once and
+  saves `[studio] text_size`; controls at rest have a 3.4:1 outline (`theme::FIELD_LINE`).
 - **Startup** loads the skills catalog independently of agent checks, so the welcome screen,
   editor and styles do not wait for agent sign-in probes. Readiness rows say checking until
   their results arrive. The catalog refresh runs in the background and stays silent when it

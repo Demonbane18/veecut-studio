@@ -63,7 +63,7 @@ pub(crate) enum Zone {
 }
 
 /// The track under the pointer on the timeline, and where a clip dropped there will start.
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, PartialEq)]
 struct Spot {
     track: usize,
     kind: TrackKind,
@@ -71,11 +71,18 @@ struct Spot {
     at: f64,
     /// On the main track, where a video goes when this track cannot take it.
     main_at: f64,
+    /// The names the hover shows: this row and the main track.
+    row: String,
+    main: String,
+    /// Whether inserting at `at` on this row, or at `main_at` on the main track, pushes the clips
+    /// after it along (only the main track does, and not at its end).
+    row_moves: bool,
+    main_moves: bool,
 }
 
 /// Where files hover. Worked out on each hover frame and kept, so the drop goes where the last
 /// frame said.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Target {
     zone: Zone,
     spot: Option<Spot>,
@@ -94,12 +101,19 @@ enum Screen {
 }
 
 /// Where an imported file goes on the timeline.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Place {
     /// At the playhead, on the track the engine picks.
     Playhead,
-    /// At `at` seconds on track `track`, or on the engine's pick when the file does not go there.
-    At { track: Option<usize>, at: f64 },
+    /// At `at` seconds on track `track`, or on the engine's pick when `track` is none. `name` is
+    /// the receiving track when it is known before the drop, and `moves` says whether the clips
+    /// after it move along.
+    At {
+        track: Option<usize>,
+        at: f64,
+        name: Option<String>,
+        moves: bool,
+    },
 }
 
 type Files = Vec<(PathBuf, Kind)>;
@@ -169,17 +183,32 @@ fn resolve(files: Files, screen: Screen, target: Target) -> Plan {
                     // Pictures and videos go on the track under the pointer when a Files card
                     // could go there too. Otherwise the engine picks: the main track for a
                     // video, at its next cut, and its own track for a picture or for music.
-                    let (track, at) = match files[0].1 {
-                        Kind::Video if takes(spot.kind, AssetKind::Video) => {
-                            (Some(spot.track), spot.at)
-                        }
-                        Kind::Video => (None, spot.main_at),
-                        Kind::Picture if takes(spot.kind, AssetKind::Image) => {
-                            (Some(spot.track), spot.at)
-                        }
-                        _ => (None, spot.at),
-                    };
-                    Place::At { track, at }
+                    match files[0].1 {
+                        Kind::Video if takes(spot.kind, AssetKind::Video) => Place::At {
+                            track: Some(spot.track),
+                            at: spot.at,
+                            name: Some(spot.row),
+                            moves: spot.row_moves,
+                        },
+                        Kind::Video => Place::At {
+                            track: None,
+                            at: spot.main_at,
+                            name: Some(spot.main),
+                            moves: spot.main_moves,
+                        },
+                        Kind::Picture if takes(spot.kind, AssetKind::Image) => Place::At {
+                            track: Some(spot.track),
+                            at: spot.at,
+                            name: Some(spot.row),
+                            moves: spot.row_moves,
+                        },
+                        _ => Place::At {
+                            track: None,
+                            at: spot.at,
+                            name: None,
+                            moves: false,
+                        },
+                    }
                 })),
             };
             Plan::Import {
@@ -211,18 +240,31 @@ impl Plan {
                 place,
                 skipped,
             } => match (files.as_slice(), place) {
-                ([(_, kind)], Some(place)) => {
-                    let what = match kind {
-                        Kind::Audio => "Drop to add as music",
-                        Kind::Picture => "Drop to add this picture",
-                        _ => "Drop to add",
-                    };
-                    match place {
-                        Place::At { at, .. } => format!("{what} at {}", short_duration(*at)),
-                        Place::Playhead if *kind == Kind::Video => {
-                            "Drop to add at the playhead".into()
+                ([(path, kind)], Some(place)) => {
+                    let file = filename(path);
+                    match (place, kind) {
+                        (
+                            Place::At {
+                                at,
+                                name: Some(name),
+                                moves,
+                                ..
+                            },
+                            _,
+                        ) => format!(
+                            "Insert {file} on {name} at {}{}",
+                            short_duration(*at),
+                            if *moves { " · later clips move" } else { "" }
+                        ),
+                        (Place::At { at, .. }, Kind::Audio) => {
+                            format!("Add {file} as music at {}", short_duration(*at))
                         }
-                        Place::Playhead => what.into(),
+                        (Place::At { at, .. }, _) => {
+                            format!("Add {file} as a picture at {}", short_duration(*at))
+                        }
+                        (Place::Playhead, Kind::Audio) => format!("Add {file} as music"),
+                        (Place::Playhead, Kind::Picture) => format!("Add {file} as a picture"),
+                        (Place::Playhead, _) => format!("Add {file} at the playhead"),
                     }
                 }
                 ([_], None) if skipped.is_empty() => "Drop to add to Files".into(),
@@ -370,8 +412,8 @@ impl Studio {
         // as egui-winit passes the drag position.
         let since = *self.drops.since.get_or_insert(now);
         let target = self.target(pointer.filter(|_| last_move >= since));
-        let plan = self.plan(&hovered, target);
-        self.paint_drop(ctx, &plan, target);
+        let plan = self.plan(&hovered, target.clone());
+        self.paint_drop(ctx, &plan, &target);
         self.drops.target = Some(target);
     }
 
@@ -479,11 +521,23 @@ impl Studio {
             Zone::Timeline => self.timeline.spot(&doc.project, pos),
             _ => None,
         }
-        .map(|(track, at)| Spot {
-            track,
-            kind: doc.project.tracks[track].kind,
-            at,
-            main_at: landing(doc.project.main(), at),
+        .map(|(track, at)| {
+            let project = &doc.project;
+            let main = project.main();
+            let main_at = landing(main, at);
+            // Inserting before the main track's end pushes what follows; other tracks overlap.
+            let pushes = |time: f64| time < main.items.last().map_or(0.0, |item| item.end()) - 1e-6;
+            let kind = project.tracks[track].kind;
+            Spot {
+                track,
+                kind,
+                at,
+                main_at,
+                row: project.tracks[track].name.clone(),
+                main: main.name.clone(),
+                row_moves: kind == TrackKind::Main && pushes(at),
+                main_moves: pushes(main_at),
+            }
         });
         Target { zone, spot }
     }
@@ -512,7 +566,7 @@ impl Studio {
 
     /// Dims the window, outlines the zone that takes the drop and names the result, on egui's
     /// foreground layer so no panel has to make room.
-    fn paint_drop(&self, ctx: &egui::Context, plan: &Plan, target: Target) {
+    fn paint_drop(&self, ctx: &egui::Context, plan: &Plan, target: &Target) {
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::new("file_drop"),
@@ -530,20 +584,35 @@ impl Studio {
             );
             middle = rect.center();
         }
-        // As for a Files card dragged onto a track, a line marks where the file will start.
+        // As for a Files card dragged onto a track, a line marks where the file will start: on
+        // the receiving row when it is known, else across every row.
         if let (
             Plan::Import {
-                place: Some(Place::At { at, .. }),
+                place: Some(Place::At {
+                    at, track, name, ..
+                }),
                 ..
             },
             Some(rows),
-        ) = (plan, self.timeline.tracks())
+            Some(doc),
+        ) = (plan, self.timeline.tracks(), &self.document)
             && let Some(x) = self
                 .timeline
                 .x_at(*at)
                 .filter(|x| rows.x_range().contains(*x))
         {
-            painter.vline(x, rows.y_range(), egui::Stroke::new(2.0, theme::ACCENT));
+            let receiving = track.or_else(|| {
+                name.as_ref().and_then(|_| {
+                    doc.project
+                        .tracks
+                        .iter()
+                        .position(|t| t.kind == TrackKind::Main)
+                })
+            });
+            let span = receiving
+                .and_then(|index| self.timeline.row_span(&doc.project, index))
+                .unwrap_or(rows.y_range());
+            painter.vline(x, span, egui::Stroke::new(2.0, theme::ACCENT));
         }
         let (text, warn) = plan.hover();
         let galley = painter.layout_no_wrap(
@@ -584,7 +653,7 @@ impl Studio {
         let Some(doc) = &self.document else { return };
         let place = place.map(|place| match place {
             Place::Playhead => (None, self.playhead),
-            Place::At { track, at } => (
+            Place::At { track, at, .. } => (
                 track
                     .and_then(|index| doc.project.tracks.get(index))
                     .map(|track| track.id.clone()),
@@ -856,6 +925,10 @@ mod tests {
                 kind,
                 at: 12.4,
                 main_at: 15.0,
+                row: "B-roll".into(),
+                main: "Main".into(),
+                row_moves: false,
+                main_moves: true,
             }),
         };
         let import = |files, place, skipped| Plan::Import {
@@ -901,28 +974,45 @@ mod tests {
         // could go there, otherwise where the engine puts it. Music always goes on the engine's
         // pick.
         let plan = resolve(video(), Screen::Editor, timeline(1, TrackKind::Overlay));
-        let at = |track| Some(Place::At { track, at: 12.4 });
-        assert_eq!(plan, import(video(), at(Some(1)), vec![]));
-        assert!(plan.hover().0.ends_with("0:12"), "{plan:?}");
+        let on_row = Some(Place::At {
+            track: Some(1),
+            at: 12.4,
+            name: Some("B-roll".into()),
+            moves: false,
+        });
+        assert_eq!(plan, import(video(), on_row, vec![]));
+        assert_eq!(plan.hover().0, "Insert take.mp4 on B-roll at 0:12");
         assert_eq!(plan.border(Zone::Timeline), Some(Zone::Timeline));
         // A video over a row that cannot take it goes on the main track, at its next cut.
         let plan = resolve(video(), Screen::Editor, timeline(2, TrackKind::Text));
         let on_main = Some(Place::At {
             track: None,
             at: 15.0,
+            name: Some("Main".into()),
+            moves: true,
         });
         assert_eq!(plan, import(video(), on_main, vec![]));
-        assert!(plan.hover().0.ends_with("0:15"), "{plan:?}");
+        assert_eq!(
+            plan.hover().0,
+            "Insert take.mp4 on Main at 0:15 · later clips move"
+        );
+        let engine_pick = Some(Place::At {
+            track: None,
+            at: 12.4,
+            name: None,
+            moves: false,
+        });
         let picture = vec![file("photo.png", Kind::Picture)];
         let plan = resolve(
             picture.clone(),
             Screen::Editor,
             timeline(4, TrackKind::Audio),
         );
-        assert_eq!(plan, import(picture, at(None), vec![]));
+        assert_eq!(plan, import(picture, engine_pick.clone(), vec![]));
+        assert_eq!(plan.hover().0, "Add photo.png as a picture at 0:12");
         let plan = resolve(audio.clone(), Screen::Editor, timeline(4, TrackKind::Audio));
-        assert_eq!(plan, import(audio.clone(), at(None), vec![]));
-        assert!(plan.hover().0.contains("music"), "{plan:?}");
+        assert_eq!(plan, import(audio.clone(), engine_pick, vec![]));
+        assert_eq!(plan.hover().0, "Add voice.wav as music at 0:12");
         // Without a track under the pointer the timeline acts like the picture.
         let plan = resolve(audio.clone(), Screen::Editor, on(Zone::Timeline));
         assert_eq!(plan, import(audio, Some(Place::Playhead), vec![]));
@@ -974,5 +1064,25 @@ mod tests {
         );
         assert_eq!(plan, Plan::Refuse(vec![project, skill]));
         assert!(plan.hover().1);
+    }
+
+    #[test]
+    fn a_drop_at_the_end_of_the_main_track_says_nothing_moves() {
+        let video = vec![(PathBuf::from("/in/clip.mp4"), Kind::Video)];
+        let at_end = Target {
+            zone: Zone::Timeline,
+            spot: Some(Spot {
+                track: 0,
+                kind: TrackKind::Main,
+                at: 17.6,
+                main_at: 17.6,
+                row: "Main".into(),
+                main: "Main".into(),
+                row_moves: false,
+                main_moves: false,
+            }),
+        };
+        let plan = resolve(video, Screen::Editor, at_end);
+        assert_eq!(plan.hover().0, "Insert clip.mp4 on Main at 0:18");
     }
 }

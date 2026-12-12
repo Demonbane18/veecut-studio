@@ -36,6 +36,7 @@ use crate::workspace::Workspace;
 
 mod expand;
 mod manifest;
+mod mix;
 mod sound;
 
 pub use expand::{
@@ -48,6 +49,7 @@ pub use manifest::{
     CAPS, CaptionPatch, ClipLook, LOOK_FILE, LookPack, Manifest, OverlayLook, SoundLook,
     TransitionLook, load, manifest,
 };
+pub use mix::MixCapture;
 pub use sound::{Refs as SoundRefs, SoundCue};
 
 use sound::sound_ops;
@@ -216,7 +218,12 @@ fn plan(
     };
     let skill_dir = std::path::absolute(skill_dir)
         .with_context(|| format!("resolving {}", skill_dir.display()))?;
-    let selected = |section| only.is_none_or(|only| only == section);
+    // A saved mix is one batch, not a full replacement followed by several partial applies.
+    let scope = pack.parts_only.then(|| pack.sections());
+    let selected = |section| {
+        only.is_none_or(|only| only == section)
+            && scope.as_ref().is_none_or(|parts| parts.contains(&section))
+    };
     let mut ops = Vec::new();
     let mut clean = project.clone();
     for (index, track) in clean.tracks.iter_mut().enumerate() {
@@ -225,7 +232,8 @@ fn plan(
             let Some(section) = generated_section(project, item) else {
                 return true;
             };
-            !(selected(section) || (only == Some("sfx") && item.id.starts_with("look-cue-")))
+            !(selected(section)
+                || (!pack.parts_only && only == Some("sfx") && item.id.starts_with("look-cue-")))
         });
         if track.items.len() != before {
             ops.push(set(&format!("/tracks/{index}/items"), &track.items)?);
@@ -260,7 +268,7 @@ fn plan(
             touched.push(section);
         }
     }
-    if only.is_none() || matches!(only, Some("captions" | "text" | "overlays")) {
+    if selected("captions") || selected("text") || selected("overlays") {
         ops.extend(font_op(&clean, &skill_dir, pack)?);
     }
     let input = if selected("overlays") {
@@ -348,7 +356,7 @@ fn plan(
             ops.push(set("/style_parts", &parts)?);
         }
     }
-    if matches!(target, Target::Whole) {
+    if matches!(target, Target::Whole) && !pack.parts_only {
         let name = skill_dir
             .file_name()
             .context("style needs a named folder")?;
@@ -543,6 +551,12 @@ pub fn apply(
 /// sound refs (those files may not live in a skill folder). Motion is the nearest Hold / Push /
 /// Glide, taken from the first visual clip.
 pub fn capture(project: &Project) -> LookPack {
+    let mut pack = capture_visual(project, Path::new(""), false);
+    pack.declare_capabilities();
+    pack
+}
+
+fn capture_visual(project: &Project, dir: &Path, parts_only: bool) -> LookPack {
     let mut text = BTreeMap::new();
     for track in &project.tracks {
         for item in &track.items {
@@ -557,11 +571,15 @@ pub fn capture(project: &Project) -> LookPack {
     let visual = project.tracks.iter().find_map(|track| {
         track.items.iter().find_map(|item| {
             let clip = item.clip()?;
-            takes_clip_look(project, Path::new(""), track, clip).then_some(clip)
+            takes_clip_look(project, dir, track, clip).then_some(clip)
         })
     });
-    let mut pack = LookPack {
+    let duration = project.duration();
+    // Mixes can explicitly include fixed overlay words, never expanded transcript triggers.
+    let overlay_prefix = if parts_only { "look-overlay-" } else { "look-" };
+    LookPack {
         schema: 2,
+        parts_only,
         kinds: Vec::new(),
         aspect: None,
         captions: Some(caption_patch(&project.captions)),
@@ -576,13 +594,13 @@ pub fn capture(project: &Project) -> LookPack {
                 let ItemBody::Text(body) = &item.body else {
                     return None;
                 };
-                item.id.starts_with("look-").then(|| OverlayLook {
+                item.id.starts_with(overlay_prefix).then(|| OverlayLook {
                     preset: body.preset,
                     text: body.text.clone(),
                     position: body.position,
                     style: body.style.clone(),
                     start: item.start,
-                    end: (item.end() < project.duration() - 0.001).then_some(item.end()),
+                    end: (item.end() < duration - 0.001).then_some(item.end()),
                     anim_in: Some(body.anim_in),
                     anim_out: Some(body.anim_out),
                 })
@@ -595,12 +613,8 @@ pub fn capture(project: &Project) -> LookPack {
             still_motions: Vec::new(),
         }),
         transitions: capture_transition(project),
-        sound: None,
-        fonts: Vec::new(),
         ..LookPack::default()
-    };
-    pack.declare_capabilities();
-    pack
+    }
 }
 
 fn caption_patch(style: &crate::project::CaptionStyle) -> CaptionPatch {
@@ -1086,6 +1100,114 @@ look = "mono"
                 .as_ref()
                 .map(|g| g.look),
             Some(TreatLook::Mono)
+        );
+    }
+
+    #[test]
+    fn saved_mix_applies_only_selected_parts_and_never_embeds_story_or_trigger_words() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let ws = Workspace::init(dir).unwrap();
+        let mut source = synthetic_speech();
+        source.captions.size = 0.097;
+        source.tracks[2].items.push(hook("story", Some("Anton")));
+        source.tracks[2].items.push(hook("look-layer-1", None));
+        let mut fixed = hook("look-overlay-1", None);
+        if let ItemBody::Text(text) = &mut fixed.body {
+            text.text = "Score".into();
+        }
+        source.tracks[2].items.push(fixed);
+        source.normalize();
+        let capture = || MixCapture::new(&ws, &source, dir);
+        let overlays = capture().select(&["overlays".into()]).unwrap();
+        assert_eq!(overlays.overlays.len(), 1);
+        assert_eq!(overlays.overlays[0].text, "Score");
+        assert!(!toml::to_string(&overlays).unwrap().contains("Hello"));
+        let pack = capture()
+            .select(&["captions".into(), "look".into()])
+            .unwrap();
+        let dest = crate::skills::new_skill(&ws, "news", "News mix", Some(pack)).unwrap();
+        let saved = load(&dest).unwrap();
+        assert_eq!(saved.sections(), ["look", "captions"]);
+        assert_eq!(saved.pack.as_ref().unwrap().requires, ["parts_only"]);
+        let text = std::fs::read_to_string(dest.join(LOOK_FILE)).unwrap();
+        for private in ["Score", "Hello", "Moon", "pic-a.bin", "Anton"] {
+            assert!(!text.contains(private), "{private} leaked into the mix");
+        }
+        let mut target = synthetic_speech();
+        let graphite = ws.skill_dirs()[0].join("veecut-graphite");
+        apply(&ws, &mut target, dir, &graphite).unwrap();
+        let before = target.clone();
+        let preview = thumbnail_project(&ws, &target, dir, &dest, &saved).unwrap();
+        apply(&ws, &mut target, dir, &dest).unwrap();
+        assert_eq!(target.captions, source.captions);
+        assert_eq!(preview.captions, target.captions);
+        assert_eq!(target.style, before.style);
+        assert_eq!(target.tracks, before.tracks);
+        assert_eq!(preview.tracks, before.tracks);
+        assert_eq!(target.style_parts["captions"].id, "local/news");
+        assert_eq!(
+            target.style_parts["overlays"],
+            before.style_parts["overlays"]
+        );
+        assert!(generated(&target).any(|i| i.id.starts_with("look-layer-")));
+    }
+
+    #[test]
+    fn mix_captures_verified_kit_rules_but_refuses_changed_missing_or_file_based_audio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let ws = Workspace::init(dir).unwrap();
+        let mut project = synthetic_speech();
+        let kit = sfx::kit(&ws).unwrap();
+        let bed = kit
+            .iter()
+            .find(|s| s.sound == sfx::Sound::Chiptune)
+            .unwrap();
+        let mut music = asset("bed", AssetKind::Audio, AssetRole::Music);
+        music.path = bed.path.clone();
+        music.duration = bed.duration;
+        project.assets.push(music);
+        let pack_dir = ws.skill_dirs()[0].join("veecut-arcade");
+        let ops = section_plan(&ws, &project, dir, &pack_dir, "music").unwrap();
+        ops::apply_all(&mut project, &ops).unwrap();
+        let pick = || MixCapture::new(&ws, &project, dir).select(&["music".into()]);
+        let pack = pick().unwrap();
+        assert_eq!(pack.sections(), ["music"]);
+        let sound = pack.sound.as_ref().unwrap();
+        assert_eq!(sound.music.as_deref(), Some("kit:chiptune"));
+        assert_eq!(sound.music_db, Some(-20.0));
+        let own = crate::skills::new_skill(&ws, "loop-only", "Loop", Some(pack)).unwrap();
+        std::fs::write(pack_dir.join("SKILL.md"), "changed").unwrap();
+        assert!(pick().unwrap_err().to_string().contains("Pack changed"));
+        std::fs::rename(&pack_dir, dir.join("set-aside")).unwrap();
+        assert!(pick().unwrap_err().to_string().contains("Not installed"));
+        assert_eq!(
+            load(&own).unwrap().sound.unwrap().music.as_deref(),
+            Some("kit:chiptune")
+        );
+        assert!(
+            MixCapture::new(&ws, &project, dir)
+                .select(&["captions".into()])
+                .is_ok()
+        );
+
+        let external = ws.skill_dirs()[0].join("local-audio");
+        write_pack(&external, "schema = 2\n[sound]\nmusic = 'personal.wav'\n");
+        std::fs::write(external.join("SKILL.md"), "local").unwrap();
+        std::fs::copy(&bed.path, external.join("personal.wav")).unwrap();
+        let mut external_bed = asset("external", AssetKind::Audio, AssetRole::Music);
+        external_bed.path = external.join("personal.wav");
+        project.assets.push(external_bed);
+        let ops = section_plan(&ws, &project, dir, &external, "music").unwrap();
+        ops::apply_all(&mut project, &ops).unwrap();
+        let capture = MixCapture::new(&ws, &project, dir);
+        assert!(
+            capture
+                .select(&["music".into()])
+                .unwrap_err()
+                .to_string()
+                .contains("sound files")
         );
     }
 
@@ -1980,6 +2102,7 @@ text = "HP"
         let tmp = tempfile::tempdir().unwrap();
         let mut text = String::from(
             r##"schema = 2
+parts_only = true
 [pack]
 name = "Every capability"
 [slots.pictures]

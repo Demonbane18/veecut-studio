@@ -69,7 +69,7 @@ pub struct CheckReport {
     pub compatibility_error: Option<String>,
 }
 
-pub(super) fn validate_name(name: &str) -> Result<()> {
+pub fn validate_name(name: &str) -> Result<()> {
     if built_in(name) || safe_name(name).as_deref() != Some(name) {
         bail!(
             "{name:?} is unsafe or reserved; use letters, digits, dots, underscores and hyphens without leading dots or hyphens"
@@ -992,10 +992,19 @@ pub fn new_skill(
         bail!("skill {name:?} already exists");
     }
     let staging = tempfile::tempdir()?;
+    let instructions = if let Some(pack) = look.as_ref().filter(|p| p.parts_only) {
+        format!(
+            "Use this mix for {}. Check it with `veecut skills check {name}`. Apply it with `veecut skills apply {name} -p PROJECT` or the `skills_apply` tool. It leaves the other style parts alone. Check representative frames before exporting.",
+            pack.sections().join(", ")
+        )
+    } else {
+        "Describe when to use this skill, then write the editing steps an agent should follow."
+            .to_owned()
+    };
     fs::write(
         staging.path().join("SKILL.md"),
         format!(
-            "---\nname: {name}\ndescription: {}\n---\n\n# {name}\n\nDescribe when to use this skill, then write the editing steps an agent should follow.\n\nUse veecut.toml for the native look. Keep scripts as reference only: VeeCut never runs them.\n",
+            "---\nname: {name}\ndescription: {}\n---\n\n# {name}\n\n{instructions}\n\nUse veecut.toml for the native look. Keep scripts as reference only: VeeCut never runs them.\n",
             serde_json::to_string(description)?
         ),
     )?;

@@ -27,7 +27,7 @@ mod add;
 pub(crate) use add::applied_source;
 pub use add::{
     CheckReport, InstalledSkill, Origin, PartState, add, check, installed_skills, new_skill,
-    part_states,
+    part_states, validate_name,
 };
 
 /// The awesome list the catalog comes from.

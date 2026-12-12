@@ -257,8 +257,16 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_new",
-                description: "Create your own skill in this workspace: SKILL.md plus a veecut.toml look, blank or saved from the project's current look (from_project).",
-                schema: input_schema::<SkillsNewArgs>(),
+                description: "Make a local skill. Set from_project to save a look. With only, save a mix of the listed parts; applying it leaves the others alone. Overlays include their fixed text. No media files are copied.",
+                schema: {
+                    let mut schema = input_schema::<SkillsNewArgs>();
+                    schema["properties"]["only"] = json!({
+                        "type":"array", "minItems":1, "uniqueItems":true,
+                        "description":"Parts to save. Requires from_project: true. Music and sfx use verified built-in kit rules only.",
+                        "items":{"type":"string", "enum":veecut_engine::look::SECTION_NAMES}
+                    });
+                    schema
+                },
             },
             Tool {
                 name: "verify_words",
@@ -638,14 +646,21 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         "skills_apply" => {
             project_call(ws, args, |ctx, a: SkillsApplyArgs| ctx.skill_apply(a, true))
         }
-        "skills_new" => project_call(ws, args, |ctx, a: SkillsNewArgs| {
-            ctx.skill_new(
-                &a.name,
-                a.description.as_deref(),
-                a.from_project,
-                &a.project,
-            )
-        }),
+        "skills_new" => {
+            // An explicit null must not silently expand a scoped save to a whole-project look.
+            if args.get("only").is_some_and(|parts| !parts.is_array()) {
+                bail!("only must be a list of style parts, for example [\"captions\", \"music\"]");
+            }
+            project_call(ws, args, |ctx, a: SkillsNewArgs| {
+                ctx.skill_new(
+                    &a.name,
+                    a.description.as_deref(),
+                    a.from_project,
+                    a.only.as_deref(),
+                    &a.project,
+                )
+            })
+        }
         "verify_words" => project_call(ws, args, |ctx, args| ctx.verify_words(args, &mut progress)),
         "find_footage" => project_call(ws, args, Ctx::find),
         "fetch_footage" => project_call(ws, args, |ctx, args| ctx.fetch(args, &mut progress)),
@@ -1611,6 +1626,42 @@ mod tests {
             "{text}"
         );
         assert_eq!(before, std::fs::read(dir.join("project.json")).unwrap());
+        assert!(!dir.join(".history").exists());
+    }
+
+    #[test]
+    fn skills_new_saves_a_mix_and_rejects_partial_or_unsafe_requests_before_writing() {
+        let (_temp, ctx, dir) = crate::commands::tests::speech_project();
+        let ws = Some(ctx.ws.root.clone());
+        let file = dir.join(PROJECT_FILE);
+        let before = std::fs::read(&file).unwrap();
+        for (from, only) in [
+            (false, json!(["captions"])),
+            (true, json!([])),
+            (true, Value::Null),
+            (true, json!("captions")),
+            (true, json!(["unknown"])),
+            (true, json!(["captions", "captions"])),
+            (true, json!(["captions", "music"])),
+        ] {
+            let request =
+                json!({"project":"my-edit", "name":"portable", "from_project":from, "only":only});
+            assert!(call(&ws, "skills_new", &request).is_err(), "{request}");
+            for root in ctx.ws.skill_dirs() {
+                assert!(!root.join("portable").exists());
+            }
+        }
+        let make = json!({"project":"my-edit", "name":"portable", "from_project":true, "only":["captions","look"]});
+        let made = call(&ws, "skills_new", &make).unwrap();
+        assert_eq!(made.json["sections"], json!(["look", "captions"]));
+        assert_eq!(made.json["parts_only"], true);
+        assert!(call(&ws, "skills_new", &make).is_err());
+        for root in ctx.ws.skill_dirs() {
+            let pack = veecut_engine::look::load(&root.join("portable")).unwrap();
+            assert!(pack.parts_only);
+            assert_eq!(pack.sections(), ["look", "captions"]);
+        }
+        assert_eq!(std::fs::read(file).unwrap(), before);
         assert!(!dir.join(".history").exists());
     }
 

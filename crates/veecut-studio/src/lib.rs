@@ -39,6 +39,7 @@ pub struct StudioOptions {
 /// Use `VEECUT_STUDIO_SIZE=960x640` to set the window size in logical points (minimum 960×640).
 /// `VEECUT_STUDIO_DIALOG=export` opens the Export dialog without exporting.
 /// `VEECUT_STUDIO_DIALOG=review|failed` shows open draft notes or unfinished agent edits.
+/// `VEECUT_STUDIO_DIALOG=mix` opens Save style mix without writing a skill.
 /// `VEECUT_STUDIO_DIALOG=compare` compares the most recent note with saved snapshots.
 /// `VEECUT_STUDIO_ERROR=<message>` shows an error in the banner above the status bar. Either
 /// option saves only `00-paused.png` and closes.

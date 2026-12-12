@@ -103,6 +103,8 @@ VeeCut keeps a catalog of community video skills from awesome-claude-video-skill
 
 For built-in looks, installed skills, or turning a community skill into a native `veecut.toml` look pack, read `reference/skills.md`.
 
+To reuse selected parts, use `veecut skills new NAME --from-project --only captions,music -p PROJECT` or `skills_new` with `from_project: true` and `only: ["captions","music"]`. Only include `overlays` if the user wants the fixed overlay words copied. Check with `skills_check` and apply with `skills_apply`.
+
 - `veecut skills recommend --kind K` lists the best matches for a kind: SAFE ones, tested first, then by stars.
 - `veecut skills search Q` and `veecut skills show REPO` tell you more about one.
 - `veecut skills install REPO` copies its skills into `.agents/skills/` and `.claude/skills/` at a pinned commit. Install only after the user says yes. Without `--force` it refuses anything not graded SAFE; use `--force` only when the user says they trust that repo.

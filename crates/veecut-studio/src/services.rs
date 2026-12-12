@@ -368,6 +368,7 @@ pub(crate) struct Services {
     part_check: Option<PartCheck>,
     library_previews: LibraryPreviews,
     style_dialog: Option<ApplyDialog>,
+    save_mix: Option<styles_panel::MixDialog>,
     style_query: String,
     style_filter: StyleFilter,
     manage_skills: bool,
@@ -441,6 +442,7 @@ impl Services {
             part_check: None,
             library_previews: LibraryPreviews::default(),
             style_dialog: None,
+            save_mix: None,
             style_query: String::new(),
             style_filter: StyleFilter::ForThisVideo,
             manage_skills: false,
@@ -604,6 +606,7 @@ impl Services {
     pub fn project_opened(&mut self, ws: &Workspace, path: &Path) {
         self.project_guarded = guarded_project(ws, path);
         self.part_check = None;
+        self.save_mix = None;
     }
 
     /// The agents to try when `kind` cannot work on the open project.
@@ -749,7 +752,9 @@ impl Services {
     }
 
     pub fn library_previews_ready(&self) -> bool {
-        self.library_previews.ready() && self.part_check.as_ref().is_none_or(|c| c.result.is_some())
+        self.library_previews.ready()
+            && self.part_check.as_ref().is_none_or(|c| c.result.is_some())
+            && self.save_mix.as_ref().is_none_or(|mix| mix.ready())
     }
 
     fn check_parts(&mut self, ws: &Workspace, project: &Project) {
@@ -1128,11 +1133,16 @@ impl Services {
                     name,
                     description,
                     look,
-                } => skills::new_skill(&ws, &name, &description, look).map(|_| {
-                    format!(
-                        "Created skill {name}. Edit its SKILL.md and veecut.toml in Open folder."
-                    )
-                }),
+                } => {
+                    let mix = look.as_ref().is_some_and(|p| p.parts_only);
+                    skills::new_skill(&ws, &name, &description, look).map(|_| {
+                        if mix {
+                            format!("Saved {name}. Try it in Styles on any project in this workspace.")
+                        } else {
+                            format!("Created skill {name}. Edit its SKILL.md and veecut.toml in Open folder.")
+                        }
+                    })
+                }
                 SkillJob::Sync => skills::sync().map(|_| "Catalog synced.".to_string()),
             }
             .map_err(|error| format!("{error:#}"));

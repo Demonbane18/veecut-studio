@@ -364,6 +364,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there before the first screenshot |
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest note with saved before and after edits |
 | `VEECUT_STUDIO_DIALOG=review\|failed` | Show the draft or agent review panel reached from Export |
+| `VEECUT_STUDIO_DIALOG=mix` | Inspect the available style parts without saving a mix |
 | `VEECUT_STUDIO_DIALOG=export` | Show the export preview. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Show the safe area in the viewer and export preview. |
 | `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |
@@ -556,6 +557,8 @@ To mix styles, open **Use only…** on a card. Each row is one part the style of
 
 **Styles > Style sources** shows the last pack used for each part. **Check again** compares the installed files to the saved versions. If a pack changed or went missing, the check leaves the edit alone. You can still adjust the timeline by hand. `veecut status --json` and MCP `status` report the same information under `style_parts`.
 
+**Styles > Save mix** saves just the parts you choose in this workspace. Try the new card on another edit or drag it onto the picture. Applying it leaves the other parts and base style alone. Music and effects use verified built-in kit rules, not personal files or manual volume changes. Overlays include their fixed words and start unchecked. No recordings, transcripts or font files are bundled. Older editors without `parts_only` cannot apply these mixes.
+
 **Sharing with an older editor?** Recording style sources saves project format 4. For the v0.2.0 pre-release, right-click the project in **Projects** and choose **Copy for older editors**, or run `veecut copy --for-v3 -p SLUG`. The separate copy keeps the edit, including the base look and all styled items, but omits the per-part source history. The original keeps everything. Opening a project or trying a style does not upgrade it.
 
 Check the copy in the receiving editor before exporting. The v0.2.0 pre-release can show later words too early in Reveal captions on bright footage. Export from the newer build if you need its rendering fixes.
@@ -569,6 +572,7 @@ veecut skills check NAME                         # id, digest, the parts it styl
 veecut skills apply NAME -p SLUG                 # restyle a project; veecut undo takes it back (--only SECTION for one declared part)
 veecut edit --skill NAME                         # run the recipe, then apply the look before the draft renders
 veecut skills new my-look --from-project -p SLUG # save this project's look as your own skill
+veecut skills new my-mix --from-project --only captions,music -p SLUG
 veecut skills remove NAME
 ```
 

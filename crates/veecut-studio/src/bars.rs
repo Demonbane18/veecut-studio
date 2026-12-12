@@ -287,6 +287,9 @@ impl Studio {
                     {
                         self.expanded_preview = !self.expanded_preview;
                     }
+                    if self.document.is_some() {
+                        super::preview::safe_area_toggle(ui, &mut self.safe_guide);
+                    }
                     ui.separator();
                     if let Some(work) = &self.doc_work {
                         ui.spinner();
@@ -310,7 +313,12 @@ impl Studio {
                             && ui.button("Show").clicked();
                     } else if let Some(line) = self.guide_line() {
                         // Idle, the status bar names the current step, or "Show guide" once hidden.
-                        if ui.link(line).clicked() {
+                        let label = if text_width(ui, &line) + 162.0 > ui.available_width() {
+                            "Show guide"
+                        } else {
+                            &line
+                        };
+                        if ui.link(label).on_hover_text(&line).clicked() {
                             self.expanded_preview = false;
                             self.show_guide();
                         }
@@ -572,8 +580,12 @@ fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
 }
 
 fn status_label(ui: &mut egui::Ui, message: &str, color: egui::Color32) {
-    ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate())
-        .on_hover_text(message);
+    // Leave room for Show and Text size even with Large text and a long status.
+    ui.scope(|ui| {
+        ui.set_max_width((ui.available_width() - 220.0).max(32.0));
+        ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate())
+            .on_hover_text(message);
+    });
 }
 
 #[cfg(test)]

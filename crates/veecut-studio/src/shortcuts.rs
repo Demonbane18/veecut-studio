@@ -7,6 +7,7 @@ use super::*;
 pub(super) enum Command {
     Play,
     ExpandPreview,
+    SafeArea,
     BackSecond,
     ForwardSecond,
     BackFrame,
@@ -60,6 +61,11 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         "Expand or restore preview",
         Command::ExpandPreview,
         &[(PLAIN, Key::F)],
+    ),
+    (
+        "Show or hide the safe area",
+        Command::SafeArea,
+        &[(PLAIN, Key::G)],
     ),
     ("Back one second", Command::BackSecond, &[(PLAIN, Key::J)]),
     (
@@ -256,9 +262,15 @@ impl Studio {
                                 key,
                                 modifiers,
                                 pressed: true,
+                                repeat,
                                 ..
                             } => {
                                 let command = command_for_key(*key, *modifiers)?;
+                                if *repeat
+                                    && matches!(command, Command::SafeArea | Command::ExpandPreview)
+                                {
+                                    return None;
+                                }
                                 if focused.is_some()
                                     && matches!(key, Key::Enter | Key::Space)
                                     && command != Command::SendNote
@@ -270,7 +282,12 @@ impl Studio {
                             }
                             _ => return None,
                         };
-                        if in_dialog && command != Command::Escape {
+                        if in_dialog
+                            && command != Command::Escape
+                            && !(self.export.open
+                                && !self.export.running
+                                && command == Command::SafeArea)
+                        {
                             return None;
                         }
                         if !open && !matches!(command, Command::Shortcuts | Command::Escape) {
@@ -344,6 +361,7 @@ impl Studio {
             match command {
                 Command::Play => self.toggle_play(ctx),
                 Command::ExpandPreview => self.expanded_preview = !self.expanded_preview,
+                Command::SafeArea => self.safe_guide = !self.safe_guide,
                 Command::BackSecond => self.seek(self.playhead - 1.0),
                 Command::ForwardSecond => self.seek(self.playhead + 1.0),
                 Command::BackFrame => self.seek(self.playhead - 1.0 / fps),

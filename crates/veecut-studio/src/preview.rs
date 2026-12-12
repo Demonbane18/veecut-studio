@@ -73,6 +73,9 @@ impl Studio {
                         egui::Stroke::new(1.0, theme::LINE_STRONG),
                         egui::StrokeKind::Outside,
                     );
+                    if self.safe_guide {
+                        draw_safe_area(ui, picture, canvas);
+                    }
                     if !self.playback.playing && self.style_trial.is_none() {
                         self.preview_note(ui, picture);
                     }
@@ -199,6 +202,47 @@ impl Studio {
             }
         }
         ui.monospace(format!("/ {}", crate::timeline::fine_clock(duration)));
+    }
+}
+
+pub(super) fn safe_area_toggle(ui: &mut egui::Ui, show: &mut bool) {
+    ui.checkbox(show, "Safe area").on_hover_ui(|ui| {
+        ui.label(shortcut_tip(ui.ctx(), Command::SafeArea));
+        ui.label("Keep important text inside the outline. The guide stays out of the video.");
+    });
+}
+
+fn safe_rect(picture: egui::Rect, canvas: &Canvas) -> egui::Rect {
+    let safe = veecut_engine::graphics::safe_area(canvas);
+    egui::Rect::from_min_size(
+        picture.min + picture.size() * egui::vec2(safe.x, safe.y),
+        picture.size() * egui::vec2(safe.w, safe.h),
+    )
+}
+
+/// Paint on the fitted picture, never on the rendered pixels or the note hit target.
+pub(super) fn draw_safe_area(ui: &egui::Ui, picture: egui::Rect, canvas: &Canvas) {
+    let safe = safe_rect(picture, canvas);
+    let painter = ui.painter().with_clip_rect(picture);
+    for (min, max) in [
+        (picture.min, egui::pos2(picture.right(), safe.top())),
+        (egui::pos2(picture.left(), safe.bottom()), picture.max),
+        (egui::pos2(picture.left(), safe.top()), safe.left_bottom()),
+        (safe.right_top(), egui::pos2(picture.right(), safe.bottom())),
+    ] {
+        painter.rect_filled(
+            egui::Rect::from_min_max(min, max),
+            0.0,
+            egui::Color32::from_black_alpha(92),
+        );
+    }
+    for (width, color) in [(3.0, theme::IMAGE_BADGE), (1.0, theme::ACCENT)] {
+        painter.rect_stroke(
+            safe,
+            0.0,
+            egui::Stroke::new(width, color),
+            egui::StrokeKind::Middle,
+        );
     }
 }
 
@@ -336,6 +380,38 @@ fn edited_time(text: &str, playhead: f64, fps: f64) -> Option<Option<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_area_tracks_the_fitted_picture_including_the_asymmetric_phone_margins() {
+        let offset = egui::pos2(227.0, 31.0);
+        for scale in [0.125, 0.5, 1.25] {
+            for (canvas, insets) in [
+                (Canvas::vertical(), [90.0, 200.0, 150.0, 320.0]),
+                (Canvas::landscape(), [96.0, 54.0, 96.0, 54.0]),
+                (Canvas::square(), [54.0, 54.0, 54.0, 108.0]),
+                (Canvas::portrait(), [54.0, 67.5, 54.0, 135.0]),
+            ] {
+                let picture = egui::Rect::from_min_size(
+                    offset,
+                    egui::vec2(canvas.width as f32, canvas.height as f32) * scale,
+                );
+                let guide = safe_rect(picture, &canvas);
+                let [left, top, right, bottom] = insets;
+                assert!(
+                    guide
+                        .min
+                        .distance(picture.min + egui::vec2(left, top) * scale)
+                        < 0.001
+                );
+                assert!(
+                    guide
+                        .max
+                        .distance(picture.max - egui::vec2(right, bottom) * scale)
+                        < 0.001
+                );
+            }
+        }
+    }
 
     /// Exercise egui's scoped popup, drag payload and actual picture drop zone together.
     #[test]

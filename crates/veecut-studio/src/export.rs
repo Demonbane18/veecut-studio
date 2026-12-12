@@ -7,7 +7,6 @@ use veecut_engine::{
     render::{Quality, RenderOptions},
 };
 
-use super::welcome::canvas_combo;
 use super::*;
 
 /// The quality choices, best first: the encode each picks, its label, and what it means.
@@ -15,17 +14,17 @@ const QUALITIES: [(Quality, &str, &str); 2] = [
     (
         Quality::Final,
         "Best quality",
-        "The sharpest picture, for posting. Takes longer to export.",
+        "Sharper picture for posting. Takes longer to export.",
     ),
     (
         Quality::Draft,
         "Quick draft",
-        "Exports fast with a softer picture, to check your edit.",
+        "Faster, softer picture for checking the edit.",
     ),
 ];
 
-/// Long side, in pixels, of the frame that shows a reframed export.
-const SHAPE_PREVIEW_EDGE: u32 = 160;
+/// Render at about twice the displayed size so text stays readable on high-DPI screens.
+const SHAPE_PREVIEW_EDGE: u32 = 512;
 
 type Checked = Result<QaReport, String>;
 
@@ -35,9 +34,9 @@ enum Check {
     Done(Checked),
 }
 
-/// A frame in the export shape, shown while that shape differs from the project's.
+/// The output frame at the export dialog's own playhead.
 struct ShapePreview {
-    /// The frame size, frame time and project revision it shows.
+    /// Full output dimensions, frame time and project revision (not the thumbnail size).
     key: ([u32; 2], u64, u64),
     rx: Option<mpsc::Receiver<Result<tiny_skia::Pixmap, String>>>,
     texture: Option<egui::TextureHandle>,
@@ -48,7 +47,9 @@ pub(super) struct Export {
     pub(super) open: bool,
     /// The project the dialog and its last result belong to.
     project: PathBuf,
-    canvas: Canvas,
+    /// None follows the project's exact size, including custom sizes and style changes.
+    pub(super) preset: Option<[u32; 2]>,
+    at: f64,
     quality: Quality,
     /// Where the video goes, its file name apart so the name shows in full.
     folder: PathBuf,
@@ -70,7 +71,8 @@ impl Default for Export {
         Self {
             open: false,
             project: PathBuf::new(),
-            canvas: Canvas::vertical(),
+            preset: None,
+            at: 0.0,
             quality: Quality::Final,
             folder: PathBuf::new(),
             name: String::new(),
@@ -88,8 +90,8 @@ impl Default for Export {
 
 impl Export {
     /// Opens the dialog on `project`. A running export shows as it is. Otherwise the form starts
-    /// over at `canvas` and `path`, and the last result stays while the project is the same.
-    fn reopen(&mut self, project: &Path, canvas: &Canvas, path: &Path) {
+    /// over at the project size and playhead; the last result stays for the same project.
+    fn reopen(&mut self, project: &Path, at: f64, path: &Path) {
         self.open = true;
         if self.running {
             return;
@@ -98,12 +100,34 @@ impl Export {
             self.project = project.to_owned();
             self.result = None;
             self.check = None;
-            self.shape = None;
         }
-        self.canvas = canvas.clone();
+        self.shape = None;
+        self.at = at;
+        self.preset = None;
         self.quality = Quality::Final;
         self.set_path(path);
         self.problem = None;
+    }
+
+    fn output_canvas(&self, source: &Canvas) -> Canvas {
+        let [width, height] = self.preset.unwrap_or([source.width, source.height]);
+        Canvas {
+            width,
+            height,
+            ..*source
+        }
+    }
+
+    /// Text and captions use the logical canvas, not the raster size. Match `render --aspect`
+    /// in both the small preview and the encoder, without editing the open project.
+    fn snapshot(&self, source: &Project) -> Project {
+        let mut output = source.clone();
+        output.canvas = self.output_canvas(&source.canvas);
+        output
+    }
+
+    pub(super) fn preview_ready(&self) -> bool {
+        !self.open || self.shape.as_ref().is_some_and(|shape| shape.rx.is_none())
     }
 
     fn set_path(&mut self, path: &Path) {
@@ -157,7 +181,10 @@ impl Studio {
         let (Some(doc), Some(path)) = (&self.document, self.next_export_path()) else {
             return;
         };
-        self.export.reopen(&doc.path, &doc.project.canvas, &path);
+        self.export.reopen(&doc.path, self.playhead, &path);
+        if self.playback.playing {
+            self.invalidate_preview();
+        }
     }
 
     /// `outbox/<project>-v<n>.mp4`, the next draft name not yet taken.
@@ -202,17 +229,9 @@ impl Studio {
                 .is_some_and(|source| source.provider.eq_ignore_ascii_case("higgsfield")))
             })
             .count();
-        let canvas = &self.export.canvas;
-        let reframed = !playback::matches_canvas(
-            &project_canvas,
-            [canvas.width as usize, canvas.height as usize],
-        );
-        if reframed && trying.is_none() {
-            self.shape_preview(ctx);
-        }
         let (mut close, mut start, mut settle) = (false, false, None);
         let modal = egui::Modal::new(egui::Id::new("export_dialog")).show(ctx, |ui| {
-            ui.set_width(400.0);
+            ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 680.0));
             ui.label(egui::RichText::new("Export video").text_style(theme::title()));
             if let Some(title) = &trying {
                 ui.label(format!("You’re previewing {title}. Include it in the export?"));
@@ -231,7 +250,7 @@ impl Studio {
             // export waits under a fold.
             let saved = !self.export.running && matches!(self.export.result, Some(Ok(_)));
             egui::ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 200.0).max(160.0))
+                .max_height((ctx.content_rect().height() - 138.0).max(160.0))
                 .show(ui, |ui| {
                     self.export_result_ui(ui);
                     self.export_progress_ui(ui);
@@ -243,14 +262,14 @@ impl Studio {
                         egui::CollapsingHeader::new("Export another version")
                             .default_open(false)
                             .show(ui, |ui| {
-                                self.export_form_ui(ui, &project_canvas, reframed, &blockers);
+                                self.export_form_ui(ui, &project_canvas, &blockers);
                                 start = ui
                                     .add_enabled(blockers.is_empty(), theme::primary("Export"))
                                     .clicked();
                             });
                     } else {
                         ui.add_enabled_ui(!self.export.running, |ui| {
-                            self.export_form_ui(ui, &project_canvas, reframed, &blockers);
+                            self.export_form_ui(ui, &project_canvas, &blockers);
                         });
                     }
                 });
@@ -378,39 +397,113 @@ impl Studio {
         &mut self,
         ui: &mut egui::Ui,
         project: &Canvas,
-        reframed: bool,
         blockers: &[(String, Source)],
     ) {
-        ui.label("Shape");
-        canvas_combo(ui, "export_canvas", &mut self.export.canvas);
-        ui.small("9:16 Reels/TikTok/Shorts · 16:9 YouTube · 4:5 Feed · 1:1 Square");
-        if reframed {
-            ui.label(format!(
-                "Your project is {}. The picture will be reframed to {}, like this:",
-                project.aspect_name(),
-                self.export.canvas.aspect_name()
-            ));
-            self.shape_preview_ui(ui);
-        }
-        ui.add_space(6.0);
-        ui.label("Quality");
-        for (quality, label, meaning) in QUALITIES {
-            ui.radio_value(&mut self.export.quality, quality, label);
-            ui.indent(label, |ui| ui.small(meaning));
-        }
-        ui.add_space(6.0);
-        ui.label("File name");
-        ui.add(egui::TextEdit::singleline(&mut self.export.name).desired_width(f32::INFINITY));
-        ui.small(format!("In {}", self.export.folder.display()));
-        if ui.button("Choose where to save...").clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .set_directory(&self.export.folder)
-                .set_file_name(self.export.name.as_str())
-                .add_filter("MP4 video", &["mp4"])
-                .save_file()
-        {
-            self.export.set_path(&path);
-        }
+        ui.horizontal_top(|ui| {
+            let width = ui.available_width();
+            ui.vertical(|ui| {
+                ui.set_width(width * 0.56);
+                ui.horizontal(|ui| {
+                    ui.strong("Output shape");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                self.export.preset.is_some(),
+                                egui::Button::new("Match project"),
+                            )
+                            .on_hover_text(format!(
+                                "Restore {} × {}",
+                                project.width, project.height
+                            ))
+                            .clicked()
+                        {
+                            self.export.preset = None;
+                        }
+                    });
+                });
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 3.0 * ui.spacing().item_spacing.x) / 4.0;
+                    let current = self.export.output_canvas(project);
+                    for (preset, label, destination) in [
+                        (
+                            Canvas::vertical(),
+                            "9:16\nShorts",
+                            "Reels, TikTok and Shorts",
+                        ),
+                        (Canvas::landscape(), "16:9\nYouTube", "Widescreen video"),
+                        (
+                            Canvas::portrait(),
+                            "4:5\nFeed",
+                            "Instagram and Facebook feed",
+                        ),
+                        (Canvas::square(), "1:1\nSquare", "Square posts"),
+                    ] {
+                        let size = [preset.width, preset.height];
+                        let selected = size == [current.width, current.height];
+                        let button = egui::Button::new(label).selected(selected);
+                        if ui
+                            .add_sized([w, 48.0], button)
+                            .on_hover_text(format!(
+                                "{destination} · {} × {}",
+                                preset.width, preset.height
+                            ))
+                            .clicked()
+                        {
+                            self.export.preset =
+                                (size != [project.width, project.height]).then_some(size);
+                        }
+                    }
+                });
+                let output = self.export.output_canvas(project);
+                ui.label(format!(
+                    "{} × {}  ·  {} fps  ·  {}",
+                    output.width,
+                    output.height,
+                    output.fps,
+                    if output == *project {
+                        "Project size"
+                    } else {
+                        "Export only"
+                    }
+                ));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.strong("Quality");
+                    for (quality, label, _) in QUALITIES {
+                        ui.radio_value(&mut self.export.quality, quality, label);
+                    }
+                });
+                for (quality, _, meaning) in QUALITIES {
+                    if quality == self.export.quality {
+                        ui.small(meaning);
+                    }
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.strong("File name");
+                    if ui.small_button("Choose where to save…").clicked()
+                        && let Some(path) = rfd::FileDialog::new()
+                            .set_directory(&self.export.folder)
+                            .set_file_name(self.export.name.as_str())
+                            .add_filter("MP4 video", &["mp4"])
+                            .save_file()
+                    {
+                        self.export.set_path(&path);
+                    }
+                });
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.export.name).desired_width(f32::INFINITY),
+                );
+                let folder = format!("In {}", self.export.folder.display());
+                ui.add(egui::Label::new(egui::RichText::new(&folder).small()).truncate())
+                    .on_hover_text(folder);
+            });
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                self.shape_preview_ui(ui, &self.export.output_canvas(project));
+            });
+        });
         if let Some(doc) = &self.document {
             let failed = self
                 .notes
@@ -482,72 +575,121 @@ impl Studio {
         }
     }
 
-    /// Renders the playhead frame in the export shape on a worker thread, unless that frame is
-    /// ready or on its way, and collects it once the worker is done.
-    fn shape_preview(&mut self, ctx: &egui::Context) {
-        let Some(doc) = &self.document else {
-            return;
-        };
-        let at = playback::paused_frame_time(&doc.project, self.playhead);
-        let size = playback::preview_size(&self.export.canvas, SHAPE_PREVIEW_EDGE);
-        let key = (size, at.to_bits(), doc.revision);
-        match &mut self.export.shape {
-            Some(shape) if shape.key == key => {
-                let frame = shape.rx.as_ref().and_then(|rx| rx.try_recv().ok());
-                if let Some(frame) = frame {
-                    shape.rx = None;
-                    match frame {
-                        Ok(pixels) => {
-                            shape.texture = Some(ctx.load_texture(
-                                "export shape",
-                                pixmap_image(&pixels),
-                                egui::TextureOptions::LINEAR,
-                            ));
-                        }
-                        Err(error) => shape.error = Some(error),
+    /// One render in flight. When the user scrubs or changes size, discard a superseded
+    /// result and start just the newest request. Never label an old shot with a new time.
+    fn shape_preview(
+        &mut self,
+        ctx: &egui::Context,
+        canvas: &Canvas,
+        at: f64,
+    ) -> Option<&ShapePreview> {
+        let doc = self.document.as_ref()?;
+        let key = ([canvas.width, canvas.height], at.to_bits(), doc.revision);
+        if let Some(shape) = &mut self.export.shape
+            && let Some(rx) = &shape.rx
+        {
+            let frame = match rx.try_recv() {
+                Ok(frame) => frame,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => Err("Preview worker stopped.".into()),
+            };
+            shape.rx = None;
+            if shape.key == key {
+                match frame {
+                    Ok(pixels) => {
+                        shape.texture = Some(ctx.load_texture(
+                            "export shape",
+                            pixmap_image(&pixels),
+                            egui::TextureOptions::LINEAR,
+                        ));
                     }
+                    Err(error) => shape.error = Some(error),
                 }
             }
-            shape => {
+        }
+        if self
+            .export
+            .shape
+            .as_ref()
+            .is_none_or(|shape| shape.key != key)
+        {
+            let mut shape = ShapePreview {
+                key,
+                rx: None,
+                texture: None,
+                error: None,
+            };
+            if *canvas == doc.project.canvas
+                && at == playback::paused_frame_time(&doc.project, self.playhead)
+                && self.preview_due.is_none()
+                && self.texture_generation == Some(self.playback.generation())
+                && let Some(texture) = &self.texture
+                && texture.size().into_iter().max().unwrap() >= SHAPE_PREVIEW_EDGE as usize
+            {
+                shape.texture = Some(texture.clone());
+            } else {
                 let (tx, rx) = mpsc::channel();
-                let (project, dir, ctx) = (doc.project.clone(), doc.dir().to_owned(), ctx.clone());
+                let [width, height] = playback::preview_size(canvas, SHAPE_PREVIEW_EDGE);
+                let project = self.export.snapshot(&doc.project);
+                let dir = doc.dir().to_owned();
+                let ctx = ctx.clone();
                 thread::spawn(move || {
-                    let [width, height] = size;
                     let frame = render::render_frame(&project, &dir, at, width, height)
                         .map_err(|error| format!("{error:#}"));
                     let _ = tx.send(frame);
                     ctx.request_repaint();
                 });
-                *shape = Some(ShapePreview {
-                    key,
-                    rx: Some(rx),
-                    texture: None,
-                    error: None,
-                });
+                shape.rx = Some(rx);
             }
+            self.export.shape = Some(shape);
         }
+        self.export.shape.as_ref()
     }
 
-    fn shape_preview_ui(&self, ui: &mut egui::Ui) {
-        let Some(shape) = &self.export.shape else {
-            return;
-        };
-        if let Some(error) = &shape.error {
-            ui.colored_label(theme::WARN, format!("Could not draw the preview: {error}"));
-            return;
-        }
-        let [width, height] = shape.key.0;
+    fn shape_preview_ui(&mut self, ui: &mut egui::Ui, canvas: &Canvas) {
+        let Some(doc) = &self.document else { return };
+        let duration = doc.project.duration();
         let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(width as f32, height as f32),
+            egui::vec2(ui.available_width(), 200.0),
             egui::Sense::hover(),
         );
-        match &shape.texture {
-            Some(texture) => {
-                paint_texture(ui, rect, texture);
+        ui.painter()
+            .rect_filled(rect, theme::CARD_RADIUS, theme::BG_APP);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 82.0).max(48.0);
+            ui.add(
+                egui::Slider::new(&mut self.export.at, 0.0..=duration)
+                    .show_value(false)
+                    .smart_aim(false),
+            )
+            .on_hover_text("Scrub this export without moving the timeline");
+            self.export.at = playback::paused_frame_time(&doc.project, self.export.at);
+            ui.monospace(crate::timeline::fine_clock(self.export.at));
+        });
+        ui.horizontal(|ui| {
+            preview::safe_area_toggle(ui, &mut self.safe_guide);
+            if ui.small_button("At playhead").clicked() {
+                self.export.at = playback::paused_frame_time(&doc.project, self.playhead);
             }
-            None => {
-                ui.put(rect, egui::Spinner::new());
+        });
+        let guide = self.safe_guide;
+        let shape = self.shape_preview(ui.ctx(), canvas, self.export.at);
+        if let Some(error) = shape.and_then(|s| s.error.as_ref()) {
+            ui.put(
+                rect,
+                egui::Label::new(
+                    egui::RichText::new(format!("Could not draw the preview: {error}"))
+                        .color(theme::WARN),
+                )
+                .wrap(),
+            );
+        } else if let Some(texture) = shape.and_then(|s| s.texture.as_ref()) {
+            let picture = paint_texture(ui, rect, texture);
+            if guide {
+                preview::draw_safe_area(ui, picture, canvas);
             }
+        } else {
+            ui.put(rect, egui::Spinner::new());
         }
     }
 
@@ -571,9 +713,9 @@ impl Studio {
                 filename(&out)
             ));
         }
-        let project = doc.project.clone();
+        let project = self.export.snapshot(&doc.project);
         let dir = doc.dir().to_owned();
-        let opts = RenderOptions::for_canvas(&self.export.canvas, self.export.quality);
+        let opts = RenderOptions::for_canvas(&project.canvas, self.export.quality);
         let (tx, rx) = mpsc::channel();
         let (check_tx, check_rx) = mpsc::channel();
         self.export.started(rx, check_rx);
@@ -718,13 +860,13 @@ pub(super) fn reveal(path: &Path) -> Result<()> {
 /// What the export form says before Export: the length, review notes still open and agent notes
 /// that failed (a failed run may still have saved some of its changes). `true` marks a warning.
 fn export_checks(duration: f64, reviews: usize, failed_notes: usize) -> Vec<(String, bool)> {
-    let mut lines = vec![(format!("Length: {}", short_duration(duration)), false)];
+    let mut lines = vec![(
+        format!("Length: {}", crate::timeline::fine_clock(duration)),
+        false,
+    )];
     if reviews > 0 {
         let notes = if reviews == 1 { "note is" } else { "notes are" };
-        lines.push((
-            format!("{reviews} review {notes} still open. Check them before you export."),
-            true,
-        ));
+        lines.push((format!("{reviews} review {notes} still open."), true));
     }
     if failed_notes > 0 {
         let notes = if failed_notes == 1 { "note" } else { "notes" };
@@ -744,7 +886,7 @@ mod tests {
     fn export_names_the_length_and_what_is_still_open() {
         assert_eq!(
             export_checks(17.6, 0, 0),
-            vec![("Length: 0:18".to_string(), false)]
+            vec![("Length: 0:17.60".to_string(), false)]
         );
         let lines = export_checks(65.0, 1, 2);
         assert_eq!(lines.len(), 3);
@@ -753,17 +895,186 @@ mod tests {
     }
 
     #[test]
+    fn output_shape_reflows_graphics_but_keeps_timing_background_and_the_original() {
+        let mut custom = Canvas::new(2160, 3840);
+        custom.fps = 23.976;
+        custom.background = Color::rgb(20, 30, 40);
+        let source = Project::new("Custom", VideoKind::default(), custom.clone());
+        let mut export = Export::default();
+        for dest in [
+            Canvas::landscape(),
+            Canvas::portrait(),
+            Canvas::square(),
+            Canvas::vertical(),
+        ] {
+            export.preset = Some([dest.width, dest.height]);
+            let output = export.snapshot(&source);
+            assert_eq!(
+                (output.canvas.width, output.canvas.height),
+                (dest.width, dest.height)
+            );
+            assert_eq!(output.canvas.background, custom.background);
+            assert_eq!(output.canvas.fps, custom.fps);
+            assert_eq!(source.canvas, custom);
+        }
+        export.reopen(
+            Path::new("/w/projects/a/project.json"),
+            2.4,
+            Path::new("/w/outbox/a.mp4"),
+        );
+        assert_eq!(export.snapshot(&source), source);
+    }
+
+    /// Exercise actual egui input and the async renderer, without touching the open project.
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at the edited sample and ffmpeg"]
+    fn scrub_and_reframe_without_moving_the_timeline_or_burning_in_guides() {
+        use egui::{Event, Key, Modifiers};
+        let path = PathBuf::from(std::env::var_os("VEECUT_PLAY_PROJECT").unwrap());
+        let original = std::fs::read(&path).unwrap();
+        let mut studio = Studio::new(StudioOptions {
+            workspace: path.ancestors().nth(3).unwrap().to_owned(),
+            project: Some(path.clone()),
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let frame = |studio: &mut Studio, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(738.0, 492.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    studio.shortcuts(&ctx);
+                    studio.status_bar(ui);
+                    studio.export_dialog(&ctx);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let click = |studio: &mut Studio, label: &str, offset: egui::Vec2| {
+            let output = frame(studio, vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center() + offset)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(studio, vec![Event::PointerMoved(pos), button(true)]);
+            frame(studio, vec![button(false)]);
+        };
+        studio.seek(1.0);
+        frame(
+            &mut studio,
+            vec![
+                key(Key::F, true),
+                key(Key::F, false),
+                key(Key::G, true),
+                key(Key::G, true),
+                key(Key::G, false),
+            ],
+        );
+        assert!(studio.expanded_preview && studio.safe_guide);
+        studio.open_export();
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![]);
+        let name = studio.export.name.clone();
+        click(&mut studio, &name, egui::Vec2::ZERO);
+        frame(
+            &mut studio,
+            vec![
+                key(Key::G, true),
+                Event::Text("g".into()),
+                key(Key::G, false),
+            ],
+        );
+        assert!(studio.safe_guide);
+        assert_ne!(studio.export.name, name);
+        click(&mut studio, "16:9\nYouTube", egui::Vec2::ZERO);
+        assert_eq!(studio.export.preset, Some([1920, 1080]));
+        click(&mut studio, "0:01.00", egui::vec2(-100.0, 0.0));
+        assert!(studio.export.at > 1.0);
+        assert_eq!(studio.playhead, 1.0);
+        click(&mut studio, "At playhead", egui::Vec2::ZERO);
+        assert_eq!(studio.export.at, 1.0);
+        click(&mut studio, "Match project", egui::Vec2::ZERO);
+        assert!(studio.export.preset.is_none());
+        click(&mut studio, "4:5\nFeed", egui::Vec2::ZERO);
+        click(&mut studio, "1:1\nSquare", egui::Vec2::ZERO);
+        let start = Instant::now();
+        while !studio.export.preview_ready() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            frame(&mut studio, vec![]);
+            thread::yield_now();
+        }
+        let shape = studio.export.shape.as_ref().unwrap();
+        assert_eq!(shape.texture.as_ref().unwrap().size(), [512, 512]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut videos = Vec::new();
+        for guide in [true, false] {
+            if !guide {
+                frame(&mut studio, vec![key(Key::G, true), key(Key::G, false)]);
+            }
+            assert_eq!(studio.safe_guide, guide);
+            let file = dir.path().join(format!("guide-{guide}.mp4"));
+            studio.export.set_path(&file);
+            studio.start_export(&ctx).unwrap();
+            let start = Instant::now();
+            while studio.export.outcome().is_none() {
+                assert!(start.elapsed() < Duration::from_secs(90));
+                studio.poll_export();
+                thread::sleep(Duration::from_millis(20));
+            }
+            let (_, report) = studio.export.outcome().unwrap().unwrap();
+            assert_eq!((report.width, report.height), (1080, 1080));
+            let hashes = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(file)
+                .args(["-map", "0:v:0", "-f", "framemd5", "-"])
+                .output()
+                .unwrap();
+            assert!(hashes.status.success() && hashes.stdout.len() > 300);
+            videos.push(hashes.stdout);
+        }
+        assert_eq!(videos[0], videos[1]);
+        assert_eq!(std::fs::read(path).unwrap(), original);
+        assert!(studio.document.as_ref().unwrap().undo.is_empty());
+    }
+
+    #[test]
     fn a_finished_export_stays_until_the_next_export_or_another_project() {
-        let canvas = Canvas::vertical();
         let project = Path::new("/w/projects/a/project.json");
         let first = PathBuf::from("/w/outbox/a-v1.mp4");
         let mut export = Export::default();
-        export.reopen(project, &canvas, &first);
+        export.reopen(project, 0.0, &first);
         export.started(mpsc::channel().1, mpsc::channel().1);
         export.finished(Ok(first.clone()));
         export.open = false;
 
-        export.reopen(project, &canvas, Path::new("/w/outbox/a-v2.mp4"));
+        export.reopen(project, 1.0, Path::new("/w/outbox/a-v2.mp4"));
         assert!(export.open);
         assert_eq!(export.result, Some(Ok(first)));
         assert_eq!(export.path(), Path::new("/w/outbox/a-v2.mp4"));
@@ -771,18 +1082,14 @@ mod tests {
         export.started(mpsc::channel().1, mpsc::channel().1);
         assert_eq!(export.result, None);
         // Reopened while it runs, the dialog shows that export as it is.
-        export.reopen(
-            project,
-            &Canvas::landscape(),
-            Path::new("/w/outbox/a-v3.mp4"),
-        );
+        export.reopen(project, 2.0, Path::new("/w/outbox/a-v3.mp4"));
         assert!(export.running);
         assert_eq!(export.path(), Path::new("/w/outbox/a-v2.mp4"));
 
         export.finished(Ok(PathBuf::from("/w/outbox/a-v2.mp4")));
         export.reopen(
             Path::new("/w/projects/b/project.json"),
-            &canvas,
+            0.0,
             Path::new("/w/outbox/b-v1.mp4"),
         );
         assert_eq!(export.result, None);
@@ -803,7 +1110,7 @@ mod tests {
         export.quality = Quality::Draft;
         export.reopen(
             Path::new("/w/projects/a/project.json"),
-            &Canvas::vertical(),
+            0.0,
             Path::new("/w/outbox/a-v1.mp4"),
         );
         assert_eq!(export.quality, Quality::Final);

@@ -67,6 +67,14 @@ impl Studio {
                     ],
                 );
                 ui.separator();
+                if self.tab == Tab::Captions {
+                    compact_tabs(ui, &mut self.speech.open, [(false, "Caption settings"), (true, "Find speech")]);
+                    if self.speech.open {
+                        self.speech_ui(ui);
+                        return;
+                    }
+                }
+                self.speech.confirming = false;
                 if self.tab == Tab::Media {
                     let flagged = self.document.as_ref().map_or(0, |doc| {
                         doc.project

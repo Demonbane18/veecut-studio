@@ -1,7 +1,10 @@
 //! Word-level transcripts of a source file. Times are seconds in the source, not the timeline;
 //! `Project::source_to_timeline` maps them through the cuts.
 
-use std::path::Path;
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
 use schemars::JsonSchema;
@@ -50,6 +53,28 @@ pub struct Sentence {
 pub const SENTENCE_GAP: f64 = 0.7;
 
 impl Transcript {
+    /// Main recording first, then additional voices in stable filename order.
+    pub fn paths(dir: &Path) -> Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        let main = dir.join("transcript.json");
+        if main.is_file() {
+            paths.push(main);
+        }
+        let first_extra = paths.len();
+        for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("transcript-") && n.ends_with(".json"))
+            {
+                paths.push(entry.path());
+            }
+        }
+        paths[first_extra..].sort();
+        Ok(paths)
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -164,6 +189,94 @@ struct Raw {
     joined: bool,
 }
 
+/// Compact kept-word lookup for one recording and one timeline revision.
+pub struct SpeechIndex {
+    tokens: Vec<Token>,
+}
+
+struct Token {
+    word: Raw,
+    normalized: String,
+    run: usize,
+    ends_line: bool,
+}
+
+/// Indices into the original transcript and the exact, unrounded timeline interval.
+/// Only `words` is selected. `context` includes a few kept neighbours for display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpeechRange {
+    pub words: Range<usize>,
+    pub context: Range<usize>,
+    pub from: f64,
+    pub to: f64,
+}
+
+impl SpeechIndex {
+    fn matching(&self, phrase: &str) -> Result<impl Iterator<Item = (usize, &[Token])>> {
+        let query: Vec<_> = phrase
+            .split_whitespace()
+            .map(norm)
+            .filter(|t| !t.is_empty())
+            .collect();
+        if query.is_empty() {
+            bail!("the phrase has no words; give the spoken words to find");
+        }
+        Ok(self
+            .tokens
+            .windows(query.len())
+            .enumerate()
+            .filter(move |(_, win)| {
+                win[0].run == win[win.len() - 1].run
+                    && win.iter().zip(&query).all(|(t, q)| &t.normalized == q)
+            }))
+    }
+
+    /// An empty field browses the kept speech in short lines. Otherwise use the same
+    /// whole-word, overlapping matches as `find_phrase`, without copying whole sentences.
+    pub fn search(&self, phrase: &str) -> Result<Vec<SpeechRange>> {
+        let mut results = Vec::new();
+        if phrase.trim().is_empty() {
+            let mut line = 0;
+            for (i, token) in self.tokens.iter().enumerate() {
+                if token.ends_line
+                    || i - line == 9
+                    || self.tokens.get(i + 1).is_none_or(|next| {
+                        next.run != token.run
+                            || next.word.t_start - token.word.t_end >= SENTENCE_GAP
+                    })
+                {
+                    results.push(self.range(line, i, 0));
+                    line = i + 1;
+                }
+            }
+        } else {
+            for (i, win) in self.matching(phrase)? {
+                results.push(self.range(i, i + win.len() - 1, 3));
+            }
+        }
+        Ok(results)
+    }
+
+    fn range(&self, first: usize, last: usize, padding: usize) -> SpeechRange {
+        let a = &self.tokens[first];
+        let b = &self.tokens[last];
+        let mut left = first;
+        let mut right = last;
+        while left > first.saturating_sub(padding) && self.tokens[left - 1].run == a.run {
+            left -= 1;
+        }
+        while right < last + padding && self.tokens.get(right + 1).is_some_and(|t| t.run == b.run) {
+            right += 1;
+        }
+        SpeechRange {
+            words: a.word.index..b.word.index + 1,
+            context: self.tokens[left].word.index..self.tokens[right].word.index + 1,
+            from: a.word.t_start,
+            to: b.word.t_end,
+        }
+    }
+}
+
 /// True when a main-track item of another asset plays between `from` and `to`.
 fn foreign_between(p: &Project, asset: &str, from: f64, to: f64) -> bool {
     p.main().items.iter().any(|it| {
@@ -178,16 +291,30 @@ impl Transcript {
     fn raw_placed(&self, project: &Project) -> Vec<Raw> {
         let mut spans = captions::spans(project, &self.asset);
         spans.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let on_main = project
-            .main()
-            .items
+        let main = &project.main().items;
+        let has_other_footage = main
             .iter()
-            .any(|i| i.clip().is_some_and(|c| c.asset == self.asset));
+            .any(|i| i.clip().is_some_and(|c| c.asset == self.asset))
+            && main
+                .iter()
+                .any(|i| i.clip().is_none_or(|c| c.asset != self.asset));
         let mut out: Vec<Raw> = Vec::new();
+        // Long edits have thousands of clips. Seek into ordered transcripts, but keep
+        // the original order and midpoint rule for overlapping, out-of-order timings.
+        let mid = |w: &TranscriptWord| (w.start + w.end) / 2.0;
+        let sorted = spans.len() > 1 && self.words.is_sorted_by(|a, b| mid(a) <= mid(b));
         for (si, s) in spans.iter().enumerate() {
             let at = |t: f64| (s.start + (t - s.src_in) / s.speed).clamp(s.start, s.end);
-            for (index, w) in self.words.iter().enumerate() {
-                let mid = (w.start + w.end) / 2.0;
+            let first = if sorted {
+                self.words.partition_point(|w| mid(w) < s.src_in)
+            } else {
+                0
+            };
+            for (index, w) in self.words.iter().enumerate().skip(first) {
+                let mid = mid(w);
+                if sorted && mid >= s.src_out {
+                    break;
+                }
                 if !(mid >= s.src_in && mid < s.src_out) {
                     continue;
                 }
@@ -197,7 +324,7 @@ impl Transcript {
                     Some(prev) if prev.index + 1 != index => false,
                     Some(prev) if prev.span == si => true,
                     Some(prev) => {
-                        !on_main
+                        !has_other_footage
                             || !foreign_between(project, &self.asset, spans[prev.span].end, s.start)
                     }
                 };
@@ -233,37 +360,38 @@ impl Transcript {
             .collect()
     }
 
-    /// Each match with its exact (unrounded) timeline range.
-    fn matches(&self, project: &Project, phrase: &str) -> Result<Vec<(PhraseMatch, f64, f64)>> {
-        let query: Vec<String> = phrase
-            .split_whitespace()
-            .map(norm)
-            .filter(|t| !t.is_empty())
-            .collect();
-        if query.is_empty() {
-            bail!("the phrase has no words; give the spoken words to find");
-        }
-        let raw = self.raw_placed(project);
-        let tokens: Vec<(usize, String)> = raw
-            .iter()
-            .enumerate()
-            .filter_map(|(k, r)| {
-                let n = norm(&self.words[r.index].text);
-                (!n.is_empty()).then_some((k, n))
+    pub fn speech_index(&self, project: &Project) -> SpeechIndex {
+        let mut run = 0;
+        let tokens = self
+            .raw_placed(project)
+            .into_iter()
+            .filter_map(|word| {
+                // A cut through even a punctuation-only token breaks adjacency.
+                if !word.joined {
+                    run += 1;
+                }
+                let text = &self.words[word.index].text;
+                let normalized = norm(text);
+                (!normalized.is_empty()).then(|| Token {
+                    word,
+                    normalized,
+                    run,
+                    ends_line: text.ends_with(['.', '?', '!', '…']),
+                })
             })
             .collect();
+        SpeechIndex { tokens }
+    }
+
+    /// Each match with its exact (unrounded) timeline range.
+    fn matches(&self, project: &Project, phrase: &str) -> Result<Vec<(PhraseMatch, f64, f64)>> {
+        let index = self.speech_index(project);
+        let matches = index.matching(phrase)?;
         let sentences = self.sentences();
-        let sentence_of = |i: usize| sentences.iter().find(|s| i >= s.first && i < s.end_word);
+        let sentence_of = |i: usize| sentences.get(sentences.partition_point(|s| s.end_word <= i));
         let mut out = Vec::new();
-        for win in tokens.windows(query.len()) {
-            let same = win.iter().zip(&query).all(|((_, n), q)| n == q);
-            let joined = win
-                .windows(2)
-                .all(|p| raw[p[0].0 + 1..=p[1].0].iter().all(|r| r.joined));
-            if !(same && joined) {
-                continue;
-            }
-            let (first, last) = (&raw[win[0].0], &raw[win[win.len() - 1].0]);
+        for (_, win) in matches {
+            let (first, last) = (&win[0].word, &win[win.len() - 1].word);
             let sentence = match (sentence_of(first.index), sentence_of(last.index)) {
                 (Some(a), Some(b)) if a.first <= b.end_word => self.words[a.first..b.end_word]
                     .iter()
@@ -275,7 +403,7 @@ impl Transcript {
             };
             let words: Vec<PlacedWord> = win
                 .iter()
-                .map(|(k, _)| self.placed_word(&raw[*k]))
+                .map(|token| self.placed_word(&token.word))
                 .collect();
             out.push((
                 PhraseMatch {
@@ -575,6 +703,44 @@ mod tests {
         near(p.main().items[0].duration, 4.0);
         assert_eq!(t.find_phrase(&p, "so yes").unwrap().len(), 1);
         near(p.duration(), 8.0 - 0.8);
+    }
+
+    #[test]
+    fn browsing_and_search_agree_on_precise_replayed_ranges_and_unordered_words() {
+        let p = project(&[("a", 2.0, 2.0), ("a", 2.0, 2.0)]);
+        let t = tr(&[
+            ("discard", 0.0, 0.3),
+            ("Wait,", 2.12345, 2.3),
+            ("—", 2.35, 2.4),
+            ("what?", 2.45, 2.98765),
+            ("Later.", 3.7, 4.0),
+        ]);
+        let index = t.speech_index(&p);
+        let lines = index.search("").unwrap();
+        assert_eq!(
+            lines.iter().map(|r| r.words.clone()).collect::<Vec<_>>(),
+            [1..4, 4..5, 1..4, 4..5]
+        );
+        let hits = index.search("WAIT WHAT").unwrap();
+        assert_eq!(hits[1].words, lines[2].words);
+        assert_eq!(hits[1].context, 1..5);
+        near(hits[1].from, 2.12345);
+        near(hits[1].to, 2.98765);
+        let mut edit = p.clone();
+        let cut = t.cut_phrase(&mut edit, "wait what", Some(2)).unwrap();
+        assert_eq!(
+            cut.op,
+            Op::CutRange {
+                from: hits[1].from,
+                to: hits[1].to
+            }
+        );
+        assert_eq!(t.speech_index(&edit).search("wait what").unwrap().len(), 1);
+
+        let unordered = tr(&[("late", 7.0, 7.3), ("early", 2.0, 2.2)]);
+        let hits = unordered.speech_index(&p).search("early").unwrap();
+        assert_eq!(hits.len(), 2);
+        near(hits[1].from, 2.0);
     }
 
     #[test]

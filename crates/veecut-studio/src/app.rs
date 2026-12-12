@@ -59,6 +59,8 @@ mod preview;
 mod shortcuts;
 #[path = "side_panel.rs"]
 mod side_panel;
+#[path = "speech.rs"]
+mod speech;
 #[path = "welcome.rs"]
 mod welcome;
 
@@ -130,6 +132,7 @@ pub(crate) struct Studio {
     selection: HashSet<String>,
     selected_file: Option<String>,
     file_filter: library::FileFilter,
+    speech: speech::Speech,
     reveal_file: Option<PathBuf>,
     clipboard: Vec<(String, Item)>,
     tab: Tab,
@@ -257,6 +260,7 @@ impl Studio {
             selection: HashSet::new(),
             selected_file: None,
             file_filter: library::FileFilter::default(),
+            speech: speech::Speech::default(),
             reveal_file: None,
             clipboard: Vec::new(),
             tab: Tab::Media,
@@ -363,6 +367,11 @@ impl Studio {
                 }
                 Ok("text") => studio.tab = Tab::Text,
                 Ok("captions") => studio.tab = Tab::Captions,
+                Ok("speech") => {
+                    studio.tab = Tab::Captions;
+                    studio.speech.open = true;
+                    studio.speech.query = std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
+                }
                 Ok("styles" | "skills") => studio.tab = Tab::Styles,
                 Ok("audio" | "look") => studio.tab = Tab::Audio,
                 Ok("agent") => studio.right_tab = RightTab::Agent,
@@ -388,6 +397,11 @@ impl Studio {
                     "VEECUT_STUDIO_AT must be finite and nonnegative"
                 );
                 studio.seek(at);
+                if studio.speech.open
+                    && let Some(doc) = &studio.document
+                {
+                    studio.speech.select_at(doc, at);
+                }
             }
             if studio.media_tab == MediaTab::Footage {
                 studio
@@ -453,6 +467,7 @@ impl Studio {
         self.selection.clear();
         self.selected_file = None;
         self.file_filter = library::FileFilter::default();
+        self.speech = speech::Speech::default();
         self.expanded_preview = false;
         self.reveal_file = None;
         self.clipboard.clear();
@@ -638,7 +653,7 @@ impl Studio {
                 doc.dir(),
                 self.playhead,
                 self.preview_size,
-                true,
+                playback::Mode::Play,
                 ctx,
             );
         }
@@ -816,7 +831,7 @@ impl Studio {
                     doc.dir(),
                     self.playhead,
                     self.preview_size,
-                    false,
+                    playback::Mode::Still,
                     ctx,
                 );
             }
@@ -1009,6 +1024,12 @@ impl eframe::App for Studio {
                 .show(ui, |ui| {
                     if let Some(doc) = &self.document {
                         let before = self.playhead;
+                        self.timeline.speech_range =
+                            if self.tab == Tab::Captions && self.speech.open {
+                                self.speech.range(doc.revision).map(|r| (r.from, r.to))
+                            } else {
+                                None
+                            };
                         let changes = self.timeline.show(
                             ui,
                             &doc.project,

@@ -40,6 +40,8 @@ pub(super) fn matches_canvas(canvas: &Canvas, [width, height]: [usize; 2]) -> bo
 struct Wav {
     samples: hound::WavIntoSamples<BufReader<File>, i16>,
     duration: Duration,
+    // On Windows the reader must close before we can discard a temporary range mix.
+    _range_mix: Option<AudioMix>,
 }
 
 impl Wav {
@@ -56,6 +58,7 @@ impl Wav {
         Ok(Self {
             samples: reader.into_samples(),
             duration: Duration::from_secs_f64(f64::from(total - start) / 48_000.0),
+            _range_mix: None,
         })
     }
 }
@@ -85,13 +88,20 @@ impl Source for Wav {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Mode {
+    Still,
+    Play,
+    Audition { until: f64 },
+}
+
 struct Request {
     generation: u64,
     project: Project,
     dir: PathBuf,
     at: f64,
     size: [u32; 2],
-    play: bool,
+    mode: Mode,
     context: egui::Context,
     started: Instant,
 }
@@ -193,18 +203,18 @@ impl Playback {
         dir: &Path,
         at: f64,
         size: [u32; 2],
-        play: bool,
+        mode: Mode,
         context: &egui::Context,
     ) {
         self.stop();
-        self.playing = play;
+        self.playing = !matches!(mode, Mode::Still);
         let request = Request {
             generation: self.generation(),
             project: project.clone(),
             dir: dir.to_owned(),
             at,
             size,
-            play,
+            mode,
             context: context.clone(),
             started: Instant::now(),
         };
@@ -266,11 +276,11 @@ struct AudioMix {
     directory: PathBuf,
     _lock: Option<File>,
     lock_path: PathBuf,
-    wav: PathBuf,
+    wav: Option<PathBuf>,
 }
 
 impl AudioMix {
-    fn new(cache: &Path, wav: PathBuf) -> Result<Self> {
+    fn new(cache: &Path, wav: Option<PathBuf>) -> Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stem = format!(
             ".preview-{}-{}",
@@ -313,7 +323,9 @@ impl AudioMix {
             "preparing preview audio: {}",
             std::fs::read_to_string(self.directory.join("error")).unwrap_or_default()
         );
-        std::fs::rename(self.directory.join("mix.wav"), &self.wav)?;
+        if let Some(wav) = &self.wav {
+            std::fs::rename(self.directory.join("mix.wav"), wav)?;
+        }
         Ok(true)
     }
 }
@@ -391,7 +403,7 @@ fn render_request(
     let cache = request.dir.join(".cache");
     clean_preview_cache(&cache)?;
     let [width, height] = request.size;
-    if !request.play {
+    if matches!(request.mode, Mode::Still) {
         let at = paused_frame_time(&request.project, request.at);
         publish(render::render_frame(
             &request.project,
@@ -402,6 +414,11 @@ fn render_request(
         )?);
         return Ok(());
     }
+    let audition = matches!(request.mode, Mode::Audition { .. });
+    let end = match request.mode {
+        Mode::Audition { until } => until.min(request.project.duration()),
+        _ => request.project.duration(),
+    };
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_vec(&request.project)?.hash(&mut hash);
     let wav = cache.join(format!("preview-fast-{:016x}.wav", hash.finish()));
@@ -420,12 +437,16 @@ fn render_request(
     if crate::app::flow::muted() {
         player.set_volume(0.0);
     }
+    // A short spoken line can finish before a cold mix joins. Hold the clock until
+    // every sample is available for this mode only.
+    if audition {
+        player.pause();
+    }
     // Keep one audio-device clock from the start. A second player joins that same mixer
     // when the WAV is ready, seeking to this clock instead of restarting the picture.
     player.append(
-        rodio::source::Zero::new(2.try_into().unwrap(), 48_000.try_into().unwrap()).take_duration(
-            Duration::from_secs_f64((request.project.duration() - request.at).max(0.0)),
-        ),
+        rodio::source::Zero::new(2.try_into().unwrap(), 48_000.try_into().unwrap())
+            .take_duration(Duration::from_secs_f64((end - request.at).max(0.0))),
     );
     let _ = events.send(Event::Ready(
         request.generation,
@@ -441,13 +462,18 @@ fn render_request(
             if !active() {
                 return Ok(());
             }
-            let job = AudioMix::new(&cache, wav.clone())?;
+            let job = AudioMix::new(&cache, (!audition).then(|| wav.clone()))?;
             let output = job.directory.join("mix.wav");
             state.mix = Some(job);
             output
         };
         // Building a graph for a long timeline must not hold the close/cancel lock.
-        let command = render::preview_audio_command(&request.project, &request.dir, &output)?;
+        let command = render::preview_audio_command(
+            &request.project,
+            &request.dir,
+            &output,
+            audition.then_some((request.at, end)),
+        )?;
         let mut slot = audio
             .lock()
             .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
@@ -462,23 +488,26 @@ fn render_request(
         if sound_started {
             return Ok(None);
         }
-        let ready = {
+        let finished = {
             let mut state = audio
                 .lock()
                 .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
-            if let Some(mix) = state.mix.as_mut() {
-                if mix.ready()? {
-                    state.mix.take();
-                    true
-                } else {
-                    false
-                }
-            } else {
-                wav.is_file()
+            if let Some(mix) = state.mix.as_mut()
+                && !mix.ready()?
+            {
+                return Ok(None);
             }
+            state.mix.take()
         };
-        if ready && active() {
-            let source = Wav::open(&wav, request.at + player.get_pos().as_secs_f64())?;
+        if active() {
+            let at = request.at + player.get_pos().as_secs_f64();
+            let source = if let Some(mix) = finished.filter(|m| m.wav.is_none()) {
+                let mut source = Wav::open(&mix.directory.join("mix.wav"), 0.0)?;
+                source._range_mix = Some(mix);
+                source
+            } else {
+                Wav::open(&wav, at)?
+            };
             let joined = Arc::new(Player::connect_new(device.mixer()));
             if crate::app::flow::muted() {
                 joined.set_volume(0.0);
@@ -487,7 +516,11 @@ fn render_request(
                 .lock()
                 .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
             if active() {
-                joined.append(source.fade_in(Duration::from_millis(20)));
+                joined.append(
+                    source
+                        .take_duration(Duration::from_secs_f64((end - at).max(0.0)))
+                        .fade_in(Duration::from_millis(20)),
+                );
                 state.player = Some(joined);
                 sound_started = true;
                 return Ok(Some(request.started.elapsed().as_secs_f64()));
@@ -497,12 +530,25 @@ fn render_request(
     };
     let mut video_after = None;
     let mut sound_after = join_sound()?;
+    if audition {
+        while sound_after.is_none() && active() {
+            thread::sleep(Duration::from_millis(5));
+            sound_after = join_sound()?;
+        }
+        if !active() {
+            return Ok(());
+        }
+        player.play();
+    }
     let mut reported = false;
     for next in stream {
         if !active() {
             break;
         }
         let (at, pixels) = next?;
+        if at >= end {
+            break;
+        }
         sound_after = sound_after.or(join_sound()?);
         while active() && !player.empty() && request.at + player.get_pos().as_secs_f64() < at {
             thread::sleep(Duration::from_millis(3));
@@ -534,7 +580,7 @@ fn render_request(
         eprintln!("first play: video after {video:.3} s, sound after {sound:.3} s");
     }
     player.stop();
-    let _ = events.send(Event::End(request.generation, request.project.duration()));
+    let _ = events.send(Event::End(request.generation, end));
     Ok(())
 }
 
@@ -578,7 +624,7 @@ mod tests {
             dir,
             0.0,
             preview_size(&project.canvas, 640),
-            true,
+            Mode::Play,
             &egui::Context::default(),
         );
         let mut first_frame = None;
@@ -629,7 +675,7 @@ mod tests {
     #[test]
     fn preview_cancel_unlinks_partial_output() {
         let cache = tempfile::tempdir().unwrap();
-        let mut job = AudioMix::new(cache.path(), cache.path().join("complete.wav")).unwrap();
+        let mut job = AudioMix::new(cache.path(), Some(cache.path().join("complete.wav"))).unwrap();
         let directory = job.directory.clone();
         let mut command = veecut_engine::media::ffmpeg_command().unwrap();
         command

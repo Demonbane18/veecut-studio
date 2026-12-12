@@ -29,6 +29,7 @@ pub(crate) struct Timeline {
     rows: Vec<TrackRows>,
     clicked_note: Option<u64>,
     pub(crate) ask_selection: bool,
+    pub(crate) speech_range: Option<(f64, f64)>,
     geometry: Option<Geometry>,
 }
 
@@ -47,6 +48,7 @@ impl Default for Timeline {
             rows: Vec::new(),
             clicked_note: None,
             ask_selection: false,
+            speech_range: None,
             geometry: None,
         }
     }
@@ -92,6 +94,19 @@ impl Timeline {
     pub fn fit_zoom(&mut self) {
         self.fitted = true;
         self.zoom_factor = 1.0;
+    }
+
+    /// Leave the zoom alone. Pan only when a jump would land off screen.
+    pub(crate) fn reveal(&mut self, at: f64) {
+        if !self.fitted
+            && let Some(g) = self.geometry
+        {
+            let x = time_to_x(at, g.origin, g.pps);
+            if !(g.tracks.left()..g.tracks.right()).contains(&x) {
+                self.scroll_x =
+                    (self.scroll_x + x - g.tracks.left() - g.tracks.width() * 0.2).max(0.0);
+            }
+        }
     }
 
     pub fn panel_height(project: &Project) -> f32 {
@@ -795,6 +810,19 @@ impl Timeline {
                     }
                 }
 
+                if let Some((from, to)) = self.speech_range {
+                    let left = time_to_x(from, origin, pps);
+                    let right = time_to_x(to, origin, pps).max(left + 2.0);
+                    let band = Rect::from_min_max(
+                        Pos2::new(left, canvas.top()),
+                        Pos2::new(right, canvas.bottom()),
+                    );
+                    painter.rect_filled(band, 0.0, ACCENT.linear_multiply(0.16));
+                    painter.hline(band.x_range(), canvas.top() + 2.0, Stroke::new(4.0, ACCENT));
+                    for edge in [left, right] {
+                        painter.vline(edge, canvas.y_range(), Stroke::new(1.0, ACCENT));
+                    }
+                }
                 let x = time_to_x(*playhead, origin, pps);
                 painter.vline(x, canvas.y_range(), Stroke::new(1.5, PLAYHEAD));
                 painter.add(egui::Shape::convex_polygon(

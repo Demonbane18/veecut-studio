@@ -142,22 +142,7 @@ pub fn check_words(
 
 /// `transcript.json` first, then every `transcript-*.json`, sorted by name.
 fn transcripts(dir: &Path) -> Result<Vec<Transcript>> {
-    let mut extra: Vec<_> = std::fs::read_dir(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("transcript-") && n.ends_with(".json"))
-        })
-        .collect();
-    extra.sort();
-    let main = dir.join("transcript.json");
-    let mut paths = Vec::new();
-    if main.is_file() {
-        paths.push(main);
-    }
-    paths.append(&mut extra);
+    let paths = Transcript::paths(dir)?;
     if paths.is_empty() {
         bail!(
             "{} has no transcript.json; the words check compares the render with the transcript `veecut edit` writes",

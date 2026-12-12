@@ -78,7 +78,7 @@ enum Command {
     Undo(ProjectArg),
     /// Bring back what the last undo replaced.
     Redo(ProjectArg),
-    /// Render a draft, or the final video with --final.
+    /// Render a draft, a section test (--range) or the full video (--final).
     Render(RenderArgs),
     /// Save one finished frame as PNG, to look at the edit.
     Frame(FrameArgs),

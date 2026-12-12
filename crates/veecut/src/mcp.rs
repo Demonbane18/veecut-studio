@@ -142,7 +142,7 @@ fn tools() -> &'static [Tool] {
         vec![
             Tool {
                 name: "status",
-                description: "What the current (or named) project holds: kind, length, tracks with item ids, assets, numbered drafts, named finals, open notes, base_style and style_parts with source IDs, digests and installation state. Start here.",
+                description: "What the current (or named) project holds: kind, length, tracks with item ids, assets, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. Start here.",
                 schema: input_schema::<ProjectArg>(),
             },
             Tool {
@@ -177,7 +177,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "render",
-                description: "Render a draft (outbox/<slug>-v<n>.mp4) or, with final, outbox/<slug>-final.mp4, then check size, length and loudness.",
+                description: "Render and check a numbered draft or, with final, outbox/<slug>-final.mp4. A range always makes a separate section test, even at final quality. Omit out to get a new numbered -section.mp4. Returns path, range (from and to in seconds, or null for a full video), dimensions, duration and QA.",
                 schema: input_schema::<RenderArgs>(),
             },
             Tool {
@@ -281,7 +281,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "verify_words",
-                description: "Transcribe a rendered video again (locally unless the user's config picked Groq) and compare it with the project's transcript: lists words that are missing or heard differently, with their timeline time, whether a cut is within 0.25 s and which sound or music clip starts there, plus a verdict. Takes about as long as transcription.",
+                description: "Transcribe a full video, not a section test, again (locally unless the user's config picked Groq) and compare it with the project's transcript: lists words that are missing or heard differently, with their timeline time, whether a cut is within 0.25 s and which sound or music clip starts there, plus a verdict. Takes about as long as transcription.",
                 schema: input_schema::<crate::verify_cmd::VerifyWordsArgs>(),
             },
             Tool {

@@ -18,7 +18,7 @@ Resolve every `workflows/` and `reference/` path in this skill relative to the d
 ```
 inbox/            the user's raw recordings. Never change anything here.
 outbox/           drafts <slug>-v1.mp4, -v2, ... and finals <slug>-final.mp4
-                  Studio's -vN-section.mp4 is only a test range, never the whole edit
+                  -vN-section.mp4 and -vN-16x9-section.mp4 are tests, not deliveries
 projects/<slug>/  project.json, transcript.json, undo history
 my-style.toml     the user's style choices (reference/style-setup.md)
 my-rules.md       lasting rules learned from the user's notes (reference/notes-and-rules.md)
@@ -49,6 +49,7 @@ The editor is already open and previews changes. Use `veecut cut-phrase` for a q
 7. Tell them what changed in 3 to 5 short bullets, then ask for notes. Turn review items into plain questions ("At 0:12 you said the intro twice. Keep the second one?").
 8. For a phrase cut, run `veecut transcript-search "PHRASE" --json`, then `veecut cut-phrase "PHRASE"`. If search finds several matches, ask which one and pass its 1-based `--occurrence N`. The command refuses ambiguity; never guess times or fall back to a fuzzy match. For other notes, use Editor API ops (`reference/editor-api.md`) with `veecut ops`. Bring new files in with `veecut add FILE` and use the printed asset id. Save lasting notes as rules (`reference/notes-and-rules.md`) and confirm in one line.
 9. Outside Studio, run `veecut render` after each round of notes. Drafts count up: `-v2`, `-v3`. Open the new draft and say in one or two lines what you fixed. In Studio, follow "Notes from VeeCut Studio" above.
+   For a short test, use `veecut render --range 2-5` (MCP `range: "2-5"`). Omit `--out`. Even with `--final`, a range gets its own numbered section file. `status` lists these under `sections`, not `drafts` or `finals`. Never deliver a test as the whole edit or check it against the full transcript.
 10. When the user approves ("ok na", "approved", "final", "goods na", "ship it"), run `veecut render --final`. It writes `outbox/<slug>-final.mp4`. If the edit uses a found file whose rights are flagged and not approved, it refuses and lists them: show the user that list (see "Found footage, sound and cut-outs" below). If their style format is `both`, the recipe's first draft already comes in two shapes (for example `<slug>-v1.mp4` and `<slug>-v1-16x9.mp4`). For later drafts and the final, run the render a second time with `--aspect 16:9` for a vertical edit, or `--aspect 9:16` for a horizontal one.
 
 ## Pick the kind

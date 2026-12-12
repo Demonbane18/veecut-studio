@@ -251,17 +251,17 @@ pub struct OpsArgs {
 #[derive(Args, Deserialize, JsonSchema, Default)]
 #[serde(default)]
 pub struct RenderArgs {
-    /// Final quality to outbox/<slug>-final.mp4.
+    /// Final quality and rights checks. Only a full render defaults to outbox/<slug>-final.mp4.
     #[arg(long = "final")]
     #[serde(rename = "final")]
     pub final_: bool,
     /// Render another shape: 9:16, 16:9, 4:5 or 1:1. Text and captions re-place themselves.
     #[arg(long)]
     pub aspect: Option<String>,
-    /// Part of the timeline in seconds, like 0-5.
+    /// Test a section in seconds, like 0-5. Gets a new numbered -section.mp4 even with --final.
     #[arg(long, allow_hyphen_values = true)]
     pub range: Option<String>,
-    /// Output .mp4, .mov or .mkv file; default outbox/. Protected workspace files cannot be replaced.
+    /// Output .mp4, .mov or .mkv file; default outbox/. Sections need a new, non-delivery name.
     #[arg(long)]
     pub out: Option<PathBuf>,
     #[command(flatten)]
@@ -568,7 +568,10 @@ fn aspect_of(s: &str) -> Result<Canvas> {
 }
 
 pub(crate) fn rel(ws: &Workspace, path: &Path) -> String {
+    // Outputs are resolved before writing; the workspace may still be spelled via a link.
     path.strip_prefix(&ws.root)
+        .ok()
+        .or_else(|| path.strip_prefix(ws.root.canonicalize().ok()?).ok())
         .unwrap_or(path)
         .display()
         .to_string()
@@ -1285,11 +1288,13 @@ impl Ctx {
             );
         }
         let mut drafts = Vec::new();
+        let mut sections = Vec::new();
         let mut finals = Vec::new();
         for (version, path) in self.ws.project_exports(&slug)? {
             let path = rel(&self.ws, &path);
             let (label, files) = match version {
                 ExportName::Draft(_) => ("draft", &mut drafts),
+                ExportName::Section(_) => ("section", &mut sections),
                 ExportName::Final => ("final", &mut finals),
             };
             let _ = writeln!(text, "  {label} {path}");
@@ -1302,7 +1307,7 @@ impl Ctx {
         let json = json!({
             "project": rel(&self.ws, &dir), "name": p.name, "kind": p.kind, "canvas": p.canvas, "duration": p.duration(),
             "look": p.look, "captions": p.captions, "audio": p.audio, "assets": p.assets, "tracks": tracks,
-            "markers": p.markers, "drafts": drafts, "finals": finals,
+            "markers": p.markers, "drafts": drafts, "sections": sections, "finals": finals,
             "transcript": dir.join("transcript.json").is_file(), "missing": missing,
             "base_style": p.style.as_ref().map(|s| &s.name), "style_parts": style_parts,
         });
@@ -1744,7 +1749,7 @@ impl Ctx {
             Quality::Draft
         };
         let mut opts = RenderOptions::for_canvas(&p.canvas, quality);
-        opts.replace_existing = args.final_ || args.out.is_some();
+        opts.replace_existing = args.range.is_none() && (args.final_ || args.out.is_some());
         if let Some(r) = &args.range {
             let (a, b) = r
                 .match_indices('-')
@@ -1759,21 +1764,49 @@ impl Ctx {
                 timeline_time(a, p.duration())?,
                 timeline_time(b, p.duration())?,
             ));
+            suffix.push_str("-section");
         }
+        let custom = args.out.is_some();
         let out = match args.out {
-            Some(o) => o,
-            None if args.final_ => self.ws.outbox().join(format!("{slug}-final{suffix}.mp4")),
+            Some(path) => path,
+            None if args.final_ && opts.range.is_none() => {
+                self.ws.outbox().join(format!("{slug}-final{suffix}.mp4"))
+            }
             None => {
-                let next = self.ws.next_draft_path(&slug)?;
-                let stem = next
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                next.with_file_name(format!("{stem}{suffix}.mp4"))
+                let mut next = self.ws.next_draft_path(&slug)?;
+                if !suffix.is_empty() {
+                    let mut stem = next.file_stem().expect("numbered draft").to_owned();
+                    stem.push(suffix);
+                    stem.push(".mp4");
+                    next.set_file_name(stem);
+                }
+                next
             }
         };
         let out = output_path(&self.ws, &out)?;
+        if opts.range.is_some() && custom {
+            let name = out.file_name().unwrap_or_default().to_ascii_lowercase();
+            let reserved = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".mp4"))
+                .and_then(ExportName::from_stem);
+            if matches!(
+                reserved,
+                Some((_, ExportName::Final | ExportName::Draft(_)))
+            ) && out.parent() == Some(resolved(&self.ws.outbox())?.as_path())
+            {
+                bail!(
+                    "{} is a full-video name in outbox/. Omit --out to save a numbered section.",
+                    out.display()
+                );
+            }
+            if out.try_exists()? {
+                bail!(
+                    "{} already exists. A section needs a new file. Omit --out or choose a new name.",
+                    out.display()
+                );
+            }
+        }
         if !out.extension().and_then(OsStr::to_str).is_some_and(|ext| {
             ["mp4", "mov", "mkv"]
                 .iter()
@@ -1795,20 +1828,23 @@ impl Ctx {
         .with_context(|| format!("writing render {}", out.display()))?;
         // Export measured the sound already; this decodes only the picture.
         let check = qa::check_with(&out, report.loudness)?;
-        let mut text = format!(
-            "Rendered {} ({:.1} s, {}x{}) in {:.1} s.",
-            rel(&self.ws, &out),
-            report.duration,
-            report.width,
-            report.height,
-            report.seconds_taken
+        let path = rel(&self.ws, &out);
+        let mut text = match opts.range {
+            Some((from, to)) => format!("Rendered section {from}–{to} s to "),
+            None => String::from("Rendered "),
+        };
+        let _ = write!(
+            text,
+            "{path} ({:.1} s, {}x{}) in {:.1} s.",
+            report.duration, report.width, report.height, report.seconds_taken
         );
         for problem in &check.problems {
             let _ = write!(text, "\nCheck: {problem}");
         }
         Ok(Out::new(
             text,
-            json!({ "path": rel(&self.ws, &out), "duration": report.duration, "width": report.width, "height": report.height, "qa": check }),
+            json!({ "path": path, "duration": report.duration, "width": report.width, "height": report.height,
+                "range": opts.range.map(|(from, to)| json!({ "from": from, "to": to })), "qa": check }),
         ))
     }
 
@@ -3240,6 +3276,8 @@ pub(crate) mod tests {
             "my-edit-2-v11.mp4",
             "my-edit-v10-4x5.mp4",
             "my-edit-v2.mp4",
+            "my-edit-v12-1x1-section.mp4",
+            "my-edit-v3-section.mp4",
             "my-edit-final-16x9.mp4",
             "my-edit-notes.txt",
             "my-edit-v12.tmp.mp4",
@@ -3256,6 +3294,14 @@ pub(crate) mod tests {
             result.json["finals"],
             json!([relative("my-edit-final-16x9.mp4")])
         );
+        assert_eq!(
+            result.json["sections"],
+            json!([
+                relative("my-edit-v3-section.mp4"),
+                relative("my-edit-v12-1x1-section.mp4")
+            ])
+        );
+        assert!(result.text.contains("  section "));
         assert!(!result.text.contains("my-edit-2-"));
         assert!(result.text.contains("  final "));
     }
@@ -3574,6 +3620,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn final_quality_section_preserves_deliveries_and_uses_the_next_shared_number() {
+        let Some((_temp, ctx, dir)) = sample_project() else {
+            return;
+        };
+        let slug = dir.file_name().unwrap().to_string_lossy();
+        let out = ctx.ws.outbox();
+        let delivery = out.join(format!("{slug}-final-1x1.mp4"));
+        let old_test = out.join(format!("{slug}-v3-1x1-section.mp4"));
+        for file in [&delivery, &old_test] {
+            std::fs::write(file, b"previous").unwrap();
+        }
+        let args = |out| RenderArgs {
+            final_: true,
+            aspect: Some("1:1".into()),
+            range: Some("1-1.5".into()),
+            out,
+            ..Default::default()
+        };
+        for file in [
+            &delivery,
+            &old_test,
+            &out.join("other-final.mp4"),
+            &out.join("other-v4-9x16.mp4"),
+            &out.join("other-FINAL-1X1.MP4"),
+        ] {
+            let error = ctx
+                .render(args(Some(file.clone())), &mut |_| {
+                    panic!("reserved destination reached the encoder")
+                })
+                .err()
+                .unwrap();
+            assert!(format!("{error:#}").contains("--out"), "{error:#}");
+        }
+        let result = ctx.render(args(None), &mut |_| {}).unwrap();
+        let section = out.join(format!("{slug}-v4-1x1-section.mp4"));
+        assert!(section.is_file());
+        let status = ctx.status(ProjectArg::default()).unwrap();
+        assert_eq!(result.json["path"], status.json["sections"][1]);
+        assert_eq!(
+            ctx.ws.root.join(result.json["path"].as_str().unwrap()),
+            section
+        );
+        assert_eq!(result.json["range"], json!({"from": 1.0, "to": 1.5}));
+        assert!(result.text.contains("section 1–1.5 s"));
+        for file in [&delivery, &old_test] {
+            assert_eq!(std::fs::read(file).unwrap(), b"previous");
+        }
+    }
+
+    #[test]
     fn output_commands_preserve_projects_style_and_source_files() {
         let Some((_temp, ctx, dir)) = sample_project() else {
             return;
@@ -3626,7 +3722,6 @@ pub(crate) mod tests {
                 ctx.render(
                     RenderArgs {
                         final_: true,
-                        range: Some("0-1".into()),
                         ..Default::default()
                     },
                     &mut |_| panic!("protected default output reached the renderer"),

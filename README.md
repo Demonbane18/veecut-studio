@@ -112,7 +112,9 @@ veecut edit                 # edits the newest video in inbox/ and renders outbo
 veecut studio               # opens the desktop editor on the same projects
 ```
 
-To review before exporting, use `veecut edit --no-render`. It saves the timeline and prints a preview command for each project. For a numbered draft, run `veecut render -p SLUG`. All shapes share the same version sequence. `veecut status -p SLUG` lists numbered drafts separately from files named `-final`. A custom output name or another `--final` render can replace the earlier file at that path.
+To review before exporting, use `veecut edit --no-render`. It saves the timeline and prints a preview command for each project. For a numbered draft, run `veecut render -p SLUG`. All shapes and section tests share one version sequence. `veecut status -p SLUG` lists drafts, sections and named finals separately.
+
+Use `veecut render -p SLUG --range 2-5` to test three seconds. Add `--final` to check final quality without replacing your delivery. The test gets its own `-section.mp4`. If you use `--out`, choose a new file, not an outbox draft or final name. For a **full video**, `--out` and `--final` can still replace an earlier file.
 
 `veecut doctor` checks ffmpeg, transcription, agent readiness and the skills catalog. Claude Code and Codex checks distinguish signed-out accounts from broken configuration. Checks do not change your settings. `veecut connect` lists each agent's status and next step, and `veecut connect claude` (or `codex`, `opencode`, `antigravity`, `gemini`) runs that agent's own sign-in in your terminal and checks again. It never runs an installer. `veecut edit --kind tutorial` (or any kind below) picks another recipe.
 
@@ -315,7 +317,7 @@ With a project open:
 - **Review notes** shows the first cut’s open questions. **Check agent edits** shows failed or interrupted requests that may have left changes. **Back to export** or Esc restores your file name, folder, quality, shape and preview time. Reviewing a request never runs it again.
 - Export checks the finished file (size, length, loudness, black frames) and keeps the result
   with Open video and Show in folder until the next export.
-- **Export → Previous exports** lists this project's numbered videos and named finals in `outbox/`, including files rendered by an agent. Select a file to see its length, dimensions and whether it has an audio track. A shorter file may be a range or an earlier edit. Matching lengths do not mean two cuts are identical.
+- **Export → Previous exports** separates **Versions**, **Sections** and **Finals** in `outbox/`, including files rendered by an agent. Select a file to see its length, dimensions and whether it has an audio track. Older tests may appear under Versions. Matching lengths do not mean two cuts are identical.
 - **Refresh** picks up new files. Open a video, show it in its folder or copy its path. **Back to export** or Esc keeps your settings. The list uses filenames, not approval or quality checks. Files saved under custom names or elsewhere may not appear.
 - Media > Generate connects your Higgsfield account through its official CLI. Install it using
   the command shown, press Connect Higgsfield, then approve sign-in in your browser. VeeCut never

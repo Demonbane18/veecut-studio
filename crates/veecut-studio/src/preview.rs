@@ -51,12 +51,14 @@ impl Studio {
                 );
                 let ratio = egui::vec2(canvas.width as f32, canvas.height as f32);
                 let size = ratio * (available.x / ratio.x).min(available.y / ratio.y);
-                let max_edge = if self.expanded_preview { 1280.0 } else { 640.0 };
-                let edge = size.x.max(size.y).clamp(64.0, max_edge) as u32;
-                let new_size = playback::preview_size(canvas, edge);
-                if self.preview_size != new_size && !self.playback.playing {
-                    self.preview_size = new_size;
-                    self.preview_due = Some(Instant::now() + Duration::from_millis(120));
+                if !self.playback.playing {
+                    let (playing, paused) =
+                        viewer_sizes(canvas, size, ctx.pixels_per_point(), self.expanded_preview);
+                    self.preview_size = playing;
+                    if self.still_size != paused {
+                        self.still_size = paused;
+                        self.preview_due = Some(Instant::now() + Duration::from_millis(120));
+                    }
                 }
                 let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
                 if let Some(texture) = self
@@ -203,6 +205,25 @@ impl Studio {
         }
         ui.monospace(format!("/ {}", crate::timeline::fine_clock(duration)));
     }
+}
+
+/// A still can use the physical screen pixels. Keep the moving picture at the
+/// logical size so a Retina screen doesn't multiply the per-frame decode cost.
+fn viewer_sizes(
+    canvas: &Canvas,
+    size: egui::Vec2,
+    pixels_per_point: f32,
+    expanded: bool,
+) -> ([u32; 2], [u32; 2]) {
+    let limit = if expanded { 1280.0 } else { 640.0 };
+    let edge = size.x.max(size.y);
+    let playing = playback::preview_size(canvas, edge.clamp(64.0, limit) as u32);
+    let paused = if pixels_per_point > 1.0 && edge < limit {
+        playback::preview_size(canvas, (edge * pixels_per_point).clamp(64.0, limit) as u32)
+    } else {
+        playing
+    };
+    (playing, paused)
 }
 
 pub(super) fn safe_area_toggle(ui: &mut egui::Ui, show: &mut bool) {
@@ -380,6 +401,26 @@ fn edited_time(text: &str, playhead: f64, fps: f64) -> Option<Option<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dense_displays_sharpen_only_the_paused_picture_and_respect_viewer_limits() {
+        let vertical = Canvas::vertical();
+        let size = egui::vec2(78.0, 139.0);
+        let (moving, still) = viewer_sizes(&vertical, size, 2.6, false);
+        assert_eq!(moving, [72, 128]);
+        assert_eq!(still, [198, 352]);
+        assert_eq!(viewer_sizes(&vertical, size, 1.0, false), (moving, moving));
+        let wide = Canvas::landscape();
+        let large = egui::vec2(800.0, 450.0);
+        assert_eq!(
+            viewer_sizes(&wide, large, 2.0, false),
+            ([640, 360], [640, 360])
+        );
+        assert_eq!(
+            viewer_sizes(&wide, large, 2.0, true),
+            ([800, 450], [1280, 720])
+        );
+    }
 
     #[test]
     fn safe_area_tracks_the_fitted_picture_including_the_asymmetric_phone_margins() {

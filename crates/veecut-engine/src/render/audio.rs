@@ -1,5 +1,6 @@
 //! One ffmpeg `filter_complex`: trim, speed, fades, ducking, optional loudness.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
 
@@ -56,14 +57,25 @@ pub fn mix_audio(
     Ok(())
 }
 
-/// A single-pass, peak-limited preview mix. The caller owns the child and its temporary
-/// output; export keeps using `mix_audio` and its measured loudness passes.
-pub fn preview_audio_command(
+/// A single-pass, peak-limited mix. Only a full mix with dated inputs is reusable.
+/// The temporary output name is chosen after looking up the cache.
+pub struct PreviewMix {
+    pub key: Option<u64>,
+    command: Command,
+}
+
+impl PreviewMix {
+    pub fn command(mut self, out_wav: &Path) -> Command {
+        self.command.arg(out_wav);
+        self.command
+    }
+}
+
+pub fn preview_mix(
     project: &Project,
     project_dir: &Path,
-    out_wav: &Path,
     range: Option<(f64, f64)>,
-) -> Result<Command> {
+) -> Result<PreviewMix> {
     let (start, end) = range_of(project, range)?;
     let clips = collect(project, project_dir, start, end)?;
     let mut cmd = media::ffmpeg_command()?;
@@ -91,13 +103,31 @@ pub fn preview_audio_command(
         );
         cmd.args(["-filter_complex", &graph, "-map", "[preview]"]);
     }
-    cmd.args(["-f", "wav", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le"])
-        .arg(out_wav);
-    Ok(cmd)
+    cmd.args(["-f", "wav", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le"]);
+    // Hash the actual inputs and filter graph, not a second list of project fields
+    // that could drift from the mixer. Path arguments retain non-UTF-8 bytes.
+    let key = if range.is_none() {
+        let mut hash = DefaultHasher::new();
+        for arg in cmd.get_args() {
+            arg.hash(&mut hash);
+        }
+        clips
+            .iter()
+            .try_for_each(|clip| {
+                clip.stamp?.hash(&mut hash);
+                Some(())
+            })
+            .map(|()| hash.finish())
+    } else {
+        None
+    };
+    Ok(PreviewMix { key, command: cmd })
 }
 
 struct Aud {
     path: std::path::PathBuf,
+    // ponytail: same-size replacements that also preserve mtime need a cache clear.
+    stamp: Option<(u64, std::time::SystemTime)>,
     src_in: f64,
     src_len: f64,
     speed: f64,
@@ -164,15 +194,16 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
             let (fade_in, fade_out_st, fade_out) =
                 window_fades(item, clip, local, hear_dur, overlap_in, overlap_out);
             let path = project.asset_path(dir, asset);
-            if !path.is_file() {
+            let Some(file) = path.metadata().ok().filter(|m| m.is_file()) else {
                 bail!(
                     "{} does not exist (asset {}). If it moved, `veecut relink` finds it.",
                     path.display(),
                     asset.id
                 );
-            }
+            };
             out.push(Aud {
                 path,
+                stamp: file.modified().ok().map(|mtime| (file.len(), mtime)),
                 src_in: clip.src_in + local * clip.speed,
                 src_len: (hear_dur * clip.speed).max(0.01),
                 speed: clip.speed.max(0.01),
@@ -789,6 +820,63 @@ mod preview_tests {
     use crate::project::{Asset, Canvas, ItemBody, VideoKind};
 
     #[test]
+    fn preview_reuses_only_the_same_sound_and_source_revision() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sound.wav");
+        write_silence(&path, 1.0).unwrap();
+        let mut project = Project::new("preview", VideoKind::Vlog, Canvas::vertical());
+        project.assets.push(Asset {
+            id: "mic".into(),
+            path: path.clone(),
+            kind: AssetKind::Audio,
+            role: AssetRole::Voice,
+            duration: 1.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_audio: true,
+        });
+        let track = project.tracks.iter().position(|t| t.id == "music").unwrap();
+        project.tracks[track].items.push(Item::new(
+            "line",
+            0.0,
+            1.0,
+            ItemBody::Clip(Clip::new("mic", 0.0)),
+        ));
+        let key = |p: &Project| preview_mix(p, dir.path(), None).unwrap().key.unwrap();
+        let original = key(&project);
+        project.look.brightness = 0.25;
+        project.canvas = Canvas::square();
+        project.name.push_str(" revised");
+        assert_eq!(key(&project), original);
+        project.audio.voice_cleanup = !project.audio.voice_cleanup;
+        assert_ne!(key(&project), original);
+        project.audio.voice_cleanup = !project.audio.voice_cleanup;
+        project.tracks[track].muted = true;
+        assert_ne!(key(&project), original);
+        project.tracks[track].muted = false;
+        let ItemBody::Clip(clip) = &mut project.tracks[track].items[0].body else {
+            unreachable!()
+        };
+        clip.volume = 0.25;
+        let quieter = key(&project);
+        assert_ne!(quieter, original);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(modified - std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_ne!(key(&project), quieter);
+        file.set_modified(modified).unwrap();
+        assert_eq!(key(&project), quieter);
+        file.set_len(512).unwrap();
+        file.set_modified(modified).unwrap();
+        assert_ne!(key(&project), quieter);
+    }
+
+    #[test]
     fn preview_mix_limits_hot_audio_without_boosting_quiet_audio() {
         if media::ffmpeg().is_err() {
             return;
@@ -823,8 +911,12 @@ mod preview_tests {
             .items
             .push(Item::new("music", 0.0, 1.0, ItemBody::Clip(clip)));
         let output = dir.path().join("preview.wav");
-        media::run(&mut preview_audio_command(&project, dir.path(), &output, None).unwrap())
-            .unwrap();
+        media::run(
+            &mut preview_mix(&project, dir.path(), None)
+                .unwrap()
+                .command(&output),
+        )
+        .unwrap();
         let samples: Vec<f32> = hound::WavReader::open(&output)
             .unwrap()
             .samples::<i16>()
@@ -836,10 +928,9 @@ mod preview_tests {
         assert!((peak(&samples[86_400..]) - 0.1).abs() < 0.001);
 
         // An audition late in the clip must start on the quiet half and stop at its out point.
-        media::run(
-            &mut preview_audio_command(&project, dir.path(), &output, Some((0.6, 0.85))).unwrap(),
-        )
-        .unwrap();
+        let line = preview_mix(&project, dir.path(), Some((0.6, 0.85))).unwrap();
+        assert!(line.key.is_none());
+        media::run(&mut line.command(&output)).unwrap();
         let window: Vec<_> = hound::WavReader::open(&output)
             .unwrap()
             .samples::<i16>()

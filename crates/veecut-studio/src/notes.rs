@@ -152,6 +152,12 @@ impl Notes {
         value
     }
 
+    pub fn unfinished_edits(&self) -> impl DoubleEndedIterator<Item = &Note> {
+        self.rows
+            .iter()
+            .filter(|note| matches!(note.state, State::Failed | State::Unknown))
+    }
+
     pub fn unavailable() -> Self {
         Self {
             storage_error: true,

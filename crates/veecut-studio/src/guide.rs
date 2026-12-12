@@ -27,6 +27,15 @@ const STEPS: [Step; 6] = [
 ];
 
 impl Step {
+    fn heading(self, playing: bool) -> String {
+        let title = if self == Step::Watch && playing {
+            "Playing the draft"
+        } else {
+            self.title()
+        };
+        format!("Step {} of {}: {title}", self as usize + 1, STEPS.len())
+    }
+
     fn title(self) -> &'static str {
         match self {
             Step::Add => "Add your recording",
@@ -49,6 +58,7 @@ pub(crate) struct Facts<'a> {
     /// The first line of what Auto-edit did, shown under its step.
     pub first_cut: Option<&'a str>,
     pub watched: bool,
+    pub playing: bool,
     pub pending_reviews: usize,
     /// The draft stored an auto-edit receipt. Older drafts have none.
     pub review_saved: bool,
@@ -109,13 +119,7 @@ pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts, saved: Option<&Path>) -> Opti
         }
     });
     if let Some(step) = next {
-        let index = STEPS.iter().position(|s| *s == step).unwrap_or(0);
-        ui.strong(format!(
-            "Step {} of {}: {}",
-            index + 1,
-            STEPS.len(),
-            step.title()
-        ));
+        ui.strong(step.heading(facts.playing));
         if let Some(chosen) = next_ui(ui, step, facts) {
             act = Some(chosen);
         }
@@ -179,20 +183,22 @@ fn next_ui(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
             None
         }
         Step::Watch => {
-            ui.label(
-                "Press Space, or the play button under the picture. The colored blocks at the \
-                 bottom are your video in order. Undo takes back any change.",
-            );
-            ui.button("Play").clicked().then_some(Act::Play)
+            if facts.playing {
+                ui.label("Watch the first few seconds. Press Space to pause and check a frame.");
+            } else {
+                ui.label("Press Space or Play to watch your draft. The blocks below the picture show your clips in order.");
+            }
+            ui.button(if facts.playing { "Pause" } else { "Play" })
+                .clicked()
+                .then_some(Act::Play)
         }
         Step::Review => {
             let count = facts.pending_reviews;
             let notes = if count == 1 { "note" } else { "notes" };
             ui.label(format!(
-                "VeeCut left {count} {notes} about places where it had to guess, such as a \
-                 possible repeated take. Read each one, look at that spot, then press Dismiss."
+                "Check {count} {notes} from the first cut. Dismiss each one when you’re happy with the edit."
             ));
-            let reviews = ui.button("Show the notes").clicked();
+            let reviews = ui.button("Review notes").clicked();
             ui.label("Not sure which take to keep? Find the words and play each match.");
             let speech = ui.button("Find speech").clicked();
             reviews
@@ -249,8 +255,12 @@ pub(super) struct Guide {
 
 impl Guide {
     pub(super) fn load() -> Self {
+        Self::new(Config::load().map_or(true, |config| config.studio.guide))
+    }
+
+    pub(super) fn new(on: bool) -> Self {
         Guide {
-            on: Config::load().map_or(true, |config| config.studio.guide),
+            on,
             watched: false,
             ask_skipped: false,
             exported: None,
@@ -269,6 +279,7 @@ impl Studio {
             has_draft: doc.is_some_and(|doc| doc.project.duration() > 0.0),
             first_cut: doc.and_then(|doc| inspector::summary(&doc.project).next()),
             watched: self.guide.watched,
+            playing: self.playback.playing,
             pending_reviews,
             review_saved,
             changed: doc.is_some_and(|doc| !doc.undo.is_empty())
@@ -294,19 +305,14 @@ impl Studio {
         if !self.guide.on {
             return Some("Show guide".into());
         }
-        let step = current(&self.guide_facts())?;
-        Some(format!(
-            "Step {} of {}: {}",
-            step as usize + 1,
-            STEPS.len(),
-            step.title()
-        ))
+        let facts = self.guide_facts();
+        Some(current(&facts)?.heading(facts.playing))
     }
 
     pub(super) fn guide_act(&mut self, act: Act, ctx: &egui::Context) {
         match act {
             Act::Play => self.toggle_play(ctx),
-            Act::ShowReviews => self.right_tab = RightTab::Inspector,
+            Act::ShowReviews => self.right_tab = RightTab::Review(Review::Draft),
             Act::FindSpeech => self.find_speech(ctx),
             Act::TryPrompt => {
                 self.services.prompt = TRY_PROMPT.into();
@@ -450,6 +456,32 @@ mod tests {
             ..Facts::default()
         };
         assert_eq!(current(&skipped_ahead), Some(Step::AutoEdit));
+    }
+
+    #[test]
+    fn watch_step_offers_pause_only_while_playing() {
+        let ctx = egui::Context::default();
+        for playing in [false, true, false] {
+            let facts = Facts {
+                has_source: true,
+                has_draft: true,
+                playing,
+                ..Facts::default()
+            };
+            let mut output = ctx.run_ui(Default::default(), |panel| {
+                ui(panel, &facts, None);
+            });
+            output.textures_delta.clear();
+            let has = |text: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
+            };
+            assert_eq!(has("Pause"), playing);
+            assert_eq!(has("Play"), !playing);
+            assert_eq!(has("Step 3 of 6: Playing the draft"), playing);
+        }
     }
 
     #[test]

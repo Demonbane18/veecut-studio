@@ -1265,7 +1265,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   draft, review, ask for a change, export). `guide::done` derives each from what Studio already
   knows; Review counts only after the draft has played three seconds. The current step and its
   button come first ("Step 3 of 6: Play the draft"), every step with its check box sits under a
-  closed All steps fold. The status bar names the current step. "Hide the guide" sits
+  closed All steps fold. The guide and status bar share the live step heading. During playback
+  the button says Pause. Reaching the end of a short audition does not count as watching the
+  whole edit. Progress belongs to the open project, not the previous one. "Hide the guide" sits
   beside the heading and saves `[studio] guide = false`; the status bar then offers "Show guide".
   The Ask step also offers Pick a look (opens Styles), so a person without an agent can finish
   it by applying a style or editing a block by hand; any undoable change completes the step.
@@ -1302,8 +1304,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   caption is one text line, with word timings under a closed Word timing fold. Caption size is
   a basic control; loudness and peak numbers sit under Advanced. Video kind says it does not re-cut the video. The picture's proportions are
   Shape; width, height and frame rate are under Advanced. Clip Fit is at the top of the clip
-  inspector. Review rows have Play this part next to Dismiss when the note names a timeline
-  time. Zoom buttons are named, and shortcut names follow the platform. Right-click a clip for
+  inspector. Review rows offer Play this part for a time inside the edit and Play from start
+  otherwise. Source times are never treated as timeline positions. Dismiss is undoable.
+  Zoom buttons are named, and shortcut names follow the platform. Right-click a clip for
   Split, Duplicate and Delete. Split is off unless the playhead is inside a clip. D selects the
   clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
@@ -1379,8 +1382,12 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   at a time; the output dimensions, frame time and document revision identify the result.
   `VEECUT_STUDIO_DIALOG=export` waits for it; `VEECUT_STUDIO_EXPORT_ASPECT` selects a preset.
   Above Export it lists the length, review notes still open
-  (with Review notes, which closes the dialog on the Inspector) and agent notes that failed
-  (whose partial changes may remain), and a flagged footage row links to its source page and
+  (Review notes) and failed or interrupted runs (Check agent edits). Each opens a focused
+  right panel without clearing the clip selection. Back to export, Escape or the Export command
+  resumes the same form and scrub position in this project only. The guide links to the same
+  draft list. `VEECUT_STUDIO_DIALOG=review|failed` captures either panel. An export running
+  for a previous project still offers progress and cancellation but cannot complete this
+  project's guide. A flagged footage row links to its source page and
   licence. The Generate tab shows Higgsfield's balance in one line, with plan, today's spend,
   Sign out and Check again folded under Account.
 - **Text size.** Small, Medium or Large in the status bar sets egui's zoom factor at once and

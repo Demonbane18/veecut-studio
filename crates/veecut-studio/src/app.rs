@@ -964,6 +964,9 @@ impl eframe::App for Studio {
 
     /// A drop capture plays the system's part through the same input a real drop arrives in.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.capture.is_some() || self.flow.is_some() {
+            capture::isolate_input(raw_input);
+        }
         let aim = self
             .capture
             .as_ref()

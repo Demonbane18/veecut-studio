@@ -1312,6 +1312,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   `first play: video after X s, sound after Y s` from Play to the first advancing frame and
   the sound join. For a cold-cache playback check without a window, run
   `VEECUT_PLAY_PROJECT=/copied/project.json VEECUT_TIMINGS=1 cargo test -p veecut-studio --release preview_first_play_benchmark -- --ignored --nocapture`.
+- **Capture isolation.** Screenshot and first-edit walkthrough windows request no
+  initial focus. Their input hook discards live keystrokes, pointer events and files
+  before injecting any requested drop. Regular editor windows keep native input.
 - **Drops.** `drops.rs` sorts each dropped path into video, audio, picture, project folder (or
   its `project.json`), skill folder or archive (`.zip`, `.tgz`, `.tar.gz`), or other. One
   function, `resolve`, decides what a drop does from the screen and the zone under the pointer

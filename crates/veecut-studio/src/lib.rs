@@ -60,12 +60,13 @@ pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
     let size = capture::window_size()?;
     let app = app::Studio::new(opts)?;
     // Capture geometry is explicit; AppKit can constrain the initial window to its work area.
-    let exact_capture = cfg!(target_os = "macos")
-        && (std::env::var_os("VEECUT_STUDIO_SHOTS").is_some()
-            || std::env::var_os("VEECUT_STUDIO_FLOW").is_some());
+    let automated = std::env::var_os("VEECUT_STUDIO_SHOTS").is_some()
+        || std::env::var_os("VEECUT_STUDIO_FLOW").is_some();
+    let exact_capture = cfg!(target_os = "macos") && automated;
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("VeeCut Studio")
+            .with_active(!automated)
             .with_inner_size(size)
             .with_decorations(!exact_capture)
             .with_clamp_size_to_monitor_size(!exact_capture)

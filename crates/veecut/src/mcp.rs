@@ -42,6 +42,16 @@ fn input_schema<T: JsonSchema>() -> Value {
     v
 }
 
+fn section_input(description: &str) -> Value {
+    json!({
+        "description": description,
+        "anyOf": [
+            {"type": "string", "enum": veecut_engine::look::SECTION_NAMES},
+            {"type": "null"}
+        ]
+    })
+}
+
 #[derive(Clone, Copy, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum GenerateMedia {
@@ -232,8 +242,13 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_installed",
-                description: "Installed skills with origin, licence and script notes. Loaded looks list sections; parts_only means applying this mix preserves other parts. Use skills_check for needs_check entries. Read .agents/skills/<name>/SKILL.md for instructions. VeeCut never runs skill scripts.",
-                schema: json!({ "type": "object", "properties": {} }),
+                description: "Find local skills by query, one part (only), or saved mixes (mixes: true). No download. Returns origin, licence and script notes. A parts_only mix preserves other parts. Use skills_check for needs_check entries. Read .agents/skills/<name>/SKILL.md for instructions; never run scripts.",
+                schema: {
+                    let mut schema = input_schema::<SkillsInstalledArgs>();
+                    schema["properties"]["only"] =
+                        section_input("Find styles and mixes declaring this section.");
+                    schema
+                },
             },
             Tool {
                 name: "skills_check",
@@ -245,13 +260,9 @@ fn tools() -> &'static [Tool] {
                 description: "Apply an installed skill's veecut.toml look to a project as one undo step. Pass only to use one declared section: canvas, look, captions, text, clips, transitions, overlays, music or sfx. Records the part's source without replacing the base style. For a full look, pass vars to override style variables and slots to supply ordered inputs. Set dry_run=true to plan without changing the project. Errors for unknown sections or unknown or agent-only skills. Installing outside content stays a human action.",
                 schema: {
                     let mut schema = input_schema::<SkillsApplyArgs>();
-                    schema["properties"]["only"] = json!({
-                        "description": "Use one section declared by the pack, with its required fonts and assets.",
-                        "anyOf": [
-                            {"type": "string", "enum": veecut_engine::look::SECTION_NAMES},
-                            {"type": "null"}
-                        ]
-                    });
+                    schema["properties"]["only"] = section_input(
+                        "Use one section declared by the pack, with its required fonts and assets.",
+                    );
                     schema
                 },
             },
@@ -632,6 +643,7 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             Some(SkillsCommand::List {
                 category: None,
                 installed: true,
+                filters: parse(args)?,
             }),
             &mut progress,
         ),
@@ -1651,7 +1663,7 @@ mod tests {
                 assert!(!root.join("portable").exists());
             }
         }
-        let make = json!({"project":"my-edit", "name":"portable", "from_project":true, "only":["captions","look"]});
+        let make = json!({"project":"my-edit", "name":"portable", "description":"Evening bulletin", "from_project":true, "only":["captions","look"]});
         let made = call(&ws, "skills_new", &make).unwrap();
         assert_eq!(made.json["sections"], json!(["look", "captions"]));
         assert_eq!(made.json["parts_only"], true);
@@ -1669,6 +1681,40 @@ mod tests {
             rows.iter().find(|v| v["name"] == "broken").unwrap()["needs_check"],
             true
         );
+        call(&ws, "skills_new", &json!({"project":"my-edit", "name":"portable-full", "description":"Evening bulletin", "from_project":true})).unwrap();
+        let find = |args| call(&ws, "skills_installed", &args);
+        let filtered =
+            find(json!({"query":" BULLETIN  Port ","only":"look","mixes":true})).unwrap();
+        assert_eq!(filtered.json["skills"], json!([mix]));
+        let both = find(json!({"query":"portable", "only":"look"})).unwrap();
+        let rows = both.json["skills"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|s| s["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["portable", "portable-full"]
+        );
+        assert!(!filtered.text.contains("broken"));
+        assert_eq!(
+            find(json!({"query":"broken"})).unwrap().json["skills"][0]["needs_check"],
+            true
+        );
+        for args in [
+            json!({"query":"broken","only":"captions"}),
+            json!({"query":"portable","only":"music"}),
+            json!({"query":"absent","mixes":true}),
+        ] {
+            let result = find(args).unwrap();
+            assert_eq!(result.json["skills"], json!([]));
+            assert!(result.text.contains("match"));
+        }
+        for args in [
+            json!({"only":"bad"}),
+            json!({"only":["look"]}),
+            json!({"mixes":"yes"}),
+        ] {
+            assert!(find(args).is_err());
+        }
         assert!(call(&ws, "skills_new", &make).is_err());
         for root in ctx.ws.skill_dirs() {
             let pack = veecut_engine::look::load(&root.join("portable")).unwrap();

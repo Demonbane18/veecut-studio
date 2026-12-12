@@ -25,8 +25,8 @@ use crate::workspace::Workspace;
 
 mod add;
 pub use add::{
-    CheckReport, InstalledSkill, Origin, PartState, add, applied_source, check, installed_skills,
-    new_skill, part_states, validate_name,
+    CheckReport, InstalledSkill, Origin, PartState, add, applied_source, check, installed_skill,
+    installed_skills, new_skill, part_states, validate_name,
 };
 
 /// The awesome list the catalog comes from.

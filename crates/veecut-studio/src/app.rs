@@ -625,13 +625,15 @@ impl Studio {
 
     fn try_style(&mut self, title: &str, skill: &Path, only: Option<&str>) {
         let Some(doc) = &self.document else { return };
+        let Some(pack) = self.services.checked_style(skill) else {
+            return;
+        };
         match StyleTrial::new(
             &self.workspace,
-            &doc.project,
-            doc.dir(),
-            doc.revision,
+            doc.style_shot(self.epoch, self.playhead),
             title,
             skill,
+            pack,
             only,
         ) {
             Ok(trial) if trial.project == doc.project => {
@@ -665,7 +667,13 @@ impl Studio {
         self.texture = None;
         self.invalidate_preview();
         if apply {
-            self.apply(trial.changes);
+            if !self.services.same_card(&trial.skill, &trial.pack)
+                || !trial.files_match(&self.workspace)
+            {
+                self.services.stale_style();
+            } else if self.services.checked_style(&trial.skill).is_some() {
+                self.apply(trial.changes);
+            }
         }
     }
 
@@ -674,7 +682,17 @@ impl Studio {
         let Some(doc) = &self.document else {
             return;
         };
-        match look_ops(&self.workspace, &doc.project, doc.dir(), skill_dir, input) {
+        let Some(pack) = self.services.checked_style(skill_dir) else {
+            return;
+        };
+        match look::ops_for_with_input(
+            &self.workspace,
+            &doc.project,
+            doc.dir(),
+            skill_dir,
+            &pack,
+            input,
+        ) {
             Ok(changes) => {
                 self.finish_style_trial(false);
                 self.apply(changes);
@@ -725,7 +743,18 @@ impl Studio {
         self.poll_inbox_copy();
         self.poll_import();
         self.note_draft.poll();
-        let reload = self.services.poll(ctx);
+        let reload = self.services.poll(ctx, &self.workspace);
+        if self
+            .style_trial
+            .as_ref()
+            .is_some_and(|trial| !self.services.same_card(&trial.skill, &trial.pack))
+        {
+            self.finish_style_trial(false);
+            self.post_status(
+                StatusKind::Warning,
+                "The style changed. Preview cancelled; the edit is unchanged.",
+            );
+        }
         let generate_visible = self.document.is_some()
             && self.tab == Tab::Media
             && self.media_tab == MediaTab::Generate;
@@ -1370,17 +1399,6 @@ fn add_clip(asset: String, start: f64) -> Op {
         volume: None,
         duck: None,
     }
-}
-
-fn look_ops(
-    ws: &Workspace,
-    project: &Project,
-    project_dir: &Path,
-    skill_dir: &Path,
-    input: &look::ApplyInput,
-) -> Result<Vec<Op>> {
-    let pack = look::load(skill_dir)?;
-    look::ops_for_with_input(ws, project, project_dir, skill_dir, &pack, input)
 }
 
 #[cfg(test)]

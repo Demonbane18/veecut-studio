@@ -39,7 +39,7 @@ struct PartCheck {
 }
 
 enum Event {
-    Catalog(Result<Option<skills::Catalog>, String>, HashSet<String>),
+    Catalog(Result<Option<skills::Catalog>, String>),
     Agents(Vec<AgentStatus>),
     Output(Instant, agent::Output),
     Models(AgentKind, Result<Vec<ModelChoice>, String>),
@@ -48,7 +48,11 @@ enum Event {
     AgentDone(Result<(), String>, Option<agent::Unavailable>),
     AgentStopped,
     SkillsDone(Result<String, String>),
-    Installed(Vec<skills::InstalledSkill>, HashMap<String, StyleCard>),
+    Installed(
+        Vec<skills::InstalledSkill>,
+        HashMap<String, StyleCard>,
+        HashSet<String>,
+    ),
     PartsChecked(
         Arc<BTreeMap<String, StyleSource>>,
         BTreeMap<String, skills::PartState>,
@@ -363,6 +367,8 @@ pub(crate) struct Services {
     query: String,
     category: Option<String>,
     skills_busy: bool,
+    /// A note may write a skill even on failure. Coalesce rescans behind any install.
+    refresh_due: bool,
     /// All installed skills; only styles also have a card.
     my_skills: Vec<skills::InstalledSkill>,
     style_cards: HashMap<String, StyleCard>,
@@ -395,19 +401,21 @@ impl Services {
             if let Ok(config) = &config {
                 let _ = worker.send(Event::Config(config.clone()));
             }
-            send_catalog(&worker, &Workspace { root: root.clone() });
-            // A refresh nobody asked for stays silent when it fails (an offline first run must
-            // not open on an error): editing does not need the catalog, and Refresh on the
-            // Styles screen reports in full.
-            let result = match config {
-                Ok(config) => {
-                    let _ = skills::auto_sync_if_stale(&config);
-                    Ok(String::new())
-                }
-                Err(error) => Err(format!("{:#}", error.context("loading config"))),
-            };
-            send_catalog(&worker, &Workspace { root });
-            let _ = worker.send(Event::SkillsDone(result));
+            // Local packs are ready before the optional network sync. Sync changes only the
+            // global catalog; it must not publish a second, older snapshot of installed styles.
+            let result = send_installed(&worker, &Workspace { root });
+            let _ = worker.send(Event::SkillsDone(result.and_then(|()| {
+                config
+                    .as_ref()
+                    .map(|_| String::new())
+                    .map_err(|e| format!("loading config: {e:#}"))
+            })));
+            send_catalog(&worker);
+            if let Ok(config) = config
+                && matches!(skills::auto_sync_if_stale(&config), Some(Ok(_)))
+            {
+                send_catalog(&worker);
+            }
         });
         Self {
             prompt: String::new(),
@@ -439,6 +447,7 @@ impl Services {
             query: String::new(),
             category: None,
             skills_busy: true,
+            refresh_due: false,
             my_skills: Vec::new(),
             style_cards: HashMap::new(),
             part_check: None,
@@ -460,7 +469,7 @@ impl Services {
         }
     }
 
-    pub fn poll(&mut self, ctx: &egui::Context) -> bool {
+    pub fn poll(&mut self, ctx: &egui::Context, ws: &Workspace) -> bool {
         self.library_previews.poll(ctx);
         // Back from the terminal Connect opened: a sign-in there changes what can run.
         if self.connect_pending
@@ -477,13 +486,10 @@ impl Services {
         let mut reload = false;
         while let Ok(event) = self.rx.try_recv() {
             match event {
-                Event::Catalog(result, installed) => {
-                    match result {
-                        Ok(catalog) => self.catalog = catalog,
-                        Err(error) => self.notice = Some((error, true)),
-                    }
-                    self.installed = installed;
-                }
+                Event::Catalog(result) => match result {
+                    Ok(catalog) => self.catalog = catalog,
+                    Err(error) => self.notice = Some((error, true)),
+                },
                 Event::Agents(agents) => {
                     self.agents = agents;
                     self.agent_checks.reported();
@@ -549,11 +555,14 @@ impl Services {
                         Err(error) => self.notice = Some((error, true)),
                     }
                 }
-                Event::Installed(list, cards) => {
-                    self.my_skills = list;
-                    self.style_cards = cards;
+                Event::Installed(list, cards, installed) => {
+                    self.installed = installed;
+                    if self.my_skills != list || self.style_cards != cards {
+                        self.my_skills = list;
+                        self.replace_cards(cards);
+                        self.style_rows = None;
+                    }
                     self.part_check = None;
-                    self.style_rows = None;
                     // Thumbnails keyed by name must not survive a pack replacement.
                     self.library_previews = LibraryPreviews::default();
                 }
@@ -571,6 +580,10 @@ impl Services {
                     self.generate_event(*event);
                 }
             }
+        }
+        if self.refresh_due && !self.skills_busy && !self.agent_busy {
+            self.refresh_due = false;
+            self.skill_job(ws, SkillJob::Refresh);
         }
         if self.agent_checks.start(
             ctx.cumulative_frame_nr() > 0,
@@ -642,6 +655,7 @@ impl Services {
     /// Ends the run's bookkeeping and returns its time, tokens and cost.
     fn agent_finished(&mut self) -> String {
         self.agent_busy = false;
+        self.refresh_due = true;
         self.agent_stop = None;
         let seconds = self
             .agent_started
@@ -754,7 +768,7 @@ impl Services {
     }
 
     pub fn styles_ready(&self) -> bool {
-        !self.skills_busy
+        !self.skills_busy && !self.refresh_due
     }
 
     pub fn library_previews_ready(&self) -> bool {
@@ -1107,11 +1121,23 @@ impl Services {
     }
 
     pub(crate) fn skill_job(&mut self, ws: &Workspace, job: SkillJob) {
+        if self.skills_busy {
+            if matches!(job, SkillJob::Refresh) {
+                self.refresh_due = true;
+            } else {
+                self.notice = Some((
+                    "Wait for the current skill job to finish, then try again.".into(),
+                    false,
+                ));
+            }
+            return;
+        }
         self.skills_busy = true;
         let root = ws.root.clone();
         let tx = self.tx.clone();
         thread::spawn(move || {
             let ws = Workspace { root };
+            let sync = matches!(job, SkillJob::Sync);
             let result = match job {
                 SkillJob::Install(repo) => skills::install(&ws, &repo, false)
                     .map(|report| format!("Installed {}.", report.skills.join(", "))),
@@ -1161,8 +1187,13 @@ impl Services {
                 SkillJob::Refresh => Ok(String::new()),
             }
             .map_err(|error| format!("{error:#}"));
-            send_catalog(&tx, &ws);
-            let _ = tx.send(Event::SkillsDone(result));
+            let scan = send_installed(&tx, &ws);
+            if sync {
+                send_catalog(&tx);
+            }
+            let _ = tx.send(Event::SkillsDone(
+                result.and_then(|message| scan.map(|()| message)),
+            ));
         });
     }
 }
@@ -1233,37 +1264,23 @@ fn added_from(source: &str) -> String {
     }
 }
 
-fn send_catalog(tx: &mpsc::Sender<Event>, ws: &Workspace) {
-    let lock = match skills::installed(ws) {
-        Ok(lock) => lock,
-        Err(error) => {
-            let _ = tx.send(Event::SkillsDone(Err(format!(
-                "reading installed skills: {error:#}"
-            ))));
-            return;
-        }
-    };
-    match skills::installed_skills(ws) {
-        Ok(list) => {
-            let cards = list
-                .iter()
-                .filter(|skill| skill.has_look)
-                .filter_map(|skill| {
-                    StyleCard::load(skill, &lock).map(|card| (skill.name.clone(), card))
-                })
-                .collect();
-            let _ = tx.send(Event::Installed(list, cards));
-        }
-        Err(error) => {
-            let _ = tx.send(Event::SkillsDone(Err(format!(
-                "reading installed skills: {error:#}"
-            ))));
-        }
-    }
+fn send_installed(tx: &mpsc::Sender<Event>, ws: &Workspace) -> Result<(), String> {
+    let failure = |error: anyhow::Error| format!("reading installed skills: {error:#}");
+    let lock = skills::installed(ws).map_err(failure)?;
+    let list = skills::installed_skills(ws).map_err(failure)?;
+    let cards = list
+        .iter()
+        .filter(|skill| skill.has_look)
+        .filter_map(|skill| StyleCard::load(skill, &lock).map(|card| (skill.name.clone(), card)))
+        .collect();
     let installed = lock.repos.into_iter().map(|entry| entry.repo).collect();
+    let _ = tx.send(Event::Installed(list, cards, installed));
+    Ok(())
+}
+
+fn send_catalog(tx: &mpsc::Sender<Event>) {
     let _ = tx.send(Event::Catalog(
         skills::load_catalog().map_err(|error| format!("{error:#}")),
-        installed,
     ));
 }
 
@@ -1911,6 +1928,85 @@ impl Drop for Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated VEECUT_HOME for Studio services"]
+    fn agent_terminal_events_refresh_the_local_library_and_close_only_stale_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let ctx = egui::Context::default();
+        let mut services = Services::new(&ws.root);
+        let ready = |services: &mut Services| {
+            let start = Instant::now();
+            while !services.styles_ready() {
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                services.poll(&ctx, &ws);
+                thread::yield_now();
+            }
+        };
+        ready(&mut services);
+        let project = Project::new(
+            "Local",
+            VideoKind::Vlog,
+            veecut_engine::project::Canvas::vertical(),
+        );
+        let mut pack = look::capture(&project);
+        pack.vars.insert("ink".into(), "#112233".into());
+        let dir = skills::new_skill(&ws, "local-news", "Local", Some(pack)).unwrap();
+        let terminal = |s: &mut Services, event| {
+            s.tx.send(event).unwrap();
+            assert!(s.poll(&ctx, &ws));
+            ready(s);
+        };
+        terminal(&mut services, Event::AgentDone(Ok(()), None));
+        let original = services.checked_style(&dir).unwrap();
+        let shot = || StyleShot {
+            project: &project,
+            dir: tmp.path(),
+            revision: (1, 0),
+            at: 0.0,
+        };
+        services.configure_style(&ws, shot(), "local-news".into(), dir.clone());
+        assert!(services.style_dialog_open());
+
+        // Completed, failed and interrupted agents can all leave local changes.
+        skills::new_skill(&ws, "other", "Other", Some(look::capture(&project))).unwrap();
+        services.skill_job(&ws, SkillJob::Refresh);
+        services.skill_job(&ws, SkillJob::Refresh);
+        assert!(services.refresh_due && services.skills_busy);
+        terminal(
+            &mut services,
+            Event::AgentDone(Err("stopped after saving".into()), None),
+        );
+        assert!(services.look_skills().any(|skill| skill.name == "other"));
+        assert!(services.same_card(&dir, &original) && services.style_dialog_open());
+        std::fs::write(
+            dir.join(look::LOOK_FILE),
+            "schema = 2\n[captions]\nsize = 0.09\n",
+        )
+        .unwrap();
+        terminal(&mut services, Event::AgentStopped);
+        assert!(!services.same_card(&dir, &original));
+        assert!(!services.style_dialog_open());
+        assert_eq!(
+            services
+                .checked_style(&dir)
+                .unwrap()
+                .captions
+                .as_ref()
+                .unwrap()
+                .size,
+            Some(0.09)
+        );
+        std::fs::rename(&dir, tmp.path().join("removed")).unwrap();
+        terminal(&mut services, Event::AgentDone(Ok(()), None));
+        assert!(
+            !services
+                .look_skills()
+                .any(|skill| skill.name == "local-news")
+        );
+        assert!(services.look_skills().any(|skill| skill.name == "other"));
+    }
 
     #[test]
     fn added_skills_do_not_show_raw_paths() {

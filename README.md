@@ -552,7 +552,9 @@ VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veec
 
 A skill is a folder with a `SKILL.md` that tells agents how to edit. A skill with a `veecut.toml` look pack also appears as a style. Applying it changes the project in one undo step.
 
-In **Styles**, **For this video** shows styles suited to your edit and reusable mixes. Choose **Saved mixes** to see just mixes. **Info** lists the parts a card changes and lets you copy its name for an agent. **Try** previews it. **Apply** or dragging its thumbnail onto the picture commits it. If an agent saved a mix while Studio was open, choose **Manage skills > Refresh installed**.
+In **Styles**, **For this video** shows styles suited to your edit and reusable mixes. Choose **Saved mixes** to see just mixes. **Info** lists the parts a card changes and lets you copy its name for an agent. **Try** previews it. **Apply** or dragging its thumbnail onto the picture commits it.
+
+Studio refreshes local styles after an agent run, even if it stopped or failed. For edits made in another app, choose **Manage skills > Refresh installed**. If a style changes during a preview or while you fill in its inputs, review the updated style before applying it. Refreshing never applies a style.
 
 Press Cmd+F (Ctrl+F on Windows) in Styles to search by name or part. Use Up and Down to pick a result, Enter to preview it and Esc to clear the search. Previewing leaves the edit alone.
 

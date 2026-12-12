@@ -134,7 +134,25 @@ pub fn section_plan(
     skill_dir: &Path,
     section: &str,
 ) -> Result<Vec<Op>> {
-    let pack = load(skill_dir)?;
+    section_ops_for(
+        ws,
+        project,
+        project_dir,
+        skill_dir,
+        &load(skill_dir)?,
+        section,
+    )
+}
+
+/// Like `ops_for`, but for one part of a pack the editor has already checked.
+pub fn section_ops_for(
+    ws: &Workspace,
+    project: &Project,
+    project_dir: &Path,
+    skill_dir: &Path,
+    pack: &LookPack,
+    section: &str,
+) -> Result<Vec<Op>> {
     let sections = pack.sections();
     ensure!(
         sections.contains(&section),
@@ -150,7 +168,7 @@ pub fn section_plan(
         project,
         project_dir,
         skill_dir,
-        &pack,
+        pack,
         &ApplyInput::default(),
         Target::Section(section),
     )?

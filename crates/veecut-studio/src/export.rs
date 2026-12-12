@@ -286,7 +286,7 @@ impl Studio {
             return;
         }
         if let Some(history) = &mut self.export.history {
-            if history.show(ctx, &self.workspace, doc.dir()) {
+            if history.show(ctx, &self.workspace, doc) {
                 self.export.history = None;
                 if !self.export.custom_path {
                     self.suggest_next_export();

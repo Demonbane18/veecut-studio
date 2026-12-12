@@ -313,7 +313,8 @@ With a project open:
 - **Review notes** shows the first cut’s open questions. **Check agent edits** shows failed or interrupted requests that may have left changes. **Back to export** or Esc restores your file name, folder, quality, shape and preview time. Reviewing a request never runs it again.
 - Export checks the finished file (size, length, loudness, black frames) and keeps the result
   with Open video and Show in folder until the next export.
-- **Export → Previous exports** lists this project's numbered videos and named finals in `outbox/`, including files rendered by an agent. Choose **Refresh** to pick up new files, select a version, then open it, show it in its folder or copy its path. **Back to export** or Esc keeps your settings. The list uses filenames, not approval or quality checks. Files saved under custom names or elsewhere may not appear.
+- **Export → Previous exports** lists this project's numbered videos and named finals in `outbox/`, including files rendered by an agent. Select a file to see its length, dimensions and whether it has an audio track. A shorter file may be a range or an earlier edit. Matching lengths do not mean two cuts are identical.
+- **Refresh** picks up new files. Open a video, show it in its folder or copy its path. **Back to export** or Esc keeps your settings. The list uses filenames, not approval or quality checks. Files saved under custom names or elsewhere may not appear.
 - Media > Generate connects your Higgsfield account through its official CLI. Install it using
   the command shown, press Connect Higgsfield, then approve sign-in in your browser. VeeCut never
   sees your password or token; Higgsfield keeps your sign-in. Choose Picture or Video, describe

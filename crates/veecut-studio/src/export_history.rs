@@ -1,7 +1,11 @@
 //! Browse existing outbox files without changing the current export or claiming QA results.
-use super::{Duration, Job, Path, PathBuf, Result, SystemTime, Workspace, egui, export, theme};
-use veecut_engine::workspace::ExportName;
+use super::{
+    Document, Duration, Job, Path, PathBuf, Result, SystemTime, Workspace, egui, export, theme,
+};
+use crate::timeline::fine_clock;
+use veecut_engine::{media, workspace::ExportName};
 
+#[derive(Clone)]
 struct Video {
     path: PathBuf,
     bytes: u64,
@@ -60,8 +64,70 @@ impl Files {
     }
 }
 
+/// At most one probe at a time. A selection change retires its answer, not the
+/// running worker: holding an arrow key must not start a process for each row.
+#[derive(Default)]
+struct Inspection {
+    after: f64,
+    job: Option<Job<media::MediaInfo>>,
+    stale: bool,
+}
+
+impl Inspection {
+    fn select(&mut self, now: f64) {
+        self.after = now + 0.18;
+        self.stale = true;
+    }
+
+    fn result(&self) -> Option<&Result<media::MediaInfo, String>> {
+        if self.stale {
+            return None;
+        }
+        self.job.as_ref()?.result.as_ref()
+    }
+
+    fn update(&mut self, video: &Video, now: f64) {
+        if let Some(job) = &mut self.job
+            && job.result.is_none()
+        {
+            job.poll();
+            if job.result.is_none() {
+                return;
+            }
+        }
+        if self.stale && now >= self.after {
+            let video = video.clone();
+            self.stale = false;
+            self.job = Some(Job::spawn(move |_| {
+                let info = media::probe_export(video.checked_path()?)?;
+                video.checked_path()?;
+                Ok(info)
+            }));
+        }
+    }
+}
+
+/// Allow a frame of rounding or ordinary AAC padding. Matching length alone
+/// doesn't mean the file is a render of the current edit.
+fn length_difference(duration: f64, fps: f64, timeline: f64) -> Option<&'static str> {
+    let tolerance = if fps > 0.0 {
+        (1.0 / fps).max(0.05)
+    } else {
+        0.05
+    };
+    if timeline <= 0.0 || (duration - timeline).abs() <= tolerance {
+        None
+    } else if duration < timeline {
+        Some("Shorter")
+    } else {
+        Some("Longer")
+    }
+}
+
 pub(super) struct History {
     job: Job<Files>,
+    inspection: Inspection,
+    timeline: Option<(u64, f64)>,
     finals: bool,
     selected: usize,
     copied: bool,
@@ -80,6 +146,8 @@ impl History {
         });
         Self {
             job,
+            inspection: Inspection::default(),
+            timeline: None,
             finals: false,
             selected: 0,
             copied: false,
@@ -88,12 +156,26 @@ impl History {
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.job.result.is_some()
+        match &self.job.result {
+            None => false,
+            Some(Err(_)) => true,
+            Some(Ok(files)) => {
+                (files.numbered.is_empty() && files.finals.is_empty())
+                    || self.inspection.result().is_some()
+            }
+        }
     }
 
     /// Return to the existing export form, never to a new copy of it.
-    pub(super) fn show(&mut self, ctx: &egui::Context, ws: &Workspace, dir: &Path) -> bool {
-        let mut reset = !self.ready();
+    pub(super) fn show(&mut self, ctx: &egui::Context, ws: &Workspace, doc: &Document) -> bool {
+        let now = ctx.input(|i| i.time);
+        if self
+            .timeline
+            .is_none_or(|(revision, _)| revision != doc.revision)
+        {
+            self.timeline = Some((doc.revision, doc.project.duration()));
+        }
+        let mut reset = self.job.result.is_none();
         if reset {
             self.job.poll();
             if let Some(Ok(files)) = &self.job.result {
@@ -107,7 +189,7 @@ impl History {
                 ui.label(egui::RichText::new("Previous exports").text_style(theme::title()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     refresh = ui
-                        .add_enabled(self.ready(), egui::Button::new("Refresh"))
+                        .add_enabled(self.job.result.is_some(), egui::Button::new("Refresh"))
                         .on_hover_text("Check for files added by another editor or agent.")
                         .clicked();
                 });
@@ -176,7 +258,7 @@ impl History {
                     let gap = ui.spacing().item_spacing.y;
                     let stride = height + gap;
                     let visible =
-                        (((ctx.content_rect().height() - 228.0) / stride) as usize).clamp(2, 9);
+                        (((ctx.content_rect().height() - 254.0) / stride) as usize).clamp(2, 9);
                     let mut scroll = egui::ScrollArea::vertical()
                         .id_salt("versions")
                         .max_height(visible as f32 * stride - gap);
@@ -209,12 +291,48 @@ impl History {
                     if reset || previous != self.selected {
                         self.problem = None;
                         self.copied = false;
+                        self.inspection.select(now);
                     }
                     selected = rows.get(self.selected);
                 }
             }
             ui.separator();
             if let Some(video) = selected {
+                self.inspection.update(video, now);
+                ui.horizontal_wrapped(|ui| match self.inspection.result() {
+                    Some(Ok(info)) => {
+                        let audio = if info.has_audio {
+                            "Audio track"
+                        } else {
+                            "No audio track"
+                        };
+                        ui.strong(fine_clock(info.duration));
+                        ui.label(format!("{} × {}  ·  {audio}", info.width, info.height));
+                        if let Some((_, timeline)) = self.timeline
+                            && let Some(change) =
+                                length_difference(info.duration, info.fps, timeline)
+                        {
+                            ui.colored_label(
+                                theme::WARN,
+                                format!(
+                                    "{change} than the current edit ({})",
+                                    fine_clock(timeline)
+                                ),
+                            );
+                        }
+                    }
+                    Some(Err(error)) => {
+                        ui.colored_label(
+                            theme::WARN,
+                            "Video details unavailable. Refresh to check again.",
+                        )
+                        .on_hover_text(error);
+                    }
+                    None => {
+                        ui.weak("Reading video details…");
+                        ctx.request_repaint_after(Duration::from_millis(40));
+                    }
+                });
                 ui.horizontal(|ui| {
                     if self.copied {
                         ui.colored_label(theme::OK, "Path copied");
@@ -255,7 +373,19 @@ impl History {
             .inner
         });
         if refresh {
-            *self = Self::new(ws, dir);
+            let mut next = Self::new(ws, doc.dir());
+            // A scan can finish before the old probe. Never display its result or
+            // start another one until it is done.
+            if self
+                .inspection
+                .job
+                .as_ref()
+                .is_some_and(|job| job.result.is_none())
+            {
+                next.inspection.job = self.inspection.job.take();
+                next.inspection.stale = true;
+            }
+            *self = next;
         }
         modal.inner || modal.should_close()
     }
@@ -266,6 +396,56 @@ mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, OutputCommand};
     use std::fs;
+
+    #[test]
+    fn length_warnings_allow_frame_rounding_and_audio_padding() {
+        assert_eq!(length_difference(17.632, 30.0, 17.6), None);
+        assert_eq!(length_difference(2.09, 10.0, 2.0), None);
+        assert_eq!(length_difference(1.0, 30.0, 17.6), Some("Shorter"));
+        assert_eq!(length_difference(18.0, 30.0, 17.6), Some("Longer"));
+        assert_eq!(length_difference(2.0, 0.0, 1.0), Some("Longer"));
+        assert_eq!(length_difference(2.0, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn navigation_retires_late_answers_and_waits_for_a_stable_selection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let video = Video {
+            path: tmp.path().join("gone.mp4"),
+            bytes: 0,
+            modified: None,
+        };
+        let mut details = Inspection::default();
+        for i in 0..30 {
+            let now = i as f64 * 0.04;
+            details.select(now);
+            details.update(&video, now + 0.03);
+            assert!(details.job.is_none());
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        details.job = Some(Job::spawn(move |_| {
+            rx.recv().unwrap();
+            anyhow::bail!("earlier file")
+        }));
+        details.select(3.0);
+        details.update(&video, 4.0);
+        assert!(details.result().is_none());
+        tx.send(()).unwrap();
+        let started = std::time::Instant::now();
+        while details.result().is_none() {
+            details.update(&video, 4.1);
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+        assert!(
+            details
+                .result()
+                .unwrap()
+                .as_ref()
+                .unwrap_err()
+                .contains("changed or moved")
+        );
+    }
 
     #[test]
     fn versions_belong_to_one_project_and_must_still_match_before_opening() {
@@ -307,6 +487,21 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ws = Workspace::init(tmp.path()).unwrap();
         let dir = ws.projects().join("episode");
+        let doc = Document {
+            project: veecut_engine::project::Project::new(
+                "Episode",
+                Default::default(),
+                veecut_engine::project::Canvas::vertical(),
+            ),
+            path: dir.join(veecut_engine::project::PROJECT_FILE),
+            modified: None,
+            base: [0; 32],
+            locked: None,
+            dirty: None,
+            revision: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        };
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut history = History::new(&ws, &dir);
@@ -321,7 +516,7 @@ mod tests {
                     ..Default::default()
                 },
                 |_| {
-                    assert!(!h.show(&ctx, &ws, &dir));
+                    assert!(!h.show(&ctx, &ws, &doc));
                 },
             );
             view.textures_delta.clear();
@@ -329,7 +524,7 @@ mod tests {
         };
         let settle = |h: &mut History| {
             let start = std::time::Instant::now();
-            while !h.ready() {
+            while h.job.result.is_none() {
                 frame(h, vec![]);
                 assert!(start.elapsed() < Duration::from_secs(10));
                 std::thread::yield_now();

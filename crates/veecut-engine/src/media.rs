@@ -166,6 +166,25 @@ fn rate(s: Option<&str>) -> Option<f64> {
 const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "tiff"];
 
 pub fn probe(path: &Path) -> Result<MediaInfo> {
+    probe_with(path, &[])
+}
+
+/// Export history discovers files by name, not through a user-chosen media import.
+/// Read only a local MP4 container, never a playlist or remote stream.
+pub fn probe_export(path: &Path) -> Result<MediaInfo> {
+    let info = probe_with(path, &["-protocol_whitelist", "file", "-f", "mov"])?;
+    if info.kind != AssetKind::Video
+        || info.width == 0
+        || info.height == 0
+        || !info.duration.is_finite()
+        || info.duration <= 0.0
+    {
+        bail!("No measurable video track in this export");
+    }
+    Ok(info)
+}
+
+fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
     if !path.is_file() {
         bail!("{} does not exist", path.display());
     }
@@ -178,6 +197,7 @@ pub fn probe(path: &Path) -> Result<MediaInfo> {
             "-show_format",
             "-show_streams",
         ])
+        .args(input_options)
         .arg(path))
     .with_context(|| format!("{} is not a media file ffmpeg can read", path.display()))?;
     let json: ProbeJson = serde_json::from_slice(&out).context("unexpected ffprobe output")?;
@@ -368,6 +388,7 @@ mod tests {
         );
         let info = probe(&two).unwrap();
         assert_eq!((info.width, info.height, info.audio_channels), (64, 36, 1));
+        assert_eq!(probe_export(&two).unwrap(), info);
         let px = *frame_rgba(&two, 0.5, 64).unwrap().get_pixel(32, 18);
         assert!(px[0] > 200 && px[2] < 60, "{px:?} is not red");
         let pcm = pcm_mono(&two, 16_000, None).unwrap();
@@ -382,9 +403,33 @@ mod tests {
         );
         let info = probe(&song).unwrap();
         assert_eq!((info.kind, info.has_video), (AssetKind::Audio, false));
+        assert!(probe_export(&song).is_err());
         assert!(frame_rgba(&song, 0.0, 32).is_err());
         let pcm = pcm_mono(&song, 16_000, None).unwrap();
         assert!(pcm.iter().any(|s| s.abs() > 0.05), "the sound is missing");
+    }
+
+    #[test]
+    fn export_inspection_reads_silent_mp4_but_never_follows_a_playlist() {
+        if ffmpeg().is_err() || ffprobe().is_err() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("silent.mp4");
+        make(
+            &file,
+            "-f lavfi -i color=c=red:s=80x48:r=24:d=1 -an -pix_fmt yuv420p",
+        );
+        let info = probe_export(&file).unwrap();
+        assert!(!info.has_audio);
+        assert_eq!((info.width, info.height, info.fps), (80, 48, 24.0));
+        let list = tmp.path().join("playlist.mp4");
+        std::fs::write(
+            &list,
+            "ffconcat version 1.0\nfile silent.mp4\nduration 1.0\n",
+        )
+        .unwrap();
+        assert!(probe_export(&list).is_err());
     }
 
     /// The sound runs 2 s past the picture's last frame (green after red), and the probed

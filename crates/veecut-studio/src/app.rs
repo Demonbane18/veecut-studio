@@ -435,6 +435,17 @@ impl Studio {
                             studio.export.preset = Some([size.width, size.height]);
                         }
                     }
+                    "mix" => {
+                        studio.tab = Tab::Styles;
+                        let doc = studio
+                            .document
+                            .as_ref()
+                            .context("Save mix needs a project")?;
+                        studio.services.open_mix(
+                            &studio.workspace,
+                            &doc.style_shot(studio.epoch, studio.playhead),
+                        );
+                    }
                     "review" | "failed" => {
                         studio.open_export();
                         studio.review_export(if dialog == "review" {
@@ -455,7 +466,7 @@ impl Studio {
                         studio.note_action(notes::Action::Compare(note.id));
                     }
                     _ => anyhow::bail!(
-                        "VEECUT_STUDIO_DIALOG must be export, review, failed or compare"
+                        "VEECUT_STUDIO_DIALOG must be export, review, failed, mix or compare"
                     ),
                 }
             }
@@ -1120,7 +1131,9 @@ impl eframe::App for Studio {
             self.configure_style(name, path);
         }
         let revision = self.document.as_ref().map(|doc| (self.epoch, doc.revision));
-        if let Some((name, path, input)) = self.services.style_dialog(&ctx, revision) {
+        if let Some((name, path, input)) =
+            self.services.style_dialog(&ctx, &self.workspace, revision)
+        {
             self.apply_look(&name, &path, &input);
         }
         self.shortcut_sheet(&ctx);

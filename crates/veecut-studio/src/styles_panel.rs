@@ -543,6 +543,14 @@ fn palette(pack: &LookPack) -> Vec<Color> {
 }
 
 fn facts(pack: &LookPack) -> String {
+    if pack.parts_only {
+        let labels = pack
+            .sections()
+            .into_iter()
+            .map(section_label)
+            .collect::<Vec<_>>();
+        return format!("Mix · {}", labels.join(", "));
+    }
     let mut facts = Vec::new();
     if let Some(grade) = pack.clips.as_ref().and_then(|clips| clips.grade.as_ref()) {
         facts.push(grade.look.label().to_string());
@@ -665,9 +673,10 @@ impl Services {
             title.push_str(" · Check packs");
         }
         let mut refresh = false;
+        let compact = ui.clip_rect().height() < 320.0;
         egui::CollapsingHeader::new(egui::RichText::new(title).color(if attention { WARN } else { crate::theme::TEXT }))
-            .id_salt("applied_parts")
-            .default_open(parts.len() <= 2 || attention)
+            .id_salt(("applied_parts", compact))
+            .default_open(!compact && (parts.len() <= 2 || attention))
             .show(ui, |ui| {
                 if let Some(base) = &project.style {
                     ui.small(format!("Base: {}", style_title(&base.name)));
@@ -709,14 +718,22 @@ impl Services {
         let project = shot.project;
         let has_footage = project.duration() > 0.0;
         let applied = project.style.as_ref().map(|style| style.name.as_str());
-        let mut manage = false;
-        ui.horizontal_wrapped(|ui| {
+        // The top bar already identifies the mix. Keep the first card visible on a small screen.
+        if ui.clip_rect().height() >= 320.0 {
             ui.label(style_summary(project).unwrap_or_else(|| "No style yet".into()));
-            manage = ui.button("Manage skills").clicked();
-        });
-        if manage {
-            self.open_manage_skills();
         }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(!self.skills_busy, egui::Button::new("Save mix…"))
+                .on_hover_text("Save selected style parts to use on another edit.")
+                .clicked()
+            {
+                self.open_mix(ws, &shot);
+            }
+            if ui.button("Manage skills").clicked() {
+                self.open_manage_skills();
+            }
+        });
         self.part_sources_ui(ui, ws, project);
         if self.style_cards.is_empty() {
             if self.skills_busy {
@@ -898,7 +915,11 @@ impl Services {
                                     let label = if *is_applied { "Reapply" } else { "Apply" };
                                     if ui
                                         .button(label)
-                                        .on_hover_text("Use the full style. Undo takes it back.")
+                                        .on_hover_text(if card.pack.as_ref().is_some_and(|p| p.parts_only) {
+                                            "Use just the saved parts. Undo takes them back together."
+                                        } else {
+                                            "Use the full style. Undo takes it back."
+                                        })
                                         .clicked()
                                     {
                                         action = Some(StyleAction::Apply(
@@ -1039,18 +1060,173 @@ impl Services {
     }
 
     pub(crate) fn style_dialog_open(&self) -> bool {
-        self.style_dialog.is_some()
+        self.style_dialog.is_some() || self.save_mix.is_some()
     }
 
     pub(crate) fn close_style_dialog(&mut self) {
         self.style_dialog = None;
+        self.save_mix = None;
+    }
+
+    pub(crate) fn open_mix(&mut self, ws: &Workspace, shot: &StyleShot<'_>) {
+        let project = self.library_previews.project(shot);
+        let (tx, rx) = mpsc::channel();
+        let dir = shot.dir.to_owned();
+        let ws = ws.clone();
+        thread::spawn(move || {
+            let capture = look::MixCapture::new(&ws, &project, &dir);
+            let selected = capture
+                .sections()
+                .into_iter()
+                .filter(|&part| part != "overlays" && project.style_parts.contains_key(part))
+                .map(str::to_owned)
+                .collect();
+            let _ = tx.send((capture, selected));
+        });
+        self.save_mix = Some(MixDialog {
+            revision: shot.revision,
+            rx,
+            capture: None,
+            parts: Vec::new(),
+            selected: Vec::new(),
+            name: String::new(),
+            description: String::new(),
+        });
+    }
+
+    fn mix_window(
+        &mut self,
+        ctx: &egui::Context,
+        ws: &Workspace,
+        revision: Option<ProjectRevision>,
+    ) {
+        let Some(dialog) = &mut self.save_mix else {
+            return;
+        };
+        if revision != Some(dialog.revision) {
+            self.save_mix = None;
+            self.notice = Some((
+                "The edit changed. Open Save mix again to use the current settings.".into(),
+                true,
+            ));
+            return;
+        }
+        if !dialog.ready() {
+            match dialog.rx.try_recv() {
+                Ok((capture, selected)) => {
+                    dialog.parts = capture.sections();
+                    dialog.selected = selected;
+                    if dialog.selected.is_empty() {
+                        dialog.selected.push("captions".into());
+                    }
+                    dialog.capture = Some(capture);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.save_mix = None;
+                    self.notice = Some((
+                        "Could not read the style mix. Open Save mix to try again.".into(),
+                        true,
+                    ));
+                    return;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let response = egui::Modal::new(egui::Id::unique("save_style_mix")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 64.0).clamp(260.0, 484.0));
+            ui.label(egui::RichText::new("Save style mix").text_style(crate::theme::title()));
+            ui.label("Choose what to reuse on other edits. Everything else stays as it is.");
+            let name = ui.add(
+                egui::TextEdit::singleline(&mut dialog.name)
+                    .hint_text("Name, for example evening-news")
+                    .desired_width(f32::INFINITY),
+            );
+            let title = dialog.name.trim();
+            let duplicate = self
+                .my_skills
+                .iter()
+                .any(|skill| skill.name.eq_ignore_ascii_case(title));
+            let valid = !title.is_empty() && skills::validate_name(title).is_ok();
+            if duplicate {
+                ui.colored_label(WARN, "That name is already in use. Choose another.");
+            } else if !title.is_empty() && !valid {
+                ui.colored_label(
+                    WARN,
+                    "Use a new name like evening-news, without spaces or slashes.",
+                );
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut dialog.description)
+                    .hint_text("When to use it (optional)")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 218.0).max(140.0))
+                .show(ui, |ui| dialog.choices(ui));
+            ui.separator();
+            let can_save = valid
+                && !duplicate
+                && dialog.ready()
+                && !self.skills_busy
+                && !dialog.selected.is_empty();
+            ui.horizontal(|ui| {
+                let save = ui.add_enabled(can_save, primary("Save mix")).clicked();
+                let cancel = ui.button("Cancel").clicked();
+                ui.weak(format!("{} selected", dialog.selected.len()));
+                (
+                    save || can_save
+                        && name.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter)),
+                    cancel,
+                )
+            })
+            .inner
+        });
+        let (save, cancel) = response.inner;
+        if cancel || response.should_close() {
+            self.save_mix = None;
+        } else if save
+            && let Some(dialog) = self.save_mix.take()
+            && let Some(capture) = dialog.capture
+        {
+            match capture.select(&dialog.selected) {
+                Err(e) => self.notice = Some((format!("{e:#}"), true)),
+                Ok(pack) => {
+                    let name = dialog.name.trim().to_owned();
+                    let description = if dialog.description.trim().is_empty() {
+                        format!(
+                            "Reuse {} without replacing other style parts.",
+                            pack.sections().join(", ")
+                        )
+                    } else {
+                        dialog.description.trim().to_owned()
+                    };
+                    self.style_filter = StyleFilter::All;
+                    self.style_query.clone_from(&name);
+                    self.skill_job(
+                        ws,
+                        SkillJob::New {
+                            name,
+                            description,
+                            look: Some(pack),
+                        },
+                    );
+                }
+            }
+        }
     }
 
     pub(crate) fn style_dialog(
         &mut self,
         ctx: &egui::Context,
+        ws: &Workspace,
         revision: Option<ProjectRevision>,
     ) -> Option<(String, PathBuf, look::ApplyInput)> {
+        if self.save_mix.is_some() {
+            self.mix_window(ctx, ws, revision);
+            return None;
+        }
         let dialog = self.style_dialog.as_mut()?;
         if revision != Some(dialog.revision) {
             self.style_dialog = None;
@@ -1079,6 +1255,70 @@ impl Services {
             self.style_dialog = None;
         }
         None
+    }
+}
+
+pub(super) struct MixDialog {
+    revision: ProjectRevision,
+    rx: mpsc::Receiver<(look::MixCapture, Vec<String>)>,
+    capture: Option<look::MixCapture>,
+    parts: Vec<&'static str>,
+    selected: Vec<String>,
+    name: String,
+    description: String,
+}
+
+impl MixDialog {
+    pub(super) fn ready(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    fn choices(&mut self, ui: &mut egui::Ui) {
+        let Some(capture) = &self.capture else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Checking reusable parts…");
+            });
+            return;
+        };
+        egui::Grid::new("save_mix_parts")
+            .num_columns(2)
+            .min_row_height(24.0)
+            .spacing(egui::vec2(18.0, 2.0))
+            .show(ui, |ui| {
+                for &part in &self.parts {
+                    let mut selected = self.selected.iter().any(|p| p == part);
+                    if ui.checkbox(&mut selected, section_label(part)).changed() {
+                        if selected {
+                            self.selected.push(part.to_owned());
+                        } else {
+                            self.selected.retain(|p| p != part);
+                        }
+                    }
+                    let detail = match part {
+                        "canvas" => "Background colour, not frame size",
+                        "look" => "Colour and tone",
+                        "captions" => "Caption design, not the transcript",
+                        "text" => "Text formatting, not the words",
+                        "clips" => "First visual clip’s treatment, fit and motion",
+                        "transitions" => "Cut pattern and timing",
+                        "overlays" => "Includes the words on fixed style overlays",
+                        "music" => "Original kit loop and level",
+                        "sfx" => "Kit sounds at text entrances and cuts",
+                        _ => unreachable!(),
+                    };
+                    if part == "overlays" {
+                        ui.colored_label(WARN, detail);
+                    } else {
+                        ui.weak(detail);
+                    }
+                    ui.end_row();
+                }
+            });
+        for (part, why) in &capture.unavailable {
+            ui.colored_label(WARN, format!("{}: {why}", section_label(part)));
+        }
+        ui.small("Uses applied settings, not a temporary preview. No footage, audio or font files are copied.");
     }
 }
 
@@ -1259,6 +1499,94 @@ impl ApplyDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
+    fn save_mix_checks_revision_and_writes_the_selected_parts_from_the_dialog() {
+        use egui::{Event, Pos2};
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let mut services = Services::new(&ws.root);
+        let project = Project::new(
+            "Draft",
+            VideoKind::Vlog,
+            veecut_engine::project::Canvas::square(),
+        );
+        let shot = StyleShot {
+            project: &project,
+            dir: tmp.path(),
+            revision: (1, 3),
+            at: 0.0,
+        };
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let frame = |s: &mut Services, events| {
+            s.poll(&ctx);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(738.0, 492.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    s.style_dialog(&ctx, &ws, Some(shot.revision));
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let click = |s: &mut Services, label: &str| {
+            let shapes = frame(s, vec![]);
+            let pos = shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(s, vec![Event::PointerMoved(pos), press(true)]);
+            frame(s, vec![press(false)]);
+        };
+        services.open_mix(&ws, &shot);
+        services.style_dialog(&ctx, &ws, Some((1, 4)));
+        assert!(!services.style_dialog_open());
+        assert!(services.notice.as_ref().unwrap().0.contains("edit changed"));
+        services.open_mix(&ws, &shot);
+        let start = std::time::Instant::now();
+        while !services.library_previews_ready() || !services.styles_ready() {
+            assert!(start.elapsed() < Duration::from_secs(15));
+            frame(&mut services, vec![]);
+            thread::yield_now();
+        }
+        frame(&mut services, vec![]);
+        click(&mut services, "Name, for example evening-news");
+        frame(&mut services, vec![Event::Text("portable".into())]);
+        click(&mut services, "Colour look");
+        click(&mut services, "Save mix");
+        assert!(!services.style_dialog_open());
+        while !services.styles_ready() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            services.poll(&ctx);
+            thread::yield_now();
+        }
+        for root in ws.skill_dirs() {
+            let saved = look::load(&root.join("portable")).unwrap();
+            assert!(saved.parts_only);
+            assert_eq!(saved.sections(), ["look", "captions"]);
+        }
+        assert!(services.look_skills().any(|s| s.name == "portable"));
+    }
 
     #[test]
     fn section_menu_shows_declared_labels_and_returns_selected_section() {

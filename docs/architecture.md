@@ -1462,6 +1462,7 @@ pub const SECTION_NAMES: [&str; 9] = ["canvas", "look", "captions", "text", "cli
 /// Readers accept schemas 1 and 2. New and captured packs use schema 2.
 pub struct LookPack {
     pub schema: u32,
+    pub parts_only: bool,                      // schema 2: touch only declared sections
     pub kinds: Vec<VideoKind>,                  // recipes it suits; Studio's New edit switches to the first
     pub aspect: Option<String>,                 // 9:16, 16:9, 4:5 or 1:1; sets the canvas size
     pub captions: Option<CaptionPatch>,         // every CaptionStyle field, each optional
@@ -1494,6 +1495,7 @@ pub fn apply(ws: &Workspace, project: &mut Project, project_dir: &Path, skill_di
 pub fn section_plan(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, section: &str) -> Result<Vec<Op>>;
 /// The project's static look settings as a new schema 2 pack.
 pub fn capture(project: &Project) -> LookPack;
+// MixCapture::new(ws, project, project_dir) reads available parts; select(&[String]) returns a scoped pack.
 ```
 
 Schema 2 adds `[pack]` (manifest), `[vars]` (default values), `[slots]` (ordered user
@@ -1549,6 +1551,15 @@ the manifest describe the style itself.
   main-track B-roll.
 - Text overrides patch the items present at apply time. Text added later keeps its preset default
   until the look is applied again.
+- **Save mix** captures a nonempty selection. A schema-2 `parts_only = true` look declares
+  the `parts_only` capability so older readers refuse it. The planner scopes preview, apply
+  and cleanup to declared parts and keeps `Project.style` and unrelated generated items.
+  The canvas part saves background only. Overlays include fixed `look-overlay-` text, not
+  trigger expansions. Sound comes from the recorded music or sfx recipe only while the
+  installed pack matches its id and digest, an audible generated item remains and all selected
+  references are built-in `kit:` sounds. No external sound, footage, font or transcript files
+  are copied. Studio prepares this on a worker using the shared project snapshot. An edit or
+  project switch invalidates the dialog. `VEECUT_STUDIO_DIALOG=mix` captures it.
 - `capture` keeps caption settings, the project look, the background, the first style override
   seen per preset, `look-` overlays (one that ends with the project keeps an open end), the first
   eligible visual clip's grade, fit and nearest hold/push/glide motion, and the main-track
@@ -1768,7 +1779,7 @@ veecut style [show|set KEY VALUE]
 veecut skills [sync|list [--installed]|search Q|show REPO|install REPO [--force]|update [REPO]|remove NAME|REPO|recommend [--kind K]]
 veecut skills add SOURCE             a folder, .zip, .tar.gz, GitHub owner/repo, Google Drive or https link; copied and
                                       inspected, never run; notes list scripts and licence
-veecut skills new NAME [--description T] [--from-project] [-p P]   own skill: SKILL.md + veecut.toml look
+veecut skills new NAME [--description T] [--from-project [--only PART,...]] [-p P]   own skill or scoped mix
 veecut skills check NAME              inspect the manifest, slots, derived capabilities, files and fonts
 veecut skills apply NAME [-p P] [--set KEY=VALUE]... [--slot NAME=VALUE,...]... [--dry-run] [--only canvas|look|captions|text|clips|transitions|overlays|music|sfx]
                                       apply in one undo step, or list trigger times without saving
@@ -1826,7 +1837,9 @@ MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the 
 person accepted; `wait_seconds` defaults to 120 and must be 1 through 600. `add_to_project`
 imports the result and optional `at` places it on B-roll. All generation tools confine start
 media to the workspace. There is no MCP `skills add`: installing outside
-content stays a human action. `skills_apply` takes an installed skill `name`, optional `project`,
+content stays a human action. `skills_new` with `from_project: true` accepts `only` as a
+nonempty array of unique section names. Creation reports `parts_only` and `sections`.
+`skills_apply` takes an installed skill `name`, optional `project`,
 `vars` (string values keyed by name), `slots` (ordered arrays of strings keyed by name),
 `only` (one of the CLI section names, declared by the pack), and `dry_run` (defaults to `false`).
 Image slot values can be project asset IDs or paths; new file paths must resolve inside the

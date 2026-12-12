@@ -24,6 +24,7 @@ pub const LOOK_FILE: &str = "veecut.toml";
 /// every VeeCut that reads looks has them. A new variant, field, kit sound or words filter gets
 /// an entry here and a rule in [`LookPack::capabilities`].
 pub const CAPS: &[&str] = &[
+    "parts_only",
     "motion",
     "shape",
     "adjust",
@@ -139,6 +140,9 @@ fn read_manifest(text: &str) -> Result<Option<Manifest>> {
 #[serde(deny_unknown_fields)]
 pub struct LookPack {
     pub schema: u32,
+    /// Apply only declared sections; leave the base style and other generated layers alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parts_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack: Option<Manifest>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -232,6 +236,7 @@ impl LookPack {
         CAPS.iter()
             .copied()
             .filter(|cap| match *cap {
+                "parts_only" => self.parts_only,
                 "motion" => !self.motions.is_empty() || layers().any(|l| l.motion.is_some()),
                 "shape" => layers().any(|l| l.kind == LayerKind::Shape),
                 "adjust" => layers().any(|l| l.kind == LayerKind::Adjust),
@@ -535,6 +540,9 @@ fn parse(skill_dir: &Path, file: &Path, text: &str) -> Result<LookPack> {
             "{LOOK_FILE} schema is {}; this VeeCut reads schemas 1 and 2",
             pack.schema
         );
+    }
+    if pack.parts_only && (pack.schema != 2 || pack.sections().is_empty()) {
+        bail!("parts_only requires schema 2 and at least one style section");
     }
     if pack.schema == 1
         && (pack.pack.is_some()

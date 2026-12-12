@@ -386,6 +386,9 @@ pub enum SkillsCommand {
         /// Save the project's captions, look, text styles and clip grade into the look.
         #[arg(long)]
         from_project: bool,
+        /// Save only these parts, e.g. --only captions,music. The mix leaves other parts alone.
+        #[arg(long, requires = "from_project", value_delimiter = ',', value_parser = look::SECTION_NAMES)]
+        only: Option<Vec<String>>,
         #[command(flatten)]
         project: ProjectArg,
     },
@@ -487,6 +490,9 @@ pub struct SkillsNewArgs {
     /// Save the project's current look into the skill.
     #[serde(default)]
     pub from_project: bool,
+    /// Nonempty list of reusable parts to save. Requires from_project.
+    #[serde(default)]
+    pub only: Option<Vec<String>>,
     #[serde(flatten)]
     pub project: ProjectArg,
 }
@@ -1646,21 +1652,44 @@ impl Ctx {
         name: &str,
         description: Option<&str>,
         from_project: bool,
+        only: Option<&[String]>,
         project: &ProjectArg,
     ) -> Result<Out> {
+        if only.is_some() && !from_project {
+            bail!(
+                "Choose a project with --from-project (from_project: true) to save selected parts."
+            );
+        }
         let pack = if from_project {
-            Some(look::capture(&self.project(project)?.1))
+            let (dir, source) = self.project(project)?;
+            Some(match only {
+                Some(parts) => look::MixCapture::new(&self.ws, &source, &dir).select(parts)?,
+                None => look::capture(&source),
+            })
         } else {
             None
+        };
+        let sections = pack
+            .as_ref()
+            .map(look::LookPack::sections)
+            .unwrap_or_default();
+        let detail = if only.is_some() {
+            format!(
+                " Saved only {}. Other parts stay untouched when applied.",
+                sections.join(", ")
+            )
+        } else {
+            String::new()
         };
         let description = description.unwrap_or("My VeeCut look");
         let dir = skills::new_skill(&self.ws, name, description, pack)?;
         Ok(Out::new(
             format!(
-                "Created skill {name} in {}. Edit SKILL.md and veecut.toml, then `veecut skills check {name}` and `veecut skills apply {name} -p <project>`.",
+                "Created skill {name} in {}.{detail} Check with `veecut skills check {name}` and apply with `veecut skills apply {name} -p <project>`.",
                 rel(&self.ws, &dir)
             ),
-            json!({ "name": name, "dir": rel(&self.ws, &dir), "from_project": from_project }),
+            json!({ "name": name, "dir": rel(&self.ws, &dir), "from_project": from_project,
+                "parts_only": only.is_some(), "sections": sections }),
         ))
     }
 
@@ -2592,8 +2621,15 @@ pub fn skills(
             name,
             description,
             from_project,
+            only,
             project,
-        } => need_ctx()?.skill_new(&name, description.as_deref(), from_project, &project),
+        } => need_ctx()?.skill_new(
+            &name,
+            description.as_deref(),
+            from_project,
+            only.as_deref(),
+            &project,
+        ),
         SkillsCommand::Check { name } => {
             let r = skills::check(need_ws()?, &name)?;
             let manifest = r.manifest.as_ref();
@@ -4053,6 +4089,7 @@ fill = "#FFFFEE"
                 name: "mine".into(),
                 description: Some("my caption look".into()),
                 from_project: true,
+                only: None,
                 project: project.clone(),
             }),
             &mut |_| {},

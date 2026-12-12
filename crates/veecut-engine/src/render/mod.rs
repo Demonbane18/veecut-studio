@@ -43,6 +43,9 @@ pub struct RenderOptions {
     pub range: Option<(f64, f64)>,
     pub quality: Quality,
     pub audio: bool,
+    /// Allow replacing an existing destination after a successful encode. Automatic
+    /// draft names and Studio exports opt out, including when another writer wins a race.
+    pub replace_existing: bool,
 }
 
 impl RenderOptions {
@@ -53,6 +56,7 @@ impl RenderOptions {
             range: None,
             quality,
             audio: true,
+            replace_existing: true,
         }
     }
 }
@@ -80,7 +84,7 @@ pub struct ExportReport {
 }
 
 /// Renders the project to an MP4 (H.264 + AAC). Refuses an `out` that is one of the project's
-/// own asset files. Encodes to a temp file beside `out` and renames it over `out` only after
+/// own asset files. Encodes to a temp file beside `out` and publishes it only after
 /// success, so a failed or cancelled export (return false from `progress`) removes just the
 /// temp file and leaves any earlier `out` untouched. With `VEECUT_TIMINGS=1` in the environment
 /// it prints each stage's time to stderr (audio, video with its decode, compose and encoder
@@ -192,7 +196,7 @@ pub fn export(
             .context("bringing the exported audio under its true-peak ceiling")?,
         None => None,
     };
-    publish(tmp, out)?;
+    publish(tmp, out, opts.replace_existing)?;
     if std::env::var_os("VEECUT_TIMINGS").is_some_and(|v| v == "1") {
         let decode = stream.pool.decode_time;
         eprintln!(
@@ -445,29 +449,36 @@ fn temp_sibling(out: &Path) -> Result<tempfile::TempPath> {
         .into_temp_path())
 }
 
-/// Flushes `tmp` to disk and renames it onto `out`, keeping `out`'s permissions if it existed.
-fn publish(tmp: tempfile::TempPath, out: &Path) -> Result<()> {
+/// The publication itself, not just the path check before encoding, must respect
+/// the overwrite policy. Two callers may have picked the same free draft name.
+fn publish(tmp: tempfile::TempPath, out: &Path, replace_existing: bool) -> Result<()> {
     // Windows flushes only through a handle with write access.
     std::fs::OpenOptions::new()
         .write(true)
         .open(&tmp)
         .and_then(|f| f.sync_all())
         .with_context(|| format!("flushing {}", tmp.display()))?;
-    let perms = match std::fs::metadata(out) {
-        Ok(m) => Some(m.permissions()),
+    if replace_existing && let Ok(metadata) = std::fs::metadata(out) {
+        std::fs::set_permissions(&tmp, metadata.permissions())?;
+    } else {
         #[cfg(unix)]
-        Err(_) => {
+        {
             use std::os::unix::fs::PermissionsExt;
-            Some(std::fs::Permissions::from_mode(0o644)) // temp files start private
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
         }
-        #[cfg(not(unix))]
-        Err(_) => None,
-    };
-    if let Some(perms) = perms {
-        std::fs::set_permissions(&tmp, perms)?;
     }
-    tmp.persist(out)
-        .map_err(|e| anyhow!("writing {}: {}", out.display(), e.error))
+    let saved = if replace_existing {
+        tmp.persist(out)
+    } else {
+        tmp.persist_noclobber(out)
+    };
+    saved.map_err(|e| {
+        if !replace_existing && e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow!("{} already exists. The earlier file is unchanged. Choose a new name or render again.", out.display())
+        } else {
+            anyhow!("writing {}: {}", out.display(), e.error)
+        }
+    })
 }
 
 struct Encoder {
@@ -1086,6 +1097,27 @@ mod smoke {
             assert!(err.to_string().contains("refusing to render over"), "{err}");
             assert_eq!(std::fs::read(&asset).unwrap(), b"original footage");
         }
+    }
+
+    #[test]
+    fn competing_draft_publications_cannot_overwrite_the_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("edit-v1.mp4");
+        let encoded = |data: &[u8]| {
+            let tmp = tempfile::NamedTempFile::new_in(dir.path())
+                .unwrap()
+                .into_temp_path();
+            std::fs::write(&tmp, data).unwrap();
+            tmp
+        };
+        let first = encoded(b"first edit");
+        let second = encoded(b"second edit");
+        publish(first, &out, false).unwrap();
+        assert!(publish(second, &out, false).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"first edit");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        publish(encoded(b"explicit replacement"), &out, true).unwrap();
+        assert_eq!(std::fs::read(out).unwrap(), b"explicit replacement");
     }
 
     #[test]

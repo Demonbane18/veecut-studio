@@ -142,12 +142,12 @@ fn tools() -> &'static [Tool] {
         vec![
             Tool {
                 name: "status",
-                description: "What the current (or named) project holds: kind, length, tracks with item ids, assets, drafts, open notes, base_style and style_parts with source IDs, digests and installation state. Start here.",
+                description: "What the current (or named) project holds: kind, length, tracks with item ids, assets, numbered drafts, named finals, open notes, base_style and style_parts with source IDs, digests and installation state. Start here.",
                 schema: input_schema::<ProjectArg>(),
             },
             Tool {
                 name: "edit",
-                description: "Edit recordings with the recipe for a kind of video (talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo, music-video, documentary) and render a draft to outbox/. Without files it edits the newest video in inbox/. Explainer accepts audio or video narration, ordered B-roll, optional music and motion hold/push/glide (omit for recipe defaults). Documentary edits take B-roll files and find=true to search free, licence-tracked footage. Takes minutes for long recordings.",
+                description: "Edit recordings with a recipe (talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo, music-video, documentary). Renders to outbox/ unless no_render=true. Use a returned project_slugs entry as project for later calls. Without files it edits the newest video in inbox/. Explainer accepts audio or video narration, ordered B-roll, optional music and motion hold/push/glide (omit for recipe defaults). Documentary edits take B-roll files and find=true to search free, licence-tracked footage. Takes minutes for long recordings.",
                 schema: input_schema::<EditArgs>(),
             },
             Tool {
@@ -853,7 +853,7 @@ fn handle(
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "veecut", "title": "VeeCut Studio", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "VeeCut edits the user's videos in this workspace. Call `status` first. `edit` runs a full recipe and renders a draft; `ops` makes precise changes; `render` makes the next draft; `frame`/`frames` let you look at the result. Never modify inbox/. Ask before paid services. For Higgsfield, quote first, tell the human the price and get approval before generate. A start image is uploaded to Higgsfield even for a quote: ask before sending it. No other uploads or publishing. Never request or handle tokens."
+                "instructions": "VeeCut edits the user's videos in this workspace. Call `status` first. `edit` runs a recipe and renders a draft unless no_render=true; `ops` makes precise changes; `render` makes the next draft; `frame`/`frames` let you look at the result. Never modify inbox/. Ask before paid services. For Higgsfield, quote first, tell the human the price and get approval before generate. A start image is uploaded to Higgsfield even for a quote: ask before sending it. No other uploads or publishing. Never request or handle tokens."
             }))
         }
         "ping" => Ok(json!({})),

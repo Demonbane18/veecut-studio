@@ -525,7 +525,7 @@ impl Job<'_> {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let out = self.ws.next_draft_path(&slug);
+        let out = self.ws.next_draft_path(&slug)?;
         self.render_draft(dir, project, &out, progress)?;
         // Style format `both`: the other shape too, from the same edit. Positions are fractions
         // of the frame and the crop follows the face, so text and framing re-place themselves.
@@ -562,7 +562,8 @@ impl Job<'_> {
         self.gate()?;
         progress(&format!("Rendering {}", out.display()));
         self.gate()?;
-        let opts = RenderOptions::for_canvas(&project.canvas, Quality::Draft);
+        let mut opts = RenderOptions::for_canvas(&project.canvas, Quality::Draft);
+        opts.replace_existing = false;
         let mut last = -1.0;
         let cancel = self.cancel.clone();
         let exported = render::export(project, dir, out, &opts, &mut |p| {

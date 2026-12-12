@@ -200,8 +200,19 @@ impl Studio {
             if matches!(self.right_tab, RightTab::Review(_)) {
                 self.right_tab = previous;
             }
-        } else if let Some(path) = self.next_export_path() {
-            self.export.reopen(&doc.path, self.playhead, &path);
+        } else if self.export.running {
+            self.export.open = true;
+        } else {
+            let next = self.next_export_path(doc);
+            let folder = self.workspace.outbox();
+            self.export
+                .reopen(&doc.path, self.playhead, next.as_deref().unwrap_or(&folder));
+            if let Err(error) = next {
+                // Keep the folder picker usable even if the outbox cannot be read.
+                self.export.folder = folder;
+                self.export.name.clear();
+                self.export.problem = Some(error);
+            }
         }
         if self.playback.playing {
             self.invalidate_preview();
@@ -209,15 +220,15 @@ impl Studio {
     }
 
     /// `outbox/<project>-v<n>.mp4`, the next draft name not yet taken.
-    fn next_export_path(&self) -> Option<PathBuf> {
-        let slug = self
-            .document
-            .as_ref()?
+    fn next_export_path(&self, doc: &Document) -> Result<PathBuf, String> {
+        let slug = doc
             .dir()
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("edit");
-        Some(self.workspace.next_draft_path(slug))
+        self.workspace
+            .next_draft_path(slug)
+            .map_err(|error| format!("{error:#}"))
     }
 
     pub(super) fn export_dialog(&mut self, ctx: &egui::Context) {
@@ -741,7 +752,8 @@ impl Studio {
         }
         let project = self.export.snapshot(&doc.project);
         let dir = doc.dir().to_owned();
-        let opts = RenderOptions::for_canvas(&project.canvas, self.export.quality);
+        let mut opts = RenderOptions::for_canvas(&project.canvas, self.export.quality);
+        opts.replace_existing = false;
         let (tx, rx) = mpsc::channel();
         let (check_tx, check_rx) = mpsc::channel();
         self.export.started(rx, check_rx);
@@ -804,9 +816,15 @@ impl Studio {
                     self.post_exported();
                     // The form is ready for another export under a name not yet taken.
                     if self.export.path() == *path
-                        && let Some(next) = self.next_export_path()
+                        && let Some(doc) = &self.document
                     {
-                        self.export.set_path(&next);
+                        match self.next_export_path(doc) {
+                            Ok(next) => self.export.set_path(&next),
+                            Err(error) => {
+                                self.export.name.clear();
+                                self.export.problem = Some(error);
+                            }
+                        }
                     }
                 }
                 Err(_) if self.export.cancel.load(Ordering::Relaxed) => {

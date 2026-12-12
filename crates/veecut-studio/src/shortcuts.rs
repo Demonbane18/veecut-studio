@@ -238,8 +238,8 @@ pub(super) fn shortcut_tip(ctx: &egui::Context, command: Command) -> String {
 
 impl Studio {
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
-        // The modal owns the keyboard, including Escape and slider arrows.
-        if self.comparison.is_some() {
+        // The active subview owns Escape and the arrow keys.
+        if self.comparison.is_some() || (self.export.open && self.export.history.is_some()) {
             return;
         }
         loop {

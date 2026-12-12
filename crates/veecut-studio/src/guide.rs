@@ -79,6 +79,7 @@ pub(crate) enum Act {
     SkipAsk,
     ShowStyles,
     Export,
+    PreviousExports,
     OpenVideo,
     ShowFolder,
     Hide,
@@ -135,6 +136,9 @@ pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts, saved: Option<&Path>) -> Opti
                 }
                 if ui.button("Show in folder").clicked() {
                     act = Some(Act::ShowFolder);
+                }
+                if ui.button("Previous exports").clicked() {
+                    act = Some(Act::PreviousExports);
                 }
             }
         });
@@ -237,7 +241,14 @@ fn next_ui(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
                 "Press Export, keep Best quality, and choose where to save. VeeCut checks the \
                  finished file and tells you if something looks wrong.",
             );
-            ui.button("Export").clicked().then_some(Act::Export)
+            ui.horizontal_wrapped(|ui| {
+                let export = ui.button("Export").clicked();
+                let previous = ui.button("Previous exports").clicked();
+                export
+                    .then_some(Act::Export)
+                    .or(previous.then_some(Act::PreviousExports))
+            })
+            .inner
         }
     }
 }
@@ -327,6 +338,7 @@ impl Studio {
             Act::SkipAsk => self.guide.ask_skipped = true,
             Act::ShowStyles => self.tab = Tab::Styles,
             Act::Export => self.open_export(),
+            Act::PreviousExports => self.open_export_history(),
             Act::OpenVideo => {
                 if let Some(path) = &self.guide.exported
                     && let Err(error) = open::that(path)

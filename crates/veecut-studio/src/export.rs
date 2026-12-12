@@ -45,6 +45,7 @@ struct ShapePreview {
 
 pub(super) struct Export {
     pub(super) open: bool,
+    pub(super) history: Option<export_history::History>,
     /// A trip to review keeps this project's form, unlike closing the dialog.
     pub(super) resume_tab: Option<RightTab>,
     /// The project the dialog and its last result belong to.
@@ -56,6 +57,7 @@ pub(super) struct Export {
     /// Where the video goes, its file name apart so the name shows in full.
     folder: PathBuf,
     name: String,
+    custom_path: bool,
     pub(super) running: bool,
     progress: Arc<std::sync::Mutex<(String, f64)>>,
     pub(super) cancel: Arc<AtomicBool>,
@@ -72,6 +74,7 @@ impl Default for Export {
     fn default() -> Self {
         Self {
             open: false,
+            history: None,
             resume_tab: None,
             project: PathBuf::new(),
             preset: None,
@@ -79,6 +82,7 @@ impl Default for Export {
             quality: Quality::Final,
             folder: PathBuf::new(),
             name: String::new(),
+            custom_path: false,
             running: false,
             progress: Arc::new(std::sync::Mutex::new((String::new(), 0.0))),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -100,6 +104,7 @@ impl Export {
     /// over at the project size and playhead; the last result stays for the same project.
     fn reopen(&mut self, project: &Path, at: f64, path: &Path) {
         self.open = true;
+        self.history = None;
         if self.running {
             return;
         }
@@ -134,10 +139,14 @@ impl Export {
     }
 
     pub(super) fn preview_ready(&self) -> bool {
+        if let Some(history) = &self.history {
+            return history.ready();
+        }
         !self.open || self.shape.as_ref().is_some_and(|shape| shape.rx.is_none())
     }
 
     fn set_path(&mut self, path: &Path) {
+        self.custom_path = false;
         self.folder = path.parent().map(Path::to_owned).unwrap_or_default();
         self.name = path
             .file_name()
@@ -219,6 +228,30 @@ impl Studio {
         }
     }
 
+    pub(super) fn open_export_history(&mut self) {
+        if !self.export.open {
+            self.open_export();
+        }
+        if let Some(doc) = &self.document
+            && self.export.belongs_to(doc)
+            && !self.export.running
+        {
+            self.export.history = Some(export_history::History::new(&self.workspace, doc.dir()));
+        }
+    }
+
+    /// While the form was open another renderer may have taken the suggested name.
+    fn suggest_next_export(&mut self) {
+        let Some(doc) = &self.document else { return };
+        match self.next_export_path(doc) {
+            Ok(next) => self.export.set_path(&next),
+            Err(error) => {
+                self.export.name.clear();
+                self.export.problem = Some(error);
+            }
+        }
+    }
+
     /// `outbox/<project>-v<n>.mp4`, the next draft name not yet taken.
     fn next_export_path(&self, doc: &Document) -> Result<PathBuf, String> {
         let slug = doc
@@ -252,6 +285,15 @@ impl Studio {
             }
             return;
         }
+        if let Some(history) = &mut self.export.history {
+            if history.show(ctx, &self.workspace, doc.dir()) {
+                self.export.history = None;
+                if !self.export.custom_path {
+                    self.suggest_next_export();
+                }
+            }
+            return;
+        }
         let project_canvas = doc.project.canvas.clone();
         // A style being tried is settled first, so the video has the version on screen.
         let trying = self
@@ -275,6 +317,7 @@ impl Studio {
             })
             .count();
         let (mut close, mut start, mut settle) = (false, false, None);
+        let mut browse = false;
         let modal = egui::Modal::new(egui::Id::new("export_dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 680.0));
             ui.label(egui::RichText::new("Export video").text_style(theme::title()));
@@ -331,10 +374,17 @@ impl Studio {
                         .clicked();
                     close = ui.button("Close").clicked();
                 }
+                if !self.export.running {
+                    browse = ui.button("Previous exports")
+                        .on_hover_text("Find this project's videos in outbox, including drafts made by an agent.")
+                        .clicked();
+                }
             });
         });
         if close || modal.should_close() {
             self.export.open = false;
+        } else if browse {
+            self.open_export_history();
         }
         if let Some(apply) = settle {
             if apply {
@@ -534,11 +584,18 @@ impl Studio {
                             .save_file()
                     {
                         self.export.set_path(&path);
+                        self.export.custom_path = true;
                     }
                 });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.export.name).desired_width(f32::INFINITY),
-                );
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.export.name)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
+                    self.export.custom_path = true;
+                }
                 let folder = format!("In {}", self.export.folder.display());
                 ui.add(egui::Label::new(egui::RichText::new(&folder).small()).truncate())
                     .on_hover_text(folder);
@@ -815,16 +872,8 @@ impl Studio {
                 Ok(path) => {
                     self.post_exported();
                     // The form is ready for another export under a name not yet taken.
-                    if self.export.path() == *path
-                        && let Some(doc) = &self.document
-                    {
-                        match self.next_export_path(doc) {
-                            Ok(next) => self.export.set_path(&next),
-                            Err(error) => {
-                                self.export.name.clear();
-                                self.export.problem = Some(error);
-                            }
-                        }
+                    if self.export.path() == *path {
+                        self.suggest_next_export();
                     }
                 }
                 Err(_) if self.export.cancel.load(Ordering::Relaxed) => {
@@ -1090,6 +1139,20 @@ mod tests {
         assert_eq!(studio.export.quality, Quality::Draft);
         let edited_path = studio.export.path();
         let scrubbed = studio.export.at;
+        click(&mut studio, "Previous exports", egui::Vec2::ZERO);
+        assert!(studio.export.history.is_some());
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![key(Key::G, true), key(Key::G, false)]);
+        assert!(studio.safe_guide);
+        frame(
+            &mut studio,
+            vec![key(Key::Escape, true), key(Key::Escape, false)],
+        );
+        assert!(studio.export.open && studio.export.history.is_none());
+        assert_eq!(studio.export.path(), edited_path);
+        assert_eq!(studio.export.at, scrubbed);
+        assert_eq!(studio.export.quality, Quality::Draft);
+        assert_eq!(studio.export.preset, Some([1920, 1080]));
         let selected = studio.document.as_ref().unwrap().project.main().items[0]
             .id
             .clone();
@@ -1255,15 +1318,40 @@ mod tests {
         studio.guide.watched = true;
         studio.guide.ask_skipped = true;
         studio.guide.exported = Some(dir.path().join("guide-false.mp4"));
+        let saved = studio.export.result.clone();
+        studio.guide_act(guide::Act::PreviousExports, &ctx);
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![]);
+        click(&mut studio, "Back to export", egui::Vec2::ZERO);
+        assert_eq!(saved, studio.export.result);
+        assert!(studio.export.open && studio.export.history.is_none());
         studio.review_export(Review::Draft);
+        studio.open_export_history();
+        assert!(studio.export.history.is_some());
         studio.workspace = other;
         studio.open_project(next).unwrap();
         studio.poll(&ctx);
         assert!(!studio.guide.watched && !studio.guide.ask_skipped);
         assert!(studio.guide.exported.is_none() && studio.export.resume_tab.is_none());
+        assert!(!studio.export.open && studio.export.history.is_none());
         studio.open_export();
         assert_eq!(studio.export.preset, None);
         assert!(studio.export.result.is_none());
+        // An external render can finish after we suggested v1. Returning from history
+        // must advance that untouched suggestion without completing the Guide.
+        let taken = studio.export.path();
+        std::fs::write(&taken, b"another writer").unwrap();
+        studio.open_export_history();
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![]);
+        frame(
+            &mut studio,
+            vec![key(Key::Escape, true), key(Key::Escape, false)],
+        );
+        assert!(studio.export.open && studio.export.history.is_none());
+        assert!(studio.export.name.ends_with("-v2.mp4"));
+        assert!(studio.guide.exported.is_none() && studio.export.result.is_none());
+        assert_eq!(std::fs::read(taken).unwrap(), b"another writer");
     }
 
     #[test]

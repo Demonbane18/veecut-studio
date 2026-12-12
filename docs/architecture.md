@@ -1384,6 +1384,13 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   The preview starts at the playhead and scrubs independently. Only one frame is requested
   at a time; the output dimensions, frame time and document revision identify the result.
   `VEECUT_STUDIO_DIALOG=export` waits for it; `VEECUT_STUDIO_EXPORT_ASPECT` selects a preset.
+  Previous exports scans `Workspace::project_exports` on a worker at open and Refresh.
+  It shows numbered videos highest first and named finals separately. Only visible rows
+  are laid out. File actions recheck that the selection is a regular file with unchanged
+  size and modification time. Browsing never completes the guide or changes QA results.
+  Escape or Back to export restores the form and updates only an untouched automatic
+  filename. A project switch drops the list and its pending scan. `VEECUT_STUDIO_DIALOG=exports`
+  waits for the listing and never opens a file.
   Above Export it lists the length, review notes still open
   (Review notes) and failed or interrupted runs (Check agent edits). Each opens a focused
   right panel without clearing the clip selection. Back to export, Escape or the Export command

@@ -76,6 +76,16 @@ impl Studio {
                                 selected,
                                 doc.dir(),
                                 self.playhead,
+                                |ui, area, asset| {
+                                    self.services.file_preview(
+                                        ui,
+                                        area,
+                                        &self.workspace,
+                                        self.epoch,
+                                        doc.dir(),
+                                        asset,
+                                    )
+                                },
                             );
                             self.apply(changes);
                             self.cutout_ui(ui);

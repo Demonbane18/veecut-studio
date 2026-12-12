@@ -1280,6 +1280,15 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
   selected the receipt is open above the project settings.
+- **Camera and cuts.** `inspector.rs` and `camera.rs` use the Files thumbnail worker and
+  `render::math::cover_crop` to show the base crop, before punch-ins. Clicking the source
+  moves the focus and translates explicit camera endpoints by the clamped crop offset.
+  Fit whole shot resets the clip's zooms and Ken Burns move and switches to Contain.
+  Camera presets use the existing `ken_burns` fields, easing and source-space focus.
+  Reverse mirrors the retained trim phase. Transition lengths are edited in frames and
+  stored in seconds. A main crossfade fits half the shorter neighbor, and Whip needs a
+  preceding shot without a gap. Play cut starts playback with a lead-in. Each change
+  goes through the inspector's normal patch and undo path.
 - **Playback.** Play starts the picture on the audio device's clock while a separate ffmpeg
   process makes a single-pass preview mix. Sound joins at the current playhead with a short
   fade-in. Preview keeps the project's mixing, fades and ducking, limits sample peaks to

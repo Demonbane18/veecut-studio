@@ -541,6 +541,13 @@ fn parse(skill_dir: &Path, file: &Path, text: &str) -> Result<LookPack> {
             pack.schema
         );
     }
+    if !pack.parts_only
+        && skill_dir
+            .parent()
+            .is_some_and(|p| p.ends_with(crate::workspace::MIX_LIBRARY))
+    {
+        bail!("A saved mix needs parts_only = true. Use a separate skill for a full style.");
+    }
     if pack.parts_only && (pack.schema != 2 || pack.sections().is_empty()) {
         bail!("parts_only requires schema 2 and at least one style section");
     }

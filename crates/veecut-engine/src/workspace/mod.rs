@@ -18,6 +18,7 @@ pub mod relink;
 
 /// The file that marks a workspace root.
 const MARKER: &str = ".veecut/workspace.toml";
+pub(crate) const MIX_LIBRARY: &str = ".veecut/mixes";
 /// Undo snapshots kept per project.
 const HISTORY_KEEP: usize = 50;
 /// Sidecar file in each project folder whose lock lets one writer at a time touch the project.
@@ -166,6 +167,11 @@ impl Workspace {
 
     pub fn rules_path(&self) -> PathBuf {
         self.root.join("my-rules.md")
+    }
+
+    /// Native style mixes are discoverable through VeeCut, not agent startup folders.
+    pub fn mixes(&self) -> PathBuf {
+        self.root.join(MIX_LIBRARY)
     }
 
     /// Skill folders: `.agents/skills` (OpenCode, Codex, Gemini) and `.claude/skills` (Claude Code).

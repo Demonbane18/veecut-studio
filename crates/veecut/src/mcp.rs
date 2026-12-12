@@ -242,7 +242,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_installed",
-                description: "Find local skills by query, one part (only), or saved mixes (mixes: true). No download. Returns origin, licence and script notes. A parts_only mix preserves other parts. Use skills_check for needs_check entries. Read .agents/skills/<name>/SKILL.md for instructions; never run scripts.",
+                description: "Find local skills by query, one part (only), or saved mixes (mixes: true). No download. Returns origin, licence and script notes. A parts_only mix preserves other parts. Use skills_check for needs_check entries. Read SKILL.md inside the returned dir for instructions; never run scripts.",
                 schema: {
                     let mut schema = input_schema::<SkillsInstalledArgs>();
                     schema["properties"]["only"] =
@@ -268,7 +268,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_new",
-                description: "Make a local skill. Set from_project to save a look. With only, save a mix of the listed parts; applying it leaves the others alone. Overlays include their fixed text. No media files are copied.",
+                description: "Make a local skill. Set from_project to save a look. With only, save a workspace mix outside agent skill folders. Applying it leaves other parts alone. Overlays include their fixed text. No media files are copied.",
                 schema: {
                     let mut schema = input_schema::<SkillsNewArgs>();
                     schema["properties"]["only"] = json!({
@@ -1659,7 +1659,7 @@ mod tests {
             let request =
                 json!({"project":"my-edit", "name":"portable", "from_project":from, "only":only});
             assert!(call(&ws, "skills_new", &request).is_err(), "{request}");
-            for root in ctx.ws.skill_dirs() {
+            for root in ctx.ws.skill_dirs().into_iter().chain([ctx.ws.mixes()]) {
                 assert!(!root.join("portable").exists());
             }
         }
@@ -1716,10 +1716,14 @@ mod tests {
             assert!(find(args).is_err());
         }
         assert!(call(&ws, "skills_new", &make).is_err());
+        let lib = ctx.ws.mixes().join("portable");
+        let pack = veecut_engine::look::load(&lib).unwrap();
+        assert!(pack.parts_only);
+        assert_eq!(pack.sections(), ["look", "captions"]);
+        assert_eq!(ctx.ws.root.join(made.json["dir"].as_str().unwrap()), lib);
         for root in ctx.ws.skill_dirs() {
-            let pack = veecut_engine::look::load(&root.join("portable")).unwrap();
-            assert!(pack.parts_only);
-            assert_eq!(pack.sections(), ["look", "captions"]);
+            assert!(!root.join("portable").exists());
+            assert!(root.join("portable-full/SKILL.md").is_file());
         }
         assert_eq!(std::fs::read(file).unwrap(), before);
         assert!(!dir.join(".history").exists());

@@ -157,7 +157,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "copy_project",
-                description: "Copy a project to a new folder in projects/ (for another version, platform or shape) and return its slug; pass that slug as project to edit the copy. Media is not duplicated; undo history is not copied.",
+                description: "Copy a project to a new folder in projects/ and return its slug; pass that slug as project to edit the copy. Media is shared; undo history is not copied. Use for_v3 only for older editors: the copy keeps the edit but omits the history of which style supplied each part.",
                 schema: input_schema::<CopyArgs>(),
             },
             Tool {
@@ -1683,6 +1683,20 @@ mod tests {
         assert_eq!(status.json["style_parts"]["canvas"]["id"], "local/parts");
         assert_eq!(status.json["style_parts"]["canvas"]["state"], "current");
         assert!(status.json["base_style"].is_null());
+        let copied = call(
+            &Some(ctx.ws.root.clone()),
+            "copy_project",
+            &json!({"project":"my-edit","name":"For sharing","for_v3":true}),
+        )
+        .unwrap();
+        let copy = ctx
+            .ws
+            .projects()
+            .join(copied.json["slug"].as_str().unwrap());
+        let copy = Project::load(&copy.join(PROJECT_FILE)).unwrap();
+        assert!(copy.version <= 3 && copy.style_parts.is_empty());
+        assert_eq!(copy.canvas, after.canvas);
+        assert_eq!(Project::load(&file).unwrap(), after);
         call(
             &Some(ctx.ws.root.clone()),
             "undo",

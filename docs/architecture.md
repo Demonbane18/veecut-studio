@@ -550,6 +550,9 @@ impl Workspace {
     // work files stay behind. Asset paths that leave the project folder are rewritten; a project
     // this build may not save is copied byte for byte. A folder that holds projects/ is refused.
     pub fn copy_project(&self, dir: &Path, name: &str) -> Result<PathBuf>;
+    // Omit just style_parts in a new copy for v1–3 readers. Refuse unknown fields
+    // and features before creating a destination; the original is never rewritten.
+    pub fn copy_project_for_v3(&self, dir: &Path, name: &str) -> Result<PathBuf>;
     pub fn add_asset(&self, project: &mut Project, project_dir: &Path, file: &Path, role: AssetRole) -> Result<String>;
     // workspace/relink.rs: relink::missing(project, dir) lists assets whose file is gone.
     // find_missing searches folders by the recorded file name (split on `/` and `\`, so a
@@ -1234,7 +1237,8 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
 `footage_panel.rs` and `flow.rs`.
 
 - **Project cards** open on click; right-click offers Open, Make a copy (`copy_project`, the
-  copy is marked New), Show in folder, and a name field with Rename (a `/name` set through
+  copy is marked New), Copy for older editors when `style_parts` has entries,
+  Show in folder, and a name field with Rename (a `/name` set through
   `edit_project`, so it is one undo step in that project).
 - **Welcome.** With no projects yet, one centred column: what will happen, what this computer
   lacks for the chosen kind (ffmpeg and ffprobe from `media`, speech to text from
@@ -1718,8 +1722,10 @@ veecut relink [--in DIR]... [--dry-run]
 veecut relink --asset ID --file FILE  find missing media by file name (default: under the workspace) and point
                                       the assets at it again, one undo step; a different kind of media, or one
                                       more than 0.5 s shorter, is refused, and two fitting files are not guessed
-veecut copy [--name NAME]             copy the project to a new folder (for another version or shape); prints its
-                                      slug; media stays where it is and undo history is not copied
+veecut copy [--name NAME] [--for-v3]  copy the project to a new folder (for another version or shape); prints its
+                                      slug; media stays where it is and undo history is not copied;
+                                      --for-v3 (MCP for_v3) omits style part history in the copy and returns
+                                      a notice to check caption timing in the receiving editor
 veecut transcript [--srt|--vtt|--raw]   sentence source/timeline ranges to milliseconds; captions as SRT/VTT; raw words
 veecut transcript-search "PHRASE"     exact spoken-word matches with word timings and 1-based occurrences
 veecut cut-phrase "PHRASE" [--occurrence N]

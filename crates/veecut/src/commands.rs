@@ -185,9 +185,12 @@ pub struct RelinkArgs {
 #[derive(Args, Deserialize, JsonSchema, Default)]
 #[serde(default)]
 pub struct CopyArgs {
-    /// Name of the copy. Default: the project's name plus "copy".
+    /// Name for the new copy. Defaults to the original name plus "copy" or "(older editors)".
     #[arg(long)]
     pub name: Option<String>,
+    /// For readers of project formats 1 to 3. Leave out only the style part history in the copy.
+    #[arg(long)]
+    pub for_v3: bool,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: ProjectArg,
@@ -1117,18 +1120,25 @@ impl Ctx {
 
     /// Copies a project to a new folder in projects/; media stays where it is.
     pub fn copy(&self, args: CopyArgs) -> Result<Out> {
-        let (dir, _) = self.project(&args.project)?;
-        let copy = self
-            .ws
-            .copy_project(&dir, args.name.as_deref().unwrap_or(""))?;
+        let dir = self.ws.resolve_project(args.project.project.as_deref())?;
+        let name = args.name.as_deref().unwrap_or("");
+        let copy = if args.for_v3 {
+            self.ws.copy_project_for_v3(&dir, name)?
+        } else {
+            self.ws.copy_project(&dir, name)?
+        };
         let slug = copy.file_name().unwrap_or_default().to_string_lossy();
-        Ok(Out::new(
-            format!(
-                "Copied to {}. Work on it with -p {slug}; the original is unchanged.",
-                rel(&self.ws, &copy)
-            ),
-            json!({ "project": rel(&self.ws, &copy), "slug": slug }),
-        ))
+        let mut text = format!(
+            "Copied to {}. Work on it with -p {slug}; the original is unchanged.",
+            rel(&self.ws, &copy)
+        );
+        let mut result = json!({ "project": rel(&self.ws, &copy), "slug": slug });
+        if args.for_v3 {
+            let note = "The copy omits style part history. Check caption timing in the older editor before exporting.";
+            let _ = write!(text, "\n{note}");
+            result["notice"] = json!(note);
+        }
+        Ok(Out::new(text, result))
     }
 
     pub fn status(&self, args: ProjectArg) -> Result<Out> {

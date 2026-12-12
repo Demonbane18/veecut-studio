@@ -20,6 +20,7 @@ use crate::services::style_title;
 pub(super) struct ProjectCard {
     pub(super) path: PathBuf,
     name: String,
+    has_style_parts: bool,
     kind: Option<VideoKind>,
     duration: f64,
     pub(super) modified: Option<SystemTime>,
@@ -672,7 +673,15 @@ impl Studio {
                             .on_hover_text("A new project with the same edit, for another version or shape. Media is not duplicated.")
                             .clicked()
                         {
-                            copy = Some(card.path.clone());
+                            copy = Some((card.path.clone(), false));
+                            ui.close();
+                        }
+                        if card.has_style_parts && ui
+                            .button("Copy for older editors")
+                            .on_hover_text("Keep the edit and media. Leave the history of individual style parts out of the copy so editors that read project format 3 can open it.")
+                            .clicked()
+                        {
+                            copy = Some((card.path.clone(), true));
                             ui.close();
                         }
                         if ui.button("Show in folder").clicked() {
@@ -724,12 +733,21 @@ impl Studio {
                 self.notice(format!("Could not open the project: {error:#}"));
             }
         }
-        if let Some(path) = copy {
-            match self.workspace.copy_project(&path, "") {
+        if let Some((path, for_v3)) = copy {
+            let result = if for_v3 {
+                self.workspace.copy_project_for_v3(&path, "")
+            } else {
+                self.workspace.copy_project(&path, "")
+            };
+            match result {
                 Ok(new) => {
                     self.refresh_projects();
                     self.new_projects.insert(new);
-                    self.post_status(StatusKind::Success, "Made a copy. It is marked New.");
+                    self.post_status(StatusKind::Success, if for_v3 {
+                        "Made a copy. Check caption timing in the older editor before exporting."
+                    } else {
+                        "Made a copy. It is marked New."
+                    });
                 }
                 Err(error) => self.notice(format!("Could not copy the project: {error:#}")),
             }
@@ -1752,6 +1770,7 @@ pub(super) fn project_cards(workspace: &Workspace) -> Result<Vec<ProjectCard>> {
             let kind = project.as_ref().map(|project| project.kind);
             ProjectCard {
                 path,
+                has_style_parts: project.as_ref().is_some_and(|p| !p.style_parts.is_empty()),
                 name: project.map_or(slug, |project| project.name),
                 kind,
                 duration,
@@ -2222,6 +2241,92 @@ mod tests {
         assert!(approve_pictures(Some(f64::NAN), &quote).is_err());
         quote.credits = f64::NAN;
         assert!(approve_pictures(Some(6.75), &quote).is_err());
+    }
+
+    /// A real context menu click on a disposable project. No agent or media is needed.
+    #[test]
+    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME offline"]
+    fn older_editor_copy_from_a_project_card_keeps_the_original() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(root.path()).unwrap();
+        let (dir, mut p) = ws
+            .create_project("Card test", VideoKind::Vlog, Canvas::square())
+            .unwrap();
+        let part = look::section_plan(
+            &ws,
+            &p,
+            &dir,
+            &ws.skill_dirs()[0].join("veecut-editorial"),
+            "captions",
+        )
+        .unwrap();
+        ops::apply_all(&mut p, &part).unwrap();
+        ws.save_project(&dir, &p).unwrap();
+        let original = std::fs::read(dir.join(PROJECT_FILE)).unwrap();
+        let mut studio = Studio::new(StudioOptions {
+            workspace: root.path().into(),
+            project: None,
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960.0, 640.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| studio.projects_ui(ui),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()).center(),
+                    )),
+                    _ => None,
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let button = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let card = frame(vec![])["Card test"];
+        frame(vec![
+            egui::Event::PointerMoved(card),
+            button(card, egui::PointerButton::Secondary, true),
+        ]);
+        frame(vec![button(card, egui::PointerButton::Secondary, false)]);
+        let menu = frame(vec![]);
+        let copy = menu["Copy for older editors"];
+        frame(vec![
+            egui::Event::PointerMoved(copy),
+            button(copy, egui::PointerButton::Primary, true),
+        ]);
+        frame(vec![button(copy, egui::PointerButton::Primary, false)]);
+        assert_eq!(studio.new_projects.len(), 1);
+        let saved = Project::load(
+            &studio
+                .new_projects
+                .iter()
+                .next()
+                .unwrap()
+                .join(PROJECT_FILE),
+        )
+        .unwrap();
+        assert_eq!(saved.captions, p.captions);
+        assert!(saved.style_parts.is_empty() && saved.version <= 3);
+        assert_eq!(std::fs::read(dir.join(PROJECT_FILE)).unwrap(), original);
     }
 
     #[test]

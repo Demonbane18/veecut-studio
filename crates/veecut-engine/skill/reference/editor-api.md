@@ -309,6 +309,8 @@ Tracks (`/tracks/N/...`): `muted` and `hidden`, where N is the track's place in 
 
 To change a project for another platform or shape without losing the original, run `veecut copy --name "NAME"` (MCP `copy_project`) and edit the printed slug with `-p SLUG`. Media is shared, not duplicated.
 
+For an older editor that reads project formats 1 to 3, run `veecut copy --for-v3 -p SLUG` (MCP `copy_project` with `for_v3: true`). Only this new copy omits per-part style source history. Keep the original for future changes.
+
 ## Bringing in a new file
 
 `veecut add FILE... [--role ROLE]` brings files into the project and prints their asset ids. FILE is a path or the name of a file in `inbox/`. Roles are `source`, `broll`, `music`, `sfx`, `voice`, `image` and `logo`; without `--role` a video becomes `broll`, a picture `image` and a sound `music`. Then place it with `add_clip`:

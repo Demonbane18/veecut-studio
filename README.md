@@ -550,7 +550,9 @@ To mix styles, open **Use only…** on a card. Each row is one part the style of
 
 **Styles > Style sources** shows the last pack used for each part. **Check again** compares the installed files to the saved versions. If a pack changed or went missing, the check leaves the edit alone. You can still adjust the timeline by hand. `veecut status --json` and MCP `status` report the same information under `style_parts`.
 
-**Sharing with an older editor?** Applying an installed style or part that records its source saves project format 4. Earlier versions, including the v0.2.0 pre-release, cannot open that format. Make a copy before applying if you need to keep an older version. Opening a project or trying a style does not upgrade it.
+**Sharing with an older editor?** Recording style sources saves project format 4. For the v0.2.0 pre-release, right-click the project in **Projects** and choose **Copy for older editors**, or run `veecut copy --for-v3 -p SLUG`. The separate copy keeps the edit, including the base look and all styled items, but omits the per-part source history. The original keeps everything. Opening a project or trying a style does not upgrade it.
+
+Check the copy in the receiving editor before exporting. The v0.2.0 pre-release can show later words too early in Reveal captions on bright footage. Export from the newer build if you need its rendering fixes.
 
 Schema 2 styles can take inputs such as pictures or an accent colour and place keyed layers and sounds at events such as spoken words, cuts or beats. Older schema 1 styles still load. Run `skills apply --dry-run` to see when each trigger fires before changing the project.
 

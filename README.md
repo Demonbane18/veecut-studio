@@ -181,8 +181,11 @@ veecut agent "bigger captions" --with gemini --model gemini-2.5-flash
 veecut agent --models --with opencode
 ```
 
-`--models` without `--with` lists every agent. OpenCode and Antigravity query their
-installed CLIs for models. If discovery fails, VeeCut shows the built-in list. `--model default`
+`--models` without `--with` lists every agent. Codex, OpenCode and Antigravity query their
+installed CLIs for models. For Codex, `veecut agent --models --with codex` uses the visible
+IDs in `codex debug models`. An external chat's model list can differ. In Studio, **Advanced**
+accepts an exact custom ID. Studio warns if Codex didn't list it and never substitutes a
+different version. If discovery fails, VeeCut shows built-in suggestions. `--model default`
 uses Hy4 flash Free for OpenCode, Gemini 4 Hydrogen (Medium) for Antigravity, and the CLI's
 choice for other agents. `--effort default` uses the CLI's effort for that model; Gemini CLI
 has no effort flag. Antigravity reports tokens, not account plan or actual charges.
@@ -226,6 +229,19 @@ Errors that OpenCode writes only to its private log cannot trigger this early st
 the evaluation harness still enforces its deadline.
 
 ## Cutting a phrase
+
+In Studio, open **Captions > Find speech** (Cmd+Shift+F on a Mac, Ctrl+Shift+F elsewhere).
+Browse the lines left in the edit, or search for whole words. For multiple recordings, pick
+one above the search field. Select a line or press Enter to go through matches. Shift+Enter
+goes back. The blue band on the timeline shows the exact part you chose.
+
+- **Play line** includes a little sound on either side and stops automatically.
+- **Cut…** shows the time you'll remove from every track. Confirm with **Cut this part**.
+  Undo brings it back. To change only the lettering, use **Caption settings** instead.
+- **Ask agent** pins the recording and quotes that line at its timeline time. Type your
+  request and check it before sending. Nothing is sent when you select the line.
+
+From the terminal, search the project's first transcript:
 
 ```sh
 veecut transcript-search "the words to remove" -p SLUG --json
@@ -329,6 +345,7 @@ Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 | N | Snapping on or off |
 | F | Expand the preview or return to the edit. Esc also returns. |
 | Cmd+F | Find media by filename or generation prompt. Esc clears the search. |
+| Cmd+Shift+F | Find spoken words. Enter steps forward, Shift+Enter back. Esc clears the search. |
 | M | Pin a note at the playhead with the selected items |
 | Cmd+K / Cmd+Enter | Focus the agent prompt / send the note |
 | Esc | Clear the selection |
@@ -345,6 +362,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest note with saved before and after edits |
 | `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |
 | `VEECUT_STUDIO_TAB=preview` | Captures the expanded preview |
+| `VEECUT_STUDIO_TAB=speech` | Browse spoken lines. `VEECUT_STUDIO_QUERY` filters them and `VEECUT_STUDIO_AT` selects a matching line at that time. |
 | `VEECUT_STUDIO_SKILLS=1` | Opens the Manage skills window |
 
 To check the whole first edit in one go, run `VEECUT_STUDIO_FLOW=<empty directory> veecut studio` in a workspace without projects. The editor makes the sample clip, runs Auto-edit, plays three seconds without sound, exports at the default quality, checks the file, closes the dialog and finds the video again. It saves a screenshot of each step and exits with an error if a step fails. It needs no network, speech model or agent account.

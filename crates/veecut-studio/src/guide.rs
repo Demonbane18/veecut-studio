@@ -63,6 +63,7 @@ pub(crate) struct Facts<'a> {
 pub(crate) enum Act {
     Play,
     ShowReviews,
+    FindSpeech,
     TryPrompt,
     SetUpAgent,
     SkipAsk,
@@ -191,9 +192,12 @@ fn next_ui(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
                 "VeeCut left {count} {notes} about places where it had to guess, such as a \
                  possible repeated take. Read each one, look at that spot, then press Dismiss."
             ));
-            ui.button("Show the notes")
-                .clicked()
+            let reviews = ui.button("Show the notes").clicked();
+            ui.label("Not sure which take to keep? Find the words and play each match.");
+            let speech = ui.button("Find speech").clicked();
+            reviews
                 .then_some(Act::ShowReviews)
+                .or(speech.then_some(Act::FindSpeech))
         }
         Step::Ask => {
             let act = if facts.agent_ready {
@@ -214,10 +218,12 @@ fn next_ui(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
                     .clicked()
                     .then_some(Act::SetUpAgent)
             };
-            ui.label("Or change it yourself: pick a look for the whole video, or click any block on the timeline to edit it.");
+            ui.label("Or edit it yourself. Find a spoken line to cut, pick a look, or click any block on the timeline.");
+            let speech = ui.button("Find speech").clicked();
             let styles = ui.button("Pick a look").clicked();
             let skip = ui.small_button("Skip this step").clicked();
-            act.or(styles.then_some(Act::ShowStyles))
+            act.or(speech.then_some(Act::FindSpeech))
+                .or(styles.then_some(Act::ShowStyles))
                 .or(skip.then_some(Act::SkipAsk))
         }
         Step::Export => {
@@ -301,6 +307,7 @@ impl Studio {
         match act {
             Act::Play => self.toggle_play(ctx),
             Act::ShowReviews => self.right_tab = RightTab::Inspector,
+            Act::FindSpeech => self.find_speech(ctx),
             Act::TryPrompt => {
                 self.services.prompt = TRY_PROMPT.into();
                 if self.inline_prompt(ctx) {

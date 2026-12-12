@@ -62,8 +62,9 @@ pub fn preview_audio_command(
     project: &Project,
     project_dir: &Path,
     out_wav: &Path,
+    range: Option<(f64, f64)>,
 ) -> Result<Command> {
-    let (start, end) = range_of(project, None)?;
+    let (start, end) = range_of(project, range)?;
     let clips = collect(project, project_dir, start, end)?;
     let mut cmd = media::ffmpeg_command()?;
     cmd.arg("-y");
@@ -822,7 +823,8 @@ mod preview_tests {
             .items
             .push(Item::new("music", 0.0, 1.0, ItemBody::Clip(clip)));
         let output = dir.path().join("preview.wav");
-        media::run(&mut preview_audio_command(&project, dir.path(), &output).unwrap()).unwrap();
+        media::run(&mut preview_audio_command(&project, dir.path(), &output, None).unwrap())
+            .unwrap();
         let samples: Vec<f32> = hound::WavReader::open(&output)
             .unwrap()
             .samples::<i16>()
@@ -832,5 +834,18 @@ mod preview_tests {
         let peak = |s: &[f32]| s.iter().copied().map(f32::abs).fold(0.0, f32::max);
         assert!(peak(&samples) <= 0.501, "preview must stay below -6 dBFS");
         assert!((peak(&samples[86_400..]) - 0.1).abs() < 0.001);
+
+        // An audition late in the clip must start on the quiet half and stop at its out point.
+        media::run(
+            &mut preview_audio_command(&project, dir.path(), &output, Some((0.6, 0.85))).unwrap(),
+        )
+        .unwrap();
+        let window: Vec<_> = hound::WavReader::open(&output)
+            .unwrap()
+            .samples::<i16>()
+            .map(|s| f32::from(s.unwrap()) / 32768.0)
+            .collect();
+        assert_eq!(window.len(), 24_000);
+        assert!((peak(&window) - 0.1).abs() < 0.001);
     }
 }

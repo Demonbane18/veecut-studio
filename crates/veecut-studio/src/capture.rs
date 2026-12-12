@@ -102,6 +102,14 @@ pub(crate) struct Capture {
     drop_shot: Option<DropShot>,
 }
 
+/// A documentation window must never split a clip or accept a real file drop
+/// because someone was typing or dragging in another app while it opened.
+pub(super) fn isolate_input(raw: &mut egui::RawInput) {
+    raw.events.clear();
+    raw.dropped_files.clear();
+    raw.hovered_files.clear();
+}
+
 impl Capture {
     pub fn from_env(duration: Option<f64>) -> Result<Option<Self>> {
         let Some(dir) = std::env::var_os("VEECUT_STUDIO_SHOTS") else {
@@ -172,13 +180,6 @@ impl Capture {
         if !hovering && !matches!(self.stage, Stage::Drop) {
             return;
         }
-        // The real mouse must not move the aim.
-        raw.events.retain(|event| {
-            !matches!(
-                event,
-                egui::Event::PointerMoved(_) | egui::Event::PointerGone
-            )
-        });
         if hovering {
             raw.events
                 .push(aim.map_or(egui::Event::PointerGone, egui::Event::PointerMoved));
@@ -366,6 +367,42 @@ mod tests {
         ] {
             assert!(parse_window_size(value).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn a_capture_discards_live_shortcuts_and_drops_but_delivers_its_own_drop() {
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: egui::Key::S,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        raw.dropped_files
+            .push(Arc::new(Dropped("outside.mp4".into())));
+        let (tx, rx) = mpsc::channel();
+        let mut capture = Capture {
+            dir: PathBuf::new(),
+            stage: Stage::Drop,
+            started: Instant::now(),
+            tx,
+            rx,
+            single: false,
+            drop_shot: Some(DropShot {
+                paths: vec!["sample.mp4".into()],
+                zone: Zone::Window,
+            }),
+        };
+        isolate_input(&mut raw);
+        capture.feed(&mut raw, None);
+        assert!(
+            !raw.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { .. }))
+        );
+        assert_eq!(raw.dropped_files.len(), 1);
+        assert_eq!(raw.dropped_files[0].path(), Path::new("sample.mp4"));
     }
 
     #[test]

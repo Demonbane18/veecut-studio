@@ -54,7 +54,7 @@ pub struct EffortChoice {
 }
 
 /// Models VeeCut knows for `kind`, best starting point first. Instant and offline; for live
-/// OpenCode and Antigravity lists, use [`models`].
+/// Codex, OpenCode and Antigravity lists, use [`models`].
 pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
     let spec = kind.spec();
     spec.models
@@ -63,7 +63,7 @@ pub fn known_models(kind: AgentKind) -> Vec<ModelChoice> {
         .collect()
 }
 
-/// Local model discovery for OpenCode and Antigravity, built-in lists for the rest. Runs the
+/// CLI model discovery for Codex, OpenCode and Antigravity, built-in lists for the rest. Runs the
 /// CLI for up to 15 seconds, so call it off the UI thread; use [`known_models`] on error.
 pub fn models(kind: AgentKind) -> Result<Vec<ModelChoice>> {
     match kind.spec().discover_models {

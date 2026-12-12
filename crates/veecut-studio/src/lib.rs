@@ -25,7 +25,7 @@ pub struct StudioOptions {
 /// `02-playback.png` from its own framebuffer, then opens the Agent tab and saves
 /// `03-agent.png` (agent, model and effort pickers), then closes. Playback captures are one
 /// second apart. The hook is inactive when the variable is unset and never captures other windows.
-/// Set `VEECUT_STUDIO_TAB=media|footage|generate|sources|text|captions|styles|audio|agent|guide|inspector`
+/// Set `VEECUT_STUDIO_TAB=media|footage|generate|sources|text|captions|speech|styles|audio|agent|guide|inspector`
 /// to capture only the selected tab and close.
 /// `VEECUT_STUDIO_TAB=preview` captures the expanded viewer. With `media`, `VEECUT_STUDIO_QUERY`
 /// filters local files and generation prompts instead of starting a network search.
@@ -35,6 +35,7 @@ pub struct StudioOptions {
 /// prompt-only price check, or resuming an existing job (use a fake CLI for fixtures). It never
 /// creates a job or signs in. `VEECUT_STUDIO_QUERY` fills its prompt.
 /// `VEECUT_STUDIO_AT` seeks to a nonnegative time in seconds before the first capture.
+/// With `speech`, `VEECUT_STUDIO_QUERY` searches kept speech and `VEECUT_STUDIO_AT` selects the match at that time.
 /// Use `VEECUT_STUDIO_SIZE=960x640` to set the window size in logical points (minimum 960×640).
 /// `VEECUT_STUDIO_DIALOG=export` opens the Export dialog without exporting.
 /// `VEECUT_STUDIO_DIALOG=compare` compares the most recent note with saved snapshots.
@@ -60,12 +61,13 @@ pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
     let size = capture::window_size()?;
     let app = app::Studio::new(opts)?;
     // Capture geometry is explicit; AppKit can constrain the initial window to its work area.
-    let exact_capture = cfg!(target_os = "macos")
-        && (std::env::var_os("VEECUT_STUDIO_SHOTS").is_some()
-            || std::env::var_os("VEECUT_STUDIO_FLOW").is_some());
+    let automated = std::env::var_os("VEECUT_STUDIO_SHOTS").is_some()
+        || std::env::var_os("VEECUT_STUDIO_FLOW").is_some();
+    let exact_capture = cfg!(target_os = "macos") && automated;
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("VeeCut Studio")
+            .with_active(!automated)
             .with_inner_size(size)
             .with_decorations(!exact_capture)
             .with_clamp_size_to_monitor_size(!exact_capture)

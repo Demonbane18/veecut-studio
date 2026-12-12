@@ -30,6 +30,7 @@ pub(super) enum Command {
     Export,
     FocusAgent,
     FindFiles,
+    FindSpeech,
     ZoomIn,
     ZoomOut,
     Fit,
@@ -126,6 +127,11 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         "Find files or prompts",
         Command::FindFiles,
         &[(CMD, Key::F)],
+    ),
+    (
+        "Find spoken words",
+        Command::FindSpeech,
+        &[(SHIFT_CMD, Key::F)],
     ),
     ("Zoom in", Command::ZoomIn, &[(CMD, Key::Equals)]),
     ("Zoom out", Command::ZoomOut, &[(CMD, Key::Minus)]),
@@ -280,6 +286,7 @@ impl Studio {
                                     | Command::Export
                                     | Command::FocusAgent
                                     | Command::FindFiles
+                                    | Command::FindSpeech
                                     | Command::SendNote
                                     | Command::LeftTab(_)
                                     | Command::Escape
@@ -427,6 +434,7 @@ impl Studio {
                 Command::ZoomOut => self.timeline.zoom_out(),
                 Command::Fit => self.timeline.fit_zoom(),
                 Command::Shortcuts => self.shortcuts_open = true,
+                Command::FindSpeech => self.find_speech(ctx),
                 Command::FindFiles => {
                     self.expanded_preview = false;
                     self.tab = Tab::Media;
@@ -457,6 +465,11 @@ impl Studio {
                         self.close_error = None;
                     } else if self.note_draft.drag.take().is_some() {
                         // Escape cancels the active gesture without discarding the previous note.
+                    } else if self.speech.confirming {
+                        self.speech.confirming = false;
+                    } else if focused == Some(egui::Id::unique(speech::SEARCH)) {
+                        self.speech.clear_query();
+                        ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(speech::SEARCH)));
                     } else if focused == Some(egui::Id::unique(library::FILE_SEARCH)) {
                         self.file_filter = library::FileFilter::default();
                         ctx.memory_mut(|memory| {

@@ -185,6 +185,14 @@ leave the project unchanged. It applies one `CutRange` through `ops::apply`, the
 command saves one undo step. Matching uses the transcript asset's main-track clips, or
 its audio-track clips when the voice is separate; the cut ripples through every track.
 
+`Transcript::speech_index` maps the current edit once. `SpeechIndex::search` returns
+unrounded `SpeechRange` intervals and source-word indices, with limited context from
+the same run of kept words. An empty field browses short lines. Nonempty searches and
+`find_phrase` use the same normalized tokens and adjacency checks. Ordered word
+midpoints allow a binary search into each source clip; out-of-order timings retain
+the original scan. `Transcript::paths` lists the first recording, then additional
+transcripts by filename, for Studio and word verification.
+
 ## Module contracts
 
 Signatures other modules depend on. Owners may add more, but must not change these without
@@ -716,6 +724,13 @@ choices remain available while discovery runs. Readiness and discovery wait for 
 because both may run `opencode models` or `agy models`; duplicate discovery requests share the
 pending result. "Use by default" saves `[agent] default`; the fallback row saves `[agent] fallback`.
 
+Codex discovery reads `codex debug models` through the bounded command runner. Only
+`visibility: list` entries are offered. Their exact slugs become `-m` arguments, and
+`input_modalities` supplies the picture badge. An unlisted saved ID stays selected
+in the picker. A warning above Send names it when Codex will take the note, even
+with settings closed. Older CLIs that cannot report a catalog get the built-in suggestions.
+Neither discovery nor a sign-in check proves that a selected ID will accept a run.
+
 Claude `ultracode` maps to `--effort max --settings '{"ultracode":true}'` and adds `Workflow`
 to the allowed tools. The picker labels its roughly fivefold token cost. Antigravity passes
 `--effort` for a per-run override or uses the model's suffix. Gemini CLI has no effort flag.
@@ -1213,7 +1228,7 @@ their card, and name the added file and provider in the status bar.
 `app.rs` holds the `Studio` struct, `new`, `poll`, the clipboard and the frame loop. Each cluster
 of `impl Studio` is a child module declared with `#[path]`: `welcome.rs` (welcome screen, new
 edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, save and reload),
-`export.rs`, `note_flow.rs`, `library.rs` (left panel), `side_panel.rs` (right panel), `bars.rs`
+`export.rs`, `note_flow.rs`, `library.rs` (left panel), `speech.rs` (spoken lines), `side_panel.rs` (right panel), `bars.rs`
 (top bar, status bar, error banner), `preview.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`,
 `footage_panel.rs` and `flow.rs`.
 
@@ -1282,6 +1297,14 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
   selected the receipt is open above the project settings.
+- **Find speech.** Captions, the guide and Cmd/Ctrl+Shift+F open a list of kept lines.
+  Studio indexes the selected recording on demand, draws only visible rows and drops
+  the selection on a query, recording or edit change. A choice shades the interval on
+  all tracks. Play line starts 0.4 s early and stops 0.4 s after the last word, clamped
+  to the edit. The padding and frame-snapped playhead are not part of the cut. Before
+  a confirmed `CutRange` or an unsent Ask agent draft, Studio reloads outside edits
+  and checks the transcript contents again. One cut is one document undo step. The
+  draft pins just the recording clips and names the exact timeline interval.
 - **Camera and cuts.** `inspector.rs` and `camera.rs` use the Files thumbnail worker and
   `render::math::cover_crop` to show the base crop, before punch-ins. Clicking the source
   moves the focus and translates explicit camera endpoints by the clamped crop offset.
@@ -1303,8 +1326,14 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   Opening a project removes abandoned preview folders and lock files and old PID-named preview
   WAVs; work whose lock another running Studio holds is left alone. `VEECUT_TIMINGS=1` reports
   `first play: video after X s, sound after Y s` from Play to the first advancing frame and
-  the sound join. For a cold-cache playback check without a window, run
+  the sound join. A speech audition holds the clock until audio is ready. If the full
+  mix is not cached, `preview_audio_command` receives just the audition range. Its
+  temporary mix stays under the job lock and never replaces the full preview cache.
+  For a cold-cache playback check without a window, run
   `VEECUT_PLAY_PROJECT=/copied/project.json VEECUT_TIMINGS=1 cargo test -p veecut-studio --release preview_first_play_benchmark -- --ignored --nocapture`.
+- **Capture isolation.** Screenshot and first-edit walkthrough windows request no
+  initial focus. Their input hook discards live keystrokes, pointer events and files
+  before injecting any requested drop. Regular editor windows keep native input.
 - **Drops.** `drops.rs` sorts each dropped path into video, audio, picture, project folder (or
   its `project.json`), skill folder or archive (`.zip`, `.tgz`, `.tar.gz`), or other. One
   function, `resolve`, decides what a drop does from the screen and the zone under the pointer
@@ -1734,7 +1763,7 @@ veecut agent "PROMPT" [--with opencode|claude|codex|antigravity|gemini|omp|acp] 
                                       --json prints one document: agent, answer, switched, usage;
                                       with -p the prompt names that project and asks for -p on every
                                       veecut command, so the agent does not edit the newest project instead
-veecut agent --models [--with AGENT]    list models and efforts; OpenCode and Antigravity query the CLI
+veecut agent --models [--with AGENT]    list models and efforts; Codex, OpenCode and Antigravity query the CLI
 veecut mcp                            MCP server on stdio (tools below)
 veecut studio                         open the desktop editor
 veecut fonts                          list caption and text fonts

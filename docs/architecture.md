@@ -202,7 +202,8 @@ updating every caller.
 ### `media` (done)
 
 `ffmpeg()`, `ffprobe()`, `ffmpeg_command()`, `run(&mut Command) -> Result<Vec<u8>>`,
-`probe(&Path) -> Result<MediaInfo>`, `pcm_mono(&Path, sample_rate, Option<(start, end)>) -> Result<Vec<f32>>`,
+`probe(&Path) -> Result<MediaInfo>`, `probe_export(&Path) -> Result<MediaInfo>` (local MP4 only),
+`pcm_mono(&Path, sample_rate, Option<(start, end)>) -> Result<Vec<f32>>`,
 `frame_rgba(&Path, t, max_width) -> Result<image::RgbaImage>`.
 
 One rule says which streams of a file are read. The picture is the first video stream that is
@@ -1390,7 +1391,12 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   size and modification time. Browsing never completes the guide or changes QA results.
   Escape or Back to export restores the form and updates only an untouched automatic
   filename. A project switch drops the list and its pending scan. `VEECUT_STUDIO_DIALOG=exports`
-  waits for the listing and never opens a file.
+  waits for the listing and the selected file’s details without launching a player.
+  After 180 ms on one selection, a worker probes only that local MP4. Multiple selections
+  cannot queue probes. Refresh and selection changes retire any earlier answer. The file
+  must still match before and after inspection. Studio compares container duration with
+  the current timeline, allowing one video frame or 50 ms, whichever is longer. A difference
+  is not a diagnosis: the file may be a range, a prior edit or a different revision.
   Above Export it lists the length, review notes still open
   (Review notes) and failed or interrupted runs (Check agent edits). Each opens a focused
   right panel without clearing the clip selection. Back to export, Escape or the Export command

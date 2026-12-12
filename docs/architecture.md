@@ -716,6 +716,13 @@ choices remain available while discovery runs. Readiness and discovery wait for 
 because both may run `opencode models` or `agy models`; duplicate discovery requests share the
 pending result. "Use by default" saves `[agent] default`; the fallback row saves `[agent] fallback`.
 
+Codex discovery reads `codex debug models` through the bounded command runner. Only
+`visibility: list` entries are offered. Their exact slugs become `-m` arguments, and
+`input_modalities` supplies the picture badge. An unlisted saved ID stays selected
+in the picker. A warning above Send names it when Codex will take the note, even
+with settings closed. Older CLIs that cannot report a catalog get the built-in suggestions.
+Neither discovery nor a sign-in check proves that a selected ID will accept a run.
+
 Claude `ultracode` maps to `--effort max --settings '{"ultracode":true}'` and adds `Workflow`
 to the allowed tools. The picker labels its roughly fivefold token cost. Antigravity passes
 `--effort` for a per-run override or uses the model's suffix. Gemini CLI has no effort flag.
@@ -1734,7 +1741,7 @@ veecut agent "PROMPT" [--with opencode|claude|codex|antigravity|gemini|omp|acp] 
                                       --json prints one document: agent, answer, switched, usage;
                                       with -p the prompt names that project and asks for -p on every
                                       veecut command, so the agent does not edit the newest project instead
-veecut agent --models [--with AGENT]    list models and efforts; OpenCode and Antigravity query the CLI
+veecut agent --models [--with AGENT]    list models and efforts; Codex, OpenCode and Antigravity query the CLI
 veecut mcp                            MCP server on stdio (tools below)
 veecut studio                         open the desktop editor
 veecut fonts                          list caption and text fonts

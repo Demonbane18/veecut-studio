@@ -1085,7 +1085,7 @@ impl eframe::App for Studio {
                         .wave_pending
                         .iter()
                         .all(|id| self.waveforms.contains_key(id)));
-            let agent_ready = self.services.agents_ready();
+            let agent_ready = self.services.agent_panel_ready();
             let assets_ready = self.comparison.as_ref().is_none_or(compare::Comparison::ready)
                 && self.services.styles_ready()
                 && self.services.library_previews_ready()

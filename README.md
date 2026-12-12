@@ -181,8 +181,11 @@ veecut agent "bigger captions" --with gemini --model gemini-2.5-flash
 veecut agent --models --with opencode
 ```
 
-`--models` without `--with` lists every agent. OpenCode and Antigravity query their
-installed CLIs for models. If discovery fails, VeeCut shows the built-in list. `--model default`
+`--models` without `--with` lists every agent. Codex, OpenCode and Antigravity query their
+installed CLIs for models. For Codex, `veecut agent --models --with codex` uses the visible
+IDs in `codex debug models`. An external chat's model list can differ. In Studio, **Advanced**
+accepts an exact custom ID. Studio warns if Codex didn't list it and never substitutes a
+different version. If discovery fails, VeeCut shows built-in suggestions. `--model default`
 uses Hy4 flash Free for OpenCode, Gemini 4 Hydrogen (Medium) for Antigravity, and the CLI's
 choice for other agents. `--effort default` uses the CLI's effort for that model; Gemini CLI
 has no effort flag. Antigravity reports tokens, not account plan or actual charges.

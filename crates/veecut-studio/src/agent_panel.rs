@@ -399,10 +399,36 @@ impl Services {
         })
     }
 
+    /// Don't mistake an offline suggestion, a pending lookup or a command override
+    /// for a successful Codex catalog lookup.
+    fn unlisted_codex_id(&self) -> Option<&str> {
+        let kind = AgentKind::Codex;
+        if self.agent != kind
+            || self.readiness(kind).is_some_and(|s| s.command_override)
+            || !self.model_requests.requested.contains(&kind)
+            || self.model_requests.running.contains(&kind)
+            || self.model_errors.contains_key(&kind)
+        {
+            return None;
+        }
+        let id = self.picks.model(kind)?;
+        self.models
+            .get(&kind)?
+            .iter()
+            .all(|m| m.id != id)
+            .then_some(id)
+    }
+
     /// The line above Send naming the agent that takes the next note, while one can.
     fn route_line(&self) -> Option<(String, egui::Color32)> {
         match self.route(self.agent) {
             Route::Chosen(kind) => {
+                if let Some(id) = self.unlisted_codex_id() {
+                    return Some((
+                        format!("Codex didn’t list {id}. Sending with this ID may fail."),
+                        WARN,
+                    ));
+                }
                 let unchecked = self
                     .readiness(kind)
                     .is_some_and(|status| status.readiness == Readiness::Unverified);
@@ -971,12 +997,13 @@ impl Services {
         let default_model = kind.default_model();
         let mut selection = before.clone();
         let models = self.models.get(&kind).map_or(&[][..], Vec::as_slice);
-        let selected_id = selection.model.as_deref().or(default_model);
+        let selected_id = before.model.as_deref().or(default_model);
+        let unlisted = selected_id.filter(|_| self.unlisted_codex_id().is_some());
         let selected = selected_id.and_then(|id| models.iter().find(|choice| choice.id == id));
         let selected_label = selected.map_or_else(
             || {
-                if selected_id.is_some() {
-                    "Custom model · COST UNKNOWN".into()
+                if let Some(id) = selected_id {
+                    format!("{id} · COST UNKNOWN")
                 } else {
                     "Agent default · COST UNKNOWN".into()
                 }
@@ -1006,6 +1033,13 @@ impl Services {
                             "Agent default · COST UNKNOWN",
                         );
                     }
+                    if let Some(id) = unlisted {
+                        ui.selectable_value(
+                            &mut selection.model,
+                            Some(id.to_owned()),
+                            format!("{id} · Not listed"),
+                        );
+                    }
                     for choice in models {
                         let mut label = model_label(choice);
                         if choice.sees_pictures {
@@ -1023,6 +1057,13 @@ impl Services {
                 })
                 .response
                 .on_hover_text(tip);
+            if kind == AgentKind::Codex {
+                if self.model_errors.contains_key(&kind) {
+                    ui.small("Codex couldn't list models. These are built-in suggestions.");
+                } else if self.model_requests.running.contains(&kind) {
+                    ui.small("Checking the Codex model list…");
+                }
+            }
             egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
                 ui.label("Custom model id");
                 ui.horizontal(|ui| {

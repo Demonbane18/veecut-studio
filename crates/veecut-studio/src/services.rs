@@ -195,6 +195,10 @@ impl Picks {
         self.0.get(&kind).cloned().unwrap_or_default()
     }
 
+    fn model(&self, kind: AgentKind) -> Option<&str> {
+        self.0.get(&kind)?.model.as_deref()
+    }
+
     /// Remembers `new` for `kind`. A new model drops an effort it does not offer.
     fn set(&mut self, kind: AgentKind, mut new: Selection) -> Selection {
         if new.model != self.get(kind).model
@@ -480,6 +484,7 @@ impl Services {
                             self.model_errors.remove(&kind);
                         }
                         Err(error) => {
+                            self.models.insert(kind, agent::known_models(kind));
                             self.model_errors.insert(kind, error);
                         }
                     }
@@ -560,11 +565,13 @@ impl Services {
     }
 
     fn request_models(&mut self, kind: AgentKind) {
-        if matches!(kind, AgentKind::OpenCode | AgentKind::Antigravity)
-            && !self
-                .agents
-                .iter()
-                .any(|status| status.kind == kind && status.command_override)
+        if matches!(
+            kind,
+            AgentKind::Codex | AgentKind::OpenCode | AgentKind::Antigravity
+        ) && !self
+            .agents
+            .iter()
+            .any(|status| status.kind == kind && status.command_override)
             && self.model_requests.request(kind, self.agent_checks.running)
         {
             fetch_models(&self.tx, kind);
@@ -708,6 +715,11 @@ impl Services {
     /// False while the agent list is still being checked.
     pub fn agents_ready(&self) -> bool {
         !self.agent_checks.running
+    }
+
+    /// Documentation captures wait for the picker too. Discovery never delays a note.
+    pub fn agent_panel_ready(&self) -> bool {
+        self.agents_ready() && !self.model_requests.running.contains(&self.agent)
     }
 
     pub fn styles_ready(&self) -> bool {

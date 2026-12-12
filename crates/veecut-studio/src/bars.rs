@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use super::shortcuts::{Command, shortcut_tip};
 use super::welcome::canvas_combo;
 use super::*;
-use crate::services::style_title;
+use crate::services::style_summary;
 
 #[derive(Clone, Copy)]
 pub(super) enum StatusKind {
@@ -106,11 +106,7 @@ impl Studio {
                         .clicked();
                     let Some(doc) = &self.document else { return };
                     let name = egui::RichText::new(&doc.project.name).strong();
-                    let style = doc
-                        .project
-                        .style
-                        .as_ref()
-                        .map(|style| format!("Style: {}", style_title(&style.name)));
+                    let style = style_summary(&doc.project);
                     let pinned = self.note_draft.at;
                     let inline_prompt = self.inline_prompt(ui.ctx());
                     let others = if agent_tab {

@@ -520,6 +520,10 @@ mod tests {
         .unwrap();
         ops::apply_all(&mut project, &captions).unwrap();
         assert_eq!(project.captions.mode, CaptionMode::Reveal);
+        assert_eq!(
+            project.style_parts["captions"].id,
+            "builtin/veecut-editorial"
+        );
         ws.save_project(&dir, &project).unwrap();
         let mut doc = Document {
             project: project.clone(),
@@ -559,9 +563,15 @@ mod tests {
         assert_eq!(doc.project, first.project);
         assert_eq!(doc.project.captions, project.captions);
         assert_eq!(doc.project.style, project.style);
+        assert_eq!(doc.project.style_parts["music"].id, "builtin/veecut-arcade");
+        assert_eq!(
+            doc.project.style_parts["captions"],
+            project.style_parts["captions"]
+        );
 
         let alternate = skills.join("alternate");
         std::fs::create_dir(&alternate).unwrap();
+        std::fs::write(alternate.join("SKILL.md"), "Alternate bed").unwrap();
         std::fs::write(
             alternate.join("veecut.toml"),
             "schema = 1\n[sound]\nmusic = \"kit:forest_night\"\nmusic_db = -18\n",
@@ -572,6 +582,11 @@ mod tests {
         assert_eq!(bed(&doc.project).len(), 1);
         assert_ne!(bed(&doc.project), bed(&first.project));
         assert_eq!(doc.project.captions, project.captions);
+        assert_eq!(doc.project.style_parts["music"].id, "local/alternate");
+        assert_eq!(
+            doc.project.style_parts["captions"],
+            project.style_parts["captions"]
+        );
         assert_eq!(
             doc.preview_project(Some(&first)),
             &second.project,

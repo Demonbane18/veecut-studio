@@ -77,8 +77,9 @@ a workspace cannot choose the Higgsfield executable, configuration home or spend
 - Other tracks keep absolute starts. See [Primitives](#primitives) for visual track order.
 - Item bodies: `Clip` (an asset with its timing and treatment), `Text` (preset, style and
   position), `Caption` (words timed from item start), `Shape` and `Adjust`.
-- Project files load as versions 1 through 3. Saving writes version 3 only if a marker has a
-  region or target IDs. Otherwise version 2 is used for applied styles, `Shape` or `Adjust`,
+- Project files load as versions 1 through 4. Version 4 is written only when `style_parts`
+  records installed pack sources. Otherwise version 3 is used when a marker has a
+  region or target IDs, version 2 for applied styles, `Shape` or `Adjust`,
   non-default item motion, effects or blend, or text using `plain`, `tracking` or `weight`.
   With none of those fields the file saves as version 1. Older readers reject unfamiliar
   versions instead of dropping data.
@@ -1483,6 +1484,19 @@ the manifest describe the style itself.
   when available. `{word}` strips edge punctuation; `{phrase}` and `{sentence}` preserve it.
   Nothing resolves templates at render time. Full apply records the style name, variables and slots
   in `Project.style` in the same batch; the caller saves one undo step.
+- `Project.style_parts` maps each section to the last installed pack that supplied it:
+  the registry `id` and the SHA-256 folder `digest` used by `skills check`, omitted if
+  unavailable. Project digests use `/` on all platforms. Existing install and update
+  receipts keep their native separators. Legacy files start with no part history.
+  No sources are guessed or fetched.
+  A section with no target gets no new source. Clearing a generated section clears its
+  source. Other edits leave the history alone. Changing packs on disk does not replay
+  them on the timeline. The map is a record of application, not a lock on later manual edits.
+- Studio's Styles tab checks recorded sources on a worker and offers Check again.
+  It discards answers for replaced checks. CLI and MCP `status` report `base_style`
+  and `style_parts` with `current`, `changed`, `missing` or `unchecked` state. Checks
+  hash a contributing folder once per request, even when parts reference different
+  revisions. Thumbnails skip provenance work and replay the visual and audio ops.
 - Full apply and `section_plan` share section planners. Every section returned by
   `LookPack::sections` is selectable; an undeclared section errors with the available names.
   Isolated application leaves `Project.style` untouched and includes only the fonts and media
@@ -1576,7 +1590,7 @@ pub fn new_skill(ws: &Workspace, name: &str, description: &str, look: Option<Loo
 /// shows), declared `sections` (`canvas`, `look`, `captions`, `text`, `clips`, `transitions`,
 /// `overlays`, `music`, `sfx`, from `LookPack::sections`), kinds, fonts, script/licence notes,
 /// manifest, slots, derived capabilities and a compatibility error if the manifest requires a
-/// newer VeeCut. These are read-only; nothing in a project records them yet.
+/// newer VeeCut. Checking is read-only. Applying records id and digest for the parts used.
 pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport>;
 ```
 
@@ -1696,7 +1710,7 @@ veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] 
                                       run the recipe for kind K on the files, or the newest inbox video;
                                       defaults to talking-head-short (talking-head-long for horizontal style);
                                       prints projects, drafts, what it did and what needs review
-veecut status                         kind, length, tracks and items, drafts, open notes; assets whose file is gone
+veecut status                         kind, length, tracks, items, style sources, drafts, open notes, missing media
                                       are marked MISSING (`missing` ids in --json)
 veecut add FILE... [--role source|broll|music|sfx|voice|image|logo]
                                       bring files into the project as assets; prints ids for add_clip

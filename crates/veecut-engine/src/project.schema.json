@@ -99,6 +99,13 @@
         }
       ]
     },
+    "style_parts": {
+      "description": "Last pack applied per section. Ordinary manual edits leave this history alone.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/StyleSource"
+      }
+    },
     "tracks": {
       "description": "`tracks[0]` is the main track. Visual tracks draw in order, so later tracks sit on top.",
       "type": "array",
@@ -1406,6 +1413,25 @@
       "required": [
         "color",
         "width"
+      ]
+    },
+    "StyleSource": {
+      "description": "The installed pack last used for one part of the look. No paths to source folders.",
+      "type": "object",
+      "properties": {
+        "digest": {
+          "description": "SHA-256 from `skills check`. A hand-made skill may not be safe to hash.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
       ]
     },
     "Text": {

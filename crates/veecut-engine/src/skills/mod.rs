@@ -24,7 +24,11 @@ use crate::project::VideoKind;
 use crate::workspace::Workspace;
 
 mod add;
-pub use add::{CheckReport, InstalledSkill, Origin, add, check, installed_skills, new_skill};
+pub(crate) use add::applied_source;
+pub use add::{
+    CheckReport, InstalledSkill, Origin, PartState, add, check, installed_skills, new_skill,
+    part_states,
+};
 
 /// The awesome list the catalog comes from.
 pub const LIST_REPO: &str = "zhuyansen/awesome-claude-video-skills";

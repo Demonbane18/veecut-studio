@@ -79,6 +79,20 @@ pub(crate) fn style_title(name: &str) -> String {
     if title.is_empty() { name.into() } else { title }
 }
 
+pub(crate) fn style_summary(project: &Project) -> Option<String> {
+    let base = project.style.as_ref().map(|s| s.name.as_str());
+    let mut parts = project.style_parts.values();
+    if let Some(first) = parts.next() {
+        if parts.any(|s| s != first) || base.is_some_and(|b| b != first.name()) {
+            return Some("Mixed styles".into());
+        }
+        if base.is_none() {
+            return Some(format!("Parts: {}", style_title(first.name())));
+        }
+    }
+    base.map(|name| format!("Style: {}", style_title(name)))
+}
+
 pub(super) struct StyleCard {
     title: String,
     search: String,
@@ -282,7 +296,8 @@ impl StyleTrial {
                 look::ops_for(ws, project, dir, skill, &look::load(skill)?)?,
             ),
         };
-        let scratch = scratch_style(project, &changes)?;
+        let mut scratch = project.clone();
+        ops::apply_all(&mut scratch, &changes)?;
         Ok(Self {
             title,
             revision,
@@ -290,12 +305,6 @@ impl StyleTrial {
             changes,
         })
     }
-}
-
-fn scratch_style(project: &Project, changes: &[Op]) -> anyhow::Result<Project> {
-    let mut scratch = project.clone();
-    ops::apply_all(&mut scratch, changes)?;
-    Ok(scratch)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -345,8 +354,7 @@ impl PreviewSource {
                 pack,
                 at,
             } => {
-                let changes = look::ops_for(ws, &project, &dir, &skill, &pack).ok()?;
-                let scratch = scratch_style(&project, &changes).ok()?;
+                let scratch = look::thumbnail_project(ws, &project, &dir, &skill, &pack).ok()?;
                 let canvas = &scratch.canvas;
                 let scale = 320.0 / f64::from(canvas.width.max(canvas.height));
                 let side = |n| (f64::from(n) * scale).round().max(1.0) as u32;
@@ -633,6 +641,65 @@ impl Services {
             })
     }
 
+    fn part_sources_ui(&mut self, ui: &mut egui::Ui, ws: &Workspace, project: &Project) {
+        let parts = &project.style_parts;
+        if parts.is_empty() {
+            return;
+        }
+        let fresh = self
+            .part_check
+            .as_ref()
+            .is_some_and(|c| *c.sources == *parts);
+        if !fresh && !self.skills_busy {
+            self.check_parts(ws, project);
+        }
+        let states = self
+            .part_check
+            .as_ref()
+            .filter(|c| *c.sources == *parts)
+            .and_then(|c| c.result.as_ref());
+        let attention =
+            states.is_some_and(|s| s.values().any(|s| *s != skills::PartState::Current));
+        let mut title = format!("Style sources ({})", parts.len());
+        if attention {
+            title.push_str(" · Check packs");
+        }
+        let mut refresh = false;
+        egui::CollapsingHeader::new(egui::RichText::new(title).color(if attention { WARN } else { crate::theme::TEXT }))
+            .id_salt("applied_parts")
+            .default_open(parts.len() <= 2 || attention)
+            .show(ui, |ui| {
+                if let Some(base) = &project.style {
+                    ui.small(format!("Base: {}", style_title(&base.name)));
+                }
+                for part in look::SECTION_NAMES {
+                    let Some(source) = parts.get(part) else { continue };
+                    ui.horizontal(|ui| {
+                        let state = states.and_then(|s| s.get(part));
+                        if let Some(state) = state && *state != skills::PartState::Current {
+                            ui.colored_label(WARN, egui::RichText::new(state.label()).small());
+                        }
+                        let text = format!("{}: {}", section_label(part), style_title(source.name()));
+                        ui.add(egui::Label::new(&text).truncate()).on_hover_ui(|ui| {
+                            ui.strong(text);
+                            ui.label(&source.id);
+                            if let Some(digest) = &source.digest {
+                                ui.label(egui::RichText::new(digest).monospace().small());
+                            }
+                        });
+                    });
+                }
+                if states.is_some() {
+                    refresh = ui.small_button("Check again").on_hover_text("Compare the last applied versions to the installed files. Your timeline stays as it is.").clicked();
+                } else {
+                    ui.weak("Checking installed packs…");
+                }
+            });
+        if refresh {
+            self.check_parts(ws, project);
+        }
+    }
+
     pub fn styles_tab(
         &mut self,
         ui: &mut egui::Ui,
@@ -642,19 +709,15 @@ impl Services {
         let project = shot.project;
         let has_footage = project.duration() > 0.0;
         let applied = project.style.as_ref().map(|style| style.name.as_str());
-        let current = applied.map(|name| {
-            self.style_cards
-                .get(name)
-                .map_or_else(|| style_title(name), |card| card.title.clone())
-        });
         let mut manage = false;
         ui.horizontal_wrapped(|ui| {
-            ui.label(current.map_or("No style yet".to_owned(), |title| format!("Style: {title}")));
+            ui.label(style_summary(project).unwrap_or_else(|| "No style yet".into()));
             manage = ui.button("Manage skills").clicked();
         });
         if manage {
             self.open_manage_skills();
         }
+        self.part_sources_ui(ui, ws, project);
         if self.style_cards.is_empty() {
             if self.skills_busy {
                 ui.horizontal(|ui| {

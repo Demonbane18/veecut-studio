@@ -18,6 +18,7 @@ Resolve every `workflows/` and `reference/` path in this skill relative to the d
 ```
 inbox/            the user's raw recordings. Never change anything here.
 outbox/           drafts <slug>-v1.mp4, -v2, ... and finals <slug>-final.mp4
+                  Studio's -vN-section.mp4 is only a test range, never the whole edit
 projects/<slug>/  project.json, transcript.json, undo history
 my-style.toml     the user's style choices (reference/style-setup.md)
 my-rules.md       lasting rules learned from the user's notes (reference/notes-and-rules.md)

@@ -352,7 +352,7 @@ fn transport_button(ui: &mut egui::Ui, kind: Transport) -> bool {
     response.clicked()
 }
 
-fn parse_timecode(text: &str, fps: f64) -> Option<f64> {
+pub(super) fn parse_timecode(text: &str, fps: f64) -> Option<f64> {
     let text = text.trim();
     let parts: Vec<&str> = text.split(':').collect();
     let number = |part: &str| {

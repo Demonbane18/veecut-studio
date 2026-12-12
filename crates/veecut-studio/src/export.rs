@@ -9,6 +9,9 @@ use veecut_engine::{
 
 use super::*;
 
+#[path = "export_section.rs"]
+mod section;
+
 /// The quality choices, best first: the encode each picks, its label, and what it means.
 const QUALITIES: [(Quality, &str, &str); 2] = [
     (
@@ -46,6 +49,9 @@ struct ShapePreview {
 pub(super) struct Export {
     pub(super) open: bool,
     pub(super) history: Option<export_history::History>,
+    section: Option<section::Section>,
+    /// The range actually handed to the running or last export, not the open picker.
+    pub(super) test_range: Option<(f64, f64)>,
     /// A trip to review keeps this project's form, unlike closing the dialog.
     pub(super) resume_tab: Option<RightTab>,
     /// The project the dialog and its last result belong to.
@@ -75,6 +81,8 @@ impl Default for Export {
         Self {
             open: false,
             history: None,
+            section: None,
+            test_range: None,
             resume_tab: None,
             project: PathBuf::new(),
             preset: None,
@@ -105,6 +113,7 @@ impl Export {
     fn reopen(&mut self, project: &Path, at: f64, path: &Path) {
         self.open = true;
         self.history = None;
+        self.section = None;
         if self.running {
             return;
         }
@@ -112,6 +121,7 @@ impl Export {
             self.project = project.to_owned();
             self.result = None;
             self.check = None;
+            self.test_range = None;
         }
         self.shape = None;
         self.at = at;
@@ -162,7 +172,10 @@ impl Export {
         &mut self,
         rx: mpsc::Receiver<Result<PathBuf, String>>,
         check: mpsc::Receiver<Checked>,
+        range: Option<(f64, f64)>,
     ) {
+        self.close_section();
+        self.test_range = range;
         self.running = true;
         self.cancel.store(false, Ordering::Relaxed);
         if let Ok(mut progress) = self.progress.lock() {
@@ -294,7 +307,12 @@ impl Studio {
             }
             return;
         }
+        if let Some(section) = self.export.section {
+            self.section_dialog(ctx, section);
+            return;
+        }
         let project_canvas = doc.project.canvas.clone();
+        let can_test = (doc.project.duration() * project_canvas.fps).round() >= 2.0;
         // A style being tried is settled first, so the video has the version on screen.
         let trying = self
             .style_trial
@@ -318,6 +336,7 @@ impl Studio {
             .count();
         let (mut close, mut start, mut settle) = (false, false, None);
         let mut browse = false;
+        let mut test = false;
         let modal = egui::Modal::new(egui::Id::new("export_dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 680.0));
             ui.label(egui::RichText::new("Export video").text_style(theme::title()));
@@ -347,7 +366,11 @@ impl Studio {
                         ui.separator();
                     }
                     if saved {
-                        egui::CollapsingHeader::new("Export another version")
+                        egui::CollapsingHeader::new(if self.export.test_range.is_some() {
+                            "Export the full video"
+                        } else {
+                            "Export another version"
+                        })
                             .default_open(false)
                             .show(ui, |ui| {
                                 self.export_form_ui(ui, &project_canvas, &blockers);
@@ -362,7 +385,7 @@ impl Studio {
                     }
                 });
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if saved {
                     close = ui.add(theme::primary("Done")).clicked();
                 } else {
@@ -375,6 +398,10 @@ impl Studio {
                     close = ui.button("Close").clicked();
                 }
                 if !self.export.running {
+                    test = ui.add_enabled(can_test && blockers.is_empty(), egui::Button::new("Test a section…"))
+                        .on_hover_text("Export a short section around this preview using the same shape and quality.")
+                        .on_disabled_hover_text(if can_test { "Resolve the rights check or choose Quick draft." } else { "The edit needs at least two frames." })
+                        .clicked();
                     browse = ui.button("Previous exports")
                         .on_hover_text("Find this project's videos in outbox, including drafts made by an agent.")
                         .clicked();
@@ -385,6 +412,8 @@ impl Studio {
             self.export.open = false;
         } else if browse {
             self.open_export_history();
+        } else if test {
+            self.open_section();
         }
         if let Some(apply) = settle {
             if apply {
@@ -404,6 +433,16 @@ impl Studio {
         };
         match result {
             Ok(path) => {
+                if let Some((from, until)) = self.export.test_range {
+                    ui.colored_label(
+                        theme::WARN,
+                        format!(
+                            "Section only: {} to {}. This is not the full video.",
+                            crate::timeline::fine_clock(from),
+                            crate::timeline::fine_clock(until)
+                        ),
+                    );
+                }
                 ui.strong(format!("Saved {}", filename(&path)));
                 if let Some(folder) = path.parent() {
                     ui.small(format!("In {}", folder.display()));
@@ -470,7 +509,11 @@ impl Studio {
         }
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label("Exporting video...");
+            ui.label(if self.export.test_range.is_some() {
+                "Exporting section…"
+            } else {
+                "Exporting video..."
+            });
         });
         if let Ok(progress) = self.export.progress.lock() {
             ui.add(
@@ -790,17 +833,41 @@ impl Studio {
     /// Starts rendering on a worker thread, which then checks the file it wrote. Errs with the
     /// reason, for the dialog, when the form cannot export.
     pub(super) fn start_export(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        if self.export.section.is_some() {
+            self.reload_external(false)
+                .map_err(|e| format!("Could not check the edit: {e:#}"))?;
+        }
         let Some(doc) = &self.document else {
             return Ok(());
         };
+        let range = self
+            .export
+            .section
+            .map(|section| section.range(doc.revision))
+            .transpose()
+            .map_err(str::to_owned)?;
         if self.export.quality == Quality::Final {
             veecut_engine::footage::check_final(&doc.project)
                 .map_err(|error| format!("{error:#}"))?;
         }
-        if self.export.name.trim().is_empty() {
-            return Err("Type a name for the video file.".into());
-        }
-        let out = self.export.path();
+        let out = if range.is_some() {
+            let next = self.next_export_path(doc)?;
+            let mut stem = next.file_stem().expect("numbered draft").to_owned();
+            stem.push("-section.mp4");
+            let path = next.with_file_name(stem);
+            if path == self.export.path() {
+                return Err(
+                    "Choose a different name for the full video before testing this section."
+                        .into(),
+                );
+            }
+            path
+        } else {
+            if self.export.name.trim().is_empty() {
+                return Err("Type a name for the video file.".into());
+            }
+            self.export.path()
+        };
         if out.exists() {
             return Err(format!(
                 "{} already exists. Choose a new name to keep the earlier video.",
@@ -811,9 +878,10 @@ impl Studio {
         let dir = doc.dir().to_owned();
         let mut opts = RenderOptions::for_canvas(&project.canvas, self.export.quality);
         opts.replace_existing = false;
+        opts.range = range;
         let (tx, rx) = mpsc::channel();
         let (check_tx, check_rx) = mpsc::channel();
-        self.export.started(rx, check_rx);
+        self.export.started(rx, check_rx, range);
         let cancel = Arc::clone(&self.export.cancel);
         let progress = Arc::clone(&self.export.progress);
         let ctx = ctx.clone();
@@ -872,7 +940,9 @@ impl Studio {
                 Ok(path) => {
                     self.post_exported();
                     // The form is ready for another export under a name not yet taken.
-                    if self.export.path() == *path {
+                    if self.export.path() == *path
+                        || (self.export.test_range.is_some() && !self.export.custom_path)
+                    {
                         self.suggest_next_export();
                     }
                 }
@@ -1139,6 +1209,50 @@ mod tests {
         assert_eq!(studio.export.quality, Quality::Draft);
         let edited_path = studio.export.path();
         let scrubbed = studio.export.at;
+        click(&mut studio, "Test a section…", egui::Vec2::ZERO);
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![]);
+        click(&mut studio, "At playhead", egui::Vec2::ZERO);
+        click(&mut studio, "Start here", egui::Vec2::ZERO);
+        click(&mut studio, "End here", egui::Vec2::ZERO);
+        studio.export.at = 2.0;
+        frame(&mut studio, vec![key(Key::I, true), key(Key::I, false)]);
+        assert!(
+            studio
+                .export
+                .section
+                .unwrap()
+                .range(studio.document.as_ref().unwrap().revision)
+                .is_err()
+        );
+        frame(&mut studio, vec![key(Key::O, true), key(Key::O, false)]);
+        let marked = studio
+            .export
+            .section
+            .unwrap()
+            .range(studio.document.as_ref().unwrap().revision)
+            .unwrap();
+        assert_eq!(marked.0, 2.0);
+        assert_eq!(((marked.1 - marked.0) * 30.0).round(), 1.0);
+        click(&mut studio, "At playhead", egui::Vec2::ZERO);
+        click(&mut studio, "Start here", egui::Vec2::ZERO);
+        click(&mut studio, "End here", egui::Vec2::ZERO);
+        let (from, to) = studio
+            .export
+            .section
+            .unwrap()
+            .range(studio.document.as_ref().unwrap().revision)
+            .unwrap();
+        assert_eq!(from, 1.0);
+        assert_eq!(((to - from) * 30.0).round(), 1.0, "one marked frame");
+        frame(
+            &mut studio,
+            vec![key(Key::Escape, true), key(Key::Escape, false)],
+        );
+        assert!(studio.export.open && studio.export.section.is_none());
+        assert_eq!(studio.export.at, scrubbed);
+        assert_eq!(studio.export.path(), edited_path);
+        assert_eq!(studio.playhead, 1.0);
         click(&mut studio, "Previous exports", egui::Vec2::ZERO);
         assert!(studio.export.history.is_some());
         frame(&mut studio, vec![]);
@@ -1262,8 +1376,18 @@ mod tests {
         .unwrap();
         assert!(doc.apply(&[flag]).unwrap());
         assert!(studio.start_export(&ctx).unwrap_err().contains("rights"));
+        assert!(studio.open_section());
+        assert!(studio.start_export(&ctx).unwrap_err().contains("rights"));
         assert!(!studio.export.running);
         studio.undo(false);
+        assert!(
+            studio
+                .start_export(&ctx)
+                .unwrap_err()
+                .contains("edit changed")
+        );
+        assert!(!studio.export.running);
+        studio.export.close_section();
         frame(&mut studio, vec![]);
         click(&mut studio, "At playhead", egui::Vec2::ZERO);
         assert_eq!(studio.export.at, 1.0);
@@ -1360,7 +1484,7 @@ mod tests {
         let first = PathBuf::from("/w/outbox/a-v1.mp4");
         let mut export = Export::default();
         export.reopen(project, 0.0, &first);
-        export.started(mpsc::channel().1, mpsc::channel().1);
+        export.started(mpsc::channel().1, mpsc::channel().1, None);
         export.finished(Ok(first.clone()));
         export.open = false;
 
@@ -1369,7 +1493,7 @@ mod tests {
         assert_eq!(export.result, Some(Ok(first)));
         assert_eq!(export.path(), Path::new("/w/outbox/a-v2.mp4"));
 
-        export.started(mpsc::channel().1, mpsc::channel().1);
+        export.started(mpsc::channel().1, mpsc::channel().1, None);
         assert_eq!(export.result, None);
         // Reopened while it runs, the dialog shows that export as it is.
         export.reopen(project, 2.0, Path::new("/w/outbox/a-v3.mp4"));

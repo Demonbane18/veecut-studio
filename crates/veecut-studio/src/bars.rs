@@ -75,10 +75,15 @@ impl Studio {
         });
     }
 
-    /// "Video exported.", with Show to reopen Export on the result.
+    /// Show reopens the receipt, including the range for a section test.
     pub(super) fn post_exported(&mut self) {
         self.notices.status = Some(Status {
-            message: "Video exported.".into(),
+            message: if self.export.test_range.is_some() {
+                "Section saved."
+            } else {
+                "Video exported."
+            }
+            .into(),
             kind: StatusKind::Success,
             at: Instant::now(),
             shows_export: true,
@@ -302,6 +307,8 @@ impl Studio {
                         ui.spinner();
                         ui.label(if self.inbox_copy.is_some() {
                             "Copying files to the inbox..."
+                        } else if self.export.test_range.is_some() {
+                            "Exporting section…"
                         } else {
                             "Exporting video..."
                         });

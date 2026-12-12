@@ -50,6 +50,7 @@ impl ExportName {
             .strip_suffix(".mp4")?;
         let version = match tail.split_once('-') {
             Some((version, "9x16" | "16x9" | "4x5" | "1x1")) => version,
+            Some((version, "section")) if version.starts_with('v') => version,
             Some(_) => return None,
             None => tail,
         };
@@ -1225,6 +1226,7 @@ mod tests {
             "talk-v0.mp4",
             "talk-notes.txt",
             "talk-final-9x16.mp4",
+            "talk-final-section.mp4",
         ] {
             fs::write(out.join(other), []).unwrap();
         }
@@ -1239,6 +1241,13 @@ mod tests {
         fs::create_dir(out.join("talk-v5.mp4")).unwrap();
         assert_eq!(ws.next_draft_path("talk").unwrap(), out.join("talk-v6.mp4"));
         assert_eq!(ws.project_exports("talk").unwrap().len(), 5);
+        fs::write(out.join("talk-v6-section.mp4"), []).unwrap();
+        assert_eq!(ws.next_draft_path("talk").unwrap(), out.join("talk-v7.mp4"));
+        assert!(
+            ws.project_exports("talk")
+                .unwrap()
+                .contains(&(ExportName::Draft(6), out.join("talk-v6-section.mp4")))
+        );
         fs::write(out.join(format!("talk-v{}.mp4", u64::MAX)), []).unwrap();
         assert!(ws.next_draft_path("talk").is_err());
     }

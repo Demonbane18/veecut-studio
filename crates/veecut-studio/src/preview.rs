@@ -454,6 +454,145 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
+    fn browse_saved_mixes_by_keyboard_and_refresh_without_touching_the_project() {
+        use egui::{Event, Key, Modifiers};
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let (dir, mut project) = ws
+            .create_project("Demo", VideoKind::Vlog, Canvas::vertical())
+            .unwrap();
+        let path = dir.join(PROJECT_FILE);
+        let before = std::fs::read(&path).unwrap();
+        for (name, size) in [("autumn", 0.09), ("spring", 0.13)] {
+            ops::apply(
+                &mut project,
+                &Op::Set {
+                    path: "/captions/size".into(),
+                    value: json!(size),
+                },
+            )
+            .unwrap();
+            let pack = look::MixCapture::new(&ws, &project, &dir)
+                .select(&["captions".into()])
+                .unwrap();
+            veecut_engine::skills::new_skill(&ws, name, "Seasonal", Some(pack)).unwrap();
+        }
+        let mut studio = Studio::new(StudioOptions {
+            workspace: ws.root.clone(),
+            project: Some(path.clone()),
+        })
+        .unwrap();
+        studio.tab = Tab::Styles;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let frame = |s: &mut Studio, events| {
+            s.services.poll(&ctx);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960.0, 520.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    s.shortcuts(&ctx);
+                    s.left_panel(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let wait_ready = |s: &mut Studio| {
+            let start = Instant::now();
+            while !s.services.styles_ready() {
+                assert!(start.elapsed() < Duration::from_secs(15));
+                s.services.poll(&ctx);
+                thread::yield_now();
+            }
+        };
+        let key = |s: &mut Studio, key, modifiers| {
+            let event = |pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            frame(s, vec![event(true), event(false)]);
+        };
+        wait_ready(&mut studio);
+        studio.services.set_style_search(String::new(), true);
+        frame(&mut studio, vec![]);
+        let click = |s: &mut Studio, label: &str| {
+            let output = frame(s, vec![]);
+            let pos = output
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(s, vec![Event::PointerMoved(pos), press(true)]);
+            frame(s, vec![press(false)]);
+        };
+        click(&mut studio, "Info");
+        frame(&mut studio, vec![]);
+        let info = frame(&mut studio, vec![]);
+        assert!(info.iter().any(
+            |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Copy name")
+        ));
+        assert!(studio.style_trial.is_none());
+        click(&mut studio, "Info");
+        key(&mut studio, Key::F, Modifiers::COMMAND);
+        frame(&mut studio, vec![Event::Text("SEASONAL captions".into())]);
+        key(&mut studio, Key::Enter, Modifiers::NONE);
+        let first = studio.style_trial.as_ref().unwrap().project.captions.size;
+        key(&mut studio, Key::ArrowDown, Modifiers::NONE);
+        key(&mut studio, Key::Enter, Modifiers::NONE);
+        let next = studio.style_trial.as_ref().unwrap().project.captions.size;
+        assert_ne!(first, next);
+        key(&mut studio, Key::ArrowUp, Modifiers::NONE);
+        key(&mut studio, Key::Enter, Modifiers::NONE);
+        assert_eq!(
+            studio.style_trial.as_ref().unwrap().project.captions.size,
+            first
+        );
+        key(&mut studio, Key::Escape, Modifiers::NONE);
+        assert!(studio.tab == Tab::Styles);
+        studio.finish_style_trial(false);
+        let removed = ws.skill_dirs()[0].join("autumn");
+        std::fs::rename(removed, tmp.path().join("set-aside")).unwrap();
+        studio
+            .services
+            .skill_job(&ws, crate::services::SkillJob::Refresh);
+        wait_ready(&mut studio);
+        key(&mut studio, Key::F, Modifiers::COMMAND);
+        frame(&mut studio, vec![Event::Text("autumn".into())]);
+        key(&mut studio, Key::Enter, Modifiers::NONE);
+        assert!(studio.style_trial.is_none());
+        key(&mut studio, Key::Escape, Modifiers::NONE);
+        key(&mut studio, Key::F, Modifiers::COMMAND);
+        key(&mut studio, Key::Enter, Modifiers::NONE);
+        assert_eq!(
+            studio.style_trial.as_ref().unwrap().project.captions.size,
+            0.13
+        );
+        assert!(studio.document.as_ref().unwrap().undo.is_empty());
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
     /// Exercise egui's scoped popup, drag payload and actual picture drop zone together.
     #[test]
     #[ignore = "needs VEECUT_PLAY_PROJECT in a fresh workspace with built-in styles"]

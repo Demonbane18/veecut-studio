@@ -25,7 +25,7 @@ pub struct StudioOptions {
 /// `02-playback.png` from its own framebuffer, then opens the Agent tab and saves
 /// `03-agent.png` (agent, model and effort pickers), then closes. Playback captures are one
 /// second apart. The hook is inactive when the variable is unset and never captures other windows.
-/// Set `VEECUT_STUDIO_TAB=media|footage|generate|sources|text|captions|speech|styles|audio|agent|guide|inspector`
+/// Set `VEECUT_STUDIO_TAB=media|footage|generate|sources|text|captions|speech|styles|mixes|audio|agent|guide|inspector`
 /// to capture only the selected tab and close.
 /// `VEECUT_STUDIO_TAB=preview` captures the expanded viewer. With `media`, `VEECUT_STUDIO_QUERY`
 /// filters local files and generation prompts instead of starting a network search.

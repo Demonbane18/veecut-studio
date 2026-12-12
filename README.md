@@ -347,7 +347,7 @@ Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 | N | Snapping on or off |
 | F | Expand the preview or return to the edit. Esc also returns. |
 | G | Show or hide the safe area in the viewer and export preview. |
-| Cmd+F | Find media by filename or generation prompt. Esc clears the search. |
+| Cmd+F | Search styles in the Styles tab, otherwise find media by filename or generation prompt. Esc clears the search. |
 | Cmd+Shift+F | Find spoken words. Enter steps forward, Shift+Enter back. Esc clears the search. |
 | M | Pin a note at the playhead with the selected items |
 | Cmd+K / Cmd+Enter | Focus the agent prompt / send the note |
@@ -365,6 +365,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest note with saved before and after edits |
 | `VEECUT_STUDIO_DIALOG=review\|failed` | Show the draft or agent review panel reached from Export |
 | `VEECUT_STUDIO_DIALOG=mix` | Inspect the available style parts without saving a mix |
+| `VEECUT_STUDIO_TAB=mixes` | Show Saved mixes. `VEECUT_STUDIO_QUERY` filters mixes or, with `styles`, all installed styles. |
 | `VEECUT_STUDIO_DIALOG=export` | Show the export preview. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Show the safe area in the viewer and export preview. |
 | `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |
@@ -551,7 +552,9 @@ VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veec
 
 A skill is a folder with a `SKILL.md` that tells agents how to edit. A skill with a `veecut.toml` look pack also appears as a style. Applying it changes the project in one undo step.
 
-In Studio’s **Styles** tab, **For this video** shows styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. Click **Try** to preview a whole style. **Apply** or dragging the thumbnail onto the picture uses the whole style. **Manage skills** lists styles and puts other skills under **For agents**.
+In **Styles**, **For this video** shows styles suited to your edit and reusable mixes. Choose **Saved mixes** to see just mixes. **Info** lists the parts a card changes and lets you copy its name for an agent. **Try** previews it. **Apply** or dragging its thumbnail onto the picture commits it. If an agent saved a mix while Studio was open, choose **Manage skills > Refresh installed**.
+
+Press Cmd+F (Ctrl+F on Windows) in Styles to search by name or part. Use Up and Down to pick a result, Enter to preview it and Esc to clear the search. Previewing leaves the edit alone.
 
 To mix styles, open **Use only…** on a card. Each row is one part the style offers, such as Captions, Music or Transitions. Click the name to apply it immediately. To preview it first, click **Try** on its row or drag the name onto the picture. Play the video to hear music or sound effects. Choose **Apply** to keep the change in one undo step or **Cancel** to keep the original. Music, sound effects and overlays replace only that part’s generated items. Other parts and the base style stay as they were.
 
@@ -567,7 +570,7 @@ Schema 2 styles can take inputs such as pictures or an accent colour and place k
 
 ```sh
 veecut skills add ~/Downloads/a-skill.zip        # or a folder, .tar.gz, GitHub owner/repo, Google Drive file or folder, or https link
-veecut skills list --installed                   # every skill here, marked look or agent-only, with licence warnings
+veecut skills list --installed                   # mixes and their parts, full styles, agent skills and licence notes
 veecut skills check NAME                         # id, digest, the parts it styles, slots, engine requirements, files and fonts
 veecut skills apply NAME -p SLUG                 # restyle a project; veecut undo takes it back (--only SECTION for one declared part)
 veecut edit --skill NAME                         # run the recipe, then apply the look before the draft renders

@@ -2403,14 +2403,13 @@ pub fn fonts() -> Result<Out> {
     Ok(Out::new(families.join("\n"), json!({ "fonts": families })))
 }
 
-fn skill_line(s: &skills::InstalledSkill) -> String {
+fn skill_line(s: &skills::InstalledSkill, look: &str) -> String {
     let origin = match &s.origin {
         skills::Origin::BuiltIn => "built-in".to_string(),
         skills::Origin::Catalog(repo) => format!("catalog {repo}"),
         skills::Origin::Added(source) => format!("added from {source}"),
         skills::Origin::Own => "own".to_string(),
     };
-    let look = if s.has_look { "look" } else { "agent-only" };
     let licence = if s.notes.iter().any(|n| n.starts_with("No licence file")) {
         "; no licence, personal use only"
     } else {
@@ -2524,12 +2523,43 @@ pub fn skills(
             installed: true, ..
         } => {
             let found = skills::installed_skills(need_ws()?)?;
-            let text = if found.is_empty() {
-                "No skills installed in this workspace.".to_string()
-            } else {
-                found.iter().map(skill_line).collect::<Vec<_>>().join("\n")
-            };
-            Ok(Out::new(text, json!({ "skills": found })))
+            let mut items = Vec::with_capacity(found.len());
+            let mut text = String::new();
+            for skill in found {
+                let mut item = serde_json::to_value(&skill)?;
+                let label = if skill.has_look {
+                    // A full `skills check` per result would repeatedly scan the library.
+                    match look::load(&skill.dir) {
+                        Ok(pack) => {
+                            let sections = pack.sections();
+                            item["parts_only"] = json!(pack.parts_only);
+                            item["sections"] = json!(sections);
+                            if pack.parts_only {
+                                format!("mix: {}", sections.join(", "))
+                            } else {
+                                "look".to_owned()
+                            }
+                        }
+                        Err(_) => {
+                            item["needs_check"] = json!(true);
+                            "look needs checking".to_owned()
+                        }
+                    }
+                } else {
+                    "agent-only".to_owned()
+                };
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&skill_line(&skill, &label));
+                items.push(item);
+            }
+            if items.is_empty() {
+                text.push_str("No skills installed in this workspace.");
+            }
+            let mut data = json!({});
+            data["skills"] = Value::Array(items);
+            Ok(Out::new(text, data))
         }
         SkillsCommand::List {
             category,

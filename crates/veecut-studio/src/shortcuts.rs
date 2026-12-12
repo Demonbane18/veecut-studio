@@ -130,7 +130,7 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         &[(CMD, Key::K)],
     ),
     (
-        "Find files or prompts",
+        "Find styles in Styles, otherwise files or prompts",
         Command::FindFiles,
         &[(CMD, Key::F)],
     ),
@@ -455,11 +455,14 @@ impl Studio {
                 Command::FindSpeech => self.find_speech(ctx),
                 Command::FindFiles => {
                     self.expanded_preview = false;
-                    self.tab = Tab::Media;
-                    self.media_tab = MediaTab::Files;
-                    ctx.memory_mut(|memory| {
-                        memory.request_focus(egui::Id::unique(library::FILE_SEARCH))
-                    });
+                    let field = if self.tab == Tab::Styles {
+                        crate::services::STYLE_SEARCH
+                    } else {
+                        self.tab = Tab::Media;
+                        self.media_tab = MediaTab::Files;
+                        library::FILE_SEARCH
+                    };
+                    ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(field)));
                 }
                 Command::FocusAgent => {
                     self.expanded_preview = false;
@@ -473,6 +476,11 @@ impl Studio {
                     }
                 }
                 Command::Escape => {
+                    // egui may clear focus in begin_pass before we see the Escape event.
+                    let left = |id| {
+                        focused == Some(id)
+                            || (focused.is_none() && ctx.memory(|m| m.had_focus_last_frame(id)))
+                    };
                     if self.services.style_dialog_open() {
                         self.services.close_style_dialog();
                     } else if self.shortcuts_open {
@@ -485,10 +493,15 @@ impl Studio {
                         // Escape cancels the active gesture without discarding the previous note.
                     } else if self.speech.confirming {
                         self.speech.confirming = false;
-                    } else if focused == Some(egui::Id::unique(speech::SEARCH)) {
+                    } else if left(egui::Id::unique(speech::SEARCH)) {
                         self.speech.clear_query();
                         ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(speech::SEARCH)));
-                    } else if focused == Some(egui::Id::unique(library::FILE_SEARCH)) {
+                    } else if left(egui::Id::unique(crate::services::STYLE_SEARCH)) {
+                        self.services.clear_style_search();
+                        ctx.memory_mut(|m| {
+                            m.surrender_focus(egui::Id::unique(crate::services::STYLE_SEARCH))
+                        });
+                    } else if left(egui::Id::unique(library::FILE_SEARCH)) {
                         self.file_filter = library::FileFilter::default();
                         ctx.memory_mut(|memory| {
                             memory.surrender_focus(egui::Id::unique(library::FILE_SEARCH))

@@ -25,8 +25,16 @@ pub fn format_timecode(seconds: f64, fps: f64) -> String {
     )
 }
 
+/// A marked interval starts at the note's playhead. The end is exclusive, like render ranges.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NoteSection {
+    pub until: f64,
+    pub preview: [u32; 2],
+}
+
 /// Optional evidence attached to a Studio note. Frame paths are relative to the project folder.
 pub struct NoteAnnotation<'a> {
+    pub section: Option<NoteSection>,
     pub region: Option<crate::project::Rect>,
     pub frame_path: Option<&'a Path>,
 }
@@ -50,6 +58,7 @@ pub fn studio_prompt(
                     .components()
                     .all(|part| matches!(part, std::path::Component::Normal(_)))
         });
+    let section = annotation.as_ref().and_then(|a| a.section);
     let region = annotation.and_then(|annotation| annotation.region);
     let mut prompt = format!(
         "This note comes from VeeCut Studio. The editor is open on this project and previews every change as soon as you apply it.\n\
@@ -62,6 +71,19 @@ pub fn studio_prompt(
     if let Some((seconds, fps)) = playhead {
         let tc = format_timecode(seconds, fps);
         let _ = writeln!(prompt, "Playhead: {tc} ({seconds:.3} seconds).");
+        if let Some(NoteSection {
+            until,
+            preview: [width, height],
+        }) = section
+        {
+            let first = (seconds * fps).round() as u64;
+            let last = ((until * fps).round() as u64).saturating_sub(1);
+            let _ = writeln!(
+                prompt,
+                "Scope: only timeline frames {first} through {last} inclusive (zero-based, {fps} fps). Start {seconds} s, end {until} s exclusive. Ask before changing anything outside this section.\n\
+                 Export preview: {width} × {height}. Keep the project canvas unchanged unless asked."
+            );
+        }
     } else if selected.is_empty() && region.is_none() && frame.is_none() {
         prompt.push_str("Scope: Whole project.\n");
     }
@@ -167,6 +189,32 @@ mod tests {
     }
 
     #[test]
+    fn a_section_note_names_one_exact_frame_without_offering_a_file() {
+        let fps = 30000.0 / 1001.0;
+        let until = 61.0 / fps;
+        let prompt = studio_prompt(
+            Path::new("/work/projects/talk"),
+            "Move the caption down",
+            Some((60.0 / fps, fps)),
+            &[],
+            Some(NoteAnnotation {
+                section: Some(NoteSection {
+                    until,
+                    preview: [1920, 1080],
+                }),
+                region: None,
+                frame_path: None,
+            }),
+        );
+        assert!(prompt.contains("only timeline frames 60 through 60 inclusive"));
+        assert!(prompt.contains(&format!("end {until} s exclusive")));
+        assert!(prompt.contains("Export preview: 1920 × 1080"));
+        assert!(prompt.contains("Do not run veecut render"));
+        assert!(!prompt.contains("Whole project") && !prompt.contains("check frame at"));
+        assert!(prompt.ends_with("Note: Move the caption down"));
+    }
+
+    #[test]
     fn studio_note_prompt_names_the_region_and_only_includes_a_project_relative_frame() {
         let prompt = |frame_path| {
             studio_prompt(
@@ -175,6 +223,7 @@ mod tests {
                 Some((6.0, 30.0)),
                 &[],
                 Some(NoteAnnotation {
+                    section: None,
                     region: Some(crate::project::Rect {
                         x: 0.125,
                         y: 0.5,
@@ -198,6 +247,7 @@ mod tests {
             None,
             &[],
             Some(NoteAnnotation {
+                section: None,
                 region: None,
                 frame_path: None,
             }),

@@ -765,11 +765,13 @@ impl Services {
         if let Some((line, color)) = self.route_line() {
             ui.label(egui::RichText::new(line).small().color(color));
         }
-        draft.ui(ui);
+        if draft.section.is_none() {
+            draft.ui(ui);
+        }
         ui.add(
             egui::TextEdit::multiline(&mut self.prompt)
                 .id(egui::Id::new(NOTE_PROMPT_ID))
-                .desired_rows(3)
+                .desired_rows(if draft.section.is_some() { 2 } else { 3 })
                 .desired_width(f32::INFINITY)
                 .hint_text("Tell the agent what to change..."),
         );
@@ -830,6 +832,8 @@ impl Services {
                 ..egui::Margin::ZERO
             }))
             .show(ui, |ui| {
+                // Keep the scope and Clear visible even when the note is long.
+                draft.section_header(ui, full < 215.0);
                 egui::ScrollArea::vertical()
                     .id_salt("agent_composer_scroll")
                     .auto_shrink([false, false])

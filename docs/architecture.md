@@ -1445,6 +1445,16 @@ one item. M keeps the playhead. All three capture the IDs in the draft, separate
 the live selection. No command is sent until Send or Queue. A changed visual revision
 blocks sending stale targets. This path captures no picture.
 
+Ask agent in Test a section pins a time interval instead of the live selection. It
+opens an empty composer, highlights the interval, and suspends the full export form.
+`VEECUT_STUDIO_DIALOG=section-note` captures this state. No render, attachment or
+agent run starts. The private queue saves the exclusive end and preview size alongside
+the original playhead and fps. Both marks are inclusive in Studio and the shared agent
+prompt, which also gives the half-open interval in seconds. This is a scope instruction,
+not a restriction on what the agent can do. Studio checks the visual revision before
+queueing, on retry and at dispatch, including after saving the marker. Adding another
+note alone does not invalidate a section. Older notes have no section.
+
 Compare (`compare.rs`) loads the saved edits, not today's project, and renders both at the
 same requested time, snapped to each edit's frame rate. Media resolves from the project
 directory. A shorter edit shows End of edit. One worker holds the two snapshots while

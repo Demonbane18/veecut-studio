@@ -242,8 +242,7 @@ mod tests {
                 true,
                 AgentKind::Codex,
                 Selection::default(),
-                None,
-                false,
+                &Draft::default(),
             )
             .unwrap();
         let note = notes.get(id).unwrap();

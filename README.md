@@ -311,6 +311,7 @@ With a project open:
 - Turn on **Safe area** (G) to see where to keep text clear of the edges. The guide never appears in the video.
 - In **Export**, choose Shorts, YouTube, Feed or Square. Drag below the preview to check other moments without moving the timeline. **At playhead** returns to your edit position. **Match project** restores the original dimensions, including custom sizes. Only the exported copy changes.
 - **Test a section…** starts with five seconds around the export preview, or half the edit for short videos. Scrub to a frame and choose **Start here** (I) or **End here** (O). Both frames are included. **Export section** writes a separate `-section.mp4` to `outbox/` at the selected shape and quality. It leaves your full video name alone and doesn't finish the Guide.
+- In the same picker, **Ask agent…** highlights those frames on the timeline and opens an empty note. Type what to change, then choose **Send** or **Queue**. The agent gets the times and preview size, not an attached picture or video. If the edit changes first, mark the section again.
 - **Review notes** shows the first cut’s open questions. **Check agent edits** shows failed or interrupted requests that may have left changes. **Back to export** or Esc restores your file name, folder, quality, shape and preview time. Reviewing a request never runs it again.
 - Export checks the finished file (size, length, loudness, black frames) and keeps the result
   with Open video and Show in folder until the next export.

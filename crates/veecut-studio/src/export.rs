@@ -1271,6 +1271,47 @@ mod tests {
             .id
             .clone();
         studio.selection.insert(selected.clone());
+        click(&mut studio, "Test a section…", egui::Vec2::ZERO);
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![]);
+        studio.services.prompt = "An unfinished request".into();
+        click(&mut studio, "Ask agent…", egui::Vec2::ZERO);
+        assert_eq!(studio.services.prompt, "An unfinished request");
+        assert!(studio.export.open && studio.note_draft.at.is_none());
+        studio.services.prompt.clear();
+        studio.export.at = 3.0;
+        frame(&mut studio, vec![key(Key::I, true), key(Key::I, false)]);
+        studio.export.at = 3.5;
+        frame(&mut studio, vec![key(Key::O, true), key(Key::O, false)]);
+        let count = studio.notes.rows.len();
+        click(&mut studio, "Ask agent…", egui::Vec2::ZERO);
+        assert!(!studio.export.open && !studio.expanded_preview);
+        assert!(studio.right_tab == RightTab::Agent && studio.focus_note);
+        assert_eq!(studio.note_draft.at, Some(3.0));
+        let range = studio.note_draft.section.unwrap();
+        assert_eq!(range.until, 106.0 / 30.0);
+        assert_eq!(range.preview, [1920, 1080]);
+        assert!(studio.note_draft.items().is_empty() && studio.selection.contains(&selected));
+        assert!(studio.note_draft.picture().unwrap().is_none() && !studio.note_draft.share);
+        assert_eq!(studio.notes.rows.len(), count);
+        assert!(!studio.services.agent_busy && !studio.export.running);
+        studio.seek(1.0);
+        studio.begin_note(None, &ctx);
+        assert_eq!(
+            studio.note_draft.at,
+            Some(3.0),
+            "M must not replace the section"
+        );
+        studio.open_export();
+        assert_eq!(studio.export.at, scrubbed);
+        assert_eq!(studio.export.path(), edited_path);
+        assert!(studio.open_section());
+        assert!(studio.ask_section().is_err(), "keep the existing pin");
+        studio.export.close_section();
+        studio.note_draft = Draft::default();
+        studio.focus_note = false;
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![]);
         click(&mut studio, "Review notes", egui::Vec2::ZERO);
         assert!(!studio.export.open && !studio.expanded_preview);
         assert!(studio.right_tab == RightTab::Review(Review::Draft));
@@ -1323,8 +1364,7 @@ mod tests {
                     true,
                     veecut_engine::agent::AgentKind::Codex,
                     Default::default(),
-                    None,
-                    false,
+                    &Draft::default(),
                 )
                 .unwrap();
             studio
@@ -1387,6 +1427,8 @@ mod tests {
                 .contains("edit changed")
         );
         assert!(!studio.export.running);
+        assert!(studio.ask_section().unwrap_err().contains("edit changed"));
+        assert!(studio.note_draft.at.is_none());
         studio.export.close_section();
         frame(&mut studio, vec![]);
         click(&mut studio, "At playhead", egui::Vec2::ZERO);

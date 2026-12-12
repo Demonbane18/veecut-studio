@@ -15,7 +15,7 @@ use eframe::egui::{self, Pos2};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use veecut_engine::{
-    agent::{AgentKind, AgentStatus, Selection},
+    agent::{AgentKind, AgentStatus, NoteSection, Selection, format_timecode},
     project::{ItemBody, Marker, Project, Rect},
     render,
 };
@@ -51,6 +51,8 @@ pub(crate) struct Note {
     pub fps: f64,
     pub revision: Option<u64>,
     pub anchored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<NoteSection>,
     pub agent: AgentKind,
     pub model: Selection,
     pub state: State,
@@ -74,6 +76,25 @@ pub(crate) struct Note {
 impl Note {
     pub fn can_compare(&self) -> bool {
         self.before_summary.is_some()
+    }
+
+    /// Recheck only when acting on the note, never on a timeline repaint. An earlier
+    /// queued cut can leave every clip ID intact while shifting the marked frames.
+    pub fn check_section(&self, project: &Project) -> Result<()> {
+        if let Some(section) = self.section {
+            let at = self.marker.at;
+            anyhow::ensure!(
+                self.anchored
+                    && self.fps == project.canvas.fps
+                    && at >= 0.0
+                    && at < section.until
+                    && section.until <= project.duration()
+                    && self.revision.is_some()
+                    && self.revision == revision(project),
+                "The edit changed. Mark the section again before sending this note."
+            );
+        }
+        Ok(())
     }
 
     pub fn target_missing(&self, project: &Project) -> bool {
@@ -239,9 +260,9 @@ impl Notes {
         anchored: bool,
         agent: AgentKind,
         model: Selection,
-        picture: Option<&RgbaImage>,
-        share_frame: bool,
+        draft: &Draft,
     ) -> Result<u64> {
+        let picture = draft.picture()?;
         let id = self.new_id(dir)?;
         let fps = project.canvas.fps;
         let targets = marker
@@ -264,6 +285,7 @@ impl Notes {
             fps,
             revision,
             anchored,
+            section: draft.section,
             agent,
             model,
             state: State::Queued,
@@ -272,13 +294,14 @@ impl Notes {
             frame_path: picture
                 .is_some()
                 .then(|| Path::new(DIR).join(format!("{id}.png"))),
-            share_frame,
+            share_frame: draft.share,
             targets,
             can_undo: false,
             changes: Vec::new(),
             before_summary: None,
             after_revision: None,
         };
+        note.check_section(project)?;
         if let Some(picture) = picture {
             let path = dir.join(note.path("png"));
             let tmp = dir.join(note.path("tmp.png"));
@@ -509,7 +532,11 @@ pub(crate) fn ui(
             for note in notes.rows.iter().rev() {
                 ui.push_id(note.id, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.small_button(time_label(note.marker.at)).clicked() {
+                        let label = match note.section {
+                            Some(section) => section_label(note.marker.at, section, note.fps),
+                            None => time_label(note.marker.at),
+                        };
+                        if ui.small_button(label).clicked() {
                             action = Some(Action::Seek(note.id));
                         }
                         if ui
@@ -747,6 +774,8 @@ fn undo_block(
 #[derive(Default)]
 pub(crate) struct Draft {
     pub at: Option<f64>,
+    pub section: Option<NoteSection>,
+    section_clock: String,
     pub region: Option<Rect>,
     pub revision: Option<u64>,
     pub drag: Option<Pos2>,
@@ -769,6 +798,17 @@ struct Candidate {
 }
 
 impl Draft {
+    pub fn pin_section(project: &Project, at: f64, until: f64, preview: [u32; 2]) -> Self {
+        let section = NoteSection { until, preview };
+        Self {
+            at: Some(at),
+            section: Some(section),
+            section_clock: section_label(at, section, project.canvas.fps),
+            revision: revision(project),
+            ..Default::default()
+        }
+    }
+
     /// Freeze the target IDs shown in the composer, even when the user selects another clip.
     pub fn pin(project: &Project, at: f64, selection: &HashSet<String>) -> Self {
         let mut draft = Self {
@@ -861,6 +901,27 @@ impl Draft {
             .collect()
     }
 
+    pub fn section_header(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let Some(section) = self.section else { return };
+        let [w, h] = section.preview;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(&self.section_clock).small().strong())
+                .on_hover_text(format!(
+                    "Both frames included. {w} × {h} preview, no attachment."
+                ));
+            if ui
+                .small_button("Clear")
+                .on_hover_text("Remove the section, keep the text.")
+                .clicked()
+            {
+                *self = Self::default();
+            }
+        });
+        if !compact {
+            ui.small(format!("{w} × {h} preview · No attachment"));
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let Some(at) = self.at else {
             return;
@@ -916,6 +977,18 @@ impl Draft {
             ui.checkbox(&mut self.share, "Share this frame with the agent")
                 .on_hover_text("The agent may send the frame to its model provider. The frame stays local unless you share it.");
         }
+    }
+}
+
+fn section_label(at: f64, section: NoteSection, fps: f64) -> String {
+    let first = format_timecode(at, fps);
+    let last = format_timecode(((section.until * fps).round() - 1.0) / fps, fps);
+    let first = first.strip_prefix("00:").unwrap_or(&first);
+    let last = last.strip_prefix("00:").unwrap_or(&last);
+    if first == last {
+        format!("Frame {first}")
+    } else {
+        format!("Section {first}–{last}")
     }
 }
 
@@ -1214,8 +1287,10 @@ mod tests {
                 true,
                 AgentKind::OpenCode,
                 Selection::default(),
-                Some(&picture),
-                false,
+                &Draft {
+                    picture: Some(picture),
+                    ..Default::default()
+                },
             )
             .unwrap();
         let notes = Notes::open(dir).unwrap();
@@ -1250,8 +1325,7 @@ mod tests {
                     true,
                     AgentKind::OpenCode,
                     Selection::default(),
-                    None,
-                    false,
+                    &Draft::default(),
                 )
                 .unwrap()
         };
@@ -1310,8 +1384,7 @@ mod tests {
                 false,
                 AgentKind::Claude,
                 Selection::default(),
-                None,
-                false,
+                &Draft::default(),
             )
             .unwrap();
         notes
@@ -1369,8 +1442,11 @@ mod tests {
                 true,
                 AgentKind::Claude,
                 Selection::default(),
-                Some(&picture),
-                true,
+                &Draft {
+                    picture: Some(picture),
+                    share: true,
+                    ..Default::default()
+                },
             )
             .unwrap();
         notes
@@ -1396,8 +1472,7 @@ mod tests {
                 true,
                 AgentKind::Claude,
                 Selection::default(),
-                None,
-                false,
+                &Draft::default(),
             )
             .unwrap();
         notes.paused = true;
@@ -1434,6 +1509,73 @@ mod tests {
     }
 
     #[test]
+    fn queued_section_survives_reopen_and_retry_but_not_a_new_edit() {
+        use veecut_engine::project::TextPreset;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let mut project = Project::new("Section", VideoKind::default(), Canvas::vertical());
+        ops::apply(
+            &mut project,
+            &crate::timeline::preset_text(TextPreset::Hook, 0.0),
+        )
+        .unwrap();
+        let draft = Draft::pin_section(&project, 1.0, 2.0, [1920, 1080]);
+        let mut notes = Notes::default();
+        let marker = Marker {
+            at: draft.at.unwrap(),
+            note: "Move the text up".into(),
+            done: false,
+            region: None,
+            items: draft.items(),
+        };
+        let id = notes
+            .enqueue(
+                dir,
+                &project,
+                marker.clone(),
+                draft.revision,
+                true,
+                AgentKind::Codex,
+                Selection::default(),
+                &draft,
+            )
+            .unwrap();
+        let mut notes = Notes::open(dir).unwrap();
+        let note = notes.get(id).unwrap();
+        assert_eq!(note.section, draft.section);
+        assert!(note.local_frame().is_none() && note.attachment().is_none());
+        assert!(note.marker.items.is_empty() && note.anchored);
+        project.markers.push(marker.clone());
+        note.check_section(&project).unwrap();
+        notes
+            .transition(dir, id, State::Failed, None, None)
+            .unwrap();
+        let retry = notes
+            .send_again(dir, id, AgentKind::Codex, Selection::default())
+            .unwrap();
+        let note = notes.get(retry).unwrap();
+        assert_eq!(note.section, draft.section);
+        note.check_section(&project).unwrap();
+        project.captions.size *= 1.1;
+        assert!(note.check_section(&project).is_err());
+        assert!(
+            notes
+                .enqueue(
+                    dir,
+                    &project,
+                    marker,
+                    draft.revision,
+                    true,
+                    AgentKind::Codex,
+                    Selection::default(),
+                    &draft
+                )
+                .is_err()
+        );
+        assert_eq!(Notes::open(dir).unwrap().rows.len(), 2);
+    }
+
+    #[test]
     fn notes_saved_by_an_older_studio_still_load() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(DIR);
@@ -1447,6 +1589,7 @@ mod tests {
         fs::write(root.join("index.json"), index).unwrap();
         let notes = Notes::open(dir.path()).unwrap();
         let note = notes.get(7).unwrap();
+        assert!(note.section.is_none());
         assert_eq!((note.agent, note.state), (AgentKind::Claude, State::Failed));
         assert_eq!(note.model.model.as_deref(), Some("opus"));
         assert_eq!(ran_with(note.agent, &note.model), "Claude Code · opus");
@@ -1475,8 +1618,10 @@ mod tests {
                 true,
                 AgentKind::OpenCode,
                 Selection::default(),
-                Some(&picture),
-                false,
+                &Draft {
+                    picture: Some(picture),
+                    ..Default::default()
+                },
             )
             .unwrap();
         let frame = dir.join(notes.get(id).unwrap().local_frame().unwrap());
@@ -1552,8 +1697,7 @@ mod tests {
                 true,
                 AgentKind::Codex,
                 Selection::default(),
-                None,
-                false,
+                &Draft::default(),
             )
             .unwrap();
         let mut note = notes.get(id).unwrap().clone();
@@ -1613,8 +1757,7 @@ mod tests {
                 true,
                 AgentKind::OpenCode,
                 Selection::default(),
-                None,
-                false,
+                &Draft::default(),
             )
             .unwrap();
         before.save(&notes.get(id).unwrap().before(dir)).unwrap();

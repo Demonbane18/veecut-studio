@@ -443,7 +443,7 @@ impl Studio {
                 );
                 match dialog.as_str() {
                     "exports" => studio.open_export_history(),
-                    "export" | "section" => {
+                    "export" | "section" | "section-note" => {
                         studio.open_export();
                         if let Ok(aspect) = std::env::var("VEECUT_STUDIO_EXPORT_ASPECT") {
                             let size = Canvas::from_aspect(&aspect).context(
@@ -451,11 +451,14 @@ impl Studio {
                             )?;
                             studio.export.preset = Some([size.width, size.height]);
                         }
-                        if dialog == "section" {
+                        if dialog != "export" {
                             anyhow::ensure!(
                                 studio.open_section(),
                                 "Testing a section needs at least two frames"
                             );
+                            if dialog == "section-note" {
+                                studio.ask_section().map_err(anyhow::Error::msg)?;
+                            }
                         }
                     }
                     "mix" => {
@@ -489,7 +492,7 @@ impl Studio {
                         studio.note_action(notes::Action::Compare(note.id));
                     }
                     _ => anyhow::bail!(
-                        "VEECUT_STUDIO_DIALOG must be export, section, exports, review, failed, mix or compare"
+                        "VEECUT_STUDIO_DIALOG must be export, section, section-note, exports, review, failed, mix or compare"
                     ),
                 }
             }
@@ -1141,12 +1144,17 @@ impl eframe::App for Studio {
                 .show(ui, |ui| {
                     if let Some(doc) = &self.document {
                         let before = self.playhead;
-                        self.timeline.speech_range =
-                            if self.tab == Tab::Captions && self.speech.open {
-                                self.speech.range(doc.revision).map(|r| (r.from, r.to))
-                            } else {
-                                None
-                            };
+                        self.timeline.highlight_range = if self.right_tab == RightTab::Agent
+                            && self.note_draft.section.is_some()
+                        {
+                            self.note_draft
+                                .at
+                                .zip(self.note_draft.section.map(|s| s.until))
+                        } else if self.tab == Tab::Captions && self.speech.open {
+                            self.speech.range(doc.revision).map(|r| (r.from, r.to))
+                        } else {
+                            None
+                        };
                         let changes = self.timeline.show(
                             ui,
                             &doc.project,

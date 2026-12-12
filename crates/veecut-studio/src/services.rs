@@ -693,6 +693,7 @@ impl Services {
         let frame_path = note.attachment();
         let context = note.anchored.then_some((note.marker.at, note.fps));
         let annotation = agent::NoteAnnotation {
+            section: note.section,
             region: note.marker.region,
             frame_path,
         };

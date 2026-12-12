@@ -153,16 +153,6 @@ pub fn section_ops_for(
     pack: &LookPack,
     section: &str,
 ) -> Result<Vec<Op>> {
-    let sections = pack.sections();
-    ensure!(
-        sections.contains(&section),
-        "this style has no {section} section; available sections: {}",
-        if sections.is_empty() {
-            "(none)".into()
-        } else {
-            sections.join(", ")
-        }
-    );
     Ok(plan(
         ws,
         project,
@@ -195,10 +185,10 @@ fn font_op(project: &Project, skill_dir: &Path, pack: &LookPack) -> Result<Optio
 enum Target<'a> {
     Whole,
     Section(&'a str),
-    Thumbnail,
+    Thumbnail(Option<&'a str>),
 }
 
-/// A thumbnail needs the same layers as a full application, but must not hash
+/// Draw the same layers as applying the card or selected part, without hashing
 /// skill folders each time the user scrubs to a different frame.
 pub fn thumbnail_project(
     ws: &Workspace,
@@ -206,6 +196,7 @@ pub fn thumbnail_project(
     project_dir: &Path,
     skill_dir: &Path,
     pack: &LookPack,
+    only: Option<&str>,
 ) -> Result<Project> {
     let (ops, _) = plan(
         ws,
@@ -214,7 +205,7 @@ pub fn thumbnail_project(
         skill_dir,
         pack,
         &ApplyInput::default(),
-        Target::Thumbnail,
+        Target::Thumbnail(only),
     )?;
     let mut preview = project.clone();
     ops::apply_all(&mut preview, &ops)?;
@@ -232,12 +223,25 @@ fn plan(
 ) -> Result<(Vec<Op>, PlanReport)> {
     let only = match target {
         Target::Section(section) => Some(section),
-        Target::Whole | Target::Thumbnail => None,
+        Target::Whole => None,
+        Target::Thumbnail(only) => only,
     };
+    if let Some(section) = only {
+        let sections = pack.sections();
+        ensure!(
+            sections.contains(&section),
+            "this style has no {section} section; available sections: {}",
+            if sections.is_empty() {
+                "(none)".into()
+            } else {
+                sections.join(", ")
+            }
+        );
+    }
     let skill_dir = std::path::absolute(skill_dir)
         .with_context(|| format!("resolving {}", skill_dir.display()))?;
     // A saved mix is one batch, not a full replacement followed by several partial applies.
-    let scope = pack.parts_only.then(|| pack.sections());
+    let scope = (pack.parts_only && only.is_none()).then(|| pack.sections());
     let selected = |section| {
         only.is_none_or(|only| only == section)
             && scope.as_ref().is_none_or(|parts| parts.contains(&section))
@@ -337,7 +341,7 @@ fn plan(
             &mut ops,
         )?;
     }
-    if !matches!(target, Target::Thumbnail) {
+    if !matches!(target, Target::Thumbnail(_)) {
         let mut parts = project.style_parts.clone();
         // Generated sections replace their predecessors even when the new pack
         // provides no replacement. Hand-placed items never count as pack content.
@@ -894,8 +898,15 @@ mod tests {
         p.tracks[2].items.push(hook("manual-hook", None));
         p.normalize();
         let graphite = root.join("veecut-graphite");
-        let preview =
-            thumbnail_project(&ws, &p, tmp.path(), &graphite, &load(&graphite).unwrap()).unwrap();
+        let preview = thumbnail_project(
+            &ws,
+            &p,
+            tmp.path(),
+            &graphite,
+            &load(&graphite).unwrap(),
+            None,
+        )
+        .unwrap();
         assert!(preview.style_parts.is_empty());
         apply(&ws, &mut p, tmp.path(), &graphite).unwrap();
         assert_eq!(p.tracks, preview.tracks);
@@ -1156,7 +1167,8 @@ look = "mono"
         let graphite = ws.skill_dirs()[0].join("veecut-graphite");
         apply(&ws, &mut target, dir, &graphite).unwrap();
         let before = target.clone();
-        let preview = thumbnail_project(&ws, &target, dir, &dest, &saved).unwrap();
+        let preview = thumbnail_project(&ws, &target, dir, &dest, &saved, None).unwrap();
+        assert!(thumbnail_project(&ws, &target, dir, &dest, &saved, Some("music")).is_err());
         apply(&ws, &mut target, dir, &dest).unwrap();
         assert_eq!(target.captions, source.captions);
         assert_eq!(preview.captions, target.captions);
@@ -1688,9 +1700,19 @@ text = "HP"
             project.assets.push(music);
             project.normalize();
             let before = project.clone();
+            let preview = thumbnail_project(
+                &workspace,
+                &project,
+                tmp.path(),
+                &dir,
+                &load(&dir).unwrap(),
+                Some(section),
+            )
+            .unwrap();
             let batch = section_plan(&workspace, &project, tmp.path(), &dir, section).unwrap();
             ops::apply_all(&mut project, &batch).unwrap();
             assert_ne!(project, before, "{section} must take effect");
+            assert_eq!(preview, project, "{section} preview disagrees with Apply");
             assert_eq!(project.style, before.style, "{section}");
             assert_eq!(
                 project.item("manual-other"),

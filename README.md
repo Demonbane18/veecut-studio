@@ -366,6 +366,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_DIALOG=review\|failed` | Show the draft or agent review panel reached from Export |
 | `VEECUT_STUDIO_DIALOG=mix` | Inspect the available style parts without saving a mix |
 | `VEECUT_STUDIO_TAB=mixes` | Show Saved mixes. `VEECUT_STUDIO_QUERY` filters mixes or, with `styles`, all installed styles. |
+| `VEECUT_STUDIO_TAB=styles` and `VEECUT_STUDIO_PART=captions` | Compare one part across installed styles. Accepts any section name and an optional `VEECUT_STUDIO_QUERY`. |
 | `VEECUT_STUDIO_DIALOG=export` | Show the export preview. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Show the safe area in the viewer and export preview. |
 | `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |
@@ -560,7 +561,9 @@ Press Cmd+F (Ctrl+F on Windows) in Styles to search by name or part. Use Up and 
 
 To mix styles, open **Use only…** on a card. Each row is one part the style offers, such as Captions, Music or Transitions. Click the name to apply it immediately. To preview it first, click **Try** on its row or drag the name onto the picture. Play the video to hear music or sound effects. Choose **Apply** to keep the change in one undo step or **Cancel** to keep the original. Music, sound effects and overlays replace only that part’s generated items. Other parts and the base style stay as they were.
 
-**Styles > Style sources** shows the last pack used for each part. **Check again** compares the installed files to the saved versions. If a pack changed or went missing, the check leaves the edit alone. You can still adjust the timeline by hand. `veecut status --json` and MCP `status` report the same information under `style_parts`.
+To compare the same part across packs, choose **Styles > Parts** and pick a part. For example, **Captions only** shows every installed style or mix with caption settings. Use **Try**, Enter in search, or drag a thumbnail onto the picture to preview just the captions. **Apply** changes only that part. For Music or Sound effects, choose **Try** then **Play** to listen. Click the **×** beside the part name to return to your previous category.
+
+The **Parts** menu shows the last pack used for each part. **Check again** compares the installed files to the saved versions. If a pack changed or went missing, the check leaves the edit alone. You can still adjust the timeline by hand. `veecut status --json` and MCP `status` report the same information under `style_parts`.
 
 **Styles > Save mix** saves just the parts you choose in this workspace. Try the new card on another edit or drag it onto the picture. Applying it leaves the other parts and base style alone. Music and effects use verified built-in kit rules, not personal files or manual volume changes. Overlays include their fixed words and start unchecked. No recordings, transcripts or font files are bundled. Older editors without `parts_only` cannot apply these mixes.
 

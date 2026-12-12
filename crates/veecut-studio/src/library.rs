@@ -200,6 +200,12 @@ impl Studio {
                                     doc.style_shot(self.epoch, self.playhead),
                                     nav,
                                 ) {
+                                    Some(StyleAction::Browse(only)) => {
+                                        // A whole-style Apply must never sit beside a part-only browser.
+                                        self.finish_style_trial(false);
+                                        self.services.browse_part(only, String::new());
+                                        ui.ctx().request_repaint();
+                                    }
                                     Some(StyleAction::Apply(name, dir)) => {
                                         self.apply(inspector::take_draft(ui.ctx()));
                                         self.configure_style(name, dir);

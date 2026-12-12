@@ -29,7 +29,7 @@ pub(crate) struct Timeline {
     rows: Vec<TrackRows>,
     clicked_note: Option<u64>,
     pub(crate) ask_selection: bool,
-    pub(crate) speech_range: Option<(f64, f64)>,
+    pub(crate) highlight_range: Option<(f64, f64)>,
     geometry: Option<Geometry>,
 }
 
@@ -48,7 +48,7 @@ impl Default for Timeline {
             rows: Vec::new(),
             clicked_note: None,
             ask_selection: false,
-            speech_range: None,
+            highlight_range: None,
             geometry: None,
         }
     }
@@ -810,7 +810,7 @@ impl Timeline {
                     }
                 }
 
-                if let Some((from, to)) = self.speech_range {
+                if let Some((from, to)) = self.highlight_range {
                     let left = time_to_x(from, origin, pps);
                     let right = time_to_x(to, origin, pps).max(left + 2.0);
                     let band = Rect::from_min_max(

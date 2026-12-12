@@ -145,6 +145,32 @@ impl Studio {
         self.export.section.is_some()
     }
 
+    pub(in crate::app) fn ask_section(&mut self) -> Result<(), String> {
+        if self.note_draft.at.is_some() || !self.services.prompt.trim().is_empty() {
+            return Err("Send or clear your existing note in Agent first.".into());
+        }
+        self.reload_external(false)
+            .map_err(|e| format!("Could not check the edit: {e:#}"))?;
+        let doc = self.document.as_ref().ok_or("Open an edit first.")?;
+        let (from, until) = self
+            .export
+            .section
+            .ok_or("Mark a section first.")?
+            .range(doc.revision)?;
+        let canvas = self.export.output_canvas(&doc.project.canvas);
+        self.note_draft =
+            Draft::pin_section(&doc.project, from, until, [canvas.width, canvas.height]);
+        self.export.resume_tab = Some(self.right_tab);
+        self.export.close_section();
+        self.export.open = false;
+        self.expanded_preview = false;
+        self.shown_note = None;
+        self.seek(from);
+        self.right_tab = RightTab::Agent;
+        self.focus_note = true;
+        Ok(())
+    }
+
     pub(super) fn section_dialog(&mut self, ctx: &egui::Context, mut section: Section) {
         let Some(doc) = &self.document else { return };
         let revision = doc.revision;
@@ -185,13 +211,21 @@ impl Studio {
             });
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                (ui.add_enabled(valid, theme::primary("Export section")).clicked(), ui.button("Back to export").clicked())
+                let start = ui.add_enabled(valid, theme::primary("Export section")).clicked();
+                let ask = ui.add_enabled(valid, egui::Button::new("Ask agent…"))
+                    .on_hover_text("Pin these frames to an empty note. Nothing is exported or sent.")
+                    .clicked();
+                (start, ask, ui.button("Back to export").clicked())
             }).inner
         });
         self.export.section = Some(section);
-        let (start, back) = modal.inner;
+        let (start, ask, back) = modal.inner;
         if back || modal.should_close() {
             self.export.close_section();
+        } else if ask {
+            if let Err(problem) = self.ask_section() {
+                self.export.problem = Some(problem);
+            }
         } else if start && let Err(problem) = self.start_export(ctx) {
             self.export.problem = Some(problem);
         }

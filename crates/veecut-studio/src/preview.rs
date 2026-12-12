@@ -78,7 +78,10 @@ impl Studio {
                     if self.safe_guide {
                         draw_safe_area(ui, picture, canvas);
                     }
-                    if !self.playback.playing && self.style_trial.is_none() {
+                    if !self.playback.playing
+                        && self.style_trial.is_none()
+                        && self.note_draft.section.is_none()
+                    {
                         self.preview_note(ui, picture);
                     }
                 } else {
@@ -171,6 +174,8 @@ impl Studio {
                             ui.weak("Starting playback…");
                         } else if self.playback.preparing_audio() {
                             ui.weak("Preparing sound…");
+                        } else if self.note_draft.section.is_some() {
+                            ui.weak("Your note is pinned to the marked frames.");
                         } else if !self.playback.playing && self.style_trial.is_none() {
                             ui.weak("Circle an area to ask the agent about it.")
                                 .on_hover_ui(|ui| {

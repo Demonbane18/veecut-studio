@@ -77,6 +77,14 @@ impl Studio {
     }
 
     pub(super) fn begin_note(&mut self, region: Option<Rect>, ctx: &egui::Context) {
+        if self.note_draft.section.is_some() {
+            self.right_tab = RightTab::Agent;
+            self.post_status(
+                StatusKind::Warning,
+                "Send or clear the marked section first.",
+            );
+            return;
+        }
         self.expanded_preview = false;
         if self.playback.playing {
             self.toggle_play(ctx);
@@ -109,6 +117,9 @@ impl Studio {
     }
 
     fn enqueue_note(&mut self) -> Result<()> {
+        if self.note_draft.section.is_some() {
+            self.reload_external(false)?;
+        }
         let text = self.services.prompt.trim();
         if text.is_empty() {
             anyhow::bail!("Tell the agent what to change first.");
@@ -119,7 +130,6 @@ impl Studio {
         let Some(doc) = &self.document else {
             return Ok(());
         };
-        let picture = self.note_draft.picture()?;
         let anchored = self.note_draft.at.is_some() || self.services.note_at_playhead();
         let at = self
             .note_draft
@@ -165,8 +175,7 @@ impl Studio {
             anchored,
             self.services.agent,
             self.services.note_settings(self.services.agent),
-            picture,
-            self.note_draft.share,
+            &self.note_draft,
         )?;
         self.services.prompt.clear();
         self.note_draft = Draft::default();
@@ -206,6 +215,7 @@ impl Studio {
         }
         self.save()?;
         let doc = self.document.as_mut().context("no project is open")?;
+        note.check_section(&doc.project)?;
         if note.target_missing(&doc.project) {
             anyhow::bail!(
                 "A target moved or was removed. Review the note before sending it again."
@@ -234,6 +244,7 @@ impl Studio {
         if !doc.project.markers.contains(&note.marker) {
             anyhow::bail!("The project changed while Studio saved the note.");
         }
+        note.check_section(&doc.project)?;
         self.notes
             .transition(doc.dir(), note.id, NoteState::Working, None, None)?;
         self.services
@@ -276,6 +287,14 @@ impl Studio {
 
     pub(super) fn note_action(&mut self, action: notes::Action) {
         let result = match action {
+            notes::Action::Seek(_) if self.note_draft.section.is_some() => {
+                self.right_tab = RightTab::Agent;
+                self.post_status(
+                    StatusKind::Warning,
+                    "Send or clear the marked section first.",
+                );
+                Ok(())
+            }
             notes::Action::Seek(id) => {
                 if let Some(note) = self.notes.get(id) {
                     let at = note.marker.at;
@@ -332,6 +351,9 @@ impl Studio {
             notes::Action::SendAgain(id, agent) => {
                 let model = self.services.note_settings(agent);
                 let sent = self.document.as_ref().map_or(Ok(()), |doc| {
+                    if let Some(note) = self.notes.get(id) {
+                        note.check_section(&doc.project)?;
+                    }
                     self.notes
                         .send_again(doc.dir(), id, agent, model)
                         .map(|_| ())
@@ -471,8 +493,7 @@ mod tests {
                 false,
                 AgentKind::Claude,
                 Selection::default(),
-                None,
-                false,
+                &Draft::default(),
             )
             .unwrap();
         assert!(due_note(&notes, false, true).is_none());

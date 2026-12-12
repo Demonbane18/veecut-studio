@@ -34,7 +34,7 @@ pub use models::{EffortChoice, ModelChoice, ModelCost, efforts, known_models, mo
 pub use process::Stop;
 pub(crate) use process::find_program;
 use process::{Spawn, agent_command, launch};
-pub use prompt::{NoteAnnotation, SelectedItem, format_timecode, studio_prompt};
+pub use prompt::{NoteAnnotation, NoteSection, SelectedItem, format_timecode, studio_prompt};
 use protocol::{Decoder, Protocol};
 pub use readiness::{AgentStatus, Readiness, detect};
 

@@ -314,8 +314,38 @@ impl Workspace {
     /// rewritten for the new folder. A project this build may not save is copied byte for byte
     /// and keeps its name. Returns the new folder.
     pub fn copy_project(&self, dir: &Path, name: &str) -> Result<PathBuf> {
-        let loaded = self.load_project(dir)?;
+        self.copy_as(dir, name, false)
+    }
+
+    /// A separate project for readers of formats 1 to 3. Only the source history of
+    /// individual style parts is omitted. Never downgrade an unknown field or feature.
+    pub fn copy_project_for_v3(&self, dir: &Path, name: &str) -> Result<PathBuf> {
+        self.copy_as(dir, name, true)
+    }
+
+    fn copy_as(&self, dir: &Path, name: &str, for_v3: bool) -> Result<PathBuf> {
+        let mut loaded = self.load_project(dir)?;
+        if for_v3 {
+            if let Access::ReadOnly { field } = &loaded.access {
+                bail!(
+                    "Cannot make a copy for older editors without losing {field}. Make a regular copy instead."
+                );
+            }
+            if !loaded.project.style_parts.is_empty() {
+                crate::ops::apply(
+                    &mut loaded.project,
+                    &crate::ops::Op::Set {
+                        path: "/style_parts".into(),
+                        value: serde_json::json!({}),
+                    },
+                )?;
+            }
+            if loaded.project.save_version() > 3 {
+                bail!("This project uses features that require a newer editor.");
+            }
+        }
         let name = match name.trim() {
+            "" if for_v3 => format!("{} (older editors)", loaded.project.name),
             "" => format!("{} copy", loaded.project.name),
             n => n.to_owned(),
         };
@@ -1288,6 +1318,71 @@ mod tests {
         assert_eq!(copied.name, "Talk again");
         assert!(copied.asset_path(&copy, &copied.assets[0]).is_file());
         assert_eq!(copied.assets[0].path, Path::new("../../inbox/clip.mp4"));
+    }
+
+    #[test]
+    fn compatible_copy_preserves_the_edit_and_refuses_unknown_fields_before_writing() {
+        use crate::project::{AppliedStyle, Marker, StyleSource};
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let (dir, mut project) = ws
+            .create_project("Talk", VideoKind::Vlog, Canvas::vertical())
+            .unwrap();
+        project.style = Some(AppliedStyle {
+            name: "base".into(),
+            ..Default::default()
+        });
+        project.captions.size = 0.062;
+        project.markers.push(Marker {
+            at: 1.0,
+            note: "Check this".into(),
+            done: false,
+            region: Some(crate::project::Rect {
+                x: 0.1,
+                y: 0.2,
+                w: 0.3,
+                h: 0.4,
+            }),
+            items: vec![],
+        });
+        project.style_parts.insert(
+            "captions".into(),
+            StyleSource {
+                id: "local/custom".into(),
+                digest: None,
+            },
+        );
+        ws.save_project(&dir, &project).unwrap();
+        let path = dir.join(PROJECT_FILE);
+        let original = fs::read(&path).unwrap();
+        let regular = ws.copy_project(&dir, "unchanged").unwrap();
+        let regular = Project::load(&regular.join(PROJECT_FILE)).unwrap();
+        assert_eq!(regular.version, 4);
+        assert_eq!(regular.style_parts, project.style_parts);
+
+        let older = ws.copy_project_for_v3(&dir, "").unwrap();
+        let copy = Project::load(&older.join(PROJECT_FILE)).unwrap();
+        assert_eq!(copy.name, "Talk (older editors)");
+        assert_eq!(copy.version, 3);
+        assert!(copy.style_parts.is_empty());
+        assert_eq!(copy.style, project.style);
+        assert_eq!(copy.captions, project.captions);
+        assert_eq!(copy.markers, project.markers);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!older.join(".history").exists());
+
+        let mut unknown: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        unknown["future_setting"] = true.into();
+        fs::write(&path, unknown.to_string()).unwrap();
+        let before = ws.list_projects().unwrap().len();
+        let err = ws.copy_project_for_v3(&dir, "not created").unwrap_err();
+        assert!(err.to_string().contains("/future_setting"));
+        assert_eq!(ws.list_projects().unwrap().len(), before);
+        let normal = ws.copy_project(&dir, "").unwrap();
+        assert_eq!(
+            fs::read(normal.join(PROJECT_FILE)).unwrap(),
+            fs::read(path).unwrap()
+        );
     }
 
     #[test]

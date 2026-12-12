@@ -313,6 +313,7 @@ With a project open:
 - **Review notes** shows the first cut’s open questions. **Check agent edits** shows failed or interrupted requests that may have left changes. **Back to export** or Esc restores your file name, folder, quality, shape and preview time. Reviewing a request never runs it again.
 - Export checks the finished file (size, length, loudness, black frames) and keeps the result
   with Open video and Show in folder until the next export.
+- **Export → Previous exports** lists this project's numbered videos and named finals in `outbox/`, including files rendered by an agent. Choose **Refresh** to pick up new files, select a version, then open it, show it in its folder or copy its path. **Back to export** or Esc keeps your settings. The list uses filenames, not approval or quality checks. Files saved under custom names or elsewhere may not appear.
 - Media > Generate connects your Higgsfield account through its official CLI. Install it using
   the command shown, press Connect Higgsfield, then approve sign-in in your browser. VeeCut never
   sees your password or token; Higgsfield keeps your sign-in. Choose Picture or Video, describe
@@ -370,6 +371,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_TAB=mixes` | Show Saved mixes. `VEECUT_STUDIO_QUERY` filters mixes or, with `styles`, all installed styles. |
 | `VEECUT_STUDIO_TAB=styles` and `VEECUT_STUDIO_PART=captions` | Compare one part across installed styles. Accepts any section name and an optional `VEECUT_STUDIO_QUERY`. |
 | `VEECUT_STUDIO_DIALOG=export` | Show the export preview. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
+| `VEECUT_STUDIO_DIALOG=exports` | Show this project's earlier videos without opening a player. |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Show the safe area in the viewer and export preview. |
 | `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |
 | `VEECUT_STUDIO_TAB=preview` | Captures the expanded preview |

@@ -116,7 +116,7 @@ impl<T: Send + 'static> Job<T> {
     }
 
     /// Collects new progress lines and, once the work has ended, its result.
-    fn poll(&mut self) {
+    pub(super) fn poll(&mut self) {
         loop {
             match self.rx.try_recv() {
                 Ok(Message::Line(line)) => {

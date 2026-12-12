@@ -38,6 +38,7 @@ pub struct StudioOptions {
 /// With `speech`, `VEECUT_STUDIO_QUERY` searches kept speech and `VEECUT_STUDIO_AT` selects the match at that time.
 /// Use `VEECUT_STUDIO_SIZE=960x640` to set the window size in logical points (minimum 960×640).
 /// `VEECUT_STUDIO_DIALOG=export` opens the Export dialog without exporting.
+/// `VEECUT_STUDIO_DIALOG=exports` opens Previous exports without launching a player.
 /// `VEECUT_STUDIO_DIALOG=review|failed` shows open draft notes or unfinished agent edits.
 /// `VEECUT_STUDIO_DIALOG=mix` opens Save style mix without writing a skill.
 /// `VEECUT_STUDIO_DIALOG=compare` compares the most recent note with saved snapshots.

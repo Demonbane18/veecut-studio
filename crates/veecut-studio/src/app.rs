@@ -43,6 +43,8 @@ mod documentary;
 pub(crate) mod drops;
 #[path = "export.rs"]
 mod export;
+#[path = "export_history.rs"]
+mod export_history;
 #[path = "flow.rs"]
 pub(crate) mod flow;
 #[path = "footage_panel.rs"]
@@ -440,6 +442,7 @@ impl Studio {
                     "A dialog capture needs an open project"
                 );
                 match dialog.as_str() {
+                    "exports" => studio.open_export_history(),
                     "export" => {
                         studio.open_export();
                         if let Ok(aspect) = std::env::var("VEECUT_STUDIO_EXPORT_ASPECT") {
@@ -480,7 +483,7 @@ impl Studio {
                         studio.note_action(notes::Action::Compare(note.id));
                     }
                     _ => anyhow::bail!(
-                        "VEECUT_STUDIO_DIALOG must be export, review, failed, mix or compare"
+                        "VEECUT_STUDIO_DIALOG must be export, exports, review, failed, mix or compare"
                     ),
                 }
             }
@@ -522,6 +525,7 @@ impl Studio {
         self.guide = guide::Guide::new(self.guide.on);
         self.export.resume_tab = None;
         self.export.open = false;
+        self.export.history = None;
         self.notices.clear_status();
         self.selection.clear();
         self.selected_file = None;

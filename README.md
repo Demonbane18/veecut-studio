@@ -365,7 +365,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_TAB=speech` | Browse spoken lines. `VEECUT_STUDIO_QUERY` filters them and `VEECUT_STUDIO_AT` selects a matching line at that time. |
 | `VEECUT_STUDIO_SKILLS=1` | Opens the Manage skills window |
 
-To check the whole first edit in one go, run `VEECUT_STUDIO_FLOW=<empty directory> veecut studio` in a workspace without projects. The editor makes the sample clip, runs Auto-edit, plays three seconds without sound, exports at the default quality, checks the file, closes the dialog and finds the video again. It saves a screenshot of each step and exits with an error if a step fails. It needs no network, speech model or agent account.
+To check the whole first edit in one go, run `VEECUT_STUDIO_FLOW=<empty directory> veecut studio` in a fresh workspace. The editor makes the sample clip, runs Auto-edit, plays three seconds without sound, tries and applies just the Arcade captions, exports at the default quality, checks the file, closes the dialog and finds the video again. It saves a screenshot of each step and exits with an error if a step fails. It needs no network, speech model or agent account.
 
 ## Ten kinds of video
 
@@ -544,7 +544,9 @@ VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veec
 
 A skill is a folder with a `SKILL.md` that tells agents how to edit. A skill with a `veecut.toml` look pack also appears as a style. Applying it changes the project in one undo step.
 
-In Studio's Styles tab, use **For this video** to show styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. Each card puts **Try** and **Apply** beside the preview. Try previews the style without saving it. Dragging the preview onto the picture applies it. **Use only…** lists the sections that style declares: canvas, look, captions, text, clips, transitions, overlays, music or sfx. Choosing one applies it in one undo step, with its required fonts and media, while leaving the applied style record and other sections unchanged. Music, sfx and overlays replace that section's previous generated content, so you can mix parts from different styles. **Manage skills** opens a window of the same name: styles in the list, other skills under For agents.
+In Studio’s **Styles** tab, **For this video** shows styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. Click **Try** to preview a whole style. **Apply** or dragging the thumbnail onto the picture uses the whole style. **Manage skills** lists styles and puts other skills under **For agents**.
+
+To mix styles, open **Use only…** on a card. Each row is one part the style offers, such as Captions, Music or Transitions. Click the name to apply it immediately. To preview it first, click **Try** on its row or drag the name onto the picture. Play the video to hear music or sound effects. Choose **Apply** to keep the change in one undo step or **Cancel** to keep the original. Music, sound effects and overlays replace only that part’s generated items. Other parts and the base style stay as they were.
 
 Schema 2 styles can take inputs such as pictures or an accent colour and place keyed layers and sounds at events such as spoken words, cuts or beats. Older schema 1 styles still load. Run `skills apply --dry-run` to see when each trigger fires before changing the project.
 

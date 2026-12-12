@@ -570,23 +570,31 @@ impl Studio {
         }
     }
 
-    fn try_style(&mut self, name: &str, skill: &Path) {
+    fn try_style(&mut self, title: &str, skill: &Path, only: Option<&str>) {
         let Some(doc) = &self.document else { return };
         match StyleTrial::new(
             &self.workspace,
             &doc.project,
             doc.dir(),
             doc.revision,
-            name,
+            title,
             skill,
+            only,
         ) {
+            Ok(trial) if trial.project == doc.project => {
+                self.finish_style_trial(false);
+                self.post_status(
+                    StatusKind::Status,
+                    format!("{} makes no change to this edit.", trial.title),
+                );
+            }
             Ok(trial) => {
                 self.playhead = self.playhead.min(trial.project.duration());
                 self.style_trial = Some(trial);
                 self.texture = None;
                 self.invalidate_preview();
             }
-            Err(error) => self.notice(format!("Could not try {name}: {error:#}")),
+            Err(error) => self.notice(format!("Could not try {title}: {error:#}")),
         }
     }
 

@@ -27,6 +27,7 @@ enum Step {
     Sample,
     AutoEdit,
     Watching,
+    PreviewPart,
     ExportForm,
     Exporting,
     /// The dialog is closed; the status bar offers the result.
@@ -42,6 +43,7 @@ impl Step {
             Self::Sample => ("10-ready.png", "the sample clip", 120),
             Self::AutoEdit => ("11-draft.png", "Auto-edit", 300),
             Self::Watching => ("12-playing.png", "playback", 120),
+            Self::PreviewPart => ("12b-captions.png", "the caption preview", 30),
             Self::ExportForm => ("13-export.png", "the Export dialog", 30),
             Self::Exporting => ("14-exported.png", "the export and its check", 900),
             Self::Closed => ("15-closed.png", "the dialog to close", 30),
@@ -174,7 +176,23 @@ impl Studio {
                 );
                 true
             }
-            Step::Watching => self.playhead >= 3.5,
+            Step::Watching => self.playhead >= 3.5 && self.services.styles_ready(),
+            Step::PreviewPart => {
+                let doc = self
+                    .document
+                    .as_ref()
+                    .context("draft closed during preview")?;
+                let trial = self.style_trial.as_ref().context("no caption preview")?;
+                ensure!(
+                    trial.project.captions != doc.project.captions
+                        && trial.project.style == doc.project.style
+                        && trial.project.tracks == doc.project.tracks,
+                    "expected only the caption look to change"
+                );
+                settled
+                    && self.texture_generation == Some(self.playback.generation())
+                    && self.preview_due.is_none()
+            }
             Step::ExportForm | Step::Closed => settled,
             Step::Exporting => match self.export.outcome() {
                 None => false,
@@ -216,6 +234,32 @@ impl Studio {
                 ensure!(
                     self.guide.watched,
                     "three seconds of playback did not tick \"Play the draft\""
+                );
+                self.tab = Tab::Styles;
+                let arcade = self
+                    .services
+                    .look_skills()
+                    .find(|skill| skill.name == "veecut-arcade")
+                    .context("the sample walk needs the built-in Arcade style")?
+                    .dir
+                    .clone();
+                self.try_style("Arcade", &arcade, Some("captions"));
+                flow.go(Step::PreviewPart);
+            }
+            Step::PreviewPart => {
+                let expected = self
+                    .style_trial
+                    .as_ref()
+                    .context("preview ended early")?
+                    .project
+                    .captions
+                    .clone();
+                self.finish_style_trial(true);
+                ensure!(
+                    self.document
+                        .as_ref()
+                        .is_some_and(|doc| doc.project.captions == expected),
+                    "the applied captions did not match the preview"
                 );
                 self.open_export();
                 ensure!(self.export.open, "Export did not open");

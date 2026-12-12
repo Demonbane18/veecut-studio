@@ -195,8 +195,9 @@ impl Studio {
                                         self.apply(inspector::take_draft(ui.ctx()));
                                         self.configure_style(name, dir);
                                     }
-                                    Some(StyleAction::Try(name, dir)) => {
-                                        self.try_style(&name, &dir)
+                                    Some(StyleAction::Try(title, dir, only)) => {
+                                        self.apply(inspector::take_draft(ui.ctx()));
+                                        self.try_style(&title, &dir, only)
                                     }
                                     Some(StyleAction::Section(name, dir, section)) => {
                                         let planned = veecut_engine::look::section_plan(

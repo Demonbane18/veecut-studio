@@ -1329,6 +1329,8 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   the sound join. A speech audition holds the clock until audio is ready. If the full
   mix is not cached, `preview_audio_command` receives just the audition range. Its
   temporary mix stays under the job lock and never replaces the full preview cache.
+  The preview worker closes the device and removes the range mix before signalling
+  completion so the audio callback never has to remove files.
   For a cold-cache playback check without a window, run
   `VEECUT_PLAY_PROJECT=/copied/project.json VEECUT_TIMINGS=1 cargo test -p veecut-studio --release preview_first_play_benchmark -- --ignored --nocapture`.
 - **Capture isolation.** Screenshot and first-edit walkthrough windows request no
@@ -1371,7 +1373,8 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
 
 `VEECUT_STUDIO_FLOW=<empty folder>` in a workspace without projects walks that first edit with
 the same calls the buttons make (`flow.rs`): sample clip, Auto-edit, three seconds of silent
-playback, Export at the default quality with its check, closing the dialog and reopening it on
+playback, previewing just Arcade captions on a scratch copy, applying them, Export at
+the default quality with its check, closing the dialog and reopening it on
 the result. It fails when the draft opens without its receipt or the guide, when the exported
 file is missing or the check finds a problem, or when Studio shows any error; each step saves a
 screenshot, and `veecut studio` then exits non-zero. It needs no desktop automation, network,
@@ -1529,7 +1532,10 @@ the manifest describe the style itself.
 Studio lists uninstalled first-party add-ons in Styles and Manage skills, with a preview image
 when available. The Styles tab starts with the applied style and Manage skills on one row, then
 search and a category selector on the next. Installed styles put Try, Apply and Use only…
-beside the thumbnail. Use only… lists the pack's declared sections and applies one as a single undo step.
+beside the thumbnail. Use only… lists the pack's declared sections. Clicking a section
+name applies it in one undo step. Its Try button or dragging the name to the picture
+runs `section_plan` on the current edit and previews the ops on a scratch copy.
+The drag carries the project epoch and revision. A changed edit cancels the drop.
 Manage skills is a centred modal, the same name as the Styles button and the
 first-run welcome button. Skills without a look sit under a closed For agents header. An added
 skill shows its folder name, not a `path:` string. `VEECUT_STUDIO_SKILLS=1` opens that modal for
@@ -1549,7 +1555,8 @@ draws thumbnails at 320 pixels on the long side, cached by style, project revisi
 rounded to half a second. Try plays the style on a scratch copy. Apply commits the planned
 ops as one undo step; Cancel leaves `project.json` unchanged. A card's preview is a drag source
 (`StyleDrop`); dropping it on the picture outlines the picture while it hovers and then runs the
-same path as Apply. Text presets are drag sources too: dropped on the timeline they add the
+same path as Apply. Whole and section previews use the same Apply, Cancel and export
+decision. Text presets are drag sources too: dropped on the timeline they add the
 preset's placeholder text (`timeline::preset_text`, also what a click adds) at the pointer's
 time, on the hovered text track or the default one.
 

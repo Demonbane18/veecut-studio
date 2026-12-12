@@ -11,6 +11,7 @@ use veecut_engine::config::Config;
 use veecut_engine::project::Project;
 use veecut_engine::qa;
 use veecut_engine::transcribe::{Provider, TranscribeOptions};
+use veecut_engine::workspace::ExportName;
 
 use crate::commands::{Ctx, Out, ProjectArg, rel};
 
@@ -95,25 +96,20 @@ impl Ctx {
     /// A named draft/final belongs to its project, not whichever project was saved last.
     /// Custom output names need an explicit selector rather than a guess.
     fn words_project(&self, file: &Path, arg: &ProjectArg) -> Result<(PathBuf, Project)> {
+        let named = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(ExportName::from_stem);
+        if matches!(named, Some((_, ExportName::Section(_)))) {
+            bail!(
+                "{} is a section test. Check words on a full video, or use veecut qa without --words for this file.",
+                file.display()
+            );
+        }
         if arg.project.is_some() {
             return self.project(arg);
         }
-        let stem = file
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        let stem = ["-16x9", "-9x16", "-4x5", "-1x1"]
-            .into_iter()
-            .find_map(|suffix| stem.strip_suffix(suffix))
-            .unwrap_or(stem);
-        let slug = stem.strip_suffix("-final").or_else(|| {
-            stem.rsplit_once("-v")
-                .filter(|(_, version)| {
-                    !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())
-                })
-                .map(|(slug, _)| slug)
-        });
-        let slug = slug.filter(|s| !s.is_empty()).with_context(|| {
+        let (slug, _) = named.with_context(|| {
             format!(
                 "cannot identify the project for {}; pass --project <slug> or a project.json path",
                 file.display()
@@ -282,6 +278,12 @@ mod tests {
                 .0,
             other.canonicalize().unwrap()
         );
+        for file in ["my-edit-v3-section.mp4", "my-edit-v4-16x9-section.mp4"] {
+            for selector in [&ProjectArg::default(), &explicit] {
+                let error = ctx.words_project(Path::new(file), selector).unwrap_err();
+                assert!(error.to_string().contains("full video"), "{error:#}");
+            }
+        }
         let error = ctx
             .words_project(Path::new("custom.mp4"), &ProjectArg::default())
             .unwrap_err();

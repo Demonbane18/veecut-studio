@@ -34,34 +34,52 @@ pub struct Workspace {
     pub root: PathBuf,
 }
 
-/// Automatic outbox names. A shape variant belongs to the same numbered draft.
+/// Automatic outbox names, grouped by purpose. Drafts and test sections share a counter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExportName {
     Draft(u64),
+    Section(u64),
     Final,
 }
 
 impl ExportName {
-    fn parse(slug: &str, file: &std::ffi::OsStr) -> Option<Self> {
-        let tail = file
-            .to_str()?
-            .strip_prefix(slug)?
-            .strip_prefix('-')?
-            .strip_suffix(".mp4")?;
-        let version = match tail.split_once('-') {
-            Some((version, "9x16" | "16x9" | "4x5" | "1x1")) => version,
-            Some((version, "section")) if version.starts_with('v') => version,
-            Some(_) => return None,
-            None => tail,
+    /// Parse from the right so a project named `talk-v2` or `talk-final` keeps its full slug.
+    pub fn from_stem(stem: &str) -> Option<(&str, Self)> {
+        let section = stem.strip_suffix("-section");
+        let stem = section.unwrap_or(stem);
+        let stem = match stem.rsplit_once('-') {
+            Some((base, "9x16" | "16x9" | "4x5" | "1x1")) => base,
+            _ => stem,
         };
-        if version == "final" {
-            return Some(Self::Final);
+        let (slug, version) = stem.rsplit_once('-')?;
+        if slug.is_empty() {
+            return None;
+        }
+        if version == "final" && section.is_none() {
+            return Some((slug, Self::Final));
         }
         let number = version.strip_prefix('v')?;
         if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
-        number.parse().ok().map(Self::Draft)
+        let n = number.parse().ok()?;
+        Some((
+            slug,
+            if section.is_some() {
+                Self::Section(n)
+            } else {
+                Self::Draft(n)
+            },
+        ))
+    }
+
+    fn parse(slug: &str, file: &std::ffi::OsStr) -> Option<Self> {
+        let stem = file.to_str()?.strip_suffix(".mp4")?;
+        if !stem.starts_with(slug) {
+            return None;
+        }
+        let (owner, kind) = Self::from_stem(stem)?;
+        (owner == slug).then_some(kind)
     }
 }
 
@@ -686,7 +704,7 @@ impl Workspace {
             .map(|(_, p)| p)
     }
 
-    /// List only this project's numbered MP4s and named finals, in numeric version order.
+    /// This project's drafts, section tests and named finals, in numeric order per group.
     pub fn project_exports(&self, slug: &str) -> Result<Vec<(ExportName, PathBuf)>> {
         let mut exports = Vec::new();
         for entry in read_dir_or_empty(&self.outbox())? {
@@ -706,7 +724,9 @@ impl Workspace {
         let outbox = self.outbox();
         let mut last = 0;
         for entry in read_dir_or_empty(&outbox)? {
-            if let Some(ExportName::Draft(n)) = ExportName::parse(slug, &entry.file_name()) {
+            if let Some(ExportName::Draft(n) | ExportName::Section(n)) =
+                ExportName::parse(slug, &entry.file_name())
+            {
                 last = last.max(n);
             }
         }
@@ -1227,6 +1247,11 @@ mod tests {
             "talk-notes.txt",
             "talk-final-9x16.mp4",
             "talk-final-section.mp4",
+            "talk-final-4x5-section.mp4",
+            "talk-v99-unknown-section.mp4",
+            "talk-v99-section-section.mp4",
+            "talk-v99-section-4x5.mp4",
+            "talk-v2-v90-4x5-section.mp4",
         ] {
             fs::write(out.join(other), []).unwrap();
         }
@@ -1246,8 +1271,21 @@ mod tests {
         assert!(
             ws.project_exports("talk")
                 .unwrap()
-                .contains(&(ExportName::Draft(6), out.join("talk-v6-section.mp4")))
+                .contains(&(ExportName::Section(6), out.join("talk-v6-section.mp4")))
         );
+        for (i, shape) in ["9x16", "16x9", "4x5", "1x1"].iter().enumerate() {
+            let n = i + 7;
+            fs::write(out.join(format!("talk-v{n}-{shape}-section.mp4")), []).unwrap();
+            assert_eq!(
+                ws.next_draft_path("talk").unwrap(),
+                out.join(format!("talk-v{}.mp4", n + 1))
+            );
+        }
+        assert_eq!(
+            ws.next_draft_path("talk-v2").unwrap(),
+            out.join("talk-v2-v91.mp4")
+        );
+        assert_eq!(ws.project_exports("talk").unwrap().len(), 10);
         fs::write(out.join(format!("talk-v{}.mp4", u64::MAX)), []).unwrap();
         assert!(ws.next_draft_path("talk").is_err());
     }

@@ -33,13 +33,35 @@ impl Video {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Versions,
+    Sections,
+    Finals,
+}
+
 #[derive(Default)]
 struct Files {
     numbered: Vec<Video>,
+    sections: Vec<Video>,
     finals: Vec<Video>,
 }
 
 impl Files {
+    fn rows(&self, group: Group) -> &[Video] {
+        match group {
+            Group::Versions => &self.numbered,
+            Group::Sections => &self.sections,
+            Group::Finals => &self.finals,
+        }
+    }
+
+    fn first_group(&self) -> Option<Group> {
+        [Group::Versions, Group::Sections, Group::Finals]
+            .into_iter()
+            .find(|&group| !self.rows(group).is_empty())
+    }
+
     fn read(ws: &Workspace, slug: &str) -> Result<Self> {
         let mut files = Self::default();
         for (version, path) in ws.project_exports(slug)? {
@@ -51,6 +73,7 @@ impl Files {
             };
             let rows = match version {
                 ExportName::Draft(_) => &mut files.numbered,
+                ExportName::Section(_) => &mut files.sections,
                 ExportName::Final => &mut files.finals,
             };
             rows.push(Video {
@@ -60,6 +83,7 @@ impl Files {
             });
         }
         files.numbered.reverse();
+        files.sections.reverse();
         Ok(files)
     }
 }
@@ -128,7 +152,7 @@ pub(super) struct History {
     job: Job<Files>,
     inspection: Inspection,
     timeline: Option<(u64, f64)>,
-    finals: bool,
+    group: Group,
     selected: usize,
     copied: bool,
     problem: Option<String>,
@@ -148,7 +172,7 @@ impl History {
             job,
             inspection: Inspection::default(),
             timeline: None,
-            finals: false,
+            group: Group::Versions,
             selected: 0,
             copied: false,
             problem: None,
@@ -159,10 +183,7 @@ impl History {
         match &self.job.result {
             None => false,
             Some(Err(_)) => true,
-            Some(Ok(files)) => {
-                (files.numbered.is_empty() && files.finals.is_empty())
-                    || self.inspection.result().is_some()
-            }
+            Some(Ok(files)) => files.first_group().is_none() || self.inspection.result().is_some(),
         }
     }
 
@@ -178,8 +199,11 @@ impl History {
         let mut reset = self.job.result.is_none();
         if reset {
             self.job.poll();
-            if let Some(Ok(files)) = &self.job.result {
-                self.finals = files.numbered.is_empty();
+            if let Some(Ok(files)) = &self.job.result
+                && files.rows(self.group).is_empty()
+                && let Some(group) = files.first_group()
+            {
+                self.group = group;
             }
         }
         let mut refresh = false;
@@ -203,41 +227,43 @@ impl History {
                 Some(Err(error)) => {
                     ui.colored_label(theme::BAD, error);
                 }
-                Some(Ok(files)) if files.numbered.is_empty() && files.finals.is_empty() => {
+                Some(Ok(files)) if files.first_group().is_none() => {
                     ui.label("No exports found for this project in outbox.");
                     ui.weak("If you chose another name or folder, look where you saved the video.");
                 }
                 Some(Ok(files)) => {
                     ui.horizontal_wrapped(|ui| {
-                        for (finals, label, count) in [
-                            (false, "Versions", files.numbered.len()),
-                            (true, "Finals", files.finals.len()),
+                        for (group, label) in [
+                            (Group::Versions, "Versions"),
+                            (Group::Sections, "Sections"),
+                            (Group::Finals, "Finals"),
                         ] {
+                            let count = files.rows(group).len();
                             if ui
                                 .add_enabled(
                                     count > 0,
                                     egui::Button::selectable(
-                                        self.finals == finals,
+                                        self.group == group,
                                         format!("{label} ({count})"),
                                     ),
                                 )
                                 .clicked()
                             {
-                                self.finals = finals;
+                                self.group = group;
                                 self.selected = 0;
                                 reset = true;
                             }
                         }
                     });
-                    let rows = if self.finals {
-                        &files.finals
-                    } else {
-                        &files.numbered
-                    };
-                    ui.small(if self.finals {
-                        "These files have “final” in the name. Check them before sharing."
-                    } else {
-                        "Highest version first. Use ↑ and ↓ to choose a file."
+                    let rows = files.rows(self.group);
+                    ui.small(match self.group {
+                        Group::Versions => "Highest version first. Use ↑ and ↓ to choose a file.",
+                        Group::Sections => {
+                            "These are section tests, not full videos. Highest version first."
+                        }
+                        Group::Finals => {
+                            "These files have “final” in the name. Check them before sharing."
+                        }
                     });
                     let previous = self.selected;
                     ui.input_mut(|input| {
@@ -308,7 +334,8 @@ impl History {
                         };
                         ui.strong(fine_clock(info.duration));
                         ui.label(format!("{} × {}  ·  {audio}", info.width, info.height));
-                        if let Some((_, timeline)) = self.timeline
+                        if self.group != Group::Sections
+                            && let Some((_, timeline)) = self.timeline
                             && let Some(change) =
                                 length_difference(info.duration, info.fps, timeline)
                         {
@@ -374,6 +401,7 @@ impl History {
         });
         if refresh {
             let mut next = Self::new(ws, doc.dir());
+            next.group = self.group;
             // A scan can finish before the old probe. Never display its result or
             // start another one until it is done.
             if self
@@ -558,6 +586,9 @@ mod tests {
         for n in 1..=256 {
             fs::write(video(n), b"x").unwrap();
         }
+        let section = ws.outbox().join("episode-v258-1x1-section.mp4");
+        fs::write(&section, b"test").unwrap();
+        fs::write(ws.outbox().join("episode-v257-section.mp4"), b"test").unwrap();
         let final_path = ws.outbox().join("episode-final.mp4");
         fs::write(&final_path, b"final").unwrap();
         click(&mut history, "Refresh");
@@ -594,6 +625,11 @@ mod tests {
             frame(&mut history, vec![event(true), event(false)]);
             assert_eq!(copy(&mut history), Some(video(expected)));
         }
+        click(&mut history, "Sections (2)");
+        assert_eq!(copy(&mut history), Some(section.clone()));
+        click(&mut history, "Refresh");
+        settle(&mut history);
+        assert_eq!(copy(&mut history), Some(section));
         click(&mut history, "Finals (1)");
         assert_eq!(copy(&mut history), Some(final_path.clone()));
         fs::write(&final_path, b"changed").unwrap();

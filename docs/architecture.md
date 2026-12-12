@@ -229,8 +229,8 @@ pub struct ExportReport { pub path: PathBuf, pub duration: f64, pub width: u32, 
 /// Renders the project to an MP4 (H.264 + AAC). Returning false from `progress` cancels.
 /// Refuses an `out` that is any project asset (same canonical path or file identity). Encodes to a
 /// temp sibling and renames onto `out` only after success; failure or cancel removes only the temp.
-/// `for_canvas` permits replacement. Studio, recipe drafts and automatic CLI/MCP drafts set
-/// `replace_existing` to false. A concurrent writer cannot replace a file that won the name.
+/// `for_canvas` permits replacement. Studio, recipe drafts, automatic CLI/MCP drafts and
+/// every CLI/MCP range set `replace_existing` to false, including a race at publication.
 pub fn export(project: &Project, project_dir: &Path, out: &Path, opts: &RenderOptions,
               progress: &mut dyn FnMut(&Progress) -> bool) -> Result<ExportReport>;
 /// One fully composited frame (video, color, graphics, captions) at timeline time `t`.
@@ -1395,7 +1395,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   file. Back or Escape restores the preview time. `VEECUT_STUDIO_DIALOG=section`
   captures the picker without exporting.
   Previous exports scans `Workspace::project_exports` on a worker at open and Refresh.
-  It shows numbered videos highest first and named finals separately. Only visible rows
+  Versions and Sections have separate lists, highest number first, alongside Finals.
+  Refresh keeps the selected group if possible. Known sections do not trigger a warning
+  for being shorter than the edit. Only visible rows
   are laid out. File actions recheck that the selection is a regular file with unchanged
   size and modification time. Browsing never completes the guide or changes QA results.
   Escape or Back to export restores the form and updates only an untouched automatic
@@ -1809,7 +1811,7 @@ veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] 
                                       defaults to talking-head-short (talking-head-long for horizontal style);
                                       reports projects, matching project_slugs, drafts, summary and review;
                                       --no-render gives a preview command per timeline instead of a video
-veecut status                         kind, length, tracks, items, style sources, drafts, finals, open notes, missing media
+veecut status                         kind, length, tracks, items, style sources, drafts, sections, finals, open notes, missing media
                                       are marked MISSING (`missing` ids in --json)
 veecut add FILE... [--role source|broll|music|sfx|voice|image|logo]
                                       bring files into the project as assets; prints ids for add_clip
@@ -1831,10 +1833,13 @@ veecut undo / veecut redo
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       draft to outbox/<slug>-v<n>.mp4, final to outbox/<slug>-final.mp4
                                       optional shape suffix before .mp4: -9x16, -16x9, -4x5 or -1x1;
-                                      shapes and Studio's -v<n>-section.mp4 tests count toward the next number.
-                                      Status matches these exact MP4 names
-                                      for this slug, in numeric order. Custom paths are not tracked by prefix.
-                                      --out and --final still permit replacement after a successful encode.
+                                      --range defaults to -v<n>[-shape]-section.mp4, even with --final.
+                                      All shapes and sections count toward the next number. Status matches
+                                      exact MP4 names for this slug in numeric order within each group.
+                                      Range requests never replace files. An explicit section path must be
+                                      new and cannot use a reserved full-video MP4 name in outbox/.
+                                      Without --range, --out and --final still permit replacement.
+                                      Render JSON range is {from, to} in seconds or null for full renders.
 veecut frame [--at T] [--width W] [--out FILE]    composited PNG plus caption placement; defaults T=0, W=540
 veecut frames [--every S] [--out FILE]            contact sheet; default interval max(length/12, 0.5) seconds
                                       check PNGs default to project .cache; inbox/outbox destinations are refused,
@@ -1920,8 +1925,9 @@ Image slot values can be project asset IDs or paths; new file paths must resolve
 workspace for MCP. Relative paths are from the project folder.
 Dry runs return `triggers` (each with `on`, `template` and `firings` in seconds) and `ops` (count).
 `edit` takes `skill`. `no_render: true` saves projects without exporting files. Use an
-entry from `project_slugs` as the `project` of later calls. `status` separates `drafts`
-(numbered exports) from `finals` (files named `-final`). Names do not imply QA or approval.
+entry from `project_slugs` as the `project` of later calls. `status` separates `drafts`,
+`sections` (numbered range tests) and `finals` (files named `-final`). Names do not imply
+QA or approval. Earlier unlabelled ranges cannot be distinguished from full drafts by name.
 `project` accepts the same selectors as CLI `-p`; `frame` and `frames`
 also return the PNG as an image. `transcript_search` takes `phrase`; `cut_phrase` adds
 optional 1-based `occurrence`.
@@ -1933,7 +1939,8 @@ sources footage for lines without `--broll` material from the licence-tracked pr
 image; `fetch_footage` takes `item` and `role`; `sources` takes `flag`, `reason` and `credits` and has
 no approve field, because approving is the user's decision; `cutout` takes `at`, `dur`, `outline`,
 `mega` and `world`; `verify_words` takes `file` (a path or a name in `outbox/`) and returns the words
-report only (`qa --words` on the command line adds the standard check).
+report only (`qa --words` on the command line adds the standard check). Both refuse
+named section tests before transcription, since the expected words cover the full edit.
 CLI and MCP share these defaults; explicit frame-sheet intervals are clamped to at least
 0.1 seconds. MCP rejects unknown fields and reports missing required arguments.
 Redo uses its own tool; `undo` rejects a `redo` argument.

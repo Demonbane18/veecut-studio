@@ -443,13 +443,19 @@ impl Studio {
                 );
                 match dialog.as_str() {
                     "exports" => studio.open_export_history(),
-                    "export" => {
+                    "export" | "section" => {
                         studio.open_export();
                         if let Ok(aspect) = std::env::var("VEECUT_STUDIO_EXPORT_ASPECT") {
                             let size = Canvas::from_aspect(&aspect).context(
                                 "VEECUT_STUDIO_EXPORT_ASPECT must be 9:16, 16:9, 4:5 or 1:1",
                             )?;
                             studio.export.preset = Some([size.width, size.height]);
+                        }
+                        if dialog == "section" {
+                            anyhow::ensure!(
+                                studio.open_section(),
+                                "Testing a section needs at least two frames"
+                            );
                         }
                     }
                     "mix" => {
@@ -483,7 +489,7 @@ impl Studio {
                         studio.note_action(notes::Action::Compare(note.id));
                     }
                     _ => anyhow::bail!(
-                        "VEECUT_STUDIO_DIALOG must be export, exports, review, failed, mix or compare"
+                        "VEECUT_STUDIO_DIALOG must be export, section, exports, review, failed, mix or compare"
                     ),
                 }
             }
@@ -526,6 +532,7 @@ impl Studio {
         self.export.resume_tab = None;
         self.export.open = false;
         self.export.history = None;
+        self.export.close_section();
         self.notices.clear_status();
         self.selection.clear();
         self.selected_file = None;
@@ -945,6 +952,7 @@ impl Studio {
         self.poll_export();
         // The guide's last step stays done when Export starts over.
         if let Some(Ok(path)) = &self.export.result
+            && self.export.test_range.is_none()
             && self
                 .document
                 .as_ref()

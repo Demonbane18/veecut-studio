@@ -1385,6 +1385,15 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   The preview starts at the playhead and scrubs independently. Only one frame is requested
   at a time; the output dimensions, frame time and document revision identify the result.
   `VEECUT_STUDIO_DIALOG=export` waits for it; `VEECUT_STUDIO_EXPORT_ASPECT` selects a preset.
+  Test a section starts around the scrubbed frame, at five seconds or half the frames
+  in a shorter edit. First and last frames are inclusive. I and O mark the preview frame
+  unless typing, and the strip shows the selected span and current frame. The picker rejects a changed
+  project revision, inverted marks and a whole-edit range. Export section converts those
+  marks to the renderer's half-open time interval on a private snapshot with the form's
+  shape, quality and rights checks. It uses a new `outbox/<slug>-v<n>-section.mp4`.
+  Its receipt says section only; it does not finish the Guide or change its last full
+  file. Back or Escape restores the preview time. `VEECUT_STUDIO_DIALOG=section`
+  captures the picker without exporting.
   Previous exports scans `Workspace::project_exports` on a worker at open and Refresh.
   It shows numbered videos highest first and named finals separately. Only visible rows
   are laid out. File actions recheck that the selection is a regular file with unchanged
@@ -1812,7 +1821,8 @@ veecut undo / veecut redo
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       draft to outbox/<slug>-v<n>.mp4, final to outbox/<slug>-final.mp4
                                       optional shape suffix before .mp4: -9x16, -16x9, -4x5 or -1x1;
-                                      all shapes count toward the next number. Status matches these exact MP4 names
+                                      shapes and Studio's -v<n>-section.mp4 tests count toward the next number.
+                                      Status matches these exact MP4 names
                                       for this slug, in numeric order. Custom paths are not tracked by prefix.
                                       --out and --final still permit replacement after a successful encode.
 veecut frame [--at T] [--width W] [--out FILE]    composited PNG plus caption placement; defaults T=0, W=540

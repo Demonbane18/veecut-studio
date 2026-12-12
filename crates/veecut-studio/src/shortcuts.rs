@@ -486,7 +486,9 @@ impl Studio {
                     } else if self.shortcuts_open {
                         self.shortcuts_open = false;
                     } else if self.export.open {
-                        self.export.open = false;
+                        if !self.export.close_section() {
+                            self.export.open = false;
+                        }
                     } else if self.close_error.is_some() {
                         self.close_error = None;
                     } else if self.note_draft.drag.take().is_some() {

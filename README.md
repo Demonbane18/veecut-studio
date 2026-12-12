@@ -310,6 +310,7 @@ With a project open:
   sample recording in `inbox/` that needs no speech model and no network to edit.
 - Turn on **Safe area** (G) to see where to keep text clear of the edges. The guide never appears in the video.
 - In **Export**, choose Shorts, YouTube, Feed or Square. Drag below the preview to check other moments without moving the timeline. **At playhead** returns to your edit position. **Match project** restores the original dimensions, including custom sizes. Only the exported copy changes.
+- **Test a section…** starts with five seconds around the export preview, or half the edit for short videos. Scrub to a frame and choose **Start here** (I) or **End here** (O). Both frames are included. **Export section** writes a separate `-section.mp4` to `outbox/` at the selected shape and quality. It leaves your full video name alone and doesn't finish the Guide.
 - **Review notes** shows the first cut’s open questions. **Check agent edits** shows failed or interrupted requests that may have left changes. **Back to export** or Esc restores your file name, folder, quality, shape and preview time. Reviewing a request never runs it again.
 - Export checks the finished file (size, length, loudness, black frames) and keeps the result
   with Open video and Show in folder until the next export.
@@ -372,6 +373,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_TAB=mixes` | Show Saved mixes. `VEECUT_STUDIO_QUERY` filters mixes or, with `styles`, all installed styles. |
 | `VEECUT_STUDIO_TAB=styles` and `VEECUT_STUDIO_PART=captions` | Compare one part across installed styles. Accepts any section name and an optional `VEECUT_STUDIO_QUERY`. |
 | `VEECUT_STUDIO_DIALOG=export` | Show the export preview. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
+| `VEECUT_STUDIO_DIALOG=section` | Show the test section around `VEECUT_STUDIO_AT` without writing a video. |
 | `VEECUT_STUDIO_DIALOG=exports` | Show this project's earlier videos without opening a player. |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Show the safe area in the viewer and export preview. |
 | `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |

@@ -300,9 +300,7 @@ With a project open:
   renames a project.
 - Automatic hooks use complete short sentences. If none fits, Auto-edit omits the hook
   and asks for a line in review.
-- Auto-edit decisions stay under **Needs review** in the inspector until dismissed. Play this part jumps to a note that names a timeline time. They
-  What the recipe did is listed above them under **What VeeCut did to your recording**, and
-  at the top of the Guide tab.
+- **Needs review** in the Inspector lists Auto-edit decisions until you dismiss them. **Play this part** jumps to a time in the edit. If the note only refers to the original recording or has no time, choose **Play from start**. The Inspector and Guide also show **What VeeCut did to your recording**.
 - The Guide tab walks a first edit in six steps, from adding a recording to the exported
   file, and the status bar names the current step. "Hide the guide" turns it off
   (`[studio] guide = false` in `~/.veecut/config.toml`). With no footage of your own, press
@@ -310,6 +308,7 @@ With a project open:
   sample recording in `inbox/` that needs no speech model and no network to edit.
 - Turn on **Safe area** (G) to see where to keep text clear of the edges. The guide never appears in the video.
 - In **Export**, choose Shorts, YouTube, Feed or Square. Drag below the preview to check other moments without moving the timeline. **At playhead** returns to your edit position. **Match project** restores the original dimensions, including custom sizes. Only the exported copy changes.
+- **Review notes** shows the first cut’s open questions. **Check agent edits** shows failed or interrupted requests that may have left changes. **Back to export** or Esc restores your file name, folder, quality, shape and preview time. Reviewing a request never runs it again.
 - Export checks the finished file (size, length, loudness, black frames) and keeps the result
   with Open video and Show in folder until the next export.
 - Media > Generate connects your Higgsfield account through its official CLI. Install it using
@@ -364,6 +363,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_SELECT=<item id>` | Selects that item first, so the inspector shows it |
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there before the first screenshot |
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest note with saved before and after edits |
+| `VEECUT_STUDIO_DIALOG=review\|failed` | Show the draft or agent review panel reached from Export |
 | `VEECUT_STUDIO_DIALOG=export` | Show the export preview. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Show the safe area in the viewer and export preview. |
 | `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |

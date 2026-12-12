@@ -92,17 +92,24 @@ enum MediaTab {
     Rights,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Review {
+    Draft,
+    Agent,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum RightTab {
     Guide,
     Inspector,
     Agent,
+    Review(Review),
 }
 
 impl RightTab {
     fn prompt_id(self) -> egui::Id {
         egui::Id::new(match self {
-            Self::Guide | Self::Inspector => AGENT_PROMPT_ID,
+            Self::Guide | Self::Inspector | Self::Review(_) => AGENT_PROMPT_ID,
             Self::Agent => NOTE_PROMPT_ID,
         })
     }
@@ -428,6 +435,14 @@ impl Studio {
                             studio.export.preset = Some([size.width, size.height]);
                         }
                     }
+                    "review" | "failed" => {
+                        studio.open_export();
+                        studio.review_export(if dialog == "review" {
+                            Review::Draft
+                        } else {
+                            Review::Agent
+                        });
+                    }
                     "compare" => {
                         let note = studio
                             .notes
@@ -439,7 +454,9 @@ impl Studio {
                         studio.right_tab = RightTab::Agent;
                         studio.note_action(notes::Action::Compare(note.id));
                     }
-                    _ => anyhow::bail!("VEECUT_STUDIO_DIALOG must be export or compare"),
+                    _ => anyhow::bail!(
+                        "VEECUT_STUDIO_DIALOG must be export, review, failed or compare"
+                    ),
                 }
             }
             if let Ok(message) = std::env::var("VEECUT_STUDIO_ERROR") {
@@ -477,6 +494,10 @@ impl Studio {
         let locked = document::locked(loaded.access);
         self.services.project_opened(&self.workspace, &path);
         self.playback.stop();
+        self.guide = guide::Guide::new(self.guide.on);
+        self.export.resume_tab = None;
+        self.export.open = false;
+        self.notices.clear_status();
         self.selection.clear();
         self.selected_file = None;
         self.file_filter = library::FileFilter::default();
@@ -773,7 +794,10 @@ impl Studio {
                     if generation == self.playback.generation() =>
                 {
                     self.playhead = at;
-                    self.guide.watched = true;
+                    // A short speech audition ends too, but it isn't the end of the draft.
+                    self.guide.watched |= self.document.as_ref().is_some_and(|doc| {
+                        at >= doc.preview_project(self.style_trial.as_ref()).duration()
+                    });
                     self.invalidate_preview();
                 }
                 playback::Event::Error(generation, error)
@@ -863,6 +887,10 @@ impl Studio {
         self.poll_export();
         // The guide's last step stays done when Export starts over.
         if let Some(Ok(path)) = &self.export.result
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| self.export.belongs_to(doc))
             && self.guide.exported.as_ref() != Some(path)
         {
             self.guide.exported = Some(path.clone());

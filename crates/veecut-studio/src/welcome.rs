@@ -1738,10 +1738,8 @@ impl Studio {
         match report.projects.as_slice() {
             [] => {}
             [dir] => match self.open_project(dir.clone()) {
-                // The guide leads with watching; its next step brings up what to review.
-                Ok(()) if self.guide.on => {
-                    self.post_status(StatusKind::Success, "Draft ready. Press Play to watch it.");
-                }
+                // The live guide already names the next step, including during playback.
+                Ok(()) if self.guide.on => {}
                 Ok(()) if report.review.is_empty() => {
                     self.post_status(StatusKind::Success, "Draft ready.");
                 }

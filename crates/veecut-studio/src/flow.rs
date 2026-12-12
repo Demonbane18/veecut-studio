@@ -26,6 +26,7 @@ enum Step {
     /// The sample clip is being made and checked.
     Sample,
     AutoEdit,
+    Starting,
     Watching,
     PreviewPart,
     ExportForm,
@@ -42,6 +43,7 @@ impl Step {
         match self {
             Self::Sample => ("10-ready.png", "the sample clip", 120),
             Self::AutoEdit => ("11-draft.png", "Auto-edit", 300),
+            Self::Starting => ("11b-started.png", "the first moment of playback", 90),
             Self::Watching => ("12-playing.png", "playback", 120),
             Self::PreviewPart => ("12b-captions.png", "the caption preview", 30),
             Self::ExportForm => ("13-export.png", "the Export dialog", 30),
@@ -176,6 +178,7 @@ impl Studio {
                 );
                 true
             }
+            Step::Starting => self.playback.playing && self.playhead >= 0.15,
             Step::Watching => self.playhead >= 3.5 && self.services.styles_ready(),
             Step::PreviewPart => {
                 let doc = self
@@ -227,9 +230,10 @@ impl Studio {
                 flow.go(Step::AutoEdit);
             }
             Step::AutoEdit => {
-                self.toggle_play(ctx);
-                flow.go(Step::Watching);
+                self.guide_act(guide::Act::Play, ctx);
+                flow.go(Step::Starting);
             }
+            Step::Starting => flow.go(Step::Watching),
             Step::Watching => {
                 self.toggle_play(ctx);
                 ensure!(

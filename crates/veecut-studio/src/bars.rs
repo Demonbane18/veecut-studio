@@ -45,6 +45,10 @@ pub(super) struct Notices {
 }
 
 impl Notices {
+    pub(super) fn clear_status(&mut self) {
+        self.status = None;
+    }
+
     fn error(&mut self, message: String) {
         if !self.errors.contains(&message) {
             self.errors.push_back(message);
@@ -311,6 +315,11 @@ impl Studio {
                         show_export = status.shows_export
                             && self.document.is_some()
                             && ui.button("Show").clicked();
+                    } else if self.document.is_some()
+                        && self.export.resume_tab.is_some()
+                        && (self.expanded_preview || !matches!(self.right_tab, RightTab::Review(_)))
+                    {
+                        show_export = ui.link("Back to export").clicked();
                     } else if let Some(line) = self.guide_line() {
                         // Idle, the status bar names the current step, or "Show guide" once hidden.
                         let label = if text_width(ui, &line) + 162.0 > ui.available_width() {

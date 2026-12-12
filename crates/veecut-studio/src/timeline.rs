@@ -1130,7 +1130,7 @@ fn can_split_at(item: &Item, at: f64) -> bool {
 }
 
 /// Paired asterisks are accent marks. An unmatched asterisk stays literal.
-fn strip_emphasis(text: &str) -> String {
+pub(crate) fn strip_emphasis(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(open) = rest.find('*') {

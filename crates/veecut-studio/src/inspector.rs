@@ -170,28 +170,31 @@ pub(crate) fn pending_reviews(project: &Project) -> impl Iterator<Item = (usize,
     })
 }
 
-fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
+pub(crate) fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
     let mut pending = pending_reviews(project).peekable();
     if pending.peek().is_none() {
         return;
     }
     ui.heading("Needs review");
-    ui.weak("Source times use the original footage. Timeline times use this edit.");
+    let duration = project.duration();
     for (index, marker) in pending {
         ui.push_id(("auto_review", index), |ui| {
             ui.group(|ui| {
                 let note = marker.note.trim_start_matches(AUTO_REVIEW_PREFIX);
-                ui.label(note);
-                ui.horizontal(|ui| {
-                    let at = review_play_at(note);
-                    if ui
-                        .add_enabled(at.is_some(), egui::Button::new("Play this part"))
-                        .on_disabled_hover_text("This note has no place on this edit.")
-                        .clicked()
-                    {
-                        if let Some(at) = at {
-                            request_play(ui.ctx(), at);
-                        }
+                if note.contains('*') {
+                    ui.label(crate::timeline::strip_emphasis(note));
+                } else {
+                    ui.label(note);
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let at = review_play_at(note).filter(|&at| at < duration);
+                    let label = if at.is_some() {
+                        "Play this part"
+                    } else {
+                        "Play from start"
+                    };
+                    if duration > 0.0 && ui.button(label).clicked() {
+                        request_play(ui.ctx(), at.unwrap_or(0.0));
                     }
                     if ui.button("Dismiss").clicked() {
                         ops.push(set(&format!("/markers/{index}/done"), json!(true)));
@@ -200,6 +203,7 @@ fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
             });
         });
     }
+    ui.weak("Source times use the original footage. Timeline times use this edit.");
     ui.add_space(8.0);
     ui.separator();
 }

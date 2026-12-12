@@ -495,6 +495,8 @@ impl Studio {
                         });
                     } else if self.expanded_preview && !typing {
                         self.expanded_preview = false;
+                    } else if matches!(self.right_tab, RightTab::Review(_)) && !typing {
+                        self.leave_review();
                     } else if composer || self.focus_before_prompt.is_some() {
                         ctx.memory_mut(|memory| {
                             if let Some(id) = focused {

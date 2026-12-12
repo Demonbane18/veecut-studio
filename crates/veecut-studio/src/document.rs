@@ -462,12 +462,12 @@ mod tests {
             undo: Vec::new(),
             redo: Vec::new(),
         };
-        let ops = look_ops(
+        let ops = look::ops_for(
             &ws,
             &doc.project,
             &dir,
             &skill,
-            &look::ApplyInput::default(),
+            &look::load(&skill).unwrap(),
         )
         .unwrap();
         assert!(doc.apply(&ops).unwrap());
@@ -539,11 +539,10 @@ mod tests {
         let audition = |doc: &Document, name: &str| {
             StyleTrial::new(
                 &ws,
-                &doc.project,
-                &dir,
-                doc.revision,
+                doc.style_shot(0, 0.0),
                 name,
                 &skills.join(name),
+                std::sync::Arc::new(look::load(&skills.join(name)).unwrap()),
                 Some("music"),
             )
             .unwrap()
@@ -626,8 +625,17 @@ mod tests {
             ..Default::default()
         };
         let skill = veecut_engine::skills::new_skill(&ws, "wide", "test look", Some(pack)).unwrap();
-        let mut trial =
-            Some(StyleTrial::new(&ws, &doc.project, &dir, 0, "Wide", &skill, None).unwrap());
+        let mut trial = Some(
+            StyleTrial::new(
+                &ws,
+                doc.style_shot(0, 0.0),
+                "Wide",
+                &skill,
+                std::sync::Arc::new(look::load(&skill).unwrap()),
+                None,
+            )
+            .unwrap(),
+        );
         assert_eq!(
             doc.preview_project(trial.as_ref()).canvas.aspect_name(),
             "16:9"

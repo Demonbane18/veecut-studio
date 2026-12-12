@@ -96,6 +96,7 @@ pub(crate) fn style_summary(project: &Project) -> Option<String> {
     base.map(|name| format!("Style: {}", style_title(name)))
 }
 
+#[derive(PartialEq)]
 pub(super) struct StyleCard {
     title: String,
     search: String,
@@ -339,6 +340,7 @@ fn section_menu(ui: &mut egui::Ui, sections: &[&'static str]) -> Option<PartPick
 /// The whole thumbnail applies; a dragged part opens a reversible preview.
 pub(crate) struct StyleDrop {
     pub name: String,
+    pub pack: Arc<LookPack>,
     pub title: String,
     pub dir: PathBuf,
     pub revision: ProjectRevision,
@@ -368,35 +370,66 @@ pub(crate) struct StyleTrial {
     pub revision: u64,
     pub project: Project,
     pub changes: Vec<Op>,
+    pub skill: PathBuf,
+    pub pack: Arc<LookPack>,
+    source: Option<veecut_engine::project::StyleSource>,
 }
 
 impl StyleTrial {
     pub fn new(
         ws: &Workspace,
-        project: &Project,
-        dir: &Path,
-        revision: u64,
+        shot: StyleShot<'_>,
         title: &str,
         skill: &Path,
+        pack: Arc<LookPack>,
         only: Option<&str>,
     ) -> anyhow::Result<Self> {
+        let StyleShot {
+            project,
+            dir,
+            revision,
+            ..
+        } = shot;
         let (title, changes) = match only {
             Some(part) => (
                 format!("{title}: {}", section_label(part)),
-                look::section_plan(ws, project, dir, skill, part)?,
+                look::section_ops_for(ws, project, dir, skill, &pack, part)?,
             ),
             None => (
                 title.to_owned(),
-                look::ops_for(ws, project, dir, skill, &look::load(skill)?)?,
+                look::ops_for(ws, project, dir, skill, &pack)?,
             ),
         };
         let mut scratch = project.clone();
         ops::apply_all(&mut scratch, &changes)?;
+        // Prefer a newly recorded part over a previous application of the same name.
+        // The planner already hashed the pack, including any fonts, sounds and pictures.
+        let source = scratch
+            .style_parts
+            .iter()
+            .filter(|(part, source)| {
+                only.is_none_or(|s| s == part.as_str())
+                    && skill.file_name().is_some_and(|n| n == source.name())
+                    && source.digest.is_some()
+            })
+            .max_by_key(|(part, source)| project.style_parts.get(*part) != Some(*source))
+            .map(|(_, source)| source.clone());
         Ok(Self {
             title,
-            revision,
+            revision: revision.1,
             project: scratch,
             changes,
+            skill: skill.to_owned(),
+            pack,
+            source,
+        })
+    }
+
+    /// Verify referenced files at commit, not during repaint or playback.
+    pub fn files_match(&self, ws: &Workspace) -> bool {
+        self.source.as_ref().is_none_or(|source| {
+            skills::applied_source(ws, &self.skill)
+                .is_ok_and(|current| current.as_ref() == Some(source))
         })
     }
 }
@@ -1031,6 +1064,7 @@ impl Services {
                                 ui.ctx(),
                                 StyleDrop {
                                     name: skill.name.clone(),
+                                    pack: Arc::clone(card.pack.as_ref().expect("only available styles drag")),
                                     title: card.title.clone(),
                                     dir: skill.dir.clone(),
                                     revision: shot.revision,
@@ -1230,6 +1264,62 @@ impl Services {
             });
         }
         install
+    }
+
+    /// Keep the same handle for an unchanged definition, even across an unrelated install.
+    pub(super) fn replace_cards(
+        &mut self,
+        mut cards: std::collections::HashMap<String, StyleCard>,
+    ) {
+        for (name, card) in &mut cards {
+            if let Some(previous) = self.style_cards.get(name)
+                && previous.pack == card.pack
+            {
+                card.pack.clone_from(&previous.pack);
+            }
+        }
+        if let Some(dialog) = &self.style_dialog {
+            let name = &dialog.style.0;
+            if cards.get(name).and_then(|c| c.pack.as_ref())
+                != self.style_cards.get(name).and_then(|c| c.pack.as_ref())
+            {
+                self.style_dialog = None;
+                self.notice = Some((
+                    "The style changed. Open its inputs again before applying.".into(),
+                    true,
+                ));
+            }
+        }
+        self.style_cards = cards;
+    }
+
+    pub(crate) fn same_card(&self, dir: &Path, shown: &Arc<LookPack>) -> bool {
+        dir.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|name| self.style_cards.get(name))
+            .and_then(|card| card.pack.as_ref())
+            .is_some_and(|pack| Arc::ptr_eq(pack, shown))
+    }
+
+    pub(crate) fn stale_style(&mut self) {
+        self.refresh_due = true;
+        self.notice = Some(("The style changed or was removed. Nothing was applied. Try it again after the library refreshes.".into(), true));
+    }
+
+    /// A CLI edit can land between frames, even before the agent reports completion.
+    /// Plan from the checked definition instead of reopening the path after this comparison.
+    pub(crate) fn checked_style(&mut self, dir: &Path) -> Option<Arc<LookPack>> {
+        if let Some(name) = dir.file_name().and_then(|n| n.to_str())
+            && let Some(card) = self.style_cards.get(name)
+            && let Some(pack) = &card.pack
+            && dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+            && dir.join("SKILL.md").is_file()
+            && look::load(dir).is_ok_and(|current| current == **pack)
+        {
+            return Some(Arc::clone(pack));
+        }
+        self.stale_style();
+        None
     }
 
     pub(crate) fn configure_style(
@@ -1724,7 +1814,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
         let frame = |s: &mut Services, events| {
-            s.poll(&ctx);
+            s.poll(&ctx, &ws);
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -1780,7 +1870,7 @@ mod tests {
         assert!(!services.style_dialog_open());
         while !services.styles_ready() {
             assert!(start.elapsed() < Duration::from_secs(20));
-            services.poll(&ctx);
+            services.poll(&ctx, &ws);
             thread::yield_now();
         }
         for root in ws.skill_dirs() {

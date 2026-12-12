@@ -121,6 +121,8 @@ impl Studio {
                         self.apply(inspector::take_draft(&ctx));
                         if let Err(error) = self.reload_external(false) {
                             self.notice(format!("Could not check the current edit: {error:#}"));
+                        } else if !self.services.same_card(&style.dir, &style.pack) {
+                            self.services.stale_style();
                         } else if self
                             .document
                             .as_ref()
@@ -456,6 +458,91 @@ mod tests {
 
     #[test]
     #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
+    fn replaced_style_cannot_commit_a_stale_card_or_audition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let (dir, mut source) = ws
+            .create_project("Trial", VideoKind::Vlog, Canvas::vertical())
+            .unwrap();
+        let path = dir.join(PROJECT_FILE);
+        let before = std::fs::read(&path).unwrap();
+        ops::apply(
+            &mut source,
+            &Op::Set {
+                path: "/captions/size".into(),
+                value: json!(0.08),
+            },
+        )
+        .unwrap();
+        let skill = veecut_engine::skills::new_skill(
+            &ws,
+            "test-style",
+            "Test",
+            Some(look::capture(&source)),
+        )
+        .unwrap();
+        let mut studio = Studio::new(StudioOptions {
+            workspace: ws.root.clone(),
+            project: Some(path.clone()),
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        let settle = |studio: &mut Studio| {
+            let start = Instant::now();
+            loop {
+                studio.poll(&ctx);
+                if studio.services.styles_ready() {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                thread::yield_now();
+            }
+        };
+        settle(&mut studio);
+        studio.try_style("Test", &skill, Some("captions"));
+        assert_eq!(
+            studio.style_trial.as_ref().unwrap().project.captions.size,
+            0.08
+        );
+        std::fs::write(skill.join("SKILL.md"), "The pack was edited").unwrap();
+        studio.finish_style_trial(true);
+        assert!(studio.style_trial.is_none() && studio.document.as_ref().unwrap().undo.is_empty());
+        settle(&mut studio);
+        studio.try_style("Test", &skill, None);
+        let old = studio.services.checked_style(&skill).unwrap();
+        std::fs::write(
+            skill.join(look::LOOK_FILE),
+            "schema = 2\n[captions]\nsize = 0.12\n",
+        )
+        .unwrap();
+        studio.apply_look("test-style", &skill, &look::ApplyInput::default());
+        assert!(studio.document.as_ref().unwrap().undo.is_empty());
+        settle(&mut studio);
+        assert!(!studio.services.same_card(&skill, &old));
+        assert!(studio.style_trial.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        studio.try_style("Test", &skill, Some("captions"));
+        studio
+            .services
+            .skill_job(&ws, crate::services::SkillJob::Refresh);
+        settle(&mut studio);
+        studio.finish_style_trial(true);
+        let doc = studio.document.as_ref().unwrap();
+        assert_eq!(doc.project.captions.size, 0.12);
+        assert_eq!(doc.undo.len(), 1);
+        studio.undo(false);
+        studio.try_style("Test", &skill, Some("captions"));
+        let (other, _) = ws
+            .create_project("Different", VideoKind::Vlog, Canvas::square())
+            .unwrap();
+        studio.open_project(other).unwrap();
+        assert!(studio.style_trial.is_none());
+        studio.finish_style_trial(true);
+        assert!(studio.document.as_ref().unwrap().undo.is_empty());
+    }
+
+    #[test]
+    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
     fn browse_saved_mixes_by_keyboard_and_refresh_without_touching_the_project() {
         use egui::{Event, Key, Modifiers};
         let tmp = tempfile::tempdir().unwrap();
@@ -488,7 +575,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let frame = |s: &mut Studio, events| {
-            s.services.poll(&ctx);
+            s.services.poll(&ctx, &s.workspace);
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -510,7 +597,7 @@ mod tests {
             let start = Instant::now();
             while !s.services.styles_ready() {
                 assert!(start.elapsed() < Duration::from_secs(15));
-                s.services.poll(&ctx);
+                s.services.poll(&ctx, &s.workspace);
                 thread::yield_now();
             }
         };
@@ -632,7 +719,7 @@ mod tests {
                 start.elapsed() < Duration::from_secs(10),
                 "styles not loaded"
             );
-            studio.services.poll(&ctx);
+            studio.services.poll(&ctx, &studio.workspace);
             thread::yield_now();
         }
         let button = |pos, pressed| Event::PointerButton {

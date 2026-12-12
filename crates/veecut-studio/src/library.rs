@@ -209,11 +209,13 @@ impl Studio {
                                         self.try_style(&title, &dir, only)
                                     }
                                     Some(StyleAction::Section(name, dir, section)) => {
-                                        let planned = veecut_engine::look::section_plan(
+                                        let Some(pack) = self.services.checked_style(&dir) else { return };
+                                        let planned = veecut_engine::look::section_ops_for(
                                             &self.workspace,
                                             &doc.project,
                                             doc.dir(),
                                             &dir,
+                                            &pack,
                                             section,
                                         );
                                         match planned {

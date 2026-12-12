@@ -1493,6 +1493,8 @@ pub fn plan_report(ws: &Workspace, project: &Project, project_dir: &Path, skill_
 pub fn apply(ws: &Workspace, project: &mut Project, project_dir: &Path, skill_dir: &Path, input: &ApplyInput) -> Result<usize>;
 /// Plans one declared section without changing Project.style; the caller applies the ops once.
 pub fn section_plan(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, section: &str) -> Result<Vec<Op>>;
+/// Plan from the definition Studio has already checked against its visible card.
+pub fn section_ops_for(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, pack: &LookPack, section: &str) -> Result<Vec<Op>>;
 /// The project's static look settings as a new schema 2 pack.
 pub fn capture(project: &Project) -> LookPack;
 // MixCapture::new(ws, project, project_dir) reads available parts; select(&[String]) returns a scoped pack.
@@ -1590,8 +1592,15 @@ visible cards. Info names the affected parts. Refresh installed reloads local st
 stale thumbnails without downloading anything. `VEECUT_STUDIO_TAB=mixes` and `styles` accept
 `VEECUT_STUDIO_QUERY`. Use only… lists the pack's declared sections. Clicking a section
 name applies it in one undo step. Its Try button or dragging the name to the picture
-runs `section_plan` on the current edit and previews the ops on a scratch copy.
-The drag carries the project epoch and revision. A changed edit cancels the drop.
+runs the section planner on the current edit and previews the ops on a scratch copy.
+The drag carries the project epoch, revision and displayed style definition. A changed edit
+or definition cancels the drop. Studio compares the disk definition with the card at use
+time and plans from the checked pack. When an audition has a recorded source digest,
+Apply verifies the installed files too. A local rescan keeps unchanged preview and picker
+definitions, drops replaced ones and invalidates cached thumbnails. Success, failure and
+cancellation of a Studio agent run request a local rescan; requests during an active skill
+job coalesce into one further scan. The optional catalog download is separate from the
+local list and cannot overwrite it.
 Manage skills is a centred modal, the same name as the Styles button and the
 first-run welcome button. Skills without a look sit under a closed For agents header. An added
 skill shows its folder name, not a `path:` string. `VEECUT_STUDIO_SKILLS=1` opens that modal for
@@ -1624,6 +1633,7 @@ pub enum Origin { BuiltIn, Catalog(String /* repo */), Added(String /* source */
 pub struct InstalledSkill { pub name: String, pub description: String, pub dir: PathBuf, pub origin: Origin,
                             pub has_look: bool, pub notes: Vec<String> }
 pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>>;   // folders in .agents/skills with a SKILL.md
+pub fn applied_source(ws: &Workspace, dir: &Path) -> Result<Option<StyleSource>>; // identity of a registered style folder
 /// SKILL.md plus the given look or a commented schema 2 template, written to both roots.
 /// Refuses existing, unsafe or built-in names.
 pub fn new_skill(ws: &Workspace, name: &str, description: &str, look: Option<LookPack>) -> Result<PathBuf>;

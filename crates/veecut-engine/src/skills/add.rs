@@ -1027,10 +1027,7 @@ pub fn new_skill(
 
 /// Record only installed packs. In-memory packs and directories passed by library
 /// callers are not a registry, and can contain the project or unrelated files.
-pub(crate) fn applied_source(
-    ws: &Workspace,
-    dir: &Path,
-) -> Result<Option<crate::project::StyleSource>> {
+pub fn applied_source(ws: &Workspace, dir: &Path) -> Result<Option<crate::project::StyleSource>> {
     if dir.parent() != Some(std::path::absolute(&ws.skill_dirs()[0])?.as_path()) {
         return Ok(None);
     }

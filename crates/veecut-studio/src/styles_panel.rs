@@ -166,41 +166,84 @@ impl StyleCard {
 
 pub(crate) enum StyleAction {
     Apply(String, PathBuf),
-    Try(String, PathBuf),
+    Try(String, PathBuf, Option<&'static str>),
     /// Take only one section declared by the style.
     Section(String, PathBuf, &'static str),
 }
 
-fn section_menu(ui: &mut egui::Ui, sections: &[&'static str]) -> Option<&'static str> {
+fn section_label(section: &str) -> &str {
+    match section {
+        "canvas" => "Canvas",
+        "look" => "Colour look",
+        "captions" => "Captions",
+        "text" => "Text styles",
+        "clips" => "Clip look",
+        "transitions" => "Transitions",
+        "overlays" => "Overlays",
+        "music" => "Music",
+        "sfx" => "Sound effects",
+        _ => section,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum PartPick {
+    Apply(&'static str),
+    Try(&'static str),
+    Drag(&'static str),
+}
+
+fn section_menu(ui: &mut egui::Ui, sections: &[&'static str]) -> Option<PartPick> {
     let mut selected = None;
     ui.menu_button("Use only…", |ui| {
-        for &section in sections {
-            let label = match section {
-                "canvas" => "Canvas",
-                "look" => "Colour look",
-                "captions" => "Captions",
-                "text" => "Text styles",
-                "clips" => "Clip look",
-                "transitions" => "Transitions",
-                "overlays" => "Overlays",
-                "music" => "Music",
-                "sfx" => "Sound effects",
-                _ => section,
-            };
-            if ui.button(label).clicked() {
-                selected = Some(section);
-                ui.close();
-            }
+        ui.small("Click a name to apply. Drag it onto the picture to try.");
+        ui.separator();
+        egui::Grid::new("style_parts")
+            .num_columns(2)
+            .show(ui, |ui| {
+                for &section in sections {
+                    let label = section_label(section);
+                    let part = ui
+                        .add(egui::Button::new(label).sense(egui::Sense::click_and_drag()))
+                        .on_hover_cursor(egui::CursorIcon::Grab);
+                    if part.drag_started() {
+                        selected = Some(PartPick::Drag(section));
+                    } else if part.clicked() {
+                        selected = Some(PartPick::Apply(section));
+                    }
+                    if ui
+                        .button("Try")
+                        .on_hover_text(format!("Preview {label} only"))
+                        .clicked()
+                    {
+                        selected = Some(PartPick::Try(section));
+                    }
+                    ui.end_row();
+                }
+            });
+        if selected.is_some() {
+            ui.close();
         }
     });
     selected
 }
 
-/// What a style card carries while it is dragged; dropping it on the picture applies it.
+/// The whole thumbnail applies; a dragged part opens a reversible preview.
 pub(crate) struct StyleDrop {
     pub name: String,
     pub title: String,
     pub dir: PathBuf,
+    pub revision: ProjectRevision,
+    pub section: Option<&'static str>,
+}
+
+impl StyleDrop {
+    pub fn hint(&self) -> String {
+        match self.section {
+            Some(s) => format!("Drop to try {}: {}", self.title, section_label(s)),
+            None => format!("Drop to apply {}", self.title),
+        }
+    }
 }
 
 pub(crate) type ProjectRevision = (u64, u64);
@@ -225,36 +268,34 @@ impl StyleTrial {
         project: &Project,
         dir: &Path,
         revision: u64,
-        style: &str,
+        title: &str,
         skill: &Path,
+        only: Option<&str>,
     ) -> anyhow::Result<Self> {
-        let pack = look::load(skill)?;
-        let (project, changes) = scratch_style(ws, project, dir, skill, &pack)?;
-        let title = pack
-            .pack
-            .and_then(|manifest| manifest.name)
-            .unwrap_or_else(|| style_title(style));
+        let (title, changes) = match only {
+            Some(part) => (
+                format!("{title}: {}", section_label(part)),
+                look::section_plan(ws, project, dir, skill, part)?,
+            ),
+            None => (
+                title.to_owned(),
+                look::ops_for(ws, project, dir, skill, &look::load(skill)?)?,
+            ),
+        };
+        let scratch = scratch_style(project, &changes)?;
         Ok(Self {
             title,
             revision,
-            project,
+            project: scratch,
             changes,
         })
     }
 }
 
-fn scratch_style(
-    ws: &Workspace,
-    project: &Project,
-    dir: &Path,
-    skill: &Path,
-    pack: &LookPack,
-) -> anyhow::Result<(Project, Vec<Op>)> {
-    let changes =
-        look::ops_for_with_input(ws, project, dir, skill, pack, &look::ApplyInput::default())?;
+fn scratch_style(project: &Project, changes: &[Op]) -> anyhow::Result<Project> {
     let mut scratch = project.clone();
-    ops::apply_all(&mut scratch, &changes)?;
-    Ok((scratch, changes))
+    ops::apply_all(&mut scratch, changes)?;
+    Ok(scratch)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -304,7 +345,8 @@ impl PreviewSource {
                 pack,
                 at,
             } => {
-                let (scratch, _) = scratch_style(ws, &project, &dir, &skill, &pack).ok()?;
+                let changes = look::ops_for(ws, &project, &dir, &skill, &pack).ok()?;
+                let scratch = scratch_style(&project, &changes).ok()?;
                 let canvas = &scratch.canvas;
                 let scale = 320.0 / f64::from(canvas.width.max(canvas.height));
                 let side = |n| (f64::from(n) * scale).round().max(1.0) as u32;
@@ -710,15 +752,25 @@ impl Services {
                             },
                         );
                         ui.painter().rect_filled(area, 4.0, crate::theme::BG_APP);
-                        if can_apply {
-                            picture
-                                .on_hover_cursor(egui::CursorIcon::Grab)
-                                .on_hover_text("Drag onto the picture to apply this style.")
-                                .dnd_set_drag_payload(StyleDrop {
+                        let start_drag = |ui: &egui::Ui, section| {
+                            egui::DragAndDrop::set_payload(
+                                ui.ctx(),
+                                StyleDrop {
                                     name: skill.name.clone(),
                                     title: card.title.clone(),
                                     dir: skill.dir.clone(),
-                                });
+                                    revision: shot.revision,
+                                    section,
+                                },
+                            );
+                        };
+                        if can_apply {
+                            if picture.drag_started() {
+                                start_drag(ui, None);
+                            }
+                            picture
+                                .on_hover_cursor(egui::CursorIcon::Grab)
+                                .on_hover_text("Drag onto the picture to apply this style.");
                         }
                         let displayed = card.pack.as_ref().is_some_and(|pack| {
                             has_footage
@@ -775,8 +827,9 @@ impl Services {
                                         .clicked()
                                     {
                                         action = Some(StyleAction::Try(
-                                            skill.name.clone(),
+                                            card.title.clone(),
                                             skill.dir.clone(),
+                                            None,
                                         ));
                                     }
                                     let label = if *is_applied { "Reapply" } else { "Apply" };
@@ -792,13 +845,25 @@ impl Services {
                                     }
                                 });
                                 if !card.sections.is_empty()
-                                    && let Some(section) = section_menu(ui, &card.sections)
+                                    && let Some(pick) = section_menu(ui, &card.sections)
                                 {
-                                    action = Some(StyleAction::Section(
-                                        skill.name.clone(),
-                                        skill.dir.clone(),
-                                        section,
-                                    ));
+                                    match pick {
+                                        PartPick::Drag(part) => start_drag(ui, Some(part)),
+                                        PartPick::Try(part) => {
+                                            action = Some(StyleAction::Try(
+                                                card.title.clone(),
+                                                skill.dir.clone(),
+                                                Some(part),
+                                            ))
+                                        }
+                                        PartPick::Apply(part) => {
+                                            action = Some(StyleAction::Section(
+                                                skill.name.clone(),
+                                                skill.dir.clone(),
+                                                part,
+                                            ))
+                                        }
+                                    }
                                 }
                             });
                         });
@@ -1185,7 +1250,9 @@ mod tests {
         let (_, labels) = frame(&sections, Vec::new());
         let options: Vec<_> = labels
             .iter()
-            .filter(|(label, _)| label != "Use only…")
+            .filter(|(label, _)| {
+                label != "Use only…" && label != "Try" && !label.starts_with("Click a name")
+            })
             .map(|(label, _)| label.as_str())
             .collect();
         assert_eq!(options, ["Canvas", "Captions"]);
@@ -1200,8 +1267,42 @@ mod tests {
         );
         assert_eq!(
             frame(&sections, vec![button(caption, false)]).0,
-            Some("captions")
+            Some(PartPick::Apply("captions"))
         );
+
+        // The neighbouring preview action must not commit a style. Dragging the
+        // name must not also activate its single-click shortcut on release.
+        for drag in [false, true] {
+            frame(
+                &sections,
+                vec![egui::Event::PointerMoved(menu), button(menu, true)],
+            );
+            frame(&sections, vec![button(menu, false)]);
+            let (_, labels) = frame(&sections, Vec::new());
+            let (_, pos) = labels
+                .iter()
+                .rev()
+                .find(|(label, _)| label == if drag { "Captions" } else { "Try" })
+                .unwrap();
+            let pos = *pos;
+            frame(
+                &sections,
+                vec![egui::Event::PointerMoved(pos), button(pos, true)],
+            );
+            if drag {
+                let end = pos + egui::vec2(80.0, 0.0);
+                assert_eq!(
+                    frame(&sections, vec![egui::Event::PointerMoved(end)]).0,
+                    Some(PartPick::Drag("captions"))
+                );
+                assert_eq!(frame(&sections, vec![button(end, false)]).0, None);
+            } else {
+                assert_eq!(
+                    frame(&sections, vec![button(pos, false)]).0,
+                    Some(PartPick::Try("captions"))
+                );
+            }
+        }
 
         frame(
             &look::SECTION_NAMES,
@@ -1211,7 +1312,9 @@ mod tests {
         let (_, labels) = frame(&look::SECTION_NAMES, Vec::new());
         let options: Vec<_> = labels
             .iter()
-            .filter(|(label, _)| label != "Use only…")
+            .filter(|(label, _)| {
+                label != "Use only…" && label != "Try" && !label.starts_with("Click a name")
+            })
             .map(|(label, _)| label.as_str())
             .collect();
         assert_eq!(

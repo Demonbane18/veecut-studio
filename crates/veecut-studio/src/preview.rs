@@ -17,12 +17,16 @@ impl Studio {
             .show(ui, |ui| {
                 self.drops.picture = Some(ui.max_rect());
                 if let Some(trial) = &self.style_trial {
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("Trying {}", trial.title))
+                                .color(theme::ACCENT),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&trial.title);
                     let (apply, cancel) = ui
-                        .horizontal_wrapped(|ui| {
-                            ui.colored_label(
-                                theme::ACCENT,
-                                format!("Trying {}. Apply or Cancel.", trial.title),
-                            );
+                        .horizontal(|ui| {
                             let apply = ui.add(theme::primary("Apply")).clicked();
                             (apply, ui.button("Cancel").clicked())
                         })
@@ -87,8 +91,7 @@ impl Studio {
                         }
                     });
                 }
-                // A style card dragged from Styles applies when it is dropped on the picture,
-                // the same as its Apply button.
+                // A section previews in isolation. A full card still opens its inputs or applies.
                 if let Some(style) = egui::DragAndDrop::payload::<crate::services::StyleDrop>(&ctx)
                 {
                     let over = ui
@@ -104,14 +107,31 @@ impl Studio {
                     painter.text(
                         rect.center_top() + egui::vec2(0.0, 12.0),
                         egui::Align2::CENTER_TOP,
-                        format!("Drop to apply {}", style.title),
+                        style.hint(),
                         egui::FontId::proportional(14.0),
                         theme::ACCENT,
                     );
                     if over && ui.input(|i| i.pointer.any_released()) {
                         egui::DragAndDrop::take_payload::<crate::services::StyleDrop>(&ctx);
                         self.apply(inspector::take_draft(&ctx));
-                        self.configure_style(style.name.clone(), style.dir.clone());
+                        if let Err(error) = self.reload_external(false) {
+                            self.notice(format!("Could not check the current edit: {error:#}"));
+                        } else if self
+                            .document
+                            .as_ref()
+                            .is_some_and(|doc| style.revision == (self.epoch, doc.revision))
+                        {
+                            if let Some(part) = style.section {
+                                self.try_style(&style.title, &style.dir, Some(part));
+                            } else {
+                                self.configure_style(style.name.clone(), style.dir.clone());
+                            }
+                        } else {
+                            self.post_status(
+                                StatusKind::Warning,
+                                "The edit changed. Drag the style again.",
+                            );
+                        }
                     }
                 }
                 ui.horizontal(|ui| {
@@ -316,6 +336,108 @@ fn edited_time(text: &str, playhead: f64, fps: f64) -> Option<Option<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exercise egui's scoped popup, drag payload and actual picture drop zone together.
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT in a fresh workspace with built-in styles"]
+    fn dragging_a_caption_part_previews_without_saving_and_rejects_a_stale_drop() {
+        use egui::{Event, Pos2};
+        let path = PathBuf::from(std::env::var_os("VEECUT_PLAY_PROJECT").unwrap());
+        let original = std::fs::read(&path).unwrap();
+        let mut studio = Studio::new(StudioOptions {
+            workspace: path.ancestors().nth(3).unwrap().to_owned(),
+            project: Some(path.clone()),
+        })
+        .unwrap();
+        studio.tab = Tab::Styles;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let frame = |studio: &mut Studio, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(960.0, 520.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    studio.left_panel(ui);
+                    studio.preview(ui);
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let start = Instant::now();
+        while !studio.services.styles_ready() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "styles not loaded"
+            );
+            studio.services.poll(&ctx);
+            thread::yield_now();
+        }
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let target = egui::pos2(580.0, 190.0);
+        for stale in [false, true] {
+            let find = |studio: &mut Studio, label, below| {
+                frame(studio, vec![])
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label && t.pos.y > below => {
+                            Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {label}"))
+            };
+            let menu = find(&mut studio, "Use only…", 0.0);
+            frame(
+                &mut studio,
+                vec![Event::PointerMoved(menu), button(menu, true)],
+            );
+            frame(&mut studio, vec![button(menu, false)]);
+            frame(&mut studio, vec![]);
+            let part = find(&mut studio, "Captions", 40.0);
+            frame(
+                &mut studio,
+                vec![Event::PointerMoved(part), button(part, true)],
+            );
+            frame(&mut studio, vec![Event::PointerMoved(target)]);
+            assert_eq!(
+                egui::DragAndDrop::payload::<crate::services::StyleDrop>(&ctx)
+                    .unwrap()
+                    .section,
+                Some("captions")
+            );
+            if stale {
+                studio.apply(vec![Op::AddMarker {
+                    at: 1.0,
+                    note: "New edit".into(),
+                }]);
+            }
+            frame(&mut studio, vec![button(target, false)]);
+            let doc = studio.document.as_ref().unwrap();
+            if stale {
+                assert!(studio.style_trial.is_none());
+                assert_eq!(doc.undo.len(), 1);
+            } else {
+                let trial = studio.style_trial.as_ref().expect("preview after drop");
+                assert_ne!(trial.project.captions, doc.project.captions);
+                assert_eq!(trial.project.tracks, doc.project.tracks);
+                assert!(doc.undo.is_empty());
+                studio.finish_style_trial(false);
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+    }
 
     #[test]
     fn timecode_round_trip_and_invalid_fields() {

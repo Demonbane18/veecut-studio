@@ -486,6 +486,105 @@ mod tests {
     }
 
     #[test]
+    fn previewing_and_replacing_music_preserves_the_other_packs_captions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let (dir, mut project) = ws
+            .create_project("mix", VideoKind::TalkingHeadShort, Canvas::vertical())
+            .unwrap();
+        project.assets.push(Asset {
+            id: "pic".into(),
+            path: "pic.png".into(),
+            kind: AssetKind::Image,
+            role: AssetRole::Image,
+            duration: 5.0,
+            width: 64,
+            height: 64,
+            fps: 0.0,
+            has_audio: false,
+        });
+        project.main_mut().items.push(Item::new(
+            "manual",
+            0.0,
+            5.0,
+            ItemBody::Clip(Clip::new("pic", 0.0)),
+        ));
+        let skills = &ws.skill_dirs()[0];
+        let captions = look::section_plan(
+            &ws,
+            &project,
+            &dir,
+            &skills.join("veecut-editorial"),
+            "captions",
+        )
+        .unwrap();
+        ops::apply_all(&mut project, &captions).unwrap();
+        assert_eq!(project.captions.mode, CaptionMode::Reveal);
+        ws.save_project(&dir, &project).unwrap();
+        let mut doc = Document {
+            project: project.clone(),
+            path: dir.join(PROJECT_FILE),
+            modified: None,
+            base: [0; 32],
+            locked: None,
+            dirty: None,
+            revision: 0,
+            undo: vec![],
+            redo: vec![],
+        };
+        let audition = |doc: &Document, name: &str| {
+            StyleTrial::new(
+                &ws,
+                &doc.project,
+                &dir,
+                doc.revision,
+                name,
+                &skills.join(name),
+                Some("music"),
+            )
+            .unwrap()
+        };
+        let first = audition(&doc, "veecut-arcade");
+        let bed = |p: &Project| {
+            p.tracks
+                .iter()
+                .flat_map(|t| &t.items)
+                .filter(|i| i.id.starts_with("look-music-"))
+                .map(|i| i.clip().unwrap().asset.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bed(doc.preview_project(Some(&first))).len(), 1);
+        assert_eq!(Project::load(&doc.path).unwrap(), project);
+        doc.apply(&first.changes).unwrap();
+        assert_eq!(doc.project, first.project);
+        assert_eq!(doc.project.captions, project.captions);
+        assert_eq!(doc.project.style, project.style);
+
+        let alternate = skills.join("alternate");
+        std::fs::create_dir(&alternate).unwrap();
+        std::fs::write(
+            alternate.join("veecut.toml"),
+            "schema = 1\n[sound]\nmusic = \"kit:forest_night\"\nmusic_db = -18\n",
+        )
+        .unwrap();
+        let second = audition(&doc, "alternate");
+        doc.apply(&second.changes).unwrap();
+        assert_eq!(bed(&doc.project).len(), 1);
+        assert_ne!(bed(&doc.project), bed(&first.project));
+        assert_eq!(doc.project.captions, project.captions);
+        assert_eq!(
+            doc.preview_project(Some(&first)),
+            &second.project,
+            "stale preview must not win"
+        );
+        assert!(doc.undo(false));
+        ws.save_project(&dir, &doc.project).unwrap();
+        assert_eq!(Project::load(&doc.path).unwrap(), first.project);
+        assert!(doc.undo(false));
+        assert_eq!(doc.project, project);
+    }
+
+    #[test]
     fn trying_and_cancelling_a_style_leaves_project_json_untouched() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = Workspace {
@@ -512,7 +611,8 @@ mod tests {
             ..Default::default()
         };
         let skill = veecut_engine::skills::new_skill(&ws, "wide", "test look", Some(pack)).unwrap();
-        let mut trial = Some(StyleTrial::new(&ws, &doc.project, &dir, 0, "wide", &skill).unwrap());
+        let mut trial =
+            Some(StyleTrial::new(&ws, &doc.project, &dir, 0, "Wide", &skill, None).unwrap());
         assert_eq!(
             doc.preview_project(trial.as_ref()).canvas.aspect_name(),
             "16:9"

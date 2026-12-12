@@ -54,7 +54,7 @@ pub struct StudioOptions {
 ///
 /// `VEECUT_STUDIO_FLOW=<empty directory>` in a workspace without projects walks a first edit
 /// with the app's own code instead: the sample clip, Auto-edit, three seconds of silent
-/// playback, Export at the default quality with its check of the file, closing the dialog and
+/// playback, trying and applying Arcade captions, Export at the default quality, checking the file, closing the dialog and
 /// opening it again on the result. Each step saves a screenshot (`10-ready.png` to
 /// `16-found.png`), and `run` returns an error when a step fails.
 pub fn run(opts: StudioOptions) -> anyhow::Result<()> {

@@ -215,17 +215,12 @@ impl Studio {
             ui.set_width(400.0);
             ui.label(egui::RichText::new("Export video").text_style(theme::title()));
             if let Some(title) = &trying {
-                ui.label(format!(
-                    "You are trying the {title} style. Should the video have it?"
-                ));
+                ui.label(format!("You’re previewing {title}. Include it in the export?"));
                 ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add(theme::primary("Apply this style and export"))
-                        .clicked()
-                    {
+                    if ui.add(theme::primary("Apply and continue")).clicked() {
                         settle = Some(true);
                     }
-                    if ui.button("Export without this style").clicked() {
+                    if ui.button("Continue without it").clicked() {
                         settle = Some(false);
                     }
                     close = ui.button("Cancel").clicked();

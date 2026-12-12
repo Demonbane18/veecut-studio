@@ -32,6 +32,7 @@ struct Placed<'a> {
     start: f64,
     end: f64,
     span: usize,
+    source_word: usize,
     sentence: usize,
     single_sentence_word: bool,
     emphasis: bool,
@@ -241,8 +242,14 @@ fn page_ends(
 ) -> Vec<usize> {
     let on_screen = |start: f64| (start - lead).max(0.0);
     let n = words.len();
+    // Never show the next take's words on the previous take's page. A normal
+    // forward split can still carry a name or quantity across the cut.
+    let restart = |i: usize| {
+        let (a, b) = (&words[i - 1], &words[i]);
+        a.span != b.span && b.source_word <= a.source_word && a.end <= b.start
+    };
     let breakable: Vec<_> = (1..n)
-        .map(|i| phrase_break(words, i))
+        .map(|i| restart(i) || phrase_break(words, i))
         .chain([true])
         .collect();
     let preferred: Vec<_> = words
@@ -261,6 +268,9 @@ fn page_ends(
         let (mut chars, mut sentences, mut missed) = (0, 0, 0);
         for j in i..n {
             if j > i {
+                if restart(j) {
+                    break;
+                }
                 sentences += usize::from(words[j - 1].sentence != words[j].sentence);
                 missed += usize::from(preferred[j - 1]);
             }
@@ -301,43 +311,41 @@ fn page_ends(
 /// clip boundaries, without bisecting names or quantities or stranding words.
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
     let spans = spans(project, &transcript.asset);
+    if spans.is_empty() {
+        return Vec::new();
+    }
     let emphasis = analyze::emphasis(&transcript.words);
-    let mut placed: Vec<Placed> = Vec::new();
+    // Compute punctuation boundaries once in source order, even when the edit
+    // plays a sentence backwards in the clip list or uses part of it twice.
     let mut sentence = 0;
-    let mut sentence_start = 0;
-    let mut sentence_end = 0;
-    for (i, (w, &emphasis)) in transcript.words.iter().zip(&emphasis).enumerate() {
-        if i == sentence_end {
-            sentence += 1;
-            sentence_start = i;
-            sentence_end = transcript.words[i..]
-                .iter()
-                .position(|word| ends_sentence(word.text.trim()))
-                .map_or(transcript.words.len(), |last| i + last + 1);
-        }
-        let text = w.text.trim();
-        let mid = (w.start + w.end) / 2.0;
-        let Some((span, s)) = spans
-            .iter()
-            .enumerate()
-            .find(|(_, s)| mid >= s.src_in && mid < s.src_out)
-        else {
-            continue;
-        };
+    let sentences: Vec<_> = transcript
+        .words
+        .iter()
+        .map(|word| {
+            let id = sentence;
+            sentence += usize::from(ends_sentence(word.text.trim()));
+            id
+        })
+        .collect();
+    let mut placed = Vec::new();
+    transcript.visit_words(&spans, |span, i, start, end| {
+        let text = transcript.words[i].text.trim();
         if text.is_empty() {
-            continue;
+            return;
         }
-        let at = |t: f64| (s.start + (t - s.src_in) / s.speed).clamp(s.start, s.end);
+        let sentence = sentences[i];
         placed.push(Placed {
             text,
-            start: at(w.start),
-            end: at(w.end).max(at(w.start)),
+            start,
+            end,
             span,
+            source_word: i,
             sentence,
-            single_sentence_word: sentence_end - sentence_start == 1,
-            emphasis,
+            single_sentence_word: (i == 0 || sentences[i - 1] != sentence)
+                && sentences.get(i + 1) != Some(&sentence),
+            emphasis: emphasis[i],
         });
-    }
+    });
     placed.sort_by(|a, b| a.start.total_cmp(&b.start));
 
     if placed.is_empty() {
@@ -716,6 +724,67 @@ mod tests {
     }
 
     #[test]
+    fn replayed_caption_words_match_search_even_at_different_speeds() {
+        let mut p = project_with("a");
+        for (id, start, src, speed, duration) in [
+            ("late", 0.0, 8.0, 1.0, 2.0),
+            ("first", 2.0, 2.0, 1.0, 2.0),
+            ("fast", 4.0, 2.0, 2.0, 1.0),
+            ("slow", 5.0, 2.0, 0.5, 4.0),
+        ] {
+            let mut clip = Clip::new("a", src);
+            clip.speed = speed;
+            p.main_mut()
+                .items
+                .push(Item::new(id, start, duration, ItemBody::Clip(clip)));
+        }
+        let t = transcript(&[
+            ("cut", 0.0, 0.4),
+            ("Go", 2.12545, 2.4),
+            ("now.", 2.5, 3.38765),
+            ("Later.", 8.1, 8.7),
+        ]);
+        let found = t.find_phrase(&p, "go now").unwrap();
+        assert_eq!(found.len(), 3);
+        assert_eq!(apply(&mut p, &t).unwrap(), 4);
+        let caps = &p.tracks[p.track_of_kind(TrackKind::Captions).unwrap()].items;
+        assert_eq!(pages(caps), ["Later.", "Go now.", "Go now.", "Go now."]);
+        for (item, hit) in caps[1..].iter().zip(&found) {
+            let ItemBody::Caption(c) = &item.body else {
+                unreachable!()
+            };
+            let ms = |v: f64| (v * 1000.0).round() / 1000.0;
+            assert_eq!(ms(item.start + c.words[0].start), hit.timeline_start);
+            assert_eq!(ms(item.start + c.words[1].end), hit.timeline_end);
+        }
+        assert!(
+            (caps[2].start - 4.062725).abs() < 1e-9,
+            "do not round to ms before layout"
+        );
+        assert_eq!(to_srt(&p).matches("Go now.").count(), 3);
+        assert_eq!(to_vtt(&p).matches("Go now.").count(), 3);
+        p.validate().unwrap();
+    }
+
+    #[test]
+    fn one_word_replays_get_separate_pages_and_a_split_owns_the_midpoint_once() {
+        let mut p = project_with("a");
+        for (i, src) in [0.0, 1.0, 0.0, 1.0].into_iter().enumerate() {
+            p.main_mut().items.push(Item::new(
+                format!("clip-{i}"),
+                i as f64,
+                1.0,
+                ItemBody::Clip(Clip::new("a", src)),
+            ));
+        }
+        // Deliberately unordered. The midpoint of "Echo" is exactly at the split.
+        let t = transcript(&[("discard", 3.0, 3.2), ("Echo", 0.75, 1.25)]);
+        let items = build(&p, &t);
+        assert_eq!(pages(&items), ["Echo", "Echo"]);
+        assert_eq!((items[0].start, items[1].start), (1.0, 3.0));
+    }
+
+    #[test]
     fn narration_on_an_audio_track_is_captioned() {
         let mut p = project_with("a");
         let music = p.track_of_kind(TrackKind::Audio).unwrap();
@@ -737,6 +806,15 @@ mod tests {
         let items = build(&p, &t);
         assert_eq!(pages(&items), ["One two", "three four"]);
         assert!((items[1].start - 2.2).abs() < 1e-9);
+        p.tracks[music].items.push(Item::new(
+            "replay",
+            4.0,
+            2.0,
+            ItemBody::Clip(Clip::new("a", 0.0)),
+        ));
+        let items = build(&p, &t);
+        assert_eq!(pages(&items), ["One two", "three four", "One two"]);
+        assert!((items[2].start - 4.2).abs() < 1e-9);
     }
 
     #[test]

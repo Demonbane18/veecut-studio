@@ -258,6 +258,10 @@ ranges. If wording occurs more than once, choose the 1-based `--occurrence N`.
 Without a selection, an ambiguous cut refuses to change the project.
 Cuts use the transcript's word timings and can be undone with `veecut undo`.
 
+After you duplicate or reorder spoken clips, `veecut captions --rebuild -p SLUG` captions
+each playback at its new speed and time. It replaces the first caption track's pages,
+including manual wording changes. Use `veecut undo -p SLUG` to restore them.
+
 CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. The name
 alone (`-p my-edit` for `my-edit-2026-12-11`) works when only one project carries it. Omit the
 selector to use the most recently changed project. CLI `-p` works before or after the

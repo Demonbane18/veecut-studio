@@ -87,6 +87,8 @@ Deletes an item. Deleting a main-track clip also cuts its stretch of time from e
 
 Copies an item and places the copy right after it. On the main track, later items on every track move along.
 
+Duplicating a recording does not copy the caption track. `veecut captions --rebuild` captions every replay from the transcript. It replaces existing caption pages, so check for hand-edited words before rebuilding.
+
 ```json
 {"op":"duplicate","item":"clip-2"}
 ```

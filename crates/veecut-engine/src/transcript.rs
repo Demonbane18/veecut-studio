@@ -285,20 +285,13 @@ fn foreign_between(p: &Project, asset: &str, from: f64, to: f64) -> bool {
 }
 
 impl Transcript {
-    /// Words that play on the timeline, in timeline order. A word is kept when its midpoint plays
-    /// (the rule captions use); clip speed and repeated clips of the same footage are mapped, and
-    /// times are clamped to the clip so every kept word has a start and an end.
-    fn raw_placed(&self, project: &Project) -> Vec<Raw> {
-        let mut spans = captions::spans(project, &self.asset);
-        spans.sort_by(|a, b| a.start.total_cmp(&b.start));
-        let main = &project.main().items;
-        let has_other_footage = main
-            .iter()
-            .any(|i| i.clip().is_some_and(|c| c.asset == self.asset))
-            && main
-                .iter()
-                .any(|i| i.clip().is_none_or(|c| c.asset != self.asset));
-        let mut out: Vec<Raw> = Vec::new();
+    /// Visit every playback of a source word, without rounding times or copying text.
+    /// The callback receives the clip index, source word index and the clipped timeline interval.
+    pub(crate) fn visit_words(
+        &self,
+        spans: &[captions::Span],
+        mut visit: impl FnMut(usize, usize, f64, f64),
+    ) {
         // Long edits have thousands of clips. Seek into ordered transcripts, but keep
         // the original order and midpoint rule for overlapping, out-of-order timings.
         let mid = |w: &TranscriptWord| (w.start + w.end) / 2.0;
@@ -318,25 +311,44 @@ impl Transcript {
                 if !(mid >= s.src_in && mid < s.src_out) {
                     continue;
                 }
-                // Joined: the very next transcript word, with no other footage between clips.
-                let joined = match out.last() {
-                    None => false,
-                    Some(prev) if prev.index + 1 != index => false,
-                    Some(prev) if prev.span == si => true,
-                    Some(prev) => {
-                        !has_other_footage
-                            || !foreign_between(project, &self.asset, spans[prev.span].end, s.start)
-                    }
-                };
-                out.push(Raw {
-                    index,
-                    span: si,
-                    t_start: at(w.start),
-                    t_end: at(w.end).max(at(w.start)),
-                    joined,
-                });
+                let start = at(w.start);
+                visit(si, index, start, at(w.end).max(start));
             }
         }
+    }
+
+    fn raw_placed(&self, project: &Project) -> Vec<Raw> {
+        let mut spans = captions::spans(project, &self.asset);
+        spans.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let main = &project.main().items;
+        let has_other_footage = main
+            .iter()
+            .any(|i| i.clip().is_some_and(|c| c.asset == self.asset))
+            && main
+                .iter()
+                .any(|i| i.clip().is_none_or(|c| c.asset != self.asset));
+        let mut out: Vec<Raw> = Vec::new();
+        self.visit_words(&spans, |span, index, t_start, t_end| {
+            // Joined: the very next transcript word, with no other footage between clips.
+            let joined = out.last().is_some_and(|prev| {
+                prev.index + 1 == index
+                    && (prev.span == span
+                        || !has_other_footage
+                        || !foreign_between(
+                            project,
+                            &self.asset,
+                            spans[prev.span].end,
+                            spans[span].start,
+                        ))
+            });
+            out.push(Raw {
+                index,
+                span,
+                t_start,
+                t_end,
+                joined,
+            });
+        });
         out
     }
 

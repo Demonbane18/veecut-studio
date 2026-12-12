@@ -400,9 +400,11 @@ pub fn emphasis(words: &[TranscriptWord]) -> Vec<bool>;
 ### `captions`
 
 ```rust
-/// Caption pages for the transcript words kept by the timeline. Cuts, pauses and punctuation
-/// guide the phrase boundaries; names and quantities stay together, and pages hold for 0.6 s
-/// where the available timeline permits. Rendering omits trailing commas and periods in uppercase.
+/// Caption pages for every playback of a kept transcript word. Search and captions share the
+/// same midpoint rule, speed mapping and clip bounds. A replay starts a fresh page. Cuts,
+/// pauses and punctuation guide the phrase boundaries; names and quantities stay together,
+/// and pages hold for 0.6 s where the available timeline permits. Rendering omits trailing
+/// commas and periods in uppercase.
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item>;
 /// Replaces the items on the first captions track with `build`.
 pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize>;

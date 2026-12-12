@@ -387,7 +387,15 @@ impl Studio {
                 Ok(tab @ ("styles" | "skills" | "mixes")) => {
                     studio.tab = Tab::Styles;
                     let query = std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
-                    if tab == "mixes" || !query.is_empty() {
+                    if let Ok(part) = std::env::var("VEECUT_STUDIO_PART") {
+                        let section = look::SECTION_NAMES.into_iter().find(|&name| name == part)
+                            .context("VEECUT_STUDIO_PART must be a style section, such as captions or music")?;
+                        anyhow::ensure!(
+                            tab == "styles",
+                            "VEECUT_STUDIO_PART requires the styles tab"
+                        );
+                        studio.services.browse_part(Some(section), query);
+                    } else if tab == "mixes" || !query.is_empty() {
                         studio.services.set_style_search(query, tab == "mixes");
                     }
                 }

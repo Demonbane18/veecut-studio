@@ -1495,6 +1495,8 @@ pub fn apply(ws: &Workspace, project: &mut Project, project_dir: &Path, skill_di
 pub fn section_plan(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, section: &str) -> Result<Vec<Op>>;
 /// Plan from the definition Studio has already checked against its visible card.
 pub fn section_ops_for(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, pack: &LookPack, section: &str) -> Result<Vec<Op>>;
+/// Scratch project matching either the full card or just one declared part, without source hashing.
+pub fn thumbnail_project(ws: &Workspace, project: &Project, project_dir: &Path, skill_dir: &Path, pack: &LookPack, only: Option<&str>) -> Result<Project>;
 /// The project's static look settings as a new schema 2 pack.
 pub fn capture(project: &Project) -> LookPack;
 // MixCapture::new(ws, project, project_dir) reads available parts; select(&[String]) returns a scoped pack.
@@ -1590,7 +1592,15 @@ select a result, Enter previews it, Escape clears the query. Studio caches filte
 indices until the search, category, kind, base style or installed list changes and only lays out
 visible cards. Info names the affected parts. Refresh installed reloads local styles and discards
 stale thumbnails without downloading anything. `VEECUT_STUDIO_TAB=mixes` and `styles` accept
-`VEECUT_STUDIO_QUERY`. Use only… lists the pack's declared sections. Clicking a section
+`VEECUT_STUDIO_QUERY`. For `styles`, `VEECUT_STUDIO_PART` selects a declared section name.
+
+The Parts menu shows the last sources and browses a single part across all installed styles
+and mixes. Switching scope cancels the old audition, clears search and resets scroll. Closing
+the part returns to the previous category. Only matching cards appear, with the last source
+first. Enter, Try and thumbnail drops audition that section. Apply uses the same section
+planner as Use only… and makes one undo step. Music and sound-effect tiles show sound names
+rather than decoding identical frames. In the normal browser, Use only… lists the pack's
+declared sections. Clicking a section
 name applies it in one undo step. Its Try button or dragging the name to the picture
 runs the section planner on the current edit and previews the ops on a scratch copy.
 The drag carries the project epoch, revision and displayed style definition. A changed edit
@@ -1616,11 +1626,11 @@ picture thumbnails share the Styles worker and its 48-entry texture cache. File 
 the project epoch and asset path, so relinking and switching projects select new thumbnails.
 
 Visible installed styles use the same compositor as the main preview. One background worker
-draws thumbnails at 320 pixels on the long side, cached by style, project revision and playhead
+draws thumbnails at 320 pixels on the long side, cached by style, part, project revision and playhead
 rounded to half a second. Try plays the style on a scratch copy. Apply commits the planned
 ops as one undo step; Cancel leaves `project.json` unchanged. A card's preview is a drag source
-(`StyleDrop`); dropping it on the picture outlines the picture while it hovers and then runs the
-same path as Apply. Whole and section previews use the same Apply, Cancel and export
+(`StyleDrop`); the picture outlines on hover. Dropping a whole card runs the same path as
+Apply. Dropping a single part previews it. Whole and section previews use the same Apply, Cancel and export
 decision. Text presets are drag sources too: dropped on the timeline they add the
 preset's placeholder text (`timeline::preset_text`, also what a click adds) at the pointer's
 time, on the hovered text track or the default one.

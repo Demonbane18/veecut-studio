@@ -566,6 +566,9 @@ mod tests {
                 .unwrap();
             veecut_engine::skills::new_skill(&ws, name, "Seasonal", Some(pack)).unwrap();
         }
+        let mut full = look::capture(&project);
+        full.aspect = Some("1:1".into());
+        veecut_engine::skills::new_skill(&ws, "daylight", "Full style", Some(full)).unwrap();
         let mut studio = Studio::new(StudioOptions {
             workspace: ws.root.clone(),
             project: Some(path.clone()),
@@ -677,7 +680,59 @@ mod tests {
             0.13
         );
         assert!(studio.document.as_ref().unwrap().undo.is_empty());
-        assert_eq!(std::fs::read(path).unwrap(), before);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // Entering a part leaves Saved mixes without carrying a prior trial or its search.
+        click(&mut studio, "Parts");
+        frame(&mut studio, vec![]);
+        click(&mut studio, "Canvas");
+        assert!(studio.style_trial.is_none());
+        key(&mut studio, Key::F, Modifiers::COMMAND);
+        frame(&mut studio, vec![Event::Text("spring".into())]);
+        key(&mut studio, Key::Enter, Modifiers::NONE);
+        assert!(
+            studio.style_trial.is_none(),
+            "a captions-only mix has no canvas"
+        );
+        key(&mut studio, Key::Escape, Modifiers::NONE);
+        key(&mut studio, Key::F, Modifiers::COMMAND);
+        frame(&mut studio, vec![Event::Text("daylight".into())]);
+        key(&mut studio, Key::Enter, Modifiers::NONE);
+        let original = studio.document.as_ref().unwrap().project.clone();
+        let preview = &studio.style_trial.as_ref().unwrap().project;
+        assert_eq!(preview.canvas.aspect_name(), "1:1");
+        assert_eq!(preview.style, original.style);
+        assert_eq!(preview.captions, original.captions);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        studio.finish_style_trial(false);
+        click(&mut studio, "Apply");
+        let doc = studio.document.as_ref().unwrap();
+        assert_eq!(doc.project.canvas.aspect_name(), "1:1");
+        assert_eq!(doc.project.style_parts["canvas"].name(), "daylight");
+        assert_eq!(doc.project.style_parts.len(), 1);
+        assert_eq!(doc.project.captions, original.captions);
+        assert_eq!(doc.undo.len(), 1);
+        studio.undo(false);
+        assert_eq!(studio.document.as_ref().unwrap().project, original);
+        click(&mut studio, "Try");
+        assert_eq!(
+            studio
+                .style_trial
+                .as_ref()
+                .unwrap()
+                .project
+                .canvas
+                .aspect_name(),
+            "1:1"
+        );
+        click(&mut studio, "Canvas only ×");
+        assert!(studio.style_trial.is_none());
+        let out = frame(&mut studio, vec![]);
+        assert!(
+            out.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Saved mixes")
+            )
+        );
     }
 
     /// Exercise egui's scoped popup, drag payload and actual picture drop zone together.
@@ -729,7 +784,10 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
         let target = egui::pos2(580.0, 190.0);
-        for stale in [false, true] {
+        for (browser, stale) in [(false, false), (true, false), (false, true)] {
+            studio
+                .services
+                .browse_part(browser.then_some("captions"), String::new());
             let find = |studio: &mut Studio, label, below| {
                 frame(studio, vec![])
                     .iter()
@@ -741,14 +799,19 @@ mod tests {
                     })
                     .unwrap_or_else(|| panic!("missing {label}"))
             };
-            let menu = find(&mut studio, "Use only…", 0.0);
-            frame(
-                &mut studio,
-                vec![Event::PointerMoved(menu), button(menu, true)],
-            );
-            frame(&mut studio, vec![button(menu, false)]);
-            frame(&mut studio, vec![]);
-            let part = find(&mut studio, "Captions", 40.0);
+            let part = if browser {
+                // The thumbnail sits immediately to the left of the Try button.
+                find(&mut studio, "Try", 0.0) - egui::vec2(52.0, 0.0)
+            } else {
+                let menu = find(&mut studio, "Use only…", 0.0);
+                frame(
+                    &mut studio,
+                    vec![Event::PointerMoved(menu), button(menu, true)],
+                );
+                frame(&mut studio, vec![button(menu, false)]);
+                frame(&mut studio, vec![]);
+                find(&mut studio, "Captions", 40.0)
+            };
             frame(
                 &mut studio,
                 vec![Event::PointerMoved(part), button(part, true)],

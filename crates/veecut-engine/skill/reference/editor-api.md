@@ -285,7 +285,7 @@ Captions (`/captions/...`, one style for every caption page):
 | `/captions/stroke` | outline width as a fraction of the font size; 0 turns it off (default 0.12) |
 | `/captions/shadow` | `true` or `false` |
 | `/captions/boxed` | `true` puts every caption in one dark box with a thin light edge |
-| `/captions/ink_on_light` | `true` turns white captions into dark ink with a light halo on light pictures, instead of a dark box (documentary) |
+| `/captions/ink_on_light` | `true` turns white or off-white captions into dark ink on light pictures. Custom colours and mixed highlights keep their colours and get a contrast backdrop when needed. |
 | `/captions/uppercase` | `true` or `false` |
 | `/captions/font` | a family from `veecut fonts` |
 | `/captions/max_words` | most words on screen at once (default 3) |

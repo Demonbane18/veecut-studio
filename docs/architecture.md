@@ -132,7 +132,9 @@ a workspace cannot choose the Higgsfield executable, configuration home or spend
     under the overlay tracks so a cut-out of the speaker stands in front of it.
     `TextPreset::default_anim()` is what `add_text` uses when no animation is given: `none` for
     `shock`, `black_card` and `mega` (they cut on hard), `fade` for the rest.
-  - `CaptionMode::Reveal` and `CaptionStyle.ink_on_light`.
+  - `CaptionMode::Reveal` keeps future words transparent even when `ink_on_light`
+    switches white or near-white lettering to dark ink. Custom caption colours and
+    mixed-colour highlights keep the normal contrast guard instead of the light halo.
   - `Project.sources: BTreeMap<asset id, Source>`: provenance and licence of found files
     (`url`, `title`, `author`, `license`, `license_url`, `credit`, `provider`, `flag`,
     `flag_reason`, `approved`, `retrieved`). `Source::blocks_final()` = flagged and not approved.

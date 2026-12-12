@@ -1509,6 +1509,49 @@ fn mega_draws_only_behind_with_visibility_and_animation() {
 }
 
 #[test]
+fn light_footage_preserves_reveal_timing_and_guards_colored_captions() {
+    let mut g = Graphics::new();
+    let mut project = documentary_caption(Canvas::vertical());
+    let mut draw = |p: &Project, at, background| {
+        let mut picture = Pixmap::new(270, 480).unwrap();
+        picture.fill(background);
+        g.draw(p, at, &mut picture.as_mut());
+        picture
+    };
+    let white = tiny_skia::Color::WHITE;
+    project.captions.ink_on_light = true;
+    let ink_pixels = |image: Pixmap| image.data().chunks_exact(4).filter(|p| p[0] < 70).count();
+    let first = ink_pixels(draw(&project, 0.2, white));
+    let second = ink_pixels(draw(&project, 0.6, white));
+    let all = ink_pixels(draw(&project, 1.1, white));
+    assert!(
+        0 < first && first < second && second < all,
+        "{first}, {second}, {all}"
+    );
+
+    project.captions.color = Color::rgb(255, 224, 130);
+    for background in [white, tiny_skia::Color::BLACK] {
+        project.captions.ink_on_light = false;
+        let guarded = draw(&project, 1.1, background);
+        project.captions.ink_on_light = true;
+        let with_ink = draw(&project, 1.1, background);
+        assert_eq!(with_ink.data(), guarded.data());
+        assert!(
+            with_ink
+                .data()
+                .chunks_exact(4)
+                .any(|p| p[..3] == [255, 224, 130])
+        );
+    }
+    project.captions.mode = CaptionMode::Highlight;
+    project.captions.color = Color::WHITE;
+    project.captions.highlight = Color::YELLOW;
+    let highlighted = draw(&project, 0.6, white);
+    project.captions.ink_on_light = false;
+    assert_eq!(highlighted.data(), draw(&project, 0.6, white).data());
+}
+
+#[test]
 fn ink_switches_only_white_on_light_pictures() {
     let mut g = Graphics::new();
     let mut p = documentary_caption(Canvas::vertical());

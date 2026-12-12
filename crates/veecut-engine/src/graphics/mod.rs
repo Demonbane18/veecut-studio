@@ -13,7 +13,8 @@
 //! Documentary type sizes and six-frame keyword blur are from NextPhase Editor V1's published
 //! measurements. Reveal shapes the complete page, then hides future words without moving slots.
 //! `ink_on_light` changes white or near-white (every channel at least 224) unboxed copy to dark
-//! ink on sampled light pictures; other colours remain intact. Placement and caption reports use the same complete-page bounds.
+//! ink on sampled light pictures. Custom caption colours keep the usual contrast guard.
+//! Placement and caption reports use the same complete-page bounds.
 //! Run ignored `documentary_proof` for documentary PNGs and a warm draw benchmark.
 //! Run the ignored `visual_proof` test for PNG samples and a warm-frame draw benchmark.
 //! Captions share one slot chosen against the full face track; see `placement.rs` for collision
@@ -358,6 +359,10 @@ impl Graphics {
         if style.ink_on_light
             && !style.boxed
             && style.mode != CaptionMode::Subtitle
+            // The ink layer has a light halo and no scrim. Keep the normal layer for
+            // custom fills, including mixed highlights, for the entire caption page.
+            && raster::near_white(style.color)
+            && (style.mode != CaptionMode::Highlight || raster::near_white(style.highlight))
             && light_behind(
                 target,
                 Built {

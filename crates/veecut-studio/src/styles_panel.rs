@@ -257,7 +257,7 @@ fn scratch_style(
     Ok((scratch, changes))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct RenderStamp {
     revision: ProjectRevision,
     half_second: i64,
@@ -272,10 +272,10 @@ impl RenderStamp {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct PreviewKey {
-    style: String,
-    frame: Option<RenderStamp>,
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum PreviewKey<'a> {
+    Style(&'a str, Option<RenderStamp>),
+    File(u64, &'a Path),
 }
 
 enum PreviewSource {
@@ -287,6 +287,11 @@ enum PreviewSource {
         at: f64,
     },
     Catalog(&'static skills::StyleEntry),
+    File {
+        path: PathBuf,
+        at: f64,
+        width: u32,
+    },
 }
 
 impl PreviewSource {
@@ -314,12 +319,26 @@ impl PreviewSource {
                 Some(pixmap_image(&frame))
             }
             Self::Catalog(entry) => catalog_image(ws, entry),
+            Self::File { path, at, width } => {
+                let image = veecut_engine::media::frame_rgba(&path, at, width).ok()?;
+                // A replaced file may no longer match its recorded dimensions.
+                let image = if image.height() > 160 {
+                    let width = (image.width() * 160 / image.height()).max(1);
+                    image::imageops::thumbnail(&image, width, 160)
+                } else {
+                    image
+                };
+                Some(egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                ))
+            }
         }
     }
 }
 
-type PreviewJob = (PreviewKey, PreviewSource);
-type PreviewResult = (PreviewKey, Option<egui::ColorImage>);
+type PreviewJob = (egui::Id, PreviewSource);
+type PreviewResult = (egui::Id, Option<egui::ColorImage>);
 
 struct PreviewWorker {
     tx: mpsc::Sender<PreviewJob>,
@@ -350,26 +369,27 @@ impl PreviewWorker {
 }
 
 #[derive(Default)]
-pub(super) struct StylePreviews {
+pub(super) struct LibraryPreviews {
     worker: Option<PreviewWorker>,
-    cache: VecDeque<(PreviewKey, Option<egui::TextureHandle>)>,
+    cache: VecDeque<(egui::Id, Option<egui::TextureHandle>)>,
     project: Option<(ProjectRevision, Arc<Project>)>,
 }
 
-impl StylePreviews {
+impl LibraryPreviews {
     pub(super) fn ready(&self) -> bool {
         // The grid starts the next visible uncached preview as soon as this worker is idle.
         !self.worker.as_ref().is_some_and(|worker| worker.busy)
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
         let Some(worker) = &mut self.worker else {
             return;
         };
         if let Ok((key, image)) = worker.rx.try_recv() {
             worker.busy = false;
-            let image = image
-                .map(|image| ctx.load_texture(&key.style, image, egui::TextureOptions::LINEAR));
+            let image = image.map(|image| {
+                ctx.load_texture("library preview", image, egui::TextureOptions::LINEAR)
+            });
             // ponytail: recent thumbnails only; use an LRU if revisiting distant times is common.
             if self.cache.len() == 48 {
                 self.cache.pop_front();
@@ -383,18 +403,14 @@ impl StylePreviews {
         ui: &egui::Ui,
         area: egui::Rect,
         ws: &Workspace,
-        name: &str,
-        frame: Option<RenderStamp>,
+        key: PreviewKey<'_>,
         source: impl FnOnce(&mut Self) -> PreviewSource,
     ) -> bool {
         if ui.is_sizing_pass() || !ui.is_rect_visible(area) {
             return false;
         }
-        if let Some((_, image)) = self
-            .cache
-            .iter()
-            .find(|(key, _)| key.style == name && key.frame == frame)
-        {
+        let key = egui::Id::unique(key);
+        if let Some((_, image)) = self.cache.iter().find(|(cached, _)| *cached == key) {
             if let Some(image) = image {
                 paint_texture(ui, area, image);
                 return true;
@@ -408,10 +424,6 @@ impl StylePreviews {
         let worker = self
             .worker
             .get_or_insert_with(|| PreviewWorker::new(ws, ui.ctx()));
-        let key = PreviewKey {
-            style: name.into(),
-            frame,
-        };
         worker.busy = worker.tx.send((key, source)).is_ok();
         false
     }
@@ -558,6 +570,27 @@ fn paint_palette(ui: &egui::Ui, area: egui::Rect, colors: &[Color]) {
 }
 
 impl Services {
+    /// Share the visible-only preview worker and its texture budget with the Styles tab.
+    pub(crate) fn file_preview(
+        &mut self,
+        ui: &egui::Ui,
+        area: egui::Rect,
+        ws: &Workspace,
+        epoch: u64,
+        dir: &Path,
+        asset: &veecut_engine::project::Asset,
+    ) -> bool {
+        self.library_previews
+            .image(ui, area, ws, PreviewKey::File(epoch, &asset.path), |_| {
+                let ratio = f64::from(asset.width.max(1)) / f64::from(asset.height.max(1));
+                PreviewSource::File {
+                    path: dir.join(&asset.path),
+                    at: (asset.duration / 3.0).min(2.0),
+                    width: (144.0 * ratio.clamp(0.0, 1.0)).round() as u32,
+                }
+            })
+    }
+
     pub fn styles_tab(
         &mut self,
         ui: &mut egui::Ui,
@@ -566,7 +599,6 @@ impl Services {
     ) -> Option<StyleAction> {
         let project = shot.project;
         let has_footage = project.duration() > 0.0;
-        self.style_previews.poll(ui.ctx());
         let applied = project.style.as_ref().map(|style| style.name.as_str());
         let current = applied.map(|name| {
             self.style_cards
@@ -657,7 +689,7 @@ impl Services {
         let mut action = None;
         let stamp = RenderStamp::new(shot.revision, shot.at);
         let ready = !self.skills_busy;
-        let previews = &mut self.style_previews;
+        let previews = &mut self.library_previews;
         for (skill, card, is_applied) in &matches {
             egui::Frame::new()
                 .fill(BG_RAISED)
@@ -665,72 +697,103 @@ impl Services {
                 .corner_radius(CARD_RADIUS)
                 .inner_margin(egui::Margin::same(6))
                 .show(ui, |ui| {
-                    let width = ui.available_width();
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&card.title).strong()).truncate(),
-                        );
-                        if *is_applied {
-                            ui.colored_label(OK, "Applied");
-                        }
-                        if card.is_new(now) {
-                            ui.colored_label(ACCENT, "New");
-                        }
-                    });
-                    let can_apply = card.available() && ready;
-                    let (area, picture) = ui.allocate_exact_size(
-                        egui::vec2(width, 200.0),
-                        if can_apply {
-                            egui::Sense::drag()
-                        } else {
-                            egui::Sense::hover()
-                        },
-                    );
-                    if can_apply {
-                        picture
-                            .on_hover_cursor(egui::CursorIcon::Grab)
-                            .on_hover_text("Drag onto the picture to apply this style.")
-                            .dnd_set_drag_payload(StyleDrop {
-                                name: skill.name.clone(),
-                                title: card.title.clone(),
-                                dir: skill.dir.clone(),
-                            });
-                    }
-                    let displayed = card.pack.as_ref().is_some_and(|pack| {
-                        has_footage
-                            && previews.image(ui, area, ws, &skill.name, Some(stamp), |previews| {
-                                PreviewSource::Live {
-                                    project: previews.project(&shot),
-                                    dir: shot.dir.to_path_buf(),
-                                    skill: skill.dir.clone(),
-                                    pack: Arc::clone(pack),
-                                    at: shot.at,
-                                }
-                            })
-                    });
-                    if !displayed {
-                        paint_palette(ui, area, &card.colors);
-                    }
-                    ui.label(egui::RichText::new(&card.facts).small())
-                        .on_hover_text(&card.facts);
-                    if card.available() {
-                        ui.horizontal(|ui| {
-                            let label = if *is_applied { "Reapply" } else { "Apply" };
-                            let apply = if *is_applied {
-                                primary(label)
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_top(|ui| {
+                        let can_apply = card.available() && ready;
+                        let width = (ui.available_width() - 154.0).clamp(56.0, 112.0);
+                        let (area, picture) = ui.allocate_exact_size(
+                            egui::vec2(width, 108.0),
+                            if can_apply {
+                                egui::Sense::drag()
                             } else {
-                                egui::Button::new(label)
-                            };
-                            if ui.add_enabled(ready, apply).clicked() {
-                                action =
-                                    Some(StyleAction::Apply(skill.name.clone(), skill.dir.clone()));
+                                egui::Sense::hover()
+                            },
+                        );
+                        ui.painter().rect_filled(area, 4.0, crate::theme::BG_APP);
+                        if can_apply {
+                            picture
+                                .on_hover_cursor(egui::CursorIcon::Grab)
+                                .on_hover_text("Drag onto the picture to apply this style.")
+                                .dnd_set_drag_payload(StyleDrop {
+                                    name: skill.name.clone(),
+                                    title: card.title.clone(),
+                                    dir: skill.dir.clone(),
+                                });
+                        }
+                        let displayed = card.pack.as_ref().is_some_and(|pack| {
+                            has_footage
+                                && previews.image(
+                                    ui,
+                                    area,
+                                    ws,
+                                    PreviewKey::Style(&skill.name, Some(stamp)),
+                                    |previews| PreviewSource::Live {
+                                        project: previews.project(&shot),
+                                        dir: shot.dir.to_path_buf(),
+                                        skill: skill.dir.clone(),
+                                        pack: Arc::clone(pack),
+                                        at: shot.at,
+                                    },
+                                )
+                        });
+                        if !displayed {
+                            paint_palette(ui, area, &card.colors);
+                        }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.horizontal(|ui| {
+                                let badge = if *is_applied {
+                                    Some(("Applied", OK))
+                                } else if card.is_new(now) {
+                                    Some(("New", ACCENT))
+                                } else {
+                                    None
+                                };
+                                if let Some((text, color)) = badge {
+                                    ui.label(egui::RichText::new(text).small().color(color));
+                                }
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&card.title).strong())
+                                        .truncate(),
+                                )
+                                .on_hover_text(&card.title);
+                            });
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&card.facts).small().weak())
+                                    .truncate(),
+                            )
+                            .on_hover_text(&card.facts);
+                            if !card.available() {
+                                card.show_unavailable(ui);
+                                return;
                             }
-                            if ui.add_enabled(ready, egui::Button::new("Try")).clicked() {
-                                action =
-                                    Some(StyleAction::Try(skill.name.clone(), skill.dir.clone()));
-                            }
-                            ui.add_enabled_ui(ready && !card.sections.is_empty(), |ui| {
-                                if let Some(section) = section_menu(ui, &card.sections) {
+                            ui.add_enabled_ui(ready, |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .button("Try")
+                                        .on_hover_text("Preview without changing the edit.")
+                                        .clicked()
+                                    {
+                                        action = Some(StyleAction::Try(
+                                            skill.name.clone(),
+                                            skill.dir.clone(),
+                                        ));
+                                    }
+                                    let label = if *is_applied { "Reapply" } else { "Apply" };
+                                    if ui
+                                        .button(label)
+                                        .on_hover_text("Use the full style. Undo takes it back.")
+                                        .clicked()
+                                    {
+                                        action = Some(StyleAction::Apply(
+                                            skill.name.clone(),
+                                            skill.dir.clone(),
+                                        ));
+                                    }
+                                });
+                                if !card.sections.is_empty()
+                                    && let Some(section) = section_menu(ui, &card.sections)
+                                {
                                     action = Some(StyleAction::Section(
                                         skill.name.clone(),
                                         skill.dir.clone(),
@@ -739,9 +802,7 @@ impl Services {
                                 }
                             });
                         });
-                    } else {
-                        card.show_unavailable(ui);
-                    }
+                    });
                 });
         }
         if let Some(job) = self.style_catalog_ui(ui, ws) {
@@ -755,7 +816,6 @@ impl Services {
         ui: &mut egui::Ui,
         ws: &Workspace,
     ) -> Option<SkillJob> {
-        self.style_previews.poll(ui.ctx());
         let mut any = false;
         let mut install = None;
         for entry in skills::style_catalog() {
@@ -779,10 +839,13 @@ impl Services {
                         egui::vec2(ui.available_width(), 96.0),
                         egui::Sense::hover(),
                     );
-                    self.style_previews
-                        .image(ui, area, ws, &entry.name, None, |_| {
-                            PreviewSource::Catalog(entry)
-                        });
+                    self.library_previews.image(
+                        ui,
+                        area,
+                        ws,
+                        PreviewKey::Style(&entry.name, None),
+                        |_| PreviewSource::Catalog(entry),
+                    );
                 }
                 if !entry.genre.is_empty() {
                     ui.small(style_title(&entry.genre));
@@ -1197,9 +1260,11 @@ mod tests {
 
     #[test]
     fn live_cache_separates_styles_revisions_and_half_seconds() {
-        let key = |style: &str, revision, at| PreviewKey {
-            style: style.into(),
-            frame: Some(RenderStamp::new(revision, at)),
+        let key = |style: &str, revision, at| {
+            egui::Id::unique(PreviewKey::Style(
+                style,
+                Some(RenderStamp::new(revision, at)),
+            ))
         };
         let base = key("archive", (1, 3), 2.30);
         assert_eq!(base, key("archive", (1, 3), 2.74));

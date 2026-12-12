@@ -1,6 +1,6 @@
 //! Project-local review notes. Project markers remain the portable editorial record.
 use std::{
-    collections::hash_map::DefaultHasher,
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     fs,
     hash::Hasher,
     io::{self, Write},
@@ -66,12 +66,16 @@ pub(crate) struct Note {
     /// Short description of the project before this note ran.
     #[serde(default)]
     before_summary: Option<String>,
-    /// `revision` of after.json, so a later edit can explain why undo is gone.
-    #[serde(default)]
+    /// Rebuilt from after.json on open. Never persist a Rust hasher's output across builds.
+    #[serde(skip)]
     after_revision: Option<u64>,
 }
 
 impl Note {
+    pub fn can_compare(&self) -> bool {
+        self.before_summary.is_some()
+    }
+
     pub fn target_missing(&self, project: &Project) -> bool {
         self.marker
             .items
@@ -119,6 +123,9 @@ pub(crate) struct Notes {
     pub paused: bool,
     #[serde(skip)]
     storage_error: bool,
+    /// Document edit counter and fingerprint. Opening another project replaces Notes.
+    #[serde(skip)]
+    undo_cache: Option<(u64, Option<u64>)>,
 }
 
 impl Default for Notes {
@@ -128,11 +135,23 @@ impl Default for Notes {
             rows: Vec::new(),
             paused: false,
             storage_error: false,
+            undo_cache: None,
         }
     }
 }
 
 impl Notes {
+    fn undo_revision(&mut self, project: &Project, edit: u64) -> Option<u64> {
+        if let Some((cached, value)) = self.undo_cache
+            && cached == edit
+        {
+            return value;
+        }
+        let value = fingerprint(project);
+        self.undo_cache = Some((edit, value));
+        value
+    }
+
     pub fn unavailable() -> Self {
         Self {
             storage_error: true,
@@ -443,6 +462,7 @@ fn purge(dir: &Path, note: &Note) -> Result<()> {
 
 pub(crate) enum Action {
     Seek(u64),
+    Compare(u64),
     Undo(u64),
     Remove(u64),
     OpenFrame(u64),
@@ -453,8 +473,9 @@ pub(crate) enum Action {
 
 pub(crate) fn ui(
     ui: &mut egui::Ui,
-    notes: &Notes,
+    notes: &mut Notes,
     project: &Project,
+    edit: u64,
     agents: &[AgentStatus],
     agent_busy: bool,
 ) -> Option<Action> {
@@ -462,6 +483,12 @@ pub(crate) fn ui(
         return None;
     }
     let mut action = None;
+    // Undo restores the entire saved edit, unlike the visual check for a circled frame.
+    let current = if !agent_busy && notes.rows.iter().any(|note| note.can_undo) {
+        notes.undo_revision(project, edit)
+    } else {
+        None
+    };
     ui.heading("Notes");
     if notes.paused && notes.rows.iter().any(|note| note.state == State::Queued) {
         ui.label("Queued notes are paused.");
@@ -504,6 +531,30 @@ pub(crate) fn ui(
                             (None, _) => ui.weak("Cost not reported"),
                         };
                     });
+                    let blocked = undo_block(note, current, agent_busy);
+                    if note.before_summary.is_some() || note.can_undo {
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(summary) = &note.before_summary
+                                && ui
+                                    .button("Compare")
+                                    .on_hover_text(format!(
+                                        "See both saved edits side by side.\nBefore: {summary}"
+                                    ))
+                                    .clicked()
+                            {
+                                action = Some(Action::Compare(note.id));
+                            }
+                            if note.can_undo
+                                && blocked.is_none()
+                                && ui
+                                    .button("Undo this note")
+                                    .on_hover_text("Restore the project before this run.")
+                                    .clicked()
+                            {
+                                action = Some(Action::Undo(note.id));
+                            }
+                        });
+                    }
                     if let Some(message) = &note.message {
                         ui.label(message);
                     }
@@ -520,40 +571,17 @@ pub(crate) fn ui(
                             }
                         });
                     }
-                    if !note.changes.is_empty() {
-                        ui.weak("Changed");
-                        for line in &note.changes {
-                            ui.label(line);
-                        }
+                    for line in &note.changes {
+                        ui.label(line);
                     }
-                    if note.before_summary.is_some() {
-                        let shown = egui::Id::new(("note_before", note.id));
-                        let open = ui.data(|data| data.get_temp::<bool>(shown).unwrap_or(false));
-                        if ui
-                            .small_button(if open { "Hide before" } else { "Show before" })
-                            .clicked()
-                        {
-                            ui.data_mut(|data| data.insert_temp(shown, !open));
-                        }
-                        if open {
-                            ui.weak(note.before_summary.as_deref().unwrap_or(""));
-                        }
+                    if let Some(why) = blocked {
+                        ui.weak(why);
                     }
                     ui.horizontal_wrapped(|ui| {
                         if note.local_frame().is_some()
                             && ui.small_button("Open original frame").clicked()
                         {
                             action = Some(Action::OpenFrame(note.id));
-                        }
-                        if let Some(why) = undo_block(note, revision(project), agent_busy) {
-                            ui.weak(why);
-                        } else if note.can_undo
-                            && ui
-                                .small_button("Undo this note")
-                                .on_hover_text("Restore the project before this run.")
-                                .clicked()
-                        {
-                            action = Some(Action::Undo(note.id));
                         }
                         if note.state != State::Working
                             && ui
@@ -578,9 +606,7 @@ fn fill_receipt(note: &mut Note, dir: &Path) {
     let Ok(after) = Project::load(&note.after(dir)) else {
         return;
     };
-    if note.after_revision.is_none() {
-        note.after_revision = revision(&after);
-    }
+    note.after_revision = fingerprint(&after);
     if note.changes.is_empty() {
         if let Ok(before) = Project::load(&note.before(dir)) {
             note.changes = change_lines(&before, &after);
@@ -616,6 +642,9 @@ pub(crate) fn change_lines(before: &Project, after: &Project) -> Vec<String> {
             after.canvas.aspect_name()
         ));
     }
+    if before.look != after.look {
+        lines.push("Colour look changed".into());
+    }
     if before.captions != after.captions {
         lines.push("Caption look changed".into());
     }
@@ -624,26 +653,28 @@ pub(crate) fn change_lines(before: &Project, after: &Project) -> Vec<String> {
     }
     for track in &after.tracks {
         let old = before.tracks.iter().find(|item| item.id == track.id);
-        let old_items = old.map(|item| item.items.as_slice()).unwrap_or(&[]);
-        let added = track
-            .items
-            .iter()
-            .filter(|item| old_items.iter().all(|kept| kept.id != item.id))
-            .count();
-        let removed = old_items
-            .iter()
-            .filter(|item| track.items.iter().all(|kept| kept.id != item.id))
-            .count();
-        let changed = track
-            .items
-            .iter()
-            .filter(|item| {
-                old_items
-                    .iter()
-                    .any(|kept| kept.id == item.id && kept != *item)
-            })
-            .count();
-        if let Some(line) = count_line(&track.name, added, removed, changed) {
+        if old.is_some_and(|t| t.hidden != track.hidden) {
+            let state = if track.hidden { "hidden" } else { "shown" };
+            lines.push(format!("{} {state}", track.name));
+        }
+        if old.is_some_and(|t| t.muted != track.muted) {
+            let state = if track.muted { "muted" } else { "unmuted" };
+            lines.push(format!("{} {state}", track.name));
+        }
+        let mut remaining: HashMap<_, _> = old
+            .into_iter()
+            .flat_map(|t| &t.items)
+            .map(|item| (item.id.as_str(), item))
+            .collect();
+        let (mut added, mut changed) = (0, 0);
+        for item in &track.items {
+            match remaining.remove(item.id.as_str()) {
+                None => added += 1,
+                Some(kept) if kept != item => changed += 1,
+                Some(_) => {}
+            }
+        }
+        if let Some(line) = count_line(&track.name, added, remaining.len(), changed) {
             lines.push(line);
         }
     }
@@ -732,6 +763,31 @@ struct Candidate {
 }
 
 impl Draft {
+    /// Freeze the target IDs shown in the composer, even when the user selects another clip.
+    pub fn pin(project: &Project, at: f64, selection: &HashSet<String>) -> Self {
+        let mut draft = Self {
+            at: Some(at),
+            ..Default::default()
+        };
+        if !selection.is_empty() {
+            for track in project.tracks.iter().filter(|track| !track.hidden) {
+                for item in track
+                    .items
+                    .iter()
+                    .filter(|item| selection.contains(&item.id))
+                {
+                    let label = crate::timeline::item_label(item, project, track.kind);
+                    draft.candidates.push(Candidate {
+                        id: item.id.clone(),
+                        label: label.chars().take(24).collect(),
+                        selected: true,
+                    });
+                }
+            }
+        }
+        draft
+    }
+
     pub fn start(&mut self, at: f64, r: Rect, project: &Project, dir: &Path, ctx: &egui::Context) {
         *self = Self {
             at: Some(at),
@@ -817,21 +873,27 @@ impl Draft {
                 .candidates
                 .iter_mut()
                 .filter(|candidate| candidate.selected)
+                .take(2)
             {
                 if ui
                     .small_button(&candidate.label)
-                    .on_hover_text("Remove this target")
+                    .on_hover_text(format!("{} · Remove this target", candidate.id))
                     .clicked()
                 {
                     candidate.selected = false;
                 }
             }
             if !self.candidates.is_empty() {
-                ui.menu_button("Pick targets", |ui| {
-                    for candidate in &mut self.candidates {
-                        ui.checkbox(&mut candidate.selected, &candidate.label)
-                            .on_hover_text(&candidate.id);
-                    }
+                let count = self.candidates.iter().filter(|c| c.selected).count();
+                ui.menu_button(format!("Targets ({count})"), |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0)
+                        .show(ui, |ui| {
+                            for candidate in &mut self.candidates {
+                                ui.checkbox(&mut candidate.selected, &candidate.label)
+                                    .on_hover_text(&candidate.id);
+                            }
+                        });
                 });
             }
             if ui.small_button("Clear").clicked() {
@@ -868,6 +930,18 @@ fn ran_with(agent: AgentKind, model: &Selection) -> String {
 
 /// Visual revision of the source project, excluding note markers and unrelated workflow state.
 pub(crate) fn revision(project: &Project) -> Option<u64> {
+    fingerprint(&(
+        &project.canvas,
+        &project.look,
+        &project.captions,
+        &project.assets,
+        &project.tracks,
+        &project.faces,
+        &project.fonts,
+    ))
+}
+
+fn fingerprint(value: &impl Serialize) -> Option<u64> {
     struct Sink(DefaultHasher);
     impl Write for Sink {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -879,19 +953,7 @@ pub(crate) fn revision(project: &Project) -> Option<u64> {
         }
     }
     let mut hash = Sink(DefaultHasher::new());
-    serde_json::to_writer(
-        &mut hash,
-        &(
-            &project.canvas,
-            &project.look,
-            &project.captions,
-            &project.assets,
-            &project.tracks,
-            &project.faces,
-            &project.fonts,
-        ),
-    )
-    .ok()?;
+    serde_json::to_writer(&mut hash, value).ok()?;
     Some(hash.0.finish())
 }
 
@@ -1422,6 +1484,107 @@ mod tests {
     }
 
     #[test]
+    fn receipt_counts_changes_by_identity_and_includes_track_controls() {
+        let mut before = Project::new("Mix", VideoKind::Podcast, Canvas::landscape());
+        let clip = |id, start| {
+            Item::new(
+                id,
+                start,
+                2.0,
+                ItemBody::Clip(veecut_engine::project::Clip::new("source", 0.0)),
+            )
+        };
+        before.main_mut().items = vec![clip("same", 0.0), clip("old", 2.0), clip("end", 4.0)];
+        let mut after = before.clone();
+        after.main_mut().items[1] = clip("new", 2.0);
+        after.main_mut().items[2].duration = 1.0;
+        after.main_mut().muted = true;
+        let changes = change_lines(&before, &after);
+        assert!(changes.contains(&"Main muted".to_string()));
+        assert!(changes.contains(&"Main: 1 added, 1 removed, 1 changed".to_string()));
+    }
+
+    /// `cargo test -p veecut-studio note_history_repaint -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures the Agent tab on a long captioned edit"]
+    fn note_history_repaint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut project = Project::new("Interview", VideoKind::Podcast, Canvas::landscape());
+        let captions = project
+            .tracks
+            .iter_mut()
+            .find(|t| t.kind == veecut_engine::project::TrackKind::Captions)
+            .unwrap();
+        for i in 0..600 {
+            captions.items.push(Item::new(
+                format!("page-{i}"),
+                2.0 * f64::from(i),
+                2.0,
+                ItemBody::Caption(Caption {
+                    words: vec![Word {
+                        text: "Interview".into(),
+                        start: 0.0,
+                        end: 1.0,
+                        emphasis: false,
+                    }],
+                }),
+            ));
+        }
+        let mut notes = Notes::default();
+        let id = notes
+            .enqueue(
+                tmp.path(),
+                &project,
+                Marker {
+                    at: 1.0,
+                    note: "Make the captions larger".into(),
+                    done: false,
+                    region: None,
+                    items: Vec::new(),
+                },
+                None,
+                true,
+                AgentKind::Codex,
+                Selection::default(),
+                None,
+                false,
+            )
+            .unwrap();
+        let mut note = notes.get(id).unwrap().clone();
+        note.state = State::Done;
+        note.can_undo = true;
+        note.after_revision = fingerprint(&project);
+        notes.rows = (1..=32).map(|id| Note { id, ..note.clone() }).collect();
+
+        let ctx = egui::Context::default();
+        let mut times = Vec::new();
+        for frame in 0..15 {
+            let start = std::time::Instant::now();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(260.0, 480.0),
+                    )),
+                    ..Default::default()
+                },
+                |panel| {
+                    ui(panel, &mut notes, &project, 0, &[], false);
+                },
+            );
+            output.drop_without_applying_deltas();
+            if frame > 1 {
+                times.push(start.elapsed());
+            }
+        }
+        times.sort_unstable();
+        eprintln!(
+            "Agent notes (32 runs, 600 caption pages): median {:?}",
+            times[times.len() / 2]
+        );
+    }
+
+    #[test]
     fn a_finished_note_lists_the_ops_change_and_why_undo_is_gone() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -1475,15 +1638,21 @@ mod tests {
             note.before_summary.as_deref(),
             Some("0:00 · 0 clips on Main")
         );
-        assert!(undo_block(&note, revision(&after), false).is_none());
+        let mut history = Notes::open(dir).unwrap();
+        assert!(undo_block(&note, history.undo_revision(&after, 0), false).is_none());
+        let mut renamed = after.clone();
+        renamed.name = "Newer edit".into();
+        assert_eq!(revision(&renamed), revision(&after));
+        assert!(undo_block(&note, history.undo_revision(&renamed, 1), false).is_some());
+        assert!(undo_block(&note, history.undo_revision(&after, 2), false).is_none());
         assert_eq!(
-            undo_block(&note, revision(&before), false),
+            undo_block(&note, history.undo_revision(&before, 3), false),
             Some(
                 "Undo this note is not available: a later edit changed the project. Undo those edits first."
             )
         );
         assert_eq!(
-            undo_block(&note, revision(&after), true),
+            undo_block(&note, fingerprint(&after), true),
             Some("Undo this note is not available: wait for the agent to finish.")
         );
     }

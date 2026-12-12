@@ -23,6 +23,9 @@ use crate::{
     theme::{WARN, content_color},
 };
 
+#[path = "camera.rs"]
+mod camera;
+
 const LOOKS: &[LookPreset] = &[
     LookPreset::Natural,
     LookPreset::Warm,
@@ -104,6 +107,7 @@ pub(crate) fn show(
     selected: Option<&str>,
     dir: &Path,
     playhead: f64,
+    thumbnail: impl FnOnce(&Ui, egui::Rect, &Asset) -> bool,
 ) -> Vec<Op> {
     let mut ops = Vec::new();
     ui.push_id("inspector", |ui| {
@@ -114,7 +118,9 @@ pub(crate) fn show(
             // A selected item comes first; the draft's receipt and review notes follow, folded.
             Some((track, item)) => {
                 ui.push_id(item.id.as_str(), |ui| {
-                    item_inspector(ui, project, track, item, dir, playhead, &mut ops)
+                    ops.extend(item_inspector(
+                        ui, project, track, item, dir, playhead, thumbnail,
+                    ));
                 });
                 ui.separator();
                 receipt(ui, project, false);
@@ -500,8 +506,8 @@ fn item_inspector(
     item: &Item,
     dir: &Path,
     playhead: f64,
-    ops: &mut Vec<Op>,
-) {
+    thumbnail: impl FnOnce(&Ui, egui::Rect, &Asset) -> bool,
+) -> Option<Op> {
     let name = match &item.body {
         ItemBody::Clip(c) => asset_name(project, &c.asset).unwrap_or("Missing file".into()),
         ItemBody::Text(_) => "Text".into(),
@@ -509,9 +515,12 @@ fn item_inspector(
         ItemBody::Shape(_) => "Shape".into(),
         ItemBody::Adjust(_) => "Adjustment".into(),
     };
-    let heading = ui.heading(name);
+    let heading = ui.add(egui::Label::new(egui::RichText::new(name.as_ref()).heading()).truncate());
     if let Some(clip) = item.clip() {
-        heading.on_hover_text(format!("Clip ID: {}\nFile ID: {}", item.id, clip.asset));
+        heading.on_hover_text(format!(
+            "{name}\nClip ID: {}\nFile ID: {}",
+            item.id, clip.asset
+        ));
     } else {
         heading.on_hover_text(&item.id);
     }
@@ -519,12 +528,12 @@ fn item_inspector(
     ui.weak(format!(
         "{}: {} to {}",
         track.name,
-        crate::timeline::format_clock(item.start),
-        crate::timeline::format_clock(item.end())
+        crate::timeline::fine_clock(item.start),
+        crate::timeline::fine_clock(item.end())
     ));
     let mut edited = item.clone();
     let mut changed = match &mut edited.body {
-        ItemBody::Clip(c) => clip_fields(ui, project, item, track.kind, c),
+        ItemBody::Clip(c) => clip_fields(ui, project, item, track, c, thumbnail),
         ItemBody::Text(t) => with_typography(project, dir, |fonts| {
             text_fields(ui, t, &fonts.families, project.canvas.height as f32)
         }),
@@ -545,7 +554,9 @@ fn item_inspector(
         }
     }
     if changed {
-        ops.extend(patch_op(item, &edited));
+        patch_op(item, &edited)
+    } else {
+        None
     }
 }
 
@@ -637,7 +648,7 @@ fn motion_fields(
         for index in 0..len {
             let mut key = motion.keys[index];
             let previous = key;
-            let title = crate::timeline::format_clock(item.start + key_time(&key, item.duration));
+            let title = crate::timeline::fine_clock(item.start + key_time(&key, item.duration));
             ui.push_id(index, |ui| {
                 let mut header = egui::CollapsingHeader::new(title)
                     .id_salt("motion-key")
@@ -696,7 +707,7 @@ fn key_fields(ui: &mut Ui, key: &mut Key, duration: f64, opacity_only: bool) {
     pick(
         ui,
         "ease",
-        "Ease in",
+        "Ease into key",
         &mut key.ease,
         &[
             Ease::Linear,
@@ -927,7 +938,15 @@ fn asset_name<'a>(project: &'a Project, id: &str) -> Option<std::borrow::Cow<'a,
         .map(|name| name.to_string_lossy())
 }
 
-fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: &mut Clip) -> bool {
+fn clip_fields(
+    ui: &mut Ui,
+    project: &Project,
+    item: &Item,
+    track: &Track,
+    c: &mut Clip,
+    thumbnail: impl FnOnce(&Ui, egui::Rect, &Asset) -> bool,
+) -> bool {
+    let kind = track.kind;
     let dur = item.duration;
     let asset = project.asset(&c.asset);
     let src_max = asset
@@ -938,15 +957,14 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
     let sound = asset
         .is_some_and(|a| a.kind == AssetKind::Audio || (a.kind == AssetKind::Video && a.has_audio));
     let mut ch = false;
-    if visual {
-        ui.label("How the picture fills the frame.");
-        ch |= pick(ui, "fit", "Fit", &mut c.fit, Fit::ALL, Fit::label);
+    if visual && let Some(asset) = asset {
+        ch |= camera::controls(ui, project, track, item, c, asset, thumbnail);
     }
     if asset.is_some_and(|a| a.kind != AssetKind::Image) {
         ui.weak(format!(
             "Source: {} to {}",
-            crate::timeline::format_clock(c.src_in),
-            crate::timeline::format_clock(c.src_out(dur)),
+            crate::timeline::fine_clock(c.src_in),
+            crate::timeline::fine_clock(c.src_out(dur)),
         ));
         ch |= section(ui, "Timing", true, |ui| {
             let mut ch = drag(ui, "Source start", &mut c.src_in, 0.0..=src_max, 0.02, " s");
@@ -1073,38 +1091,9 @@ fn clip_fields(ui: &mut Ui, project: &Project, item: &Item, kind: TrackKind, c: 
         }
         ch
     });
-    ch |= section(ui, "Fades and transition", true, |ui| {
-        let mut ch = drag(ui, "Fade in", &mut c.fade_in, 0.0..=dur, 0.02, " s");
-        ch |= drag(ui, "Fade out", &mut c.fade_out, 0.0..=dur, 0.02, " s");
-        let default = Transition {
-            kind: TransitionKind::Crossfade,
-            duration: transition_default(TransitionKind::Crossfade, project.canvas.fps, dur),
-        };
-        ch |= optional(
-            ui,
-            if kind == TrackKind::Main {
-                "Transition from previous clip"
-            } else {
-                "Entrance transition"
-            },
-            &mut c.transition,
-            default,
-            |ui, t| {
-                let mut ch = combo(
-                    ui,
-                    "transition",
-                    &mut t.kind,
-                    TransitionKind::ALL.iter().copied(),
-                    TransitionKind::label,
-                );
-                if ch {
-                    t.duration = transition_default(t.kind, project.canvas.fps, dur);
-                }
-                ch |= dv(ui, &mut t.duration, 0.0..=dur, 0.02, " s");
-                ch
-            },
-        );
-        ch
+    ch |= section(ui, "Fades", false, |ui| {
+        drag(ui, "Fade in", &mut c.fade_in, 0.0..=dur, 0.02, " s")
+            | drag(ui, "Fade out", &mut c.fade_out, 0.0..=dur, 0.02, " s")
     });
     ch |= section(ui, "Frame (picture in picture)", false, |ui| {
         let default = Rect {

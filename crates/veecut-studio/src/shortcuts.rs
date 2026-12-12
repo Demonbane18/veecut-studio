@@ -6,6 +6,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Play,
+    ExpandPreview,
     BackSecond,
     ForwardSecond,
     BackFrame,
@@ -28,6 +29,7 @@ pub(super) enum Command {
     Save,
     Export,
     FocusAgent,
+    FindFiles,
     ZoomIn,
     ZoomOut,
     Fit,
@@ -52,6 +54,11 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         "Play or pause",
         Command::Play,
         &[(PLAIN, Key::Space), (PLAIN, Key::K)],
+    ),
+    (
+        "Expand or restore preview",
+        Command::ExpandPreview,
+        &[(PLAIN, Key::F)],
     ),
     ("Back one second", Command::BackSecond, &[(PLAIN, Key::J)]),
     (
@@ -114,6 +121,11 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         "Focus the agent prompt",
         Command::FocusAgent,
         &[(CMD, Key::K)],
+    ),
+    (
+        "Find files or prompts",
+        Command::FindFiles,
+        &[(CMD, Key::F)],
     ),
     ("Zoom in", Command::ZoomIn, &[(CMD, Key::Equals)]),
     ("Zoom out", Command::ZoomOut, &[(CMD, Key::Minus)]),
@@ -214,6 +226,10 @@ pub(super) fn shortcut_tip(ctx: &egui::Context, command: Command) -> String {
 
 impl Studio {
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
+        // The modal owns the keyboard, including Escape and slider arrows.
+        if self.comparison.is_some() {
+            return;
+        }
         loop {
             let focused = ctx.memory(|memory| memory.focused());
             let composer = focused.is_some_and(prompt_widget);
@@ -263,6 +279,7 @@ impl Studio {
                                 Command::Save
                                     | Command::Export
                                     | Command::FocusAgent
+                                    | Command::FindFiles
                                     | Command::SendNote
                                     | Command::LeftTab(_)
                                     | Command::Escape
@@ -294,8 +311,32 @@ impl Studio {
                 .document
                 .as_ref()
                 .map_or(30.0, |doc| doc.project.canvas.fps);
+            // A hidden timeline must not let a stray edit key cut or delete its selection.
+            if self.expanded_preview
+                && matches!(
+                    command,
+                    Command::Split
+                        | Command::DeleteBefore
+                        | Command::DeleteAfter
+                        | Command::Delete
+                        | Command::Duplicate
+                        | Command::Copy
+                        | Command::Paste
+                        | Command::SelectAll
+                        | Command::SelectClip
+                        | Command::Undo
+                        | Command::Redo
+                        | Command::Snap
+                        | Command::ZoomIn
+                        | Command::ZoomOut
+                        | Command::Fit
+                )
+            {
+                continue;
+            }
             match command {
                 Command::Play => self.toggle_play(ctx),
+                Command::ExpandPreview => self.expanded_preview = !self.expanded_preview,
                 Command::BackSecond => self.seek(self.playhead - 1.0),
                 Command::ForwardSecond => self.seek(self.playhead + 1.0),
                 Command::BackFrame => self.seek(self.playhead - 1.0 / fps),
@@ -316,7 +357,10 @@ impl Studio {
                         self.seek(at);
                     }
                 }
-                Command::LeftTab(tab) => self.tab = tab,
+                Command::LeftTab(tab) => {
+                    self.expanded_preview = false;
+                    self.tab = tab;
+                }
                 Command::AddNote => self.begin_note(None, ctx),
                 Command::SendNote => self.run_agent(ctx),
                 Command::Split => self.split(None),
@@ -383,7 +427,19 @@ impl Studio {
                 Command::ZoomOut => self.timeline.zoom_out(),
                 Command::Fit => self.timeline.fit_zoom(),
                 Command::Shortcuts => self.shortcuts_open = true,
+                Command::FindFiles => {
+                    self.expanded_preview = false;
+                    self.tab = Tab::Media;
+                    self.media_tab = MediaTab::Files;
+                    ctx.memory_mut(|memory| {
+                        memory.request_focus(egui::Id::unique(library::FILE_SEARCH))
+                    });
+                }
                 Command::FocusAgent => {
+                    self.expanded_preview = false;
+                    if !self.inline_prompt(ctx) {
+                        self.right_tab = RightTab::Agent;
+                    }
                     let prompt = self.right_tab.prompt_id();
                     if focused != Some(prompt) {
                         self.focus_before_prompt = Some(focused);
@@ -401,6 +457,13 @@ impl Studio {
                         self.close_error = None;
                     } else if self.note_draft.drag.take().is_some() {
                         // Escape cancels the active gesture without discarding the previous note.
+                    } else if focused == Some(egui::Id::unique(library::FILE_SEARCH)) {
+                        self.file_filter = library::FileFilter::default();
+                        ctx.memory_mut(|memory| {
+                            memory.surrender_focus(egui::Id::unique(library::FILE_SEARCH))
+                        });
+                    } else if self.expanded_preview && !typing {
+                        self.expanded_preview = false;
                     } else if composer || self.focus_before_prompt.is_some() {
                         ctx.memory_mut(|memory| {
                             if let Some(id) = focused {

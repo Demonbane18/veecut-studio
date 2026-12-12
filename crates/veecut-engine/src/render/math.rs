@@ -91,7 +91,7 @@ pub fn pose_at(item: &Item, t: f64) -> Pose {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct CropRect {
+pub struct CropRect {
     pub x: f64,
     pub y: f64,
     pub w: f64,
@@ -190,7 +190,7 @@ pub(crate) fn decode_size(clip: &Clip, dest_w: u32, dest_h: u32) -> (u32, u32) {
 
 /// Cover crop of a source picture into an output aspect, centered on `focus` and clamped
 /// so the window stays inside the source.
-pub(crate) fn cover_crop(
+pub fn cover_crop(
     src_w: f64,
     src_h: f64,
     out_w: f64,

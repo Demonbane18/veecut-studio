@@ -27,6 +27,8 @@ pub struct StudioOptions {
 /// second apart. The hook is inactive when the variable is unset and never captures other windows.
 /// Set `VEECUT_STUDIO_TAB=media|footage|generate|sources|text|captions|styles|audio|agent|guide|inspector`
 /// to capture only the selected tab and close.
+/// `VEECUT_STUDIO_TAB=preview` captures the expanded viewer. With `media`, `VEECUT_STUDIO_QUERY`
+/// filters local files and generation prompts instead of starting a network search.
 /// `VEECUT_STUDIO_SELECT` selects an item id; `VEECUT_STUDIO_QUERY` supplies the real Footage
 /// search (default `moon`). Footage captures wait for the search and thumbnails to finish.
 /// Generate reads `VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`: real readiness, a
@@ -35,6 +37,7 @@ pub struct StudioOptions {
 /// `VEECUT_STUDIO_AT` seeks to a nonnegative time in seconds before the first capture.
 /// Use `VEECUT_STUDIO_SIZE=960x640` to set the window size in logical points (minimum 960×640).
 /// `VEECUT_STUDIO_DIALOG=export` opens the Export dialog without exporting.
+/// `VEECUT_STUDIO_DIALOG=compare` compares the most recent note with saved snapshots.
 /// `VEECUT_STUDIO_ERROR=<message>` shows an error in the banner above the status bar. Either
 /// option saves only `00-paused.png` and closes.
 /// `VEECUT_STUDIO_RELINK=<folder>` runs the missing-media banner's Look in a folder on that

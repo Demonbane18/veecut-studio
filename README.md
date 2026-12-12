@@ -252,11 +252,15 @@ plus optional `occurrence` for the cut.
 
 With a project open:
 
-- The top bar has the canvas preset, Undo, Redo, Export, and a box to ask a coding agent for a change.
-- The left panel has Media, Text, Captions, Styles and Audio, and can be dragged wider. Media includes Files, Find footage, Generate and Rights. A sound shorter than a second reads "under 1 s".
-- The preview sits in the middle, with play, frame steps and one `m:ss` timecode.
+- The top bar has the canvas preset, Undo, Redo and Export. Click the agent name or status to open its settings and notes.
+- The left panel has Media, Text, Captions, Styles and Audio. In **Media > Files**, search filenames or Higgsfield prompts. Drag a thumbnail or filename onto a track, or use **Add at playhead**. A sound shorter than a second reads "under 1 s".
+- The preview clock shows hundredths. Type a time like `0:04.25` or a frame time like `00:00:04:08` to jump there.
 - The inspector on the right edits the selected item, or the project when nothing is selected. A caption is one text line. Video kind does not re-cut the video. The picture's proportions are Shape.
+- When **Cover** crops a shot, the inspector shows the source with the part you keep outlined. Click the subject to reframe, or choose **Fit whole shot** to keep the edges with bars and clear the camera move and zooms.
+- **Camera move** pushes in, pulls back, pans or tilts. Reverse a move, adjust its start and end, or turn easing off for constant speed. These controls work on pictures and video. The transition picker lets you set the length in frames and **Play cut** from just before the change.
 - The timeline at the bottom has the magnetic main track, overlay, text, caption and audio tracks, with waveforms and snapping. Main clips are labelled with the words under them. Right-click a clip to split, duplicate or delete it. D selects the clip under the playhead.
+- Select one or more items and click **Ask agent**, or right-click an item and choose **Ask agent about this**. Check the pinned time and targets, type your request, then send. Selecting something else won't redirect the draft. A picture stays local unless you choose to share it.
+- In **Agent > Notes**, click **Compare** to see the saved edits before and after a run. Scrub both pictures together without moving your playhead. **Undo this note** restores the earlier edit if nothing else has changed since.
 - Studio notes apply ops and refresh the preview. Agents render or open a video only when
   the note asks for one. The Agent tab has model and effort pickers, elapsed time, Stop,
   and a readiness Refresh button. Your latest note, reply and reported usage stay visible;
@@ -323,6 +327,10 @@ Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 | Cmd+Z | Undo |
 | Shift+Cmd+Z or Cmd+Y | Redo |
 | N | Snapping on or off |
+| F | Expand the preview or return to the edit. Esc also returns. |
+| Cmd+F | Find media by filename or generation prompt. Esc clears the search. |
+| M | Pin a note at the playhead with the selected items |
+| Cmd+K / Cmd+Enter | Focus the agent prompt / send the note |
 | Esc | Clear the selection |
 
 For development, `cargo run -p veecut-studio --example studio -- <workspace> [project.json]` starts the editor straight from the repository. Set `VEECUT_STUDIO_SHOTS=<empty directory>` and open a project at least 3 seconds long to save four screenshots: `00-paused.png`, `01-playback.png`, `02-playback.png`, and `03-agent.png` with the model and effort pickers. The editor then quits. This hook captures only the editor's own window and needs no GUI automation.
@@ -334,7 +342,9 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_TAB=media\|sources\|footage\|agent\|guide\|inspector` | Opens that tab, saves only `00-paused.png` and quits |
 | `VEECUT_STUDIO_SELECT=<item id>` | Selects that item first, so the inspector shows it |
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there before the first screenshot |
-| `VEECUT_STUDIO_QUERY=<words>` | The Footage tab's search, run for real (default `moon`); the screenshot waits for the results and thumbnails |
+| `VEECUT_STUDIO_DIALOG=compare` | Shows the newest note with saved before and after edits |
+| `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |
+| `VEECUT_STUDIO_TAB=preview` | Captures the expanded preview |
 | `VEECUT_STUDIO_SKILLS=1` | Opens the Manage skills window |
 
 To check the whole first edit in one go, run `VEECUT_STUDIO_FLOW=<empty directory> veecut studio` in a workspace without projects. The editor makes the sample clip, runs Auto-edit, plays three seconds without sound, exports at the default quality, checks the file, closes the dialog and finds the video again. It saves a screenshot of each step and exits with an error if a step fails. It needs no network, speech model or agent account.
@@ -347,7 +357,7 @@ To check the whole first edit in one go, run `VEECUT_STUDIO_FLOW=<empty director
 | `talking-head-long` | YouTube, Facebook feed | 16:9, natural cuts, 1.10x punch-ins about every 7 s, captions off the face, B-roll from `--broll` |
 | `tutorial` | Screen recordings | 16:9, natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
 | `podcast` | Podcasts, interviews | One camera: gentle punch-ins. Two to four cameras: synced by sound, cuts to whoever speaks |
-| `clips` | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment |
+| `clips` | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment. Optional `--broll` cutaways follow each clip's own sentences. |
 | `vlog` | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed |
 | `explainer` | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; big centered captions without visuals |
 | `promo` | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action |
@@ -516,7 +526,7 @@ VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veec
 
 A skill is a folder with a `SKILL.md` that tells agents how to edit. A skill with a `veecut.toml` look pack also appears as a style. Applying it changes the project in one undo step.
 
-In Studio's Styles tab, use **For this video** to show styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. These groups come from the video kinds each pack lists. Each installed style is one card, with a tall preview and Apply and Try on the card; dragging the preview onto the picture applies it too. **Use only…** lists the sections that style declares: canvas, look, captions, text, clips, transitions, overlays, music or sfx. Choosing one applies it in one undo step, with its required fonts and media, while leaving the applied style record and other sections unchanged. Music, sfx and overlays replace that section's previous generated content, so you can mix parts from different styles. **Manage skills** opens a window of the same name: styles in the list, other skills under For agents.
+In Studio's Styles tab, use **For this video** to show styles made for the current edit. Browse by **Talking head**, **Faceless**, **Screen recording**, **Montage and music** or **Any video**. Each card puts **Try** and **Apply** beside the preview. Try previews the style without saving it. Dragging the preview onto the picture applies it. **Use only…** lists the sections that style declares: canvas, look, captions, text, clips, transitions, overlays, music or sfx. Choosing one applies it in one undo step, with its required fonts and media, while leaving the applied style record and other sections unchanged. Music, sfx and overlays replace that section's previous generated content, so you can mix parts from different styles. **Manage skills** opens a window of the same name: styles in the list, other skills under For agents.
 
 Schema 2 styles can take inputs such as pictures or an accent colour and place keyed layers and sounds at events such as spoken words, cuts or beats. Older schema 1 styles still load. Run `skills apply --dry-run` to see when each trigger fires before changing the project.
 

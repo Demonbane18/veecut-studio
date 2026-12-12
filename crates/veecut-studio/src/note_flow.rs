@@ -55,7 +55,29 @@ impl Studio {
         }
     }
 
+    pub(super) fn ask_selection(&mut self, ctx: &egui::Context) {
+        if self.note_draft.at.is_some() {
+            self.right_tab = RightTab::Agent;
+            self.post_status(
+                StatusKind::Warning,
+                "Send or clear the pinned note before choosing new targets.",
+            );
+            return;
+        }
+        let Some(doc) = &self.document else { return };
+        let Some(at) = selection_time(&doc.project, &self.selection, self.playhead) else {
+            self.post_status(
+                StatusKind::Warning,
+                "Show the selected track to ask about its items.",
+            );
+            return;
+        };
+        self.seek(at);
+        self.begin_note(None, ctx);
+    }
+
     pub(super) fn begin_note(&mut self, region: Option<Rect>, ctx: &egui::Context) {
+        self.expanded_preview = false;
         if self.playback.playing {
             self.toggle_play(ctx);
         }
@@ -66,8 +88,7 @@ impl Studio {
             self.note_draft
                 .start(at, region, &doc.project, doc.dir(), ctx);
         } else {
-            self.note_draft = Draft::default();
-            self.note_draft.at = Some(at);
+            self.note_draft = Draft::pin(&doc.project, at, &self.selection);
         }
         self.note_draft.revision = notes::revision(&doc.project);
         self.shown_note = None;
@@ -111,8 +132,12 @@ impl Studio {
                 "The picture changed after you circled it. Clear the circle and mark it again."
             );
         }
-        let items: Vec<_> = if region.is_some() {
-            self.note_draft.items()
+        let items: Vec<_> = if self.note_draft.at.is_some() {
+            let pinned = self.note_draft.items();
+            if !pinned.is_empty() && self.note_draft.revision != revision {
+                anyhow::bail!("The edit changed. Clear the pinned targets and select them again.");
+            }
+            pinned
         } else if anchored {
             doc.project
                 .tracks
@@ -274,6 +299,15 @@ impl Studio {
                 }
                 Ok(())
             }
+            notes::Action::Compare(id) => {
+                if let Some((doc, note)) = self.document.as_ref().zip(self.notes.get(id)) {
+                    self.comparison = Some(compare::Comparison::new(note, doc.dir()));
+                    if self.playback.playing {
+                        self.invalidate_preview();
+                    }
+                }
+                Ok(())
+            }
             notes::Action::Undo(id) => self.undo_note(id),
             notes::Action::Remove(id) => self
                 .document
@@ -340,6 +374,27 @@ impl Studio {
     }
 }
 
+/// Keep the frame the editor chose if it's on a target. Otherwise show the first target
+/// away from its entrance transition, independent of the order of the selection set.
+fn selection_time(project: &Project, selected: &HashSet<String>, playhead: f64) -> Option<f64> {
+    let mut first: Option<&Item> = None;
+    for item in project
+        .tracks
+        .iter()
+        .filter(|t| !t.hidden)
+        .flat_map(|t| &t.items)
+        .filter(|item| selected.contains(&item.id))
+    {
+        if (item.start..item.end()).contains(&playhead) {
+            return Some(playhead);
+        }
+        if first.is_none_or(|old| item.start < old.start) {
+            first = Some(item);
+        }
+    }
+    first.map(|item| item.start + item.duration * 0.5)
+}
+
 /// The queued note to send now: none while an agent runs or readiness is being checked, so a
 /// note waits for the check instead of failing against it.
 fn due_note(notes: &Notes, agent_busy: bool, checking: bool) -> Option<&notes::Note> {
@@ -352,6 +407,47 @@ fn due_note(notes: &Notes, agent_busy: bool, checking: bool) -> Option<&notes::N
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asking_about_a_selection_pins_visible_targets_and_shows_their_frame() {
+        let mut project = Project::new("Selection", VideoKind::default(), Canvas::square());
+        let track = project
+            .tracks
+            .iter_mut()
+            .find(|t| t.kind == TrackKind::Captions)
+            .unwrap();
+        for (id, start) in [("earlier", 2.0), ("later", 12.0)] {
+            track.items.push(Item::new(
+                id,
+                start,
+                2.0,
+                ItemBody::Caption(Caption {
+                    words: vec![Word {
+                        text: id.into(),
+                        start: 0.0,
+                        end: 1.0,
+                        emphasis: false,
+                    }],
+                }),
+            ));
+        }
+        let mut selection = HashSet::from(["earlier".to_owned(), "later".to_owned()]);
+        assert_eq!(selection_time(&project, &selection, 12.5), Some(12.5));
+        let at = selection_time(&project, &selection, 0.0).unwrap();
+        assert_eq!(at, 3.0);
+        let draft = Draft::pin(&project, at, &selection);
+        selection.remove("earlier");
+        assert_eq!(draft.items(), ["earlier", "later"]);
+        assert!(draft.picture().unwrap().is_none() && !draft.share);
+        project
+            .tracks
+            .iter_mut()
+            .find(|t| t.kind == TrackKind::Captions)
+            .unwrap()
+            .hidden = true;
+        assert_eq!(selection_time(&project, &selection, 1.0), None);
+        assert!(Draft::pin(&project, at, &selection).items().is_empty());
+    }
 
     #[test]
     fn a_queued_note_waits_while_readiness_is_being_checked() {

@@ -81,6 +81,12 @@ impl Studio {
         });
     }
 
+    pub(super) fn inline_prompt(&self, ctx: &egui::Context) -> bool {
+        self.right_tab != RightTab::Agent
+            && self.note_draft.at.is_none()
+            && ctx.content_rect().width() >= 840.0
+    }
+
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui) {
         if self.document.is_none() {
             return;
@@ -105,17 +111,22 @@ impl Studio {
                         .style
                         .as_ref()
                         .map(|style| format!("Style: {}", style_title(&style.name)));
-                    // The name takes the width the controls after it leave free: about 300 px for
-                    // the shape menu, Undo, Redo and Export, and with the Agent tab closed about
-                    // 500 more for the prompt and the agent pill.
-                    let others = if agent_tab { 300.0 } else { 800.0 };
+                    let pinned = self.note_draft.at;
+                    let inline_prompt = self.inline_prompt(ui.ctx());
+                    let others = if agent_tab {
+                        300.0
+                    } else if inline_prompt {
+                        730.0
+                    } else {
+                        485.0
+                    };
                     let natural = style
                         .as_deref()
                         .map_or(0.0, |style| {
-                            text_width(ui, egui::RichText::new(style).small())
+                            text_width(ui, egui::RichText::new(style).small()) + 54.0
                         })
                         .max(text_width(ui, name.clone()));
-                    let width = natural.clamp(134.0, (ui.available_width() - others).max(134.0));
+                    let width = natural.clamp(100.0, (ui.available_width() - others).max(100.0));
                     ui.allocate_ui_with_layout(
                         egui::vec2(width, 0.0),
                         egui::Layout::top_down(egui::Align::Min),
@@ -129,16 +140,20 @@ impl Studio {
                             } else {
                                 ("Saved", theme::OK)
                             };
-                            ui.colored_label(color, egui::RichText::new(save).small())
-                                .on_hover_ui(|ui| {
-                                    ui.label(shortcut_tip(ui.ctx(), Command::Save));
-                                });
-                            if let Some(label) = &style {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(label).small()).truncate(),
-                                )
-                                .on_hover_text(label);
-                            }
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().interact_size.y = 14.0;
+                                ui.colored_label(color, egui::RichText::new(save).small())
+                                    .on_hover_ui(|ui| {
+                                        ui.label(shortcut_tip(ui.ctx(), Command::Save));
+                                    });
+                                if let Some(label) = &style {
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(label).small().weak())
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(label);
+                                }
+                            });
                         },
                     );
                     let mut canvas = doc.project.canvas.clone();
@@ -174,22 +189,39 @@ impl Studio {
                         self.apply(inspector::take_draft(ui.ctx()));
                         self.undo(true);
                     }
-                    if !agent_tab {
+                    if inline_prompt {
                         let doc = self.document.as_ref().expect("project is open");
-                        // Reserve room for the pill and Export before sizing the prompt.
                         (send, set_up) = self.services.agent_composer(
                             ui,
-                            (ui.available_width() - 275.0).max(168.0),
+                            (ui.available_width() - 235.0).max(148.0),
                             &doc.project,
                             self.playhead,
                             &self.selection,
                         );
+                    }
+                    if !agent_tab {
+                        let width = (ui.available_width() - 85.0).clamp(64.0, 154.0);
                         ui.allocate_ui_with_layout(
-                            egui::vec2(180.0, 24.0),
-                            egui::Layout::top_down(egui::Align::Min),
+                            egui::vec2(width, 26.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
-                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                                self.services.agent_pill(ui, self.export.running);
+                                if let Some(at) = pinned {
+                                    if ui
+                                        .button(format!(
+                                            "Pinned · {}",
+                                            crate::timeline::fine_clock(at)
+                                        ))
+                                        .on_hover_text(
+                                            "Review your pinned note and targets before sending.",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.focus_note = true;
+                                        set_up = true;
+                                    }
+                                } else {
+                                    set_up |= self.services.agent_pill(ui, self.export.running);
+                                }
                             },
                         );
                     }
@@ -245,6 +277,20 @@ impl Studio {
                     if open.clicked() {
                         self.shortcuts_open = true;
                     }
+                    if self.document.is_some()
+                        && ui
+                            .button(if self.expanded_preview {
+                                "Back to edit"
+                            } else {
+                                "Expand preview"
+                            })
+                            .on_hover_ui(|ui| {
+                                ui.label(shortcut_tip(ui.ctx(), Command::ExpandPreview));
+                            })
+                            .clicked()
+                    {
+                        self.expanded_preview = !self.expanded_preview;
+                    }
                     ui.separator();
                     if let Some(work) = &self.doc_work {
                         ui.spinner();
@@ -269,6 +315,7 @@ impl Studio {
                     } else if let Some(line) = self.guide_line() {
                         // Idle, the status bar names the current step, or "Show guide" once hidden.
                         if ui.link(line).clicked() {
+                            self.expanded_preview = false;
                             self.show_guide();
                         }
                     }

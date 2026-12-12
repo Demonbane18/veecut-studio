@@ -40,8 +40,6 @@ pub(super) fn matches_canvas(canvas: &Canvas, [width, height]: [usize; 2]) -> bo
 struct Wav {
     samples: hound::WavIntoSamples<BufReader<File>, i16>,
     duration: Duration,
-    // On Windows the reader must close before we can discard a temporary range mix.
-    _range_mix: Option<AudioMix>,
 }
 
 impl Wav {
@@ -58,7 +56,6 @@ impl Wav {
         Ok(Self {
             samples: reader.into_samples(),
             duration: Duration::from_secs_f64(f64::from(total - start) / 48_000.0),
-            _range_mix: None,
         })
     }
 }
@@ -163,8 +160,17 @@ impl Playback {
                 if let Ok(mut audio) = worker_audio.lock() {
                     audio.stop();
                 }
-                if let Err(error) = result {
-                    let _ = events_tx.send(Event::Error(request.generation, format!("{error:#}")));
+                // Once End is visible the editor may exit immediately. Close the
+                // device and release the temporary audio before posting it.
+                match result {
+                    Ok(Some(end)) => {
+                        let _ = events_tx.send(Event::End(request.generation, end));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let _ =
+                            events_tx.send(Event::Error(request.generation, format!("{error:#}")));
+                    }
                 }
                 request.context.request_repaint();
             }
@@ -387,7 +393,7 @@ fn render_request(
     frame: &Mutex<Option<Frame>>,
     events: &mpsc::Sender<Event>,
     audio: &Mutex<PreviewAudio>,
-) -> Result<()> {
+) -> Result<Option<f64>> {
     let active = || generation.load(Ordering::Relaxed) == request.generation;
     let publish = |pixels| {
         if active() {
@@ -412,7 +418,7 @@ fn render_request(
             width,
             height,
         )?);
-        return Ok(());
+        return Ok(None);
     }
     let audition = matches!(request.mode, Mode::Audition { .. });
     let end = match request.mode {
@@ -429,8 +435,11 @@ fn render_request(
         publish(first?.1);
     }
     if !active() {
-        return Ok(());
+        return Ok(None);
     }
+    // The worker, never the audio callback, cleans up the audition directory.
+    // Declare this before the device so the WAV reader closes first on Windows.
+    let mut range_mix = None;
     let device = rodio::DeviceSinkBuilder::open_default_sink()
         .context("opening the audio output; check the system sound device")?;
     let player = Arc::new(Player::connect_new(device.mixer()));
@@ -460,7 +469,7 @@ fn render_request(
                 .lock()
                 .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
             if !active() {
-                return Ok(());
+                return Ok(None);
             }
             let job = AudioMix::new(&cache, (!audition).then(|| wav.clone()))?;
             let output = job.directory.join("mix.wav");
@@ -501,10 +510,9 @@ fn render_request(
         };
         if active() {
             let at = request.at + player.get_pos().as_secs_f64();
-            let source = if let Some(mix) = finished.filter(|m| m.wav.is_none()) {
-                let mut source = Wav::open(&mix.directory.join("mix.wav"), 0.0)?;
-                source._range_mix = Some(mix);
-                source
+            range_mix = finished.filter(|m| m.wav.is_none());
+            let source = if let Some(mix) = &range_mix {
+                Wav::open(&mix.directory.join("mix.wav"), 0.0)?
             } else {
                 Wav::open(&wav, at)?
             };
@@ -536,7 +544,7 @@ fn render_request(
             sound_after = join_sound()?;
         }
         if !active() {
-            return Ok(());
+            return Ok(None);
         }
         player.play();
     }
@@ -580,8 +588,7 @@ fn render_request(
         eprintln!("first play: video after {video:.3} s, sound after {sound:.3} s");
     }
     player.stop();
-    let _ = events.send(Event::End(request.generation, end));
-    Ok(())
+    Ok(active().then_some(end))
 }
 
 #[cfg(test)]

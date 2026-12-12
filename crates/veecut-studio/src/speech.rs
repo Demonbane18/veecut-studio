@@ -598,6 +598,17 @@ mod tests {
                 }
                 playback::Event::End(_, at) => {
                     assert!(ready && (at - 5.4).abs() < 1e-6);
+                    let cache = studio.document.as_ref().unwrap().dir().join(".cache");
+                    let prefix = format!(".preview-{}-", std::process::id());
+                    assert!(
+                        !std::fs::read_dir(cache).unwrap().any(|file| {
+                            file.unwrap()
+                                .file_name()
+                                .to_string_lossy()
+                                .starts_with(&prefix)
+                        }),
+                        "the audition must release its temporary files before End"
+                    );
                     break;
                 }
                 playback::Event::Error(_, error) => panic!("{error}"),

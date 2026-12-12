@@ -1329,6 +1329,8 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   the sound join. A speech audition holds the clock until audio is ready. If the full
   mix is not cached, `preview_audio_command` receives just the audition range. Its
   temporary mix stays under the job lock and never replaces the full preview cache.
+  The preview worker closes the device and removes the range mix before signalling
+  completion so the audio callback never has to remove files.
   For a cold-cache playback check without a window, run
   `VEECUT_PLAY_PROJECT=/copied/project.json VEECUT_TIMINGS=1 cargo test -p veecut-studio --release preview_first_play_benchmark -- --ignored --nocapture`.
 - **Capture isolation.** Screenshot and first-edit walkthrough windows request no

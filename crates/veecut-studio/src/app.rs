@@ -384,7 +384,13 @@ impl Studio {
                     studio.speech.open = true;
                     studio.speech.query = std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
                 }
-                Ok("styles" | "skills") => studio.tab = Tab::Styles,
+                Ok(tab @ ("styles" | "skills" | "mixes")) => {
+                    studio.tab = Tab::Styles;
+                    let query = std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
+                    if tab == "mixes" || !query.is_empty() {
+                        studio.services.set_style_search(query, tab == "mixes");
+                    }
+                }
                 Ok("audio" | "look") => studio.tab = Tab::Audio,
                 Ok("agent") => studio.right_tab = RightTab::Agent,
                 Ok("preview") => studio.expanded_preview = true,

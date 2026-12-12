@@ -1581,9 +1581,14 @@ the manifest describe the style itself.
 | Third-party | Installed explicitly with `veecut skills add SOURCE`. Never embedded or included in the first-party style index. The importer reports licence notes and does not run scripts. |
 
 Studio lists uninstalled first-party add-ons in Styles and Manage skills, with a preview image
-when available. The Styles tab starts with the applied style and Manage skills on one row, then
-search and a category selector on the next. Installed styles put Try, Apply and Use only…
-beside the thumbnail. Use only… lists the pack's declared sections. Clicking a section
+when available. The Styles tab keeps search and category controls above the scroll area.
+For this video includes unrestricted mixes as well as styles matching the project kind.
+Saved mixes selects `parts_only` cards. Cmd/Ctrl+F in Styles focuses this field. Up and Down
+select a result, Enter previews it, Escape clears the query. Studio caches filtered and sorted
+indices until the search, category, kind, base style or installed list changes and only lays out
+visible cards. Info names the affected parts. Refresh installed reloads local styles and discards
+stale thumbnails without downloading anything. `VEECUT_STUDIO_TAB=mixes` and `styles` accept
+`VEECUT_STUDIO_QUERY`. Use only… lists the pack's declared sections. Clicking a section
 name applies it in one undo step. Its Try button or dragging the name to the picture
 runs `section_plan` on the current edit and previews the ops on a scratch copy.
 The drag carries the project epoch and revision. A changed edit cancels the drop.
@@ -1839,6 +1844,8 @@ imports the result and optional `at` places it on B-roll. All generation tools c
 media to the workspace. There is no MCP `skills add`: installing outside
 content stays a human action. `skills_new` with `from_project: true` accepts `only` as a
 nonempty array of unique section names. Creation reports `parts_only` and `sections`.
+`skills_installed` and `skills list --installed --json` also show `parts_only` and `sections`
+for readable packs. A broken or incompatible look has `needs_check: true` instead.
 `skills_apply` takes an installed skill `name`, optional `project`,
 `vars` (string values keyed by name), `slots` (ordered arrays of strings keyed by name),
 `only` (one of the CLI section names, declared by the pack), and `dry_run` (defaults to `false`).

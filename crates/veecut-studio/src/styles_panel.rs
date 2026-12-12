@@ -23,6 +23,7 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StyleFilter {
     ForThisVideo,
+    Mixes,
     All,
     TalkingHead,
     Faceless,
@@ -32,8 +33,9 @@ pub(super) enum StyleFilter {
 }
 
 impl StyleFilter {
-    const CHIPS: [(Self, &'static str); 7] = [
+    const CHIPS: [(Self, &'static str); 8] = [
         (Self::ForThisVideo, "For this video"),
+        (Self::Mixes, "Saved mixes"),
         (Self::All, "All"),
         (Self::TalkingHead, "Talking head"),
         (Self::Faceless, "Faceless"),
@@ -42,10 +44,11 @@ impl StyleFilter {
         (Self::AnyVideo, "Any video"),
     ];
 
-    fn includes(self, kinds: &[VideoKind], current: VideoKind) -> bool {
+    fn includes(self, kinds: &[VideoKind], current: VideoKind, mix: bool) -> bool {
         use VideoKind::*;
         match self {
-            Self::ForThisVideo => kinds.contains(&current),
+            Self::ForThisVideo => kinds.contains(&current) || (mix && kinds.is_empty()),
+            Self::Mixes => mix,
             Self::All => true,
             Self::TalkingHead => kinds.iter().any(|kind| {
                 matches!(
@@ -125,11 +128,18 @@ impl StyleCard {
         let genre = manifest
             .and_then(|manifest| manifest.genre.as_deref())
             .unwrap_or("");
-        let search = format!(
+        let sections = pack.as_deref().map_or_else(Vec::new, LookPack::sections);
+        let mut search = format!(
             "{} {title} {facts} {genre} {}",
             skill.name, skill.description
-        )
-        .to_lowercase();
+        );
+        for &part in &sections {
+            search.push(' ');
+            search.push_str(part);
+            search.push(' ');
+            search.push_str(section_label(part));
+        }
+        let search = search.to_lowercase();
         let colors = pack.as_deref().map_or_else(Vec::new, palette);
         let installed = lock
             .repos
@@ -154,7 +164,7 @@ impl StyleCard {
             colors,
             facts,
             installed,
-            sections: pack.as_deref().map_or_else(Vec::new, LookPack::sections),
+            sections,
             pack,
             unavailable,
         })
@@ -162,6 +172,35 @@ impl StyleCard {
 
     pub(super) fn available(&self) -> bool {
         self.pack.is_some()
+    }
+
+    pub(super) fn is_mix(&self) -> bool {
+        self.pack.as_ref().is_some_and(|pack| pack.parts_only)
+    }
+
+    fn info(&self, ui: &mut egui::Ui, skill: &skills::InstalledSkill) {
+        ui.menu_button("Info", |ui| {
+            ui.set_max_width(300.0);
+            ui.strong(&self.title);
+            if !skill.description.is_empty() {
+                ui.label(&skill.description);
+            }
+            ui.separator();
+            if self.is_mix() {
+                ui.label("Only these parts change. The base style stays.");
+            } else {
+                ui.label("A full style replaces the previous style’s generated layers and sound.");
+            }
+            for &part in &self.sections {
+                ui.label(section_label(part));
+            }
+            ui.separator();
+            ui.monospace(&skill.name);
+            if ui.button("Copy name").clicked() {
+                ui.ctx().copy_text(skill.name.clone());
+                ui.close();
+            }
+        });
     }
 
     pub(super) fn show_unavailable(&self, ui: &mut egui::Ui) {
@@ -176,6 +215,61 @@ impl StyleCard {
             .and_then(|installed| now.duration_since(installed).ok())
             .is_some_and(|age| age < NEW_FOR)
     }
+}
+
+/// Snapshot indices are valid until the installed list, query, filter or sort inputs change.
+pub(super) struct StyleRows {
+    kind: VideoKind,
+    applied: Option<String>,
+    items: Vec<usize>,
+    cursor: usize,
+}
+
+impl StyleRows {
+    fn new(services: &Services, project: &Project) -> Self {
+        let filter = services.style_filter;
+        let query = services.style_query.trim().to_lowercase();
+        let applied = project.style.as_ref().map(|s| s.name.clone());
+        let mut items = Vec::new();
+        for (i, skill) in services.my_skills.iter().enumerate() {
+            let Some(card) = services.style_cards.get(&skill.name) else {
+                continue;
+            };
+            let unclassified =
+                !card.available() && card.kinds.is_empty() && filter != StyleFilter::Mixes;
+            if (unclassified || filter.includes(&card.kinds, project.kind, card.is_mix()))
+                && query
+                    .split_whitespace()
+                    .all(|word| card.search.contains(word))
+            {
+                items.push(i);
+            }
+        }
+        items.sort_unstable_by_key(|&i| {
+            let skill = &services.my_skills[i];
+            let card = &services.style_cards[&skill.name];
+            (
+                Reverse(applied.as_ref() == Some(&skill.name)),
+                Reverse(card.kinds.contains(&project.kind)),
+                Reverse(card.installed),
+                i,
+            )
+        });
+        Self {
+            kind: project.kind,
+            applied,
+            items,
+            cursor: 0,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct StyleNav {
+    pub reset: bool,
+    focused: bool,
+    step: isize,
+    audition: bool,
 }
 
 pub(crate) enum StyleAction {
@@ -549,7 +643,7 @@ fn facts(pack: &LookPack) -> String {
             .into_iter()
             .map(section_label)
             .collect::<Vec<_>>();
-        return format!("Mix · {}", labels.join(", "));
+        return labels.join(", ");
     }
     let mut facts = Vec::new();
     if let Some(grade) = pack.clips.as_ref().and_then(|clips| clips.grade.as_ref()) {
@@ -649,7 +743,13 @@ impl Services {
             })
     }
 
-    fn part_sources_ui(&mut self, ui: &mut egui::Ui, ws: &Workspace, project: &Project) {
+    fn part_sources_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ws: &Workspace,
+        project: &Project,
+        popup: bool,
+    ) {
         let parts = &project.style_parts;
         if parts.is_empty() {
             return;
@@ -668,45 +768,114 @@ impl Services {
             .and_then(|c| c.result.as_ref());
         let attention =
             states.is_some_and(|s| s.values().any(|s| *s != skills::PartState::Current));
-        let mut title = format!("Style sources ({})", parts.len());
-        if attention {
-            title.push_str(" · Check packs");
-        }
         let mut refresh = false;
-        let compact = ui.clip_rect().height() < 320.0;
-        egui::CollapsingHeader::new(egui::RichText::new(title).color(if attention { WARN } else { crate::theme::TEXT }))
-            .id_salt(("applied_parts", compact))
-            .default_open(!compact && (parts.len() <= 2 || attention))
-            .show(ui, |ui| {
-                if let Some(base) = &project.style {
-                    ui.small(format!("Base: {}", style_title(&base.name)));
-                }
-                for part in look::SECTION_NAMES {
-                    let Some(source) = parts.get(part) else { continue };
-                    ui.horizontal(|ui| {
-                        let state = states.and_then(|s| s.get(part));
-                        if let Some(state) = state && *state != skills::PartState::Current {
-                            ui.colored_label(WARN, egui::RichText::new(state.label()).small());
-                        }
-                        let text = format!("{}: {}", section_label(part), style_title(source.name()));
-                        ui.add(egui::Label::new(&text).truncate()).on_hover_ui(|ui| {
+        let show = |ui: &mut egui::Ui| {
+            if popup {
+                ui.set_width(270.0);
+                ui.strong("Style sources");
+            }
+            if let Some(base) = &project.style {
+                ui.small(format!("Base: {}", style_title(&base.name)));
+            }
+            for part in look::SECTION_NAMES {
+                let Some(source) = parts.get(part) else {
+                    continue;
+                };
+                ui.horizontal(|ui| {
+                    let state = states.and_then(|s| s.get(part));
+                    if let Some(state) = state
+                        && *state != skills::PartState::Current
+                    {
+                        ui.colored_label(WARN, egui::RichText::new(state.label()).small());
+                    }
+                    let text = format!("{}: {}", section_label(part), style_title(source.name()));
+                    ui.add(egui::Label::new(&text).truncate())
+                        .on_hover_ui(|ui| {
                             ui.strong(text);
                             ui.label(&source.id);
                             if let Some(digest) = &source.digest {
                                 ui.label(egui::RichText::new(digest).monospace().small());
                             }
                         });
-                    });
-                }
-                if states.is_some() {
-                    refresh = ui.small_button("Check again").on_hover_text("Compare the last applied versions to the installed files. Your timeline stays as it is.").clicked();
-                } else {
-                    ui.weak("Checking installed packs…");
-                }
-            });
+                });
+            }
+            if states.is_some() {
+                refresh = ui.small_button("Check again").on_hover_text("Compare the last applied versions to the installed files. Your timeline stays as it is.").clicked();
+            } else {
+                ui.weak("Checking installed packs…");
+            }
+        };
+        let color = if attention { WARN } else { crate::theme::TEXT };
+        if popup {
+            let label = if attention { "Check packs" } else { "Sources" };
+            ui.menu_button(egui::RichText::new(label).color(color), show);
+        } else {
+            let mut title = format!("Style sources ({})", parts.len());
+            if attention {
+                title.push_str(" · Check packs");
+            }
+            let compact = ui.clip_rect().height() < 320.0;
+            egui::CollapsingHeader::new(egui::RichText::new(title).color(color))
+                .id_salt(("applied_parts", compact))
+                .default_open(!compact && (parts.len() <= 2 || attention))
+                .show(ui, show);
+        }
         if refresh {
             self.check_parts(ws, project);
         }
+    }
+
+    pub(crate) fn set_style_search(&mut self, query: String, mixes: bool) {
+        self.style_query = query;
+        self.style_filter = if mixes {
+            StyleFilter::Mixes
+        } else {
+            StyleFilter::All
+        };
+        self.style_rows = None;
+    }
+
+    pub(crate) fn clear_style_search(&mut self) {
+        self.style_query.clear();
+        self.style_rows = None;
+    }
+
+    /// Search stays reachable even when a long list is scrolled to the bottom.
+    pub(crate) fn style_search(&mut self, ui: &mut egui::Ui) -> StyleNav {
+        let id = egui::Id::unique(super::STYLE_SEARCH);
+        let mut nav = StyleNav::default();
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.input_mut(|i| {
+                nav.step = isize::from(i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown))
+                    - isize::from(i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+                nav.audition = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            });
+        }
+        let old_filter = self.style_filter;
+        ui.horizontal(|ui| {
+            let search = ui.add(egui::TextEdit::singleline(&mut self.style_query)
+                .id(id).hint_text("Search styles")
+                .desired_width((ui.available_width() - 140.0).max(80.0)))
+                .on_hover_text("Search names and parts. Up and Down pick a result. Enter previews it; Esc clears the search.");
+            nav.focused = search.has_focus();
+            nav.reset = search.changed();
+            let label = StyleFilter::CHIPS.iter()
+                .find(|(value, _)| *value == self.style_filter).unwrap().1;
+            egui::ComboBox::from_id_salt("style_filter")
+                .selected_text(label)
+                .width(130.0)
+                .show_ui(ui, |ui| {
+                    for (value, label) in StyleFilter::CHIPS {
+                        ui.selectable_value(&mut self.style_filter, value, label);
+                    }
+                });
+        });
+        nav.reset |= old_filter != self.style_filter
+            || (self.style_rows.is_none() && !self.style_cards.is_empty());
+        if nav.reset {
+            self.style_rows = None;
+        }
+        nav
     }
 
     pub fn styles_tab(
@@ -714,15 +883,21 @@ impl Services {
         ui: &mut egui::Ui,
         ws: &Workspace,
         shot: StyleShot<'_>,
+        nav: StyleNav,
     ) -> Option<StyleAction> {
         let project = shot.project;
         let has_footage = project.duration() > 0.0;
         let applied = project.style.as_ref().map(|style| style.name.as_str());
-        // The top bar already identifies the mix. Keep the first card visible on a small screen.
+        // Leave the first card's controls on screen at 960×640 with Large text.
+        let compact = ui.clip_rect().height() < 200.0;
         if ui.clip_rect().height() >= 320.0 {
             ui.label(style_summary(project).unwrap_or_else(|| "No style yet".into()));
         }
         ui.horizontal_wrapped(|ui| {
+            if compact {
+                // Keep the longer Check packs warning beside Manage, not over the first card.
+                ui.spacing_mut().button_padding.x = 7.0;
+            }
             if ui
                 .add_enabled(!self.skills_busy, egui::Button::new("Save mix…"))
                 .on_hover_text("Save selected style parts to use on another edit.")
@@ -730,11 +905,19 @@ impl Services {
             {
                 self.open_mix(ws, &shot);
             }
-            if ui.button("Manage skills").clicked() {
+            if ui
+                .button(if compact { "Manage" } else { "Manage skills" })
+                .clicked()
+            {
                 self.open_manage_skills();
             }
+            if compact {
+                self.part_sources_ui(ui, ws, project, true);
+            }
         });
-        self.part_sources_ui(ui, ws, project);
+        if !compact {
+            self.part_sources_ui(ui, ws, project, false);
+        }
         if self.style_cards.is_empty() {
             if self.skills_busy {
                 ui.horizontal(|ui| {
@@ -750,81 +933,92 @@ impl Services {
             return None;
         }
 
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.style_query)
-                    .hint_text("Search styles")
-                    .desired_width((ui.available_width() - 150.0).max(80.0)),
+        if self
+            .style_rows
+            .as_ref()
+            .is_none_or(|rows| rows.kind != project.kind || rows.applied.as_deref() != applied)
+        {
+            self.style_rows = Some(StyleRows::new(self, project));
+        }
+        let rows = self.style_rows.as_mut().unwrap();
+        let count = rows.items.len();
+        if count == 0 {
+            ui.label(
+                if self.style_filter == StyleFilter::Mixes && self.style_query.is_empty() {
+                    "No mixes yet. Save the parts you want to use again."
+                } else {
+                    "No styles match this search and category."
+                },
             );
-            let label = StyleFilter::CHIPS
-                .iter()
-                .find(|(value, _)| *value == self.style_filter)
-                .map_or("All", |(_, label)| *label);
-            egui::ComboBox::from_id_salt("style_filter")
-                .selected_text(label)
-                .width(140.0)
-                .show_ui(ui, |ui| {
-                    for (value, label) in StyleFilter::CHIPS {
-                        ui.selectable_value(&mut self.style_filter, value, label);
-                    }
-                });
-        });
-        let query = self.style_query.trim().to_lowercase();
-        let mut matches = Vec::new();
-        for skill in &self.my_skills {
-            let Some(card) = self.style_cards.get(&skill.name) else {
-                continue;
-            };
-            if ((card.available() || !card.kinds.is_empty())
-                && !self.style_filter.includes(&card.kinds, project.kind))
-                || !query
-                    .split_whitespace()
-                    .all(|word| card.search.contains(word))
-            {
-                continue;
-            }
-            let is_applied = applied == Some(skill.name.as_str());
-            matches.push((skill, card, is_applied));
-        }
-        matches.sort_unstable_by(
-            |(a_skill, a_card, a_applied), (b_skill, b_card, b_applied)| {
-                let order = |card: &StyleCard, applied: bool| {
-                    (
-                        Reverse(applied),
-                        Reverse(card.kinds.contains(&project.kind)),
-                        Reverse(card.installed),
-                    )
-                };
-                order(a_card, *a_applied)
-                    .cmp(&order(b_card, *b_applied))
-                    .then_with(|| a_skill.name.cmp(&b_skill.name))
-            },
-        );
-        if matches.is_empty() {
-            ui.label("No styles match this search and category.");
             if ui.button("Show all styles").clicked() {
-                self.style_query.clear();
-                self.style_filter = StyleFilter::All;
+                self.set_style_search(String::new(), false);
             }
+            return None;
         }
+        rows.cursor = rows.cursor.saturating_add_signed(nav.step).min(count - 1);
         let now = SystemTime::now();
         let mut action = None;
         let stamp = RenderStamp::new(shot.revision, shot.at);
         let ready = !self.skills_busy;
+        if nav.audition && ready {
+            let skill = &self.my_skills[rows.items[rows.cursor]];
+            let card = &self.style_cards[&skill.name];
+            if card.available() {
+                action = Some(StyleAction::Try(
+                    card.title.clone(),
+                    skill.dir.clone(),
+                    None,
+                ));
+            }
+        }
+        // One scroll area also contains sources, catalog and Adjust. Reserve the complete
+        // card strip there, but only build controls for rows intersecting its viewport.
+        let (thumb, padding) = if compact { (78.0, 4) } else { (108.0, 6) };
+        let height = thumb + 2.0 * (f32::from(padding) + 1.0);
+        let gap = ui.spacing().item_spacing.y;
+        let stride = height + gap;
+        let (strip, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), count as f32 * stride - gap),
+            egui::Sense::hover(),
+        );
+        let row_rect = |i: usize| {
+            egui::Rect::from_min_size(
+                strip.min + egui::vec2(0.0, i as f32 * stride),
+                egui::vec2(strip.width(), height),
+            )
+        };
+        if nav.step != 0 || nav.audition {
+            ui.scroll_to_rect(row_rect(rows.cursor), None);
+        }
+        let clip = ui.clip_rect();
+        let first = ((clip.top() - strip.top()) / stride).floor() as usize;
+        let last = (((clip.bottom() - strip.top()) / stride).ceil() as usize).min(count);
         let previews = &mut self.library_previews;
-        for (skill, card, is_applied) in &matches {
+        for row in first..last {
+            let skill = &self.my_skills[rows.items[row]];
+            let card = &self.style_cards[&skill.name];
+            let is_applied = applied == Some(skill.name.as_str());
+            let mut slot = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("style", &skill.name))
+                    .max_rect(row_rect(row)),
+            );
             egui::Frame::new()
                 .fill(BG_RAISED)
-                .stroke(egui::Stroke::new(1.0, LINE))
+                .stroke(egui::Stroke::new(1.0, if nav.focused && row == rows.cursor { ACCENT } else { LINE }))
                 .corner_radius(CARD_RADIUS)
-                .inner_margin(egui::Margin::same(6))
-                .show(ui, |ui| {
+                .inner_margin(egui::Margin::same(padding))
+                .show(&mut slot, |ui| {
+                    if compact {
+                        ui.spacing_mut().interact_size.y = 22.0;
+                        ui.spacing_mut().button_padding.y = 3.0;
+                    }
                     ui.set_min_width(ui.available_width());
                     ui.horizontal_top(|ui| {
                         let can_apply = card.available() && ready;
                         let width = (ui.available_width() - 154.0).clamp(56.0, 112.0);
                         let (area, picture) = ui.allocate_exact_size(
-                            egui::vec2(width, 108.0),
+                            egui::vec2(width, thumb),
                             if can_apply {
                                 egui::Sense::drag()
                             } else {
@@ -874,8 +1068,10 @@ impl Services {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 4.0;
                             ui.horizontal(|ui| {
-                                let badge = if *is_applied {
+                                let badge = if is_applied {
                                     Some(("Applied", OK))
+                                } else if card.is_mix() {
+                                    Some(("Mix", ACCENT))
                                 } else if card.is_new(now) {
                                     Some(("New", ACCENT))
                                 } else {
@@ -890,11 +1086,13 @@ impl Services {
                                 )
                                 .on_hover_text(&card.title);
                             });
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&card.facts).small().weak())
-                                    .truncate(),
-                            )
-                            .on_hover_text(&card.facts);
+                            if !compact {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&card.facts).small().weak())
+                                        .truncate(),
+                                )
+                                .on_hover_text(&card.facts);
+                            }
                             if !card.available() {
                                 card.show_unavailable(ui);
                                 return;
@@ -912,7 +1110,7 @@ impl Services {
                                             None,
                                         ));
                                     }
-                                    let label = if *is_applied { "Reapply" } else { "Apply" };
+                                    let label = if is_applied { "Reapply" } else { "Apply" };
                                     if ui
                                         .button(label)
                                         .on_hover_text(if card.pack.as_ref().is_some_and(|p| p.parts_only) {
@@ -928,9 +1126,12 @@ impl Services {
                                         ));
                                     }
                                 });
-                                if !card.sections.is_empty()
-                                    && let Some(pick) = section_menu(ui, &card.sections)
-                                {
+                                let picked = ui.horizontal(|ui| {
+                                    let picked = if card.sections.is_empty() { None } else { section_menu(ui, &card.sections) };
+                                    card.info(ui, skill);
+                                    picked
+                                }).inner;
+                                if let Some(pick) = picked {
                                     match pick {
                                         PartPick::Drag(part) => start_drag(ui, Some(part)),
                                         PartPick::Try(part) => {
@@ -954,7 +1155,10 @@ impl Services {
                     });
                 });
         }
-        if let Some(job) = self.style_catalog_ui(ui, ws) {
+        if self.style_filter != StyleFilter::Mixes
+            && self.style_query.is_empty()
+            && let Some(job) = self.style_catalog_ui(ui, ws)
+        {
             self.skill_job(ws, job);
         }
         action
@@ -1202,8 +1406,7 @@ impl Services {
                     } else {
                         dialog.description.trim().to_owned()
                     };
-                    self.style_filter = StyleFilter::All;
-                    self.style_query.clone_from(&name);
+                    self.set_style_search(name.clone(), true);
                     self.skill_job(
                         ws,
                         SkillJob::New {
@@ -1726,11 +1929,122 @@ mod tests {
 
     #[test]
     fn packs_without_kinds_are_any_video_not_suited_to_current_kind() {
-        assert!(!StyleFilter::ForThisVideo.includes(&[], VideoKind::Explainer));
-        assert!(StyleFilter::AnyVideo.includes(&[], VideoKind::Explainer));
-        assert!(StyleFilter::ForThisVideo.includes(&[VideoKind::Explainer], VideoKind::Explainer));
-        assert!(StyleFilter::TalkingHead.includes(&[VideoKind::Documentary], VideoKind::Explainer));
+        assert!(!StyleFilter::ForThisVideo.includes(&[], VideoKind::Explainer, false));
+        assert!(StyleFilter::AnyVideo.includes(&[], VideoKind::Explainer, false));
+        assert!(StyleFilter::ForThisVideo.includes(
+            &[VideoKind::Explainer],
+            VideoKind::Explainer,
+            false
+        ));
+        assert!(StyleFilter::TalkingHead.includes(
+            &[VideoKind::Documentary],
+            VideoKind::Explainer,
+            false
+        ));
+        assert!(StyleFilter::ForThisVideo.includes(&[], VideoKind::Explainer, true));
+        assert!(StyleFilter::Mixes.includes(&[], VideoKind::Explainer, true));
+        assert!(!StyleFilter::Mixes.includes(&[], VideoKind::Explainer, false));
         assert_eq!(style_title("veecut-editorial"), "Editorial");
+    }
+
+    /// Time only steady-state UI work, not disk scans or thumbnail renders.
+    #[test]
+    #[ignore = "opt-in style browser microbenchmark with an isolated VEECUT_HOME"]
+    fn style_browser_repaint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let mut services = Services::new(&ws.root);
+        services.skills_busy = false;
+        services.style_filter = StyleFilter::All;
+        let project = Project::new(
+            "Library",
+            VideoKind::Vlog,
+            veecut_engine::project::Canvas::vertical(),
+        );
+        let shared = Arc::new(
+            look::MixCapture::new(&ws, &project, tmp.path())
+                .select(&["captions".into()])
+                .unwrap(),
+        );
+        for i in 0..256 {
+            let name = format!("preset-{i:03}");
+            services.my_skills.push(skills::InstalledSkill {
+                name: name.clone(),
+                description: "Synthetic caption mix".into(),
+                dir: ws.root.join(&name),
+                origin: skills::Origin::Own,
+                has_look: true,
+                notes: Vec::new(),
+            });
+            services.style_cards.insert(
+                name.clone(),
+                StyleCard {
+                    title: style_title(&name),
+                    search: format!("{name} captions"),
+                    facts: facts(&shared),
+                    kinds: Vec::new(),
+                    colors: Vec::new(),
+                    installed: None,
+                    pack: Some(Arc::clone(&shared)),
+                    sections: shared.sections(),
+                    unavailable: None,
+                },
+            );
+        }
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut samples = Vec::new();
+        for i in 0..34 {
+            let start = std::time::Instant::now();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(256.0, 410.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    let nav = services.style_search(ui);
+                    let mut scroll = egui::ScrollArea::vertical();
+                    if i >= 32 {
+                        scroll = scroll.vertical_scroll_offset(32_600.0);
+                    }
+                    scroll.show(ui, |ui| {
+                        services.styles_tab(
+                            ui,
+                            &ws,
+                            StyleShot {
+                                project: &project,
+                                dir: tmp.path(),
+                                revision: (1, 0),
+                                at: 0.0,
+                            },
+                            nav,
+                        );
+                    });
+                },
+            );
+            let elapsed = start.elapsed();
+            output.textures_delta.clear();
+            if i >= 2 {
+                let title = if i < 32 { "Preset 000" } else { "Preset 255" };
+                assert!(
+                    output.shapes.iter().any(
+                        |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == title)
+                    ),
+                    "cannot reach {title}"
+                );
+                if i < 32 {
+                    samples.push(elapsed);
+                }
+            }
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "Styles (256 mixes, 256×410): median {:?}, p95 {:?}",
+            samples[15], samples[28]
+        );
     }
 
     #[test]

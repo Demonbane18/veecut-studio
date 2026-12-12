@@ -17,6 +17,8 @@ List installed skills with `veecut skills list`. `skills check` reports the regi
 
 ## Save this project's look
 
+Use `skills_installed` or `veecut skills list --installed --json` to find a reusable mix by its `parts_only: true` and `sections`. For a pack marked `needs_check`, run `skills_check` before using it. In Studio, **Saved mixes** filters to mixes. **Manage skills > Refresh installed** shows newly saved local packs.
+
 To reuse specific parts without changing the next edit’s other styles, run `veecut skills new my-mix --from-project --only captions,music -p PROJECT` or call `skills_new` with `{"name":"my-mix","project":"PROJECT","from_project":true,"only":["captions","music"]}`. Pick only parts the edit has. `canvas` saves the background, not the frame size. `overlays` includes the words of fixed style overlays, so check them first. Music and sound effects use the original kit rules from the verified source packs, not hand-placed files or later volume edits. If a pack changed or went missing, restore it or leave that sound part out. No footage, sound files, transcript or font files are bundled. `skills_apply` on a saved mix changes just those parts in one undo step. Older editors that lack `parts_only` refuse the mix.
 
 Run `veecut skills new my-look --description "My editing style" --from-project -p PROJECT`. It creates both skill copies with `SKILL.md` and a captured `veecut.toml`; existing names are refused. Edit the primary copy under `.agents/skills/my-look/`, then check and apply it. If agents also use the Claude copy, keep its files in sync.

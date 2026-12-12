@@ -232,7 +232,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_installed",
-                description: "Every skill installed in this workspace (built-in, catalog, added, own) with its origin, whether it has a veecut.toml look pack you can apply or is agent-only, and notes (scripts are never run; licence). Read a skill's SKILL.md in .agents/skills/<name>/ for its instructions.",
+                description: "Installed skills with origin, licence and script notes. Loaded looks list sections; parts_only means applying this mix preserves other parts. Use skills_check for needs_check entries. Read .agents/skills/<name>/SKILL.md for instructions. VeeCut never runs skill scripts.",
                 schema: json!({ "type": "object", "properties": {} }),
             },
             Tool {
@@ -1655,6 +1655,20 @@ mod tests {
         let made = call(&ws, "skills_new", &make).unwrap();
         assert_eq!(made.json["sections"], json!(["look", "captions"]));
         assert_eq!(made.json["parts_only"], true);
+        let broken = ctx.ws.skill_dirs()[0].join("broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("SKILL.md"), "Compatibility test").unwrap();
+        std::fs::write(broken.join("veecut.toml"), "schema = 999").unwrap();
+        let listed = call(&ws, "skills_installed", &json!({})).unwrap();
+        let rows = listed.json["skills"].as_array().unwrap();
+        let mix = rows.iter().find(|v| v["name"] == "portable").unwrap();
+        assert_eq!(mix["parts_only"], true);
+        assert_eq!(mix["sections"], json!(["look", "captions"]));
+        assert!(listed.text.contains("mix: look, captions"));
+        assert_eq!(
+            rows.iter().find(|v| v["name"] == "broken").unwrap()["needs_check"],
+            true
+        );
         assert!(call(&ws, "skills_new", &make).is_err());
         for root in ctx.ws.skill_dirs() {
             let pack = veecut_engine::look::load(&root.join("portable")).unwrap();

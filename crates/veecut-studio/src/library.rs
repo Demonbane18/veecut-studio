@@ -132,10 +132,18 @@ impl Studio {
                     }
                     return;
                 }
-                egui::ScrollArea::vertical()
+                let mut scroll = egui::ScrollArea::vertical()
                     .id_salt(("library_scroll", self.tab, self.media_tab))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match self.tab {
+                    .auto_shrink([false, false]);
+                let nav = if self.tab == Tab::Styles {
+                    self.services.style_search(ui)
+                } else {
+                    Default::default()
+                };
+                if nav.reset {
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                scroll.show(ui, |ui| match self.tab {
                         Tab::Media => match self.media_tab {
                             MediaTab::Files => {}
                             MediaTab::Footage => {
@@ -190,6 +198,7 @@ impl Studio {
                                     ui,
                                     &self.workspace,
                                     doc.style_shot(self.epoch, self.playhead),
+                                    nav,
                                 ) {
                                     Some(StyleAction::Apply(name, dir)) => {
                                         self.apply(inspector::take_draft(ui.ctx()));

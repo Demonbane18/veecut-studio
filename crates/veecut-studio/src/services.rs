@@ -27,6 +27,7 @@ use crate::theme::{WARN, title};
 #[cfg(test)]
 use agent_panel::quiet_for;
 use styles_panel::{ApplyDialog, LibraryPreviews, StyleCard, StyleFilter};
+pub(crate) const STYLE_SEARCH: &str = "style_search";
 pub(crate) use styles_panel::{
     StyleAction, StyleDrop, StyleShot, StyleTrial, style_summary, style_title,
 };
@@ -371,6 +372,7 @@ pub(crate) struct Services {
     save_mix: Option<styles_panel::MixDialog>,
     style_query: String,
     style_filter: StyleFilter,
+    style_rows: Option<styles_panel::StyleRows>,
     manage_skills: bool,
     add_source: String,
     own_name: String,
@@ -445,6 +447,7 @@ impl Services {
             save_mix: None,
             style_query: String::new(),
             style_filter: StyleFilter::ForThisVideo,
+            style_rows: None,
             manage_skills: false,
             add_source: String::new(),
             own_name: String::new(),
@@ -550,6 +553,9 @@ impl Services {
                     self.my_skills = list;
                     self.style_cards = cards;
                     self.part_check = None;
+                    self.style_rows = None;
+                    // Thumbnails keyed by name must not survive a pack replacement.
+                    self.library_previews = LibraryPreviews::default();
                 }
                 Event::PartsChecked(sources, states) => {
                     if let Some(check) = &mut self.part_check
@@ -830,6 +836,14 @@ impl Services {
             if self.skills_busy {
                 ui.spinner();
                 ui.label("Checking skills…");
+            } else if ui
+                .button("Refresh installed")
+                .on_hover_text(
+                    "Read local skills again, including mixes saved by an agent. No downloads.",
+                )
+                .clicked()
+            {
+                job = Some(SkillJob::Refresh);
             }
         });
         if self.my_skills.is_empty() {
@@ -1033,8 +1047,8 @@ impl Services {
             ui.horizontal_wrapped(|ui| {
                 if has_look {
                     ui.strong(style_title(&name)).on_hover_text(&name);
-                    ui.small("Style");
                     if let Some(card) = self.style_cards.get(&name) {
+                        ui.small(if card.is_mix() { "Mix" } else { "Style" });
                         card.show_unavailable(ui);
                     } else {
                         ui.colored_label(WARN, "Style could not be loaded. Check for details.");
@@ -1144,6 +1158,7 @@ impl Services {
                     })
                 }
                 SkillJob::Sync => skills::sync().map(|_| "Catalog synced.".to_string()),
+                SkillJob::Refresh => Ok(String::new()),
             }
             .map_err(|error| format!("{error:#}"));
             send_catalog(&tx, &ws);
@@ -1155,6 +1170,7 @@ impl Services {
 /// Jobs requested in Manage skills.
 pub(crate) enum SkillJob {
     Sync,
+    Refresh,
     Install(String),
     Update(String),
     Remove(String),

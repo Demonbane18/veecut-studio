@@ -61,13 +61,7 @@ pub fn transcribe(
         .as_deref()
         .map(str::trim)
         .filter(|m| !m.is_empty());
-    let (provider, cpu_only) = execution_mode(
-        opts,
-        std::env::var_os("VEECUT_LOCAL_CPU_ONLY").is_some_and(|value| value == "1"),
-    );
-    // Codex runs commands under macOS seatbelt (`CODEX_SANDBOX=seatbelt`), which denies the
-    // Metal device; whisper.cpp then crashes the whole process while loading the model.
-    let cpu_only = cpu_only || std::env::var_os("CODEX_SANDBOX").is_some();
+    let (provider, cpu_only) = resolved_mode(opts);
     let mut transcript = match provider {
         Provider::Groq => groq::transcribe(
             media,
@@ -90,6 +84,18 @@ pub fn transcribe(
         bail!("no speech was found in {}", media.display());
     }
     Ok(transcript)
+}
+
+pub(crate) fn resolved_mode(opts: &TranscribeOptions) -> (Provider, bool) {
+    let (provider, cpu_only) = execution_mode(
+        opts,
+        std::env::var_os("VEECUT_LOCAL_CPU_ONLY").is_some_and(|value| value == "1"),
+    );
+    // Codex's seatbelt denies the Metal device; whisper.cpp crashes trying to use it.
+    (
+        provider,
+        cpu_only || std::env::var_os("CODEX_SANDBOX").is_some(),
+    )
 }
 
 /// The evaluation process can force local CPU execution for inherited CLI/MCP children.

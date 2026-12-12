@@ -413,21 +413,19 @@ impl Job<'_> {
         progress: &mut dyn FnMut(&str),
     ) -> Result<Transcript> {
         self.gate()?;
-        let path = transcript_path(dir, asset_id);
-        if let Ok(t) = Transcript::load(&path)
-            && t.asset == asset_id
-        {
-            return Ok(t);
-        }
         let asset = project
             .asset(asset_id)
             .context("transcript of an unknown asset")?;
-        let file = project.asset_path(dir, asset);
-        // The sample recording carries its own words: no transcriber, speech model or network.
-        if let Some(words) = sample::transcript(&file, asset_id) {
-            words.save(&path)?;
-            return Ok(words);
-        }
+        self.transcript_for(
+            &project.asset_path(dir, asset),
+            asset_id,
+            &transcript_path(dir, asset_id),
+            &self.transcribe_options()?,
+            progress,
+        )
+    }
+
+    fn transcribe_options(&self) -> Result<TranscribeOptions> {
         let opts = if let Some(opts) = &self.req.transcribe {
             let mut opts = opts.clone();
             if opts.language.is_none() {
@@ -447,14 +445,35 @@ impl Job<'_> {
                 ..Default::default()
             }
         };
+        Ok(opts)
+    }
+
+    fn transcript_for(
+        &self,
+        file: &Path,
+        asset_id: &str,
+        path: &Path,
+        opts: &TranscribeOptions,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Transcript> {
+        if let Ok(t) = Transcript::load(path)
+            && t.asset == asset_id
+        {
+            return Ok(t);
+        }
+        // The sample recording carries its own words: no transcriber, speech model or network.
+        if let Some(words) = sample::transcript(file, asset_id) {
+            words.save(path)?;
+            return Ok(words);
+        }
         progress(&format!(
             "Transcribing {}",
             file.file_name().unwrap_or_default().to_string_lossy()
         ));
         self.gate()?;
-        let transcript = transcribe::transcribe(&file, asset_id, &opts, progress)?;
+        let transcript = transcribe::transcribe(file, asset_id, opts, progress)?;
         self.gate()?;
-        transcript.save(&path)?;
+        transcript.save(path)?;
         Ok(transcript)
     }
 

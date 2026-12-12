@@ -355,7 +355,7 @@ To check the whole first edit in one go, run `VEECUT_STUDIO_FLOW=<empty director
 | `talking-head-long` | YouTube, Facebook feed | 16:9, natural cuts, 1.10x punch-ins about every 7 s, captions off the face, B-roll from `--broll` |
 | `tutorial` | Screen recordings | 16:9, natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
 | `podcast` | Podcasts, interviews | One camera: gentle punch-ins. Two to four cameras: synced by sound, cuts to whoever speaks |
-| `clips` | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment |
+| `clips` | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment. Optional `--broll` cutaways follow each clip's own sentences. |
 | `vlog` | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed |
 | `explainer` | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; big centered captions without visuals |
 | `promo` | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action |

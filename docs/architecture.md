@@ -995,7 +995,10 @@ and music audio; MusicVideo accepts optional lyrics and a song without supplied 
 - Retakes: review and cut cover only the repeated sentence (or one near segment within 12 s), at
   most 16 s; far repeats are review-only, and review text asks to listen before cutting.
 - Clips: windows skip a leading false start, end on a sentence and are sized by kept time after
-  cuts (20 to 60 s).
+  cuts (20 to 60 s). The shared transcript under `projects/.sources/` is keyed by a SHA-256
+  of the analysis audio, source duration and transcription settings, including the resolved
+  provider. A reused title cannot select another recording's words. Each extracted clip
+  places supplied B-roll at sentence starts in its own kept words.
 - Beats: tempo prefers the 80 to 160 BPM relative (1x, 2x, 1.5x) of the strongest period and the
   grid never steps onto an offbeat. Montages start each source past its opening, skip black stretches
   (`lit_run` checks start, middle and end frames), lengthen crossfaded vlog shots by the overlap and

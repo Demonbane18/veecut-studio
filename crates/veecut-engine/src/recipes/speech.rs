@@ -544,15 +544,23 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
     let base = job.req.name.clone().unwrap_or_else(|| stem(&source));
     let canvas = job.canvas(info.fps);
 
-    // Transcribe and plan once, in a cache folder shared by every clip.
-    let cache = job.ws.projects().join(".sources").join(slug(&base));
-    std::fs::create_dir_all(&cache)?;
-    let mut scratch = Project::new(&base, VideoKind::Clips, canvas.clone());
-    let src_id = job
-        .ws
-        .add_asset(&mut scratch, &cache, &source, AssetRole::Source)?;
-    let transcript = job.transcript(&cache, &scratch, &src_id, progress)?;
-    let samples = pcm(&scratch, &cache, &src_id)?;
+    // All outputs share one transcript. An edit title is not a recording's identity.
+    job.gate()?;
+    let samples = media::pcm_mono(&source, SAMPLE_RATE, None)?;
+    let opts = job.transcribe_options()?;
+    let cache =
+        job.ws
+            .projects()
+            .join(".sources")
+            .join(clip_cache_key(&samples, info.duration, &opts)?);
+    job.gate()?;
+    let transcript = job.transcript_for(
+        &source,
+        "source",
+        &cache.join("transcript.json"),
+        &opts,
+        progress,
+    )?;
     let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
     let moments =
         analyze::highlights_with_cuts(&transcript, &plan.keep, 20.0, 60.0, job.req.clips.max(1));
@@ -595,6 +603,7 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
             m.score,
             m.reason
         ));
+        place_broll(job, &dir, &mut p, &t)?;
         add_captions(job, &mut p, &t)?;
         music_bed(job, &dir, &mut p, true)?;
         text_sfx(job, &dir, &mut p)?;
@@ -603,16 +612,27 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
     Ok(())
 }
 
-fn slug(name: &str) -> String {
-    let s: String = name
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    s.split('-')
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
+/// Hash the mono audio we already need for cuts, not the much larger video file.
+fn clip_cache_key(
+    samples: &[f32],
+    duration: f64,
+    opts: &crate::transcribe::TranscribeOptions,
+) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(serde_json::to_vec(&(
+        opts,
+        crate::transcribe::resolved_mode(opts),
+    ))?);
+    hash.update(duration.to_le_bytes());
+    let (blocks, tail) = samples.as_chunks::<1024>();
+    for block in blocks {
+        hash.update(block.map(f32::to_le_bytes).as_flattened());
+    }
+    for sample in tail {
+        hash.update(sample.to_le_bytes());
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 /// Faceless explainer: narration on a voice track, one visual per sentence (images drift with a
@@ -1631,6 +1651,22 @@ mod tests {
         )
         .unwrap();
         p
+    }
+
+    #[test]
+    fn clips_do_not_reuse_another_recordings_words_or_another_language() {
+        let mut audio = [0.0; 1025];
+        let mut opts = crate::transcribe::TranscribeOptions::default();
+        let first = clip_cache_key(&audio, 24.0, &opts).unwrap();
+        audio[0] = 0.1;
+        let second = clip_cache_key(&audio, 24.0, &opts).unwrap();
+        assert_ne!(first, second);
+        audio[1024] = 0.5;
+        let last = clip_cache_key(&audio, 24.0, &opts).unwrap();
+        assert_ne!(second, last);
+        assert_ne!(last, clip_cache_key(&audio, 25.0, &opts).unwrap());
+        opts.language = Some("tl".into());
+        assert_ne!(last, clip_cache_key(&audio, 24.0, &opts).unwrap());
     }
 
     #[test]

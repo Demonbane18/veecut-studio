@@ -354,12 +354,15 @@ pub enum StyleCommand {
 pub enum SkillsCommand {
     /// Download the latest catalog from awesome-claude-video-skills.
     Sync,
-    /// Catalog entries, or with --installed every skill in this workspace (catalog, added, own, built-in).
+    /// List catalog entries or search this workspace without downloading anything.
     List {
         #[arg(long)]
         category: Option<String>,
+        /// List installed skills and styles instead of the online catalog.
         #[arg(long)]
         installed: bool,
+        #[command(flatten)]
+        filters: SkillsInstalledArgs,
     },
     /// Search the catalog.
     Search {
@@ -421,6 +424,20 @@ pub enum SkillsCommand {
         #[arg(long)]
         kind: Option<String>,
     },
+}
+
+#[derive(Args, Deserialize, JsonSchema, Default)]
+pub struct SkillsInstalledArgs {
+    /// Match all words in the local name and description, ignoring case.
+    #[arg(long, requires = "installed")]
+    pub query: Option<String>,
+    /// Find looks that offer this part, including saved mixes.
+    #[arg(long, requires = "installed", value_parser = look::SECTION_NAMES)]
+    pub only: Option<String>,
+    /// Show only saved mixes.
+    #[arg(long, requires = "installed")]
+    #[serde(default)]
+    pub mixes: bool,
 }
 
 #[derive(Args, Deserialize, JsonSchema, Default)]
@@ -1508,16 +1525,6 @@ impl Ctx {
         ))
     }
 
-    /// An installed skill by name; the folder always comes from the install list, never from the caller's text.
-    fn installed_skill(&self, name: &str) -> Result<skills::InstalledSkill> {
-        skills::installed_skills(&self.ws)?
-            .into_iter()
-            .find(|s| s.name == name)
-            .with_context(|| {
-                format!("skill {name:?} is not installed; `veecut skills list --installed` shows what is")
-            })
-    }
-
     /// Plans or applies an installed skill's look. Applying saves one undo step.
     pub fn skill_apply(&self, args: SkillsApplyArgs, confine_slot_paths: bool) -> Result<Out> {
         let SkillsApplyArgs {
@@ -1528,7 +1535,7 @@ impl Ctx {
             only,
             project,
         } = args;
-        let skill = self.installed_skill(&name)?;
+        let skill = skills::installed_skill(&self.ws, &name)?;
         if !skill.has_look {
             bail!(
                 "{name} has no {} look pack: it is an agent-only skill. Read its SKILL.md and use `veecut ops`",
@@ -2506,6 +2513,7 @@ pub fn skills(
     match command.unwrap_or(SkillsCommand::List {
         category: None,
         installed: false,
+        filters: SkillsInstalledArgs::default(),
     }) {
         SkillsCommand::Sync => {
             let r = skills::sync()?;
@@ -2520,31 +2528,74 @@ pub fn skills(
             ))
         }
         SkillsCommand::List {
-            installed: true, ..
+            installed: true,
+            filters,
+            ..
         } => {
+            let only = filters.only.as_deref();
+            if let Some(part) = only
+                && !look::SECTION_NAMES.contains(&part)
+            {
+                bail!(
+                    "unknown part {part:?}; choose one of {}",
+                    look::SECTION_NAMES.join(", ")
+                );
+            }
+            let query = filters
+                .query
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_lowercase();
+            let needs_pack = filters.mixes || only.is_some();
             let found = skills::installed_skills(need_ws()?)?;
-            let mut items = Vec::with_capacity(found.len());
+            let mut items = if needs_pack || !query.is_empty() {
+                Vec::new()
+            } else {
+                Vec::with_capacity(found.len())
+            };
             let mut text = String::new();
             for skill in found {
-                let mut item = serde_json::to_value(&skill)?;
-                let label = if skill.has_look {
-                    // A full `skills check` per result would repeatedly scan the library.
-                    match look::load(&skill.dir) {
-                        Ok(pack) => {
-                            let sections = pack.sections();
-                            item["parts_only"] = json!(pack.parts_only);
-                            item["sections"] = json!(sections);
-                            if pack.parts_only {
-                                format!("mix: {}", sections.join(", "))
-                            } else {
-                                "look".to_owned()
-                            }
-                        }
-                        Err(_) => {
-                            item["needs_check"] = json!(true);
-                            "look needs checking".to_owned()
-                        }
+                if needs_pack && !skill.has_look {
+                    continue;
+                }
+                if !query.is_empty() {
+                    let name = skill.name.to_lowercase();
+                    let description = skill.description.to_lowercase();
+                    if !query
+                        .split_whitespace()
+                        .all(|word| name.contains(word) || description.contains(word))
+                    {
+                        continue;
                     }
+                }
+                let pack = skill
+                    .has_look
+                    .then(|| look::load(&skill.dir).ok())
+                    .flatten();
+                if filters.mixes && !pack.as_ref().is_some_and(|p| p.parts_only) {
+                    continue;
+                }
+                let sections = pack
+                    .as_ref()
+                    .map(look::LookPack::sections)
+                    .unwrap_or_default();
+                if only.is_some_and(|part| !sections.contains(&part)) {
+                    continue;
+                }
+
+                let mut item = serde_json::to_value(&skill)?;
+                let label = if let Some(pack) = pack {
+                    item["parts_only"] = json!(pack.parts_only);
+                    item["sections"] = json!(sections);
+                    if pack.parts_only {
+                        format!("mix: {}", sections.join(", "))
+                    } else {
+                        "look".to_owned()
+                    }
+                } else if skill.has_look {
+                    item["needs_check"] = json!(true);
+                    "look needs checking".to_owned()
                 } else {
                     "agent-only".to_owned()
                 };
@@ -2555,7 +2606,11 @@ pub fn skills(
                 items.push(item);
             }
             if items.is_empty() {
-                text.push_str("No skills installed in this workspace.");
+                text.push_str(if needs_pack || !query.is_empty() {
+                    "No installed skills match these filters."
+                } else {
+                    "No skills installed in this workspace."
+                });
             }
             let mut data = json!({});
             data["skills"] = Value::Array(items);
@@ -2564,6 +2619,7 @@ pub fn skills(
         SkillsCommand::List {
             category,
             installed: false,
+            ..
         } => {
             let c = catalog()?;
             let found = skills::search(&c, "", category.as_deref());
@@ -3884,11 +3940,48 @@ pub(crate) mod tests {
             };
             assert_eq!(only.as_deref(), Some(section));
             assert!(dry_run);
+            let parsed = crate::Cli::try_parse_from([
+                "veecut",
+                "skills",
+                "list",
+                "--installed",
+                "--only",
+                section,
+                "--query",
+                "mix",
+                "--mixes",
+            ])
+            .unwrap();
+            let crate::Command::Skills {
+                command: Some(SkillsCommand::List { filters, .. }),
+            } = parsed.command
+            else {
+                panic!("expected skills list");
+            };
+            assert_eq!(filters.only.as_deref(), Some(section));
+            assert_eq!(filters.query.as_deref(), Some("mix"));
+            assert!(filters.mixes);
         }
         assert!(
             crate::Cli::try_parse_from(["veecut", "skills", "apply", "mine", "--only", "unknown",])
                 .is_err()
         );
+        for flags in [
+            &["--mixes"][..],
+            &["--only", "music"],
+            &["--query", "News"],
+            &["--installed", "--only", "unknown"],
+        ] {
+            assert!(
+                crate::Cli::try_parse_from(
+                    ["veecut", "skills", "list"]
+                        .into_iter()
+                        .chain(flags.iter().copied())
+                )
+                .is_err(),
+                "{flags:?}"
+            );
+        }
     }
 
     #[test]
@@ -3915,6 +4008,10 @@ pub(crate) mod tests {
             dry_run,
             ..Default::default()
         };
+        // A broken neighbor must not block this pack's dry run, Apply or digest check.
+        let neighbor = skill.with_file_name("unrelated");
+        std::fs::create_dir_all(&neighbor).unwrap();
+        std::fs::write(neighbor.join("SKILL.md"), [0xff]).unwrap();
         let dry_run = ctx.skill_apply(args(true), false).unwrap();
         assert_eq!(dry_run.json["only"], "canvas");
         assert!(dry_run.json["ops"].as_u64().unwrap() > 0);
@@ -4161,6 +4258,7 @@ fill = "#FFFFEE"
             Some(SkillsCommand::List {
                 category: None,
                 installed: true,
+                filters: SkillsInstalledArgs::default(),
             }),
             &mut |_| {},
         )

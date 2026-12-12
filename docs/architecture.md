@@ -1643,6 +1643,7 @@ pub enum Origin { BuiltIn, Catalog(String /* repo */), Added(String /* source */
 pub struct InstalledSkill { pub name: String, pub description: String, pub dir: PathBuf, pub origin: Origin,
                             pub has_look: bool, pub notes: Vec<String> }
 pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>>;   // folders in .agents/skills with a SKILL.md
+pub fn installed_skill(ws: &Workspace, name: &str) -> Result<InstalledSkill>; // exact entry, same checks, no reads of sibling packs
 pub fn applied_source(ws: &Workspace, dir: &Path) -> Result<Option<StyleSource>>; // identity of a registered style folder
 /// SKILL.md plus the given look or a commented schema 2 template, written to both roots.
 /// Refuses existing, unsafe or built-in names.
@@ -1801,7 +1802,7 @@ veecut captions [--rebuild] [--mode word_pop|highlight|pills|subtitle|off]   (th
 veecut note "NOTE" [--at T] [--rule]             pin a note; --rule also saves it to my-rules.md
 veecut rules [add "RULE" --words "USER WORDS"]   list or add lasting rules
 veecut style [show|set KEY VALUE]
-veecut skills [sync|list [--installed]|search Q|show REPO|install REPO [--force]|update [REPO]|remove NAME|REPO|recommend [--kind K]]
+veecut skills [sync|list [--installed [--query WORDS] [--only SECTION] [--mixes]]|search Q|show REPO|install REPO [--force]|update [REPO]|remove NAME|REPO|recommend [--kind K]]
 veecut skills add SOURCE             a folder, .zip, .tar.gz, GitHub owner/repo, Google Drive or https link; copied and
                                       inspected, never run; notes list scripts and licence
 veecut skills new NAME [--description T] [--from-project [--only PART,...]] [-p P]   own skill or scoped mix
@@ -1866,6 +1867,11 @@ content stays a human action. `skills_new` with `from_project: true` accepts `on
 nonempty array of unique section names. Creation reports `parts_only` and `sections`.
 `skills_installed` and `skills list --installed --json` also show `parts_only` and `sections`
 for readable packs. A broken or incompatible look has `needs_check: true` instead.
+Both support `query` (all words in name or description, case insensitive), `only` (one
+declared section) and `mixes` (saved mixes only). The filters intersect. `only` and
+`mixes` exclude agent-only skills and unreadable looks. Listing never sets a default for
+Apply. Named checks and applies match a directory entry exactly before reading the pack;
+they do not construct paths from caller text or inspect unrelated skill contents.
 `skills_apply` takes an installed skill `name`, optional `project`,
 `vars` (string values keyed by name), `slots` (ordered arrays of strings keyed by name),
 `only` (one of the CLI section names, declared by the pack), and `dry_run` (defaults to `false`).

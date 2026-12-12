@@ -907,62 +907,90 @@ pub(super) fn license_note(notes: &mut Vec<String>, license: Option<&str>) {
     }
 }
 
-pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>> {
+fn installed_entries(
+    ws: &Workspace,
+) -> Result<impl Iterator<Item = std::io::Result<fs::DirEntry>>> {
     validate_roots(ws)?;
-    let lock = installed(ws)?;
-    let root = ws.skill_dirs()[0].clone();
-    let entries = match fs::read_dir(&root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    let entries = match fs::read_dir(&ws.skill_dirs()[0]) {
+        Ok(entries) => Some(entries),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
+    Ok(entries.into_iter().flatten())
+}
+
+/// Use the filesystem's exact spelling, even on case-insensitive volumes. Never
+/// open a path supplied by the caller or read unrelated packs just to apply one.
+pub fn installed_skill(ws: &Workspace, name: &str) -> Result<InstalledSkill> {
+    for entry in installed_entries(ws)? {
+        let entry = entry?;
+        if entry.file_name() == name {
+            if let Some(skill) = read_skill(entry, &installed(ws)?)? {
+                return Ok(skill);
+            }
+            break;
+        }
+    }
+    bail!("skill {name:?} is not installed; `veecut skills list --installed` shows what is")
+}
+
+pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>> {
+    let entries = installed_entries(ws)?;
+    let lock = installed(ws)?;
     let mut result = Vec::new();
     for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() || !entry.path().join("SKILL.md").is_file() {
-            continue;
+        if let Some(skill) = read_skill(entry?, &lock)? {
+            result.push(skill);
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if safe_name(&name).as_deref() != Some(name.as_str()) {
-            continue;
-        }
-        let text = fs::read_to_string(entry.path().join("SKILL.md"))?;
-        let locked = lock.repos.iter().find(|r| r.skills.contains(&name));
-        let origin = origin_for(&name, locked);
-        // A folder someone made by hand may hold a link the scan refuses; list it anyway, so
-        // one such folder does not hide every other skill and style.
-        let mut notes = tree_notes(&entry.path())
-            .unwrap_or_else(|error| vec![format!("Could not scan this skill's files: {error:#}")]);
-        if origin == Origin::BuiltIn {
-            license_note(&mut notes, Some("MIT (VeeCut)"));
-        } else if let Some(repo) = locked {
-            // Local and archive installs record licence file paths, not a GitHub SPDX id.
-            if repo.source.is_none() {
-                license_note(&mut notes, repo.license.as_deref());
-            }
-            for note in &repo.notes {
-                // Fresh scans use paths relative to this skill, not the imported archive root.
-                if !note.starts_with("Scripts found:")
-                    && !note.starts_with("No scripts found.")
-                    && !note.starts_with("Licence")
-                    && !note.starts_with("No licence file:")
-                    && !notes.contains(note)
-                {
-                    notes.push(note.clone());
-                }
-            }
-        }
-        result.push(InstalledSkill {
-            name,
-            description: description(&text),
-            dir: entry.path(),
-            origin,
-            has_look: entry.path().join(LOOK_FILE).is_file(),
-            notes,
-        });
     }
     result.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(result)
+}
+
+fn read_skill(entry: fs::DirEntry, lock: &Lock) -> Result<Option<InstalledSkill>> {
+    if !entry.file_type()?.is_dir() {
+        return Ok(None);
+    }
+    let dir = entry.path();
+    let instructions = dir.join("SKILL.md");
+    let name = entry.file_name().to_string_lossy().into_owned();
+    if safe_name(&name).as_deref() != Some(name.as_str()) || !instructions.is_file() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(instructions)?;
+    let locked = lock.repos.iter().find(|r| r.skills.contains(&name));
+    let origin = origin_for(&name, locked);
+    // A folder someone made by hand may hold a link the scan refuses; list it anyway, so
+    // one such folder does not hide every other skill and style.
+    let mut notes = tree_notes(&dir)
+        .unwrap_or_else(|error| vec![format!("Could not scan this skill's files: {error:#}")]);
+    if origin == Origin::BuiltIn {
+        license_note(&mut notes, Some("MIT (VeeCut)"));
+    } else if let Some(repo) = locked {
+        // Local and archive installs record licence file paths, not a GitHub SPDX id.
+        if repo.source.is_none() {
+            license_note(&mut notes, repo.license.as_deref());
+        }
+        for note in &repo.notes {
+            // Fresh scans use paths relative to this skill, not the imported archive root.
+            if !note.starts_with("Scripts found:")
+                && !note.starts_with("No scripts found.")
+                && !note.starts_with("Licence")
+                && !note.starts_with("No licence file:")
+                && !notes.contains(note)
+            {
+                notes.push(note.clone());
+            }
+        }
+    }
+    Ok(Some(InstalledSkill {
+        name,
+        description: description(&text),
+        has_look: dir.join(LOOK_FILE).is_file(),
+        dir,
+        origin,
+        notes,
+    }))
 }
 
 fn description(text: &str) -> String {
@@ -1113,10 +1141,7 @@ pub fn part_states(
 }
 
 pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport> {
-    let skill = installed_skills(ws)?
-        .into_iter()
-        .find(|skill| skill.name == name)
-        .ok_or_else(|| anyhow!("skill {name:?} is not installed"))?;
+    let skill = installed_skill(ws, name)?;
     let mut notes = skill.notes;
     let id = skill.origin.registry_id(&skill.name);
     // A folder you made yourself may hold links, which the digest refuses; the check still runs.
@@ -1571,6 +1596,12 @@ mod tests {
             ]
         );
         assert_eq!(list[1].description, "My own look");
+        for skill in &list {
+            assert_eq!(installed_skill(&ws, &skill.name).unwrap(), *skill);
+        }
+        for alias in ["MY-LOOK", "../skills/my-look", "my-look/", "."] {
+            assert!(installed_skill(&ws, alias).is_err(), "{alias}");
+        }
         assert!(check(&ws, "my-look").unwrap().has_look);
         fs::write(dir.join("setup.py"), "never executed").unwrap();
         assert!(

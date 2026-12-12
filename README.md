@@ -576,6 +576,8 @@ Schema 2 styles can take inputs such as pictures or an accent colour and place k
 ```sh
 veecut skills add ~/Downloads/a-skill.zip        # or a folder, .tar.gz, GitHub owner/repo, Google Drive file or folder, or https link
 veecut skills list --installed                   # mixes and their parts, full styles, agent skills and licence notes
+veecut skills list --installed --only music      # styles and mixes with a music bed
+veecut skills list --installed --mixes --query "news"    # saved mixes matching the name or description
 veecut skills check NAME                         # id, digest, the parts it styles, slots, engine requirements, files and fonts
 veecut skills apply NAME -p SLUG                 # restyle a project; veecut undo takes it back (--only SECTION for one declared part)
 veecut edit --skill NAME                         # run the recipe, then apply the look before the draft renders

@@ -193,7 +193,8 @@ impl Studio {
                     && self.texture_generation == Some(self.playback.generation())
                     && self.preview_due.is_none()
             }
-            Step::ExportForm | Step::Closed => settled,
+            Step::ExportForm => settled && self.export.preview_ready(),
+            Step::Closed => settled,
             Step::Exporting => match self.export.outcome() {
                 None => false,
                 Some(Err(error)) => bail!("the export failed: {error}"),

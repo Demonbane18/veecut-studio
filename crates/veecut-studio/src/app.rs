@@ -140,6 +140,7 @@ pub(crate) struct Studio {
     right_tab: RightTab,
     shortcuts_open: bool,
     expanded_preview: bool,
+    safe_guide: bool,
     focus_before_prompt: Option<Option<egui::Id>>,
     timeline: Timeline,
     playhead: f64,
@@ -268,6 +269,7 @@ impl Studio {
             right_tab: RightTab::Inspector,
             shortcuts_open: false,
             expanded_preview: false,
+            safe_guide: false,
             focus_before_prompt: None,
             timeline: Timeline::default(),
             playhead: 0.0,
@@ -346,6 +348,7 @@ impl Studio {
         studio.capture =
             Capture::from_env(studio.document.as_ref().map(|doc| doc.project.duration()))?;
         if studio.capture.is_some() {
+            studio.safe_guide = std::env::var("VEECUT_STUDIO_SAFE_AREA").as_deref() == Ok("1");
             if let Ok(kind) = std::env::var("VEECUT_STUDIO_NEW_KIND") {
                 anyhow::ensure!(
                     studio.document.is_none(),
@@ -414,7 +417,15 @@ impl Studio {
                     "A dialog capture needs an open project"
                 );
                 match dialog.as_str() {
-                    "export" => studio.open_export(),
+                    "export" => {
+                        studio.open_export();
+                        if let Ok(aspect) = std::env::var("VEECUT_STUDIO_EXPORT_ASPECT") {
+                            let size = Canvas::from_aspect(&aspect).context(
+                                "VEECUT_STUDIO_EXPORT_ASPECT must be 9:16, 16:9, 4:5 or 1:1",
+                            )?;
+                            studio.export.preset = Some([size.width, size.height]);
+                        }
+                    }
                     "compare" => {
                         let note = studio
                             .notes
@@ -1141,7 +1152,7 @@ impl eframe::App for Studio {
                         && self.texture_generation == Some(self.playback.generation())));
             match capture.advance(
                 &ctx,
-                preview_ready,
+                preview_ready && self.export.preview_ready(),
                 assets_ready,
                 Some(self.playhead),
                 agent_ready,

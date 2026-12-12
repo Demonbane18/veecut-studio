@@ -307,6 +307,8 @@ With a project open:
   (`[studio] guide = false` in `~/.veecut/config.toml`). With no footage of your own, press
   "Try the 28-second sample · no speech download" on the welcome screen or run `veecut sample`: it puts a 28-second
   sample recording in `inbox/` that needs no speech model and no network to edit.
+- Turn on **Safe area** (G) to see where to keep text clear of the edges. The guide never appears in the video.
+- In **Export**, choose Shorts, YouTube, Feed or Square. Drag below the preview to check other moments without moving the timeline. **At playhead** returns to your edit position. **Match project** restores the original dimensions, including custom sizes. Only the exported copy changes.
 - Export checks the finished file (size, length, loudness, black frames) and keeps the result
   with Open video and Show in folder until the next export.
 - Media > Generate connects your Higgsfield account through its official CLI. Install it using
@@ -344,6 +346,7 @@ Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 | Shift+Cmd+Z or Cmd+Y | Redo |
 | N | Snapping on or off |
 | F | Expand the preview or return to the edit. Esc also returns. |
+| G | Show or hide the safe area in the viewer and export preview. |
 | Cmd+F | Find media by filename or generation prompt. Esc clears the search. |
 | Cmd+Shift+F | Find spoken words. Enter steps forward, Shift+Enter back. Esc clears the search. |
 | M | Pin a note at the playhead with the selected items |
@@ -360,6 +363,8 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_SELECT=<item id>` | Selects that item first, so the inspector shows it |
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there before the first screenshot |
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest note with saved before and after edits |
+| `VEECUT_STUDIO_DIALOG=export` | Show the export preview. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
+| `VEECUT_STUDIO_SAFE_AREA=1` | Show the safe area in the viewer and export preview. |
 | `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |
 | `VEECUT_STUDIO_TAB=preview` | Captures the expanded preview |
 | `VEECUT_STUDIO_TAB=speech` | Browse spoken lines. `VEECUT_STUDIO_QUERY` filters them and `VEECUT_STUDIO_AT` selects a matching line at that time. |

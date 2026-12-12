@@ -1290,6 +1290,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   put the clock on its own line. Fit follows the window and text size until a manual zoom.
   Expand preview (F) hides the panels and timeline and raises the paused preview limit to
   1280 pixels. Timeline edit shortcuts stay off until the user returns (F or Escape).
+  Safe area (G) is a session-only overlay. Both viewers map `graphics::safe_area` to the
+  fitted picture, outside the renderer and note hit testing. `VEECUT_STUDIO_SAFE_AREA=1`
+  turns it on for captures.
   Circling a frame returns to the editor with the Agent tab open. `VEECUT_STUDIO_TAB=preview`
   captures the expanded view. The timeline toolbar
   does not repeat it. Clicking a caption block (without dragging) moves the playhead into it. A
@@ -1362,8 +1365,13 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   with any open edit review notes named beside it). After a successful export the dialog leads
   with Open video, Show in folder and Done; the form for another export is folded under Export
   another version. The result stays until the next export or another project; "Video exported.
-  Show" in the status bar reopens it. When the export shape differs from the project's, the
-  dialog shows a frame in that shape. Above Export it lists the length, review notes still open
+  Show" in the status bar reopens it. The form follows the project dimensions unless the user
+  picks a destination. As in `render --aspect`, both preview and export change the logical
+  canvas of a private snapshot, preserving fps and background. Match project clears the override.
+  The preview starts at the playhead and scrubs independently. Only one frame is requested
+  at a time; the output dimensions, frame time and document revision identify the result.
+  `VEECUT_STUDIO_DIALOG=export` waits for it; `VEECUT_STUDIO_EXPORT_ASPECT` selects a preset.
+  Above Export it lists the length, review notes still open
   (with Review notes, which closes the dialog on the Inspector) and agent notes that failed
   (whose partial changes may remain), and a flagged footage row links to its source page and
   licence. The Generate tab shows Higgsfield's balance in one line, with plan, today's spend,

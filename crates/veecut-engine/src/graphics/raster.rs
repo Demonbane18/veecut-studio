@@ -475,7 +475,8 @@ pub(super) fn render_layout(
             let physical = glyph.physical((padding, run.line_y + padding), 1.0);
             let span = &spec.spans[glyph.metadata];
             let color = if spec.ink && near_white(span.color) {
-                Color::rgb(17, 17, 17)
+                // Reveal holds the layout of future words with transparent spans.
+                Color::rgba(17, 17, 17, span.color.a)
             } else {
                 span.color
             };

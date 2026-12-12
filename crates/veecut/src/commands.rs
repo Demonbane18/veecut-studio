@@ -1690,9 +1690,14 @@ impl Ctx {
         };
         let description = description.unwrap_or("My VeeCut look");
         let dir = skills::new_skill(&self.ws, name, description, pack)?;
+        let created = if only.is_some() {
+            "Saved mix"
+        } else {
+            "Created skill"
+        };
         Ok(Out::new(
             format!(
-                "Created skill {name} in {}.{detail} Check with `veecut skills check {name}` and apply with `veecut skills apply {name} -p <project>`.",
+                "{created} {name} in {}.{detail} Check with `veecut skills check {name}` and apply with `veecut skills apply {name} -p <project>`.",
                 rel(&self.ws, &dir)
             ),
             json!({ "name": name, "dir": rel(&self.ws, &dir), "from_project": from_project,

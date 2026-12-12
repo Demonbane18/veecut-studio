@@ -567,6 +567,8 @@ The **Parts** menu shows the last pack used for each part. **Check again** compa
 
 **Styles > Save mix** saves just the parts you choose in this workspace. Try the new card on another edit or drag it onto the picture. Applying it leaves the other parts and base style alone. Music and effects use verified built-in kit rules, not personal files or manual volume changes. Overlays include their fixed words and start unchecked. No recordings, transcripts or font files are bundled. Older editors without `parts_only` cannot apply these mixes.
 
+New mixes live in `.veecut/mixes/NAME/`, outside the folders agents scan at startup. Find them in **Saved mixes** or with `veecut skills list --installed --mixes`. Earlier mixes stay where they are and still work. A full skill still goes into both agent folders.
+
 **Sharing with an older editor?** Recording style sources saves project format 4. For the v0.2.0 pre-release, right-click the project in **Projects** and choose **Copy for older editors**, or run `veecut copy --for-v3 -p SLUG`. The separate copy keeps the edit, including the base look and all styled items, but omits the per-part source history. The original keeps everything. Opening a project or trying a style does not upgrade it.
 
 Check the copy in the receiving editor before exporting. The v0.2.0 pre-release can show later words too early in Reveal captions on bright footage. Export from the newer build if you need its rendering fixes.

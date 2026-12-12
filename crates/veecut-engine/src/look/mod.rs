@@ -1208,6 +1208,13 @@ look = "mono"
         assert_eq!(sound.music.as_deref(), Some("kit:chiptune"));
         assert_eq!(sound.music_db, Some(-20.0));
         let own = crate::skills::new_skill(&ws, "loop-only", "Loop", Some(pack)).unwrap();
+        let mut remixed = project.clone();
+        apply(&ws, &mut remixed, dir, &own).unwrap();
+        assert_eq!(remixed.style_parts["music"].id, "local/loop-only");
+        let second = MixCapture::new(&ws, &remixed, dir)
+            .select(&["music".into()])
+            .unwrap();
+        assert_eq!(second.sound, load(&own).unwrap().sound);
         std::fs::write(pack_dir.join("SKILL.md"), "changed").unwrap();
         assert!(pick().unwrap_err().to_string().contains("Pack changed"));
         std::fs::rename(&pack_dir, dir.join("set-aside")).unwrap();

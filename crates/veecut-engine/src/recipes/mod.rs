@@ -595,18 +595,8 @@ impl Job<'_> {
 }
 
 fn skill_look_dir(ws: &Workspace, name: &str) -> Result<PathBuf> {
-    if name.is_empty()
-        || name.contains(['/', '\\', '\0'])
-        || name == "."
-        || name == ".."
-        || name.contains("..")
-    {
-        bail!("skill {name:?} is not an installed skill name");
-    }
-    let dir = ws.skill_dirs()[0].join(name);
-    if !dir.is_dir() {
-        bail!("skill {name} is not installed");
-    }
+    let dir = crate::skills::installed_dir(ws, name)?
+        .with_context(|| format!("skill {name:?} is not installed"))?;
     if !dir.join(crate::look::LOOK_FILE).is_file() {
         bail!("skill {name} has no veecut.toml");
     }
@@ -1248,6 +1238,26 @@ pub(crate) const SAMPLE_RATE: u32 = 16_000;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recipes_resolve_workspace_mixes_and_installed_looks_by_exact_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let pack = crate::look::LookPack {
+            parts_only: true,
+            aspect: Some("1:1".into()),
+            ..Default::default()
+        };
+        let dir = crate::skills::new_skill(&ws, "news", "Bulletin", Some(pack)).unwrap();
+        assert_eq!(skill_look_dir(&ws, "news").unwrap(), dir);
+        assert_eq!(
+            skill_look_dir(&ws, "veecut-arcade").unwrap(),
+            ws.skill_dirs()[0].join("veecut-arcade")
+        );
+        for invalid in ["NEWS", "../mixes/news", "veecut", "no-such-mix"] {
+            assert!(skill_look_dir(&ws, invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn explainer_motion_api_and_invalid_kind_fail_before_workspace_access() {

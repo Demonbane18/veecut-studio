@@ -45,7 +45,8 @@ my-videos/
   .veecut/find/            the last search (last.json) and its contact sheet (last.png)
   .veecut/higgsfield-jobs.json  Higgsfield jobs, pending and finished (prompt, model, price, project)
   .veecut/sfx/v3/          the generated sound kit
-  .veecut/skills.lock      held while skills.lock.json is changed
+  .veecut/skills.lock      serializes skill and mix writes and changes to skills.lock.json
+  .veecut/mixes/<name>/    local style mixes, outside agent discovery; created on first save
   .agents/skills/          veecut and the built-in Arcade, Editorial, Skylight and Graphite looks
                            plus catalog, added and own skills
   .claude/skills/          the same skills for Claude Code
@@ -1451,8 +1452,15 @@ folder holding `SKILL.md` (frontmatter `name` and `description`; YAML folded `>-
 descriptions are read as joined text) with instructions for agents. It may also hold
 `veecut.toml`, a look pack VeeCut applies with its own renderer, and `fonts/` (`.ttf`/`.otf` with
 their licence), `sounds/` and `music/` files the pack refers to. Anything else, scripts included,
-is kept for reading and never run. Each skill lives in both `.agents/skills/<name>/` and
-`.claude/skills/<name>/`.
+is kept for reading and never run. Agent skills live in both `.agents/skills/<name>/` and
+`.claude/skills/<name>/`. New **Save mix** and `skills new --from-project --only` packs
+use the same portable layout once, in `.veecut/mixes/<name>/`. The mix library requires
+`parts_only = true`. VeeCut stages and validates both files before publishing the directory
+by rename. Names are reserved across all three locations under the skills lock. Discovery
+reads the primary agent folder and the mix library. An ambiguous name is an error, not
+permission to apply or remove either copy. Catalog updates never remove the local mix folder.
+Earlier mixes remain in place. An identical local pack keeps its `local/NAME` source and
+digest in either location. Recipe, CLI, MCP and Studio lookups use the installed entries.
 
 ### Look schema 2
 
@@ -1642,10 +1650,10 @@ pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport>;   // InstallR
 pub enum Origin { BuiltIn, Catalog(String /* repo */), Added(String /* source */), Own }
 pub struct InstalledSkill { pub name: String, pub description: String, pub dir: PathBuf, pub origin: Origin,
                             pub has_look: bool, pub notes: Vec<String> }
-pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>>;   // folders in .agents/skills with a SKILL.md
+pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>>;   // primary skill folders and workspace mixes
 pub fn installed_skill(ws: &Workspace, name: &str) -> Result<InstalledSkill>; // exact entry, same checks, no reads of sibling packs
 pub fn applied_source(ws: &Workspace, dir: &Path) -> Result<Option<StyleSource>>; // identity of a registered style folder
-/// SKILL.md plus the given look or a commented schema 2 template, written to both roots.
+/// SKILL.md and a look or schema 2 template. Scoped mixes go only to the mix library.
 /// Refuses existing, unsafe or built-in names.
 pub fn new_skill(ws: &Workspace, name: &str, description: &str, look: Option<LookPack>) -> Result<PathBuf>;
 /// Includes name, registry `id` (`builtin/NAME`, `OWNER/REPO/NAME` from the catalog, else

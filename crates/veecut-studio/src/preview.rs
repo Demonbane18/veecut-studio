@@ -662,7 +662,7 @@ mod tests {
         key(&mut studio, Key::Escape, Modifiers::NONE);
         assert!(studio.tab == Tab::Styles);
         studio.finish_style_trial(false);
-        let removed = ws.skill_dirs()[0].join("autumn");
+        let removed = ws.mixes().join("autumn");
         std::fs::rename(removed, tmp.path().join("set-aside")).unwrap();
         studio
             .services

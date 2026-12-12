@@ -24,6 +24,7 @@ use crate::project::VideoKind;
 use crate::workspace::Workspace;
 
 mod add;
+pub(crate) use add::installed_dir;
 pub use add::{
     CheckReport, InstalledSkill, Origin, PartState, add, applied_source, check, installed_skill,
     installed_skills, new_skill, part_states, validate_name,
@@ -666,7 +667,6 @@ pub fn remove(ws: &Workspace, target: &str) -> Result<()> {
     let _guard = lock_skills(ws)?;
     let path = ws.root.join(LOCK_FILE);
     let mut lock = Lock::load(&path)?;
-    add::validate_roots(ws)?;
     let normalized = normalize_repo(target).ok();
     let names = if let Some(i) = lock.repos.iter().position(|r| {
         r.repo.eq_ignore_ascii_case(target)
@@ -678,6 +678,21 @@ pub fn remove(ws: &Workspace, target: &str) -> Result<()> {
         lock.repos.remove(i).skills
     } else {
         add::validate_name(target)?;
+        if let Some(dir) = installed_dir(ws, target)?
+            && dir.parent() == Some(ws.mixes().as_path())
+        {
+            // A mix has no lock entry and no mirrored agent folder. Never remove it
+            // through a repository update or an imported list of names.
+            lock.writable()?;
+            if lock
+                .repos
+                .iter()
+                .any(|r| r.skills.iter().any(|s| s.eq_ignore_ascii_case(target)))
+            {
+                return Err(add::duplicate(target));
+            }
+            return fs::remove_dir_all(&dir).with_context(|| format!("removing mix {target}"));
+        }
         if !ws
             .skill_dirs()
             .iter()
@@ -700,6 +715,7 @@ pub fn remove(ws: &Workspace, target: &str) -> Result<()> {
 /// is read, changed and saved, so two installs or removals at once cannot drop each other's
 /// entries. Never held while another call takes it: the lock is not reentrant.
 fn lock_skills(ws: &Workspace) -> Result<Option<fs::File>> {
+    add::validate_roots(ws)?;
     let dir = ws.root.join(".veecut");
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     crate::fsutil::lock(&dir.join("skills.lock"))
@@ -772,22 +788,16 @@ fn install_at(
         .get(repo)
         .map(|r| r.skills.iter().cloned().collect())
         .unwrap_or_default();
-    let mut taken: HashSet<String> = BUILT_IN_SKILLS
-        .iter()
-        .map(|name| name.to_string())
-        .collect();
-    for base in ws.skill_dirs() {
-        if let Ok(entries) = fs::read_dir(&base) {
-            taken.extend(entries.filter_map(|e| e.ok()?.file_name().into_string().ok()));
-        }
-    }
+    let mut taken = add::reserved_names(ws)?;
     taken.extend(
         lock.repos
             .iter()
             .filter(|r| !r.repo.eq_ignore_ascii_case(repo))
-            .flat_map(|r| r.skills.iter().cloned()),
+            .flat_map(|r| r.skills.iter().map(|s| s.to_ascii_lowercase())),
     );
-    taken.retain(|n| !mine.contains(n));
+    for name in &mine {
+        taken.remove(&name.to_ascii_lowercase());
+    }
     let (owner, repo_name) = repo
         .split_once('/')
         .expect("normalized repos are owner/name");
@@ -801,15 +811,14 @@ fn install_at(
             .or_else(|| safe_name(repo_name))
             .unwrap_or_else(|| "skill".into());
         let mut name = base.clone();
-        if built_in(&name) || taken.contains(&name) {
+        if taken.contains(&name.to_ascii_lowercase()) {
             name = format!("{}-{base}", safe_name(owner).unwrap_or_default());
         }
         let mut n = 2;
-        while taken.contains(&name) {
+        while !taken.insert(name.to_ascii_lowercase()) {
             name = format!("{}-{base}-{n}", safe_name(owner).unwrap_or_default());
             n += 1;
         }
-        taken.insert(name.clone());
         names.push(name);
     }
 

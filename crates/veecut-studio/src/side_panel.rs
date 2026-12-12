@@ -5,7 +5,7 @@ impl Studio {
     pub(super) fn right_panel(&mut self, ui: &mut egui::Ui, visible_tab: RightTab) {
         egui::Panel::right("inspection")
             .default_size(270.0)
-            .size_range(220.0..=420.0)
+            .size_range(220.0..=(ui.available_width() - 202.0).clamp(220.0, 420.0))
             .resizable(true)
             .frame(panel_frame(ui))
             .show(ui, |ui| {
@@ -41,10 +41,11 @@ impl Studio {
                         let (send, action) = self.services.agent_panel(
                             ui,
                             &doc.project,
+                            doc.revision,
                             self.playhead,
                             &self.selection,
                             self.export.running,
-                            &self.notes,
+                            &mut self.notes,
                             &mut self.note_draft,
                         );
                         if let Some(action) = action {

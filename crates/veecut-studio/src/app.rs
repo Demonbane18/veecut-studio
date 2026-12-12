@@ -32,6 +32,8 @@ use crate::{
 
 #[path = "bars.rs"]
 mod bars;
+#[path = "compare.rs"]
+mod compare;
 #[path = "document.rs"]
 mod document;
 #[path = "documentary.rs"]
@@ -71,7 +73,7 @@ pub(crate) const AUTO_REVIEW_AT: f64 = -1.0;
 pub(crate) const AUTO_REVIEW_PREFIX: &str = "Auto-edit review: ";
 pub(crate) const AUTO_SUMMARY_PREFIX: &str = "Auto-edit summary: ";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tab {
     Media,
     Text,
@@ -80,7 +82,7 @@ enum Tab {
     Audio,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Hash)]
 enum MediaTab {
     Files,
     Footage,
@@ -127,12 +129,14 @@ pub(crate) struct Studio {
     missing: Option<((PathBuf, u64, u64), Vec<(String, String)>)>,
     selection: HashSet<String>,
     selected_file: Option<String>,
+    file_filter: library::FileFilter,
     reveal_file: Option<PathBuf>,
     clipboard: Vec<(String, Item)>,
     tab: Tab,
     media_tab: MediaTab,
     right_tab: RightTab,
     shortcuts_open: bool,
+    expanded_preview: bool,
     focus_before_prompt: Option<Option<egui::Id>>,
     timeline: Timeline,
     playhead: f64,
@@ -150,6 +154,7 @@ pub(crate) struct Studio {
     services: Services,
     notes: Notes,
     note_draft: Draft,
+    comparison: Option<compare::Comparison>,
     shown_note: Option<u64>,
     focus_note: bool,
     export: Export,
@@ -251,12 +256,14 @@ impl Studio {
             missing: None,
             selection: HashSet::new(),
             selected_file: None,
+            file_filter: library::FileFilter::default(),
             reveal_file: None,
             clipboard: Vec::new(),
             tab: Tab::Media,
             media_tab: MediaTab::Files,
             right_tab: RightTab::Inspector,
             shortcuts_open: false,
+            expanded_preview: false,
             focus_before_prompt: None,
             timeline: Timeline::default(),
             playhead: 0.0,
@@ -274,6 +281,7 @@ impl Studio {
             services,
             notes: Notes::default(),
             note_draft: Draft::default(),
+            comparison: None,
             shown_note: None,
             focus_note: false,
             export: Export::default(),
@@ -358,6 +366,11 @@ impl Studio {
                 Ok("styles" | "skills") => studio.tab = Tab::Styles,
                 Ok("audio" | "look") => studio.tab = Tab::Audio,
                 Ok("agent") => studio.right_tab = RightTab::Agent,
+                Ok("preview") => studio.expanded_preview = true,
+                Ok("media") => {
+                    studio.file_filter.query =
+                        std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
+                }
                 Ok("inspector") => studio.right_tab = RightTab::Inspector,
                 Ok("guide") => {
                     studio.guide.on = true;
@@ -382,12 +395,25 @@ impl Studio {
                     .search(std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_else(|_| "moon".into()));
             }
             if let Ok(dialog) = std::env::var("VEECUT_STUDIO_DIALOG") {
-                anyhow::ensure!(dialog == "export", "VEECUT_STUDIO_DIALOG must be export");
                 anyhow::ensure!(
                     studio.document.is_some(),
-                    "VEECUT_STUDIO_DIALOG=export needs an open project"
+                    "A dialog capture needs an open project"
                 );
-                studio.open_export();
+                match dialog.as_str() {
+                    "export" => studio.open_export(),
+                    "compare" => {
+                        let note = studio
+                            .notes
+                            .rows
+                            .iter()
+                            .rev()
+                            .find(|note| note.can_compare())
+                            .context("Compare needs a note with saved edits")?;
+                        studio.right_tab = RightTab::Agent;
+                        studio.note_action(notes::Action::Compare(note.id));
+                    }
+                    _ => anyhow::bail!("VEECUT_STUDIO_DIALOG must be export or compare"),
+                }
             }
             if let Ok(message) = std::env::var("VEECUT_STUDIO_ERROR") {
                 studio.notice(message);
@@ -426,6 +452,8 @@ impl Studio {
         self.playback.stop();
         self.selection.clear();
         self.selected_file = None;
+        self.file_filter = library::FileFilter::default();
+        self.expanded_preview = false;
         self.reveal_file = None;
         self.clipboard.clear();
         self.waveforms.clear();
@@ -471,6 +499,7 @@ impl Studio {
             self.right_tab = RightTab::Agent;
         }
         self.note_draft = Draft::default();
+        self.comparison = None;
         self.shown_note = None;
         self.focus_note = false;
         self.texture_generation = None;
@@ -952,9 +981,13 @@ impl eframe::App for Studio {
         // Draw both composers from the same tab snapshot when a click changes tabs mid-pass.
         let visible_right_tab = self.right_tab;
         self.status_bar(ui);
-        self.top_bar(ui);
-        if let Some(doc) = &self.document {
-            egui::Panel::bottom(egui::Id::new(("timeline", &doc.path)))
+        if !self.expanded_preview {
+            self.top_bar(ui);
+        }
+        if let Some(doc) = &self.document
+            && !self.expanded_preview
+        {
+            egui::Panel::bottom(egui::Id::unique(("timeline", &doc.path)))
                 // Opens tall enough for every track on a full-size window, but never takes more
                 // than ~45% on small ones, so the preview stays the larger area (960x640 minimum).
                 .default_size(
@@ -962,7 +995,12 @@ impl eframe::App for Studio {
                         .min((ui.available_height() * 0.45).max(140.0)),
                 )
                 .min_size(140.0)
-                .max_size((ui.available_height() * 0.61).max(140.0))
+                // A text zoom can shrink the viewport after the initial sizing pass.
+                .max_size(
+                    (ui.available_height() * 0.61)
+                        .min(ui.available_height() - 235.0)
+                        .max(140.0),
+                )
                 .frame(panel_frame(ui))
                 .resizable(true)
                 .show(ui, |ui| {
@@ -980,7 +1018,9 @@ impl eframe::App for Studio {
                             self.right_tab = RightTab::Inspector;
                         }
                         self.apply(changes);
-                        if let Some(id) = self.timeline.take_clicked_note() {
+                        if self.timeline.ask_selection {
+                            self.ask_selection(&ctx);
+                        } else if let Some(id) = self.timeline.take_clicked_note() {
                             self.note_action(notes::Action::Seek(id));
                         } else if self.playhead != before {
                             self.note_draft.drag = None;
@@ -990,6 +1030,8 @@ impl eframe::App for Studio {
                 });
             self.left_panel(ui);
             self.right_panel(ui, visible_right_tab);
+        }
+        if self.document.is_some() {
             self.preview(ui);
         } else {
             self.welcome(ui);
@@ -1008,8 +1050,14 @@ impl eframe::App for Studio {
         }
         self.shortcut_sheet(&ctx);
         self.export_dialog(&ctx);
-        // After the panels, so the hover layer and the drop know where each zone is this frame.
-        self.file_drops(&ctx);
+        if let Some(comparison) = &mut self.comparison {
+            if comparison.show(&ctx) {
+                self.comparison = None;
+            }
+        } else if !self.expanded_preview {
+            // After the panels, so the hover layer knows where each drop zone is this frame.
+            self.file_drops(&ctx);
+        }
         if self.right_tab != visible_right_tab {
             ctx.request_repaint();
         }
@@ -1038,8 +1086,9 @@ impl eframe::App for Studio {
                         .iter()
                         .all(|id| self.waveforms.contains_key(id)));
             let agent_ready = self.services.agents_ready();
-            let assets_ready = self.services.styles_ready()
-                && (self.tab != Tab::Styles || self.services.style_previews_ready())
+            let assets_ready = self.comparison.as_ref().is_none_or(compare::Comparison::ready)
+                && self.services.styles_ready()
+                && self.services.library_previews_ready()
                 && !self
                     .projects
                     .iter()

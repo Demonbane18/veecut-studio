@@ -19,7 +19,7 @@ const LOOK_LANE: f32 = 30.0;
 pub(crate) struct Timeline {
     zoom: f32,
     zoom_factor: f32,
-    needs_fit: bool,
+    fitted: bool,
     clicked_item: bool,
     pub snapping: bool,
     scroll_x: f32,
@@ -28,6 +28,7 @@ pub(crate) struct Timeline {
     expanded_looks: HashSet<String>,
     rows: Vec<TrackRows>,
     clicked_note: Option<u64>,
+    pub(crate) ask_selection: bool,
     geometry: Option<Geometry>,
 }
 
@@ -36,7 +37,7 @@ impl Default for Timeline {
         Self {
             zoom: 1.0,
             zoom_factor: 1.0,
-            needs_fit: true,
+            fitted: true,
             clicked_item: false,
             snapping: true,
             scroll_x: 0.0,
@@ -45,6 +46,7 @@ impl Default for Timeline {
             expanded_looks: HashSet::new(),
             rows: Vec::new(),
             clicked_note: None,
+            ask_selection: false,
             geometry: None,
         }
     }
@@ -88,7 +90,7 @@ impl Timeline {
     }
 
     pub fn fit_zoom(&mut self) {
-        self.needs_fit = true;
+        self.fitted = true;
         self.zoom_factor = 1.0;
     }
 
@@ -170,6 +172,7 @@ impl Timeline {
         let mut ops = Vec::new();
         self.clicked_item = false;
         self.clicked_note = None;
+        self.ask_selection = false;
         let old_zoom = self.zoom;
         let panel = ui.max_rect();
         ui.horizontal_wrapped(|ui| {
@@ -243,6 +246,12 @@ impl Timeline {
             {
                 self.fit_zoom();
             }
+            ui.separator();
+            self.ask_selection = ui
+                .add_enabled(!selection.is_empty(), egui::Button::new("Ask agent"))
+                .on_hover_text("Pin the selected items to a new note. Review it before sending.")
+                .on_disabled_hover_text("Select a clip, caption or other timeline item first.")
+                .clicked();
         });
 
         let area = ui.available_rect_before_wrap();
@@ -261,14 +270,16 @@ impl Timeline {
             });
             self.zoom_factor *= (wheel * 0.005).exp();
         }
-        let fitting = std::mem::take(&mut self.needs_fit);
-        if fitting {
-            self.zoom = fit_zoom(area.width(), project.duration());
+        let duration = project.duration();
+        if self.fitted {
+            self.zoom = fit_zoom(area.width(), duration);
             self.scroll_x = 0.0;
         }
+        // Stay fitted across resizes and text zooms until an explicit timeline zoom.
+        self.fitted &= self.zoom_factor == 1.0;
         self.zoom = (self.zoom * std::mem::replace(&mut self.zoom_factor, 1.0))
             .clamp(f32::MIN_POSITIVE, MAX_ZOOM);
-        if !fitting && self.zoom != old_zoom {
+        if !self.fitted && self.zoom != old_zoom {
             let anchor = ui
                 .input(|i| i.pointer.hover_pos())
                 .filter(|p| area.contains(*p))
@@ -278,7 +289,7 @@ impl Timeline {
             self.scroll_x = ((self.scroll_x + anchor) * self.zoom / old_zoom - anchor).max(0.0);
         }
         let pps = BASE_PPS * self.zoom;
-        let end = GUTTER + time_to_x(project.duration().max(*playhead), 0.0, pps);
+        let end = GUTTER + time_to_x(duration.max(*playhead), 0.0, pps);
         // Leave room to extend the last clip when zoomed in, but no scrollbar at Fit.
         let width = if end + 12.0 <= area.width() {
             area.width()
@@ -671,6 +682,16 @@ impl Timeline {
                     };
                     let track = &project.tracks[ti];
                     let item = &track.items[ii];
+                    if ui
+                        .add_enabled(!track.hidden, egui::Button::new("Ask agent about this"))
+                        .on_disabled_hover_text("Show this track to target its items.")
+                        .clicked()
+                    {
+                        selection.clear();
+                        selection.insert(id.clone());
+                        self.ask_selection = true;
+                        ui.close();
+                    }
                     if ui
                         .add_enabled(can_split_at(item, *playhead), egui::Button::new("Split"))
                         .on_disabled_hover_text("Move the playhead onto this clip to split it.")
@@ -1138,7 +1159,7 @@ fn caption_words_under(project: &Project, start: f64, end: f64) -> Option<String
     (!words.is_empty()).then(|| words.join(" "))
 }
 
-fn item_label(item: &Item, project: &Project, kind: TrackKind) -> String {
+pub(crate) fn item_label(item: &Item, project: &Project, kind: TrackKind) -> String {
     match &item.body {
         ItemBody::Text(text) => strip_emphasis(&text.text),
         ItemBody::Caption(caption) => caption
@@ -1267,13 +1288,17 @@ fn paint_item(
         StrokeKind::Inside,
     );
     let clipped = painter.with_clip_rect(rect.shrink(3.0).intersect(painter.clip_rect()));
-    clipped.text(
-        Pos2::new(rect.left() + 8.0, rect.top() + 9.0),
-        Align2::LEFT_CENTER,
-        item_label(item, project, kind),
-        FontId::proportional(12.0),
-        TEXT,
-    );
+    // Keep the label in view while panning a long clip. At Fit, most cuts in a long
+    // recording are too narrow for even one letter; don't look up or lay out their text.
+    if clipped.clip_rect().width() >= 12.0 {
+        clipped.text(
+            Pos2::new(clipped.clip_rect().left() + 5.0, rect.top() + 9.0),
+            Align2::LEFT_CENTER,
+            item_label(item, project, kind),
+            FontId::proportional(12.0),
+            TEXT,
+        );
+    }
     for x in [rect.left() + 3.0, rect.right() - 3.0] {
         painter.vline(
             x,
@@ -1354,7 +1379,7 @@ fn paint_ruler(
             // Zoomed in past one-second ticks the labels stay in the m:ss form used everywhere
             // else, with hundredths, instead of switching to frame timecode.
             if frames {
-                ruler_fine(time)
+                fine_clock(time)
             } else {
                 ruler_minutes(time)
             },
@@ -1597,8 +1622,8 @@ fn ruler_minutes(time: f64) -> String {
     format_clock(time)
 }
 
-/// `m:ss.hh` for ruler ticks finer than a second.
-fn ruler_fine(time: f64) -> String {
+/// `m:ss.hh` for the transport, snapshot comparisons and fine ruler ticks.
+pub(crate) fn fine_clock(time: f64) -> String {
     let hundredths = (time.max(0.0) * 100.0).round() as u64;
     format!(
         "{}:{:02}.{:02}",
@@ -1674,10 +1699,52 @@ mod tests {
     }
 
     #[test]
+    fn fit_tracks_window_resizes_but_preserves_a_manual_zoom() {
+        let ctx = egui::Context::default();
+        let mut project = Project::new("Resize", VideoKind::Podcast, Canvas::landscape());
+        project.main_mut().items.push(Item::new(
+            "clip",
+            0.0,
+            90.0,
+            ItemBody::Clip(Clip::new("source", 0.0)),
+        ));
+        let frame = |timeline: &mut Timeline, width| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 340.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    timeline.show(
+                        ui,
+                        &project,
+                        &mut HashSet::new(),
+                        &mut 0.0,
+                        &HashMap::new(),
+                        &Notes::default(),
+                    );
+                },
+            );
+            output.drop_without_applying_deltas();
+            timeline.x_at(project.duration()).unwrap()
+        };
+        let mut timeline = Timeline::default();
+        assert!(frame(&mut timeline, 1440.0) > 1300.0);
+        assert!((650.0..738.0).contains(&frame(&mut timeline, 738.0)));
+        timeline.zoom_in();
+        assert!(frame(&mut timeline, 738.0) > 738.0);
+        let zoom = timeline.zoom;
+        frame(&mut timeline, 960.0);
+        assert_eq!(zoom, timeline.zoom);
+        timeline.fit_zoom();
+        assert!((870.0..960.0).contains(&frame(&mut timeline, 960.0)));
+    }
+
+    #[test]
     fn ruler_stays_on_whole_seconds_until_it_can_use_frames() {
         assert_eq!(ruler_minutes(126.0), "2:06");
-        assert_eq!(ruler_fine(61.5), "1:01.50");
-        assert_eq!(ruler_fine(10.0 / 30.0), "0:00.33");
+        assert_eq!(fine_clock(61.5), "1:01.50");
+        assert_eq!(fine_clock(10.0 / 30.0), "0:00.33");
         assert_eq!(ruler_step(2.2), 5.0);
         assert_eq!(ruler_step(0.4), 1.0);
     }
@@ -1865,6 +1932,65 @@ mod tests {
         assert_eq!(*preset, TextPreset::Hook);
         assert!((start - 2.0).abs() < 0.05, "{start}");
         assert_eq!(track.as_deref(), Some(project.tracks[text].id.as_str()));
+    }
+
+    #[test]
+    fn clicking_ask_agent_keeps_the_selected_clip_and_does_not_edit_it() {
+        let mut project = Project::new("Ask", VideoKind::Podcast, Canvas::landscape());
+        project.main_mut().items.push(Item::new(
+            "intro",
+            0.0,
+            5.0,
+            ItemBody::Clip(Clip::new("source", 0.0)),
+        ));
+        let mut timeline = Timeline::default();
+        let mut selected = HashSet::from(["intro".to_owned()]);
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 320.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    assert!(
+                        timeline
+                            .show(
+                                ui,
+                                &project,
+                                &mut selected,
+                                &mut 0.0,
+                                &HashMap::new(),
+                                &Notes::default()
+                            )
+                            .is_empty()
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Ask agent" => {
+                        Some(Rect::from_min_size(text.pos, text.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let pos = frame(vec![]);
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(vec![click(false)]);
+        assert!(timeline.ask_selection);
+        assert_eq!(selected, HashSet::from(["intro".to_owned()]));
     }
 
     #[test]

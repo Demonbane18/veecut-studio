@@ -26,7 +26,7 @@ use crate::notes::{Note, State};
 use crate::theme::{WARN, title};
 #[cfg(test)]
 use agent_panel::quiet_for;
-use styles_panel::{ApplyDialog, StyleCard, StyleFilter, StylePreviews};
+use styles_panel::{ApplyDialog, LibraryPreviews, StyleCard, StyleFilter};
 pub(crate) use styles_panel::{StyleAction, StyleDrop, StyleShot, StyleTrial, style_title};
 use veecut_engine::generate::{self, Higgsfield};
 
@@ -350,7 +350,7 @@ pub(crate) struct Services {
     /// All installed skills; only styles also have a card.
     my_skills: Vec<skills::InstalledSkill>,
     style_cards: HashMap<String, StyleCard>,
-    style_previews: StylePreviews,
+    library_previews: LibraryPreviews,
     style_dialog: Option<ApplyDialog>,
     style_query: String,
     style_filter: StyleFilter,
@@ -422,7 +422,7 @@ impl Services {
             skills_busy: true,
             my_skills: Vec::new(),
             style_cards: HashMap::new(),
-            style_previews: StylePreviews::default(),
+            library_previews: LibraryPreviews::default(),
             style_dialog: None,
             style_query: String::new(),
             style_filter: StyleFilter::ForThisVideo,
@@ -439,6 +439,7 @@ impl Services {
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) -> bool {
+        self.library_previews.poll(ctx);
         // Back from the terminal Connect opened: a sign-in there changes what can run.
         if self.connect_pending
             && ctx.input(|input| {
@@ -713,8 +714,8 @@ impl Services {
         !self.skills_busy
     }
 
-    pub fn style_previews_ready(&self) -> bool {
-        self.style_previews.ready()
+    pub fn library_previews_ready(&self) -> bool {
+        self.library_previews.ready()
     }
 
     /// Installed skills that carry a valid style, for the New edit picker.

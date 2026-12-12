@@ -39,13 +39,16 @@ impl Studio {
                 let canvas = &project.canvas;
                 let fps = canvas.fps;
                 let duration = project.duration();
+                let compact = ui.available_width() < 360.0;
+                let controls = if compact { 68.0 } else { 57.0 };
                 let available = egui::vec2(
                     ui.available_width(),
-                    (ui.available_height() - 57.0).max(1.0),
+                    (ui.available_height() - controls).max(1.0),
                 );
                 let ratio = egui::vec2(canvas.width as f32, canvas.height as f32);
                 let size = ratio * (available.x / ratio.x).min(available.y / ratio.y);
-                let edge = size.x.max(size.y).clamp(64.0, 640.0) as u32;
+                let max_edge = if self.expanded_preview { 1280.0 } else { 640.0 };
+                let edge = size.x.max(size.y).clamp(64.0, max_edge) as u32;
                 let new_size = playback::preview_size(canvas, edge);
                 if self.preview_size != new_size && !self.playback.playing {
                     self.preview_size = new_size;
@@ -112,6 +115,11 @@ impl Studio {
                     }
                 }
                 ui.horizontal(|ui| {
+                    if compact {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                    } else {
+                        ui.add_space(((ui.available_width() - 340.0) * 0.5).max(0.0));
+                    }
                     if transport_button(ui, Transport::Start) {
                         self.seek(0.0);
                     }
@@ -124,43 +132,53 @@ impl Studio {
                     if transport_button(ui, Transport::Forward) {
                         self.seek(self.playhead + 1.0 / fps);
                     }
-                    let id = egui::Id::unique("preview_timecode");
-                    if !ui.memory(|memory| memory.has_focus(id)) {
-                        self.timecode = crate::timeline::format_clock(self.playhead);
-                    }
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.timecode)
-                            .id(id)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(72.0),
-                    );
-                    if response.lost_focus() {
-                        match edited_time(&self.timecode, self.playhead, fps) {
-                            None => {}
-                            Some(Some(at)) => self.seek(at),
-                            Some(None) => {
-                                self.post_status(StatusKind::Warning, "Enter a time as m:ss.")
-                            }
-                        }
-                    }
-                    ui.monospace(format!("/ {}", crate::timeline::format_clock(duration)));
-                    if self.playback.playing && self.playback.player.is_none() {
-                        ui.spinner();
-                        ui.label("Starting playback...");
-                    } else if self.playback.preparing_audio() {
-                        ui.spinner();
-                        ui.label("Preparing sound...");
+                    if !compact {
+                        self.preview_clock(ui, duration, fps);
                     }
                 });
-                if !self.playback.playing && self.style_trial.is_none() {
-                    ui.label(
-                        "Drag on the picture to circle what you mean, then say what to change.",
-                    )
-                    .on_hover_ui(|ui| {
-                        ui.label(shortcut_tip(ui.ctx(), Command::AddNote));
+                if compact {
+                    ui.horizontal(|ui| self.preview_clock(ui, duration, fps));
+                } else {
+                    ui.vertical_centered(|ui| {
+                        if self.playback.playing && self.playback.player.is_none() {
+                            ui.weak("Starting playback…");
+                        } else if self.playback.preparing_audio() {
+                            ui.weak("Preparing sound…");
+                        } else if !self.playback.playing && self.style_trial.is_none() {
+                            ui.weak("Circle an area to ask the agent about it.")
+                                .on_hover_ui(|ui| {
+                                    ui.label(shortcut_tip(ui.ctx(), Command::AddNote));
+                                });
+                        }
                     });
                 }
             });
+    }
+
+    fn preview_clock(&mut self, ui: &mut egui::Ui, duration: f64, fps: f64) {
+        let id = egui::Id::unique("preview_timecode");
+        if !ui.memory(|memory| memory.has_focus(id)) {
+            self.timecode = crate::timeline::fine_clock(self.playhead);
+        }
+        let response = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.timecode)
+                    .id(id)
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(76.0),
+            )
+            .on_hover_ui(|ui| {
+                ui.label("Go to time (m:ss.hh or h:mm:ss:frames)");
+                ui.monospace(format_timecode(self.playhead, fps));
+            });
+        if response.lost_focus() {
+            match edited_time(&self.timecode, self.playhead, fps) {
+                None => {}
+                Some(Some(at)) => self.seek(at),
+                Some(None) => self.post_status(StatusKind::Warning, "Enter a time like 0:04.25."),
+            }
+        }
+        ui.monospace(format!("/ {}", crate::timeline::fine_clock(duration)));
     }
 }
 
@@ -292,7 +310,7 @@ fn parse_timecode(text: &str, fps: f64) -> Option<f64> {
 /// playhead's (leaving the field without typing must not round the playhead to a whole second),
 /// `Some(None)` when it cannot be read.
 fn edited_time(text: &str, playhead: f64, fps: f64) -> Option<Option<f64>> {
-    (text.trim() != crate::timeline::format_clock(playhead)).then(|| parse_timecode(text, fps))
+    (text.trim() != crate::timeline::fine_clock(playhead)).then(|| parse_timecode(text, fps))
 }
 
 #[cfg(test)]
@@ -318,8 +336,10 @@ mod tests {
     #[test]
     fn leaving_the_clock_unchanged_keeps_the_frame() {
         let at = 10.0 / 30.0;
-        let shown = crate::timeline::format_clock(at);
+        let shown = crate::timeline::fine_clock(at);
+        assert_eq!(shown, "0:00.33");
         assert_eq!(edited_time(&shown, at, 30.0), None);
+        assert_eq!(edited_time("0:00.37", at, 30.0), Some(Some(0.37)));
         assert_eq!(edited_time("0:03", at, 30.0), Some(Some(3.0)));
         assert_eq!(edited_time("soon", at, 30.0), Some(None));
     }

@@ -303,7 +303,12 @@ impl Studio {
             Act::ShowReviews => self.right_tab = RightTab::Inspector,
             Act::TryPrompt => {
                 self.services.prompt = TRY_PROMPT.into();
-                ctx.memory_mut(|memory| memory.request_focus(RightTab::Guide.prompt_id()));
+                if self.inline_prompt(ctx) {
+                    ctx.memory_mut(|memory| memory.request_focus(RightTab::Guide.prompt_id()));
+                } else {
+                    self.right_tab = RightTab::Agent;
+                    self.focus_note = true;
+                }
             }
             Act::SetUpAgent => self.right_tab = RightTab::Agent,
             Act::SkipAsk => self.guide.ask_skipped = true,

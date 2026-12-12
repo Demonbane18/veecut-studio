@@ -501,47 +501,48 @@ impl Services {
         }
     }
 
-    pub fn agent_pill(&self, ui: &mut egui::Ui, rendering: bool) {
+    /// Show the destination before a send and the run status afterwards.
+    pub fn agent_pill(&self, ui: &mut egui::Ui, rendering: bool) -> bool {
         let now = Instant::now();
         let quiet = self.quiet(now, rendering);
-        let fill = if quiet.is_some() {
-            WARN
-        } else if self.transcript.failed {
-            BAD
+        let (label, color) = if self.idle() {
+            match self.route(self.agent) {
+                Route::Chosen(agent) => (format!("Agent: {}", agent.label()), TEXT_MUTED),
+                Route::Backup(_, agent) => (format!("Backup: {}", agent.label()), WARN),
+                Route::Checking => ("Agents".into(), TEXT_MUTED),
+                Route::Nobody(_) => ("Set up agent".into(), WARN),
+            }
         } else {
-            LINE
+            let color = if quiet.is_some() {
+                WARN
+            } else if self.transcript.failed {
+                BAD
+            } else {
+                TEXT_MUTED
+            };
+            (self.activity_label(now), color)
         };
-        egui::Frame::new()
-            .fill(BG_RAISED)
-            .stroke(egui::Stroke::new(1.0, fill))
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(8, 3))
-            .show(ui, |ui| {
-                let label = self.activity_label(now);
-                let response = ui.label(egui::RichText::new(label).small().color(
-                    if quiet.is_some() || self.transcript.failed {
-                        fill
-                    } else {
-                        TEXT_MUTED
-                    },
-                ));
-                if let Some(seconds) = quiet {
-                    response.on_hover_text(format!(
-                        "No news for {}. It may be stuck. Open Agent to stop it.",
-                        clock(seconds)
-                    ));
-                } else if let Some(error) = self
-                    .transcript
-                    .result
-                    .as_deref()
-                    .filter(|_| self.transcript.failed)
-                {
-                    response.on_hover_text(error);
-                }
-            });
         if self.agent_busy {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
+        let response =
+            ui.add(egui::Button::new(egui::RichText::new(label).small().color(color)).truncate());
+        if let Some(seconds) = quiet {
+            response.on_hover_text(format!(
+                "No news for {}. Open Agent to stop it.",
+                clock(seconds)
+            ))
+        } else if let Some(error) = self
+            .transcript
+            .result
+            .as_deref()
+            .filter(|_| self.transcript.failed)
+        {
+            response.on_hover_text(error)
+        } else {
+            response.on_hover_text("Open agent notes and settings")
+        }
+        .clicked()
     }
 
     fn now_card(&self, ui: &mut egui::Ui, rendering: bool) {
@@ -780,10 +781,11 @@ impl Services {
         &mut self,
         ui: &mut egui::Ui,
         project: &Project,
+        edit: u64,
         playhead: f64,
         selected: &HashSet<String>,
         rendering: bool,
-        notes: &crate::notes::Notes,
+        notes: &mut crate::notes::Notes,
         draft: &mut crate::notes::Draft,
     ) -> (bool, Option<crate::notes::Action>) {
         self.request_models(self.agent);
@@ -826,8 +828,12 @@ impl Services {
                 if !self.idle() {
                     self.now_card(ui, rendering);
                 }
-                self.activity_ui(ui);
-                if notes.rows.is_empty() {
+                if self.agent_busy {
+                    self.activity_ui(ui);
+                } else if self.transcript.plan.is_some() || !self.transcript.steps.is_empty() {
+                    ui.collapsing("Run details", |ui| self.activity_ui(ui));
+                }
+                if notes.rows.is_empty() && draft.at.is_none() {
                     ui.label("Try asking:");
                     for prompt in crate::notes::EXAMPLE_PROMPTS {
                         if ui.small_button(prompt).clicked() {
@@ -838,7 +844,8 @@ impl Services {
                         }
                     }
                 }
-                let action = crate::notes::ui(ui, notes, project, &self.agents, self.agent_busy);
+                let action =
+                    crate::notes::ui(ui, notes, project, edit, &self.agents, self.agent_busy);
                 if !self.transcript.note.is_empty() {
                     egui::ScrollArea::vertical()
                         .id_salt("agent_conversation")

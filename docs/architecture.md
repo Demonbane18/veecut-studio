@@ -1248,8 +1248,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   choice. One line above Send says which agent takes the next note (`next_route`), and the
   reason Send is off is visible text with Set up; a disabled Send is unfilled. With no notes yet,
   three example prompts fill the field when clicked. A finished note lists what its ops changed
-  (from the before and after snapshots) with "Show before", and when "Undo this note" is gone
-  because the project changed since, it says so.
+  (from the before and after snapshots) with Compare. Finished run details fold away. The
+  top bar names the agent or backup while idle and opens the Agent tab. On compact layouts
+  and for pinned drafts, the Agent tab owns the prompt, including keyboard and guide focus.
 - **Errors** stay in a banner above the status bar, in full, until dismissed.
 - **Missing media.** When an asset's file is gone, a banner above the status bar names it and
   offers Look in a folder (and Choose the file when only one is missing); matches found are
@@ -1260,7 +1261,12 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   runs Look in a folder for a capture.
 - **Timeline and inspector.** A main clip is labelled with the first caption words under it;
   the file name is in the tooltip, and `*emphasis*` marks are stripped from labels. The preview
-  clock is `m:ss`; leaving it without typing does not move the playhead. The timeline toolbar
+  clock is `m:ss.hh`; leaving it without typing does not move the playhead. Narrow previews
+  put the clock on its own line. Fit follows the window and text size until a manual zoom.
+  Expand preview (F) hides the panels and timeline and raises the paused preview limit to
+  1280 pixels. Timeline edit shortcuts stay off until the user returns (F or Escape).
+  Circling a frame returns to the editor with the Agent tab open. `VEECUT_STUDIO_TAB=preview`
+  captures the expanded view. The timeline toolbar
   does not repeat it. Clicking a caption block (without dragging) moves the playhead into it. A
   caption is one text line, with word timings under a closed Word timing fold. Caption size is
   a basic control; loudness and peak numbers sit under Advanced. Video kind says it does not re-cut the video. The picture's proportions are
@@ -1334,6 +1340,25 @@ Studio stores note text, time and optional region and target IDs in project mark
 self-ignoring `.veecut/notes/` folder holds the original annotated PNG, queue state, reported cost,
 and the project snapshots used for note undo. Only sharing the frame explicitly includes its path
 in the agent prompt; the selected agent may send the picture to its model provider.
+
+Ask agent on the timeline pins the visible selection, keeping the playhead if it already
+falls on a target or seeking to the middle of the earliest target. The context menu pins
+one item. M keeps the playhead. All three capture the IDs in the draft, separately from
+the live selection. No command is sent until Send or Queue. A changed visual revision
+blocks sending stale targets. This path captures no picture.
+
+Compare (`compare.rs`) loads the saved edits, not today's project, and renders both at the
+same requested time, snapped to each edit's frame rate. Media resolves from the project
+directory. A shorter edit shows End of edit. One worker holds the two snapshots while
+the dialog is open; only one pair is in flight and only the newest seek waits. Scrubbing
+does not write a file, change the playhead or run an agent. `VEECUT_STUDIO_DIALOG=compare`
+captures the latest note with both snapshots.
+
+Undo availability compares the whole project's fingerprint, cached per document revision
+and discarded on project switch. The final restore still checks equality against the saved
+project. The visual fingerprint for circles is independent. For the warm redraw benchmark
+(32 notes, 600 caption pages), use
+`cargo test -p veecut-studio note_history_repaint -- --ignored --nocapture`.
 
 Notes run one at a time. Reopening Studio or stopping the agent pauses the queue. Interrupted
 notes are marked Unknown and never sent again automatically. Undo this note restores the project
@@ -1460,8 +1485,8 @@ the manifest describe the style itself.
 
 Studio lists uninstalled first-party add-ons in Styles and Manage skills, with a preview image
 when available. The Styles tab starts with the applied style and Manage skills on one row, then
-search and a category selector on the next. Installed style cards are one per row, with a tall thumbnail; Apply and Try stay
-on the card. Use only… lists the pack's declared sections and applies one as a single undo step.
+search and a category selector on the next. Installed styles put Try, Apply and Use only…
+beside the thumbnail. Use only… lists the pack's declared sections and applies one as a single undo step.
 Manage skills is a centred modal, the same name as the Styles button and the
 first-run welcome button. Skills without a look sit under a closed For agents header. An added
 skill shows its folder name, not a `path:` string. `VEECUT_STUDIO_SKILLS=1` opens that modal for
@@ -1469,6 +1494,12 @@ a capture. Install runs the same importer in the background. Styles whose requir
 are missing show "Needs a newer VeeCut." Apply opens a picker for slots and colours when the
 style offers them. Picture slots start with the project's pictures in asset order and also
 offer pictures from the workspace inbox.
+
+The Files tab only lays out visible rows. Cmd/Ctrl+F focuses its local search. Filename
+and Higgsfield prompt matches are recalculated on a query or document change. Escape
+or revealing a generated file clears the filter. Video and
+picture thumbnails share the Styles worker and its 48-entry texture cache. File keys use
+the project epoch and asset path, so relinking and switching projects select new thumbnails.
 
 Visible installed styles use the same compositor as the main preview. One background worker
 draws thumbnails at 320 pixels on the long side, cached by style, project revision and playhead

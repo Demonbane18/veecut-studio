@@ -132,7 +132,7 @@ fn tools() -> &'static [Tool] {
         vec![
             Tool {
                 name: "status",
-                description: "What the current (or named) project holds: kind, length, tracks with item ids, assets, drafts, open notes. Start here.",
+                description: "What the current (or named) project holds: kind, length, tracks with item ids, assets, drafts, open notes, base_style and style_parts with source IDs, digests and installation state. Start here.",
                 schema: input_schema::<ProjectArg>(),
             },
             Tool {
@@ -242,7 +242,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_apply",
-                description: "Apply an installed skill's veecut.toml look to a project as one undo step. Pass only to use one declared section: canvas, look, captions, text, clips, transitions, overlays, music or sfx; no applied style is recorded. For a full look, pass vars to override style variables and slots to supply ordered inputs. Set dry_run=true to plan without changing the project. Errors for unknown sections or unknown or agent-only skills. Installing outside content stays a human action.",
+                description: "Apply an installed skill's veecut.toml look to a project as one undo step. Pass only to use one declared section: canvas, look, captions, text, clips, transitions, overlays, music or sfx. Records the part's source without replacing the base style. For a full look, pass vars to override style variables and slots to supply ordered inputs. Set dry_run=true to plan without changing the project. Errors for unknown sections or unknown or agent-only skills. Installing outside content stays a human action.",
                 schema: {
                     let mut schema = input_schema::<SkillsApplyArgs>();
                     schema["properties"]["only"] = json!({
@@ -1674,6 +1674,15 @@ mod tests {
         assert_ne!(after.canvas, original.canvas);
         assert_eq!(after.captions, original.captions);
         assert_eq!(after.style, original.style);
+        let status = call(
+            &Some(ctx.ws.root.clone()),
+            "status",
+            &json!({"project":"my-edit"}),
+        )
+        .unwrap();
+        assert_eq!(status.json["style_parts"]["canvas"]["id"], "local/parts");
+        assert_eq!(status.json["style_parts"]["canvas"]["state"], "current");
+        assert!(status.json["base_style"].is_null());
         call(
             &Some(ctx.ws.root.clone()),
             "undo",

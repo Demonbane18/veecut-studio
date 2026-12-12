@@ -548,6 +548,10 @@ In Studio’s **Styles** tab, **For this video** shows styles made for the curre
 
 To mix styles, open **Use only…** on a card. Each row is one part the style offers, such as Captions, Music or Transitions. Click the name to apply it immediately. To preview it first, click **Try** on its row or drag the name onto the picture. Play the video to hear music or sound effects. Choose **Apply** to keep the change in one undo step or **Cancel** to keep the original. Music, sound effects and overlays replace only that part’s generated items. Other parts and the base style stay as they were.
 
+**Styles > Style sources** shows the last pack used for each part. **Check again** compares the installed files to the saved versions. If a pack changed or went missing, the check leaves the edit alone. You can still adjust the timeline by hand. `veecut status --json` and MCP `status` report the same information under `style_parts`.
+
+**Sharing with an older editor?** Applying an installed style or part that records its source saves project format 4. Earlier versions, including the v0.2.0 pre-release, cannot open that format. Make a copy before applying if you need to keep an older version. Opening a project or trying a style does not upgrade it.
+
 Schema 2 styles can take inputs such as pictures or an accent colour and place keyed layers and sounds at events such as spoken words, cuts or beats. Older schema 1 styles still load. Run `skills apply --dry-run` to see when each trigger fires before changing the project.
 
 ```sh

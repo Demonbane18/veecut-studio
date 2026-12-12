@@ -13,6 +13,29 @@ pub enum Origin {
     Own,
 }
 
+fn origin_for(name: &str, locked: Option<&LockedRepo>) -> Origin {
+    if built_in(name) {
+        Origin::BuiltIn
+    } else if let Some(repo) = locked {
+        match &repo.source {
+            Some(source) if !source.starts_with("veecut:") => Origin::Added(source.clone()),
+            _ => Origin::Catalog(repo.repo.clone()),
+        }
+    } else {
+        Origin::Own
+    }
+}
+
+impl Origin {
+    fn registry_id(&self, name: &str) -> String {
+        match self {
+            Self::BuiltIn => format!("builtin/{name}"),
+            Self::Catalog(repo) => format!("{repo}/{name}"),
+            Self::Added(_) | Self::Own => format!("local/{name}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InstalledSkill {
     pub name: String,
@@ -29,7 +52,7 @@ pub struct CheckReport {
     /// `builtin/<name>`, `<owner>/<repo>/<name>` for a catalog install, else `local/<name>`.
     #[serde(default)]
     pub id: String,
-    /// SHA-256 of the installed folder as on disk (`folder_digest`): any manifest, font or
+    /// SHA-256 of the installed folder with portable separators: any manifest, font or
     /// sound change gives a new digest.
     #[serde(default)]
     pub digest: String,
@@ -708,6 +731,11 @@ fn copy_source(
 /// `Thumbs.db`, `desktop.ini`) is left out: Finder writes one when a person opens the folder,
 /// which changes neither a source nor an installed skill.
 pub(super) fn folder_digest(root: &Path) -> Result<String> {
+    // Keep native separators for pre-existing install and update receipts.
+    digest_files(root, false)
+}
+
+fn digest_files(root: &Path, portable: bool) -> Result<String> {
     let mut hash = Sha256::new();
     for rel in files_in(root)? {
         if rel.file_name().is_some_and(|name| {
@@ -717,7 +745,10 @@ pub(super) fn folder_digest(root: &Path) -> Result<String> {
         }) {
             continue;
         }
-        let name = rel.to_string_lossy();
+        let mut name = rel.to_string_lossy();
+        if portable && cfg!(windows) && name.contains('\\') {
+            name = name.replace('\\', "/").into();
+        }
         hash.update((name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
         let mut file = fs::File::open(root.join(rel))?;
@@ -897,16 +928,7 @@ pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>> {
         }
         let text = fs::read_to_string(entry.path().join("SKILL.md"))?;
         let locked = lock.repos.iter().find(|r| r.skills.contains(&name));
-        let origin = if built_in(&name) {
-            Origin::BuiltIn
-        } else if let Some(repo) = locked {
-            match &repo.source {
-                Some(source) if !source.starts_with("veecut:") => Origin::Added(source.clone()),
-                _ => Origin::Catalog(repo.repo.clone()),
-            }
-        } else {
-            Origin::Own
-        };
+        let origin = origin_for(&name, locked);
         // A folder someone made by hand may hold a link the scan refuses; list it anyway, so
         // one such folder does not hide every other skill and style.
         let mut notes = tree_notes(&entry.path())
@@ -994,19 +1016,105 @@ pub fn new_skill(
     Ok(ws.skill_dirs()[0].join(name))
 }
 
+/// Record only installed packs. In-memory packs and directories passed by library
+/// callers are not a registry, and can contain the project or unrelated files.
+pub(crate) fn applied_source(
+    ws: &Workspace,
+    dir: &Path,
+) -> Result<Option<crate::project::StyleSource>> {
+    if dir.parent() != Some(std::path::absolute(&ws.skill_dirs()[0])?.as_path()) {
+        return Ok(None);
+    }
+    let name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("invalid style name")?;
+    validate_roots(ws)?;
+    if safe_name(name).as_deref() != Some(name)
+        || !dir.try_exists()?
+        || !dir.symlink_metadata()?.is_dir()
+        || !dir.join("SKILL.md").is_file()
+        || !dir.join(LOOK_FILE).is_file()
+    {
+        return Ok(None);
+    }
+    let lock = installed(ws)?;
+    let repo = lock
+        .repos
+        .iter()
+        .find(|r| r.skills.iter().any(|n| n == name));
+    Ok(Some(crate::project::StyleSource {
+        id: origin_for(name, repo).registry_id(name),
+        digest: digest_files(dir, true).ok(),
+    }))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartState {
+    Current,
+    Changed,
+    Missing,
+    Unchecked,
+}
+
+impl PartState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Current => "Up to date",
+            Self::Changed => "Pack changed",
+            Self::Missing => "Not installed",
+            Self::Unchecked => "Not verified",
+        }
+    }
+}
+
+/// Only installed folders are opened, never paths taken from project JSON.
+/// Hash each contributing pack once even if it supplied multiple sections.
+pub fn part_states(
+    ws: &Workspace,
+    parts: &BTreeMap<String, crate::project::StyleSource>,
+) -> BTreeMap<String, PartState> {
+    if parts.is_empty() {
+        return BTreeMap::new();
+    }
+    let mut hashes = HashMap::new();
+    let root = &ws.skill_dirs()[0];
+    parts
+        .iter()
+        .map(|(part, source)| {
+            let name = source.name();
+            let state = if safe_name(name).as_deref() != Some(name) {
+                PartState::Unchecked
+            } else {
+                let current = hashes
+                    .entry(name)
+                    .or_insert_with(|| applied_source(ws, &root.join(name)));
+                match current {
+                    Err(_) => PartState::Unchecked,
+                    Ok(None) => PartState::Missing,
+                    Ok(Some(found)) if found.id != source.id => PartState::Missing,
+                    Ok(Some(found)) if found.digest.is_none() || source.digest.is_none() => {
+                        PartState::Unchecked
+                    }
+                    Ok(Some(found)) if found.digest == source.digest => PartState::Current,
+                    Ok(Some(_)) => PartState::Changed,
+                }
+            };
+            (part.clone(), state)
+        })
+        .collect()
+}
+
 pub fn check(ws: &Workspace, name: &str) -> Result<CheckReport> {
     let skill = installed_skills(ws)?
         .into_iter()
         .find(|skill| skill.name == name)
         .ok_or_else(|| anyhow!("skill {name:?} is not installed"))?;
     let mut notes = skill.notes;
-    let id = match &skill.origin {
-        Origin::BuiltIn => format!("builtin/{}", skill.name),
-        Origin::Catalog(repo) => format!("{repo}/{}", skill.name),
-        Origin::Added(_) | Origin::Own => format!("local/{}", skill.name),
-    };
+    let id = skill.origin.registry_id(&skill.name);
     // A folder you made yourself may hold links, which the digest refuses; the check still runs.
-    let digest = folder_digest(&skill.dir).unwrap_or_else(|error| {
+    let digest = digest_files(&skill.dir, true).unwrap_or_else(|error| {
         notes.push(format!("No digest: {error:#}"));
         String::new()
     });
@@ -1982,6 +2090,38 @@ mod tests {
             sound_changed,
             "a changed manifest keeps its digest"
         );
+    }
+
+    #[test]
+    fn a_nested_sound_has_the_same_project_digest_on_windows_and_macos() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("sounds")).unwrap();
+        fs::write(dir.path().join("sounds").join("ding.wav"), b"tone").unwrap();
+        let mut hash = Sha256::new();
+        hash.update(15u64.to_le_bytes());
+        hash.update(b"sounds/ding.wav");
+        hash.update(4u64.to_le_bytes());
+        hash.update(b"tone");
+        assert_eq!(
+            digest_files(dir.path(), true).unwrap(),
+            format!("{:x}", hash.finalize())
+        );
+    }
+
+    #[test]
+    fn same_name_different_revisions_are_checked_per_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        let pack = ws.skill_dirs()[0].join("veecut-arcade");
+        let first = applied_source(&ws, &pack).unwrap().unwrap();
+        fs::write(pack.join("local.txt"), "new revision").unwrap();
+        let second = applied_source(&ws, &pack).unwrap().unwrap();
+        let mut parts = BTreeMap::from([("music".into(), first), ("captions".into(), second)]);
+        let states = part_states(&ws, &parts);
+        assert_eq!(states["music"], PartState::Changed);
+        assert_eq!(states["captions"], PartState::Current);
+        parts.get_mut("captions").unwrap().digest = None;
+        assert_eq!(part_states(&ws, &parts)["captions"], PartState::Unchecked);
     }
 
     #[cfg(unix)]

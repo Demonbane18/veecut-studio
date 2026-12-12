@@ -1,7 +1,7 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::Instant,
 };
@@ -11,7 +11,7 @@ use veecut_engine::{
     agent::{self, AgentKind, AgentStatus, FailureKind, ModelChoice, Selection, Usage},
     config::Config,
     look::{self, LookPack},
-    project::{PROJECT_FILE, Project, VideoKind},
+    project::{PROJECT_FILE, Project, StyleSource, VideoKind},
     skills,
     workspace::Workspace,
 };
@@ -27,8 +27,15 @@ use crate::theme::{WARN, title};
 #[cfg(test)]
 use agent_panel::quiet_for;
 use styles_panel::{ApplyDialog, LibraryPreviews, StyleCard, StyleFilter};
-pub(crate) use styles_panel::{StyleAction, StyleDrop, StyleShot, StyleTrial, style_title};
+pub(crate) use styles_panel::{
+    StyleAction, StyleDrop, StyleShot, StyleTrial, style_summary, style_title,
+};
 use veecut_engine::generate::{self, Higgsfield};
+
+struct PartCheck {
+    sources: Arc<BTreeMap<String, StyleSource>>,
+    result: Option<BTreeMap<String, skills::PartState>>,
+}
 
 enum Event {
     Catalog(Result<Option<skills::Catalog>, String>, HashSet<String>),
@@ -41,6 +48,10 @@ enum Event {
     AgentStopped,
     SkillsDone(Result<String, String>),
     Installed(Vec<skills::InstalledSkill>, HashMap<String, StyleCard>),
+    PartsChecked(
+        Arc<BTreeMap<String, StyleSource>>,
+        BTreeMap<String, skills::PartState>,
+    ),
     Checked(String, String),
     Generate(Box<GenerateEvent>),
 }
@@ -354,6 +365,7 @@ pub(crate) struct Services {
     /// All installed skills; only styles also have a card.
     my_skills: Vec<skills::InstalledSkill>,
     style_cards: HashMap<String, StyleCard>,
+    part_check: Option<PartCheck>,
     library_previews: LibraryPreviews,
     style_dialog: Option<ApplyDialog>,
     style_query: String,
@@ -426,6 +438,7 @@ impl Services {
             skills_busy: true,
             my_skills: Vec::new(),
             style_cards: HashMap::new(),
+            part_check: None,
             library_previews: LibraryPreviews::default(),
             style_dialog: None,
             style_query: String::new(),
@@ -534,6 +547,14 @@ impl Services {
                 Event::Installed(list, cards) => {
                     self.my_skills = list;
                     self.style_cards = cards;
+                    self.part_check = None;
+                }
+                Event::PartsChecked(sources, states) => {
+                    if let Some(check) = &mut self.part_check
+                        && Arc::ptr_eq(&check.sources, &sources)
+                    {
+                        check.result = Some(states);
+                    }
                 }
                 Event::Checked(name, text) => {
                     self.checks.insert(name, text);
@@ -582,6 +603,7 @@ impl Services {
     /// watches it.
     pub fn project_opened(&mut self, ws: &Workspace, path: &Path) {
         self.project_guarded = guarded_project(ws, path);
+        self.part_check = None;
     }
 
     /// The agents to try when `kind` cannot work on the open project.
@@ -727,7 +749,21 @@ impl Services {
     }
 
     pub fn library_previews_ready(&self) -> bool {
-        self.library_previews.ready()
+        self.library_previews.ready() && self.part_check.as_ref().is_none_or(|c| c.result.is_some())
+    }
+
+    fn check_parts(&mut self, ws: &Workspace, project: &Project) {
+        let sources = Arc::new(project.style_parts.clone());
+        self.part_check = Some(PartCheck {
+            sources: Arc::clone(&sources),
+            result: None,
+        });
+        let root = ws.root.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let states = skills::part_states(&Workspace { root }, &sources);
+            let _ = tx.send(Event::PartsChecked(sources, states));
+        });
     }
 
     /// Installed skills that carry a valid style, for the New edit picker.

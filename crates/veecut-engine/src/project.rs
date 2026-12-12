@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
 const LEGACY_PROJECT_VERSION: u32 = 1;
 const COMPOSITING_PROJECT_VERSION: u32 = 2;
-pub const PROJECT_VERSION: u32 = 3;
+const ANCHORED_NOTES_VERSION: u32 = 3;
+pub const PROJECT_VERSION: u32 = 4;
 pub const PROJECT_FILE: &str = "project.json";
 pub(crate) const MAX_MOTION_KEYS: usize = 64;
 /// Largest canvas side in pixels. Every frame is drawn in memory at the canvas size; VeeCut's own
@@ -1596,6 +1597,21 @@ pub struct AppliedStyle {
     pub slots: BTreeMap<String, Vec<String>>,
 }
 
+/// The installed pack last used for one part of the look. No paths to source folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StyleSource {
+    pub id: String,
+    /// SHA-256 from `skills check`. A hand-made skill may not be safe to hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+}
+
+impl StyleSource {
+    pub fn name(&self) -> &str {
+        self.id.rsplit('/').next().unwrap_or_default()
+    }
+}
+
 /// One edit.
 #[derive(Clone, Debug, PartialEq, Deserialize, JsonSchema)]
 pub struct Project {
@@ -1628,6 +1644,9 @@ pub struct Project {
     pub fonts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<AppliedStyle>,
+    /// Last pack applied per section. Ordinary manual edits leave this history alone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub style_parts: BTreeMap<String, StyleSource>,
 }
 
 impl Serialize for Project {
@@ -1637,7 +1656,8 @@ impl Serialize for Project {
             + usize::from(!self.faces.is_empty())
             + usize::from(!self.sources.is_empty())
             + usize::from(!self.fonts.is_empty())
-            + usize::from(self.style.is_some());
+            + usize::from(self.style.is_some())
+            + usize::from(!self.style_parts.is_empty());
         let mut state = serializer.serialize_struct("Project", count)?;
         state.serialize_field("version", &self.save_version())?;
         state.serialize_field("name", &self.name)?;
@@ -1662,6 +1682,9 @@ impl Serialize for Project {
         }
         if let Some(style) = &self.style {
             state.serialize_field("style", style)?;
+        }
+        if !self.style_parts.is_empty() {
+            state.serialize_field("style_parts", &self.style_parts)?;
         }
         state.end()
     }
@@ -1712,6 +1735,7 @@ impl Project {
             sources: BTreeMap::new(),
             fonts: Vec::new(),
             style: None,
+            style_parts: BTreeMap::new(),
         }
     }
 
@@ -1807,12 +1831,15 @@ impl Project {
     }
 
     pub(crate) fn save_version(&self) -> u32 {
+        if !self.style_parts.is_empty() {
+            return PROJECT_VERSION;
+        }
         if self
             .markers
             .iter()
             .any(|m| m.region.is_some() || !m.items.is_empty())
         {
-            return PROJECT_VERSION;
+            return ANCHORED_NOTES_VERSION;
         }
         if self.style.is_some()
             || self
@@ -2013,6 +2040,25 @@ impl Project {
                 "at /version: project version {} is not supported",
                 self.version
             );
+        }
+        for (section, source) in &self.style_parts {
+            if !crate::look::SECTION_NAMES.contains(&section.as_str()) {
+                bail!("at /style_parts: unknown section {section:?}");
+            }
+            if source.id.chars().any(char::is_control)
+                || !source.id.contains('/')
+                || source
+                    .id
+                    .split('/')
+                    .any(|part| matches!(part, "" | "." | "..") || part.contains('\\'))
+            {
+                bail!("at /style_parts/{section}/id: expected a skill registry ID");
+            }
+            if source.digest.as_ref().is_some_and(|digest| {
+                digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+            }) {
+                bail!("at /style_parts/{section}/digest: expected a SHA-256 digest");
+            }
         }
         for (side, pixels) in [("width", self.canvas.width), ("height", self.canvas.height)] {
             if !(16..=MAX_CANVAS_SIDE).contains(&pixels) || pixels % 2 == 1 {
@@ -2698,6 +2744,41 @@ mod tests {
         }
         project.save(&path).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), LEGACY);
+    }
+
+    #[test]
+    fn legacy_looks_stay_unattributed_and_only_recorded_parts_require_v4() {
+        let mut p = Project::new("old look", VideoKind::Explainer, Canvas::square());
+        p.style = Some(AppliedStyle {
+            name: "classic".into(),
+            ..Default::default()
+        });
+        let path = Path::new(PROJECT_FILE);
+        let legacy = p.to_json().unwrap();
+        let (mut p, access) = Project::from_json_checked(path, &legacy).unwrap();
+        assert_eq!(access, Access::ReadWrite);
+        assert!(p.style_parts.is_empty());
+        assert_eq!(p.version, 2);
+        assert_eq!(p.to_json().unwrap(), legacy);
+        p.style_parts.insert(
+            "captions".into(),
+            StyleSource {
+                id: "local/title".into(),
+                digest: Some("ab".repeat(32)),
+            },
+        );
+        let (mut mixed, access) = Project::from_json_checked(path, &p.to_json().unwrap()).unwrap();
+        assert_eq!(access, Access::ReadWrite);
+        assert_eq!(mixed.version, 4);
+        assert_eq!(mixed.style_parts, p.style_parts);
+        mixed.style_parts.clear();
+        assert_eq!(mixed.to_json().unwrap(), legacy);
+        let source = p.style_parts.get_mut("captions").unwrap();
+        source.id = "local/../unsafe".into();
+        assert!(p.validate().is_err());
+        p.style_parts.get_mut("captions").unwrap().id = "local/ok".into();
+        p.style_parts.get_mut("captions").unwrap().digest = Some("bad".into());
+        assert!(p.validate().is_err());
     }
 
     #[test]

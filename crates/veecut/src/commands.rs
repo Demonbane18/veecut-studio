@@ -400,7 +400,7 @@ pub enum SkillsCommand {
         /// List trigger times without changing the project.
         #[arg(long)]
         dry_run: bool,
-        /// Take only one declared section, with its required fonts and assets. Does not record an applied style.
+        /// Use one section and its dependencies. Record its source without replacing the base style.
         #[arg(long, value_parser = look::SECTION_NAMES)]
         only: Option<String>,
         #[command(flatten)]
@@ -467,7 +467,7 @@ pub struct SkillsApplyArgs {
     /// List trigger times without changing the project.
     #[serde(default)]
     pub dry_run: bool,
-    /// Take only one declared section, with its required fonts and assets, without recording an applied style.
+    /// Use one section and its dependencies. Record its source without replacing the base style.
     #[serde(default)]
     pub only: Option<String>,
     #[serde(flatten)]
@@ -1212,6 +1212,21 @@ impl Ctx {
             "  look {:?}; captions {:?} at {:.2} of the height",
             p.look.preset, p.captions.mode, p.captions.position
         );
+        if let Some(base) = &p.style {
+            let _ = writeln!(text, "  base style: {}", base.name);
+        }
+        let states = skills::part_states(&self.ws, &p.style_parts);
+        let mut style_parts = BTreeMap::new();
+        for (part, source) in &p.style_parts {
+            let state = states[part];
+            let _ = writeln!(text, "  {part}: {} ({})", source.id, state.label());
+            style_parts.insert(
+                part,
+                json!({
+                    "id": source.id, "digest": source.digest, "state": state,
+                }),
+            );
+        }
         let mut drafts: Vec<PathBuf> = std::fs::read_dir(self.ws.outbox())
             .map(|rd| {
                 rd.flatten()
@@ -1236,6 +1251,7 @@ impl Ctx {
             "look": p.look, "captions": p.captions, "audio": p.audio, "assets": p.assets, "tracks": tracks,
             "markers": p.markers, "drafts": drafts.iter().map(|d| rel(&self.ws, d)).collect::<Vec<_>>(),
             "transcript": dir.join("transcript.json").is_file(), "missing": missing,
+            "base_style": p.style.as_ref().map(|s| &s.name), "style_parts": style_parts,
         });
         Ok(Out::new(text, json))
     }
@@ -3836,6 +3852,19 @@ pub(crate) mod tests {
         assert_ne!(after.canvas, original.canvas);
         assert_eq!(after.captions, original.captions);
         assert_eq!(after.style, original.style);
+        let state =
+            || ctx.status(ProjectArg::default()).unwrap().json["style_parts"]["canvas"].clone();
+        assert_eq!(state()["id"], "local/parts");
+        assert_eq!(state()["state"], "current");
+        assert_eq!(
+            state()["digest"],
+            skills::check(&ctx.ws, "parts").unwrap().digest
+        );
+        std::fs::write(skill.join("extra.txt"), "changed on disk").unwrap();
+        assert_eq!(state()["state"], "changed");
+        std::fs::rename(&skill, skill.with_file_name("moved")).unwrap();
+        assert_eq!(state()["state"], "missing");
+        assert_eq!(Project::load(&file).unwrap(), after);
         ctx.undo(ProjectArg::default(), false).unwrap();
         assert_eq!(before, std::fs::read(&file).unwrap());
     }

@@ -91,7 +91,16 @@ pub fn ops_for_with_input(
     pack: &LookPack,
     input: &ApplyInput,
 ) -> Result<Vec<Op>> {
-    Ok(plan(ws, project, project_dir, skill_dir, pack, input, None)?.0)
+    Ok(plan(
+        ws,
+        project,
+        project_dir,
+        skill_dir,
+        pack,
+        input,
+        Target::Whole,
+    )?
+    .0)
 }
 
 pub fn plan_report(
@@ -108,13 +117,13 @@ pub fn plan_report(
         skill_dir,
         &load(skill_dir)?,
         input,
-        None,
+        Target::Whole,
     )?;
     ops::apply_all(&mut project.clone(), &ops)?;
     Ok(report)
 }
 
-/// Take one declared section, including its font/media dependencies, without recording a style.
+/// Apply one declared section and its dependencies without replacing the base style.
 /// Generated overlays, music and cues replace only the selected section's earlier items.
 pub fn section_plan(
     ws: &Workspace,
@@ -141,7 +150,7 @@ pub fn section_plan(
         skill_dir,
         &pack,
         &ApplyInput::default(),
-        Some(section),
+        Target::Section(section),
     )?
     .0)
 }
@@ -162,6 +171,36 @@ fn font_op(project: &Project, skill_dir: &Path, pack: &LookPack) -> Result<Optio
     })
 }
 
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Whole,
+    Section(&'a str),
+    Thumbnail,
+}
+
+/// A thumbnail needs the same layers as a full application, but must not hash
+/// skill folders each time the user scrubs to a different frame.
+pub fn thumbnail_project(
+    ws: &Workspace,
+    project: &Project,
+    project_dir: &Path,
+    skill_dir: &Path,
+    pack: &LookPack,
+) -> Result<Project> {
+    let (ops, _) = plan(
+        ws,
+        project,
+        project_dir,
+        skill_dir,
+        pack,
+        &ApplyInput::default(),
+        Target::Thumbnail,
+    )?;
+    let mut preview = project.clone();
+    ops::apply_all(&mut preview, &ops)?;
+    Ok(preview)
+}
+
 fn plan(
     ws: &Workspace,
     project: &Project,
@@ -169,8 +208,12 @@ fn plan(
     skill_dir: &Path,
     pack: &LookPack,
     input: &ApplyInput,
-    only: Option<&str>,
+    target: Target<'_>,
 ) -> Result<(Vec<Op>, PlanReport)> {
+    let only = match target {
+        Target::Section(section) => Some(section),
+        Target::Whole | Target::Thumbnail => None,
+    };
     let skill_dir = std::path::absolute(skill_dir)
         .with_context(|| format!("resolving {}", skill_dir.display()))?;
     let selected = |section| only.is_none_or(|only| only == section);
@@ -188,27 +231,34 @@ fn plan(
             ops.push(set(&format!("/tracks/{index}/items"), &track.items)?);
         }
     }
-    if selected("captions")
-        && let Some(captions) = &pack.captions
-    {
-        caption_ops(captions, &mut ops)?;
-    }
-    if selected("look")
-        && let Some(look) = &pack.look
-    {
-        ops.push(set("/look", look)?);
-    }
-    if selected("canvas") {
-        canvas_ops(pack, &mut ops)?;
-    }
-    if selected("text") {
-        text_ops(&clean, pack, &mut ops)?;
-    }
-    if selected("clips") {
-        clip_ops(&clean, project_dir, pack, &mut ops)?;
-    }
-    if selected("transitions") {
-        transition_ops(&clean, pack, &mut ops)?;
+    // A declared clip, text or transition rule may have no targets in this edit.
+    // Only credit a part when the rule actually planned an operation.
+    let mut touched = Vec::new();
+    for section in ["captions", "look", "canvas", "text", "clips", "transitions"] {
+        if !selected(section) {
+            continue;
+        }
+        let before = ops.len();
+        match section {
+            "captions" => {
+                if let Some(captions) = &pack.captions {
+                    caption_ops(captions, &mut ops)?;
+                }
+            }
+            "look" => {
+                if let Some(look) = &pack.look {
+                    ops.push(set("/look", look)?);
+                }
+            }
+            "canvas" => canvas_ops(pack, &mut ops)?,
+            "text" => text_ops(&clean, pack, &mut ops)?,
+            "clips" => clip_ops(&clean, project_dir, pack, &mut ops)?,
+            "transitions" => transition_ops(&clean, pack, &mut ops)?,
+            _ => unreachable!(),
+        }
+        if ops.len() > before {
+            touched.push(section);
+        }
     }
     if only.is_none() || matches!(only, Some("captions" | "text" | "overlays")) {
         ops.extend(font_op(&clean, &skill_dir, pack)?);
@@ -261,7 +311,44 @@ fn plan(
             &mut ops,
         )?;
     }
-    if only.is_none() {
+    if !matches!(target, Target::Thumbnail) {
+        let mut parts = project.style_parts.clone();
+        // Generated sections replace their predecessors even when the new pack
+        // provides no replacement. Hand-placed items never count as pack content.
+        for section in ["music", "sfx", "overlays"] {
+            if selected(section) {
+                parts.remove(section);
+                // Trigger layers and their cues are deferred AddItem ops. Sound
+                // beds and cut effects, in contrast, are already on the scratch tracks.
+                let generated = if section == "overlays" {
+                    ops.iter().any(|op| matches!(op, Op::AddItem { .. }))
+                } else {
+                    decorated
+                        .tracks
+                        .iter()
+                        .flat_map(|t| &t.items)
+                        .any(|item| generated_section(&decorated, item) == Some(section))
+                };
+                if generated {
+                    touched.push(section);
+                }
+            }
+        }
+        if !touched.is_empty() {
+            let source = crate::skills::applied_source(ws, &skill_dir)?;
+            for section in touched {
+                if let Some(source) = &source {
+                    parts.insert(section.to_owned(), source.clone());
+                } else {
+                    parts.remove(section);
+                }
+            }
+        }
+        if parts != project.style_parts {
+            ops.push(set("/style_parts", &parts)?);
+        }
+    }
+    if matches!(target, Target::Whole) {
         let name = skill_dir
             .file_name()
             .context("style needs a named folder")?;
@@ -764,6 +851,61 @@ mod tests {
                 anim_out: crate::project::Anim::Fade,
             }),
         )
+    }
+
+    #[test]
+    fn installed_parts_follow_the_ops_including_trigger_only_overlays() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let root = &ws.skill_dirs()[0];
+        let mut p = synthetic_speech();
+        p.tracks[2].items.push(hook("manual-hook", None));
+        p.normalize();
+        let graphite = root.join("veecut-graphite");
+        let preview =
+            thumbnail_project(&ws, &p, tmp.path(), &graphite, &load(&graphite).unwrap()).unwrap();
+        assert!(preview.style_parts.is_empty());
+        apply(&ws, &mut p, tmp.path(), &graphite).unwrap();
+        assert_eq!(p.tracks, preview.tracks);
+        assert_eq!(p.captions, preview.captions);
+        assert_eq!(p.style_parts["overlays"].id, "builtin/veecut-graphite");
+        assert!(generated(&p).any(|i| i.id.starts_with("look-layer-")));
+        let captions = section_plan(
+            &ws,
+            &p,
+            tmp.path(),
+            &root.join("veecut-editorial"),
+            "captions",
+        )
+        .unwrap();
+        ops::apply_all(&mut p, &captions).unwrap();
+        assert_eq!(p.style.as_ref().unwrap().name, "veecut-graphite");
+        let source = p.style_parts["captions"].clone();
+        assert_eq!(source.id, "builtin/veecut-editorial");
+        assert_eq!(
+            source.digest.unwrap(),
+            crate::skills::check(&ws, "veecut-editorial")
+                .unwrap()
+                .digest
+        );
+        let plain = root.join("plain");
+        write_pack(
+            &plain,
+            "schema = 2\nbackground = '#223344'\n[text.lower_third]\nfont = 'Inter'\n",
+        );
+        std::fs::write(plain.join("SKILL.md"), "Plain").unwrap();
+        apply(&ws, &mut p, tmp.path(), &plain).unwrap();
+        assert_eq!(p.style_parts["canvas"].id, "local/plain");
+        assert_eq!(p.style_parts["captions"].id, "builtin/veecut-editorial");
+        assert!(!p.style_parts.contains_key("overlays"));
+        assert!(
+            !p.style_parts.contains_key("text"),
+            "no lower third matched"
+        );
+        assert!(p.item("manual-hook").is_some());
+        let loaded = p.clone();
+        apply(&ws, &mut p, tmp.path(), &plain).unwrap();
+        assert_eq!(p, loaded);
     }
 
     #[test]

@@ -271,6 +271,7 @@ With a project open:
 - The top bar has the canvas preset, Undo, Redo and Export. Click the agent name or status to open its settings and notes.
 - The left panel has Media, Text, Captions, Styles and Audio. In **Media > Files**, search filenames or Higgsfield prompts. Drag a thumbnail or filename onto a track, or use **Add at playhead**. A sound shorter than a second reads "under 1 s".
 - The preview clock shows hundredths. Type a time like `0:04.25` or a frame time like `00:00:04:08` to jump there.
+- Pause to check fine detail on high-resolution screens. Changes to color, framing or caption style can reuse the last sound mix, so you don't have to wait for it again.
 - The inspector on the right edits the selected item, or the project when nothing is selected. A caption is one text line. Video kind does not re-cut the video. The picture's proportions are Shape.
 - When **Cover** crops a shot, the inspector shows the source with the part you keep outlined. Click the subject to reframe, or choose **Fit whole shot** to keep the edges with bars and clear the camera move and zooms.
 - **Camera move** pushes in, pulls back, pans or tilts. Reverse a move, adjust its start and end, or turn easing off for constant speed. These controls work on pictures and video. The transition picker lets you set the length in frames and **Play cut** from just before the change.

@@ -238,6 +238,7 @@ impl FrameStream { pub fn new(project: &Project, project_dir: &Path, from: f64, 
 impl Iterator for FrameStream { type Item = Result<(f64, tiny_skia::Pixmap)>; }
 /// The project's mixed audio as 48 kHz stereo 16-bit WAV.
 pub fn mix_audio(project: &Project, project_dir: &Path, out_wav: &Path, range: Option<(f64, f64)>, normalize: bool) -> Result<()>;
+pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f64)>) -> Result<PreviewMix>;
 /// Maps a normalized source rectangle through the compositor's crop, focus and zoom.
 pub fn canvas_rect(clip: &Clip, src: (u32, u32), canvas: (u32, u32), local: f64, duration: f64, rect: Rect) -> Rect;
 ```
@@ -1289,7 +1290,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   clock is `m:ss.hh`; leaving it without typing does not move the playhead. Narrow previews
   put the clock on its own line. Fit follows the window and text size until a manual zoom.
   Expand preview (F) hides the panels and timeline and raises the paused preview limit to
-  1280 pixels. Timeline edit shortcuts stay off until the user returns (F or Escape).
+  1280 pixels. Paused frames use physical display pixels up to that limit (640 in the editor);
+  playback and speech auditions keep the logical size. Timeline edit shortcuts stay off until
+  the user returns (F or Escape).
   Safe area (G) is a session-only overlay. Both viewers map `graphics::safe_area` to the
   fitted picture, outside the renderer and note hit testing. `VEECUT_STUDIO_SAFE_AREA=1`
   turns it on for captures.
@@ -1326,7 +1329,11 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   process makes a single-pass preview mix. Sound joins at the current playhead with a short
   fade-in. Preview keeps the project's mixing, fades and ducking, limits sample peaks to
   -6 dBFS without boosting quiet sound, and skips export's measured loudness passes. Export
-  audio is unchanged. Completed mixes use `preview-fast-<hash>.wav` in `.cache`; a mix in
+  audio is unchanged. `PreviewMix::command` takes the output path after Studio checks the
+  cache. The key hashes the mix arguments and each audible source's size and modification time.
+  A picture-only edit that keeps the same audio and duration reuses the WAV. A replacement
+  that preserves both size and timestamp requires a cache clear. Ranges and sources without
+  timestamps never populate the full cache. Completed mixes use `preview-fast-<hash>.wav` in `.cache`; a mix in
   progress works in a `.preview-<pid>-<n>.part` folder whose lock file, `.preview-<pid>-<n>.lock`,
   sits beside it and is taken before the folder exists (Windows refuses to rename or remove a
   folder holding an open file). The finished WAV is renamed out of the folder.
@@ -1335,7 +1342,7 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   WAVs; work whose lock another running Studio holds is left alone. `VEECUT_TIMINGS=1` reports
   `first play: video after X s, sound after Y s` from Play to the first advancing frame and
   the sound join. A speech audition holds the clock until audio is ready. If the full
-  mix is not cached, `preview_audio_command` receives just the audition range. Its
+  mix is not cached, only the audition range is mixed. Its
   temporary mix stays under the job lock and never replaces the full preview cache.
   The preview worker closes the device and removes the range mix before signalling
   completion so the audio callback never has to remove files.

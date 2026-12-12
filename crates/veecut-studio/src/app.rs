@@ -151,6 +151,7 @@ pub(crate) struct Studio {
     texture_generation: Option<u64>,
     preview_due: Option<Instant>,
     preview_size: [u32; 2],
+    still_size: [u32; 2],
     last_poll: Instant,
     notices: Notices,
     last_reload_error: Option<String>,
@@ -280,6 +281,7 @@ impl Studio {
             texture_generation: None,
             preview_due: None,
             preview_size: [270, 480],
+            still_size: [270, 480],
             last_poll: Instant::now(),
             notices: Notices::default(),
             last_reload_error: None,
@@ -487,6 +489,7 @@ impl Studio {
         self.epoch += 1;
         self.texture = None;
         self.preview_size = playback::preview_size(&project.canvas, 480);
+        self.still_size = self.preview_size;
         let snapping = self.timeline.snapping;
         self.timeline = Timeline::default();
         self.timeline.snapping = snapping;
@@ -549,6 +552,7 @@ impl Studio {
             if !playback::matches_canvas(canvas, self.preview_size.map(|n| n as usize)) {
                 self.texture = None;
                 self.preview_size = playback::preview_size(canvas, 480);
+                self.still_size = self.preview_size;
             }
         }
         self.preview_due = Some(Instant::now() + Duration::from_millis(100));
@@ -849,7 +853,7 @@ impl Studio {
                     doc.preview_project(self.style_trial.as_ref()),
                     doc.dir(),
                     self.playhead,
-                    self.preview_size,
+                    self.still_size,
                     playback::Mode::Still,
                     ctx,
                 );
@@ -1119,6 +1123,8 @@ impl eframe::App for Studio {
                     && self.services.generate.capture_ready()
                     && !self.drops.importing()
                     && self.reveal_file.is_none()
+                    && self.preview_due.is_none()
+                    && self.texture_generation == Some(self.playback.generation())
                     && self.document.as_ref().is_some_and(|doc| {
                         self.texture.as_ref().is_some_and(|texture| {
                             playback::matches_canvas(&doc.project.canvas, texture.size())

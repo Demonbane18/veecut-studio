@@ -1,6 +1,5 @@
 use std::{
     fs::File,
-    hash::{Hash, Hasher},
     io::BufReader,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -387,6 +386,12 @@ fn clean_preview_cache(cache: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+fn preview_wav(cache: &Path, mix: &render::PreviewMix) -> Option<PathBuf> {
+    mix.key
+        .map(|key| cache.join(format!("preview-fast-{key:016x}.wav")))
+}
+
 fn render_request(
     request: &Request,
     generation: &AtomicU64,
@@ -425,15 +430,30 @@ fn render_request(
         Mode::Audition { until } => until.min(request.project.duration()),
         _ => request.project.duration(),
     };
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_vec(&request.project)?.hash(&mut hash);
-    let wav = cache.join(format!("preview-fast-{:016x}.wav", hash.finish()));
     let mut stream =
         render::FrameStream::new(&request.project, &request.dir, request.at, width, height)?;
     // Decode the first frame before starting the clock, so playback starts with a picture.
     if let Some(first) = stream.next() {
         publish(first?.1);
     }
+    if !active() {
+        return Ok(None);
+    }
+    // Build the mix only after publishing the first frame. A missing source elsewhere
+    // in the project must not block an audition of a line that is still available.
+    let (wav, pending) = {
+        let full = render::preview_mix(&request.project, &request.dir, None);
+        let wav = full.as_ref().ok().and_then(|mix| preview_wav(&cache, mix));
+        if wav.as_ref().is_some_and(|path| path.is_file()) {
+            (wav, None)
+        } else if audition {
+            let line =
+                render::preview_mix(&request.project, &request.dir, Some((request.at, end)))?;
+            (None, Some(line))
+        } else {
+            (wav, Some(full?))
+        }
+    };
     if !active() {
         return Ok(None);
     }
@@ -463,34 +483,16 @@ fn render_request(
         request.at,
     ));
     request.context.request_repaint();
-    if !wav.is_file() {
-        let output = {
-            let mut state = audio
-                .lock()
-                .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
-            if !active() {
-                return Ok(None);
-            }
-            let job = AudioMix::new(&cache, (!audition).then(|| wav.clone()))?;
-            let output = job.directory.join("mix.wav");
-            state.mix = Some(job);
-            output
-        };
-        // Building a graph for a long timeline must not hold the close/cancel lock.
-        let command = render::preview_audio_command(
-            &request.project,
-            &request.dir,
-            &output,
-            audition.then_some((request.at, end)),
-        )?;
-        let mut slot = audio
+    if let Some(mix) = pending {
+        let mut state = audio
             .lock()
             .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
-        if active()
-            && let Some(job) = slot.mix.as_mut()
-        {
-            job.start(command)?;
+        if !active() {
+            return Ok(None);
         }
+        let mut job = AudioMix::new(&cache, wav.clone())?;
+        job.start(mix.command(&job.directory.join("mix.wav")))?;
+        state.mix = Some(job);
     }
     let mut sound_started = false;
     let mut join_sound = || -> Result<Option<f64>> {
@@ -512,9 +514,12 @@ fn render_request(
             let at = request.at + player.get_pos().as_secs_f64();
             range_mix = finished.filter(|m| m.wav.is_none());
             let source = if let Some(mix) = &range_mix {
-                Wav::open(&mix.directory.join("mix.wav"), 0.0)?
+                Wav::open(
+                    &mix.directory.join("mix.wav"),
+                    if audition { 0.0 } else { at },
+                )?
             } else {
-                Wav::open(&wav, at)?
+                Wav::open(wav.as_deref().context("preview mix did not finish")?, at)?
             };
             let joined = Arc::new(Player::connect_new(device.mixer()));
             if crate::app::flow::muted() {
@@ -618,11 +623,10 @@ mod tests {
     #[ignore = "requires a copied project and an audio output device"]
     fn preview_first_play_benchmark() {
         let path = PathBuf::from(std::env::var_os("VEECUT_PLAY_PROJECT").expect("project path"));
-        let project = Project::load(&path).unwrap();
+        let mut project = Project::load(&path).unwrap();
         let dir = path.parent().unwrap();
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        serde_json::to_vec(&project).unwrap().hash(&mut hash);
-        let wav = dir.join(format!(".cache/preview-fast-{:016x}.wav", hash.finish()));
+        let mix = render::preview_mix(&project, dir, None).unwrap();
+        let wav = preview_wav(&dir.join(".cache"), &mix).unwrap();
         assert!(!wav.exists(), "benchmark requires a cold preview cache");
         let mut playback = Playback::new();
         let started = Instant::now();
@@ -668,6 +672,37 @@ mod tests {
         println!("first preview frame after {first:.3} s");
         assert!(first < 1.2, "first frame took {first:.3} s");
         drop(playback);
+
+        // A visual edit must use that exact file, not launch another mix.
+        project.look.brightness = 0.05;
+        let changed = render::preview_mix(&project, dir, None).unwrap();
+        assert_eq!(
+            preview_wav(&dir.join(".cache"), &changed).as_ref(),
+            Some(&wav)
+        );
+        let written = wav.metadata().unwrap().modified().unwrap();
+        let mut replay = Playback::new();
+        replay.request(
+            &project,
+            dir,
+            0.0,
+            preview_size(&project.canvas, 640),
+            Mode::Play,
+            &egui::Context::default(),
+        );
+        let Event::Ready(_, player, _) =
+            replay.events.recv_timeout(Duration::from_secs(10)).unwrap()
+        else {
+            panic!("could not replay after a picture edit");
+        };
+        let resumed = Instant::now();
+        while player.get_pos() < Duration::from_millis(350) {
+            assert!(resumed.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(replay.audio.lock().unwrap().player.is_some());
+        drop(replay);
+        assert_eq!(wav.metadata().unwrap().modified().unwrap(), written);
         assert!(
             !std::fs::read_dir(dir.join(".cache"))
                 .unwrap()

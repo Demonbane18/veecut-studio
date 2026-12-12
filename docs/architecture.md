@@ -219,7 +219,7 @@ running; nothing ties the children to their parent yet.
 
 ```rust
 pub enum Quality { Draft, Final }
-pub struct RenderOptions { pub width: u32, pub height: u32, pub range: Option<(f64, f64)>, pub quality: Quality, pub audio: bool }
+pub struct RenderOptions { pub width: u32, pub height: u32, pub range: Option<(f64, f64)>, pub quality: Quality, pub audio: bool, pub replace_existing: bool }
 impl RenderOptions { pub fn for_canvas(canvas: &Canvas, quality: Quality) -> Self }
 pub struct Progress { pub stage: &'static str, pub done: f64, pub total: f64 }
 pub struct ExportReport { pub path: PathBuf, pub duration: f64, pub width: u32, pub height: u32, pub frames: u64, pub seconds_taken: f64,
@@ -228,6 +228,8 @@ pub struct ExportReport { pub path: PathBuf, pub duration: f64, pub width: u32, 
 /// Renders the project to an MP4 (H.264 + AAC). Returning false from `progress` cancels.
 /// Refuses an `out` that is any project asset (same canonical path or file identity). Encodes to a
 /// temp sibling and renames onto `out` only after success; failure or cancel removes only the temp.
+/// `for_canvas` permits replacement. Studio, recipe drafts and automatic CLI/MCP drafts set
+/// `replace_existing` to false. A concurrent writer cannot replace a file that won the name.
 pub fn export(project: &Project, project_dir: &Path, out: &Path, opts: &RenderOptions,
               progress: &mut dyn FnMut(&Progress) -> bool) -> Result<ExportReport>;
 /// One fully composited frame (video, color, graphics, captions) at timeline time `t`.
@@ -573,7 +575,8 @@ impl Workspace {
     pub fn undo(&self, project_dir: &Path) -> Result<Project>;          // redo likewise
     pub fn list_projects(&self) -> Result<Vec<(String, PathBuf)>>;
     pub fn newest_inbox_video(&self) -> Option<PathBuf>;
-    pub fn next_draft_path(&self, slug: &str) -> PathBuf;   // outbox/<slug>-v<n>.mp4
+    pub fn next_draft_path(&self, slug: &str) -> Result<PathBuf>;   // outbox/<slug>-v<n>.mp4
+    pub fn project_exports(&self, slug: &str) -> Result<Vec<(ExportName, PathBuf)>>; // Draft(u64) or Final
     pub fn check_output(&self, path: &Path) -> Result<()>;  // refuses output onto the workspace's own files
 }
 // workspace::harness
@@ -1772,8 +1775,9 @@ veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] 
             [--generate-pictures [--picture-style TEXT] [--yes]]
                                       run the recipe for kind K on the files, or the newest inbox video;
                                       defaults to talking-head-short (talking-head-long for horizontal style);
-                                      prints projects, drafts, what it did and what needs review
-veecut status                         kind, length, tracks, items, style sources, drafts, open notes, missing media
+                                      reports projects, matching project_slugs, drafts, summary and review;
+                                      --no-render gives a preview command per timeline instead of a video
+veecut status                         kind, length, tracks, items, style sources, drafts, finals, open notes, missing media
                                       are marked MISSING (`missing` ids in --json)
 veecut add FILE... [--role source|broll|music|sfx|voice|image|logo]
                                       bring files into the project as assets; prints ids for add_clip
@@ -1794,6 +1798,10 @@ veecut schema                         JSON schema of the ops
 veecut undo / veecut redo
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       draft to outbox/<slug>-v<n>.mp4, final to outbox/<slug>-final.mp4
+                                      optional shape suffix before .mp4: -9x16, -16x9, -4x5 or -1x1;
+                                      all shapes count toward the next number. Status matches these exact MP4 names
+                                      for this slug, in numeric order. Custom paths are not tracked by prefix.
+                                      --out and --final still permit replacement after a successful encode.
 veecut frame [--at T] [--width W] [--out FILE]    composited PNG plus caption placement; defaults T=0, W=540
 veecut frames [--every S] [--out FILE]            contact sheet; default interval max(length/12, 0.5) seconds
                                       check PNGs default to project .cache; inbox/outbox destinations are refused,
@@ -1878,7 +1886,9 @@ they do not construct paths from caller text or inspect unrelated skill contents
 Image slot values can be project asset IDs or paths; new file paths must resolve inside the
 workspace for MCP. Relative paths are from the project folder.
 Dry runs return `triggers` (each with `on`, `template` and `firings` in seconds) and `ops` (count).
-`edit` takes `skill`.
+`edit` takes `skill`. `no_render: true` saves projects without exporting files. Use an
+entry from `project_slugs` as the `project` of later calls. `status` separates `drafts`
+(numbered exports) from `finals` (files named `-final`). Names do not imply QA or approval.
 `project` accepts the same selectors as CLI `-p`; `frame` and `frames`
 also return the PNG as an image. `transcript_search` takes `phrase`; `cut_phrase` adds
 optional 1-based `occurrence`.

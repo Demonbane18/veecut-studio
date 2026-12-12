@@ -28,7 +28,7 @@ use veecut_engine::render::{self, Quality, RenderOptions};
 use veecut_engine::skills;
 use veecut_engine::style::{self, Format, Style};
 use veecut_engine::transcript::Transcript;
-use veecut_engine::workspace::{Conflict, ReadOnly, Workspace};
+use veecut_engine::workspace::{Conflict, ExportName, ReadOnly, Workspace};
 use veecut_engine::{captions, fsutil, generate, look, media, qa, transcribe};
 
 /// A command's result.
@@ -993,6 +993,10 @@ impl Ctx {
             }
             Ok(quote.credits)
         })?;
+        self.edit_result(&report)
+    }
+
+    fn edit_result(&self, report: &recipes::EditReport) -> Result<Out> {
         let mut text = String::new();
         for line in &report.summary {
             let _ = writeln!(text, "- {line}");
@@ -1000,8 +1004,25 @@ impl Ctx {
         for d in &report.drafts {
             let _ = writeln!(text, "Draft: {}", rel(&self.ws, d));
         }
+        let mut slugs = Vec::with_capacity(report.projects.len());
         for p in &report.projects {
+            let slug = p
+                .file_name()
+                .and_then(OsStr::to_str)
+                .context("missing recipe project name")?;
+            slugs.push(slug);
             let _ = writeln!(text, "Project: {}", rel(&self.ws, p));
+            if report.drafts.is_empty() {
+                let command = if cfg!(feature = "studio") {
+                    "studio"
+                } else {
+                    "frames"
+                };
+                let _ = writeln!(
+                    text,
+                    "  Preview from the workspace: `veecut {command} -p {slug}`"
+                );
+            }
         }
         if !report.review.is_empty() {
             let _ = writeln!(text, "Needs a look:");
@@ -1009,11 +1030,14 @@ impl Ctx {
                 let _ = writeln!(text, "- {r}");
             }
         }
-        let _ = write!(
-            text,
-            "Next: watch the draft, then turn notes into `veecut ops`, and `veecut render` again."
-        );
-        Ok(Out::new(text, serde_json::to_value(&report)?))
+        text.push_str(match report.drafts.len() {
+            0 => "No draft rendered. Review the timeline before exporting.",
+            1 => "Next: watch the draft and note any changes.",
+            _ => "Next: watch each draft and note any changes.",
+        });
+        let mut data = serde_json::to_value(report)?;
+        data["project_slugs"] = json!(slugs);
+        Ok(Out::new(text, data))
     }
 
     /// Brings files into a project as assets so ops can place them.
@@ -1260,20 +1284,16 @@ impl Ctx {
                 }),
             );
         }
-        let mut drafts: Vec<PathBuf> = std::fs::read_dir(self.ws.outbox())
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| e.path())
-                    .filter(|f| {
-                        f.file_name()
-                            .is_some_and(|n| n.to_string_lossy().starts_with(&format!("{slug}-")))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        drafts.sort();
-        for d in &drafts {
-            let _ = writeln!(text, "  draft {}", rel(&self.ws, d));
+        let mut drafts = Vec::new();
+        let mut finals = Vec::new();
+        for (version, path) in self.ws.project_exports(&slug)? {
+            let path = rel(&self.ws, &path);
+            let (label, files) = match version {
+                ExportName::Draft(_) => ("draft", &mut drafts),
+                ExportName::Final => ("final", &mut finals),
+            };
+            let _ = writeln!(text, "  {label} {path}");
+            files.push(path);
         }
         for m in p.markers.iter().filter(|m| !m.done) {
             let _ = writeln!(text, "  note at {}: {}", time(m.at), m.note);
@@ -1282,7 +1302,7 @@ impl Ctx {
         let json = json!({
             "project": rel(&self.ws, &dir), "name": p.name, "kind": p.kind, "canvas": p.canvas, "duration": p.duration(),
             "look": p.look, "captions": p.captions, "audio": p.audio, "assets": p.assets, "tracks": tracks,
-            "markers": p.markers, "drafts": drafts.iter().map(|d| rel(&self.ws, d)).collect::<Vec<_>>(),
+            "markers": p.markers, "drafts": drafts, "finals": finals,
             "transcript": dir.join("transcript.json").is_file(), "missing": missing,
             "base_style": p.style.as_ref().map(|s| &s.name), "style_parts": style_parts,
         });
@@ -1724,6 +1744,7 @@ impl Ctx {
             Quality::Draft
         };
         let mut opts = RenderOptions::for_canvas(&p.canvas, quality);
+        opts.replace_existing = args.final_ || args.out.is_some();
         if let Some(r) = &args.range {
             let (a, b) = r
                 .match_indices('-')
@@ -1743,7 +1764,7 @@ impl Ctx {
             Some(o) => o,
             None if args.final_ => self.ws.outbox().join(format!("{slug}-final{suffix}.mp4")),
             None => {
-                let next = self.ws.next_draft_path(&slug);
+                let next = self.ws.next_draft_path(&slug)?;
                 let stem = next
                     .file_stem()
                     .unwrap_or_default()
@@ -3185,6 +3206,58 @@ pub(crate) mod tests {
         };
         let report = recipes::edit(&ws, &request, &mut |_| {}, &mut |q| Ok(q.credits)).unwrap();
         Some((temp, Ctx { ws }, report.projects[0].clone()))
+    }
+
+    #[test]
+    fn edit_receipts_only_suggest_watching_files_that_were_rendered() {
+        let (_temp, ctx, project) = speech_project();
+        let mut report = recipes::EditReport::default();
+        report.projects.push(project);
+        report.projects.push(ctx.ws.projects().join("my-edit-2"));
+        let result = ctx.edit_result(&report).unwrap();
+        assert_eq!(
+            result.json["project_slugs"],
+            json!(["my-edit", "my-edit-2"])
+        );
+        assert!(result.text.contains("No draft rendered"));
+        assert!(result.text.contains("-p my-edit`"));
+        assert!(result.text.contains("-p my-edit-2`"));
+        assert!(!result.text.contains("watch"));
+        report.drafts.push(ctx.ws.outbox().join("my-edit-v1.mp4"));
+        let one = ctx.edit_result(&report).unwrap();
+        assert!(one.text.contains("watch the draft") && !one.text.contains("No draft rendered"));
+        report.drafts.push(ctx.ws.outbox().join("my-edit-2-v1.mp4"));
+        let both = ctx.edit_result(&report).unwrap();
+        assert!(both.text.contains("watch each draft"));
+    }
+
+    #[test]
+    fn status_keeps_numbered_drafts_in_order_and_named_finals_separate() {
+        let (_temp, ctx, _) = speech_project();
+        let out = ctx.ws.outbox();
+        std::fs::create_dir(&out).unwrap();
+        for file in [
+            "my-edit-2-v11.mp4",
+            "my-edit-v10-4x5.mp4",
+            "my-edit-v2.mp4",
+            "my-edit-final-16x9.mp4",
+            "my-edit-notes.txt",
+            "my-edit-v12.tmp.mp4",
+        ] {
+            std::fs::write(out.join(file), []).unwrap();
+        }
+        let result = ctx.status(ProjectArg::default()).unwrap();
+        let relative = |name: &str| rel(&ctx.ws, &out.join(name));
+        assert_eq!(
+            result.json["drafts"],
+            json!([relative("my-edit-v2.mp4"), relative("my-edit-v10-4x5.mp4")])
+        );
+        assert_eq!(
+            result.json["finals"],
+            json!([relative("my-edit-final-16x9.mp4")])
+        );
+        assert!(!result.text.contains("my-edit-2-"));
+        assert!(result.text.contains("  final "));
     }
 
     #[test]

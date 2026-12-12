@@ -34,6 +34,36 @@ pub struct Workspace {
     pub root: PathBuf,
 }
 
+/// Automatic outbox names. A shape variant belongs to the same numbered draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExportName {
+    Draft(u64),
+    Final,
+}
+
+impl ExportName {
+    fn parse(slug: &str, file: &std::ffi::OsStr) -> Option<Self> {
+        let tail = file
+            .to_str()?
+            .strip_prefix(slug)?
+            .strip_prefix('-')?
+            .strip_suffix(".mp4")?;
+        let version = match tail.split_once('-') {
+            Some((version, "9x16" | "16x9" | "4x5" | "1x1")) => version,
+            Some(_) => return None,
+            None => tail,
+        };
+        if version == "final" {
+            return Some(Self::Final);
+        }
+        let number = version.strip_prefix('v')?;
+        if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        number.parse().ok().map(Self::Draft)
+    }
+}
+
 /// A project as read from disk.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Loaded {
@@ -655,22 +685,34 @@ impl Workspace {
             .map(|(_, p)| p)
     }
 
-    /// `outbox/<slug>-v<n>.mp4` with `n` one past the highest draft already there.
-    pub fn next_draft_path(&self, slug: &str) -> PathBuf {
-        let prefix = format!("{slug}-v");
-        let last = read_dir_or_empty(&self.outbox())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                name.strip_prefix(&prefix)?
-                    .strip_suffix(".mp4")?
-                    .parse::<u32>()
-                    .ok()
-            })
-            .max()
-            .unwrap_or(0);
-        self.outbox().join(format!("{prefix}{}.mp4", last + 1))
+    /// List only this project's numbered MP4s and named finals, in numeric version order.
+    pub fn project_exports(&self, slug: &str) -> Result<Vec<(ExportName, PathBuf)>> {
+        let mut exports = Vec::new();
+        for entry in read_dir_or_empty(&self.outbox())? {
+            if let Some(version) = ExportName::parse(slug, &entry.file_name())
+                && entry.file_type()?.is_file()
+            {
+                exports.push((version, entry.path()));
+            }
+        }
+        exports.sort_unstable();
+        Ok(exports)
+    }
+
+    /// All automatically named shapes share one sequence. Even a link or a directory
+    /// occupies its name, but is not a video we should report to a user.
+    pub fn next_draft_path(&self, slug: &str) -> Result<PathBuf> {
+        let outbox = self.outbox();
+        let mut last = 0;
+        for entry in read_dir_or_empty(&outbox)? {
+            if let Some(ExportName::Draft(n)) = ExportName::parse(slug, &entry.file_name()) {
+                last = last.max(n);
+            }
+        }
+        let next = last
+            .checked_add(1)
+            .context("No draft number left. Choose a different output name.")?;
+        Ok(outbox.join(format!("{slug}-v{next}.mp4")))
     }
 }
 
@@ -1159,9 +1201,46 @@ mod tests {
                 dir.clone()
             )]
         );
-        assert_eq!(ws.next_draft_path("talk"), ws.outbox().join("talk-v1.mp4"));
+        assert_eq!(
+            ws.next_draft_path("talk").unwrap(),
+            ws.outbox().join("talk-v1.mp4")
+        );
         fs::write(ws.outbox().join("talk-v3.mp4"), "").unwrap();
-        assert_eq!(ws.next_draft_path("talk"), ws.outbox().join("talk-v4.mp4"));
+        assert_eq!(
+            ws.next_draft_path("talk").unwrap(),
+            ws.outbox().join("talk-v4.mp4")
+        );
+    }
+
+    #[test]
+    fn draft_numbers_include_shape_only_versions_but_not_another_edit_or_a_final() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let out = ws.outbox();
+        for other in [
+            "talk-2-v99.mp4",
+            "talk-v90-unknown.mp4",
+            "talk-v42.mp4.tmp",
+            "talk-v+9.mp4",
+            "talk-v0.mp4",
+            "talk-notes.txt",
+            "talk-final-9x16.mp4",
+        ] {
+            fs::write(out.join(other), []).unwrap();
+        }
+        for (i, shape) in ["9x16", "16x9", "4x5", "1x1"].iter().enumerate() {
+            let n = i + 1;
+            assert_eq!(
+                ws.next_draft_path("talk").unwrap(),
+                out.join(format!("talk-v{n}.mp4"))
+            );
+            fs::write(out.join(format!("talk-v{n}-{shape}.mp4")), []).unwrap();
+        }
+        fs::create_dir(out.join("talk-v5.mp4")).unwrap();
+        assert_eq!(ws.next_draft_path("talk").unwrap(), out.join("talk-v6.mp4"));
+        assert_eq!(ws.project_exports("talk").unwrap().len(), 5);
+        fs::write(out.join(format!("talk-v{}.mp4", u64::MAX)), []).unwrap();
+        assert!(ws.next_draft_path("talk").is_err());
     }
 
     #[test]

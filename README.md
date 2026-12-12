@@ -112,6 +112,8 @@ veecut edit                 # edits the newest video in inbox/ and renders outbo
 veecut studio               # opens the desktop editor on the same projects
 ```
 
+To review before exporting, use `veecut edit --no-render`. It saves the timeline and prints a preview command for each project. For a numbered draft, run `veecut render -p SLUG`. All shapes share the same version sequence. `veecut status -p SLUG` lists numbered drafts separately from files named `-final`. A custom output name or another `--final` render can replace the earlier file at that path.
+
 `veecut doctor` checks ffmpeg, transcription, agent readiness and the skills catalog. Claude Code and Codex checks distinguish signed-out accounts from broken configuration. Checks do not change your settings. `veecut connect` lists each agent's status and next step, and `veecut connect claude` (or `codex`, `opencode`, `antigravity`, `gemini`) runs that agent's own sign-in in your terminal and checks again. It never runs an installer. `veecut edit --kind tutorial` (or any kind below) picks another recipe.
 
 Transcription runs locally with whisper.cpp; the first run downloads a model to `~/.veecut/models`. For faster transcription, put a free Groq key from https://console.groq.com/keys in the workspace `.env` as `GROQ_API_KEY=...`. With the key set, audio is uploaded to Groq.

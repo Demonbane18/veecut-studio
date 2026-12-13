@@ -958,13 +958,11 @@ impl Studio {
             Some(_) => egui::Button::new("Auto-edit"),
         };
         let width = ui.available_width();
-        if ui
-            .add_enabled(
-                auto_blocked.is_none(),
-                button.min_size(egui::vec2(width, 36.0)),
-            )
-            .clicked()
-        {
+        let auto = ui.add_enabled(
+            auto_blocked.is_none(),
+            button.min_size(egui::vec2(width, 36.0)),
+        );
+        if auto.clicked() {
             self.start_auto_edit();
         }
         if self.auto.is_some() {
@@ -1034,7 +1032,7 @@ impl Studio {
                 None => {}
             }
         }
-        if ui
+        let by_hand = ui
             .add_enabled(
                 self.blocked(false).is_none(),
                 egui::Button::new("Edit by hand instead"),
@@ -1042,12 +1040,28 @@ impl Studio {
             .on_hover_text(format!(
                 "Opens the whole {} without automatic cuts or captions.",
                 source_noun(self.new_kind)
-            ))
-            .clicked()
+            ));
+        if by_hand.clicked()
+            && let Err(error) = self.create_project()
         {
-            if let Err(error) = self.create_project() {
-                self.notice(format!("Could not start the edit: {error:#}"));
-            }
+            self.notice(format!("Could not start the edit: {error:#}"));
+        }
+        self.reveal_start(ui, auto.rect.union(by_hand.rect));
+    }
+
+    /// Scrolls Auto-edit, its hint and Edit by hand into view when a recording is chosen, by
+    /// any route, so "Press Auto-edit" never points below the fold on a small window.
+    fn reveal_start(&self, ui: &egui::Ui, block: egui::Rect) {
+        let chosen = self.new_source.clone();
+        let changed = ui.data_mut(|data| {
+            let shown = data
+                .get_temp_mut_or_default::<Option<PathBuf>>(egui::Id::unique("start_revealed_for"));
+            std::mem::replace(shown, chosen.clone()) != chosen
+        });
+        if changed && chosen.is_some() {
+            // No easing: the form just changed under the pointer, and a capture taken on the
+            // next frame must show where it lands.
+            ui.scroll_to_rect_animation(block, None, egui::style::ScrollAnimation::none());
         }
     }
 
@@ -2325,6 +2339,78 @@ mod tests {
         assert_eq!(saved.captions, p.captions);
         assert!(saved.style_parts.is_empty() && saved.version <= 3);
         assert_eq!(std::fs::read(dir.join(PROJECT_FILE)).unwrap(), original);
+    }
+
+    #[test]
+    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME offline"]
+    fn choosing_a_recording_brings_auto_edit_into_view() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(root.path()).unwrap();
+        ws.create_project("Earlier", VideoKind::Vlog, Canvas::square())
+            .unwrap();
+        let mut studio = Studio::new(StudioOptions {
+            workspace: root.path().into(),
+            project: None,
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let size = egui::vec2(960.0, 320.0);
+        // The bottom of the Edit by hand label, which ends the start block, this frame.
+        // egui skips painting offscreen widgets.
+        let frame = |studio: &mut Studio, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| studio.welcome(ui),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .find_map(|shape| match shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Edit by hand instead" => {
+                        Some(t.pos.y + t.galley.size().y)
+                    }
+                    _ => None,
+                })
+        };
+        let hidden = |y: Option<f32>| y.is_none_or(|y| y > size.y);
+        let settle = |studio: &mut Studio, done: &dyn Fn(Option<f32>) -> bool, what: &str| {
+            let start = std::time::Instant::now();
+            while !done(frame(studio, Vec::new())) {
+                assert!(start.elapsed() < Duration::from_secs(5), "{what}");
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        };
+        let below = frame(&mut studio, Vec::new());
+        assert!(hidden(below), "the window must start too short: {below:?}");
+        studio.new_source = Some(root.path().join("inbox/take.mp4"));
+        settle(
+            &mut studio,
+            &|y| y.is_some_and(|y| y < size.y),
+            "Auto-edit and Edit by hand stayed hidden",
+        );
+
+        // The reveal runs once per chosen recording, so scrolling back up sticks.
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut studio,
+            vec![egui::Event::PointerMoved(egui::pos2(700.0, 160.0)), wheel],
+        );
+        settle(&mut studio, &hidden, "the wheel did not scroll up");
+        for _ in 0..20 {
+            assert!(hidden(frame(&mut studio, Vec::new())));
+        }
     }
 
     #[test]

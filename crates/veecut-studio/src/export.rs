@@ -523,7 +523,9 @@ impl Studio {
             );
         }
         ui.small("You can close this window. The export keeps going.");
-        if ui.button("Cancel export").clicked() {
+        if self.export.cancel.load(Ordering::Relaxed) {
+            ui.label("Cancelling export…");
+        } else if ui.button("Cancel export").clicked() {
             self.export.cancel.store(true, Ordering::Relaxed);
         }
         ui.separator();
@@ -892,6 +894,7 @@ impl Studio {
                         match update.stage {
                             "video" => "Making the picture",
                             "audio" => "Finishing the sound",
+                            "publish" => "Saving video",
                             other => other,
                         }
                         .into(),
@@ -1450,6 +1453,26 @@ mod tests {
         }
         let shape = studio.export.shape.as_ref().unwrap();
         assert_eq!(shape.texture.as_ref().unwrap().size(), [512, 512]);
+        // Cancel a real export, then retry below without reopening the dialog.
+        let cancelled = dir.path().join("cancelled.mp4");
+        studio.export.set_path(&cancelled);
+        studio.start_export(&ctx).unwrap();
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![]);
+        click(&mut studio, "Cancel export", egui::Vec2::ZERO);
+        let output = frame(&mut studio, vec![]);
+        assert!(output.shapes.iter().any(|s| {
+            matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Cancelling export…")
+        }));
+        let start = Instant::now();
+        while studio.export.running {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            studio.poll_export();
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(matches!(studio.export.outcome(), Some(Err(e)) if e.contains("cancelled")));
+        assert!(!cancelled.exists());
+
         let mut videos = Vec::new();
         for guide in [true, false] {
             if !guide {

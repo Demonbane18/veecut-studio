@@ -269,8 +269,10 @@ tick; Cancel works while it waits for the sound. On an M5 MacBook a 90 s 1080×1
 section takes 12.3 s (14.4 s before the read-ahead and `ebur128`, 19.1 s with the single-pass
 encode before that) with the same picture, frame for frame. There the export is bound by the
 processor, mostly x264 and its RGBA-to-YUV conversion. Progress reports the `video` stage first,
-then `audio` while the sound finishes; Studio shows them as "Making the picture" and "Finishing
-the sound".
+then `audio` while the sound finishes. A final `publish` callback checks for cancellation
+after encoder flush, muxing and peak checks, immediately before renaming the temporary file.
+Studio labels these stages "Making the picture", "Finishing the sound" and "Saving video".
+After a click on Cancel export, Studio shows "Cancelling export…" until the worker returns.
 Export measures the finished file's loudness once, without decoding the picture, and
 `qa::check_with(path, report.loudness)` reuses it, so the check after an export decodes only
 the picture. The look's grade runs in parallel row bands; a test compares it byte for byte with

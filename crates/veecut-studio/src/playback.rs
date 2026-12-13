@@ -329,9 +329,9 @@ impl PreviewAudio {
 const BRIDGE: f64 = 15.0;
 const BRIDGE_AHEAD: f64 = 8.0;
 const BRIDGE_WARMUP: f64 = 2.0;
-/// Seconds over which one stretch of sound crossfades into the next. Separately mixed audio is
-/// close to the whole mix where they meet, not always equal: with ducking, ffmpeg's side-chain
-/// compressor can differ a little from run to run, so a hard cut there could click.
+/// Seconds over which one stretch of sound crossfades into the next. Separately mixed audio
+/// matches the whole mix where they meet in every test, but a filter that does not repeat
+/// exactly from run to run would click at a hard cut.
 const HANDOVER: f64 = 0.02;
 
 /// A WAV of preview sound and the timeline time its first sample plays at.

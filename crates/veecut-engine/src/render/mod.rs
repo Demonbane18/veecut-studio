@@ -108,35 +108,25 @@ pub fn export(
     let frames = ((end - start) * fps).round().max(1.0) as u64;
     let duration = frames as f64 / fps;
 
-    if !progress(&Progress {
-        stage: "audio",
-        done: 0.0,
-        total: 1.0,
-    }) {
-        bail!("export cancelled");
-    }
-    let wav = if opts.audio {
-        let tmp = tempfile::NamedTempFile::new().context("creating a temp wav for the export")?;
-        mix_audio(
-            project,
-            project_dir,
-            tmp.path(),
-            Some((start, start + duration)),
-            true,
-        )
-        .context("mixing audio for the export")?;
-        Some(tmp)
-    } else {
-        None
-    };
-    if !progress(&Progress {
-        stage: "audio",
-        done: 1.0,
-        total: 1.0,
-    }) {
-        bail!("export cancelled");
-    }
-    let audio_done = Instant::now();
+    // The sound mixes on its own thread while the frames render, then joins the finished video
+    // without re-encoding it, so its loudness passes no longer wait in front of the frames.
+    let mut sound = opts.audio.then(|| {
+        let (project, dir) = (project.clone(), project_dir.to_path_buf());
+        Sound::Mixing(std::thread::spawn(move || {
+            let began = Instant::now();
+            let wav =
+                tempfile::NamedTempFile::new().context("creating a temp wav for the export")?;
+            mix_audio(
+                &project,
+                &dir,
+                wav.path(),
+                Some((start, start + duration)),
+                true,
+            )
+            .context("mixing audio for the export")?;
+            Ok((wav, began.elapsed()))
+        }))
+    });
 
     if let Some(parent) = out.parent()
         && !parent.as_os_str().is_empty()
@@ -145,13 +135,19 @@ pub fn export(
             .with_context(|| format!("creating {}", parent.display()))?;
     }
     let tmp = temp_sibling(out)?;
+    // With sound, the frames are encoded to a file of their own first.
+    let silent = match sound {
+        Some(_) => Some(temp_sibling(out)?),
+        None => None,
+    };
+    let frames_out: &Path = silent.as_deref().unwrap_or(&tmp);
     let mut enc = spawn_encoder(
-        &tmp,
+        frames_out,
         width,
         height,
         fps,
-        wav.as_ref().map(|w| w.path()),
         opts.quality,
+        silent.is_none(),
     )?;
     let mut stream = FrameStream::new(project, project_dir, start, width, height)?;
     let mut last_tick = Instant::now();
@@ -159,31 +155,36 @@ pub fn export(
     for i in 0..frames {
         let frame_start = Instant::now();
         let Some(item) = stream.next() else {
-            enc.fail(&tmp)?;
+            enc.fail(frames_out)?;
             bail!("renderer ended at frame {i} of {frames}");
         };
         let (_t, pixmap) = match item {
             Ok(v) => v,
             Err(e) => {
-                enc.fail(&tmp)?;
+                enc.fail(frames_out)?;
                 return Err(e);
             }
         };
         let composed = Instant::now();
         composing += composed - frame_start;
         if let Err(e) = enc.write_frame(pixmap.data()) {
-            let detail = enc.fail(&tmp).unwrap_or_default();
+            let detail = enc.fail(frames_out).unwrap_or_default();
             bail!("encoder stopped at frame {i}: {e}{detail}");
         }
         writing += composed.elapsed();
         if last_tick.elapsed() >= Duration::from_millis(500) || i + 1 == frames {
             last_tick = Instant::now();
+            // A sound mix that failed stops the export now, not after the last frame.
+            if let Some(Err(e)) = sound.as_mut().map(Sound::poll) {
+                enc.fail(frames_out)?;
+                return Err(e);
+            }
             if !progress(&Progress {
                 stage: "video",
                 done: (i + 1) as f64,
                 total: frames as f64,
             }) {
-                enc.fail(&tmp)?;
+                enc.fail(frames_out)?;
                 bail!("export cancelled");
             }
         }
@@ -191,6 +192,14 @@ pub fn export(
     enc.finish()
         .with_context(|| format!("encoding {}", out.display()))?;
     let video_done = Instant::now();
+    let (wav, audio_time) = match sound {
+        Some(sound) => {
+            let (wav, took) = sound.wait(progress)?;
+            audio::add_sound(frames_out, wav.path(), &tmp)?;
+            (Some(wav), took)
+        }
+        None => (None, Duration::ZERO),
+    };
     let loudness = match &wav {
         Some(wav) => audio::fit_true_peak(&tmp, wav.path(), project.audio.true_peak_db)
             .context("bringing the exported audio under its true-peak ceiling")?,
@@ -200,12 +209,12 @@ pub fn export(
     if std::env::var_os("VEECUT_TIMINGS").is_some_and(|v| v == "1") {
         let decode = stream.pool.decode_time;
         eprintln!(
-            "timings audio: {:.2} s",
-            (audio_done - started).as_secs_f64()
+            "timings audio: {:.2} s, alongside the video",
+            audio_time.as_secs_f64()
         );
         eprintln!(
             "timings video: {:.2} s, {frames} frames; decode {:.2} s, compose {:.2} s, encoder write {:.2} s",
-            (video_done - audio_done).as_secs_f64(),
+            (video_done - started).as_secs_f64(),
             decode.as_secs_f64(),
             composing.saturating_sub(decode).as_secs_f64(),
             writing.as_secs_f64()
@@ -531,13 +540,62 @@ impl Drop for Encoder {
     }
 }
 
+/// The export's sound: still mixing on its own thread, mixed (with how long it took), or
+/// failed, which the caller has already been told.
+enum Sound {
+    Mixing(JoinHandle<Result<(tempfile::NamedTempFile, Duration)>>),
+    Mixed(tempfile::NamedTempFile, Duration),
+    Failed,
+}
+
+impl Sound {
+    /// Takes a finished mix; its error, if it failed.
+    fn poll(&mut self) -> Result<()> {
+        if matches!(self, Sound::Mixing(handle) if handle.is_finished()) {
+            let Sound::Mixing(handle) = std::mem::replace(self, Sound::Failed) else {
+                unreachable!()
+            };
+            let (wav, took) = handle
+                .join()
+                .map_err(|_| anyhow!("the audio mixer stopped unexpectedly"))??;
+            *self = Sound::Mixed(wav, took);
+        }
+        Ok(())
+    }
+
+    /// Waits for the mix, reporting progress so Cancel still works.
+    fn wait(
+        mut self,
+        progress: &mut dyn FnMut(&Progress) -> bool,
+    ) -> Result<(tempfile::NamedTempFile, Duration)> {
+        loop {
+            self.poll()?;
+            let mixed = matches!(self, Sound::Mixed(..));
+            // The mixer thread ends on its own after a cancel; its temp files go with it.
+            if !progress(&Progress {
+                stage: "audio",
+                done: if mixed { 1.0 } else { 0.0 },
+                total: 1.0,
+            }) {
+                bail!("export cancelled");
+            }
+            if let Sound::Mixed(wav, took) = self {
+                return Ok((wav, took));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// `finished` moves the index to the front for streaming; a file that still gets its sound
+/// skips that, since the sound pass rewrites it anyway.
 fn spawn_encoder(
     out: &Path,
     width: u32,
     height: u32,
     fps: f64,
-    wav: Option<&Path>,
     quality: Quality,
+    finished: bool,
 ) -> Result<Encoder> {
     let enc = encoder_args(quality)?;
     let mut cmd = Command::new(ffmpeg()?);
@@ -551,19 +609,11 @@ fn spawn_encoder(
         &format!("{width}x{height}"),
     ]);
     cmd.arg("-r").arg(fps_arg(fps));
-    cmd.args(["-i", "pipe:0"]);
-    if let Some(wav) = wav {
-        cmd.arg("-i").arg(wav);
-    }
-    cmd.args(["-map", "0:v:0"]);
-    if wav.is_some() {
-        cmd.args(["-map", "1:a:0"]);
-    }
+    cmd.args(["-i", "pipe:0", "-map", "0:v:0"]);
     cmd.args(enc.iter().map(String::as_str));
-    if wav.is_some() {
-        cmd.args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
+    if finished {
+        cmd.args(["-movflags", "+faststart"]);
     }
-    cmd.args(["-movflags", "+faststart"]);
     cmd.arg(out);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())

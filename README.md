@@ -260,10 +260,12 @@ Cuts use the transcript's word timings and can be undone with `veecut undo`.
 
 After duplicating or reordering spoken clips, choose **Captions → Caption settings →
 Rebuild from transcript**. Compare the current pages with the proposed words and times.
-**Rebuild captions** replaces the first caption track's pages, including manual wording,
-timing and effects. **Cancel** leaves them alone. Undo restores the previous pages.
+When a page starts and ends at the same time in both lists, **Keep** preserves its current
+words, word timing and emphasis. **Keep all matching** does this for every eligible page.
+**Rebuild captions** replaces the rest of the first caption track, including manual edits.
+**Cancel** leaves everything alone. Undo restores the previous pages.
 
-`veecut captions --rebuild -p SLUG` makes the same replacement without a review.
+`veecut captions --rebuild -p SLUG` replaces every page on the first track without a review.
 Use `veecut undo -p SLUG` to restore the previous pages.
 
 CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. The name

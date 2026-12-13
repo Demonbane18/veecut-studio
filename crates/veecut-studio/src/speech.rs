@@ -628,9 +628,20 @@ mod tests {
         studio.undo(false);
         assert_eq!(studio.document.as_ref().unwrap().project, before);
 
-        studio.apply(vec![Op::Duplicate {
-            item: "clip-1".into(),
-        }]);
+        let ti = before.track_of_kind(TrackKind::Captions).unwrap();
+        studio.apply(vec![
+            Op::Duplicate {
+                item: "clip-1".into(),
+            },
+            Op::Set {
+                path: format!("/tracks/{ti}/items/0/words/0/text"),
+                value: json!("Greetings,"),
+            },
+            Op::Set {
+                path: format!("/tracks/{ti}/items/1/words/0/text"),
+                value: json!("corrected"),
+            },
+        ]);
         let duplicated = studio.document.as_ref().unwrap().project.clone();
         let pages = |p: &Project| {
             p.tracks[p.track_of_kind(TrackKind::Captions).unwrap()]
@@ -656,12 +667,19 @@ mod tests {
         assert_eq!(studio.document.as_ref().unwrap().project, duplicated);
         frame(&mut studio, vec![]);
         review(&mut studio);
+        click(&mut studio, "Keep all matching");
+        click(&mut studio, "Use transcript");
         click(&mut studio, "Cancel");
         assert_eq!(studio.document.as_ref().unwrap().project, duplicated);
         frame(&mut studio, vec![]);
         review(&mut studio);
+        click(&mut studio, "Keep");
         click(&mut studio, "Rebuild captions");
-        assert!(pages(&studio.document.as_ref().unwrap().project) > pages(&duplicated));
+        let rebuilt = &studio.document.as_ref().unwrap().project;
+        assert!(pages(rebuilt) > pages(&duplicated));
+        let srt = veecut_engine::captions::to_srt(rebuilt);
+        assert_eq!(srt.matches("Greetings,").count(), 1);
+        assert!(!srt.contains("corrected"));
         assert!(studio.caption_review.is_none());
         studio.undo(false);
         assert_eq!(studio.document.as_ref().unwrap().project, duplicated);

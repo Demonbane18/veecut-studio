@@ -1401,9 +1401,10 @@ fn paint_ruler(
             canvas.top() + 22.0..=canvas.top() + RULER,
             Stroke::new(1.0, LINE_STRONG),
         );
-        painter.text(
-            Pos2::new(x + 4.0, canvas.top() + 3.0),
-            Align2::LEFT_TOP,
+        if x > painter.clip_rect().right() {
+            continue;
+        }
+        let label = painter.layout_no_wrap(
             // Zoomed in past one-second ticks the labels stay in the m:ss form used everywhere
             // else, with hundredths, instead of switching to frame timecode.
             if frames {
@@ -1414,6 +1415,9 @@ fn paint_ruler(
             FontId::monospace(11.0),
             TEXT_MUTED,
         );
+        // A label at the right edge moves left of its tick instead of being cut off.
+        let left = (x + 4.0).min(painter.clip_rect().right() - label.size().x - 4.0);
+        painter.galley(Pos2::new(left, canvas.top() + 3.0), label, TEXT_MUTED);
     }
     for marker in &project.markers {
         if marker.at < 0.0

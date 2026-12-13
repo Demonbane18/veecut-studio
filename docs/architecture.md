@@ -65,6 +65,9 @@ and `models/` (whisper models and the MODNet cut-out model).
 Workspace `.env` loads only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`,
 `PIXABAY_API_KEY` and `FREESOUND_API_KEY`. The last two are retained for compatibility
 and have no consumer in this build. Existing process values, including empty ones, win.
+`config::save_key` writes one of those keys into `.env` (replacing its first live or
+commented-out line, owner-only on Unix) and `config::provider_key` returns it for the rest of
+the run ahead of the environment; Studio's Pexels connect is the only caller.
 Every other parsed key is ignored with a warning naming only the key. `VEECUT_*`,
 `PATH`, loader and interpreter controls come only from the inherited process environment;
 a workspace cannot choose the Higgsfield executable, configuration home or spend ledger.
@@ -613,6 +616,9 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // [studio] guide = false hides Studio's guide (Config.studio.guide, default true).
 // [studio] text_size = "small" | "medium" | "large" (TextSize::zoom: 1.0, 1.15, 1.3); the status bar's Text size choice saves it.
 pub fn load_dotenv(root: &Path); // provider-key allowlist only; inherited values win; other keys warn by name
+pub fn provider_key(name: &str) -> Option<String>; // a key saved this run, else the environment's
+pub fn valid_key(value: &str) -> bool; // printable ASCII without spaces, quotes, `#` or `\`
+pub fn save_key(root: &Path, name: &str, value: &str) -> Result<()>; // allowlisted names only
 // agent/
 pub enum AgentKind { OpenCode, Claude, Codex, Antigravity, Gemini, OhMyPi, Acp }
 pub enum Readiness { Ready, NotInstalled, SignedOut, CheckFailed, Unverified }
@@ -1205,7 +1211,10 @@ and pulls it 8 dB under black cards.
 Footage tab (`footage_panel.rs`): one `footage::search` worker and at most 3 thumbnail downloads,
 answers tagged by search generation. The query, an All/Videos/Pictures selector and Search share
 one row; provider checkboxes sit under a closed "Sources" header (or "Sources · Pexels not
-connected", with how to add the key inside) so the results stay in view. A
+connected") so the results stay in view. Without a key, Sources holds a masked Pexels key field
+and Connect: `footage::check_pexels_key` asks Pexels with one tiny search on a worker thread
+(refused, unreachable and saved each get their own plain message), then `config::save_key`
+stores it and Pexels turns on without a restart. A
 provider that fails says "Openverse did not answer. Other sources are shown." when other results
 are on screen; the raw error is under Details. When every asked source fails, the empty result
 says "No source answered. Check your internet connection" instead of suggesting other words.

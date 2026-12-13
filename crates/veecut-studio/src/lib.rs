@@ -31,6 +31,8 @@ pub struct StudioOptions {
 /// filters local files and generation prompts instead of starting a network search.
 /// `VEECUT_STUDIO_SELECT` selects an item id; `VEECUT_STUDIO_QUERY` supplies the real Footage
 /// search (default `moon`). Footage captures wait for the search and thumbnails to finish.
+/// `VEECUT_STUDIO_SOURCES=1` opens Footage's Sources list (where Pexels is connected) instead
+/// of searching.
 /// Generate reads `VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`: real readiness, a
 /// prompt-only price check, or resuming an existing job (use a fake CLI for fixtures). It never
 /// creates a job or signs in. `VEECUT_STUDIO_QUERY` fills its prompt.

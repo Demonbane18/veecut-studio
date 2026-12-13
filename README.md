@@ -258,9 +258,13 @@ ranges. If wording occurs more than once, choose the 1-based `--occurrence N`.
 Without a selection, an ambiguous cut refuses to change the project.
 Cuts use the transcript's word timings and can be undone with `veecut undo`.
 
-After you duplicate or reorder spoken clips, `veecut captions --rebuild -p SLUG` captions
-each playback at its new speed and time. It replaces the first caption track's pages,
-including manual wording changes. Use `veecut undo -p SLUG` to restore them.
+After duplicating or reordering spoken clips, choose **Captions → Caption settings →
+Rebuild from transcript**. Compare the current pages with the proposed words and times.
+**Rebuild captions** replaces the first caption track's pages, including manual wording,
+timing and effects. **Cancel** leaves them alone. Undo restores the previous pages.
+
+`veecut captions --rebuild -p SLUG` makes the same replacement without a review.
+Use `veecut undo -p SLUG` to restore the previous pages.
 
 CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. The name
 alone (`-p my-edit` for `my-edit-2026-12-11`) works when only one project carries it. Omit the
@@ -337,7 +341,8 @@ With a project open:
 - The Sources tab lists every found file with its provider, licence, author and a button to open its page. Approve (I checked the rights) clears a flag; Flag with a reason adds one. Credit lines for the video description sit below with Copy credits.
 - Exporting at final quality lists flagged sources nobody approved and stays disabled until each is approved or no longer used.
 - In the inspector, clips have a Grade section (Look, Pixelate, Halftone, Vignette and Recolor; Soft mono is one of the looks) and the transitions Negative, Glitch, Tiles, Focus, Whip and Pixelate. On overlay tracks the transition is how the clip enters; picking a kind fills in its usual length. A cut-out clip shows its Mask with an Outline slider and Remove mask. A selected video clip on the main track offers "Cut out the speaker": a length from the playhead, an outline and an optional mega word.
-- Text has the Keyword, Chapter, Shock, Black card, Mega, Marker and Meter presets, and every preset name explains itself on hover. Click one to add it at the playhead, or drag it onto the timeline to place it at that time. Marker wipes a highlighter band in behind its words; Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress. Captions start with Edit caption words, which opens the caption at the playhead, with Previous and Next. Captions also have the Reveal mode and an "Ink on light pictures" switch.
+- Text has the Keyword, Chapter, Shock, Black card, Mega, Marker and Meter presets, and every preset name explains itself on hover. Click one to add it at the playhead, or drag it onto the timeline to place it at that time. Marker wipes a highlighter band in behind its words; Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress.
+- In **Captions**, use **Previous** and **Next** to find a page. **Edit words** opens the caption at the playhead. Page length targets under **Advanced** take effect on rebuild.
 
 Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 

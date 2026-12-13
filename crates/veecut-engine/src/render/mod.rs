@@ -61,7 +61,8 @@ impl RenderOptions {
     }
 }
 
-/// Passed to the export progress callback about every half second. Return false to cancel.
+/// Passed to the export progress callback while rendering and once more at `publish`,
+/// just before the finished file takes its destination name. Return false to cancel.
 #[derive(Clone, Copy, Debug)]
 pub struct Progress {
     pub stage: &'static str,
@@ -205,6 +206,14 @@ pub fn export(
             .context("bringing the exported audio under its true-peak ceiling")?,
         None => None,
     };
+    // Cancel can arrive while the encoder flushes, the sound is joined or AAC peaks are checked.
+    if !progress(&Progress {
+        stage: "publish",
+        done: 1.0,
+        total: 1.0,
+    }) {
+        bail!("export cancelled");
+    }
     publish(tmp, out, opts.replace_existing)?;
     if std::env::var_os("VEECUT_TIMINGS").is_some_and(|v| v == "1") {
         let decode = stream.pool.decode_time;
@@ -1219,10 +1228,26 @@ mod smoke {
         opts.audio = false;
         let out = dir.path().join("out.mp4");
         std::fs::write(&out, b"earlier render").unwrap();
-        let mut cancel = |p: &Progress| p.stage != "video";
-        let err = export(&project, dir.path(), &out, &opts, &mut cancel).unwrap_err();
+        for stage in ["video", "publish"] {
+            let mut cancel = |p: &Progress| p.stage != stage;
+            let err = export(&project, dir.path(), &out, &opts, &mut cancel).unwrap_err();
+            assert!(err.to_string().contains("cancelled"), "{err}");
+            assert_eq!(std::fs::read(&out).unwrap(), b"earlier render");
+        }
+        // Studio always includes the sound pass and writes to a new name. Cancel after the
+        // last audio update must still prevent that file from appearing.
+        opts.audio = true;
+        opts.replace_existing = false;
+        let draft = dir.path().join("draft.mp4");
+        let mut stopped = false;
+        let err = export(&project, dir.path(), &draft, &opts, &mut |p| {
+            let keep_going = !stopped;
+            stopped |= p.stage == "audio" && p.done == p.total;
+            keep_going
+        })
+        .unwrap_err();
         assert!(err.to_string().contains("cancelled"), "{err}");
-        assert_eq!(std::fs::read(&out).unwrap(), b"earlier render");
+        assert!(!draft.exists());
         let stray: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|e| e.ok())
@@ -1234,6 +1259,7 @@ mod smoke {
             .collect();
         assert!(stray.is_empty(), "temp file left behind: {stray:?}");
         // A successful export replaces it and reports the requested path.
+        opts.replace_existing = true;
         let mut go = |_: &Progress| true;
         let report = export(&project, dir.path(), &out, &opts, &mut go).unwrap();
         assert_eq!(report.path, out);

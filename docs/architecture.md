@@ -406,6 +406,8 @@ pub fn emphasis(words: &[TranscriptWord]) -> Vec<bool>;
 /// and pages hold for 0.6 s where the available timeline permits. Rendering omits trailing
 /// commas and periods in uppercase.
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item>;
+/// Plan a single undoable batch from the reviewed `build` result, avoiding ID collisions.
+pub fn replacement_ops(project: &Project, items: Vec<Item>) -> Result<Vec<Op>>;
 /// Replaces the items on the first captions track with `build`.
 pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize>;
 pub fn to_srt(project: &Project) -> String;
@@ -1317,6 +1319,14 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
   selected the receipt is open above the project settings.
+- **Rebuild from transcript.** Caption settings indexes page positions once per document
+  revision. Word and line length targets affect future rebuilds. A worker builds pages
+  from `transcript.json` for the first captions track. Review lists the current and
+  proposed words and times side by side, aligned by start time. Only visible rows are
+  laid out. A missing, unrelated
+  or empty transcript cannot erase captions. Confirmation checks the edit revision and
+  re-reads the transcript, then submits the reviewed pages in one undoable batch.
+  Escape cancels. `VEECUT_STUDIO_DIALOG=rebuild` shows the review without applying it.
 - **Find speech.** Captions, the guide and Cmd/Ctrl+Shift+F open a list of kept lines.
   Studio indexes the selected recording on demand, draws only visible rows and drops
   the selection on a query, recording or edit change. A choice shades the interval on

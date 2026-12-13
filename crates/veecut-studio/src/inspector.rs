@@ -251,6 +251,7 @@ pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
         ch |= section(ui, "Advanced", false, |ui| {
             let mut ch = slider(ui, "Custom position", &mut s.position, 0.0..=1.0);
             ch |= slider(ui, "Outline", &mut s.stroke, 0.0..=0.5);
+            ui.small("Page targets take effect when you rebuild. Names and short phrases may stay together.");
             ch |= drag(ui, "Words per page", &mut s.max_words, 1..=12, 0.1, "");
             ch |= drag(ui, "Line length", &mut s.max_chars, 6..=60, 0.2, "");
             ch

@@ -409,7 +409,16 @@ pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
 /// Replaces the items on the first captions track with `build`, adding a captions track when
 /// the project has none. Returns the number of pages.
 pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize> {
-    let mut items = build(project, transcript);
+    let items = build(project, transcript);
+    let count = items.len();
+    let changes = replacement_ops(project, items)?;
+    ops::apply_all(project, &changes)?;
+    Ok(count)
+}
+
+/// Install the pages returned by `build` as one batch, without touching other tracks.
+/// Studio can show these pages for review before committing the replacement.
+pub fn replacement_ops(project: &Project, mut items: Vec<Item>) -> Result<Vec<Op>> {
     let index = project
         .track_of_kind(TrackKind::Captions)
         .unwrap_or(project.tracks.len());
@@ -438,26 +447,21 @@ pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize> {
             }
         }
     }
-    let count = items.len();
     let replace = Op::Set {
         path: format!("/tracks/{index}/items"),
         value: serde_json::to_value(items)?,
     };
-    if index == project.tracks.len() {
-        ops::apply_all(
-            project,
-            &[
-                Op::AddTrack {
-                    kind: TrackKind::Captions,
-                    name: None,
-                },
-                replace,
-            ],
-        )?;
+    Ok(if index == project.tracks.len() {
+        vec![
+            Op::AddTrack {
+                kind: TrackKind::Captions,
+                name: None,
+            },
+            replace,
+        ]
     } else {
-        ops::apply(project, &replace)?;
-    }
-    Ok(count)
+        vec![replace]
+    })
 }
 
 /// Caption pages of the first captions track: (start, end, text).

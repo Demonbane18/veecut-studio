@@ -485,55 +485,50 @@ impl Studio {
     }
 
     fn caption_word_bar(&mut self, ui: &mut egui::Ui) {
-        let caps = self
-            .document
-            .as_ref()
-            .map(|doc| caption_stops(&doc.project))
-            .unwrap_or_default();
-        let at = self.playhead;
-        let here = caption_index_at(&caps, at);
-        let prev = caption_previous(&caps, at);
-        let next = caption_next(&caps, at);
+        let Some(doc) = &self.document else { return };
+        let [prev, here, next] =
+            self.caption_bar
+                .neighbors(&doc.project, doc.revision, self.playhead);
         let mut pick = None;
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(here.is_some(), egui::Button::new("Edit caption words"))
-                .on_hover_text("Open the caption at the playhead in the inspector.")
-                .clicked()
-            {
-                pick = here.map(|index| (index, false));
-            }
-            if ui
-                .add_enabled(prev.is_some(), egui::Button::new("Previous"))
-                .clicked()
-            {
-                pick = prev.map(|index| (index, true));
-            }
-            if ui
-                .add_enabled(next.is_some(), egui::Button::new("Next"))
-                .clicked()
-            {
-                pick = next.map(|index| (index, true));
+            for (label, page, seek) in [
+                ("Previous", prev, true),
+                ("Next", next, true),
+                ("Edit words", here, false),
+            ] {
+                if ui
+                    .add_enabled(page.is_some(), egui::Button::new(label))
+                    .clicked()
+                {
+                    pick = page.map(|page| (page, seek));
+                }
             }
         });
-        if let Some((index, seek)) = pick {
-            let cap = &caps[index];
+        if let Some(Item {
+            body: ItemBody::Caption(caption),
+            ..
+        }) = here
+        {
+            ui.weak(format!("At the playhead: {}", caption_phrase(caption)));
+        } else if prev.is_none() && next.is_none() {
+            ui.weak("No captions in this video.");
+        } else {
+            ui.weak("No caption at the playhead.");
+        }
+        let rebuild = ui.button("Rebuild from transcript…")
+            .on_hover_text("Compare the current captions with the words in this edit before replacing anything.")
+            .clicked();
+        if let Some((cap, seek)) = pick {
             self.selection.clear();
             self.selection.insert(cap.id.clone());
             self.right_tab = RightTab::Inspector;
             if seek {
                 self.seek(cap.start);
             }
-        }
-        match here {
-            Some(index) => {
-                ui.weak(format!("At the playhead: {}", caps[index].label));
-            }
-            None if caps.is_empty() => {
-                ui.weak("No captions in this video.");
-            }
-            None => {
-                ui.weak("No caption at the playhead.");
+        } else if rebuild {
+            self.apply(inspector::take_draft(ui.ctx()));
+            if let Err(error) = self.review_captions() {
+                self.notice(format!("{error:#}"));
             }
         }
     }
@@ -585,30 +580,45 @@ fn preset_hint(preset: TextPreset) -> &'static str {
     }
 }
 
-struct CaptionStop {
-    id: String,
-    start: f64,
-    end: f64,
-    label: String,
+/// Rebuild the timeline index once per edit. Only the visible label needs formatting.
+#[derive(Default)]
+pub(super) struct CaptionBar {
+    revision: Option<u64>,
+    pages: Vec<(usize, usize)>,
 }
 
-fn caption_stops(project: &Project) -> Vec<CaptionStop> {
-    let mut caps = Vec::new();
-    for track in &project.tracks {
-        for item in &track.items {
-            let ItemBody::Caption(caption) = &item.body else {
-                continue;
-            };
-            caps.push(CaptionStop {
-                id: item.id.clone(),
-                start: item.start,
-                end: item.end(),
-                label: caption_phrase(caption),
+impl CaptionBar {
+    fn neighbors<'a>(
+        &mut self,
+        project: &'a Project,
+        revision: u64,
+        at: f64,
+    ) -> [Option<&'a Item>; 3] {
+        let item = |&(track, page): &(usize, usize)| &project.tracks[track].items[page];
+        if self.revision != Some(revision) {
+            self.pages.clear();
+            for (track, t) in project.tracks.iter().enumerate() {
+                if t.kind == TrackKind::Captions {
+                    self.pages.extend((0..t.items.len()).map(|i| (track, i)));
+                }
+            }
+            self.pages.sort_unstable_by(|a, b| {
+                let (a, b) = (item(a), item(b));
+                a.start.total_cmp(&b.start).then_with(|| a.id.cmp(&b.id))
             });
+            self.revision = Some(revision);
         }
+        let past = self.pages.partition_point(|p| item(p).start <= at);
+        // A shorter overlapping page may already have ended.
+        let here = self.pages[..past].iter().rposition(|p| at < item(p).end());
+        let prev = here.unwrap_or(past).checked_sub(1);
+        let next = here.map_or(past, |i| i + 1);
+        [
+            prev.map(|i| item(&self.pages[i])),
+            here.map(|i| item(&self.pages[i])),
+            self.pages.get(next).map(item),
+        ]
     }
-    caps.sort_by(|a, b| a.start.total_cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
-    caps
 }
 
 fn caption_phrase(caption: &Caption) -> String {
@@ -629,36 +639,24 @@ fn caption_phrase(caption: &Caption) -> String {
     }
 }
 
-fn caption_index_at(caps: &[CaptionStop], t: f64) -> Option<usize> {
-    caps.iter().rposition(|cap| t >= cap.start && t < cap.end)
-}
-
-fn caption_previous(caps: &[CaptionStop], t: f64) -> Option<usize> {
-    match caption_index_at(caps, t) {
-        Some(index) => index.checked_sub(1),
-        None => caps.iter().rposition(|cap| cap.end <= t),
-    }
-}
-
-fn caption_next(caps: &[CaptionStop], t: f64) -> Option<usize> {
-    match caption_index_at(caps, t) {
-        Some(index) if index + 1 < caps.len() => Some(index + 1),
-        Some(_) => None,
-        None => caps.iter().position(|cap| cap.start > t),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn stop(id: &str, start: f64, end: f64) -> CaptionStop {
-        CaptionStop {
-            id: id.into(),
+    fn stop(id: &str, start: f64, end: f64) -> Item {
+        Item::new(
+            id,
             start,
-            end,
-            label: id.into(),
-        }
+            end - start,
+            ItemBody::Caption(Caption {
+                words: vec![Word {
+                    text: id.into(),
+                    start: 0.0,
+                    end: end - start,
+                    emphasis: false,
+                }],
+            }),
+        )
     }
 
     #[test]
@@ -725,32 +723,50 @@ mod tests {
 
     #[test]
     fn caption_navigation_follows_the_playhead() {
-        let caps = vec![
-            stop("a", 0.0, 2.0),
-            stop("b", 2.0, 4.0),
+        let mut project = Project::new("captions", VideoKind::default(), Canvas::vertical());
+        let ti = project.track_of_kind(TrackKind::Captions).unwrap();
+        project.tracks[ti].items = vec![
             stop("c", 5.0, 6.0),
+            stop("b", 2.0, 4.0),
+            stop("a", 0.0, 2.0),
         ];
-        assert_eq!(caption_index_at(&caps, 0.0), Some(0));
-        assert_eq!(caption_index_at(&caps, 1.9), Some(0));
-        assert_eq!(caption_index_at(&caps, 2.0), Some(1));
-        assert_eq!(caption_index_at(&caps, 4.5), None);
-        assert_eq!(caption_previous(&caps, 0.5), None);
-        assert_eq!(
-            caption_previous(&caps, 2.5).map(|i| caps[i].id.as_str()),
-            Some("a")
-        );
-        assert_eq!(
-            caption_previous(&caps, 4.5).map(|i| caps[i].id.as_str()),
-            Some("b")
-        );
-        assert_eq!(
-            caption_next(&caps, 0.5).map(|i| caps[i].id.as_str()),
-            Some("b")
-        );
-        assert_eq!(
-            caption_next(&caps, 4.5).map(|i| caps[i].id.as_str()),
-            Some("c")
-        );
-        assert_eq!(caption_next(&caps, 5.5), None);
+        let mut bar = CaptionBar::default();
+        let mut ids = |t| {
+            bar.neighbors(&project, 0, t)
+                .map(|page| page.map(|p| p.id.as_str()))
+        };
+        assert_eq!(ids(0.0), [None, Some("a"), Some("b")]);
+        assert_eq!(ids(1.9), [None, Some("a"), Some("b")]);
+        assert_eq!(ids(2.0), [Some("a"), Some("b"), Some("c")]);
+        assert_eq!(ids(4.5), [Some("b"), None, Some("c")]);
+        assert_eq!(ids(5.5), [Some("b"), Some("c"), None]);
+        project.tracks[ti].items = vec![stop("long", 0.0, 5.0), stop("short", 1.0, 2.0)];
+        assert_eq!(bar.neighbors(&project, 1, 1.0)[1].unwrap().id, "short");
+        assert_eq!(bar.neighbors(&project, 1, 2.0)[1].unwrap().id, "long");
+        project.tracks[ti].items.clear();
+        assert_eq!(bar.neighbors(&project, 2, 2.0), [None; 3]);
+    }
+
+    #[test]
+    #[ignore = "timing probe for a long caption track"]
+    fn caption_navigation_cost() {
+        let mut project = Project::new("captions", VideoKind::default(), Canvas::vertical());
+        let ti = project.track_of_kind(TrackKind::Captions).unwrap();
+        project.tracks[ti].items = (0..4000)
+            .map(|i| stop(&format!("p{i}"), i as f64, (i + 1) as f64))
+            .collect();
+        let mut bar = CaptionBar::default();
+        for warm in [false, true] {
+            let start = Instant::now();
+            for n in 0..500 {
+                let revision = if warm { 499 } else { n };
+                let pages = bar.neighbors(&project, revision, std::hint::black_box(n as f64 * 7.5));
+                assert!(pages[1].is_some());
+            }
+            eprintln!(
+                "Caption navigation 4000 pages warm={warm}: {:?} per lookup",
+                start.elapsed() / 500
+            );
+        }
     }
 }

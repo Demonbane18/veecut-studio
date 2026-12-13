@@ -32,6 +32,8 @@ use crate::{
 
 #[path = "bars.rs"]
 mod bars;
+#[path = "caption_review.rs"]
+mod caption_review;
 #[path = "compare.rs"]
 mod compare;
 #[path = "document.rs"]
@@ -141,6 +143,8 @@ pub(crate) struct Studio {
     selection: HashSet<String>,
     selected_file: Option<String>,
     file_filter: library::FileFilter,
+    caption_bar: library::CaptionBar,
+    caption_review: Option<caption_review::Review>,
     speech: speech::Speech,
     reveal_file: Option<PathBuf>,
     clipboard: Vec<(String, Item)>,
@@ -271,6 +275,8 @@ impl Studio {
             selection: HashSet::new(),
             selected_file: None,
             file_filter: library::FileFilter::default(),
+            caption_bar: library::CaptionBar::default(),
+            caption_review: None,
             speech: speech::Speech::default(),
             reveal_file: None,
             clipboard: Vec::new(),
@@ -442,6 +448,11 @@ impl Studio {
                     "A dialog capture needs an open project"
                 );
                 match dialog.as_str() {
+                    "rebuild" => {
+                        studio.tab = Tab::Captions;
+                        studio.speech.open = false;
+                        studio.review_captions()?;
+                    }
                     "exports" => studio.open_export_history(),
                     "export" | "section" | "section-note" => {
                         studio.open_export();
@@ -492,7 +503,7 @@ impl Studio {
                         studio.note_action(notes::Action::Compare(note.id));
                     }
                     _ => anyhow::bail!(
-                        "VEECUT_STUDIO_DIALOG must be export, section, section-note, exports, review, failed, mix or compare"
+                        "VEECUT_STUDIO_DIALOG must be export, section, section-note, exports, rebuild, review, failed, mix or compare"
                     ),
                 }
             }
@@ -540,6 +551,8 @@ impl Studio {
         self.selection.clear();
         self.selected_file = None;
         self.file_filter = library::FileFilter::default();
+        self.caption_bar = library::CaptionBar::default();
+        self.caption_review = None;
         self.speech = speech::Speech::default();
         self.expanded_preview = false;
         self.reveal_file = None;
@@ -1201,7 +1214,9 @@ impl eframe::App for Studio {
         }
         self.shortcut_sheet(&ctx);
         self.export_dialog(&ctx);
-        if let Some(comparison) = &mut self.comparison {
+        if self.caption_review.is_some() {
+            self.caption_dialog(&ctx);
+        } else if let Some(comparison) = &mut self.comparison {
             if comparison.show(&ctx) {
                 self.comparison = None;
             }
@@ -1240,6 +1255,7 @@ impl eframe::App for Studio {
                         .all(|id| self.waveforms.contains_key(id)));
             let agent_ready = self.services.agent_panel_ready();
             let assets_ready = self.comparison.as_ref().is_none_or(compare::Comparison::ready)
+                && self.caption_review.as_ref().is_none_or(caption_review::Review::ready)
                 && self.services.styles_ready()
                 && self.services.library_previews_ready()
                 && !self

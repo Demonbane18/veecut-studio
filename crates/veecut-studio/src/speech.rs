@@ -513,6 +513,7 @@ mod tests {
                 |ui| {
                     studio.shortcuts(&ctx);
                     studio.left_panel(ui);
+                    studio.caption_dialog(&ctx);
                 },
             );
             output.textures_delta.clear();
@@ -624,6 +625,46 @@ mod tests {
         click(&mut studio, "Cut this part");
         let doc = studio.document.as_ref().unwrap();
         assert!((doc.project.duration() - before.duration() + 0.22).abs() < 1e-6);
+        studio.undo(false);
+        assert_eq!(studio.document.as_ref().unwrap().project, before);
+
+        studio.apply(vec![Op::Duplicate {
+            item: "clip-1".into(),
+        }]);
+        let duplicated = studio.document.as_ref().unwrap().project.clone();
+        let pages = |p: &Project| {
+            p.tracks[p.track_of_kind(TrackKind::Captions).unwrap()]
+                .items
+                .len()
+        };
+        let review = |studio: &mut Studio| {
+            click(studio, "Rebuild from transcript…");
+            let start = Instant::now();
+            while !studio.caption_review.as_ref().unwrap().ready() {
+                frame(studio, vec![]);
+                assert!(start.elapsed() < Duration::from_secs(10));
+                thread::yield_now();
+            }
+            frame(studio, vec![]);
+            frame(studio, vec![]);
+        };
+        click(&mut studio, "Caption settings");
+        frame(&mut studio, vec![]);
+        review(&mut studio);
+        frame(&mut studio, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(studio.caption_review.is_none());
+        assert_eq!(studio.document.as_ref().unwrap().project, duplicated);
+        frame(&mut studio, vec![]);
+        review(&mut studio);
+        click(&mut studio, "Cancel");
+        assert_eq!(studio.document.as_ref().unwrap().project, duplicated);
+        frame(&mut studio, vec![]);
+        review(&mut studio);
+        click(&mut studio, "Rebuild captions");
+        assert!(pages(&studio.document.as_ref().unwrap().project) > pages(&duplicated));
+        assert!(studio.caption_review.is_none());
+        studio.undo(false);
+        assert_eq!(studio.document.as_ref().unwrap().project, duplicated);
         studio.undo(false);
         assert_eq!(studio.document.as_ref().unwrap().project, before);
     }

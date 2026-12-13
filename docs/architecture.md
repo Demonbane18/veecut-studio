@@ -254,11 +254,19 @@ pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f6
 pub fn canvas_rect(clip: &Clip, src: (u32, u32), canvas: (u32, u32), local: f64, duration: f64, rect: Rect) -> Rect;
 ```
 
+Export mixes the sound (the mix and its loudness passes) on its own thread while the frames
+render into a silent file; `audio::add_sound` then joins them with a stream copy of the picture.
+A failed mix stops the export at the next progress tick; Cancel works while it waits for the
+sound. The output matches the old single-pass encode (same decoded picture and sound); a 90 s
+1080×1920 section took 14.1 s instead of 19.1 s as a draft and 16.1 s instead of 20.6 s at
+final quality on an M5 MacBook. Progress reports the `video` stage first, then `audio` while
+the sound finishes; Studio shows them as "Making the picture" and "Finishing the sound".
 Export measures the finished file's loudness once, without decoding the picture, and
 `qa::check_with(path, report.loudness)` reuses it, so the check after an export decodes only
 the picture. The look's grade runs in parallel row bands; a test compares it byte for byte with
 the per-pixel reference. `VEECUT_TIMINGS=1` makes export print one line per stage to stderr
-(audio, video with time spent decoding, composing and writing to the encoder, post). The
+(audio, measured alongside the video; video with time spent decoding, composing and writing
+to the encoder; post, which includes joining the sound). The
 ignored test `render::smoke::compose_bench` prints milliseconds per composed frame and a hash of
 the frames for one feature at a time (`cargo test -p veecut-engine --release -- --ignored
 compose_bench --nocapture`).

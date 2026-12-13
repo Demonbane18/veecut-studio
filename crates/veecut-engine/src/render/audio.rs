@@ -648,6 +648,33 @@ fn file_loudness(path: &Path) -> Option<Loudness> {
     crate::qa::loudness(path).ok()
 }
 
+/// Puts the mixed sound under a finished silent video without re-encoding the picture.
+pub(crate) fn add_sound(video: &Path, wav: &Path, out: &Path) -> Result<()> {
+    let mut cmd = media::ffmpeg_command()?;
+    cmd.args(["-y", "-i"])
+        .arg(video)
+        .args(["-f", "wav", "-i"])
+        .arg(wav);
+    cmd.args([
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-shortest",
+        "-movflags",
+        "+faststart",
+    ]);
+    cmd.arg(out);
+    media::run(&mut cmd).with_context(|| format!("adding the sound to {}", out.display()))?;
+    Ok(())
+}
+
 fn remux_limited(mp4: &Path, wav: &Path, limit_db: f32) -> Result<()> {
     let tmp = tempfile::Builder::new()
         .suffix(".mp4")

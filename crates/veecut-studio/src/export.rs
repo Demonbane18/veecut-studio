@@ -889,7 +889,12 @@ impl Studio {
             let result = render::export(&project, &dir, &out, &opts, &mut |update| {
                 if let Ok(mut state) = progress.lock() {
                     *state = (
-                        update.stage.into(),
+                        match update.stage {
+                            "video" => "Making the picture",
+                            "audio" => "Finishing the sound",
+                            other => other,
+                        }
+                        .into(),
                         if update.total > 0.0 {
                             (update.done / update.total).clamp(0.0, 1.0)
                         } else {

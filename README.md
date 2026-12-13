@@ -393,6 +393,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_DIALOG=exports` | Show this project's earlier videos without opening a player. |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Show the safe area in the viewer and export preview. |
 | `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |
+| `VEECUT_STUDIO_SOURCES=1` | With `footage`, opens the Sources list (where Pexels is connected) instead of searching |
 | `VEECUT_STUDIO_TAB=preview` | Captures the expanded preview |
 | `VEECUT_STUDIO_TAB=speech` | Browse spoken lines. `VEECUT_STUDIO_QUERY` filters them and `VEECUT_STUDIO_AT` selects a matching line at that time. |
 | `VEECUT_STUDIO_SKILLS=1` | Opens the Manage skills window |

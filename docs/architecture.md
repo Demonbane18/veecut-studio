@@ -245,6 +245,11 @@ impl Iterator for FrameStream { type Item = Result<(f64, tiny_skia::Pixmap)>; }
 /// The project's mixed audio as 48 kHz stereo 16-bit WAV.
 pub fn mix_audio(project: &Project, project_dir: &Path, out_wav: &Path, range: Option<(f64, f64)>, normalize: bool) -> Result<()>;
 pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f64)>) -> Result<PreviewMix>;
+// Export and preview share one filter graph. Clips that never overlap share a lane: each is cut or
+// padded with silence to the exact sample where the next one starts and the lane is concatenated,
+// so a mix sums a few lanes instead of one silence-padded stream per clip (mixing time used to grow
+// with clips × length). Overlapping clips, such as crossfades, take another lane. The tail pads
+// only up to the edit's length, because an endless `apad` after amix over concat can spin in ffmpeg 9.
 /// Maps a normalized source rectangle through the compositor's crop, focus and zoom.
 pub fn canvas_rect(clip: &Clip, src: (u32, u32), canvas: (u32, u32), local: f64, duration: f64, rect: Rect) -> Rect;
 ```
@@ -1370,7 +1375,14 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   goes through the inspector's normal patch and undo path.
 - **Playback.** Play starts the picture on the audio device's clock while a separate ffmpeg
   process makes a single-pass preview mix. Sound joins at the current playhead with a short
-  fade-in. Preview keeps the project's mixing, fades and ducking, limits sample peaks to
+  fade-in. In an edit over a minute, a cold Play also starts a bridge: a range mix of the
+  next 15 s, mixed from 2 s earlier so its limiter, ducking and cleanup have settled. Sound
+  joins from the bridge (about 0.25 s on an M5 MacBook, against 4.3 s for a 9-minute edit and
+  18 s for a 30-minute one before), the next bridge is queued 8 s before the sound runs out,
+  and the whole mix continues on the same player at the sample where the queued sound ends.
+  Bridges match the whole mix bit for bit where they play, so the handovers do not click. If
+  the queue runs dry, the next sound joins at the clock again with the fade-in. "Preparing
+  sound…" shows only while no sound plays. Preview keeps the project's mixing, fades and ducking, limits sample peaks to
   -6 dBFS without boosting quiet sound, and skips export's measured loudness passes. Export
   audio is unchanged. `PreviewMix::command` takes the output path after Studio checks the
   cache. The key hashes the mix arguments and each audible source's size and modification time.
@@ -1391,6 +1403,8 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   completion so the audio callback never has to remove files.
   For a cold-cache playback check without a window, run
   `VEECUT_PLAY_PROJECT=/copied/project.json VEECUT_TIMINGS=1 cargo test -p veecut-studio --release preview_first_play_benchmark -- --ignored --nocapture`.
+  `VEECUT_PLAY_AT=<seconds>` starts it mid-edit, `VEECUT_STUDIO_FLOW=1` keeps it silent, and
+  `VEECUT_TIMINGS=1` also logs each queued stretch of sound (`sound: 15.000-30.000 s queued at 7.160 s`).
 - **Capture isolation.** Screenshot and first-edit walkthrough windows request no
   initial focus. Their input hook discards live keystrokes, pointer events and files
   before injecting any requested drop. Regular editor windows keep native input.

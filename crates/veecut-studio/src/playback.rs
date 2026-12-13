@@ -235,10 +235,11 @@ impl Playback {
             .map(|player| self.from + player.get_pos().as_secs_f64())
     }
 
+    /// A mix is running and no sound plays yet.
     pub fn preparing_audio(&self) -> bool {
         self.audio
             .try_lock()
-            .map(|audio| audio.mix.is_some())
+            .map(|audio| audio.mix.is_some() && audio.player.is_none())
             .unwrap_or(true)
     }
 }
@@ -258,6 +259,7 @@ pub(crate) fn paused_frame_time(project: &Project, at: f64) -> f64 {
 #[derive(Default)]
 struct PreviewAudio {
     mix: Option<AudioMix>,
+    bridge: Option<Bridge>,
     player: Option<Arc<Player>>,
 }
 
@@ -268,6 +270,33 @@ impl PreviewAudio {
         }
         // Kill and unlink, but never wait for ffmpeg on the UI thread.
         self.mix.take();
+        self.bridge.take();
+    }
+}
+
+/// Seconds of sound one bridge covers, how far ahead the next one starts, and how much
+/// earlier it is mixed so its filters (limiter, ducking, cleanup) have settled where it plays.
+const BRIDGE: f64 = 15.0;
+const BRIDGE_AHEAD: f64 = 8.0;
+const BRIDGE_WARMUP: f64 = 2.0;
+
+/// A short range mix that plays while the whole edit's mix is still being made. Its sound
+/// matches the whole mix's where it plays, so either can follow the other without a click.
+struct Bridge {
+    job: AudioMix,
+    /// Where its file begins on the timeline, warm-up included.
+    start: f64,
+    end: f64,
+}
+
+impl Bridge {
+    fn start(request: &Request, cache: &Path, at: f64, end: f64) -> Result<Self> {
+        let start = (at - BRIDGE_WARMUP).max(0.0);
+        let end = (at + BRIDGE).min(end);
+        let mix = render::preview_mix(&request.project, &request.dir, Some((start, end)))?;
+        let mut job = AudioMix::new(cache, None)?;
+        job.start(mix.command(&job.directory.join("mix.wav")))?;
+        Ok(Self { job, start, end })
     }
 }
 
@@ -457,9 +486,9 @@ fn render_request(
     if !active() {
         return Ok(None);
     }
-    // The worker, never the audio callback, cleans up the audition directory.
-    // Declare this before the device so the WAV reader closes first on Windows.
-    let mut range_mix = None;
+    // The worker, never the audio callback, cleans up range mixes that were played.
+    // Declare this before the device so the WAV readers close first on Windows.
+    let mut played = Vec::new();
     let device = rodio::DeviceSinkBuilder::open_default_sink()
         .context("opening the audio output; check the system sound device")?;
     let player = Arc::new(Player::connect_new(device.mixer()));
@@ -483,6 +512,9 @@ fn render_request(
         request.at,
     ));
     request.context.request_repaint();
+    // Over a minute, the whole edit's mix takes long enough to hear the wait, so short
+    // range mixes play until it is ready. ponytail: shorter mixes finish about as fast as a bridge.
+    let bridging = !audition && pending.is_some() && request.project.duration() > 60.0;
     if let Some(mix) = pending {
         let mut state = audio
             .lock()
@@ -490,56 +522,103 @@ fn render_request(
         if !active() {
             return Ok(None);
         }
+        if bridging {
+            state.bridge = Some(Bridge::start(request, &cache, request.at, end)?);
+        }
         let mut job = AudioMix::new(&cache, wav.clone())?;
         job.start(mix.command(&job.directory.join("mix.wav")))?;
         state.mix = Some(job);
     }
     let mut sound_started = false;
+    // Sound is queued on the joined player up to this timeline time.
+    let mut queued_until = request.at;
     let mut join_sound = || -> Result<Option<f64>> {
-        if sound_started {
+        if sound_started && queued_until >= end - 1e-6 {
             return Ok(None);
         }
-        let finished = {
-            let mut state = audio
-                .lock()
-                .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
-            if let Some(mix) = state.mix.as_mut()
-                && !mix.ready()?
-            {
-                return Ok(None);
-            }
-            state.mix.take()
+        let mut state = audio
+            .lock()
+            .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
+        if !active() {
+            return Ok(None);
+        }
+        let clock = request.at + player.get_pos().as_secs_f64();
+        let dry = state.player.as_ref().is_none_or(|joined| joined.empty());
+        // Continue right after the queued sound; after a gap, join at the clock.
+        let from = if dry { clock } else { queued_until };
+        let mix_ready = match state.mix.as_mut() {
+            Some(mix) => mix.ready()?,
+            None => true,
         };
-        if active() {
-            let at = request.at + player.get_pos().as_secs_f64();
-            range_mix = finished.filter(|m| m.wav.is_none());
-            let source = if let Some(mix) = &range_mix {
-                Wav::open(
-                    &mix.directory.join("mix.wav"),
-                    if audition { 0.0 } else { at },
-                )?
-            } else {
-                Wav::open(wav.as_deref().context("preview mix did not finish")?, at)?
-            };
+        let next = if mix_ready {
+            // The whole mix replaces any bridge still being made.
+            state.bridge = None;
+            match state.mix.take().filter(|mix| mix.wav.is_none()) {
+                // An audition's range mix starts at the requested time.
+                Some(mix) => {
+                    let source = Wav::open(&mix.directory.join("mix.wav"), from - request.at)?;
+                    played.push(mix);
+                    Some((source, end))
+                }
+                None => Some((
+                    Wav::open(wav.as_deref().context("preview mix did not finish")?, from)?,
+                    end,
+                )),
+            }
+        } else {
+            let mut next = None;
+            if let Some(bridge) = state.bridge.as_mut()
+                && bridge.job.ready()?
+            {
+                let bridge = state.bridge.take().expect("bridge checked above");
+                if bridge.end > from + 1e-3 {
+                    let source =
+                        Wav::open(&bridge.job.directory.join("mix.wav"), from - bridge.start)?;
+                    next = Some((source, bridge.end));
+                }
+                played.push(bridge.job);
+            }
+            // Start the next bridge before the queued sound runs out.
+            if bridging
+                && next.is_none()
+                && state.bridge.is_none()
+                && from < end
+                && queued_until - clock < BRIDGE_AHEAD
+            {
+                state.bridge = Some(Bridge::start(request, &cache, from, end)?);
+            }
+            next
+        };
+        let Some((source, until)) = next else {
+            return Ok(None);
+        };
+        let take = Duration::from_secs_f64((until - from).max(0.0));
+        if dry {
             let joined = Arc::new(Player::connect_new(device.mixer()));
             if crate::app::flow::muted() {
                 joined.set_volume(0.0);
             }
-            let mut state = audio
-                .lock()
-                .map_err(|_| anyhow::anyhow!("preview audio worker failed"))?;
-            if active() {
-                joined.append(
-                    source
-                        .take_duration(Duration::from_secs_f64((end - at).max(0.0)))
-                        .fade_in(Duration::from_millis(20)),
-                );
-                state.player = Some(joined);
-                sound_started = true;
-                return Ok(Some(request.started.elapsed().as_secs_f64()));
-            }
+            joined.append(
+                source
+                    .take_duration(take)
+                    .fade_in(Duration::from_millis(20)),
+            );
+            state.player = Some(joined);
+        } else if let Some(joined) = &state.player {
+            joined.append(source.take_duration(take));
         }
-        Ok(None)
+        if std::env::var_os("VEECUT_TIMINGS").is_some() {
+            eprintln!(
+                "sound: {from:.3}-{until:.3} s queued at {clock:.3} s{}",
+                if dry { " (joined)" } else { "" }
+            );
+        }
+        queued_until = until;
+        if sound_started {
+            return Ok(None);
+        }
+        sound_started = true;
+        Ok(Some(request.started.elapsed().as_secs_f64()))
     };
     let mut video_after = None;
     let mut sound_after = join_sound()?;
@@ -618,11 +697,13 @@ mod tests {
         assert!(audio.player.is_none());
     }
 
-    /// Run with VEECUT_PLAY_PROJECT=/path/to/project.json and VEECUT_TIMINGS=1.
+    /// Run with VEECUT_PLAY_PROJECT=/path/to/project.json and VEECUT_TIMINGS=1;
+    /// VEECUT_PLAY_AT starts playback at that many seconds.
     #[test]
     #[ignore = "requires a copied project and an audio output device"]
     fn preview_first_play_benchmark() {
         let path = PathBuf::from(std::env::var_os("VEECUT_PLAY_PROJECT").expect("project path"));
+        let at: f64 = std::env::var("VEECUT_PLAY_AT").map_or(0.0, |at| at.parse().unwrap());
         let mut project = Project::load(&path).unwrap();
         let dir = path.parent().unwrap();
         let mix = render::preview_mix(&project, dir, None).unwrap();
@@ -633,7 +714,7 @@ mod tests {
         playback.request(
             &project,
             dir,
-            0.0,
+            at,
             preview_size(&project.canvas, 640),
             Mode::Play,
             &egui::Context::default(),
@@ -661,7 +742,7 @@ mod tests {
             {
                 first_frame.get_or_insert(started.elapsed());
             }
-            if wav.is_file() && playback.position().is_some_and(|at| at > 2.0) {
+            if wav.is_file() && playback.position().is_some_and(|now| now > at + 2.0) {
                 // Let the video worker publish its sound-join timing, then close normally.
                 thread::sleep(Duration::from_millis(250));
                 break;

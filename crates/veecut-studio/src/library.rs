@@ -148,7 +148,11 @@ impl Studio {
                             MediaTab::Files => {}
                             MediaTab::Footage => {
                                 if let Some((id, at_playhead)) =
-                                    self.footage.show(ui, self.doc_work.is_none())
+                                    self.footage.show(
+                                        ui,
+                                        &self.workspace.root,
+                                        self.doc_work.is_none(),
+                                    )
                                 {
                                     self.fetch_footage(id, at_playhead);
                                 }

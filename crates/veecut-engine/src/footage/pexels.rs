@@ -8,16 +8,35 @@ use super::{Candidate, MediaKind, Provider, clip_text, get_json};
 const LICENSE_URL: &str = "https://www.pexels.com/license/";
 
 pub(super) fn key() -> Option<String> {
-    std::env::var("PEXELS_API_KEY")
-        .ok()
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty())
+    crate::config::provider_key("PEXELS_API_KEY")
 }
 
 fn need_key() -> Result<String> {
     key().context(
-        "Pexels needs a free key: add PEXELS_API_KEY=<key> to .env (https://www.pexels.com/api/)",
+        "Pexels needs a free key (https://www.pexels.com/api/): connect it in Studio under Media > Find footage > Sources, or add PEXELS_API_KEY=<key> to .env",
     )
+}
+
+/// Whether Pexels accepts `key`, asked with one tiny search. `Ok(false)` when it refuses.
+pub(super) fn check_key(key: &str) -> Result<bool> {
+    check_key_at("https://api.pexels.com/v1/search", key)
+}
+
+fn check_key_at(url: &str, key: &str) -> Result<bool> {
+    let answer = super::HTTP
+        .get(url)
+        .query("query", "nature")
+        .query("per_page", "1")
+        .header("Authorization", key)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .build()
+        .call();
+    match answer {
+        Ok(_) => Ok(true),
+        Err(ureq::Error::StatusCode(401 | 403)) => Ok(false),
+        Err(e) => Err(super::http_error(url, e)),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -191,6 +210,39 @@ fn video(v: &Video) -> (Candidate, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_check_sends_the_key_as_a_header_and_reads_refusal_as_no() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/search", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            let mut requests = Vec::new();
+            for answer in [
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"photos\":[]}",
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0u8; 2048];
+                let n = stream.read(&mut request).unwrap();
+                requests.push(String::from_utf8_lossy(&request[..n]).into_owned());
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+            requests
+        });
+        assert!(!check_key_at(&url, "wrong-key").unwrap());
+        assert!(check_key_at(&url, "good-key").unwrap());
+        let requests = server.join().unwrap();
+        let first_line = requests[1].lines().next().unwrap();
+        assert!(!first_line.contains("good-key"), "{first_line}");
+        assert!(
+            requests[1]
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case("authorization: good-key")),
+            "{}",
+            requests[1]
+        );
+    }
 
     /// From the documented examples (pexels.com/api/documentation, 2026-10-29), trimmed.
     const PHOTOS: &str = r##"{"total_results":10000,"page":1,"per_page":1,"photos":[{"id":3573351,"width":3066,"height":3968,

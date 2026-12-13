@@ -302,14 +302,7 @@ pub fn load_dotenv(root: &Path) {
         return;
     };
     for (key, value) in parse_dotenv(&text) {
-        if !matches!(
-            key.as_str(),
-            "GROQ_API_KEY"
-                | "PEXELS_API_KEY"
-                | "PIXABAY_API_KEY"
-                | "FREESOUND_API_KEY"
-                | "GITHUB_TOKEN"
-        ) {
+        if !DOTENV_KEYS.contains(&key.as_str()) {
             eprintln!("warning: ignoring unsupported workspace .env key: {key}");
             continue;
         }
@@ -318,6 +311,100 @@ pub fn load_dotenv(root: &Path) {
             unsafe { std::env::set_var(key, value) };
         }
     }
+}
+
+/// The provider keys `load_dotenv` reads and `save_key` writes.
+const DOTENV_KEYS: [&str; 5] = [
+    "GROQ_API_KEY",
+    "PEXELS_API_KEY",
+    "PIXABAY_API_KEY",
+    "FREESOUND_API_KEY",
+    "GITHUB_TOKEN",
+];
+
+/// Keys saved with `save_key` during this run. They win over the environment.
+static SAVED_KEYS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// A provider key: one saved in this run, else the environment's (which includes `.env`).
+pub fn provider_key(name: &str) -> Option<String> {
+    let saved = SAVED_KEYS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone());
+    saved
+        .or_else(|| std::env::var(name).ok())
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+}
+
+/// Text that can be a provider key: printable ASCII without spaces, quotes, `#` or `\`.
+pub fn valid_key(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '#' | '\\'))
+}
+
+/// Saves a provider key as `NAME=value` in `<root>/.env` and uses it for the rest of this run.
+/// The first `NAME=` line, live or commented out, is replaced in place; other lines stay.
+/// On Unix the file is readable only by its owner.
+pub fn save_key(root: &Path, name: &str, value: &str) -> Result<()> {
+    let value = value.trim();
+    anyhow::ensure!(DOTENV_KEYS.contains(&name), "VeeCut does not store {name}");
+    anyhow::ensure!(
+        valid_key(value),
+        "That does not look like a key. Copy it again."
+    );
+    let path = root.join(".env");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
+    };
+    let assigns = |line: &str, commented: bool| {
+        let mut line = line.trim();
+        if commented {
+            let Some(rest) = line.strip_prefix('#') else {
+                return false;
+            };
+            line = rest.trim_start();
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        line.split_once('=')
+            .is_some_and(|(key, _)| key.trim() == name)
+    };
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let entry = format!("{name}={value}");
+    match lines
+        .iter()
+        .position(|line| assigns(line, false))
+        .or_else(|| lines.iter().position(|line| assigns(line, true)))
+    {
+        Some(i) => lines[i] = entry,
+        None => lines.push(entry),
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // Private before the key lands; the atomic replace keeps these mode bits.
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(&path)
+            .with_context(|| format!("could not create {}", path.display()))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    crate::fsutil::write_atomic(&path, text.as_bytes())?;
+    let mut saved = SAVED_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    saved.retain(|(key, _)| key != name);
+    saved.push((name.to_owned(), value.to_owned()));
+    Ok(())
 }
 
 /// `KEY=value` pairs from dotenv text: `#` comments, blank lines, an optional `export ` prefix,
@@ -594,6 +681,52 @@ UNCLOSED="oops
         assert_eq!(get("BAD KEY"), None);
         assert_eq!(get("UNCLOSED"), None);
         assert_eq!(pairs.len(), 5);
+    }
+
+    #[test]
+    fn a_saved_key_replaces_its_template_line_and_is_used_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        // FREESOUND_API_KEY has no consumer, so this cannot change another test's providers.
+        std::fs::write(
+            &env,
+            "# Keys\n# FREESOUND_API_KEY=\nGROQ_API_KEY=gsk_keep # note\n",
+        )
+        .unwrap();
+        save_key(dir.path(), "FREESOUND_API_KEY", "  fs_123abc  ").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "# Keys\nFREESOUND_API_KEY=fs_123abc\nGROQ_API_KEY=gsk_keep # note\n"
+        );
+        assert_eq!(
+            provider_key("FREESOUND_API_KEY").as_deref(),
+            Some("fs_123abc")
+        );
+        save_key(dir.path(), "FREESOUND_API_KEY", "fs_456").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "# Keys\nFREESOUND_API_KEY=fs_456\nGROQ_API_KEY=gsk_keep # note\n"
+        );
+        assert_eq!(provider_key("FREESOUND_API_KEY").as_deref(), Some("fs_456"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&env).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        for bad in ["", "two words", "quote\"d", "a#b", "line\nbreak"] {
+            assert!(
+                save_key(dir.path(), "FREESOUND_API_KEY", bad).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(save_key(dir.path(), "VEECUT_HOME", "x").is_err());
+        let fresh = tempfile::tempdir().unwrap();
+        save_key(fresh.path(), "FREESOUND_API_KEY", "fs_new").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(fresh.path().join(".env")).unwrap(),
+            "FREESOUND_API_KEY=fs_new\n"
+        );
     }
 
     const DOTENV_PROVIDER_KEYS: &[&str] = &[

@@ -12,9 +12,9 @@ Searching and downloading use the network. Tell the user before you do it and sa
 | `commons` | Wikimedia Commons: photos, maps, historic pictures, some video. Pictures download as a 2560-pixel version, videos as a 720p to 1080p copy when one exists. | Each file has its own |
 | `archive` | Internet Archive: old films, newsreels, the Prelinger collection. Pictures and videos; the search only asks for items that carry a licence or sit in the Prelinger collection. | Each item has its own; Prelinger items are public domain |
 | `openverse` | Openverse: openly licensed pictures gathered from Flickr, museums and other sites. Pictures only. Anonymous use is limited to 20 results a page and a small hourly quota. | Each picture has its own Creative Commons licence or public domain mark |
-| `pexels` | Pexels: modern stock photos and videos. Only when `PEXELS_API_KEY` is in `.env`. | Pexels License |
+| `pexels` | Pexels: modern stock photos and videos. Only with a key: the user connects it in Studio (Media > Find footage > Sources) or puts `PEXELS_API_KEY` in `.env`. Never ask for the key in chat. | Pexels License |
 
-Without `--from`, `veecut find` searches every keyless provider, plus Pexels when the key is set. The key is free at https://www.pexels.com/api/. The user adds it to `.env` themselves; never ask them to paste it into the chat.
+Without `--from`, `veecut find` searches every keyless provider, plus Pexels when the key is set. The key is free at https://www.pexels.com/api/. The user connects it in Studio or adds it to `.env` themselves; never ask them to paste it into the chat.
 
 ## Commands
 

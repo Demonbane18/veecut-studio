@@ -438,9 +438,13 @@ impl Studio {
                 }
             }
             if studio.media_tab == MediaTab::Footage {
-                studio
-                    .footage
-                    .search(std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_else(|_| "moon".into()));
+                if std::env::var_os("VEECUT_STUDIO_SOURCES").is_some() {
+                    studio.footage.show_sources();
+                } else {
+                    studio.footage.search(
+                        std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_else(|_| "moon".into()),
+                    );
+                }
             }
             if let Ok(dialog) = std::env::var("VEECUT_STUDIO_DIALOG") {
                 anyhow::ensure!(

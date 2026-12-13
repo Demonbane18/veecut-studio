@@ -82,7 +82,7 @@ impl Provider {
         }
     }
 
-    /// Every keyless provider, plus Pexels when `PEXELS_API_KEY` is set.
+    /// Every keyless provider, plus Pexels when it has a key (`config::provider_key`).
     pub fn available() -> Vec<Provider> {
         Provider::ALL
             .into_iter()
@@ -222,6 +222,12 @@ impl Candidate {
             flag_reason: None,
         }
     }
+}
+
+/// Whether Pexels accepts `key`, asked with one tiny search. `Ok(false)` when it refuses;
+/// an error when Pexels cannot be reached.
+pub fn check_pexels_key(key: &str) -> Result<bool> {
+    pexels::check_key(key.trim())
 }
 
 #[derive(Clone, Debug, PartialEq)]

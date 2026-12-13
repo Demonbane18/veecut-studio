@@ -1323,8 +1323,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   revision. Word and line length targets affect future rebuilds. A worker builds pages
   from `transcript.json` for the first captions track. Review lists the current and
   proposed words and times side by side, aligned by start time. Only visible rows are
-  laid out. A missing, unrelated
-  or empty transcript cannot erase captions. Confirmation checks the edit revision and
+  laid out. When both page edges match, Keep retains the current page's words, emphasis
+  and word timing at that occurrence only. Nothing is written if all changes are kept.
+  Missing, unrelated or empty transcripts cannot erase captions. Confirmation checks the edit revision and
   re-reads the transcript, then submits the reviewed pages in one undoable batch.
   Escape cancels. `VEECUT_STUDIO_DIALOG=rebuild` shows the review without applying it.
 - **Find speech.** Captions, the guide and Cmd/Ctrl+Shift+F open a list of kept lines.

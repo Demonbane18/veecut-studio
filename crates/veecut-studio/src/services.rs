@@ -1061,6 +1061,8 @@ impl Services {
         let dir = self.my_skills[index].dir.clone();
         let has_look = self.my_skills[index].has_look;
         ui.group(|ui| {
+            // Every card as wide as the list, so the cards line up.
+            ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 if has_look {
                     ui.strong(style_title(&name)).on_hover_text(&name);
@@ -1332,6 +1334,7 @@ fn skill_entry(
 ) -> Option<SkillJob> {
     let mut job = None;
     ui.group(|ui| {
+        ui.set_width(ui.available_width());
         ui.hyperlink_to(&entry.repo, &entry.url);
         ui.small(format!(
             "{} stars · {} · {}",

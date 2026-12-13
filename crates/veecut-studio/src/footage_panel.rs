@@ -96,6 +96,8 @@ pub(crate) struct FootagePanel {
     phase: Phase,
     /// The query the shown results belong to.
     searched: String,
+    /// How many sources that search asked.
+    asked: usize,
     warnings: Vec<String>,
     items: Vec<Item>,
     /// Indices into `items` still waiting for a download slot.
@@ -122,6 +124,7 @@ impl Default for FootagePanel {
             generation: 0,
             phase: Phase::Idle,
             searched: String::new(),
+            asked: 0,
             warnings: Vec::new(),
             items: Vec::new(),
             queue: VecDeque::new(),
@@ -302,10 +305,15 @@ impl FootagePanel {
                 dismiss = ui.button("Dismiss error").clicked();
             }
             Phase::Done if self.items.is_empty() => {
-                ui.label(format!(
-                    "No results for \"{}\". Try other words, another kind or more providers.",
-                    self.searched
-                ));
+                ui.label(if nothing_answered(&self.warnings, self.asked) {
+                    "No source answered. Check your internet connection, then search again."
+                        .to_owned()
+                } else {
+                    format!(
+                        "No results for \"{}\". Try other words, another kind or more providers.",
+                        self.searched
+                    )
+                });
             }
             Phase::Done => {
                 let waiting = self.items.iter().filter(|i| !i.thumb.settled()).count();
@@ -358,6 +366,7 @@ impl FootagePanel {
             self.phase = Phase::Failed("Pick at least one provider.".into());
             return;
         }
+        self.asked = providers.len();
         let opts = SearchOptions {
             kind: match self.kind {
                 KindFilter::Any => None,
@@ -625,6 +634,15 @@ fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool
     action
 }
 
+/// Every asked source failed, so "no results" would blame the words instead of the network.
+fn nothing_answered(warnings: &[String], asked: usize) -> bool {
+    let failed: std::collections::HashSet<_> = warnings
+        .iter()
+        .map(|warning| warning.split(':').next().unwrap_or_default().trim())
+        .collect();
+    asked > 0 && failed.len() >= asked
+}
+
 fn provider_miss_line(warning: &str, others_shown: bool) -> String {
     let name = warning
         .split(':')
@@ -652,6 +670,20 @@ mod tests {
         assert_eq!(short_duration(5.4), "0:05");
         assert_eq!(short_duration(125.0), "2:05");
         assert_eq!(short_duration(3725.0), "1:02:05");
+    }
+
+    #[test]
+    fn an_empty_search_blames_the_network_only_when_no_source_answered() {
+        let warnings = |names: &[&str]| -> Vec<String> {
+            names
+                .iter()
+                .map(|name| format!("{name}: timed out"))
+                .collect()
+        };
+        assert!(nothing_answered(&warnings(&["NASA", "Openverse"]), 2));
+        assert!(!nothing_answered(&warnings(&["NASA"]), 2));
+        assert!(!nothing_answered(&warnings(&["NASA", "NASA"]), 2));
+        assert!(!nothing_answered(&[], 0));
     }
 
     #[test]

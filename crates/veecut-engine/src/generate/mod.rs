@@ -483,6 +483,28 @@ fn capture(mut reader: impl Read) -> std::io::Result<Vec<u8>> {
     Ok(output)
 }
 
+/// The official CLI's words for a request that never reached Higgsfield.
+fn unreachable(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    [
+        "no response received",
+        "enotfound",
+        "econnrefused",
+        "econnreset",
+        "etimedout",
+        "eai_again",
+        "getaddrinfo",
+        "fetch failed",
+        "network error",
+        "socket hang up",
+        "connection refused",
+        "dns error",
+        "could not resolve host",
+    ]
+    .iter()
+    .any(|words| lower.contains(words))
+}
+
 /// Only the error line and hint reach the UI. Account JSON and sensitive lines never do.
 pub fn safe_error(stderr: &str) -> String {
     static EMAIL: LazyLock<Regex> =
@@ -521,9 +543,19 @@ pub fn safe_error(stderr: &str) -> String {
         .lines()
         .map(str::trim)
         .find(|line| line.starts_with("Hint:"));
-    let mut message = error
-        .map(clean)
-        .unwrap_or_else(|| "Higgsfield could not complete this request; check again.".into());
+    let mut message = match error {
+        Some(line) if unreachable(line) => format!(
+            "Could not reach Higgsfield: {}. Check your internet connection, then check again.",
+            clean(
+                line.split_once(':')
+                    .map_or(line, |(_, detail)| detail)
+                    .trim()
+                    .trim_end_matches('.')
+            )
+        ),
+        Some(line) => clean(line),
+        None => "Higgsfield could not complete this request; check again.".into(),
+    };
     if let Some(hint) = hint {
         message.push('\n');
         message.push_str(&clean(hint));

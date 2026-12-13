@@ -36,6 +36,18 @@ fn errors_never_echo_account_json_or_email() {
 }
 
 #[test]
+fn an_unreachable_service_is_named_as_a_connection_problem() {
+    assert_eq!(
+        safe_error("Error: request failed (no response received)\n"),
+        "Could not reach Higgsfield: request failed (no response received). Check your internet connection, then check again."
+    );
+    assert_eq!(
+        safe_error("Error: Not authenticated.\n"),
+        "Error: Not authenticated."
+    );
+}
+
+#[test]
 fn limits_refuse_excess_daily_spend_changed_price_and_invalid_values() {
     let limits = Limits {
         per_job: 40.0,

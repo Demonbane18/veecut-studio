@@ -265,8 +265,10 @@ words, word timing and emphasis. **Keep all matching** does this for every eligi
 **Rebuild captions** replaces the rest of the first caption track, including manual edits.
 **Cancel** leaves everything alone. Undo restores the previous pages.
 
-`veecut captions --rebuild -p SLUG` replaces every page on the first track without a review.
-Use `veecut undo -p SLUG` to restore the previous pages.
+`veecut captions --rebuild -p SLUG` rebuilds the first caption track without a review and
+says how many pages were added, removed, retimed or reworded. Add `--keep-matching` to keep
+the current words wherever a page still starts and ends at the same time, like **Keep all
+matching**. Use `veecut undo -p SLUG` to restore the previous pages.
 
 CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. The name
 alone (`-p my-edit` for `my-edit-2026-12-11`) works when only one project carries it. Omit the

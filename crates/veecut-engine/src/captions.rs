@@ -464,6 +464,126 @@ pub fn replacement_ops(project: &Project, mut items: Vec<Item>) -> Result<Vec<Op
     })
 }
 
+// A ripple moves both edges of a page; subtracting the new start can change the last few
+// bits of an otherwise identical relative word time.
+const TIME_EPS: f64 = 1e-7;
+
+/// The pages on the first captions track (none without one), in track order.
+pub fn current(project: &Project) -> &[Item] {
+    project
+        .track_of_kind(TrackKind::Captions)
+        .map_or(&[], |i| &project.tracks[i].items)
+}
+
+/// How a rebuilt page compares with the current page that starts at the same time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageChange {
+    Same,
+    Added,
+    Removed,
+    /// Starts with a current page and ends at another time.
+    Retimed,
+    /// Same start and end, other words: "Wording", "Word timing" or "Emphasis".
+    Words(&'static str),
+}
+
+impl PageChange {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Same => "",
+            Self::Added => "Added",
+            Self::Removed => "Removed",
+            Self::Retimed => "Retimed",
+            Self::Words(reason) => reason,
+        }
+    }
+}
+
+/// A current page (an index into `current`) beside a rebuilt one (an index into the `build`
+/// result). One side is missing for an added or removed page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageRow {
+    pub current: Option<usize>,
+    pub proposed: Option<usize>,
+    pub change: PageChange,
+}
+
+fn word_change(a: &ItemBody, b: &ItemBody) -> PageChange {
+    let (ItemBody::Caption(a), ItemBody::Caption(b)) = (a, b) else {
+        return if a == b {
+            PageChange::Same
+        } else {
+            PageChange::Words("Wording")
+        };
+    };
+    if a.words.len() != b.words.len() {
+        return PageChange::Words("Wording");
+    }
+    let mut change = PageChange::Same;
+    for (left, right) in a.words.iter().zip(&b.words) {
+        if left.text != right.text {
+            return PageChange::Words("Wording");
+        }
+        if (left.start - right.start).abs() > TIME_EPS || (left.end - right.end).abs() > TIME_EPS {
+            change = PageChange::Words("Word timing");
+        } else if change == PageChange::Same && left.emphasis != right.emphasis {
+            change = PageChange::Words("Emphasis");
+        }
+    }
+    change
+}
+
+/// Lines up rebuilt `pages` (in timeline order) with the `current` ones by start time, not
+/// position, so a replay inserted early does not make every later page look replaced. The
+/// current pages may be in any order after manual moves.
+pub fn compare(current: &[Item], pages: &[Item]) -> Vec<PageRow> {
+    let mut order: Vec<_> = (0..current.len()).collect();
+    order.sort_by(|&a, &b| current[a].start.total_cmp(&current[b].start));
+    let mut left = order.into_iter().peekable();
+    let mut rows = Vec::with_capacity(current.len().max(pages.len()));
+    let removed = |i| PageRow {
+        current: Some(i),
+        proposed: None,
+        change: PageChange::Removed,
+    };
+    for (i, page) in pages.iter().enumerate() {
+        while let Some(j) = left.next_if(|&j| current[j].start < page.start - TIME_EPS) {
+            rows.push(removed(j));
+        }
+        let old = left.next_if(|&j| current[j].start <= page.start + TIME_EPS);
+        let change = match old {
+            None => PageChange::Added,
+            Some(j) if (current[j].end() - page.end()).abs() > TIME_EPS => PageChange::Retimed,
+            Some(j) => word_change(&current[j].body, &page.body),
+        };
+        rows.push(PageRow {
+            current: old,
+            proposed: Some(i),
+            change,
+        });
+    }
+    rows.extend(left.map(removed));
+    rows
+}
+
+/// Gives the rebuilt page of each `Words` row the current page's words, word timing and
+/// emphasis, and returns how many pages kept their words. The rebuilt ID stays: a replay may
+/// own the old one now.
+pub fn keep_words(
+    current: &[Item],
+    pages: &mut [Item],
+    rows: impl IntoIterator<Item = PageRow>,
+) -> usize {
+    let mut kept = 0;
+    for row in rows {
+        if let (Some(i), Some(j), PageChange::Words(_)) = (row.current, row.proposed, row.change) {
+            pages[j].body.clone_from(&current[i].body);
+            kept += 1;
+        }
+    }
+    kept
+}
+
 /// Caption pages of the first captions track: (start, end, text).
 fn cues(project: &Project) -> Vec<(f64, f64, String)> {
     let Some(ti) = project.track_of_kind(TrackKind::Captions) else {
@@ -546,6 +666,59 @@ mod tests {
             has_audio: true,
         });
         p
+    }
+
+    #[test]
+    fn compare_lines_pages_up_by_time_and_names_what_changed() {
+        let words = |text: &str, start: f64, emphasis: bool| {
+            ItemBody::Caption(Caption {
+                words: vec![Word {
+                    text: text.into(),
+                    start,
+                    end: 0.4,
+                    emphasis,
+                }],
+            })
+        };
+        let page = |at: f64, body: ItemBody| Item::new("cue", at, 1.0, body);
+        let hello = || words("hello", 0.1, false);
+        // Manual moves leave the current pages out of order; a replay adds pages in between.
+        let current = [page(6.0, hello()), page(0.0, hello()), page(3.0, hello())];
+        let rebuilt = [0.0, 2.0, 4.0, 6.0 + 1e-12].map(|at| page(at, hello()));
+        let rows = compare(&current, &rebuilt);
+        assert_eq!(
+            rows.iter().map(|r| r.change).collect::<Vec<_>>(),
+            [
+                PageChange::Same,
+                PageChange::Added,
+                PageChange::Removed,
+                PageChange::Added,
+                PageChange::Same
+            ]
+        );
+        assert_eq!((rows[4].current, rows[4].proposed), (Some(0), Some(3)));
+
+        let first = &current[1..2];
+        let change = |body: ItemBody| compare(first, &[page(0.0, body)])[0].change;
+        // Ripple rounding is not an edit; a millisecond is.
+        assert_eq!(
+            change(words("hello", 0.1 + 3.6e-15, false)),
+            PageChange::Same
+        );
+        assert_eq!(change(words("hello", 0.101, false)).label(), "Word timing");
+        assert_eq!(change(words("hello", 0.1, true)).label(), "Emphasis");
+        assert_eq!(change(words("Hello", 0.1, false)).label(), "Wording");
+        let mut longer = first[0].clone();
+        longer.duration += 0.1;
+        assert_eq!(compare(first, &[longer])[0].change, PageChange::Retimed);
+
+        let mut pages = [page(0.0, words("Hello", 0.1, false)), page(2.0, hello())];
+        pages[0].id = "cap-9".into();
+        let rows = compare(first, &pages);
+        assert_eq!(keep_words(first, &mut pages, rows), 1);
+        assert_eq!((pages[0].id.as_str(), &pages[0].body), ("cap-9", &hello()));
+        let rows = compare(first, &pages);
+        assert_eq!(keep_words(first, &mut pages, rows), 0);
     }
 
     fn transcript(words: &[(&str, f64, f64)]) -> Transcript {

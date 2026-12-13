@@ -308,6 +308,10 @@ pub struct CaptionsArgs {
     /// Rebuild captions from the transcript.
     #[arg(long)]
     pub rebuild: bool,
+    /// With --rebuild: pages whose start and end match a rebuilt page keep their current
+    /// words, word timing and emphasis.
+    #[arg(long)]
+    pub keep_matching: bool,
     /// word_pop, highlight, pills, subtitle or off.
     #[arg(long)]
     pub mode: Option<String>,
@@ -1981,6 +1985,9 @@ impl Ctx {
     }
 
     pub fn captions(&self, args: CaptionsArgs) -> Result<Out> {
+        if args.keep_matching && !args.rebuild {
+            bail!("--keep-matching only works with --rebuild");
+        }
         let dir = self.ws.resolve_project(args.project.project.as_deref())?;
         self.ws.edit_project(&dir, |p| {
             let before = p.captions.mode;
@@ -1997,15 +2004,70 @@ impl Ctx {
                 .iter()
                 .any(|t| t.kind == TrackKind::Captions && !t.items.is_empty());
             let mut text = format!("Captions: {:?}", p.captions.mode);
+            let mut rebuilt = Value::Null;
             if args.rebuild
                 || (!has_pages && before == CaptionMode::Off && p.captions.mode != CaptionMode::Off)
             {
                 let t = Transcript::load(&dir.join("transcript.json"))
                     .context("no transcript to build captions from")?;
-                let n = captions::apply(p, &t)?;
+                if p.asset(&t.asset).is_none() {
+                    bail!(
+                        "transcript.json belongs to asset {:?}, which this project does not use; the captions are unchanged",
+                        t.asset
+                    );
+                }
+                let mut pages = captions::build(p, &t);
+                let current = captions::current(p);
+                if pages.is_empty() && !current.is_empty() {
+                    bail!("no transcribed words play in this edit; the captions are unchanged");
+                }
+                let rows = captions::compare(current, &pages);
+                let count = |want: fn(captions::PageChange) -> bool| {
+                    rows.iter().filter(|r| want(r.change)).count()
+                };
+                let changed = [
+                    (count(|c| c == captions::PageChange::Added), "added"),
+                    (count(|c| c == captions::PageChange::Removed), "removed"),
+                    (count(|c| c == captions::PageChange::Retimed), "retimed"),
+                ];
+                let reworded = count(|c| matches!(c, captions::PageChange::Words(_)));
+                let kept = if args.keep_matching {
+                    captions::keep_words(current, &mut pages, rows)
+                } else {
+                    0
+                };
+                let n = pages.len();
+                let batch = captions::replacement_ops(p, pages)?;
+                ops::apply_all(p, &batch)?;
                 let _ = write!(text, ", rebuilt {n} pages");
+                let parts: Vec<_> = changed
+                    .iter()
+                    .filter(|(n, _)| *n > 0)
+                    .map(|(n, label)| format!("{n} {label}"))
+                    .collect();
+                if !parts.is_empty() {
+                    let _ = write!(text, " ({})", parts.join(", "));
+                }
+                let plural = |n: usize| if n == 1 { "1 page".to_owned() } else { format!("{n} pages") };
+                if kept > 0 {
+                    let _ = write!(text, ". Kept the current words on {} at unchanged times", plural(kept));
+                } else if reworded > 0 {
+                    let _ = write!(
+                        text,
+                        ". Transcript words replaced different words on {} at unchanged times; `veecut undo` brings them back, and --keep-matching keeps them in a rebuild",
+                        plural(reworded)
+                    );
+                }
+                rebuilt = json!({
+                    "pages": n,
+                    "added": changed[0].0,
+                    "removed": changed[1].0,
+                    "retimed": changed[2].0,
+                    "different_words": reworded,
+                    "kept": kept,
+                });
             }
-            Ok(Out::new(text, json!({ "mode": p.captions.mode })))
+            Ok(Out::new(text, json!({ "mode": p.captions.mode, "rebuilt": rebuilt })))
         }).map_err(project_error)
     }
 
@@ -3729,6 +3791,98 @@ pub(crate) mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn caption_rebuilds_keep_corrections_on_request_and_never_erase_pages() {
+        let (_temp, ctx, dir) = speech_project();
+        let rebuild = |keep_matching| {
+            ctx.captions(CaptionsArgs {
+                rebuild: true,
+                keep_matching,
+                ..Default::default()
+            })
+        };
+        rebuild(false).unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let srt = || captions::to_srt(&Project::load(&file).unwrap());
+        let clip = Project::load(&file).unwrap().main().items[0].id.clone();
+        ctx.ws
+            .edit_project(&dir, |p| {
+                let track = p.track_of_kind(TrackKind::Captions).unwrap();
+                ops::apply_all(
+                    p,
+                    &[
+                        Op::Set {
+                            path: format!("/tracks/{track}/items/0/words/0/text"),
+                            value: json!("Howdy,"),
+                        },
+                        Op::Duplicate { item: clip.clone() },
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        // The corrected page keeps its words; the replay is captioned from the transcript.
+        let kept = rebuild(true).unwrap();
+        let counts = |out: &Out| {
+            let r = &out.json["rebuilt"];
+            [&r["added"], &r["different_words"], &r["kept"]].map(|n| n.as_u64().unwrap())
+        };
+        assert_eq!(counts(&kept), [4, 1, 1], "{}", kept.text);
+        assert!(
+            kept.text
+                .contains("(4 added). Kept the current words on 1 page at unchanged times"),
+            "{}",
+            kept.text
+        );
+        assert_eq!(
+            (
+                srt().matches("Howdy,").count(),
+                srt().matches("Hello,").count()
+            ),
+            (1, 1)
+        );
+
+        ctx.undo(ProjectArg::default(), false).unwrap();
+        assert_eq!(srt().matches("Howdy,").count(), 1);
+        let replaced = rebuild(false).unwrap();
+        assert_eq!(counts(&replaced), [4, 1, 0]);
+        assert!(
+            replaced
+                .text
+                .contains("replaced different words on 1 page at unchanged times"),
+            "{}",
+            replaced.text
+        );
+        assert_eq!(
+            (
+                srt().matches("Howdy,").count(),
+                srt().matches("Hello,").count()
+            ),
+            (0, 2)
+        );
+
+        let before = std::fs::read(&file).unwrap();
+        let error = |out: Result<Out>| format!("{:#}", out.err().expect("expected an error"));
+        assert!(
+            error(ctx.captions(CaptionsArgs {
+                keep_matching: true,
+                ..Default::default()
+            }))
+            .contains("--rebuild")
+        );
+        let path = dir.join("transcript.json");
+        let mut t = Transcript::load(&path).unwrap();
+        t.asset = "other".into();
+        t.save(&path).unwrap();
+        assert!(error(rebuild(true)).contains("\"other\""));
+        t.asset = "speech".into();
+        t.words.clear();
+        t.save(&path).unwrap();
+        assert!(error(rebuild(false)).contains("no transcribed words"));
+        assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 
     #[test]

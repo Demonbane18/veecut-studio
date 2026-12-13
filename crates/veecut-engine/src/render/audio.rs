@@ -1093,7 +1093,24 @@ mod preview_tests {
         place(&mut project, "sfx", "v3", "voice", 9.5, 4.0, 4.0);
         place(&mut project, "music", "bed", "bed", 0.0, 0.0, 15.0);
         let full = left(&project, dir.path(), None);
-        for (start, plays, end) in [(1.0, 3.0, 10.0), (0.0, 3.0, 10.0), (4.5, 6.5, 12.0)] {
+        for round in 0..3 {
+            let again = left(&project, dir.path(), None);
+            let worst = (0..full.len().min(again.len()))
+                .map(|i| (full[i] - again[i]).abs())
+                .fold(0f32, f32::max);
+            let first =
+                (0..full.len().min(again.len())).find(|&i| (full[i] - again[i]).abs() > 1e-4);
+            report.push(format!(
+                "whole mix again #{round}: max diff {worst:.5}, first at {:?} s",
+                first.map(|i| i as f64 / 48_000.0)
+            ));
+        }
+        for (start, plays, end) in [
+            (1.0, 3.0, 10.0),
+            (1.0, 3.0, 10.0),
+            (0.0, 3.0, 10.0),
+            (4.5, 6.5, 12.0),
+        ] {
             let part = left(&project, dir.path(), Some((start, end)));
             let at = |t: f64| (t * 48_000.0).round() as usize;
             let worst = |a: f64, b: f64| {

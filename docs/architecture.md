@@ -1387,10 +1387,15 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   next 15 s, mixed from 2 s earlier so its limiter, ducking and cleanup have settled. Sound
   joins from the bridge (about 0.25 s on an M5 MacBook, against 4.3 s for a 9-minute edit and
   18 s for a 30-minute one before), the next bridge is queued 8 s before the sound runs out,
-  and the whole mix continues on the same player at the sample where the queued sound ends.
-  Bridges match the whole mix bit for bit where they play, so the handovers do not click. If
-  the queue runs dry, the next sound joins at the clock again with the fade-in. "Preparing
-  sound…" shows only while no sound plays. Preview keeps the project's mixing, fades and ducking, limits sample peaks to
+  and the whole mix continues on the same player at the frame where the queued sound ends.
+  Without ducking, bridges match the whole mix bit for bit. With ducking, ffmpeg's side-chain
+  compressor can differ by up to about 0.07 from one run to the next under load, in a whole mix
+  too (the per-clip mixer before lanes did the same). So each stretch holds back its last 20 ms
+  and the next one crossfades over them, frame by frame (`Blend`). A held moment that nothing
+  follows in time plays as it is. Stretches are cut to whole frames, never with rodio's
+  `take_duration`, whose truncated nanosecond count can stop mid-frame and swap the channels of
+  what follows. If the queue runs dry, the next sound joins at the clock again with the
+  fade-in. "Preparing sound…" shows only while no sound plays. Preview keeps the project's mixing, fades and ducking, limits sample peaks to
   -6 dBFS without boosting quiet sound, and skips export's measured loudness passes. Export
   audio is unchanged. `PreviewMix::command` takes the output path after Studio checks the
   cache. The key hashes the mix arguments and each audible source's size and modification time.

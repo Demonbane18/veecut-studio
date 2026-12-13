@@ -38,11 +38,22 @@ pub(super) fn matches_canvas(canvas: &Canvas, [width, height]: [usize; 2]) -> bo
 
 struct Wav {
     samples: hound::WavIntoSamples<BufReader<File>, i16>,
+    /// Samples left to play, always whole stereo frames.
+    left: u64,
     duration: Duration,
 }
 
+/// The frame at `seconds`. Rounding the same timeline time always gives the same frame, so
+/// stretches cut at one time meet without a gap or an overlap.
+fn frame(seconds: f64) -> u32 {
+    (seconds.max(0.0) * 48_000.0).round() as u32
+}
+
 impl Wav {
-    fn open(path: &Path, from: f64) -> Result<Self> {
+    /// From `from` to `until` seconds into the file, in whole frames. rodio's `take_duration`
+    /// counts in truncated nanoseconds and can stop mid-frame, which would swap the channels of
+    /// everything queued after it.
+    fn open(path: &Path, from: f64, until: f64) -> Result<Self> {
         let mut reader = hound::WavReader::open(path).context("opening the preview audio cache")?;
         let spec = reader.spec();
         ensure!(
@@ -50,11 +61,13 @@ impl Wav {
             "preview audio must be 48 kHz stereo 16-bit WAV"
         );
         let total = reader.duration();
-        let start = ((from.max(0.0) * 48_000.0) as u32).min(total);
+        let start = frame(from).min(total);
+        let stop = frame(until).clamp(start, total);
         reader.seek(start)?;
         Ok(Self {
             samples: reader.into_samples(),
-            duration: Duration::from_secs_f64(f64::from(total - start) / 48_000.0),
+            left: u64::from(stop - start) * 2,
+            duration: Duration::from_secs_f64(f64::from(stop - start) / 48_000.0),
         })
     }
 }
@@ -62,10 +75,47 @@ impl Wav {
 impl Iterator for Wav {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
         self.samples
             .next()
             .and_then(Result::ok)
             .map(|sample| f32::from(sample) / 32768.0)
+    }
+}
+
+/// Two equally long stretches, the first fading out as the second fades in, frame by frame.
+struct Blend {
+    out: Wav,
+    into: Wav,
+    frames: u64,
+    sample: u64,
+}
+
+impl Iterator for Blend {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        let (a, b) = (self.out.next()?, self.into.next()?);
+        let w = ((self.sample / 2) as f32 + 0.5) / self.frames.max(1) as f32;
+        self.sample += 1;
+        Some(a * (1.0 - w) + b * w)
+    }
+}
+
+impl Source for Blend {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        2.try_into().expect("stereo is nonzero")
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        48_000.try_into().expect("sample rate is nonzero")
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.out.total_duration()
     }
 }
 
@@ -279,9 +329,65 @@ impl PreviewAudio {
 const BRIDGE: f64 = 15.0;
 const BRIDGE_AHEAD: f64 = 8.0;
 const BRIDGE_WARMUP: f64 = 2.0;
+/// Seconds over which one stretch of sound crossfades into the next. Separately mixed audio is
+/// close to the whole mix where they meet, not always equal: with ducking, ffmpeg's side-chain
+/// compressor can differ a little from run to run, so a hard cut there could click.
+const HANDOVER: f64 = 0.02;
 
-/// A short range mix that plays while the whole edit's mix is still being made. Its sound
-/// matches the whole mix's where it plays, so either can follow the other without a click.
+/// A WAV of preview sound and the timeline time its first sample plays at.
+#[derive(Clone)]
+struct Stretch {
+    path: PathBuf,
+    origin: f64,
+}
+
+impl Stretch {
+    /// From `from` to `until` on the timeline.
+    fn open(&self, from: f64, until: f64) -> Result<Wav> {
+        Wav::open(&self.path, from - self.origin, until - self.origin)
+    }
+}
+
+/// Queues `stretch` from `from` to `until` on `joined`, crossfading over the moment `held`
+/// back from the stretch before. With `hold`, its own last moment is kept back and returned
+/// for whatever follows.
+fn queue(
+    joined: &Player,
+    held: Option<&Stretch>,
+    stretch: &Stretch,
+    from: f64,
+    until: f64,
+    hold: bool,
+    fade_in: bool,
+) -> Result<Option<Stretch>> {
+    if let Some(held) = held {
+        let start = from - HANDOVER;
+        let (out, into) = (held.open(start, from)?, stretch.open(start, from)?);
+        joined.append(Blend {
+            frames: out.left.min(into.left) / 2,
+            out,
+            into,
+            sample: 0,
+        });
+    }
+    let kept = if hold { HANDOVER } else { 0.0 };
+    let body = stretch.open(from, until - kept)?;
+    if fade_in {
+        joined.append(body.fade_in(Duration::from_millis(20)));
+    } else {
+        joined.append(body);
+    }
+    Ok(hold.then(|| stretch.clone()))
+}
+
+/// Plays the moment held back before `until` when nothing came to crossfade with.
+fn release(joined: &Player, held: &Stretch, until: f64) -> Result<()> {
+    joined.append(held.open(until - HANDOVER, until)?);
+    Ok(())
+}
+
+/// A short range mix that plays while the whole edit's mix is still being made. Mixed from a
+/// little earlier, its sound is close to the whole mix's where it plays; handovers crossfade.
 struct Bridge {
     job: AudioMix,
     /// Where its file begins on the timeline, warm-up included.
@@ -530,8 +636,10 @@ fn render_request(
         state.mix = Some(job);
     }
     let mut sound_started = false;
-    // Sound is queued on the joined player up to this timeline time.
+    // Sound is queued on the joined player up to this timeline time, apart from `held`: the
+    // last moment of a bridge, kept back so whatever follows crossfades over it.
     let mut queued_until = request.at;
+    let mut held: Option<Stretch> = None;
     let mut join_sound = || -> Result<Option<f64>> {
         if sound_started && queued_until >= end - 1e-6 {
             return Ok(None);
@@ -544,6 +652,17 @@ fn render_request(
         }
         let clock = request.at + player.get_pos().as_secs_f64();
         let dry = state.player.as_ref().is_none_or(|joined| joined.empty());
+        if dry {
+            held = None;
+        }
+        // Nothing arrived to crossfade with: play the held moment before the sound runs out.
+        if let Some(stretch) = held.as_ref()
+            && clock > queued_until - HANDOVER - 0.2
+            && let Some(joined) = &state.player
+        {
+            release(joined, stretch, queued_until)?;
+            held = None;
+        }
         // Continue right after the queued sound; after a gap, join at the clock.
         let from = if dry { clock } else { queued_until };
         let mix_ready = match state.mix.as_mut() {
@@ -556,12 +675,18 @@ fn render_request(
             match state.mix.take().filter(|mix| mix.wav.is_none()) {
                 // An audition's range mix starts at the requested time.
                 Some(mix) => {
-                    let source = Wav::open(&mix.directory.join("mix.wav"), from - request.at)?;
+                    let stretch = Stretch {
+                        path: mix.directory.join("mix.wav"),
+                        origin: request.at,
+                    };
                     played.push(mix);
-                    Some((source, end))
+                    Some((stretch, end))
                 }
                 None => Some((
-                    Wav::open(wav.as_deref().context("preview mix did not finish")?, from)?,
+                    Stretch {
+                        path: wav.clone().context("preview mix did not finish")?,
+                        origin: 0.0,
+                    },
                     end,
                 )),
             }
@@ -572,9 +697,11 @@ fn render_request(
             {
                 let bridge = state.bridge.take().expect("bridge checked above");
                 if bridge.end > from + 1e-3 {
-                    let source =
-                        Wav::open(&bridge.job.directory.join("mix.wav"), from - bridge.start)?;
-                    next = Some((source, bridge.end));
+                    let stretch = Stretch {
+                        path: bridge.job.directory.join("mix.wav"),
+                        origin: bridge.start,
+                    };
+                    next = Some((stretch, bridge.end));
                 }
                 played.push(bridge.job);
             }
@@ -589,28 +716,32 @@ fn render_request(
             }
             next
         };
-        let Some((source, until)) = next else {
+        let Some((stretch, until)) = next else {
             return Ok(None);
         };
-        let take = Duration::from_secs_f64((until - from).max(0.0));
+        // Anything short of the end may be followed by another stretch.
+        let hold = until < end - 1e-6;
+        let crossfade = held.is_some();
         if dry {
             let joined = Arc::new(Player::connect_new(device.mixer()));
             if crate::app::flow::muted() {
                 joined.set_volume(0.0);
             }
-            joined.append(
-                source
-                    .take_duration(take)
-                    .fade_in(Duration::from_millis(20)),
-            );
+            held = queue(&joined, None, &stretch, from, until, hold, true)?;
             state.player = Some(joined);
         } else if let Some(joined) = &state.player {
-            joined.append(source.take_duration(take));
+            held = queue(joined, held.as_ref(), &stretch, from, until, hold, false)?;
         }
         if std::env::var_os("VEECUT_TIMINGS").is_some() {
             eprintln!(
                 "sound: {from:.3}-{until:.3} s queued at {clock:.3} s{}",
-                if dry { " (joined)" } else { "" }
+                if dry {
+                    " (joined)"
+                } else if crossfade {
+                    " (crossfade)"
+                } else {
+                    ""
+                }
             );
         }
         queued_until = until;
@@ -695,6 +826,59 @@ mod tests {
         }
         assert!(samples.take(100).all(|sample| sample == 0.0));
         assert!(audio.player.is_none());
+    }
+
+    #[test]
+    fn a_handover_crossfades_without_a_jump_and_keeps_every_sample_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        // The same tone, the second copy three samples late, as separately mixed audio can be.
+        let tone = |name: &str, late: f64| {
+            let path = dir.path().join(name);
+            let spec = hound::WavSpec {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+            for n in 0..96_000 {
+                let t = (n as f64 - late) / 48_000.0;
+                let v = (0.5 * (std::f64::consts::TAU * 440.0 * t).sin() * 32767.0) as i16;
+                wav.write_sample(v).unwrap();
+                wav.write_sample(v).unwrap();
+            }
+            wav.finalize().unwrap();
+            Stretch { path, origin: 0.0 }
+        };
+        let (a, b) = (tone("a.wav", 0.0), tone("b.wav", 3.0));
+        let left = |stretch: &Stretch, at: usize| -> f32 {
+            let at = at as f64 / 48_000.0;
+            stretch.open(at, at + 1.0).unwrap().next().unwrap()
+        };
+        let (player, samples) = Player::new();
+        let held = queue(&player, None, &a, 0.0, 1.0, true, false).unwrap();
+        assert!(held.is_some());
+        queue(&player, held.as_ref(), &b, 1.0, 2.0, false, false).unwrap();
+        let out: Vec<f32> = samples.step_by(2).take(96_000).collect();
+        // Before the handover it is the first stretch, after it the second, sample for sample.
+        for at in [10_000, 46_000, 50_000, 90_000] {
+            let want = if at < 47_040 {
+                left(&a, at)
+            } else {
+                left(&b, at)
+            };
+            assert!(
+                (out[at] - want).abs() < 1e-6,
+                "sample {at}: {} vs {want}",
+                out[at]
+            );
+        }
+        // Across it no step is bigger than the tone's own: a cut would jump about three times that.
+        let slope = 0.5 * std::f32::consts::TAU * 440.0 / 48_000.0;
+        let jump = (46_000..49_000)
+            .map(|i| (out[i + 1] - out[i]).abs())
+            .fold(0f32, f32::max);
+        assert!(jump < slope * 1.2, "jump {jump}, tone slope {slope}");
     }
 
     /// Run with VEECUT_PLAY_PROJECT=/path/to/project.json and VEECUT_TIMINGS=1;

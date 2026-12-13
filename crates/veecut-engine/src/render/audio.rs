@@ -1014,6 +1014,106 @@ mod preview_tests {
     }
 
     #[test]
+    fn ci_probe_ffmpeg_seek_and_bridge() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let version = String::from_utf8_lossy(
+            &std::process::Command::new(media::ffmpeg().unwrap())
+                .arg("-version")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+        let mut report = vec![version];
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new("probe", VideoKind::Vlog, Canvas::vertical());
+        let voice = "0.25*sin(2*PI*220*t)*(0.5+0.5*sin(2*PI*3*t))+0.02*(random(0)-0.5)";
+        sound(
+            &mut project,
+            dir.path(),
+            "voice",
+            voice,
+            10.0,
+            AssetRole::Voice,
+        );
+        // Seek accuracy on WAV: decode from 1.0 s and compare with the whole decode.
+        let decode = |ss: Option<f64>| -> Vec<f32> {
+            let out = dir.path().join("dec.wav");
+            let mut cmd = media::ffmpeg_command().unwrap();
+            cmd.arg("-y");
+            if let Some(ss) = ss {
+                cmd.args(["-ss", &format!("{ss:.6}"), "-t", "1.000000"]);
+            }
+            cmd.arg("-i")
+                .arg(dir.path().join("voice.wav"))
+                .args(["-f", "wav", "-c:a", "pcm_f32le"])
+                .arg(&out);
+            media::run(&mut cmd).unwrap();
+            hound::WavReader::open(&out)
+                .unwrap()
+                .samples::<f32>()
+                .map(Result::unwrap)
+                .collect()
+        };
+        let whole = decode(None);
+        for ss in [1.0, 2.5, 4.0] {
+            let part = decode(Some(ss));
+            let at = (ss * 48_000.0) as usize;
+            let best = (-64i64..=64)
+                .min_by(|a, b| {
+                    let err = |lag: i64| {
+                        (0..4800)
+                            .map(|i| {
+                                let j = (at as i64 + i as i64 + lag) as usize;
+                                (part[i] - whole[j]).abs()
+                            })
+                            .fold(0f32, f32::max)
+                    };
+                    err(*a).total_cmp(&err(*b))
+                })
+                .unwrap();
+            report.push(format!("seek {ss}: best lag {best} samples"));
+        }
+        project.audio.voice_cleanup = true;
+        sound(
+            &mut project,
+            dir.path(),
+            "bed",
+            "0.2*sin(2*PI*440*t)",
+            20.0,
+            AssetRole::Music,
+        );
+        place(&mut project, "sfx", "v1", "voice", 0.0, 0.0, 4.0);
+        place(&mut project, "sfx", "v2", "voice", 5.0, 2.0, 4.0);
+        place(&mut project, "sfx", "v3", "voice", 9.5, 4.0, 4.0);
+        place(&mut project, "music", "bed", "bed", 0.0, 0.0, 15.0);
+        let full = left(&project, dir.path(), None);
+        for (start, plays, end) in [(1.0, 3.0, 10.0), (0.0, 3.0, 10.0), (4.5, 6.5, 12.0)] {
+            let part = left(&project, dir.path(), Some((start, end)));
+            let at = |t: f64| (t * 48_000.0).round() as usize;
+            let worst = |a: f64, b: f64| {
+                (at(a)..at(b))
+                    .map(|i| (part[i - at(start)] - full[i]).abs())
+                    .fold(0f32, f32::max)
+            };
+            report.push(format!(
+                "range {start}-{end}: {plays}-{:.1} {:.5}, then each second {:?}",
+                plays + 0.1,
+                worst(plays, plays + 0.1),
+                (plays as usize..end as usize)
+                    .map(|s| format!("{:.4}", worst(s as f64, s as f64 + 1.0)))
+                    .collect::<Vec<_>>()
+            ));
+        }
+        panic!("CI PROBE\n{}", report.join("\n"));
+    }
+
+    #[test]
     fn a_range_mixed_from_two_seconds_earlier_matches_the_whole_mix() {
         if media::ffmpeg().is_err() {
             return;

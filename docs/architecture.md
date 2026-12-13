@@ -533,7 +533,9 @@ prompt, job ID, date and "Made with Higgsfield under your plan". Source titles a
 AI-generated. These sources are not flagged by the rights gate. Surfaces import through the
 shared asset reader and validated ops; generation itself does not edit or save a project.
 CLI errors expose only the first error line and hint, with private details removed, never raw
-account output. CLI unlimited plans still spend credits on generated media.
+account output. An error line that means the request never left the computer (no response,
+DNS, refused or reset connections) becomes "Could not reach Higgsfield: … Check your internet
+connection, then check again." CLI unlimited plans still spend credits on generated media.
 
 `pictures_for_lines` quotes one default-model image for each ordered timed line. Its prompt
 joins the style, the topic (the recipe's opening line or the track name, as "A scene about
@@ -1205,7 +1207,9 @@ answers tagged by search generation. The query, an All/Videos/Pictures selector 
 one row; provider checkboxes sit under a closed "Sources" header (or "Sources · Pexels not
 connected", with how to add the key inside) so the results stay in view. A
 provider that fails says "Openverse did not answer. Other sources are shown." when other results
-are on screen; the raw error is under Details. Add and Add at playhead fetch on a background thread and merge
+are on screen; the raw error is under Details. When every asked source fails, the empty result
+says "No source answered. Check your internet connection" instead of suggesting other words.
+Add and Add at playhead fetch on a background thread and merge
 only `assets`, `sources` and `tracks` through the undo path, refusing if those changed meanwhile.
 Sources tab: rights table, Approve and Flag through `set` ops on `/sources/<asset>/...`, credits with
 Copy. Final-quality export lists `blocking_sources` with Approve buttons and calls `check_final`.

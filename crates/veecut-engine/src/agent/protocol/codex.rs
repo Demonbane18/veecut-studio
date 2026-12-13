@@ -35,6 +35,11 @@ impl State {
         emit: &mut dyn FnMut(Output),
     ) {
         let Some(mut json) = stdout_json(stream, &line) else {
+            // `codex exec` announces this whenever its standard input is not a terminal, even
+            // with the prompt on the command line. It tells the reader nothing.
+            if line.trim() == "Reading additional input from stdin..." {
+                return;
+            }
             return emit(Output::Log(line));
         };
         let reported = self.record(&mut common.usage, &json);
@@ -367,6 +372,13 @@ mod tests {
         Decoder::new(Protocol::Codex)
             .decode(Stream::Stderr, records[3].into(), &mut |o| stderr.push(o));
         assert!(matches!(stderr.as_slice(), [Output::Log(_)]));
+        let mut notice = Vec::new();
+        Decoder::new(Protocol::Codex).decode(
+            Stream::Stderr,
+            "Reading additional input from stdin...".into(),
+            &mut |o| notice.push(o),
+        );
+        assert!(notice.is_empty());
     }
 
     #[test]

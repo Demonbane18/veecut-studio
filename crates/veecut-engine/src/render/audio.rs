@@ -4,7 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::media::{self, ffmpeg};
 use crate::project::{AssetKind, AssetRole, Clip, Item, Project, TrackKind};
@@ -34,11 +34,7 @@ pub fn mix_audio(
     if normalize {
         let tmp = tempfile::NamedTempFile::new().context("creating a temp wav for loudness")?;
         run_mix(&clips, tmp.path(), dur, project)?;
-        let measured = measure(
-            tmp.path(),
-            project.audio.target_lufs,
-            project.audio.true_peak_db,
-        )?;
+        let measured = measure(tmp.path())?;
         apply_loudnorm(
             tmp.path(),
             out_wav,
@@ -443,26 +439,25 @@ struct Measured {
     tp: f64,
     lra: f64,
     thresh: f64,
-    offset: f64,
 }
 
 impl Measured {
-    /// False when there was too little sound to measure: under 0.4 s (one gating block)
-    /// loudnorm reports -inf and then refuses that number as input.
+    /// False when there was too little sound to measure: nothing above the -70 LUFS gate, or
+    /// under 0.4 s (one gating block). loudnorm refuses such numbers as input.
     fn measured(&self) -> bool {
-        [self.i, self.tp, self.lra, self.thresh, self.offset]
+        [self.i, self.tp, self.lra, self.thresh]
             .iter()
             .all(|v| v.is_finite())
     }
 }
 
-fn measure(path: &Path, target: f32, tp: f32) -> Result<Measured> {
+/// A WAV's loudness as ffmpeg's `ebur128` measures it: the readings of a loudnorm analysis
+/// pass to 0.1, about six times faster, since that pass also runs its whole limiter.
+fn measure(path: &Path) -> Result<Measured> {
     let mut cmd = Command::new(ffmpeg()?);
-    cmd.args(["-hide_banner", "-nostdin", "-i"]).arg(path);
-    cmd.arg("-af").arg(format!(
-        "loudnorm=I={target}:TP={tp}:LRA=11:print_format=json"
-    ));
-    cmd.args(["-f", "null", "-"]);
+    cmd.args(["-hide_banner", "-nostdin", "-f", "wav", "-i"])
+        .arg(path);
+    cmd.args(["-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"]);
     let out = cmd
         .output()
         .with_context(|| format!("measuring loudness of {}", path.display()))?;
@@ -474,56 +469,49 @@ fn measure(path: &Path, target: f32, tp: f32) -> Result<Measured> {
             tail(&err)
         );
     }
-    parse_measured(&err)
+    Ok(parse_measured(&err))
 }
 
-fn parse_measured(err: &str) -> Result<Measured> {
-    let start = err
-        .find('{')
-        .ok_or_else(|| anyhow!("loudnorm did not print measurements"))?;
-    let end = err
-        .rfind('}')
-        .ok_or_else(|| anyhow!("loudnorm measurements were cut off"))?;
-    let json: serde_json::Value = serde_json::from_str(&err[start..=end])
-        .context("loudnorm measurements were not valid JSON")?;
-    let num = |k: &str| -> Result<f64> {
-        json.get(k)
-            .and_then(|v| {
-                v.as_str()
-                    .and_then(|s| s.parse().ok())
-                    .or_else(|| v.as_f64())
-            })
-            .ok_or_else(|| anyhow!("loudnorm did not report {k}"))
+/// `ebur128`'s summary. With nothing above its gate it reads -70 LUFS, and silence peaks at
+/// -inf; both count as unmeasured.
+fn parse_measured(err: &str) -> Measured {
+    let value = |section, prefix| {
+        crate::qa::section_value(err, section, prefix).map_or(f64::NEG_INFINITY, f64::from)
     };
-    Ok(Measured {
-        i: num("input_i")?,
-        tp: num("input_tp")?,
-        lra: num("input_lra")?,
-        thresh: num("input_thresh")?,
-        offset: num("target_offset").unwrap_or(0.0),
-    })
+    let i = value("Integrated loudness:", "I:");
+    Measured {
+        i: if i > -70.0 { i } else { f64::NEG_INFINITY },
+        tp: value("True peak:", "Peak:"),
+        lra: value("Loudness range:", "LRA:"),
+        thresh: value("Integrated loudness:", "Threshold:"),
+    }
 }
 
 fn apply_loudnorm(src: &Path, dst: &Path, m: &Measured, target: f32, tp: f32) -> Result<()> {
     // AAC reconstructs transients above the PCM peak. Leave 1 dB under the ceiling, and
     // compress when a straight gain cannot hit both loudness and that safer peak.
     let safe_tp = tp - 1.0;
-    let linear = linear_fits(m.i, m.tp, target, safe_tp);
-    let loud_tp = if linear { tp } else { safe_tp }.clamp(-9.0, -0.1);
     // Unmeasured: leave the level as it is and keep the true-peak limit.
-    let filter = if m.measured() {
+    let filter = if !m.measured() {
+        limiter_chain(safe_tp)
+    } else if linear_fits(m.i, m.tp, target, safe_tp) {
+        // loudnorm's linear mode is exactly this gain (checked sample for sample), without
+        // the work loudnorm does around it.
         format!(
-            "loudnorm=I={target}:TP={loud_tp}:LRA=11:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}:linear={},{}",
+            "volume={:.4}dB,{}",
+            target as f64 - m.i,
+            limiter_chain(safe_tp)
+        )
+    } else {
+        format!(
+            "loudnorm=I={target}:TP={}:LRA=11:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:linear=false,{}",
+            safe_tp.clamp(-9.0, -0.1),
             m.i,
             m.tp,
             m.lra,
             m.thresh,
-            m.offset,
-            if linear { "true" } else { "false" },
             limiter_chain(safe_tp)
         )
-    } else {
-        limiter_chain(safe_tp)
     };
     let mut cmd = media::ffmpeg_command()?;
     cmd.args(["-y", "-i"]).arg(src);
@@ -560,7 +548,7 @@ fn makeup_db(measured_i: f64, measured_tp: f64, target_i: f32, ceiling: f32) -> 
 }
 
 fn makeup_shortfall(wav: &Path, target: f32, ceiling: f32) -> Result<()> {
-    let m = measure_wav(wav, target, ceiling)?;
+    let m = measure(wav)?;
     if !m.measured() {
         // Too little sound to measure (see `Measured::measured`): the level stays as it is.
         return Ok(());
@@ -588,27 +576,6 @@ fn makeup_shortfall(wav: &Path, target: f32, ceiling: f32) -> Result<()> {
     Ok(())
 }
 
-fn measure_wav(path: &Path, target: f32, tp: f32) -> Result<Measured> {
-    let mut cmd = Command::new(ffmpeg()?);
-    cmd.args(["-hide_banner", "-nostdin", "-f", "wav", "-i"])
-        .arg(path);
-    cmd.arg("-af").arg(format!(
-        "loudnorm=I={target}:TP={tp}:LRA=11:print_format=json"
-    ));
-    cmd.args(["-f", "null", "-"]);
-    let out = cmd
-        .output()
-        .with_context(|| format!("measuring loudness of {}", path.display()))?;
-    let err = String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() {
-        bail!(
-            "measuring loudness of {} failed: {}",
-            path.display(),
-            tail(&err)
-        );
-    }
-    parse_measured(&err)
-}
 fn linear_fits(measured_i: f64, measured_tp: f64, target_i: f32, safe_tp: f32) -> bool {
     let predicted = measured_tp + (target_i as f64 - measured_i);
     predicted <= safe_tp as f64 + 0.05
@@ -758,7 +725,26 @@ fn tail(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{linear_fits, makeup_db};
+    use super::{linear_fits, makeup_db, parse_measured};
+
+    #[test]
+    fn ebur128_readings_feed_loudnorm_and_silence_stays_unmeasured() {
+        let summary = |i: &str, thresh: &str, lra: &str, peak: &str| {
+            format!(
+                "[Parsed_ebur128_0 @ 0x7a9b018900] Summary:\n\n  Integrated loudness:\n    I:         {i} LUFS\n    Threshold: {thresh} LUFS\n\n  Loudness range:\n    LRA:         {lra} LU\n    Threshold: -35.6 LUFS\n    LRA low:   -17.5 LUFS\n    LRA high:  -13.9 LUFS\n\n  True peak:\n    Peak:       {peak} dBFS\n[out#0/null @ 0x7a9b018180] video:0KiB audio:16875KiB\n"
+            )
+        };
+        let speech = parse_measured(&summary("-14.2", "-24.6", "3.6", "-1.9"));
+        assert!(speech.measured());
+        assert_eq!(
+            (speech.i, speech.thresh, speech.lra),
+            (-14.2f32 as f64, -24.6f32 as f64, 3.6f32 as f64)
+        );
+        assert_eq!(speech.tp, -1.9f32 as f64);
+        // What ffmpeg prints for three seconds of digital silence.
+        let silence = parse_measured(&summary("-70.0", "  0.0", "0.0", "-inf"));
+        assert!(!silence.measured());
+    }
 
     #[test]
     fn linear_gain_fits_only_when_the_peak_stays_under_the_ceiling() {

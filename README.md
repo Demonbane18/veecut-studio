@@ -86,7 +86,7 @@ cargo install --path crates/veecut --locked
 
 To build without local transcription (no CMake or C++ compiler needed), use `cargo install --path crates/veecut --locked --no-default-features --features studio`. Transcription then needs a free Groq key.
 
-To see where render time goes, set `VEECUT_TIMINGS=1`. `veecut render` then prints one line per export stage (audio, video, post) to stderr, and the video line splits out the time spent decoding, compositing and writing to the encoder. `cargo test -p veecut-engine --no-default-features --release -j 4 -- --ignored compose_bench --nocapture` composes 60 frames of a generated still at 1080p and 2160p with one feature on at a time. It prints milliseconds per frame and a hash of the frames, so a speed change that moves a pixel shows up as a new hash.
+To see where render time goes, set `VEECUT_TIMINGS=1`. `veecut render` then prints one line per export stage (audio, video, post) to stderr, and the video line splits out the time spent waiting for decoders, compositing and waiting for the encoder. `cargo test -p veecut-engine --no-default-features --release -j 4 -- --ignored compose_bench --nocapture` composes 60 frames of a generated still at 1080p and 2160p with one feature on at a time. It prints milliseconds per frame and a hash of the frames, so a speed change that moves a pixel shows up as a new hash.
 
 Crop and zoom resizing uses parallel workers without changing the filter. The [render architecture](docs/architecture.md#render) records a repeatable 20-second synthetic benchmark, before/after timings, memory use and pixel-identity checks.
 

@@ -1258,7 +1258,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   music). The chosen file is probed off the UI thread. A file missing the stream that kind
   needs is refused beside the button, before it is pressed; a sound-only file offers Use as
   narration when another kind can take that audio. After a drop, the status line names the
-  chosen file and says to press Auto-edit. Choosing a style never changes the kind. The first-run
+  chosen file and says to press Auto-edit. Choosing a recording by any route (drop, picker,
+  sample or Your files) scrolls Auto-edit, its hint and Edit by hand into view at once, one time
+  per file, so a small window never hides the next step. Choosing a style never changes the kind. The first-run
   skills button is Manage skills.
 - **Auto-edit.** Shows a progress bar from the latest `NN%` line, the last six lines, elapsed
   time, and Cancel. Cancel sets the `generate::Stop` that `edit_until` reads; the chosen file stays so Auto-edit can

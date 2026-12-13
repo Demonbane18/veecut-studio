@@ -212,7 +212,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "captions",
-                description: "Change caption mode or rebuild caption pages from transcript.json. Saves an undo step.",
+                description: "Change caption mode or rebuild caption pages from transcript.json. With rebuild, keep_matching keeps the current words on pages whose start and end still match, so hand corrections survive. Reports added, removed, retimed and reworded pages. Saves an undo step.",
                 schema: input_schema::<CaptionsArgs>(),
             },
             Tool {

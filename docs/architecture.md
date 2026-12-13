@@ -410,6 +410,14 @@ pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item>;
 pub fn replacement_ops(project: &Project, items: Vec<Item>) -> Result<Vec<Op>>;
 /// Replaces the items on the first captions track with `build`.
 pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize>;
+/// The pages on the first captions track.
+pub fn current(project: &Project) -> &[Item];
+/// Lines rebuilt pages up with the current ones by start time. A row is Same, Added, Removed,
+/// Retimed (other end) or Words (same edges: "Wording", "Word timing" or "Emphasis").
+/// Ripple rounding below 1e-7 s is not a change. Studio's review, CLI and MCP share it.
+pub fn compare(current: &[Item], pages: &[Item]) -> Vec<PageRow>;
+/// Copies the current words onto the rebuilt page of each Words row; the rebuilt ID stays.
+pub fn keep_words(current: &[Item], pages: &mut [Item], rows: impl IntoIterator<Item = PageRow>) -> usize;
 pub fn to_srt(project: &Project) -> String;
 pub fn to_vtt(project: &Project) -> String;
 ```
@@ -1857,7 +1865,11 @@ veecut frame [--at T] [--width W] [--out FILE]    composited PNG plus caption pl
 veecut frames [--every S] [--out FILE]            contact sheet; default interval max(length/12, 0.5) seconds
                                       check PNGs default to project .cache; inbox/outbox destinations are refused,
                                       including symlink aliases, before rendering
-veecut captions [--rebuild] [--mode word_pop|highlight|pills|subtitle|off]   (the parser also takes reveal)
+veecut captions [--rebuild [--keep-matching]] [--mode word_pop|highlight|pills|subtitle|off]   (the parser also takes reveal)
+                                      --keep-matching keeps the words of pages whose start and end match; a
+                                      rebuild refuses another recording's transcript and never replaces pages
+                                      with none. JSON `rebuilt` counts pages, added, removed, retimed,
+                                      different_words and kept
 veecut note "NOTE" [--at T] [--rule]             pin a note; --rule also saves it to my-rules.md
 veecut rules [add "RULE" --words "USER WORDS"]   list or add lasting rules
 veecut style [show|set KEY VALUE]
@@ -1943,7 +1955,7 @@ entry from `project_slugs` as the `project` of later calls. `status` separates `
 QA or approval. Earlier unlabelled ranges cannot be distinguished from full drafts by name.
 `project` accepts the same selectors as CLI `-p`; `frame` and `frames`
 also return the PNG as an image. `transcript_search` takes `phrase`; `cut_phrase` adds
-optional 1-based `occurrence`.
+optional 1-based `occurrence`. `captions` takes `mode`, `rebuild` and `keep_matching`.
 `edit` takes optional `motion` (`hold`, `push` or `glide`) for `explainer` only,
 matching CLI `--motion`; omission keeps original recipe motion.
 `veecut edit --kind documentary [--find]` builds the documentary edit; `--find` (MCP `edit` `find`)

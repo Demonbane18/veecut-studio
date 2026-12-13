@@ -1,7 +1,10 @@
 //! Compare the first caption track with the transcript before replacing any words.
 use super::*;
 use crate::timeline::fine_clock;
-use veecut_engine::{captions, transcript::Transcript};
+use veecut_engine::{
+    captions::{self, PageChange, PageRow},
+    transcript::Transcript,
+};
 
 pub(super) struct Review {
     revision: u64,
@@ -18,104 +21,19 @@ struct Proposal {
 }
 
 struct Row {
-    current: Option<usize>,
-    proposed: Option<usize>,
-    change: Change,
+    page: PageRow,
+    /// Only on a `PageChange::Words` row: keep the current words at this occurrence.
+    keep: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Change {
-    Same,
-    Added,
-    Removed,
-    Retimed,
-    Words { keep: bool, reason: &'static str },
-}
-
-impl Change {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Same => "",
-            Self::Added => "Added",
-            Self::Removed => "Removed",
-            Self::Retimed => "Retimed",
-            Self::Words {
-                keep: false,
-                reason,
-            } => reason,
-            Self::Words { keep: true, .. } => "Not applied",
+impl Row {
+    fn label(&self) -> &'static str {
+        if self.keep {
+            "Not applied"
+        } else {
+            self.page.change.label()
         }
     }
-}
-
-// A ripple shifts both edges; subtracting the new start can change the last
-// few bits of an otherwise identical relative word time.
-const TIME_EPS: f64 = 1e-7;
-
-fn compare_words(a: &ItemBody, b: &ItemBody) -> Change {
-    let (ItemBody::Caption(a), ItemBody::Caption(b)) = (a, b) else {
-        unreachable!("only caption items are valid on the captions track")
-    };
-    let mut reason = None;
-    if a.words.len() != b.words.len() {
-        reason = Some("Wording");
-    } else {
-        for (left, right) in a.words.iter().zip(&b.words) {
-            if left.text != right.text {
-                reason = Some("Wording");
-                break;
-            }
-            if (left.start - right.start).abs() > TIME_EPS
-                || (left.end - right.end).abs() > TIME_EPS
-            {
-                reason = Some("Word timing");
-            } else if reason.is_none() && left.emphasis != right.emphasis {
-                reason = Some("Emphasis");
-            }
-        }
-    }
-    reason.map_or(Change::Same, |reason| Change::Words {
-        keep: false,
-        reason,
-    })
-}
-
-// Align by cue time, not ordinal: inserting a replay must not make every later
-// caption look like a replacement. Manual caption moves can reorder the old pages.
-fn align(old: &[Item], pages: &[Item]) -> Vec<Row> {
-    let mut order: Vec<_> = (0..old.len()).collect();
-    order.sort_by(|&a, &b| old[a].start.total_cmp(&old[b].start));
-    let mut left = order.into_iter().peekable();
-    let mut rows = Vec::with_capacity(old.len().max(pages.len()));
-    let removed = |i| Row {
-        current: Some(i),
-        proposed: None,
-        change: Change::Removed,
-    };
-    for (i, page) in pages.iter().enumerate() {
-        while let Some(j) = left.next_if(|&j| old[j].start < page.start - TIME_EPS) {
-            rows.push(removed(j));
-        }
-        let current = left.next_if(|&j| old[j].start <= page.start + TIME_EPS);
-        let change = match current {
-            None => Change::Added,
-            Some(j) if (old[j].end() - page.end()).abs() > TIME_EPS => Change::Retimed,
-            Some(j) => compare_words(&old[j].body, &page.body),
-        };
-        rows.push(Row {
-            current,
-            proposed: Some(i),
-            change,
-        });
-    }
-    rows.extend(left.map(removed));
-    rows
-}
-
-fn current(project: &Project) -> &[Item] {
-    project
-        .track_of_kind(TrackKind::Captions)
-        .map_or(&[], |i| &project.tracks[i].items)
 }
 
 impl Proposal {
@@ -135,11 +53,17 @@ impl Proposal {
             !pages.is_empty(),
             "No transcribed words play in this edit. Your captions are unchanged."
         );
-        let rows = align(current(project), &pages);
-        let changes = rows.iter().filter(|r| r.change != Change::Same).count();
+        let rows: Vec<_> = captions::compare(captions::current(project), &pages)
+            .into_iter()
+            .map(|page| Row { page, keep: false })
+            .collect();
+        let changes = rows
+            .iter()
+            .filter(|r| r.page.change != PageChange::Same)
+            .count();
         let matching = rows
             .iter()
-            .filter(|r| matches!(r.change, Change::Words { .. }))
+            .filter(|r| matches!(r.page.change, PageChange::Words(_)))
             .count();
         Ok(Self {
             transcript,
@@ -153,8 +77,8 @@ impl Proposal {
 
     fn keep_matching(&mut self, keep: bool) {
         for row in &mut self.rows {
-            if let Change::Words { keep: value, .. } = &mut row.change {
-                *value = keep;
+            if matches!(row.page.change, PageChange::Words(_)) {
+                row.keep = keep;
             }
         }
         self.kept = if keep { self.matching } else { 0 };
@@ -172,23 +96,16 @@ impl Proposal {
         if self.kept == self.changes {
             return Ok(Vec::new());
         }
-        if self.kept > 0 {
-            let old = current(&doc.project);
-            for row in self.rows {
-                if let (Some(i), Some(j), Change::Words { keep: true, .. }) =
-                    (row.current, row.proposed, row.change)
-                {
-                    // Preserve this occurrence's wording, timing and emphasis, not the
-                    // old ID: a replay may now occupy that ID in the rebuilt track.
-                    self.pages[j].body.clone_from(&old[i].body);
-                }
-            }
-        }
+        captions::keep_words(
+            captions::current(&doc.project),
+            &mut self.pages,
+            self.rows.iter().filter(|r| r.keep).map(|r| r.page),
+        );
         captions::replacement_ops(&doc.project, self.pages)
     }
 
     fn show(&mut self, ui: &mut egui::Ui, project: &Project, first_pass: bool) {
-        let old = current(project);
+        let old = captions::current(project);
         if old.is_empty() {
             ui.label("Create captions from the spoken words kept in this edit.");
         } else {
@@ -238,7 +155,7 @@ impl Proposal {
             let row = self
                 .rows
                 .iter()
-                .position(|r| r.change != Change::Same)
+                .position(|r| r.page.change != PageChange::Same)
                 .unwrap_or_default()
                 .saturating_sub(1);
             scroll = scroll.vertical_scroll_offset(row as f32 * stride);
@@ -247,8 +164,8 @@ impl Proposal {
             for row in &mut self.rows[range] {
                 ui.columns(2, |cols| {
                     let pair = [
-                        row.current.map(|i| &old[i]),
-                        row.proposed.map(|i| &self.pages[i]),
+                        row.page.current.map(|i| &old[i]),
+                        row.page.proposed.map(|i| &self.pages[i]),
                     ];
                     for (side, (col, page)) in cols.iter_mut().zip(pair).enumerate() {
                         let Some(page) = page else { continue };
@@ -258,38 +175,33 @@ impl Proposal {
                         let clock =
                             format!("{} – {}", fine_clock(page.start), fine_clock(page.end()));
                         col.horizontal(|ui| {
-                            if side == 0
-                                && let Change::Words { keep, .. } = &mut row.change
-                            {
+                            if side == 0 && matches!(row.page.change, PageChange::Words(_)) {
                                 if ui
-                                    .checkbox(keep, "Keep")
+                                    .checkbox(&mut row.keep, "Keep")
                                     .on_hover_text(
                                         "Keep this page’s current words, word timing and emphasis.",
                                     )
                                     .changed()
                                 {
-                                    if *keep {
+                                    if row.keep {
                                         self.kept += 1;
                                     } else {
                                         self.kept -= 1;
                                     }
                                 }
                                 ui.small(clock);
-                            } else if row.change == Change::Same {
+                            } else if row.page.change == PageChange::Same {
                                 ui.small(clock);
                             } else {
-                                let color = match row.change {
-                                    Change::Removed => theme::WARN,
-                                    Change::Words { keep: true, .. } => theme::TEXT_MUTED,
+                                let color = match row.page.change {
+                                    PageChange::Removed => theme::WARN,
+                                    _ if row.keep => theme::TEXT_MUTED,
                                     _ => theme::ACCENT,
                                 };
                                 ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} · {clock}",
-                                        row.change.label()
-                                    ))
-                                    .small()
-                                    .color(color),
+                                    egui::RichText::new(format!("{} · {clock}", row.label()))
+                                        .small()
+                                        .color(color),
                                 );
                             }
                         });
@@ -410,7 +322,7 @@ impl Studio {
                     {
                         // The same caption ID can now describe entirely different words.
                         if !self.selection.is_empty() {
-                            for page in current(&doc.project) {
+                            for page in captions::current(&doc.project) {
                                 self.selection.remove(&page.id);
                             }
                         }
@@ -427,52 +339,6 @@ impl Studio {
 mod tests {
     use super::*;
     use veecut_engine::transcript::TranscriptWord;
-
-    #[test]
-    fn ripple_rounding_does_not_hide_real_timing_or_emphasis_edits() {
-        let caption = |start, emphasis| {
-            ItemBody::Caption(Caption {
-                words: vec![Word {
-                    text: "hello".into(),
-                    start,
-                    end: 0.4,
-                    emphasis,
-                }],
-            })
-        };
-        let current = caption(0.1, false);
-        assert_eq!(
-            compare_words(&current, &caption(0.1 + 3.6e-15, false)),
-            Change::Same
-        );
-        assert_eq!(
-            compare_words(&current, &caption(0.101, false)).label(),
-            "Word timing"
-        );
-        assert_eq!(
-            compare_words(&current, &caption(0.1, true)).label(),
-            "Emphasis"
-        );
-    }
-
-    #[test]
-    fn inserted_and_removed_pages_do_not_misalign_later_words() {
-        let page = |at| Item::new("cue", at, 1.0, ItemBody::Caption(Caption { words: vec![] }));
-        let old = [page(6.0), page(0.0), page(3.0)];
-        let new = [page(0.0), page(2.0), page(4.0), page(6.0 + 1e-12)];
-        let rows = align(&old, &new);
-        assert_eq!(
-            rows.iter().map(|r| r.change).collect::<Vec<_>>(),
-            [
-                Change::Same,
-                Change::Added,
-                Change::Removed,
-                Change::Added,
-                Change::Same
-            ]
-        );
-        assert_eq!((rows[4].current, rows[4].proposed), (Some(0), Some(3)));
-    }
 
     #[test]
     fn caption_review_protects_hand_edits_from_empty_and_stale_replacements() {
@@ -572,9 +438,5 @@ mod tests {
         let srt = captions::to_srt(&doc.project);
         assert_eq!(srt.matches("Recorded").count(), 1);
         assert_eq!(srt.matches("Source").count(), 1);
-        let old = current(&doc.project);
-        let mut retimed = old[0].clone();
-        retimed.duration += 0.1;
-        assert_eq!(align(old, &[retimed])[0].change, Change::Retimed);
     }
 }

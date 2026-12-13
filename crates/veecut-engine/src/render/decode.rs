@@ -375,8 +375,18 @@ impl DecoderPool {
         let (fx, fy) = self.slots[idx]
             .map
             .pixel(focus, req.dec_w as f64, req.dec_h as f64);
-        let (x, y, w, h) =
+        let (mut x, mut y, mut w, mut h) =
             math::zoom_window(req.dec_w as f64, req.dec_h as f64, scale as f64, fx, fy);
+        // A picture decoded at its own size has even sides, so its proportions can miss the
+        // layer's by a fraction of a pixel. Trim that off evenly so the picture is not stretched.
+        let aspect = dest_w as f64 / dest_h.max(1) as f64;
+        if w > h * aspect * (1.0 + 1e-6) {
+            x += (w - h * aspect) / 2.0;
+            w = h * aspect;
+        } else if h > w / aspect * (1.0 + 1e-6) {
+            y += (h - w / aspect) / 2.0;
+            h = w / aspect;
+        }
         let slot = &self.slots[idx];
         let alpha = slot.alpha || !slot.has_frame;
         if let Some(bounds) = bounds {
@@ -528,7 +538,16 @@ impl DecoderPool {
             .map_err(|e| anyhow!("decoded frame is the wrong size: {e}"))?;
         let mut dst = Image::from_slice_u8(dest_w, dest_h, dest, PixelType::U8x4)
             .map_err(|e| anyhow!("clip buffer is the wrong size: {e}"))?;
-        let opts = resize_opts.use_alpha(slot.alpha).crop(x, y, w, h);
+        // A picture decoded at its own size (see `math::decode_size`) is enlarged with a
+        // bicubic filter, as ffmpeg's framing did; shrinking stays bilinear.
+        let filter = if w + 0.5 < dest_w as f64 || h + 0.5 < dest_h as f64 {
+            FilterType::CatmullRom
+        } else {
+            FilterType::Bilinear
+        };
+        let opts = (resize_opts.resize_alg(ResizeAlg::Convolution(filter)))
+            .use_alpha(slot.alpha)
+            .crop(x, y, w, h);
         resizer
             .resize(&src, &mut dst, &opts)
             .map_err(|e| anyhow!("scaling a clip frame failed: {e}"))?;
@@ -717,7 +736,7 @@ pub fn canvas_rect(
     r: Rect,
 ) -> Rect {
     let (scale, view) = math::view_at(clip, local, duration);
-    let (dec_w, dec_h) = math::decode_size(clip, canvas.0, canvas.1);
+    let (dec_w, dec_h) = math::decode_size(clip, src, canvas.0, canvas.1);
     let (map, _) = video_map(
         clip.fit,
         src.0,

@@ -1,6 +1,6 @@
 //! Zoom, crop, transition, loudness-chain and look math. No ffmpeg here.
 
-use crate::project::{Clip, Ease, Item, Key, Look, LookPreset, Point, Zoom};
+use crate::project::{Clip, Ease, Fit, Item, Key, Look, LookPreset, Point, Zoom};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
@@ -178,13 +178,22 @@ pub(crate) fn max_decode_scale(clip: &Clip) -> f32 {
     (kb * z).clamp(1.0, 4.0)
 }
 
-/// Size the decoder frames `clip` at for a `dest_w` x `dest_h` output: large enough that a
-/// punch-in is a crop, not an upscale.
-pub(crate) fn decode_size(clip: &Clip, dest_w: u32, dest_h: u32) -> (u32, u32) {
+/// The size ffmpeg frames a clip at: the layer times the clip's largest zoom, so a punch-in is a
+/// crop of it. For a cover fit it is no larger than the window of the source it shows: a smaller
+/// picture is enlarged while composing instead, since ffmpeg's bicubic enlargement and the bigger
+/// frames through the pipe cost about eight times the work (a 720p clip filling 1080x1920).
+pub(crate) fn decode_size(clip: &Clip, src: (u32, u32), dest_w: u32, dest_h: u32) -> (u32, u32) {
     let scale = max_decode_scale(clip);
+    let (w, h) = (dest_w as f64 * scale as f64, dest_h as f64 * scale as f64);
+    let shrink = if clip.fit == Fit::Cover && src.0 > 0 && src.1 > 0 {
+        let crop = cover_crop(src.0 as f64, src.1 as f64, w, h, 0.5, 0.5);
+        (crop.w / w).min(1.0)
+    } else {
+        1.0
+    };
     (
-        round_even((dest_w as f32 * scale).round() as u32),
-        round_even((dest_h as f32 * scale).round() as u32),
+        round_even((w * shrink).round() as u32),
+        round_even((h * shrink).round() as u32),
     )
 }
 

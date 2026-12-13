@@ -525,7 +525,7 @@ fn clip_req(
     let (src_w, src_h) = asset_size(asset, &path, pool)?;
     let local = (t - item.start).clamp(0.0, item.duration);
     let (scale, focus) = math::view_at(clip, local, item.duration);
-    let (dec_w, dec_h) = math::decode_size(clip, w, h);
+    let (dec_w, dec_h) = math::decode_size(clip, (src_w, src_h), w, h);
     let bg = f.project.canvas.background;
     let req = FrameReq {
         id: item.id.clone(),

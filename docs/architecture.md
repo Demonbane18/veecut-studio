@@ -250,6 +250,8 @@ pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f6
 // so a mix sums a few lanes instead of one silence-padded stream per clip (mixing time used to grow
 // with clips × length). Overlapping clips, such as crossfades, take another lane. The tail pads
 // only up to the edit's length, because an endless `apad` after amix over concat can spin in ffmpeg 9.
+// The voice and the ducked music reach the side-chain compressor in fixed 1,024-sample frames
+// (`asetnsamples`); fed whatever frames the threads delivered, ducked mixes differed run to run.
 /// Maps a normalized source rectangle through the compositor's crop, focus and zoom.
 pub fn canvas_rect(clip: &Clip, src: (u32, u32), canvas: (u32, u32), local: f64, duration: f64, rect: Rect) -> Rect;
 ```
@@ -1388,10 +1390,11 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   joins from the bridge (about 0.25 s on an M5 MacBook, against 4.3 s for a 9-minute edit and
   18 s for a 30-minute one before), the next bridge is queued 8 s before the sound runs out,
   and the whole mix continues on the same player at the frame where the queued sound ends.
-  Without ducking, bridges match the whole mix bit for bit. With ducking, ffmpeg's side-chain
-  compressor can differ by up to about 0.07 from one run to the next under load, in a whole mix
-  too (the per-clip mixer before lanes did the same). So each stretch holds back its last 20 ms
-  and the next one crossfades over them, frame by frame (`Blend`). A held moment that nothing
+  Bridges match the whole mix bit for bit, ducking included: ffmpeg's side-chain compressor
+  used to differ by up to about 0.07 from one run to the next under load (in a whole mix too,
+  and before lanes) until its inputs got fixed 1,024-sample frames. Each stretch still holds
+  back its last 20 ms and the next one crossfades over them, frame by frame (`Blend`), in case
+  another filter does not repeat exactly. A held moment that nothing
   follows in time plays as it is. Stretches are cut to whole frames, never with rodio's
   `take_duration`, whose truncated nanosecond count can stop mid-frame and swap the channels of
   what follows. If the queue runs dry, the next sound joins at the clock again with the

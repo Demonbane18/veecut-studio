@@ -300,10 +300,12 @@ fn graph(clips: &[Aud], dur: f64, cleanup: bool, duck_db: f32) -> String {
     let mut tails = Vec::new();
     if let (Some(d), Some(v)) = (&duck_l, &voice_l) {
         if duck_db > 0.1 {
-            parts.push(format!("{v}asplit=2[vout][sc]"));
+            // Fixed 1,024-sample frames into the side-chain compressor: fed whatever frames
+            // the threads delivered, it differed by up to 0.07 from one run to the next.
+            parts.push(format!("{v}asetnsamples=n=1024:p=0,asplit=2[vout][sc]"));
             let ratio = (duck_db as f64 / 2.0).clamp(1.5, 20.0);
             parts.push(format!(
-                "{d}[sc]sidechaincompress=threshold=0.02:ratio={ratio:.2}:attack=15:release=280:makeup=1[dout]"
+                "{d}asetnsamples=n=1024:p=0[dbed];[dbed][sc]sidechaincompress=threshold=0.02:ratio={ratio:.2}:attack=15:release=280:makeup=1[dout]"
             ));
             tails.push("[vout]".into());
             tails.push("[dout]".into());
@@ -1020,7 +1022,6 @@ mod preview_tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let mut project = Project::new("bridge", VideoKind::Vlog, Canvas::vertical());
-        project.audio.voice_cleanup = true;
         let voice = "0.25*sin(2*PI*220*t)*(0.5+0.5*sin(2*PI*3*t))+0.02*(random(0)-0.5)";
         sound(
             &mut project,
@@ -1038,21 +1039,31 @@ mod preview_tests {
             20.0,
             AssetRole::Music,
         );
-        // Speech with pauses and its cleanup, music under all of it. Not ducked: under load,
-        // ffmpeg's side-chain compressor can differ by a few hundredths from one run to the next,
-        // in a whole mix too (also before lanes). Studio's crossfaded handovers cover that.
+        // Speech with pauses, music ducked under all of it. Without fixed frames into the
+        // side-chain compressor this differed from run to run under load, worst without cleanup.
         place(&mut project, "sfx", "v1", "voice", 0.0, 0.0, 4.0);
         place(&mut project, "sfx", "v2", "voice", 5.0, 2.0, 4.0);
         place(&mut project, "sfx", "v3", "voice", 9.5, 4.0, 4.0);
         place(&mut project, "music", "bed", "bed", 0.0, 0.0, 15.0);
-        let whole = left(&project, dir.path(), None);
-        for (start, plays, end) in [(1.0, 3.0, 10.0), (6.5, 8.5, 15.0)] {
-            let part = left(&project, dir.path(), Some((start, end)));
-            let at = |t: f64| (t * 48_000.0).round() as usize;
-            let worst = (at(plays)..at(end))
-                .map(|i| (part[i - at(start)] - whole[i]).abs())
-                .fold(0f32, f32::max);
-            assert!(worst <= 2.0 / 32768.0, "{start}-{end}: off by {worst}");
+        let music = project.tracks.iter_mut().find(|t| t.id == "music").unwrap();
+        let ItemBody::Clip(bed) = &mut music.items[0].body else {
+            unreachable!()
+        };
+        bed.duck = true;
+        for cleanup in [true, false] {
+            project.audio.voice_cleanup = cleanup;
+            let whole = left(&project, dir.path(), None);
+            for (start, plays, end) in [(1.0, 3.0, 10.0), (6.5, 8.5, 15.0)] {
+                let part = left(&project, dir.path(), Some((start, end)));
+                let at = |t: f64| (t * 48_000.0).round() as usize;
+                let worst = (at(plays)..at(end))
+                    .map(|i| (part[i - at(start)] - whole[i]).abs())
+                    .fold(0f32, f32::max);
+                assert!(
+                    worst <= 2.0 / 32768.0,
+                    "cleanup {cleanup}, {start}-{end}: off by {worst}"
+                );
+            }
         }
     }
 

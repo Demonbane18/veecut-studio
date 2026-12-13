@@ -1,9 +1,10 @@
 //! One ffmpeg process per active video clip, plus images decoded once.
 
 use std::collections::HashMap;
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -120,10 +121,16 @@ impl FocusMap {
     }
 }
 
+/// Frames a playing or exporting decoder reads ahead, so ffmpeg decodes while a frame is
+/// composed and encoded instead of waiting for it.
+const READ_AHEAD: usize = 2;
+
 struct VideoDecoder {
     child: Child,
-    stdout: BufReader<ChildStdout>,
-    frame_bytes: usize,
+    /// Frames in order from the reader thread. An error (`UnexpectedEof` at the end) comes last.
+    frames: Receiver<std::io::Result<Vec<u8>>>,
+    /// Used buffers going back to the reader thread to be filled again.
+    spare: SyncSender<Vec<u8>>,
     stderr_thread: Option<JoinHandle<String>>,
 }
 
@@ -136,8 +143,15 @@ impl Drop for VideoDecoder {
 
 impl VideoDecoder {
     /// Decodes `req`'s picture from its source time on, framed by `filter`; with `hold`, the
-    /// frames up to that time instead (see `media::picture_args`).
-    fn spawn(req: &FrameReq, filter: &str, vp9_alpha: bool, hold: bool) -> Result<Self> {
+    /// frames up to that time instead (see `media::picture_args`). A thread reads up to `ahead`
+    /// frames (and the one it is reading) before they are asked for.
+    fn spawn(
+        req: &FrameReq,
+        filter: &str,
+        vp9_alpha: bool,
+        hold: bool,
+        ahead: usize,
+    ) -> Result<Self> {
         let mut cmd = media::ffmpeg_command()?;
         // No -noautorotate: phone rotation metadata is applied. +genpts keeps VFR timestamps usable.
         cmd.args(["-fflags", "+genpts"]);
@@ -184,21 +198,41 @@ impl VideoDecoder {
             }
             String::from_utf8_lossy(&buf).trim().to_string()
         });
+        let frame_bytes = req.dec_w as usize * req.dec_h as usize * 4;
+        let (sender, frames) = sync_channel(ahead);
+        let (spare, used) = sync_channel::<Vec<u8>>(ahead + 2);
+        // Ends after the last frame, or when the decoder is dropped and nothing receives.
+        std::thread::spawn(move || {
+            let mut stdout = stdout;
+            loop {
+                let mut buf = used.try_recv().unwrap_or_default();
+                buf.resize(frame_bytes, 0);
+                let frame = stdout.read_exact(&mut buf).map(|()| buf);
+                let last = frame.is_err();
+                if sender.send(frame).is_err() || last {
+                    break;
+                }
+            }
+        });
         Ok(VideoDecoder {
             child,
-            stdout: BufReader::new(stdout),
-            frame_bytes: req.dec_w as usize * req.dec_h as usize * 4,
+            frames,
+            spare,
             stderr_thread: Some(stderr_thread),
         })
     }
 
-    /// Reads the next frame into `buf`. False at the end of the stream.
+    /// Takes the next frame into `buf`. False at the end of the stream.
     fn read_into(&mut self, buf: &mut Vec<u8>) -> Result<bool> {
-        buf.resize(self.frame_bytes, 0);
-        match self.stdout.read_exact(buf) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-            Err(e) => {
+        match self.frames.recv() {
+            Ok(Ok(frame)) => {
+                let _ = self.spare.try_send(std::mem::replace(buf, frame));
+                Ok(true)
+            }
+            // The reader stops after the end, so asking again also finds the end.
+            Ok(Err(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+            Err(_) => Ok(false),
+            Ok(Err(e)) => {
                 let detail = self.stderr_tail();
                 bail!(
                     "reading a frame from ffmpeg failed: {e}{}",
@@ -367,6 +401,11 @@ impl DecoderPool {
         Ok(alpha)
     }
 
+    /// Playback and export read on; a scrub may jump anywhere next, so it reads only one ahead.
+    fn ahead(&self) -> usize {
+        if self.drop_unused { READ_AHEAD } else { 0 }
+    }
+
     pub fn end_frame(&mut self) {
         let g = self.generation;
         if self.drop_unused {
@@ -388,7 +427,7 @@ impl DecoderPool {
             let (pixels, map) = frame_image(req)?;
             (pixels, map, None)
         } else {
-            let (map, dec) = decoder(req, info, false)?;
+            let (map, dec) = decoder(req, info, false, self.ahead())?;
             (Vec::new(), map, Some(dec))
         };
         let step = req.speed / req.fps.max(1.0);
@@ -440,7 +479,7 @@ impl DecoderPool {
         }
         // Jump. Restart at the requested source time.
         let info = self.alpha_info(&req.path, req.fit);
-        let (map, dec) = decoder(req, info, false)?;
+        let (map, dec) = decoder(req, info, false, self.ahead())?;
         let slot = &mut self.slots[idx];
         slot.dec = Some(dec);
         slot.map = map;
@@ -548,9 +587,14 @@ fn check_alpha(slot: &mut Slot) {
 
 /// A decoder for `req` (see [`VideoDecoder::spawn`]) and the map from source points to its
 /// framed picture.
-fn decoder(req: &FrameReq, info: AlphaInfo, hold: bool) -> Result<(FocusMap, VideoDecoder)> {
+fn decoder(
+    req: &FrameReq,
+    info: AlphaInfo,
+    hold: bool,
+    ahead: usize,
+) -> Result<(FocusMap, VideoDecoder)> {
     let (map, filter) = video_framing(req, info.alpha);
-    let dec = VideoDecoder::spawn(req, &filter, info.libvpx, hold)?;
+    let dec = VideoDecoder::spawn(req, &filter, info.libvpx, hold, ahead)?;
     Ok((map, dec))
 }
 
@@ -564,7 +608,8 @@ fn first_frame(slot: &mut Slot, req: &FrameReq, info: AlphaInfo) -> Result<()> {
     }
     // ponytail: frames every frame since the keyframe before src_t (one GOP) on each start;
     // keep the held frame per file if long-GOP screen recordings scrub slowly past their end.
-    let (_, mut last) = decoder(req, info, true)?;
+    // Every frame up to the time is read, so reading ahead only helps.
+    let (_, mut last) = decoder(req, info, true, READ_AHEAD)?;
     while last.read_into(&mut slot.spare)? {
         std::mem::swap(&mut slot.pixels, &mut slot.spare);
         slot.has_frame = true;

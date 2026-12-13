@@ -151,7 +151,7 @@ pub fn export(
     )?;
     let mut stream = FrameStream::new(project, project_dir, start, width, height)?;
     let mut last_tick = Instant::now();
-    let (mut composing, mut writing) = (Duration::ZERO, Duration::ZERO);
+    let (mut composing, mut waiting) = (Duration::ZERO, Duration::ZERO);
     for i in 0..frames {
         let frame_start = Instant::now();
         let Some(item) = stream.next() else {
@@ -167,11 +167,11 @@ pub fn export(
         };
         let composed = Instant::now();
         composing += composed - frame_start;
-        if let Err(e) = enc.write_frame(pixmap.data()) {
+        if let Err(e) = enc.write_frame(pixmap) {
             let detail = enc.fail(frames_out).unwrap_or_default();
-            bail!("encoder stopped at frame {i}: {e}{detail}");
+            bail!("encoder stopped near frame {i}: {e}{detail}");
         }
-        writing += composed.elapsed();
+        waiting += composed.elapsed();
         if last_tick.elapsed() >= Duration::from_millis(500) || i + 1 == frames {
             last_tick = Instant::now();
             // A sound mix that failed stops the export now, not after the last frame.
@@ -213,11 +213,11 @@ pub fn export(
             audio_time.as_secs_f64()
         );
         eprintln!(
-            "timings video: {:.2} s, {frames} frames; decode {:.2} s, compose {:.2} s, encoder write {:.2} s",
+            "timings video: {:.2} s, {frames} frames; waiting for decoders {:.2} s, compose {:.2} s, waiting for the encoder {:.2} s",
             (video_done - started).as_secs_f64(),
             decode.as_secs_f64(),
             composing.saturating_sub(decode).as_secs_f64(),
-            writing.as_secs_f64()
+            waiting.as_secs_f64()
         );
         eprintln!("timings post: {:.2} s", video_done.elapsed().as_secs_f64());
     }
@@ -490,34 +490,57 @@ fn publish(tmp: tempfile::TempPath, out: &Path, replace_existing: bool) -> Resul
     })
 }
 
+/// Frames waiting for ffmpeg while the next one is composed.
+const ENCODE_AHEAD: usize = 2;
+
 struct Encoder {
     child: Child,
-    stdin: Option<std::process::ChildStdin>,
+    /// Frames for the writer thread, which feeds them to ffmpeg in order. Dropping it lets the
+    /// writer finish the queue and close ffmpeg's input.
+    frames: Option<std::sync::mpsc::SyncSender<tiny_skia::Pixmap>>,
+    writer: Option<JoinHandle<std::io::Result<()>>>,
     stderr: Option<JoinHandle<String>>,
 }
 
 impl Encoder {
-    fn write_frame(&mut self, data: &[u8]) -> std::io::Result<()> {
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or_else(|| std::io::Error::other("encoder stdin is closed"))?;
-        stdin.write_all(data)
+    /// Queues a frame; waits only while [`ENCODE_AHEAD`] frames are already queued.
+    fn write_frame(&mut self, frame: tiny_skia::Pixmap) -> std::io::Result<()> {
+        let sent = (self.frames.as_ref()).is_some_and(|frames| frames.send(frame).is_ok());
+        if sent {
+            return Ok(());
+        }
+        // The writer stopped: its error says why.
+        Err((self.written().err())
+            .unwrap_or_else(|| std::io::Error::other("encoder input is closed")))
+    }
+
+    /// Closes the queue and waits for the writer to hand ffmpeg everything in it.
+    fn written(&mut self) -> std::io::Result<()> {
+        self.frames.take();
+        match self.writer.take().map(JoinHandle::join) {
+            Some(Ok(result)) => result,
+            Some(Err(_)) => Err(std::io::Error::other(
+                "the encoder writer stopped unexpectedly",
+            )),
+            None => Ok(()),
+        }
     }
 
     fn finish(&mut self) -> Result<()> {
-        self.stdin.take();
+        let written = self.written();
         let status = self.child.wait().context("waiting for the encoder")?;
         let detail = self.stderr_tail();
         if !status.success() {
             bail!("ffmpeg encoder failed{}", detail_suffix(&detail));
         }
-        Ok(())
+        written.context("writing frames to the encoder")
     }
 
     fn fail(&mut self, out: &Path) -> Result<String> {
-        self.stdin.take();
+        self.frames.take();
         let _ = self.child.kill();
+        // With ffmpeg gone, a write in progress fails at once.
+        let _ = self.writer.take().map(JoinHandle::join);
         let _ = self.child.wait();
         let detail = self.stderr_tail();
         let _ = std::fs::remove_file(out);
@@ -534,7 +557,7 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        self.stdin.take();
+        self.frames.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -647,9 +670,18 @@ fn spawn_encoder(
         }
         String::from_utf8_lossy(&buf).trim().to_string()
     });
+    let (frames, queued) = std::sync::mpsc::sync_channel::<tiny_skia::Pixmap>(ENCODE_AHEAD);
+    let writer = std::thread::spawn(move || {
+        let mut stdin = stdin;
+        for frame in queued {
+            stdin.write_all(frame.data())?;
+        }
+        Ok(())
+    });
     Ok(Encoder {
         child,
-        stdin: Some(stdin),
+        frames: Some(frames),
+        writer: Some(writer),
         stderr: Some(stderr),
     })
 }

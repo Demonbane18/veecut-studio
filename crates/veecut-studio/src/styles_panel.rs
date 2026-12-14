@@ -1580,7 +1580,7 @@ impl Services {
         let response = egui::Modal::new(egui::Id::unique("save_style_mix")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 64.0).clamp(260.0, 484.0));
             ui.label(egui::RichText::new("Save style mix").text_style(crate::theme::title()));
-            ui.label("Choose what to reuse on other edits. Everything else stays as it is.");
+            ui.label("Choose which parts to reuse. Find them in Saved mixes for this workspace.");
             let name = ui.add(
                 egui::TextEdit::singleline(&mut dialog.name)
                     .hint_text("Name, for example evening-news")
@@ -2024,12 +2024,19 @@ mod tests {
             services.poll(&ctx, &ws);
             thread::yield_now();
         }
-        for root in ws.skill_dirs() {
-            let saved = look::load(&root.join("portable")).unwrap();
-            assert!(saved.parts_only);
-            assert_eq!(saved.sections(), ["look", "captions"]);
-        }
-        assert!(services.look_skills().any(|s| s.name == "portable"));
+        let saved = look::load(&ws.mixes().join("portable")).unwrap();
+        assert!(saved.parts_only);
+        assert_eq!(saved.sections(), ["look", "captions"]);
+        assert!(
+            ws.skill_dirs()
+                .iter()
+                .all(|root| !root.join("portable").exists())
+        );
+        assert!(
+            services
+                .look_skills()
+                .any(|s| s.name == "portable" && s.dir == ws.mixes().join("portable"))
+        );
     }
 
     #[test]

@@ -50,10 +50,13 @@ impl MixCapture {
                 unavailable.insert(part, "No audible style clips remain for this part.".into());
                 continue;
             }
-            let source = loaded
-                .entry(name)
-                .or_insert_with(|| load(&ws.skill_dirs()[0].join(name)));
-            let Some(sound) = source.as_ref().ok().and_then(|p| p.sound.as_ref()) else {
+            let source = loaded.entry(name).or_insert_with(|| {
+                skills::installed_dir(ws, name)
+                    .ok()
+                    .flatten()
+                    .and_then(|dir| load(&dir).ok())
+            });
+            let Some(sound) = source.as_ref().and_then(|p| p.sound.as_ref()) else {
                 unavailable.insert(
                     part,
                     format!("Cannot read the sound rules in {name}. Check the pack."),

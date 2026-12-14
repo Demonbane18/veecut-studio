@@ -78,8 +78,13 @@ pub fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+fn roots(ws: &Workspace) -> [PathBuf; 3] {
+    let [agents, claude] = ws.skill_dirs();
+    [agents, claude, ws.mixes()]
+}
+
 pub(super) fn validate_roots(ws: &Workspace) -> Result<()> {
-    for root in ws.skill_dirs() {
+    for root in roots(ws) {
         for path in [
             root.parent().expect("skill root has a parent"),
             root.as_path(),
@@ -254,19 +259,15 @@ pub(super) fn import(ws: &Workspace, source: &str, previous: Option<&LockedRepo>
         .filter(|r| r.source.as_deref() == Some(source.as_str()))
         .flat_map(|r| r.skills.iter().cloned())
         .collect();
-    let mut taken: HashSet<String> = BUILT_IN_SKILLS
-        .iter()
-        .map(|name| name.to_string())
-        .collect();
-    for root in ws.skill_dirs() {
-        if let Ok(entries) = fs::read_dir(root) {
-            for entry in entries {
-                taken.insert(entry?.file_name().to_string_lossy().into_owned());
-            }
-        }
+    let mut taken = reserved_names(ws)?;
+    taken.extend(
+        lock.repos
+            .iter()
+            .flat_map(|r| r.skills.iter().map(|s| s.to_ascii_lowercase())),
+    );
+    for name in &mine {
+        taken.remove(&name.to_ascii_lowercase());
     }
-    taken.extend(lock.repos.iter().flat_map(|r| r.skills.iter().cloned()));
-    taken.retain(|name| !mine.contains(name));
     let mut names = Vec::new();
     for (dir, text) in &skills {
         let base = frontmatter_name(text)
@@ -277,12 +278,11 @@ pub(super) fn import(ws: &Workspace, source: &str, previous: Option<&LockedRepo>
             .unwrap_or_else(|| "skill".to_string());
         let mut name = base.clone();
         let mut suffix = 2;
-        while taken.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+        while !taken.insert(name.to_ascii_lowercase()) {
             name = format!("{base}-{suffix}");
             suffix += 1;
         }
         validate_name(&name)?;
-        taken.insert(name.clone());
         names.push(name);
     }
     let notes = tree_notes(&content)?;
@@ -907,11 +907,8 @@ pub(super) fn license_note(notes: &mut Vec<String>, license: Option<&str>) {
     }
 }
 
-fn installed_entries(
-    ws: &Workspace,
-) -> Result<impl Iterator<Item = std::io::Result<fs::DirEntry>>> {
-    validate_roots(ws)?;
-    let entries = match fs::read_dir(&ws.skill_dirs()[0]) {
+fn entries(root: &Path) -> Result<impl Iterator<Item = std::io::Result<fs::DirEntry>> + use<>> {
+    let entries = match fs::read_dir(root) {
         Ok(entries) => Some(entries),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
@@ -919,19 +916,82 @@ fn installed_entries(
     Ok(entries.into_iter().flatten())
 }
 
-/// Use the filesystem's exact spelling, even on case-insensitive volumes. Never
-/// open a path supplied by the caller or read unrelated packs just to apply one.
-pub fn installed_skill(ws: &Workspace, name: &str) -> Result<InstalledSkill> {
-    for entry in installed_entries(ws)? {
-        let entry = entry?;
-        if entry.file_name() == name {
-            if let Some(skill) = read_skill(entry, &installed(ws)?)? {
-                return Ok(skill);
-            }
-            break;
+/// All three locations share a case-insensitive namespace. Reserve incomplete folders too.
+pub(super) fn reserved_names(ws: &Workspace) -> Result<HashSet<String>> {
+    let mut names: HashSet<_> = BUILT_IN_SKILLS.iter().map(|s| s.to_string()).collect();
+    for root in roots(ws) {
+        for entry in entries(&root)? {
+            names.insert(entry?.file_name().to_string_lossy().to_ascii_lowercase());
         }
     }
-    bail!("skill {name:?} is not installed; `veecut skills list --installed` shows what is")
+    Ok(names)
+}
+
+fn installed_entries(
+    ws: &Workspace,
+) -> Result<impl Iterator<Item = std::io::Result<fs::DirEntry>>> {
+    validate_roots(ws)?;
+    // The Claude copy is a mirror, not a second registration.
+    Ok(entries(&ws.skill_dirs()[0])?.chain(entries(&ws.mixes())?))
+}
+
+fn registered_dir(entry: fs::DirEntry) -> Result<Option<PathBuf>> {
+    if !entry.file_type()?.is_dir() {
+        return Ok(None);
+    }
+    let dir = entry.path();
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return Ok(None);
+    };
+    if safe_name(name).as_deref() != Some(name)
+        || !dir
+            .join("SKILL.md")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+    {
+        return Ok(None);
+    }
+    if dir
+        .parent()
+        .is_some_and(|p| p.ends_with(crate::workspace::MIX_LIBRARY))
+        && (built_in(name)
+            || !dir
+                .join(LOOK_FILE)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file()))
+    {
+        return Ok(None);
+    }
+    Ok(Some(dir))
+}
+
+pub(super) fn duplicate(name: &str) -> anyhow::Error {
+    anyhow!("A skill and a saved mix both use {name:?}. Rename one folder before using it.")
+}
+
+/// Use the filesystem's exact spelling, even on case-insensitive volumes. Never
+/// open a path supplied by the caller or read unrelated packs just to apply one.
+pub(crate) fn installed_dir(ws: &Workspace, name: &str) -> Result<Option<PathBuf>> {
+    let mut found = None;
+    for entry in installed_entries(ws)? {
+        let entry = entry?;
+        if entry.file_name() == name
+            && let Some(dir) = registered_dir(entry)?
+        {
+            if found.is_some() {
+                return Err(duplicate(name));
+            }
+            found = Some(dir);
+        }
+    }
+    Ok(found)
+}
+
+pub fn installed_skill(ws: &Workspace, name: &str) -> Result<InstalledSkill> {
+    let dir = installed_dir(ws, name)?.with_context(|| {
+        format!("skill {name:?} is not installed; `veecut skills list --installed` shows what is")
+    })?;
+    read_skill(dir, &installed(ws)?)
 }
 
 pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>> {
@@ -939,26 +999,32 @@ pub fn installed_skills(ws: &Workspace) -> Result<Vec<InstalledSkill>> {
     let lock = installed(ws)?;
     let mut result = Vec::new();
     for entry in entries {
-        if let Some(skill) = read_skill(entry?, &lock)? {
-            result.push(skill);
+        if let Some(dir) = registered_dir(entry?)? {
+            result.push(read_skill(dir, &lock)?);
         }
     }
     result.sort_by(|a, b| a.name.cmp(&b.name));
+    if let Some(pair) = result.windows(2).find(|pair| pair[0].name == pair[1].name) {
+        return Err(duplicate(&pair[0].name));
+    }
     Ok(result)
 }
 
-fn read_skill(entry: fs::DirEntry, lock: &Lock) -> Result<Option<InstalledSkill>> {
-    if !entry.file_type()?.is_dir() {
-        return Ok(None);
-    }
-    let dir = entry.path();
-    let instructions = dir.join("SKILL.md");
-    let name = entry.file_name().to_string_lossy().into_owned();
-    if safe_name(&name).as_deref() != Some(name.as_str()) || !instructions.is_file() {
-        return Ok(None);
-    }
-    let text = fs::read_to_string(instructions)?;
+fn read_skill(dir: PathBuf, lock: &Lock) -> Result<InstalledSkill> {
+    let name = dir
+        .file_name()
+        .expect("registered directory")
+        .to_string_lossy()
+        .into_owned();
+    let text = fs::read_to_string(dir.join("SKILL.md"))?;
     let locked = lock.repos.iter().find(|r| r.skills.contains(&name));
+    if locked.is_some()
+        && dir
+            .parent()
+            .is_some_and(|p| p.ends_with(crate::workspace::MIX_LIBRARY))
+    {
+        return Err(duplicate(&name));
+    }
     let origin = origin_for(&name, locked);
     // A folder someone made by hand may hold a link the scan refuses; list it anyway, so
     // one such folder does not hide every other skill and style.
@@ -983,22 +1049,22 @@ fn read_skill(entry: fs::DirEntry, lock: &Lock) -> Result<Option<InstalledSkill>
             }
         }
     }
-    Ok(Some(InstalledSkill {
+    Ok(InstalledSkill {
         name,
         description: description(&text),
         has_look: dir.join(LOOK_FILE).is_file(),
         dir,
         origin,
         notes,
-    }))
+    })
 }
 
 fn description(text: &str) -> String {
     frontmatter_value(text, "description").unwrap_or_default()
 }
 
-/// A new skill in both roots: `SKILL.md` and the given look, with `[pack] requires` filled in
-/// from what it uses, or a commented schema 2 template. Refuses existing, unsafe or built-in names.
+/// Save a mix once in the workspace library, or an agent skill in both harness roots.
+/// Both use the same portable SKILL.md and veecut.toml format.
 pub fn new_skill(
     ws: &Workspace,
     name: &str,
@@ -1006,20 +1072,28 @@ pub fn new_skill(
     look: Option<LookPack>,
 ) -> Result<PathBuf> {
     validate_name(name)?;
-    validate_roots(ws)?;
+    let _guard = lock_skills(ws)?;
     let lock = installed(ws)?;
+    lock.writable()?;
     if lock
         .repos
         .iter()
         .any(|r| r.skills.iter().any(|n| n.eq_ignore_ascii_case(name)))
-        || ws
-            .skill_dirs()
-            .iter()
-            .any(|root| root.join(name).symlink_metadata().is_ok())
     {
         bail!("skill {name:?} already exists");
     }
-    let staging = tempfile::tempdir()?;
+    for root in roots(ws) {
+        for entry in entries(&root)? {
+            if entry?
+                .file_name()
+                .eq_ignore_ascii_case(std::ffi::OsStr::new(name))
+            {
+                bail!("skill {name:?} already exists");
+            }
+        }
+    }
+    let mix = look.as_ref().is_some_and(|p| p.parts_only);
+    let staging = tempfile::tempdir_in(ws.root.join(".veecut"))?;
     let instructions = if let Some(pack) = look.as_ref().filter(|p| p.parts_only) {
         format!(
             "Use this mix for {}. Check it with `veecut skills check {name}`. Apply it with `veecut skills apply {name} -p PROJECT` or the `skills_apply` tool. It leaves the other style parts alone. Check representative frames before exporting.",
@@ -1047,6 +1121,16 @@ pub fn new_skill(
     fs::write(staging.path().join(LOOK_FILE), toml)?;
     // Validate supplied looks (including their file references) before installing anything.
     crate::look::load(staging.path())?;
+    if mix {
+        let library = ws.mixes();
+        fs::create_dir_all(&library)?;
+        let dest = library.join(name);
+        // Make both files visible together, never an incomplete entry on a refresh.
+        fs::rename(staging.path(), &dest).with_context(|| format!("saving mix {name}"))?;
+        let _ = staging.keep();
+        crate::fsutil::sync_dir(&library);
+        return Ok(dest);
+    }
     for root in ws.skill_dirs() {
         copy_dir(staging.path(), &root.join(name))?;
     }
@@ -1056,7 +1140,9 @@ pub fn new_skill(
 /// Record only installed packs. In-memory packs and directories passed by library
 /// callers are not a registry, and can contain the project or unrelated files.
 pub fn applied_source(ws: &Workspace, dir: &Path) -> Result<Option<crate::project::StyleSource>> {
-    if dir.parent() != Some(std::path::absolute(&ws.skill_dirs()[0])?.as_path()) {
+    if dir.parent() != Some(std::path::absolute(&ws.skill_dirs()[0])?.as_path())
+        && dir.parent() != Some(std::path::absolute(ws.mixes())?.as_path())
+    {
         return Ok(None);
     }
     let name = dir
@@ -1113,7 +1199,6 @@ pub fn part_states(
         return BTreeMap::new();
     }
     let mut hashes = HashMap::new();
-    let root = &ws.skill_dirs()[0];
     parts
         .iter()
         .map(|(part, source)| {
@@ -1121,9 +1206,13 @@ pub fn part_states(
             let state = if safe_name(name).as_deref() != Some(name) {
                 PartState::Unchecked
             } else {
-                let current = hashes
-                    .entry(name)
-                    .or_insert_with(|| applied_source(ws, &root.join(name)));
+                let current =
+                    hashes
+                        .entry(name)
+                        .or_insert_with(|| match installed_dir(ws, name)? {
+                            Some(dir) => applied_source(ws, &dir),
+                            None => Ok(None),
+                        });
                 match current {
                     Err(_) => PartState::Unchecked,
                     Ok(None) => PartState::Missing,
@@ -1552,6 +1641,103 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("lists no files"), "{err}");
+    }
+
+    #[test]
+    fn saved_mixes_keep_their_identity_outside_agent_folders_and_legacy_copies_still_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let mix = LookPack {
+            parts_only: true,
+            aspect: Some("1:1".into()),
+            ..Default::default()
+        };
+        let dir = new_skill(&ws, "bulletin", "News", Some(mix.clone())).unwrap();
+        assert_eq!(dir, ws.mixes().join("bulletin"));
+        assert!(
+            ws.skill_dirs()
+                .iter()
+                .all(|root| !root.join("bulletin").exists())
+        );
+        let source = applied_source(&ws, &dir).unwrap().unwrap();
+        assert_eq!(source.id, "local/bulletin");
+        let parts = BTreeMap::from([("canvas".to_owned(), source.clone())]);
+        let state = || part_states(&ws, &parts)["canvas"];
+        assert_eq!(state(), PartState::Current);
+        assert!(new_skill(&ws, "BULLETIN", "Conflicting agent skill", None).is_err());
+        Workspace::init(tmp.path()).unwrap();
+        assert_eq!(
+            source.digest.as_deref(),
+            Some(check(&ws, "bulletin").unwrap().digest.as_str())
+        );
+        let legacy = ws.skill_dirs()[0].join("bulletin");
+        copy_dir(&dir, &legacy).unwrap();
+        assert!(installed_skill(&ws, "bulletin").is_err());
+        assert!(remove(&ws, "bulletin").is_err());
+        assert!(dir.is_dir() && legacy.is_dir());
+        assert_eq!(state(), PartState::Unchecked);
+        fs::rename(&dir, tmp.path().join("aside")).unwrap();
+        assert_eq!(state(), PartState::Current);
+        assert_eq!(installed_skill(&ws, "bulletin").unwrap().dir, legacy);
+        assert!(new_skill(&ws, "bulletin", "Clash", Some(mix)).is_err());
+        let other = new_skill(
+            &ws,
+            "second",
+            "New mix",
+            Some(crate::look::load(&legacy).unwrap()),
+        )
+        .unwrap();
+        let imported = tmp.path().join("import");
+        skill(&imported, "second");
+        let result = add(&ws, imported.to_str().unwrap()).unwrap();
+        assert_eq!(result.skills, ["second-2"]);
+        assert_eq!(installed_skill(&ws, "second").unwrap().dir, other);
+        remove(&ws, "second").unwrap();
+        assert!(!other.exists());
+        assert!(installed_skill(&ws, "second-2").unwrap().dir.is_dir());
+        assert_eq!(state(), PartState::Current);
+    }
+
+    #[test]
+    fn incomplete_or_edited_mix_never_becomes_a_full_style() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let invalid = LookPack {
+            parts_only: true,
+            ..Default::default()
+        };
+        assert!(new_skill(&ws, "empty", "Nothing", Some(invalid)).is_err());
+        assert!(!ws.mixes().join("empty").exists());
+        let dir = ws.mixes().join("unfinished");
+        skill(&dir, "unfinished");
+        assert!(installed_skill(&ws, "unfinished").is_err());
+        assert!(new_skill(&ws, "unfinished", "Replace", None).is_err());
+        fs::write(dir.join(LOOK_FILE), "schema = 2\naspect = '9:16'\n").unwrap();
+        assert!(
+            check(&ws, "unfinished")
+                .unwrap_err()
+                .to_string()
+                .contains("parts_only")
+        );
+        assert!(dir.join("SKILL.md").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_mix_roots_cannot_redirect_discovery_or_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let outside = tmp.path().join("other");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, ws.mixes()).unwrap();
+        let mix = LookPack {
+            parts_only: true,
+            aspect: Some("1:1".into()),
+            ..Default::default()
+        };
+        assert!(new_skill(&ws, "misplaced", "News", Some(mix)).is_err());
+        assert!(installed_skills(&ws).is_err());
+        assert!(!outside.join("misplaced").exists());
     }
 
     #[test]

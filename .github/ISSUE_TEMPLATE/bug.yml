@@ -1,0 +1,60 @@
+name: Something is broken
+description: VeeCut crashed, showed an error or did the wrong thing.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything here is public. Please do not paste API keys or attach private recordings.
+        For a security problem, use the [private form](https://github.com/Demonbane18/veecut-studio/security/advisories/new) instead.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: Copy the exact error message if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+      placeholder: |
+        1. Open a project with two clips
+        2. Put the playhead in the second clip
+        3. Press S
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details from Studio
+      description: >-
+        In Studio, open Shortcuts, press "Copy details for a bug report" and paste the text here.
+        It has versions, the last error and the last crash log, and no keys, notes or project content.
+        If Studio does not open, or your version has no such button, paste what `veecut --version` prints.
+      render: text
+  - type: dropdown
+    id: system
+    attributes:
+      label: Your system
+      options:
+        - macOS, Apple Silicon
+        - macOS, Intel
+        - Windows
+        - Linux
+        - Another system
+    validations:
+      required: true
+  - type: upload
+    id: file
+    attributes:
+      label: A file that shows the problem (optional)
+      description: A screenshot, a screen recording or a short clip that you are happy to make public.
+    validations:
+      required: false

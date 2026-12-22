@@ -1,0 +1,21 @@
+name: Idea
+description: Something you want to do that VeeCut does not help with yet, or something you want to contribute.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: Everything here is public. Please do not paste API keys or attach private recordings.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: Describe the video or the job first, then the feature if you have one in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today?
+      description: Another app, a workaround in VeeCut, or nothing yet.
+    validations:
+      required: true

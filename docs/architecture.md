@@ -1073,12 +1073,13 @@ MusicVideo without footage uses timed LRC, evenly spaced plain lyrics, transcrib
 musical sections. Documentary searches first and generates only for lines whose picture runs
 have no supplied or found material; those lines are labelled AI-generated in review and credits.
 
-Studio's New edit checks Higgsfield and a free image quote on a worker only for these kinds.
-The connected option shows an approximate picture count and price before starting. Its
-accepted cap is the estimate times 1.5, bounded by the current balance and daily allowance;
-each picture must also fit the per-job limit. Changed form inputs invalidate the estimate.
-The actual recipe batch must fit the cap, or no pictures are created. Promo accepts copy
-and music audio; MusicVideo accepts optional lyrics and a song without supplied footage.
+Studio's New edit has a closed row "Make missing pictures (paid, Higgsfield)" for these kinds.
+Opened, with Higgsfield connected, it checks the account and a free image quote on a worker, then
+shows an approximate picture count and price before starting. Closed, it asks nothing. Its accepted
+cap is the estimate times 1.5, bounded by the current balance and daily allowance; each picture must
+also fit the per-job limit. Changed form inputs invalidate the estimate. The actual recipe batch
+must fit the cap, or no pictures are created. Promo accepts copy and music audio; MusicVideo accepts
+optional lyrics and a song without supplied footage.
 
 
 #### Recipe safeguards (from real-footage QA, 2026-11-04)
@@ -1358,19 +1359,21 @@ outside the edit (`Services`: agents, skills, Generate) with `agent_panel.rs`, `
   copy is marked New), Copy for older editors when `style_parts` has entries,
   Show in folder, and a name field with Rename (a `/name` set through
   `edit_project`, so it is one undo step in that project).
-- **Welcome.** With no projects yet, one centred column: what will happen, what this computer
-  lacks for the chosen kind (ffmpeg and ffprobe from `media`, speech to text from
-  `transcribe::status`, each with the engine's fix and Copy), a drop target, "Try the 28-second
-  sample · no speech download", the kind, Auto-edit, "Edit by hand instead" and closed "More
-  options" (Shape, not Size). Returning welcome draws the two columns left-aligned so only
-  Auto-edit is wide. Each kind uses one noun for its source file (recording, narration, or
-  music). The chosen file is probed off the UI thread. A file missing the stream that kind
-  needs is refused beside the button, before it is pressed; a sound-only file offers Use as
-  narration when another kind can take that audio. After a drop, the status line names the
-  chosen file and says to press Auto-edit. Choosing a recording by any route (drop, picker,
-  sample or Your files) scrolls Auto-edit, its hint and Edit by hand into view at once, one time
-  per file, so a small window never hides the next step. Choosing a style never changes the kind. The first-run
-  skills button is Manage skills.
+- **Welcome.** With no projects yet, one centred column: what will happen, what this computer lacks
+  for the chosen kind (ffmpeg and ffprobe from `media`, speech to text from `transcribe::status`,
+  each with the engine's fix and Copy), a drop target, "Try the 28-second sample · no speech
+  download", the kind and closed "More options" (Shape, not Size). Choosing the file is the one
+  filled button until there is one. Then "Ready to edit" shows when nothing is missing, with
+  Auto-edit as the filled button, "Edit by hand instead" and, under Auto-edit, the size of a speech
+  model it would download first. Returning welcome draws the two columns left-aligned so only
+  Auto-edit is wide. Each kind uses one noun for its source file (recording, narration, or music).
+  The chosen file is probed off the UI thread. A file missing the stream that kind needs is refused
+  beside the button, before it is pressed; a sound-only file offers Use as narration when another
+  kind can take that audio. After a drop, the status line names the chosen file and says to press
+  Auto-edit. Choosing a recording by any route (drop, picker, sample or Your files) scrolls
+  Auto-edit, its hint and Edit by hand into view at once, one time per file, so a small window never
+  hides the next step. Choosing a style never changes the kind. Manage skills and Connections sit
+  together in both layouts.
 - **Auto-edit.** Shows a progress bar from the latest `NN%` line, the last six lines, elapsed
   time, and Cancel. Cancel sets the `generate::Stop` that `edit_until` reads; the chosen file stays so Auto-edit can
   be pressed again. A stopped run deletes project folders it created and did not finish.

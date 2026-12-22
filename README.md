@@ -536,7 +536,7 @@ sends script text to Higgsfield, not narration audio or local pictures. Your con
 transcription provider still applies. Review factual illustrations and label realistic AI
 content when publishing.
 
-In Studio's New edit, the connected option **Make missing pictures with Higgsfield** shows an
+In Studio's New edit, open **Make missing pictures (paid, Higgsfield)** to see an
 estimate before Auto-edit. Spending is capped at 1.5 times that estimate, within your limits
 and balance. If the actual quote exceeds the cap, the edit stops before generating pictures.
 VeeCut never sees your Higgsfield password or token.

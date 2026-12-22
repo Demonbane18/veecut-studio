@@ -8,7 +8,7 @@ use std::{
 
 use eframe::egui;
 use veecut_engine::{
-    agent::{self, AgentKind, AgentStatus, FailureKind, ModelChoice, Selection, Usage},
+    agent::{self, AgentKind, AgentStatus, Everywhere, FailureKind, ModelChoice, Selection, Usage},
     config::Config,
     look::{self, LookPack},
     project::{PROJECT_FILE, Project, StyleSource, VideoKind},
@@ -18,19 +18,25 @@ use veecut_engine::{
 
 #[path = "agent_panel.rs"]
 mod agent_panel;
+#[path = "connections.rs"]
+mod connections;
+#[cfg(all(test, unix))]
+pub(crate) use connections::tests::isolated;
 #[path = "styles_panel.rs"]
 mod styles_panel;
 
-use crate::generate_panel::{Action as GenerateAction, Event as GenerateEvent, GeneratePanel};
+use crate::generate_panel::{
+    Account, Action as GenerateAction, Event as GenerateEvent, GeneratePanel,
+};
 use crate::notes::{Note, State};
 use crate::theme::{WARN, title};
 #[cfg(test)]
 use agent_panel::quiet_for;
+use connections::Connections;
+pub(crate) use connections::{Card, KeyService};
 use styles_panel::{ApplyDialog, LibraryPreviews, StyleCard, StyleFilter};
 pub(crate) const STYLE_SEARCH: &str = "style_search";
-pub(crate) use styles_panel::{
-    StyleAction, StyleDrop, StyleShot, StyleTrial, style_summary, style_title,
-};
+pub(crate) use styles_panel::{StyleAction, StyleDrop, StyleShot, StyleTrial, style_title};
 use veecut_engine::generate::{self, Higgsfield};
 
 struct PartCheck {
@@ -40,10 +46,14 @@ struct PartCheck {
 
 enum Event {
     Catalog(Result<Option<skills::Catalog>, String>),
-    Agents(Vec<AgentStatus>),
+    /// One agent's readiness, with the ticket of the check that found it.
+    Agent(u64, AgentStatus),
     Output(Instant, agent::Output),
     Models(AgentKind, Result<Vec<ModelChoice>, String>),
-    Config(Config),
+    /// Whether the service accepted this key, or why it could not be asked.
+    Key(KeyService, String, Result<bool, String>),
+    /// What the agent's own settings hold now, and why a change to them failed.
+    Anywhere(AgentKind, Result<Everywhere, String>, Option<String>),
     /// The run ended: `Ok`, or the error and, when the agent itself could not work, why.
     AgentDone(Result<(), String>, Option<agent::Unavailable>),
     AgentStopped,
@@ -236,41 +246,68 @@ impl Picks {
     }
 }
 
-/// Readiness checks, one at a time. Queued notes wait for both running and pending checks.
+/// Readiness checks, one at a time for each agent. An answer counts only with the ticket of the
+/// check still waited for, so one that comes after Cancel or Disconnect changes nothing.
+#[derive(Default)]
 struct AgentChecks {
-    running: bool,
-    due: bool,
-    pending: bool,
-}
-
-impl Default for AgentChecks {
-    fn default() -> Self {
-        Self {
-            running: true,
-            due: false,
-            pending: true,
-        }
-    }
+    tickets: u64,
+    due: HashSet<AgentKind>,
+    running: HashMap<AgentKind, u64>,
 }
 
 impl AgentChecks {
-    fn request(&mut self) {
-        if self.running {
-            self.due = true;
-        } else {
-            self.running = true;
-            self.pending = true;
+    /// Checks `kind` soon; when a check of it is running, once more after that.
+    fn request(&mut self, kind: AgentKind) {
+        self.due.insert(kind);
+    }
+
+    fn checking(&self, kind: AgentKind) -> bool {
+        self.due.contains(&kind) || self.running.contains_key(&kind)
+    }
+
+    /// Queued notes wait until nothing is due or running.
+    fn idle(&self) -> bool {
+        self.due.is_empty() && self.running.is_empty()
+    }
+
+    /// The checks to start now, with their tickets. Some agents list their models to answer one,
+    /// so an agent's check waits for its model discovery to finish.
+    fn start(
+        &mut self,
+        first_frame_drawn: bool,
+        discovering: &HashSet<AgentKind>,
+    ) -> Vec<(AgentKind, u64)> {
+        let ready: Vec<_> = self
+            .due
+            .iter()
+            .copied()
+            .filter(|kind| {
+                first_frame_drawn && !discovering.contains(kind) && !self.running.contains_key(kind)
+            })
+            .collect();
+        ready
+            .into_iter()
+            .map(|kind| {
+                self.due.remove(&kind);
+                self.tickets += 1;
+                self.running.insert(kind, self.tickets);
+                (kind, self.tickets)
+            })
+            .collect()
+    }
+
+    /// Ends the check with `ticket`. False when nobody waits for it any more.
+    fn reported(&mut self, kind: AgentKind, ticket: u64) -> bool {
+        let awaited = self.running.get(&kind) == Some(&ticket);
+        if awaited {
+            self.running.remove(&kind);
         }
+        awaited
     }
 
-    fn reported(&mut self) {
-        self.running = std::mem::take(&mut self.due);
-        self.pending = self.running;
-    }
-
-    /// Readiness itself queries model lists, so wait for any discovery to finish first.
-    fn start(&mut self, first_frame_drawn: bool, models_running: bool) -> bool {
-        first_frame_drawn && !models_running && std::mem::take(&mut self.pending)
+    fn forget(&mut self, kind: AgentKind) {
+        self.due.remove(&kind);
+        self.running.remove(&kind);
     }
 }
 
@@ -305,14 +342,20 @@ fn guarded_project(ws: &Workspace, project_file: &Path) -> bool {
     file.ends_with(PROJECT_FILE) && file.parent().and_then(Path::parent) == Some(projects.as_path())
 }
 
-/// The agents to try when `kind` cannot work: `[agent] fallback`, or none for a project the
-/// replay guard does not watch.
-fn fallback_chain(config: &Config, kind: AgentKind, guarded: bool) -> Vec<AgentKind> {
-    if guarded {
-        config.agent.fallback_for(kind)
-    } else {
-        Vec::new()
+/// The agents to try when `kind` cannot work: those in `[agent] fallback` that are connected, or
+/// none for a project the replay guard does not watch.
+fn fallback_chain(
+    config: &Config,
+    connected: &[AgentKind],
+    kind: AgentKind,
+    guarded: bool,
+) -> Vec<AgentKind> {
+    if !guarded {
+        return Vec::new();
     }
+    let mut chain = config.agent.fallback_for(kind);
+    chain.retain(|kind| connected.contains(kind));
+    chain
 }
 
 /// How a note's run ended, for `App::finish_note`.
@@ -331,10 +374,12 @@ pub(crate) struct NoteOutcome {
 
 pub(crate) struct Services {
     pub prompt: String,
-    pub agent: AgentKind,
+    /// The agents the person connected, the only ones Studio checks, offers or starts, and the
+    /// one that gets the notes. Both come from `config`.
+    connected: Vec<AgentKind>,
+    pub agent: Option<AgentKind>,
     picks: Picks,
-    /// `config.toml` as Studio last read or wrote it, for `[agent] default` and `fallback`.
-    /// Model and effort choices live in `picks`.
+    /// `config.toml` as Studio last read or wrote it. Model and effort choices live in `picks`.
     config: Config,
     /// The open project is one the replay guard watches (`guarded_project`); fallback is off for
     /// any other.
@@ -345,22 +390,22 @@ pub(crate) struct Services {
     model_requests: ModelRequests,
     custom_model: String,
     custom_error: Option<&'static str>,
+    /// The last check of each connected agent, in the same order, and of one being connected.
     agents: Vec<AgentStatus>,
     /// Readiness checks; queued notes wait while one runs.
     agent_checks: AgentChecks,
     pub agent_busy: bool,
-    /// Agents whose last run ended signed out: Connect then signs in even when the readiness
-    /// check passes, since the saved sign-in may be stale.
+    /// Agents whose last run ended signed out: Sign in then runs even when the readiness check
+    /// passes, since the saved sign-in may be stale.
     signed_out: HashSet<AgentKind>,
-    /// Connect opened a terminal; check readiness again when the window regains focus.
-    connect_pending: bool,
+    /// Sign in opened a terminal for these; check them again when the window regains focus.
+    signing_in: HashSet<AgentKind>,
+    connections: Connections,
     /// Ends the running agent and everything it started.
     agent_stop: Option<agent::Stop>,
     agent_started: Option<Instant>,
     last_agent_output: Option<Instant>,
     anchor_agent: bool,
-    /// Set up was pressed: the Agent tab opens its settings at the readiness row.
-    reveal_settings: bool,
     transcript: AgentTranscript,
     catalog: Option<skills::Catalog>,
     installed: HashSet<String>,
@@ -395,34 +440,41 @@ pub(crate) struct Services {
 impl Services {
     pub fn new(root: &Path) -> Self {
         let (tx, rx) = mpsc::channel();
+        // Read here, not on the worker: nothing may show a choice the person has not made, or
+        // miss one they have, for even a frame.
+        let (config, unreadable) = match Config::load() {
+            Ok(config) => (config, None),
+            Err(error) => (
+                Config::default(),
+                Some(format!("loading config: {error:#}")),
+            ),
+        };
+        let sync = unreadable.is_none().then(|| config.clone());
         let worker = tx.clone();
         let root = root.to_owned();
         thread::spawn(move || {
-            let config = Config::load();
-            if let Ok(config) = &config {
-                let _ = worker.send(Event::Config(config.clone()));
-            }
             // Local packs are ready before the optional network sync. Sync changes only the
             // global catalog; it must not publish a second, older snapshot of installed styles.
             let result = send_installed(&worker, &Workspace { root });
-            let _ = worker.send(Event::SkillsDone(result.and_then(|()| {
-                config
-                    .as_ref()
-                    .map(|_| String::new())
-                    .map_err(|e| format!("loading config: {e:#}"))
-            })));
+            let _ = worker.send(Event::SkillsDone(result.map(|()| String::new())));
             send_catalog(&worker);
-            if let Ok(config) = config
+            if let Some(config) = sync
                 && matches!(skills::auto_sync_if_stale(&config), Some(Ok(_)))
             {
                 send_catalog(&worker);
             }
         });
+        let connected = config.agent.connected();
+        let mut agent_checks = AgentChecks::default();
+        for &kind in &connected {
+            agent_checks.request(kind);
+        }
         Self {
             prompt: String::new(),
-            agent: AgentKind::OpenCode,
-            picks: Picks::default(),
-            config: Config::default(),
+            connected,
+            agent: config.default_agent(),
+            picks: Picks::from_config(&config),
+            config,
             project_guarded: false,
             models: AgentKind::ALL
                 .into_iter()
@@ -433,15 +485,15 @@ impl Services {
             custom_model: String::new(),
             custom_error: None,
             agents: Vec::new(),
-            agent_checks: AgentChecks::default(),
+            agent_checks,
             agent_busy: false,
             signed_out: HashSet::new(),
-            connect_pending: false,
+            signing_in: HashSet::new(),
+            connections: Connections::default(),
             agent_stop: None,
             agent_started: None,
             last_agent_output: None,
             anchor_agent: false,
-            reveal_settings: false,
             transcript: AgentTranscript::default(),
             catalog: None,
             installed: HashSet::new(),
@@ -465,7 +517,7 @@ impl Services {
             own_description: String::new(),
             checks: HashMap::new(),
             generate: GeneratePanel::default(),
-            notice: None,
+            notice: unreadable.map(|error| (error, true)),
             tx,
             rx,
         }
@@ -473,17 +525,13 @@ impl Services {
 
     pub fn poll(&mut self, ctx: &egui::Context, ws: &Workspace) -> bool {
         self.library_previews.poll(ctx);
-        // Back from the terminal Connect opened: a sign-in there changes what can run.
-        if self.connect_pending
-            && ctx.input(|input| {
-                input
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, egui::Event::WindowFocused(true)))
-            })
-        {
-            self.connect_pending = false;
-            self.refresh_agents();
+        // Back from the terminal Sign in opened: a sign-in there changes what can run, and settles
+        // what the last run said about it.
+        if !self.signing_in.is_empty() && window_focused(ctx) {
+            for kind in self.signing_in.drain() {
+                self.signed_out.remove(&kind);
+                self.agent_checks.request(kind);
+            }
         }
         let mut reload = false;
         while let Ok(event) = self.rx.try_recv() {
@@ -492,15 +540,12 @@ impl Services {
                     Ok(catalog) => self.catalog = catalog,
                     Err(error) => self.notice = Some((error, true)),
                 },
-                Event::Agents(agents) => {
-                    self.agents = agents;
-                    self.agent_checks.reported();
-                    self.model_requests.requested.clear();
+                Event::Agent(ticket, status) => self.agent_checked(ticket, status),
+                Event::Key(service, key, accepted) => {
+                    self.key_checked(&ws.root, service, &key, accepted);
                 }
-                Event::Config(config) => {
-                    self.picks = Picks::from_config(&config);
-                    self.agent = config.default_agent();
-                    self.config = config;
+                Event::Anywhere(kind, plan, problem) => {
+                    self.connections.anywhere_read(kind, plan, problem);
                 }
                 Event::Models(kind, result) => {
                     self.model_requests.reported(kind);
@@ -580,6 +625,7 @@ impl Services {
                 }
                 Event::Generate(event) => {
                     self.generate_event(*event);
+                    self.higgsfield_checked();
                 }
             }
         }
@@ -587,25 +633,81 @@ impl Services {
             self.refresh_due = false;
             self.skill_job(ws, SkillJob::Refresh);
         }
-        if self.agent_checks.start(
-            ctx.cumulative_frame_nr() > 0,
-            !self.model_requests.running.is_empty(),
-        ) {
-            self.start_check();
+        for (kind, ticket) in self
+            .agent_checks
+            .start(ctx.cumulative_frame_nr() > 0, &self.model_requests.running)
+        {
+            let tx = self.tx.clone();
+            thread::spawn(move || {
+                let status = agent::detect(&[kind]).remove(0);
+                let _ = tx.send(Event::Agent(ticket, status));
+            });
         }
         reload
     }
 
-    /// Checks readiness again; while a check runs, once it reports.
+    /// Checks every connected agent again.
     fn refresh_agents(&mut self) {
-        self.agent_checks.request();
+        for &kind in &self.connected {
+            self.agent_checks.request(kind);
+        }
     }
 
-    fn start_check(&self) {
-        let tx = self.tx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(Event::Agents(agent::detect()));
+    /// A check answered. The first pass after the person agreed to the terms connects the agent.
+    fn agent_checked(&mut self, ticket: u64, status: AgentStatus) {
+        let kind = status.kind;
+        if !self.agent_checks.reported(kind, ticket) {
+            return;
+        }
+        // The list may have changed with whatever changed the answer.
+        self.model_requests.requested.remove(&kind);
+        let can_run = status.can_run();
+        match self.agents.iter_mut().find(|other| other.kind == kind) {
+            Some(old) => *old = status,
+            None => self.agents.push(status),
+        }
+        if can_run {
+            self.finish_connect(kind);
+        }
+        let connected = &self.connected;
+        self.agents
+            .sort_by_key(|status| connected.iter().position(|kind| *kind == status.kind));
+    }
+
+    /// Changes `config.toml`: read it fresh, change it, write it back. Says when that fails.
+    fn update_config(&mut self, what: &str, change: impl FnOnce(&mut Config)) -> bool {
+        let saved = Config::load().and_then(|mut config| {
+            change(&mut config);
+            config.save().map(|()| config)
         });
+        match saved {
+            Ok(config) => {
+                self.adopt(config);
+                true
+            }
+            Err(error) => {
+                self.notice = Some((format!("Could not save {what}: {error:#}"), true));
+                false
+            }
+        }
+    }
+
+    /// Goes by `config.toml` as it is on disk now. `veecut connect` and `veecut disconnect` change
+    /// it too, so an agent that is new here gets its first check.
+    fn adopt(&mut self, config: Config) {
+        self.connected = config.agent.connected();
+        self.agent = config.default_agent();
+        self.config = config;
+        self.agents.retain(|status| {
+            self.connected.contains(&status.kind) || self.connections.asks(status.kind)
+        });
+        for &kind in &self.connected {
+            if !self.agents.iter().any(|status| status.kind == kind)
+                && !self.agent_checks.checking(kind)
+            {
+                self.agent_checks.request(kind);
+            }
+        }
     }
 
     fn request_models(&mut self, kind: AgentKind) {
@@ -616,7 +718,9 @@ impl Services {
             .agents
             .iter()
             .any(|status| status.kind == kind && status.command_override)
-            && self.model_requests.request(kind, self.agent_checks.running)
+            && self
+                .model_requests
+                .request(kind, self.agent_checks.checking(kind))
         {
             fetch_models(&self.tx, kind);
         }
@@ -632,10 +736,10 @@ impl Services {
 
     /// The agents to try when `kind` cannot work on the open project.
     fn fallback(&self, kind: AgentKind) -> Vec<AgentKind> {
-        fallback_chain(&self.config, kind, self.project_guarded)
+        fallback_chain(&self.config, &self.connected, kind, self.project_guarded)
     }
 
-    /// Remembers whether the last run of `kind` ended signed out, for Connect's `--login`.
+    /// Remembers whether the last run of `kind` ended signed out, for Sign in's `--login`.
     fn ran(&mut self, kind: AgentKind, signed_out: bool) {
         if signed_out {
             self.signed_out.insert(kind);
@@ -723,7 +827,7 @@ impl Services {
             // watched files.
             let guarded = guarded_project(&ws, &path);
             let fallback = Config::load()
-                .map(|config| fallback_chain(&config, kind, guarded))
+                .map(|config| fallback_chain(&config, &config.agent.connected(), kind, guarded))
                 .unwrap_or_default();
             let done = match agent::run_with_fallback(
                 &ws,
@@ -760,14 +864,17 @@ impl Services {
         }
     }
 
-    /// False while the agent list is still being checked.
+    /// False while a connected agent is still being checked.
     pub fn agents_ready(&self) -> bool {
-        !self.agent_checks.running
+        self.agent_checks.idle()
     }
 
     /// Documentation captures wait for the picker too. Discovery never delays a note.
     pub fn agent_panel_ready(&self) -> bool {
-        self.agents_ready() && !self.model_requests.running.contains(&self.agent)
+        self.agents_ready()
+            && self
+                .agent
+                .is_none_or(|kind| !self.model_requests.running.contains(&kind))
     }
 
     pub fn styles_ready(&self) -> bool {
@@ -1362,15 +1469,21 @@ fn skill_entry(
 }
 
 impl Services {
-    /// Nothing contacts Higgsfield until Generate opens. A focus event refreshes an opened tab.
+    pub fn higgsfield_connected(&self) -> bool {
+        self.config.higgsfield.connected
+    }
+
+    /// The person connected Higgsfield, or agreed to and is on the way there. Until then nothing
+    /// starts its CLI.
+    fn uses_higgsfield(&self) -> bool {
+        self.higgsfield_connected() || self.connections.higgsfield_asked
+    }
+
+    /// Asks Higgsfield for the account only while Generate or Connections shows it. A focus event
+    /// asks again.
     pub fn generate_active(&mut self, ctx: &egui::Context, ws: &Workspace, active: bool) {
-        let focused = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .any(|event| matches!(event, egui::Event::WindowFocused(true)))
-        });
-        if active && (!self.generate.active || focused) {
+        let active = (active || self.connections.open) && self.uses_higgsfield();
+        if active && (!self.generate.active || window_focused(ctx)) {
             self.generate.check_due = true;
         }
         self.generate.active = active;
@@ -1431,8 +1544,8 @@ impl Services {
         at: f64,
         ctx: &egui::Context,
     ) {
-        if matches!(action, GenerateAction::Check) {
-            self.generate.check_due = true;
+        if let GenerateAction::Account(action) = action {
+            self.account_action(action, ctx);
             return;
         }
         if self.generate.busy() || self.generate.checking {
@@ -1547,31 +1660,6 @@ impl Services {
                     )
                 });
             }
-            GenerateAction::Login => {
-                let stop = self.generate.begin("Approve VeeCut in your browser…", true);
-                self.generate.sign_in_page = None;
-                self.generate_worker(ctx, move |tx, ctx| {
-                    GenerateEvent::Connected(
-                        login_higgsfield(&stop, &tx, &ctx).map_err(generate_error),
-                    )
-                });
-            }
-            GenerateAction::Logout | GenerateAction::Workspace(_) => {
-                self.generate.begin("Updating connection", false);
-                self.generate.quote.clear();
-                self.generate_worker(ctx, move |_, _| {
-                    GenerateEvent::Connected(
-                        (|| {
-                            let hf = higgsfield()?;
-                            match action {
-                                GenerateAction::Workspace(id) => hf.set_workspace(&id),
-                                _ => hf.logout(),
-                            }
-                        })()
-                        .map_err(generate_error),
-                    )
-                });
-            }
             GenerateAction::Frame => {
                 self.generate_frame(project, file, at, ctx);
             }
@@ -1599,7 +1687,41 @@ impl Services {
                     )
                 });
             }
-            GenerateAction::Check => {}
+            // Handled above, where a running job does not stop it.
+            GenerateAction::Account(_) => {}
+        }
+    }
+
+    /// Signs in or out, picks the billing workspace, or asks for the account again.
+    fn account_action(&mut self, action: Account, ctx: &egui::Context) {
+        match action {
+            Account::Check => self.generate.check_due = true,
+            _ if self.generate.busy() || self.generate.checking => {}
+            Account::Login => {
+                let stop = self.generate.begin("Approve VeeCut in your browser…", true);
+                self.generate.sign_in_page = None;
+                self.generate_worker(ctx, move |tx, ctx| {
+                    GenerateEvent::Connected(
+                        login_higgsfield(&stop, &tx, &ctx).map_err(generate_error),
+                    )
+                });
+            }
+            Account::Logout | Account::Workspace(_) => {
+                self.generate.begin("Updating connection", false);
+                self.generate.quote.clear();
+                self.generate_worker(ctx, move |_, _| {
+                    GenerateEvent::Connected(
+                        (|| {
+                            let hf = higgsfield()?;
+                            match action {
+                                Account::Workspace(id) => hf.set_workspace(&id),
+                                _ => hf.logout(),
+                            }
+                        })()
+                        .map_err(generate_error),
+                    )
+                });
+            }
         }
     }
 
@@ -1750,6 +1872,16 @@ impl Services {
             }
         }
     }
+}
+
+/// The person came back to Studio from another window.
+fn window_focused(ctx: &egui::Context) -> bool {
+    ctx.input(|input| {
+        input
+            .events
+            .iter()
+            .any(|event| matches!(event, egui::Event::WindowFocused(true)))
+    })
 }
 
 fn job_project(recorded: Option<&str>, current: &Path) -> PathBuf {
@@ -2188,8 +2320,8 @@ mod tests {
         assert_eq!(picks.get(AgentKind::Claude), saved);
         assert_eq!(picks.get(AgentKind::Codex), Selection::default());
         assert_eq!(
-            picks.get(AgentKind::OpenCode).model.as_deref(),
-            Some("opencode/hy4-flash-free")
+            picks.get(AgentKind::Antigravity).model.as_deref(),
+            Some(agent::ANTIGRAVITY_DEFAULT_MODEL)
         );
         // A model change keeps an effort the model offers.
         let kept = picks.set(
@@ -2360,23 +2492,43 @@ mod tests {
     }
 
     #[test]
-    fn agent_checks_wait_for_first_frame_and_model_discovery() {
+    fn agent_checks_wait_for_first_frame_and_that_agents_model_discovery() {
+        use AgentKind::{Claude, OpenCode};
+        let none = HashSet::new();
         let mut checks = AgentChecks::default();
-        assert!(!checks.start(false, false), "first frame stays probe-free");
-        assert!(checks.start(true, false));
-        assert!(!checks.start(true, false), "startup runs only once");
-        checks.request();
-        checks.request();
-        checks.reported();
-        assert!(checks.running, "queued notes wait for the refresh");
-        assert!(checks.start(true, false));
-        assert!(!checks.start(true, false), "refresh requests coalesce");
-        checks.reported();
-        assert!(!checks.running);
-        checks.request();
-        assert!(!checks.start(true, true), "discovery must finish first");
-        assert!(checks.running, "notes wait even before the probe starts");
-        assert!(checks.start(true, false));
+        assert!(
+            checks.idle(),
+            "nothing is checked until an agent is connected"
+        );
+        checks.request(Claude);
+        assert!(!checks.idle(), "notes wait even before the check starts");
+        assert!(
+            checks.start(false, &none).is_empty(),
+            "first frame stays probe-free"
+        );
+        let first = checks.start(true, &none);
+        assert_eq!(first, [(Claude, 1)]);
+        // Two more requests while it runs make one more check, after it.
+        checks.request(Claude);
+        checks.request(Claude);
+        assert!(checks.start(true, &none).is_empty());
+        assert!(checks.reported(Claude, 1));
+        assert!(checks.checking(Claude) && !checks.idle());
+        assert_eq!(checks.start(true, &none), [(Claude, 2)]);
+        assert!(checks.start(true, &none).is_empty());
+        assert!(!checks.reported(Claude, 1), "an old answer is not taken");
+        assert!(checks.reported(Claude, 2) && checks.idle());
+
+        // Only the agent whose models are being listed waits.
+        checks.request(OpenCode);
+        checks.request(Claude);
+        assert_eq!(
+            checks.start(true, &HashSet::from([OpenCode])),
+            [(Claude, 3)]
+        );
+        checks.forget(Claude);
+        assert!(!checks.reported(Claude, 3), "nobody waits for it any more");
+        assert_eq!(checks.start(true, &none), [(OpenCode, 4)]);
     }
 
     #[test]
@@ -2420,9 +2572,13 @@ mod tests {
         ));
 
         let mut config = Config::default();
-        config.agent.fallback = vec!["codex".into()];
-        let chain =
-            |file: &Path| fallback_chain(&config, AgentKind::Claude, guarded_project(&ws, file));
+        config.agent.fallback = vec!["codex".into(), "hermes".into()];
+        // Hermes is written there by hand and was never connected, so it never takes a note.
+        let connected = [AgentKind::Claude, AgentKind::Codex];
+        let chain = |file: &Path| {
+            let guarded = guarded_project(&ws, file);
+            fallback_chain(&config, &connected, AgentKind::Claude, guarded)
+        };
         assert_eq!(chain(&inside), [AgentKind::Codex]);
         assert!(chain(&outside).is_empty());
     }

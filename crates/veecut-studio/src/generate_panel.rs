@@ -13,11 +13,16 @@ use veecut_engine::{
 
 use crate::theme;
 
-pub(crate) enum Action {
+/// What the account needs, with or without an open project.
+pub(crate) enum Account {
     Check,
     Login,
     Logout,
     Workspace(String),
+}
+
+pub(crate) enum Action {
+    Account(Account),
     Models,
     Quote,
     Generate,
@@ -203,6 +208,13 @@ pub(crate) fn limit_reason(
     }
 }
 
+/// The tab before Higgsfield is connected. True when the person wants to connect it.
+pub(crate) fn invitation(ui: &mut egui::Ui) -> bool {
+    ui.label("Higgsfield makes pictures and video from your words.");
+    ui.label("Every job uses credits from your plan; you see the price first.");
+    ui.add(theme::primary("Connect Higgsfield")).clicked()
+}
+
 impl GeneratePanel {
     pub fn busy(&self) -> bool {
         self.work.is_some()
@@ -330,39 +342,12 @@ impl GeneratePanel {
                 });
         }
         egui::ScrollArea::vertical().id_salt("generate_form").auto_shrink([false, false]).show(ui, |ui| {
-        action = self.connection(ui).or(action.take());
+        action = self
+            .connection(ui, |_| {})
+            .map(Action::Account)
+            .or(action.take());
         ui.separator();
-        if let Some(work) = &self.work {
-            ui.horizontal_wrapped(|ui| {
-                ui.spinner();
-                ui.label(format!(
-                    "{} · {}s",
-                    work.label,
-                    work.started.elapsed().as_secs()
-                ));
-                if work.cancellable && ui.button("Cancel").clicked() {
-                    work.stop.stop();
-                }
-            });
-            if !self.progress.is_empty() {
-                ui.small(&self.progress);
-            }
-            if work.cancellable && work.label == "Generating" {
-                ui.small("Stopping a generation stops waiting. The server job stays resumable.");
-            }
-        }
-        if let Some(error) = &self.error {
-            ui.colored_label(theme::WARN, error);
-        }
-        if let Some(message) = &self.message {
-            ui.label(message);
-        }
-        if let Some(path) = &self.sign_in_page
-            && ui.button("Open sign-in page").clicked()
-            && let Err(error) = open::that(path)
-        {
-            self.error = Some(format!("Could not open the sign-in page: {error}"));
-        }
+        self.progress_ui(ui);
         if matches!(self.readiness, Some(Readiness::Ready { .. })) {
             ui.add_space(4.0);
             let mut changed = false;
@@ -515,7 +500,48 @@ impl GeneratePanel {
         action
     }
 
-    fn connection(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+    /// The step being worked on, how the last one ended, and the page a sign-in waits on.
+    pub fn progress_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(work) = &self.work {
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.label(format!(
+                    "{} · {}s",
+                    work.label,
+                    work.started.elapsed().as_secs()
+                ));
+                if work.cancellable && ui.button("Cancel").clicked() {
+                    work.stop.stop();
+                }
+            });
+            if !self.progress.is_empty() {
+                ui.small(&self.progress);
+            }
+            if work.cancellable && work.label == "Generating" {
+                ui.small("Stopping a generation stops waiting. The server job stays resumable.");
+            }
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(theme::WARN, error);
+        }
+        if let Some(message) = &self.message {
+            ui.label(message);
+        }
+        if let Some(path) = &self.sign_in_page
+            && ui.button("Open sign-in page").clicked()
+            && let Err(error) = open::that(path)
+        {
+            self.error = Some(format!("Could not open the sign-in page: {error}"));
+        }
+    }
+
+    /// Where the account stands and the next step, for a person who connected Higgsfield. `beside`
+    /// draws after the last buttons.
+    pub fn connection(
+        &mut self,
+        ui: &mut egui::Ui,
+        beside: impl FnOnce(&mut egui::Ui),
+    ) -> Option<Account> {
         let mut action = None;
         if self.checking {
             ui.horizontal(|ui| {
@@ -524,30 +550,30 @@ impl GeneratePanel {
             });
         }
         match &self.readiness {
-            None => {
-                ui.label("Checking Higgsfield…");
-            }
+            // The line above says it is being checked.
+            None => {}
             Some(Readiness::NotInstalled) => {
-                ui.label("Higgsfield makes AI pictures and video clips from your prompt.");
-                ui.label("Install its official CLI, then check again.");
+                ui.label("The Higgsfield command line tool is not on this computer. VeeCut never runs installers. Run this in a terminal, then check again.");
                 let command = if cfg!(target_os = "macos") {
                     "brew install higgsfield-ai/tap/higgsfield"
                 } else {
                     "npm install -g @higgsfield/cli"
                 };
                 ui.add(egui::Label::new(egui::RichText::new(command).monospace()).wrap());
-                if ui.button("Copy install command").clicked() {
-                    ui.ctx().copy_text(command.into());
-                }
-                ui.hyperlink_to("Higgsfield CLI instructions", "https://higgsfield.ai/cli");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Copy command").clicked() {
+                        ui.ctx().copy_text(command.into());
+                    }
+                    ui.hyperlink_to("Instructions", "https://higgsfield.ai/cli");
+                });
             }
             Some(Readiness::SignedOut) => {
                 ui.label("Higgsfield is signed out.");
                 if ui
-                    .add_enabled(!self.busy(), egui::Button::new("Connect Higgsfield"))
+                    .add_enabled(!self.busy(), theme::primary("Sign in to Higgsfield"))
                     .clicked()
                 {
-                    action = Some(Action::Login);
+                    action = Some(Account::Login);
                 }
                 ui.small("VeeCut never sees your Higgsfield password or token. The Higgsfield app keeps your sign-in.");
             }
@@ -558,7 +584,7 @@ impl GeneratePanel {
                         .add_enabled(!self.busy(), egui::Button::new(name))
                         .clicked()
                     {
-                        action = Some(Action::Workspace(id.clone()));
+                        action = Some(Account::Workspace(id.clone()));
                     }
                 }
                 if self.workspaces.is_empty() {
@@ -576,7 +602,13 @@ impl GeneratePanel {
             _ => None,
         };
         let Some((mut plan, balance)) = ready else {
-            return self.account_buttons(ui, false).or(action);
+            ui.horizontal_wrapped(|ui| {
+                if self.check_again(ui) {
+                    action = Some(Account::Check);
+                }
+                beside(ui);
+            });
+            return action;
         };
         if let Some(first) = plan.get_mut(..1) {
             first.make_ascii_uppercase();
@@ -599,46 +631,37 @@ impl GeneratePanel {
                             .clicked()
                         {
                             self.sign_out = false;
-                            action = Some(Action::Logout);
+                            action = Some(Account::Logout);
                         }
                         if ui.button("Keep signed in").clicked() {
                             self.sign_out = false;
                         }
                     });
                 }
-                if let Some(chosen) = self.account_buttons(ui, true) {
-                    action = Some(chosen);
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if !self.sign_out
+                        && ui
+                            .add_enabled(
+                                !self.busy() && !self.checking,
+                                egui::Button::new("Sign out"),
+                            )
+                            .clicked()
+                    {
+                        self.sign_out = true;
+                    }
+                    if self.check_again(ui) {
+                        action = Some(Account::Check);
+                    }
+                });
             });
+        beside(ui);
         action
     }
 
-    /// Sign out (when connected) and Check again.
-    fn account_buttons(&mut self, ui: &mut egui::Ui, ready: bool) -> Option<Action> {
-        let mut action = None;
-        ui.horizontal_wrapped(|ui| {
-            if ready
-                && !self.sign_out
-                && ui
-                    .add_enabled(
-                        !self.busy() && !self.checking,
-                        egui::Button::new("Sign out"),
-                    )
-                    .clicked()
-            {
-                self.sign_out = true;
-            }
-            if ui
-                .add_enabled(
-                    !self.busy() && !self.checking,
-                    egui::Button::new("Check again"),
-                )
-                .clicked()
-            {
-                action = Some(Action::Check);
-            }
-        });
-        action
+    fn check_again(&self, ui: &mut egui::Ui) -> bool {
+        let ready = !self.busy() && !self.checking;
+        ui.add_enabled(ready, egui::Button::new("Check again"))
+            .clicked()
     }
 }
 

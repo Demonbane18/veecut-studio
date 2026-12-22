@@ -268,7 +268,7 @@ impl Config {
     pub fn load() -> Result<Config> {
         let path = Self::path();
         match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text).with_context(|| {
+            Ok(text) => Self::parse(&text).with_context(|| {
                 format!(
                     "{} is not valid; fix the line named above or delete the file to reset it",
                     path.display()
@@ -277,6 +277,17 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
+    }
+
+    /// An older file shows who is connected only through its other settings. The list stands on
+    /// its own from here on, so changing one of those does not disconnect an agent.
+    fn parse(text: &str) -> Result<Config, toml::de::Error> {
+        let mut config: Config = toml::from_str(text)?;
+        let connected = config.agent.connected();
+        if !connected.is_empty() {
+            config.set_connected(&connected);
+        }
+        Ok(config)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -654,6 +665,26 @@ mod tests {
             connected("[agent]\ndefault = \"claude\"\nconnected = [\"omp\"]\n"),
             (vec![AgentKind::OhMyPi], Some(AgentKind::OhMyPi))
         );
+    }
+
+    #[test]
+    fn changing_an_older_config_disconnects_nobody() {
+        let mut config = Config::parse(
+            "[agent]\ndefault = \"claude\"\nfallback = [\"opencode\"]\n[agent.selection.codex]\nmodel = \"gpt-6-astra\"\n",
+        )
+        .unwrap();
+        let connected = [AgentKind::Claude, AgentKind::Codex, AgentKind::OpenCode];
+        assert_eq!(config.agent.connected(), connected);
+        // Each of these was the only sign of one of them.
+        config.agent.default = Some("codex".into());
+        config.agent.fallback.clear();
+        config.set_agent_selection(AgentKind::Codex, Selection::default());
+        let saved = Config::parse(&toml::to_string_pretty(&config).unwrap()).unwrap();
+        assert_eq!(saved.agent.connected(), connected);
+        assert_eq!(saved.default_agent(), Some(AgentKind::Codex));
+        // The line VeeCut wrote by itself still connects nothing.
+        let mine = Config::parse("[agent]\ndefault = \"opencode\"\n").unwrap();
+        assert_eq!(mine.agent.connected, None);
     }
 
     #[test]

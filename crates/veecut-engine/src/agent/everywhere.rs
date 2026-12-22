@@ -49,6 +49,11 @@ pub enum EntryState {
 }
 
 impl Everywhere {
+    /// Whether VeeCut has a verified way for `kind`, so [`Everywhere::plan`] gives one.
+    pub fn offers(kind: AgentKind) -> bool {
+        !matches!(kind, AgentKind::Gemini | AgentKind::OhMyPi | AgentKind::Acp)
+    }
+
     /// The plan for `kind` and the workspace in `root`; `None` for an agent VeeCut has no
     /// verified way for. Reads the settings file and starts nothing.
     pub fn plan(kind: AgentKind, root: &Path) -> Result<Option<Self>> {
@@ -351,9 +356,10 @@ mod tests {
             assert_eq!(plan.commands, None);
             assert!(plan.add().unwrap_err().to_string().contains("Paste"));
         }
-        for kind in [AgentKind::Gemini, AgentKind::OhMyPi, AgentKind::Acp] {
+        for kind in AgentKind::ALL {
             let (veecut, root) = (Path::new("/v"), Path::new("/w"));
-            assert_eq!(plan_in(kind, home.path(), None, veecut, root), None);
+            let plan = plan_in(kind, home.path(), None, veecut, root);
+            assert_eq!(plan.is_some(), Everywhere::offers(kind), "{kind:?}");
         }
     }
 

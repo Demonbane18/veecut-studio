@@ -25,7 +25,7 @@ use crate::{
     inspector,
     notes::{self, Draft, Notes},
     playback::{self, Playback},
-    services::{Services, StyleTrial},
+    services::{Card, Services, StyleTrial},
     theme,
     timeline::{Cut, Timeline},
 };
@@ -120,17 +120,10 @@ enum RightTab {
     Review(Review),
 }
 
-impl RightTab {
-    fn prompt_id(self) -> egui::Id {
-        egui::Id::new(match self {
-            Self::Guide | Self::Inspector | Self::Review(_) => AGENT_PROMPT_ID,
-            Self::Agent => NOTE_PROMPT_ID,
-        })
-    }
+/// The note field in the Agent tab.
+pub(crate) fn note_field() -> egui::Id {
+    egui::Id::unique("agent_side_prompt")
 }
-
-pub(super) const AGENT_PROMPT_ID: &str = "agent_top_prompt";
-pub(super) const NOTE_PROMPT_ID: &str = "agent_side_prompt";
 
 const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "mkv", "webm", "m4v", "mp3", "wav", "m4a", "aac", "flac", "ogg", "aiff", "png",
@@ -485,10 +478,18 @@ impl Studio {
             }
             if let Ok(dialog) = std::env::var("VEECUT_STUDIO_DIALOG") {
                 anyhow::ensure!(
-                    studio.document.is_some(),
+                    studio.document.is_some() || dialog == "connections",
                     "A dialog capture needs an open project"
                 );
                 match dialog.as_str() {
+                    "connections" => {
+                        let card = std::env::var("VEECUT_STUDIO_CONNECT").ok().map(|name| {
+                            Card::from_name(&name).with_context(|| {
+                                format!("VEECUT_STUDIO_CONNECT names no agent or service: {name}")
+                            })
+                        });
+                        studio.services.open_connections(card.transpose()?);
+                    }
                     "rebuild" => {
                         studio.tab = Tab::Captions;
                         studio.speech.open = false;
@@ -555,7 +556,7 @@ impl Studio {
                         studio.note_action(notes::Action::Compare(note.id));
                     }
                     _ => anyhow::bail!(
-                        "VEECUT_STUDIO_DIALOG must be export, section, section-note, exports, handoff, versions, shortcuts, quit, rebuild, review, failed, mix or compare"
+                        "VEECUT_STUDIO_DIALOG must be connections, export, section, section-note, exports, handoff, versions, shortcuts, quit, rebuild, review, failed, mix or compare"
                     ),
                 }
             }
@@ -1285,6 +1286,9 @@ impl eframe::App for Studio {
         ) {
             self.configure_style(name, path);
         }
+        if self.services.connections_window(&ctx, &self.workspace) {
+            self.readiness = Job::spawn(|_| Ok(Readiness::check()));
+        }
         let revision = self.document.as_ref().map(|doc| (self.epoch, doc.revision));
         if let Some((name, path, input)) =
             self.services.style_dialog(&ctx, &self.workspace, revision)
@@ -1321,7 +1325,8 @@ impl eframe::App for Studio {
                 || ((self.tab != Tab::Media
                     || self.media_tab != MediaTab::Footage
                     || self.footage.ready())
-                    && self.services.generate.capture_ready()
+                    && (!self.services.higgsfield_connected()
+                        || self.services.generate.capture_ready())
                     && !self.drops.importing()
                     && self.reveal_file.is_none()
                     && preview_current
@@ -1339,6 +1344,7 @@ impl eframe::App for Studio {
                 && self.caption_review.as_ref().is_none_or(caption_review::Review::ready)
                 && self.services.styles_ready()
                 && self.services.library_previews_ready()
+                && self.services.connections_ready()
                 && !self
                     .projects
                     .iter()
@@ -1445,7 +1451,7 @@ fn trim_picture(project: &Project, trim: &Op) -> Option<(Project, f64)> {
 }
 
 fn prompt_widget(id: egui::Id) -> bool {
-    id == egui::Id::new(AGENT_PROMPT_ID) || id == egui::Id::new(NOTE_PROMPT_ID)
+    id == note_field()
 }
 
 pub(crate) fn pixmap_image(image: &tiny_skia::Pixmap) -> egui::ColorImage {

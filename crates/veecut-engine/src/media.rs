@@ -5,13 +5,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::project::AssetKind;
+use crate::render::hdr::{self, Hdr};
 
 static FFMPEG: LazyLock<Option<PathBuf>> = LazyLock::new(|| find_tool("VEECUT_FFMPEG", "ffmpeg"));
 
@@ -106,49 +107,71 @@ pub(crate) struct Picture {
     pub alpha: bool,
     /// It is VP9, whose alpha plane only the libvpx decoder keeps.
     pub libvpx: bool,
-    /// It is HD and does not say how its colours are coded. Players take that for BT.709 and
-    /// ffmpeg for BT.601, so [`picture_args`] says it.
-    pub untagged_hd: bool,
+    /// How it codes light, for a picture that is not SDR. Read it as 16-bit pixels and
+    /// convert them with [`hdr::to_sdr`].
+    pub hdr: Option<Hdr>,
+    /// The colour matrix to read it with when it does not name one and it is not the BT.601
+    /// ffmpeg assumes: players take HD for BT.709, and HDR is BT.2020.
+    pub matrix: Option<&'static str>,
+}
+
+/// Pictures this process knows, each with its file's size and modification time then.
+type Seen = HashMap<PathBuf, (Option<(u64, SystemTime)>, Picture)>;
+
+fn seen() -> MutexGuard<'static, Seen> {
+    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
+    SEEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = path.metadata().ok()?;
+    Some((meta.len(), meta.modified().ok()?))
 }
 
 /// The [`Picture`] of `path`, asked of ffprobe once per process while the file stays the same.
 /// A file ffprobe cannot read gets the defaults; decoding it then says what is wrong.
 pub(crate) fn picture(path: &Path) -> Picture {
-    type Seen = HashMap<PathBuf, (Option<(u64, SystemTime)>, Picture)>;
-    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
-    let seen = || SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let meta = path.metadata().ok();
-    let stamp = meta.and_then(|m| Some((m.len(), m.modified().ok()?)));
+    let now = stamp(path);
     if let Some((then, picture)) = seen().get(path)
-        && *then == stamp
+        && *then == now
     {
         return *picture;
     }
-    let picture = probe_picture(path).unwrap_or_default();
-    seen().insert(path.to_owned(), (stamp, picture));
+    let picture = probe_json(path, &["-select_streams", PICTURE])
+        .ok()
+        .and_then(|json| Some(picture_of(json.streams.first()?)))
+        .unwrap_or_default();
+    seen().insert(path.to_owned(), (now, picture));
     picture
 }
 
-fn probe_picture(path: &Path) -> Result<Picture> {
-    let out = run(Command::new(ffprobe()?)
-        .args(["-v", "error", "-select_streams", PICTURE])
-        .args(["-show_streams", "-of", "json"])
-        .arg(path))?;
-    let json: ProbeJson = serde_json::from_slice(&out)?;
-    let stream = json.streams.first().context("no picture")?;
+fn picture_of(stream: &ProbeStream) -> Picture {
     let format = stream.pix_fmt.as_deref().unwrap_or_default();
     let has = |names: &[&str]| names.iter().any(|name| format.contains(name));
     let libvpx = stream.codec_name.as_deref() == Some("vp9")
         && stream.tags.get("alpha_mode").and_then(|v| v.as_str()) == Some("1");
     let alpha = has(&["yuva", "gbrap", "rgba", "bgra", "argb", "abgr"])
         || ["ya", "pal8"].iter().any(|name| format.starts_with(name));
-    let hd = stream.width >= Some(1280) || stream.height > Some(576);
-    let untagged = matches!(stream.color_space.as_deref(), None | Some("unknown"));
-    Ok(Picture {
+    let hdr = match stream.color_transfer.as_deref() {
+        Some("arib-std-b67") => Some(Hdr::Hlg),
+        Some("smpte2084") => Some(Hdr::Pq),
+        _ => None,
+    };
+    let tagged = !matches!(stream.color_space.as_deref(), None | Some("unknown"));
+    let matrix = if tagged || has(&["rgb", "bgr", "gbr", "gray"]) {
+        None
+    } else if hdr.is_some() {
+        Some("bt2020nc")
+    } else {
+        let hd = stream.width >= Some(1280) || stream.height > Some(576);
+        hd.then_some("bt709")
+    };
+    Picture {
         alpha: libvpx || alpha,
         libvpx,
-        untagged_hd: hd && untagged && !has(&["rgb", "bgr", "gbr", "gray"]),
-    })
+        hdr,
+        matrix,
+    }
 }
 
 /// Opens `path`'s picture at source time `t` and filters it with `filter`. Input options such
@@ -168,10 +191,9 @@ pub(crate) fn picture_args(cmd: &mut Command, path: &Path, t: f64, hold: bool, f
     cmd.arg("-i")
         .arg(path)
         .args(["-map", &format!("0:{PICTURE}"), "-vf"]);
-    let colour = if picture(path).untagged_hd {
-        "setparams=colorspace=bt709,"
-    } else {
-        ""
+    let colour = match picture(path).matrix {
+        Some(matrix) => format!("setparams=colorspace={matrix},"),
+        None => String::new(),
     };
     if hold {
         // Times count from `t`: stop there, and start the frames at 0 so raw output keeps them.
@@ -231,6 +253,7 @@ struct ProbeStream {
     codec_name: Option<String>,
     pix_fmt: Option<String>,
     color_space: Option<String>,
+    color_transfer: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
     avg_frame_rate: Option<String>,
@@ -280,23 +303,21 @@ pub fn probe_export(path: &Path) -> Result<MediaInfo> {
     Ok(info)
 }
 
+fn probe_json(path: &Path, input_options: &[&str]) -> Result<ProbeJson> {
+    let out = run(Command::new(ffprobe()?)
+        .args(["-v", "error", "-of", "json", "-show_format"])
+        .arg("-show_streams")
+        .args(input_options)
+        .arg(path))?;
+    serde_json::from_slice(&out).context("unexpected ffprobe output")
+}
+
 fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
     if !path.is_file() {
         bail!("{} does not exist", path.display());
     }
-    let out = run(Command::new(ffprobe()?)
-        .args([
-            "-v",
-            "error",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-        ])
-        .args(input_options)
-        .arg(path))
-    .with_context(|| format!("{} is not a media file ffmpeg can read", path.display()))?;
-    let json: ProbeJson = serde_json::from_slice(&out).context("unexpected ffprobe output")?;
+    let json = probe_json(path, input_options)
+        .with_context(|| format!("{} is not a media file ffmpeg can read", path.display()))?;
     let is_cover =
         |s: &ProbeStream| s.disposition.get("attached_pic").and_then(|v| v.as_i64()) == Some(1);
     // The streams `PICTURE` and `SOUND` name.
@@ -304,6 +325,10 @@ fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
         .streams
         .iter()
         .find(|s| s.codec_type.as_deref() == Some("video") && !is_cover(s));
+    if let Some(video) = video {
+        // Known before anyone decodes it.
+        seen().insert(path.to_owned(), (stamp(path), picture_of(video)));
+    }
     let audio = json
         .streams
         .iter()
@@ -420,15 +445,21 @@ pub fn frame_rgba(path: &Path, t: f64, max_width: u32) -> Result<image::RgbaImag
     } else {
         0.0
     };
+    let hdr = picture(path).hdr;
+    let (pixels, depth) = if hdr.is_some() {
+        ("rgba64le", 8)
+    } else {
+        ("rgba", 4)
+    };
     let decode = |hold: bool| -> Result<Vec<u8>> {
         let mut cmd = ffmpeg_command()?;
         picture_args(&mut cmd, path, t, hold, &scale);
         if !hold {
             cmd.args(["-frames:v", "1"]);
         }
-        run(cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]))
+        run(cmd.args(["-f", "rawvideo", "-pix_fmt", pixels, "-"]))
     };
-    let frame = width as usize * height as usize * 4;
+    let frame = width as usize * height as usize * depth;
     let mut bytes = decode(false)?;
     if bytes.len() < frame {
         // ponytail: keeps every frame since the keyframe before `t` in memory, small at
@@ -437,6 +468,13 @@ pub fn frame_rgba(path: &Path, t: f64, max_width: u32) -> Result<image::RgbaImag
         bytes.drain(..(bytes.len() / frame).saturating_sub(1) * frame);
     }
     bytes.truncate(frame);
+    if let Some(hdr) = hdr
+        && bytes.len() == frame
+    {
+        let mut sdr = vec![0; frame / 2];
+        hdr::to_sdr(hdr, &bytes, &mut sdr, width as usize, None);
+        bytes = sdr;
+    }
     image::RgbaImage::from_raw(width, height, bytes).ok_or_else(|| {
         anyhow!(
             "ffmpeg decoded no frame from {} at or before {t:.3}s; check that the file plays, or replace it",

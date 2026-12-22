@@ -300,6 +300,12 @@ is BT.709 when it is at least 1280 wide or over 576 high and BT.601 below, as pl
 `media::picture` asks ffprobe what a file's picture needs (its alpha plane, its colours), once per
 process for each file, and `media::picture_args` puts the answer in the decode.
 
+HDR video (HLG and PQ, as phones record it) is decoded to 16-bit RGBA and becomes SDR in Rust
+(`render/hdr.rs`), so preview, export and thumbnails agree and every ffmpeg gives the same
+picture; ffmpeg's own `scale` converts HDR only from version 8. A white page in HDR, 203 cd/m²,
+becomes SDR white, BT.2020 colours become BT.709, and light above 90% of white bends towards
+white instead of clipping. Letterbox bars get their colour after the conversion.
+
 Crop/zoom resizing uses `fast_image_resize`'s Rayon feature. Its horizontal and vertical
 convolution passes share a reusable worker pool; filtering, crop coordinates and alpha
 handling stay the same. ffmpeg already frames each clip at its largest planned zoom, so

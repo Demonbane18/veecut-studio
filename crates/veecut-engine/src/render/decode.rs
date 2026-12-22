@@ -15,6 +15,7 @@ use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer
 use crate::media::{self, Picture};
 use crate::project::{AssetKind, Clip, Fit, Point, Rect};
 
+use super::hdr;
 use super::math::{self, CropRect};
 
 #[derive(Clone)]
@@ -46,8 +47,9 @@ pub(crate) fn video_filter(speed: f64, fps: f64, framing: &str) -> String {
     format!("setpts=(PTS-STARTPTS)/{speed:.6},fps={fps:.6}:round=near,{framing}")
 }
 
-/// `clear_pad`: letterbox bars are transparent (sources with an alpha plane).
-fn framing_filter(req: &FrameReq, crop: Option<(u32, u32, u32, u32)>, clear_pad: bool) -> String {
+/// Letterbox bars are transparent in sources with an alpha plane, and in HDR ones, whose bars get
+/// their colour when the picture is converted: SDR colours do not belong in an HDR picture.
+fn framing_filter(req: &FrameReq, crop: Option<(u32, u32, u32, u32)>, info: Picture) -> String {
     let stretch = if req.stretch {
         format!(
             "scale={}:{}:flags=bilinear,",
@@ -66,15 +68,25 @@ fn framing_filter(req: &FrameReq, crop: Option<(u32, u32, u32, u32)>, clear_pad:
             )
         }
         Fit::Contain => format!(
-            "{stretch}scale={}:{}:force_original_aspect_ratio=decrease:flags=bicubic,pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=0x{:02X}{:02X}{:02X}{},setsar=1",
+            "{stretch}scale={}:{}:force_original_aspect_ratio=decrease:flags=bicubic,{}pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=0x{:02X}{:02X}{:02X}{},setsar=1",
             req.dec_w,
             req.dec_h,
+            // `pad` knows no 16-bit RGBA; left to choose, ffmpeg takes a format without alpha.
+            if info.hdr.is_some() {
+                "format=gbrap12le,"
+            } else {
+                ""
+            },
             req.dec_w,
             req.dec_h,
             req.pad[0],
             req.pad[1],
             req.pad[2],
-            if clear_pad { "@0" } else { "" }
+            if info.alpha || info.hdr.is_some() {
+                "@0"
+            } else {
+                ""
+            }
         ),
     }
 }
@@ -148,7 +160,7 @@ impl VideoDecoder {
     fn spawn(
         req: &FrameReq,
         filter: &str,
-        vp9_alpha: bool,
+        info: Picture,
         hold: bool,
         ahead: usize,
     ) -> Result<Self> {
@@ -161,12 +173,17 @@ impl VideoDecoder {
                 .max(0.04);
             cmd.arg("-t").arg(format!("{len:.6}"));
         }
-        if vp9_alpha {
+        if info.libvpx {
             // ffmpeg's own VP9 decoder drops the alpha plane of transparent WebM; libvpx keeps it.
             cmd.args(["-c:v", "libvpx-vp9"]);
         }
         media::picture_args(&mut cmd, &req.path, req.src_t, hold, filter);
-        cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+        let pixels = if info.hdr.is_some() {
+            "rgba64le"
+        } else {
+            "rgba"
+        };
+        cmd.args(["-f", "rawvideo", "-pix_fmt", pixels, "-"]);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -198,16 +215,32 @@ impl VideoDecoder {
             }
             String::from_utf8_lossy(&buf).trim().to_string()
         });
-        let frame_bytes = req.dec_w as usize * req.dec_h as usize * 4;
+        let row = req.dec_w as usize;
+        let frame_bytes = row * req.dec_h as usize * 4;
+        let bars = (!info.alpha).then_some(req.pad);
         let (sender, frames) = sync_channel(ahead);
         let (spare, used) = sync_channel::<Vec<u8>>(ahead + 2);
         // Ends after the last frame, or when the decoder is dropped and nothing receives.
         std::thread::spawn(move || {
             let mut stdout = stdout;
+            let mut wide = vec![
+                0;
+                if info.hdr.is_some() {
+                    frame_bytes * 2
+                } else {
+                    0
+                }
+            ];
             loop {
                 let mut buf = used.try_recv().unwrap_or_default();
                 buf.resize(frame_bytes, 0);
-                let frame = stdout.read_exact(&mut buf).map(|()| buf);
+                let read = match info.hdr {
+                    Some(hdr) => stdout
+                        .read_exact(&mut wide)
+                        .map(|()| hdr::to_sdr(hdr, &wide, &mut buf, row, bars)),
+                    None => stdout.read_exact(&mut buf),
+                };
+                let frame = read.map(|()| buf);
                 let last = frame.is_err();
                 if sender.send(frame).is_err() || last {
                     break;
@@ -533,8 +566,8 @@ fn decoder(
     hold: bool,
     ahead: usize,
 ) -> Result<(FocusMap, VideoDecoder)> {
-    let (map, filter) = video_framing(req, info.alpha);
-    let dec = VideoDecoder::spawn(req, &filter, info.libvpx, hold, ahead)?;
+    let (map, filter) = video_framing(req, info);
+    let dec = VideoDecoder::spawn(req, &filter, info, hold, ahead)?;
     Ok((map, dec))
 }
 
@@ -635,13 +668,13 @@ fn video_map(
     }
 }
 
-fn video_framing(req: &FrameReq, clear_pad: bool) -> (FocusMap, String) {
+fn video_framing(req: &FrameReq, info: Picture) -> (FocusMap, String) {
     let (map, crop) = video_map(
         req.fit, req.src_w, req.src_h, req.dec_w, req.dec_h, req.focus,
     );
     (
         map,
-        video_filter(req.speed, req.fps, &framing_filter(req, crop, clear_pad)),
+        video_filter(req.speed, req.fps, &framing_filter(req, crop, info)),
     )
 }
 
@@ -973,9 +1006,9 @@ mod tests {
         media::run(cmd.arg("-y").args(args.split_whitespace()).arg(out)).unwrap();
     }
 
-    /// The centre pixel of `path`'s 64x36 picture at source time `t`, decoded by `pool`.
-    fn centre(pool: &mut DecoderPool, path: &Path, t: f64) -> Result<[u8; 4]> {
-        let req = FrameReq {
+    /// `path`'s 64x36 picture at source time `t`, at that size.
+    fn whole(path: &Path, t: f64) -> FrameReq {
+        FrameReq {
             id: "clip".into(),
             path: path.to_path_buf(),
             image: false,
@@ -992,7 +1025,12 @@ mod tests {
             pad: [0; 3],
             stretch: false,
             optional: false,
-        };
+        }
+    }
+
+    /// The centre pixel of `path`'s 64x36 picture at source time `t`, decoded by `pool`.
+    fn centre(pool: &mut DecoderPool, path: &Path, t: f64) -> Result<[u8; 4]> {
+        let req = whole(path, t);
         let mut out = Vec::new();
         pool.fill(&req, 1.0, Point::CENTER, 64, 36, &mut out)?;
         let i = (18 * 64 + 32) * 4;
@@ -1017,6 +1055,47 @@ mod tests {
         assert_eq!(media::probe(&two).unwrap().width, 64);
         let px = centre(&mut DecoderPool::new(true), &two, 0.5).unwrap();
         assert!(px[0] > 200 && px[2] < 60, "{px:?} is not red");
+    }
+
+    /// A skin tone as HLG and PQ cameras code it comes out as the SDR colour it is, the same in
+    /// a thumbnail, and the bars beside the picture keep the background's own colour.
+    #[test]
+    fn hdr_video_is_drawn_in_sdr_colours() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (transfer, skin) in [("arib-std-b67", "0xAD9A7E"), ("smpte2084", "0x887E72")] {
+            let video = dir.path().join(format!("{transfer}.mkv"));
+            make(
+                &video,
+                &format!(
+                    "-f lavfi -i color=c={skin}:s=64x36:r=10:d=0.5,format=gbrp -vf \
+                     scale=out_color_matrix=bt2020nc:out_range=tv,format=yuv444p10le,setparams=color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc \
+                     -c:v ffv1"
+                ),
+            );
+            let req = FrameReq {
+                fit: Fit::Contain,
+                dec_h: 64,
+                pad: [200, 40, 90],
+                ..whole(&video, 0.2)
+            };
+            let mut out = Vec::new();
+            let mut pool = DecoderPool::new(true);
+            let clear = pool.fill(&req, 1.0, Point::CENTER, 64, 64, &mut out);
+            assert!(!clear.unwrap(), "the bars let the track below through");
+            assert_eq!(out[..4], [200, 40, 90, 255]);
+            let thumb = media::frame_rgba(&video, 0.2, 64).unwrap();
+            let at = (32 * 64 + 32) * 4;
+            for px in [&out[at..at + 4], &thumb.get_pixel(32, 18).0] {
+                let off = [224u8, 172, 136, 255]
+                    .iter()
+                    .zip(px)
+                    .map(|(want, got)| want.abs_diff(*got));
+                assert!(off.max() <= Some(6), "{transfer}: {px:?}");
+            }
+        }
     }
 
     /// Past its last frame (the sound runs 2 s longer) a video holds that frame, in a fresh

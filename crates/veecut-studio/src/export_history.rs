@@ -221,7 +221,7 @@ impl History {
             let mut selected = None;
             match &self.job.result {
                 None => {
-                    ui.spinner();
+                    theme::busy(ui);
                     ctx.request_repaint_after(Duration::from_millis(30));
                 }
                 Some(Err(error)) => {

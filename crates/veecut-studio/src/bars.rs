@@ -301,17 +301,15 @@ impl Studio {
                     }
                     ui.separator();
                     if let Some(work) = &self.doc_work {
-                        ui.spinner();
+                        theme::busy(ui);
                         status_label(ui, &work.progress, theme::TEXT_MUTED);
                     } else if self.inbox_copy.is_some() || self.export.running {
-                        ui.spinner();
-                        ui.label(if self.inbox_copy.is_some() {
-                            "Copying files to the inbox..."
-                        } else if self.export.test_range.is_some() {
-                            "Exporting section…"
+                        theme::busy(ui);
+                        if self.inbox_copy.is_some() {
+                            ui.label("Copying files to the inbox...");
                         } else {
-                            "Exporting video..."
-                        });
+                            ui.label(self.export.status());
+                        }
                     } else if let Some(status) = self
                         .notices
                         .status

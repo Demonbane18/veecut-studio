@@ -401,6 +401,7 @@ impl Services {
             let config = Config::load();
             if let Ok(config) = &config {
                 let _ = worker.send(Event::Config(config.clone()));
+                crate::wake();
             }
             // Local packs are ready before the optional network sync. Sync changes only the
             // global catalog; it must not publish a second, older snapshot of installed styles.
@@ -411,6 +412,7 @@ impl Services {
                     .map(|_| String::new())
                     .map_err(|e| format!("loading config: {e:#}"))
             })));
+            crate::wake();
             send_catalog(&worker);
             if let Ok(config) = config
                 && matches!(skills::auto_sync_if_stale(&config), Some(Ok(_)))
@@ -605,6 +607,7 @@ impl Services {
         let tx = self.tx.clone();
         thread::spawn(move || {
             let _ = tx.send(Event::Agents(agent::detect()));
+            crate::wake();
         });
     }
 
@@ -734,6 +737,7 @@ impl Services {
                 &stop,
                 &mut |output| {
                     let _ = tx.send(Event::Output(Instant::now(), output));
+                    crate::wake();
                 },
             ) {
                 Ok(agent::Outcome::Stopped) => Event::AgentStopped,
@@ -749,6 +753,7 @@ impl Services {
                 ),
             };
             let _ = tx.send(done);
+            crate::wake();
         });
     }
 
@@ -791,6 +796,7 @@ impl Services {
         thread::spawn(move || {
             let states = skills::part_states(&Workspace { root }, &sources);
             let _ = tx.send(Event::PartsChecked(sources, states));
+            crate::wake();
         });
     }
 
@@ -1199,6 +1205,7 @@ impl Services {
             let _ = tx.send(Event::SkillsDone(
                 result.and_then(|message| scan.map(|()| message)),
             ));
+            crate::wake();
         });
     }
 }
@@ -1287,6 +1294,7 @@ fn send_catalog(tx: &mpsc::Sender<Event>) {
     let _ = tx.send(Event::Catalog(
         skills::load_catalog().map_err(|error| format!("{error:#}")),
     ));
+    crate::wake();
 }
 
 fn fetch_models(tx: &mpsc::Sender<Event>, kind: AgentKind) {
@@ -1296,6 +1304,7 @@ fn fetch_models(tx: &mpsc::Sender<Event>, kind: AgentKind) {
             kind,
             agent::models(kind).map_err(|error| format!("{error:#}")),
         ));
+        crate::wake();
     });
 }
 

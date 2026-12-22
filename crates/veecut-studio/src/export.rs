@@ -104,6 +104,20 @@ impl Default for Export {
 }
 
 impl Export {
+    /// The running export in a few words: its stage, and how far that is.
+    pub(super) fn status(&self) -> String {
+        if self.cancel.load(Ordering::Relaxed) {
+            return "Cancelling export…".into();
+        }
+        match self.progress.lock() {
+            Ok(progress) if !progress.0.is_empty() => {
+                format!("{}: {:.0}%", progress.0, progress.1 * 100.0)
+            }
+            _ if self.test_range.is_some() => "Exporting section…".into(),
+            _ => "Exporting video...".into(),
+        }
+    }
+
     pub(super) fn belongs_to(&self, doc: &Document) -> bool {
         self.project == doc.path
     }
@@ -450,7 +464,7 @@ impl Studio {
                 match &self.export.check {
                     Some(Check::Running(_)) => {
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            theme::busy(ui);
                             ui.label("Checking the file...");
                         });
                     }
@@ -508,7 +522,7 @@ impl Studio {
             return;
         }
         ui.horizontal(|ui| {
-            ui.spinner();
+            theme::busy(ui);
             ui.label(if self.export.test_range.is_some() {
                 "Exporting section…"
             } else {
@@ -828,7 +842,7 @@ impl Studio {
                 preview::draw_safe_area(ui, picture, canvas);
             }
         } else {
-            ui.put(rect, egui::Spinner::new());
+            ui.put(rect, theme::busy);
         }
     }
 
@@ -905,7 +919,8 @@ impl Studio {
                         },
                     );
                 }
-                ctx.request_repaint();
+                // The window reads this ten times a second; a redraw for every encoded frame
+                // would take that time from the export.
                 !cancel.load(Ordering::Relaxed)
             })
             .map_err(|error| format!("{error:#}"));

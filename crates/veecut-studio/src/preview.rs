@@ -94,7 +94,7 @@ impl Studio {
                         if missing {
                             ui.weak("No preview while media is missing.");
                         } else {
-                            ui.spinner();
+                            theme::busy(ui);
                             ui.label("Preparing preview...");
                         }
                     });

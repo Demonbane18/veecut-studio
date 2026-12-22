@@ -1070,7 +1070,7 @@ impl Services {
         if self.style_cards.is_empty() && (only.is_none() || self.skills_busy) {
             if self.skills_busy {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::theme::busy(ui);
                     ui.label("Checking installed styles…");
                 });
             } else {
@@ -1527,6 +1527,7 @@ impl Services {
                 .map(str::to_owned)
                 .collect();
             let _ = tx.send((capture, selected));
+            crate::wake();
         });
         self.save_mix = Some(MixDialog {
             revision: shot.revision,
@@ -1720,7 +1721,7 @@ impl MixDialog {
     fn choices(&mut self, ui: &mut egui::Ui) {
         let Some(capture) = &self.capture else {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::theme::busy(ui);
                 ui.label("Checking reusable parts…");
             });
             return;

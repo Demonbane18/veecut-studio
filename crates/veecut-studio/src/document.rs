@@ -212,18 +212,17 @@ impl Studio {
 
     /// Saves 800 ms after the last edit. After a failure it waits for the next edit instead of
     /// retrying every frame.
-    pub(super) fn autosave(&mut self) {
-        if !self.autosave_failed
-            && self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.dirty)
-                .is_some_and(|dirty| dirty.elapsed() >= Duration::from_millis(800))
-        {
-            if let Err(error) = self.save() {
-                self.autosave_failed = true;
-                self.notice(format!("Could not save the project: {error:#}"));
-            }
+    pub(super) fn autosave(&mut self, ctx: &egui::Context) {
+        let dirty = self.document.as_ref().and_then(|doc| doc.dirty);
+        let Some(dirty) = dirty.filter(|_| !self.autosave_failed) else {
+            return;
+        };
+        let wait = Duration::from_millis(800).saturating_sub(dirty.elapsed());
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+        } else if let Err(error) = self.save() {
+            self.autosave_failed = true;
+            self.notice(format!("Could not save the project: {error:#}"));
         }
     }
 }

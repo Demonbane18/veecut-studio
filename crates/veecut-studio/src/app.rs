@@ -127,6 +127,9 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "webp",
 ];
 
+/// How often to look for edits an agent or the command line made to the open project.
+const RELOAD_EVERY: Duration = Duration::from_millis(500);
+
 type CardJob = (PathBuf, Option<SystemTime>);
 type CardResult = (PathBuf, Option<SystemTime>, Option<tiny_skia::Pixmap>);
 type InboxCopy = mpsc::Receiver<Vec<Result<(PathBuf, InboxKind), String>>>;
@@ -244,6 +247,7 @@ impl Studio {
                 if wave_results.send((epoch, id, result)).is_err() {
                     break;
                 }
+                crate::wake();
             }
         });
         let projects = if opts.project.is_none() {
@@ -265,6 +269,7 @@ impl Studio {
                 if card_results.send((path, modified, thumbnail)).is_err() {
                     break;
                 }
+                crate::wake();
             }
         });
         let inbox = inbox_files(&workspace);
@@ -818,6 +823,12 @@ impl Studio {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        if self.capture.is_none()
+            && self.flow.is_none()
+            && ctx.input(|input| input.events.contains(&egui::Event::WindowFocused(true)))
+        {
+            crate::motion::follow_system(ctx);
+        }
         self.poll_documentary();
         self.poll_inbox_copy();
         self.poll_import();
@@ -983,7 +994,7 @@ impl Studio {
                 .unwrap_or(at);
             self.timeline.follow(before, self.playhead);
         }
-        if self.last_poll.elapsed() >= Duration::from_millis(500) {
+        if self.last_poll.elapsed() >= RELOAD_EVERY {
             self.last_poll = Instant::now();
             match self.reload_external(false) {
                 Ok(()) => self.last_reload_error = None,
@@ -996,7 +1007,7 @@ impl Studio {
                 }
             }
         }
-        self.autosave();
+        self.autosave(ctx);
         self.poll_welcome();
         self.poll_export();
         // The guide's last step stays done when Export starts over.
@@ -1010,11 +1021,29 @@ impl Studio {
         {
             self.guide.exported = Some(path.clone());
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.playback.playing {
-            16
+        ctx.request_repaint_after(if self.playback.playing {
+            Duration::from_millis(16)
+        } else if self.working() {
+            Duration::from_millis(100)
         } else {
-            100
-        }));
+            // Workers wake the window. What is left is looking for edits made outside Studio.
+            RELOAD_EVERY
+        });
+    }
+
+    /// Something is running whose progress only this loop picks up.
+    fn working(&self) -> bool {
+        self.export.running
+            || self.doc_work.is_some()
+            || self.sample.is_some()
+            || self.auto.is_some()
+            || self.readiness.result.is_none()
+            || self
+                .probe
+                .as_ref()
+                .is_some_and(|(_, job)| job.result.is_none())
+            || !self.services.styles_ready()
+            || !self.services.agents_ready()
     }
 
     fn copy(&mut self) {

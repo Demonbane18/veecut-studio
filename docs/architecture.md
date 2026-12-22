@@ -1359,6 +1359,16 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   feature makes that API public): hover, press and keyboard focus look different on ordinary and
   `theme::primary` buttons, and small buttons are at least 24 points tall. A `.fill()` on a button
   would override those states.
+- **Motion.** `theme.rs` holds the durations (`MICRO` 80 ms, `STANDARD` 160 ms) and one curve.
+  `motion.rs` reads the system's reduce-motion setting at launch and when the window comes back
+  to the front: `NSWorkspace` on macOS, `SPI_GETCLIENTAREAANIMATION` on Windows, and on Linux the
+  desktop portal's `reduced-motion` or GNOME's `enable-animations`. `theme::set_motion` turns it
+  into `animation_time = 0`, which egui's own fades follow, and every move then jumps to where it
+  ends. Captures always run that way. There is no setting in Studio.
+- **Redraws.** Idle, the window draws twice a second, the rate at which it looks for edits made
+  outside Studio; a worker calls `crate::wake` after sending it something. Jobs without that
+  (`Studio::working`) are polled ten times a second, which is also how fast `theme::busy` steps.
+  Use it instead of egui's spinner, which redraws the window at the display's rate.
 - **Viewer and items.** Expand preview (F) hides the panels and timeline and raises the paused preview limit to
   1280 pixels. Paused frames use physical display pixels up to that limit (640 in the editor);
   playback and speech auditions keep the logical size. While the playhead moves (`move_preview`:
@@ -1481,7 +1491,7 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   with any open edit review notes named beside it). After a successful export the dialog leads
   with Open video, Show in folder and Done; the form for another export is folded under Export
   another version. The result stays until the next export or another project; "Video exported.
-  Show" in the status bar reopens it. The form follows the project dimensions unless the user
+  Show" in the status bar reopens it. While it runs, the status bar names the stage and its percent. The form follows the project dimensions unless the user
   picks a destination. As in `render --aspect`, both preview and export change the logical
   canvas of a private snapshot, preserving fps and background. Match project clears the override.
   The preview starts at the playhead and scrubs independently. Only one frame is requested

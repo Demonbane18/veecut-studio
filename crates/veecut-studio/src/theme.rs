@@ -140,6 +140,40 @@ pub fn glide(ctx: &egui::Context, since: Instant, seconds: f32) -> f32 {
     t
 }
 
+/// Something is running: a turning arc, or three dots without motion. It steps ten times a
+/// second, where egui's spinner redraws the whole window at the display's rate for as long as
+/// an agent or an export takes.
+pub fn busy(ui: &mut egui::Ui) -> egui::Response {
+    use std::f32::consts::TAU;
+    const STEPS: f64 = 10.0;
+    let size = egui::Vec2::splat(ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    if still(ui.ctx()) {
+        for x in [-6.0, 0.0, 6.0] {
+            let dot = rect.center() + egui::vec2(x, 0.0);
+            ui.painter().circle_filled(dot, 1.8, TEXT_MUTED);
+        }
+        return response;
+    }
+    let time = ui.input(|i| i.time) * STEPS;
+    let start = (time.floor() / STEPS).fract() as f32 * TAU;
+    let points = (0..=16)
+        .map(|n| {
+            let angle = start + TAU * 0.7 * n as f32 / 16.0;
+            rect.center() + 8.0 * egui::Vec2::angled(angle)
+        })
+        .collect();
+    ui.painter()
+        .add(egui::Shape::line(points, Stroke::new(2.0, ACCENT)));
+    let next = (1.0 - time.fract()) / STEPS;
+    ui.ctx().request_repaint_after_secs(next as f32);
+    response
+}
+
 pub fn apply(ctx: &egui::Context) {
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
     ctx.set_theme(egui::Theme::Dark);
@@ -289,6 +323,33 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         assert!(height >= TARGET, "{height}");
+    }
+
+    #[test]
+    fn waiting_steps_ten_times_a_second_and_rests_without_motion() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let wait = |time| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                busy(ui);
+            });
+            let delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            output.drop_without_applying_deltas();
+            delay
+        };
+        // The first passes may ask for more while egui settles.
+        for n in 0..5 {
+            wait(f64::from(n));
+        }
+        let next = wait(5.03).as_secs_f64();
+        assert!((next - 0.07).abs() < 1e-3, "{next}");
+        set_motion(&ctx, true);
+        wait(6.0);
+        assert!(wait(7.0).as_secs() > 60);
     }
 
     #[test]

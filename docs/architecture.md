@@ -293,6 +293,13 @@ ignored test `render::smoke::compose_bench` prints milliseconds per composed fra
 the frames for one feature at a time (`cargo test -p veecut-engine --release -- --ignored
 compose_bench --nocapture`).
 
+Frames are drawn in RGB. Every export converts them to BT.709 in TV range and tags the file as
+that (`media::BT709`); left to choose, ffmpeg writes BT.601 pixels without a tag, and players show
+other greens and skin tones than the preview. Sources are read by their own tag. An untagged one
+is BT.709 when it is at least 1280 wide or over 576 high and BT.601 below, as players take it.
+`media::picture` asks ffprobe what a file's picture needs (its alpha plane, its colours), once per
+process for each file, and `media::picture_args` puts the answer in the decode.
+
 Crop/zoom resizing uses `fast_image_resize`'s Rayon feature. Its horizontal and vertical
 convolution passes share a reusable worker pool; filtering, crop coordinates and alpha
 handling stay the same. ffmpeg already frames each clip at its largest planned zoom, so

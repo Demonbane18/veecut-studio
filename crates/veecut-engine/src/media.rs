@@ -2,9 +2,11 @@
 //! everything else (cutting, zooms, color, text, captions) happens in Rust, so any stock ffmpeg
 //! build works, including ones without libass or drawtext.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -81,6 +83,74 @@ pub(crate) const PICTURE: &str = "V:0";
 // only its first track. Mix the tracks (amix) here and in `probe` if such files turn up.
 pub(crate) const SOUND: &str = "a:0";
 
+/// Output options for video drawn in RGB: BT.709 pixels in TV range, tagged as that. Left to
+/// choose, ffmpeg writes BT.601 pixels without a tag, and players, which take HD video for
+/// BT.709, show other greens and skin tones than the preview did.
+pub(crate) const BT709: [&str; 10] = [
+    "-vf",
+    "scale=flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+    "-color_range",
+    "tv",
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    "bt709",
+    "-colorspace",
+    "bt709",
+];
+
+/// What decoding a file's picture depends on.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Picture {
+    /// The picture has an alpha plane.
+    pub alpha: bool,
+    /// It is VP9, whose alpha plane only the libvpx decoder keeps.
+    pub libvpx: bool,
+    /// It is HD and does not say how its colours are coded. Players take that for BT.709 and
+    /// ffmpeg for BT.601, so [`picture_args`] says it.
+    pub untagged_hd: bool,
+}
+
+/// The [`Picture`] of `path`, asked of ffprobe once per process while the file stays the same.
+/// A file ffprobe cannot read gets the defaults; decoding it then says what is wrong.
+pub(crate) fn picture(path: &Path) -> Picture {
+    type Seen = HashMap<PathBuf, (Option<(u64, SystemTime)>, Picture)>;
+    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
+    let seen = || SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let meta = path.metadata().ok();
+    let stamp = meta.and_then(|m| Some((m.len(), m.modified().ok()?)));
+    if let Some((then, picture)) = seen().get(path)
+        && *then == stamp
+    {
+        return *picture;
+    }
+    let picture = probe_picture(path).unwrap_or_default();
+    seen().insert(path.to_owned(), (stamp, picture));
+    picture
+}
+
+fn probe_picture(path: &Path) -> Result<Picture> {
+    let out = run(Command::new(ffprobe()?)
+        .args(["-v", "error", "-select_streams", PICTURE])
+        .args(["-show_streams", "-of", "json"])
+        .arg(path))?;
+    let json: ProbeJson = serde_json::from_slice(&out)?;
+    let stream = json.streams.first().context("no picture")?;
+    let format = stream.pix_fmt.as_deref().unwrap_or_default();
+    let has = |names: &[&str]| names.iter().any(|name| format.contains(name));
+    let libvpx = stream.codec_name.as_deref() == Some("vp9")
+        && stream.tags.get("alpha_mode").and_then(|v| v.as_str()) == Some("1");
+    let alpha = has(&["yuva", "gbrap", "rgba", "bgra", "argb", "abgr"])
+        || ["ya", "pal8"].iter().any(|name| format.starts_with(name));
+    let hd = stream.width >= Some(1280) || stream.height > Some(576);
+    let untagged = matches!(stream.color_space.as_deref(), None | Some("unknown"));
+    Ok(Picture {
+        alpha: libvpx || alpha,
+        libvpx,
+        untagged_hd: hd && untagged && !has(&["rgb", "bgr", "gbr", "gray"]),
+    })
+}
+
 /// Opens `path`'s picture at source time `t` and filters it with `filter`. Input options such
 /// as `-t` go on `cmd` before this call, output options after it.
 ///
@@ -98,11 +168,16 @@ pub(crate) fn picture_args(cmd: &mut Command, path: &Path, t: f64, hold: bool, f
     cmd.arg("-i")
         .arg(path)
         .args(["-map", &format!("0:{PICTURE}"), "-vf"]);
+    let colour = if picture(path).untagged_hd {
+        "setparams=colorspace=bt709,"
+    } else {
+        ""
+    };
     if hold {
         // Times count from `t`: stop there, and start the frames at 0 so raw output keeps them.
-        cmd.arg(format!("trim=end=0,setpts=PTS-STARTPTS,{filter}"));
+        cmd.arg(format!("{colour}trim=end=0,setpts=PTS-STARTPTS,{filter}"));
     } else {
-        cmd.arg(filter);
+        cmd.arg(format!("{colour}{filter}"));
     }
 }
 
@@ -153,6 +228,9 @@ struct ProbeJson {
 #[derive(Deserialize)]
 struct ProbeStream {
     codec_type: Option<String>,
+    codec_name: Option<String>,
+    pix_fmt: Option<String>,
+    color_space: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
     avg_frame_rate: Option<String>,
@@ -448,6 +526,32 @@ mod tests {
         )
         .unwrap();
         assert!(probe_export(&list).is_err());
+    }
+
+    /// Players take an untagged HD picture for BT.709 and an untagged small one for BT.601; this
+    /// green would come out 25 levels brighter, or 24 darker, the other way round.
+    #[test]
+    fn a_picture_without_a_colour_tag_is_read_as_players_read_it() {
+        if ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (size, matrix) in [("1280x720", "bt709"), ("640x360", "bt601")] {
+            let green = dir.path().join(format!("{matrix}.mp4"));
+            make(
+                &green,
+                &format!(
+                    "-f lavfi -i color=c=0x32C832:s={size}:r=10:d=0.5,format=gbrp -vf \
+                     scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p,setparams=colorspace=unknown"
+                ),
+            );
+            let px = frame_rgba(&green, 0.0, 64).unwrap().get_pixel(32, 18).0;
+            let off = [50, 200, 50]
+                .iter()
+                .zip(px)
+                .map(|(want, got)| got.abs_diff(*want));
+            assert!(off.max() <= Some(5), "{size}: {px:?}");
+        }
     }
 
     /// The sound runs 2 s past the picture's last frame (green after red), and the probed

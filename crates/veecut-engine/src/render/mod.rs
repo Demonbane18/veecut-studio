@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::graphics::Graphics;
-use crate::media::ffmpeg;
+use crate::media::{self, ffmpeg};
 use crate::project::{Canvas, Project};
 
 use compose::{Grade, Scratch};
@@ -642,7 +642,7 @@ fn spawn_encoder(
     ]);
     cmd.arg("-r").arg(fps_arg(fps));
     cmd.args(["-i", "pipe:0", "-map", "0:v:0"]);
-    cmd.args(enc.iter().map(String::as_str));
+    cmd.args(media::BT709).args(enc);
     if finished {
         cmd.args(["-movflags", "+faststart"]);
     }
@@ -695,35 +695,15 @@ fn spawn_encoder(
     })
 }
 
-fn encoder_args(quality: Quality) -> Result<Vec<String>> {
-    let kind = detect_encoder()?;
-    let args: &[&str] = match (kind, quality) {
-        (Enc::X264, Quality::Draft) => &[
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-        ],
-        (Enc::X264, Quality::Final) => &[
-            "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
-        ],
-        (Enc::Vt, Quality::Draft) => &[
-            "-c:v",
-            "h264_videotoolbox",
-            "-b:v",
-            "4M",
-            "-pix_fmt",
-            "yuv420p",
-        ],
-        (Enc::Vt, Quality::Final) => &[
-            "-c:v",
-            "h264_videotoolbox",
-            "-b:v",
-            "12M",
-            "-pix_fmt",
-            "yuv420p",
-        ],
-        (Enc::Mpeg4, Quality::Draft) => &["-c:v", "mpeg4", "-q:v", "7", "-pix_fmt", "yuv420p"],
-        (Enc::Mpeg4, Quality::Final) => &["-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p"],
-    };
-    Ok(args.iter().map(|s| (*s).to_string()).collect())
+fn encoder_args(quality: Quality) -> Result<&'static [&'static str]> {
+    Ok(match (detect_encoder()?, quality) {
+        (Enc::X264, Quality::Draft) => &["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"],
+        (Enc::X264, Quality::Final) => &["-c:v", "libx264", "-preset", "slow", "-crf", "18"],
+        (Enc::Vt, Quality::Draft) => &["-c:v", "h264_videotoolbox", "-b:v", "4M"],
+        (Enc::Vt, Quality::Final) => &["-c:v", "h264_videotoolbox", "-b:v", "12M"],
+        (Enc::Mpeg4, Quality::Draft) => &["-c:v", "mpeg4", "-q:v", "7"],
+        (Enc::Mpeg4, Quality::Final) => &["-c:v", "mpeg4", "-q:v", "3"],
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1187,6 +1167,45 @@ mod smoke {
             let err = export(&project, dir.path(), &out, &opts, &mut go).unwrap_err();
             assert!(err.to_string().contains("refusing to render over"), "{err}");
             assert_eq!(std::fs::read(&asset).unwrap(), b"original footage");
+        }
+    }
+
+    /// The file holds the colours the preview shows, coded as BT.709 and tagged as that.
+    #[test]
+    fn exported_colours_are_the_previews_and_say_how_they_are_coded() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let still = dir.path().join("green.png");
+        let green = image::Rgba([50, 200, 50, 255]);
+        image::RgbaImage::from_pixel(64, 64, green)
+            .save(&still)
+            .unwrap();
+        let mut project = asset_project(dir.path(), &still);
+        project.assets[0].kind = AssetKind::Image;
+        let out = dir.path().join("out.mp4");
+        let opts = RenderOptions::for_canvas(&project.canvas, Quality::Draft);
+        export(&project, dir.path(), &out, &opts, &mut |_| true).unwrap();
+        let mut probe = Command::new(media::ffprobe().unwrap());
+        let entries = "stream=color_range,color_space,color_transfer,color_primaries";
+        probe.args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v",
+            "-show_entries",
+            entries,
+        ]);
+        let tags = media::run(probe.args(["-of", "csv=p=0"]).arg(&out)).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&tags).trim(),
+            "tv,bt709,bt709,bt709"
+        );
+        let shown = render_frame(&project, dir.path(), 0.5, 64, 64).unwrap();
+        let saved = media::frame_rgba(&out, 0.5, 64).unwrap();
+        for (shown, saved) in shown.data().iter().zip(saved.as_raw()) {
+            assert!(shown.abs_diff(*saved) <= 5, "{shown} saved as {saved}");
         }
     }
 

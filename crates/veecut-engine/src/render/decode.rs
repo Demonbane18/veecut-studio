@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 
-use crate::media;
+use crate::media::{self, Picture};
 use crate::project::{AssetKind, Clip, Fit, Point, Rect};
 
 use super::math::{self, CropRect};
@@ -286,7 +286,6 @@ pub(crate) struct DecoderPool {
     generation: u64,
     resizer: Resizer,
     probes: HashMap<PathBuf, (u32, u32)>,
-    alpha_info: HashMap<PathBuf, AlphaInfo>,
     resize_opts: ResizeOptions,
     /// Time spent starting decoders and reading frames from them (images: decoding them).
     pub decode_time: Duration,
@@ -300,7 +299,6 @@ impl DecoderPool {
             generation: 0,
             resizer: Resizer::new(),
             probes: HashMap::new(),
-            alpha_info: HashMap::new(),
             resize_opts: ResizeOptions::new()
                 .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
                 .use_alpha(false),
@@ -319,22 +317,6 @@ impl DecoderPool {
         self.probes
             .insert(path.to_path_buf(), (info.width, info.height));
         Ok((info.width, info.height))
-    }
-
-    /// Whether a file has an alpha plane and needs the libvpx decoder to keep it. Probed only
-    /// where it matters: WebM/Matroska (VP9 alpha) and letterboxed fits (clear bars).
-    fn alpha_info(&mut self, path: &Path, fit: Fit) -> AlphaInfo {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase);
-        if fit != Fit::Contain && !matches!(ext.as_deref(), Some("webm" | "mkv")) {
-            return AlphaInfo::default();
-        }
-        *self
-            .alpha_info
-            .entry(path.to_path_buf())
-            .or_insert_with(|| probe_alpha(path))
     }
 
     /// Writes the zoomed picture into `dest` (RGBA, `dest_w` x `dest_h`). Returns whether the
@@ -419,9 +401,9 @@ impl DecoderPool {
 
     fn open_slot(&mut self, req: &FrameReq) -> Result<()> {
         let info = if req.image {
-            AlphaInfo::default()
+            Picture::default()
         } else {
-            self.alpha_info(&req.path, req.fit)
+            media::picture(&req.path)
         };
         let (pixels, map, dec) = if req.image {
             let (pixels, map) = frame_image(req)?;
@@ -478,7 +460,7 @@ impl DecoderPool {
             return Ok(());
         }
         // Jump. Restart at the requested source time.
-        let info = self.alpha_info(&req.path, req.fit);
+        let info = media::picture(&req.path);
         let (map, dec) = decoder(req, info, false, self.ahead())?;
         let slot = &mut self.slots[idx];
         slot.dec = Some(dec);
@@ -536,48 +518,6 @@ impl DecoderPool {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct AlphaInfo {
-    alpha: bool,
-    libvpx: bool,
-}
-
-/// Asks ffprobe for the picture's codec, pixel format and VP9 alpha tag.
-fn probe_alpha(path: &Path) -> AlphaInfo {
-    let Ok(probe) = media::ffprobe() else {
-        return AlphaInfo::default();
-    };
-    let mut cmd = Command::new(probe);
-    cmd.args([
-        "-v",
-        "error",
-        "-select_streams",
-        media::PICTURE,
-        "-show_entries",
-        "stream=codec_name,pix_fmt:stream_tags=alpha_mode",
-        "-of",
-        "csv=p=0",
-    ])
-    .arg(path);
-    let Ok(out) = media::run(&mut cmd) else {
-        return AlphaInfo::default();
-    };
-    let out = String::from_utf8_lossy(&out);
-    let mut fields = out.trim().split(',');
-    let (codec, fmt, tag) = (fields.next(), fields.next().unwrap_or(""), fields.next());
-    let libvpx = codec == Some("vp9") && tag == Some("1");
-    let alpha_fmt = ["yuva", "gbrap", "ya", "pal8"]
-        .iter()
-        .any(|p| fmt.starts_with(p))
-        || ["rgba", "bgra", "argb", "abgr"]
-            .iter()
-            .any(|p| fmt.contains(p));
-    AlphaInfo {
-        alpha: libvpx || alpha_fmt,
-        libvpx,
-    }
-}
-
 fn check_alpha(slot: &mut Slot) {
     if !slot.alpha_checked && slot.has_frame {
         slot.alpha = slot.pixels.iter().skip(3).step_by(4).any(|&a| a != 255);
@@ -589,7 +529,7 @@ fn check_alpha(slot: &mut Slot) {
 /// framed picture.
 fn decoder(
     req: &FrameReq,
-    info: AlphaInfo,
+    info: Picture,
     hold: bool,
     ahead: usize,
 ) -> Result<(FocusMap, VideoDecoder)> {
@@ -602,7 +542,7 @@ fn decoder(
 /// (past the picture's last frame, or in a gap of a variable-frame-rate recording) the slot
 /// shows the last frame before it, as `media::picture_args` describes; an optional picture (a
 /// mask past its end) stays transparent instead.
-fn first_frame(slot: &mut Slot, req: &FrameReq, info: AlphaInfo) -> Result<()> {
+fn first_frame(slot: &mut Slot, req: &FrameReq, info: Picture) -> Result<()> {
     if pull(slot)? || req.optional {
         return Ok(());
     }

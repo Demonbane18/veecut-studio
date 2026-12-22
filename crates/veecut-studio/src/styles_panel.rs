@@ -82,7 +82,7 @@ pub(crate) fn style_title(name: &str) -> String {
     if title.is_empty() { name.into() } else { title }
 }
 
-pub(crate) fn style_summary(project: &Project) -> Option<String> {
+fn style_summary(project: &Project) -> Option<String> {
     let base = project.style.as_ref().map(|s| s.name.as_str());
     let mut parts = project.style_parts.values();
     if let Some(first) = parts.next() {

@@ -241,6 +241,7 @@ impl Studio {
         // The active subview owns Escape and the arrow keys.
         if self.caption_review.is_some()
             || self.comparison.is_some()
+            || self.services.window_open()
             || (self.export.open && self.export.history.is_some())
         {
             return;
@@ -463,17 +464,7 @@ impl Studio {
                     };
                     ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(field)));
                 }
-                Command::FocusAgent => {
-                    self.expanded_preview = false;
-                    if !self.inline_prompt(ctx) {
-                        self.right_tab = RightTab::Agent;
-                    }
-                    let prompt = self.right_tab.prompt_id();
-                    if focused != Some(prompt) {
-                        self.focus_before_prompt = Some(focused);
-                        ctx.memory_mut(|memory| memory.request_focus(prompt));
-                    }
-                }
+                Command::FocusAgent => self.open_agent(ctx),
                 // A drag in progress is the first thing to leave.
                 Command::Escape if self.timeline.cancel_drag() => {}
                 Command::Escape => {

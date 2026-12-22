@@ -38,9 +38,7 @@ impl Studio {
                     // The agent panel pins its own composer and scrolls the rest itself.
                     if let Some(doc) = &self.document {
                         if std::mem::take(&mut self.focus_note) {
-                            ui.memory_mut(|memory| {
-                                memory.request_focus(RightTab::Agent.prompt_id())
-                            });
+                            ui.memory_mut(|memory| memory.request_focus(note_field()));
                         }
                         let (send, action) = self.services.agent_panel(
                             ui,

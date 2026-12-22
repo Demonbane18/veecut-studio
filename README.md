@@ -116,9 +116,13 @@ To review before exporting, use `veecut edit --no-render`. It saves the timeline
 
 Use `veecut render -p SLUG --range 2-5` to test three seconds. Add `--final` to check final quality without replacing your delivery. The test gets its own `-section.mp4`. If you use `--out`, choose a new file, not an outbox draft or final name. For a **full video**, `--out` and `--final` can still replace an earlier file.
 
-`veecut doctor` checks ffmpeg, transcription, agent readiness and the skills catalog. Claude Code and Codex checks distinguish signed-out accounts from broken configuration. Checks do not change your settings. `veecut connect` lists each agent's status and next step, and `veecut connect claude` (or `codex`, `opencode`, `antigravity`, `gemini`) runs that agent's own sign-in in your terminal and checks again. It never runs an installer. `veecut edit --kind tutorial` (or any kind below) picks another recipe.
+`veecut doctor` checks ffmpeg, transcription, agent readiness and the skills catalog. Claude Code and Codex checks distinguish signed-out accounts from broken configuration. Checks do not change your settings.
 
-Transcription runs locally with whisper.cpp; the first run downloads a model to `~/.veecut/models`. For faster transcription, put a free Groq key from https://console.groq.com/keys in the workspace `.env` as `GROQ_API_KEY=...`. With the key set, audio is uploaded to Groq.
+VeeCut uses an agent only after you connect it, or name it with `--with` for one run. `veecut connect claude` (or `opencode`, `codex`, `antigravity`, `gemini`, `hermes`, `omp`) checks that agent and runs its own sign-in in your terminal when it is signed out; from then on VeeCut may use it. `veecut connect` alone lists what is connected, and `veecut disconnect claude` stops using one without touching its sign-in. VeeCut never runs an installer. Studio has the same choices under **Connections**.
+
+`veecut edit --kind tutorial` (or any kind below) picks another recipe.
+
+Transcription runs locally with whisper.cpp; the first run downloads a model to `~/.veecut/models`. For faster transcription, connect Groq in Studio's **Connections** window, or put a free key from https://console.groq.com/keys in the workspace `.env` as `GROQ_API_KEY=...`. With the key there, audio is uploaded to Groq. A key that is only in your environment is not used.
 
 Workspace `.env` accepts only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`,
 `PIXABAY_API_KEY` and `FREESOUND_API_KEY`. The last two are kept for compatibility;
@@ -144,7 +148,7 @@ OpenCode's free models change. On 2026-11-24 the free list had Hy4 flash Free, D
 
 If a run ends with "OpenCode is not signed in, or its saved sign-in was rejected" and OpenCode said "Invalid credential", OpenCode has an old OpenCode Console key stored. Run `opencode auth list`, then `opencode auth logout` for that provider, or sign in again with `veecut connect opencode --login`.
 
-Antigravity CLI with a free Google account: [install Antigravity CLI](https://antigravity.google/download) and run `veecut connect antigravity` (or `agy` once) to sign in. Then select Antigravity in Studio or run `veecut agent "edit this" --with antigravity` in the workspace. VeeCut allows `veecut` commands for its own Antigravity runs and leaves `~/.gemini/antigravity-cli/settings.json` alone; your saved rules still apply. If the agent tries another shell command that no rule allows, Antigravity ends the run and VeeCut reports the command. VeeCut defaults to Gemini 4 Hydrogen (Medium), which has a [weekly quota on the free plan](https://antigravity.google/pricing).
+Antigravity CLI with a free Google account: [install Antigravity CLI](https://antigravity.google/download) and run `veecut connect antigravity` (or `agy` once) to sign in. Then connect Antigravity in Studio's **Connections** window or run `veecut agent "edit this" --with antigravity` in the workspace. VeeCut allows `veecut` commands for its own Antigravity runs and leaves `~/.gemini/antigravity-cli/settings.json` alone; your saved rules still apply. If the agent tries another shell command that no rule allows, Antigravity ends the run and VeeCut reports the command. VeeCut defaults to Gemini 4 Hydrogen (Medium), which has a [weekly quota on the free plan](https://antigravity.google/pricing).
 
 ### Other agents
 
@@ -154,7 +158,9 @@ Codex: run `codex` in the workspace and say "edit this". It reads `AGENTS.md`, w
 
 Gemini CLI is the older route. Google [announced the move to Antigravity in May 2026](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) and ended Gemini CLI access for AI Pro and Ultra subscribers and free individual Code Assist users on June 18. If you still have Gemini CLI access, run `gemini` in the workspace. It reads `GEMINI.md`, which imports `AGENTS.md`.
 
-oh-my-pi: install it with `bun install -g @oh-my-pi/pi-coding-agent` and sign in with `omp login`. Then pick oh-my-pi in Studio or run `veecut agent "edit this" --with omp`. VeeCut talks to it over the [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/overview.md) (`omp acp`) and gives it VeeCut's tools for that session. omp keeps its own settings, skills and providers, and `--model` takes any model ID omp knows. VeeCut cannot check omp's sign-in; the first run shows it.
+oh-my-pi: install it with `bun install -g @oh-my-pi/pi-coding-agent` and sign in with `omp login`. Then connect oh-my-pi in Studio's **Connections** window or run `veecut agent "edit this" --with omp`. VeeCut talks to it over the [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/overview.md) (`omp acp`) and gives it VeeCut's tools for that session. omp keeps its own settings, skills and providers, and `--model` takes any model ID omp knows. VeeCut cannot check omp's sign-in; the first run shows it.
+
+Hermes Agent: pick its provider with `hermes model`, then connect it in Studio's **Connections** window or run `veecut connect hermes`. VeeCut talks to it over ACP (`hermes acp`). ACP support is a separate part of Hermes; when it is missing, the check shows the command that adds it. Hermes keeps its own tools and rules, and VeeCut cannot check its provider before a run starts.
 
 Any other agent that speaks ACP over stdio can run the same way. Put its command in `~/.veecut/config.toml` and use `--with acp`:
 
@@ -163,9 +169,9 @@ Any other agent that speaks ACP over stdio can run the same way. Put its command
 acp = ["opencode", "acp"]
 ```
 
-To hand a request to an agent without opening it, run `veecut agent "edit this"`. It uses OpenCode with a free model by default. Use `--with claude`, `--with codex`, `--with antigravity`, `--with gemini`, `--with omp` or `--with acp` to pick another agent. The reply prints as it arrives, and each step the agent takes (reading the project, running `veecut ops`, rendering) prints as one line on stderr. Add `--log` to see everything the agent prints. When an agent cannot work, the error says why and what to do: not installed, not signed in, at a usage limit, or without its model.
+To hand a request to an agent without opening it, run `veecut agent "edit this"`. It uses the agent your notes go to: the first one you connected, until you choose another. Use `--with claude`, `--with codex`, `--with opencode`, `--with antigravity`, `--with gemini`, `--with hermes`, `--with omp` or `--with acp` to pick one for this run. The reply prints as it arrives, and each step the agent takes (reading the project, running `veecut ops`, rendering) prints as one line on stderr. Add `--log` to see everything the agent prints. When an agent cannot work, the error says why and what to do: not installed, not signed in, at a usage limit, or without its model.
 
-To let another agent take over in those cases, list fallback agents in `~/.veecut/config.toml`, or tick them under "If it can't run" in Studio's Agent tab:
+To let another agent take over in those cases, list fallback agents in `~/.veecut/config.toml`, or tick connected ones under "If it can't run" in Studio's Agent tab:
 
 ```toml
 [agent]
@@ -190,7 +196,8 @@ installed CLIs for models. For Codex, `veecut agent --models --with codex` uses 
 IDs in `codex debug models`. An external chat's model list can differ. In Studio, **Advanced**
 accepts an exact custom ID. Studio warns if Codex didn't list it and never substitutes a
 different version. If discovery fails, VeeCut shows built-in suggestions. `--model default`
-uses Hy4 flash Free for OpenCode, Gemini 4 Hydrogen (Medium) for Antigravity, and the CLI's
+uses a free model that keeps no prompts for OpenCode (Hy4 flash Free, else DeepSeek V4.1 Flash
+Free), Gemini 4 Hydrogen (Medium) for Antigravity, and the CLI's
 choice for other agents. `--effort default` uses the CLI's effort for that model; Gemini CLI
 has no effort flag. Antigravity reports tokens, not account plan or actual charges.
 Reported first-request input counts the first model request's input, including cache reads
@@ -208,8 +215,8 @@ model = "haiku"
 effort = "low"
 ```
 
-Omit `effort` to use the agent's default. If OpenCode retires your saved model, VeeCut
-falls back to Hy4 flash Free. Custom command overrides take precedence and run as written.
+Omit `effort` to use the agent's default. If OpenCode retires your saved model, VeeCut asks you to
+pick another and never switches by itself. Custom command overrides take precedence and run as written.
 
 VeeCut-started runs keep workspace instructions and skills while suppressing unrelated
 user context where each CLI supports it. Existing OAuth sign-ins stay intact; VeeCut does
@@ -284,7 +291,9 @@ plus optional `occurrence` for the cut.
 
 With a project open:
 
-- The top bar has the canvas preset, Undo, Redo and Export. Click the agent name or status to open its settings and notes.
+- The top bar has the project's name and shape, Undo, Redo, **Ask agent** and **Export**. Ask agent opens the Agent tab; while an agent works it says so.
+- **Connections**, in the status bar and on the welcome screen, holds the agents and services VeeCut may use. Nothing is connected at first, and you can edit without any of them. **Connect** shows what each one gets, what it may do and what it costs; nothing starts until you agree. If something is missing or signed out, the card says what to do, and **Disconnect** stops VeeCut using it without signing you out.
+- On a connected agent's card, **Use VeeCut in any folder** shows the entry that lets the agent find VeeCut wherever you start it, then adds or removes it, or lets you copy it.
 - The left panel has Media, Text, Captions, Styles and Audio. In **Media > Files**, search filenames or Higgsfield prompts. Drag a thumbnail or filename onto a track, or use **Add at playhead**. A sound shorter than a second reads "under 1 s".
 - The preview clock shows hundredths. Type a time like `0:04.25` or a frame time like `00:00:04:08` to jump there.
 - Pause to check fine detail on high-resolution screens. Changes to color, framing or caption style can reuse the last sound mix, so you don't have to wait for it again.
@@ -295,8 +304,9 @@ With a project open:
 - Select one or more items and click **Ask agent**, or right-click an item and choose **Ask agent about this**. Check the pinned time and targets, type your request, then send. Selecting something else won't redirect the draft. A picture stays local unless you choose to share it.
 - In **Agent > Notes**, click **Compare** to see the saved edits before and after a run. Scrub both pictures together without moving your playhead. **Undo this note** restores the earlier edit if nothing else has changed since.
 - Studio notes apply ops and refresh the preview. Agents render or open a video only when
-  the note asks for one. The Agent tab has model and effort pickers, elapsed time, Stop,
-  and a readiness Refresh button. Your latest note, reply and reported usage stay visible;
+  the note asks for one. The Agent tab has model and effort pickers, elapsed time and Stop.
+  Checking an agent and signing in are on its card in **Connections**. Your latest note, reply and
+  reported usage stay visible;
   tool output is folded below them.
 - Talking-head Auto-edit keeps face boxes over time and places captions clear of the mouth
   and chin through crops and punch-ins. It moves or shrinks crowded pages, tries an upper
@@ -332,8 +342,9 @@ With a project open:
   with Open video and Show in folder until the next export.
 - **Export → Previous exports** separates **Versions**, **Sections** and **Finals** in `outbox/`, including files rendered by an agent. Select a file to see its length, dimensions and whether it has an audio track. Older tests may appear under Versions. Matching lengths do not mean two cuts are identical.
 - **Refresh** picks up new files. Open a video, show it in its folder or copy its path. **Back to export** or Esc keeps your settings. The list uses filenames, not approval or quality checks. Files saved under custom names or elsewhere may not appear.
-- Media > Generate connects your Higgsfield account through its official CLI. Install it using
-  the command shown, press Connect Higgsfield, then approve sign-in in your browser. VeeCut never
+- Media > Generate makes pictures and video with your Higgsfield account, through its official CLI.
+  Press **Connect Higgsfield** first and read what it gets and costs. If the CLI is missing, install
+  it with the command shown; then approve sign-in in your browser. VeeCut never
   sees your password or token; Higgsfield keeps your sign-in. Choose Picture or Video, describe
   it and Check price before pressing Generate for the quoted credits. A picture from Files or
   This frame is uploaded to Higgsfield even when checking its price. Generate settings saves
@@ -342,7 +353,7 @@ With a project open:
   an AI-generated badge and their prompt on hover, ready to drag or Add at playhead. The price
   and Generate button stay below the scrolling form. Export reminds you to label realistic AI content.
 - With the Documentary kind, New edit adds "Find footage online (free, licence-tracked)" and "Choose B-roll files...".
-- The Footage tab searches the free footage providers with thumbnails. Filter by Any, Videos or Images. The source list is folded; Pexels stays off, with a visible note, until you connect it: open Sources, paste a free key from pexels.com/api and press Connect. VeeCut checks the key with Pexels and saves it in the workspace `.env` (or set `PEXELS_API_KEY` yourself). If one source does not answer, the panel says so in plain words and still shows the other results; if none answers, it asks you to check your internet connection. Each result shows its licence, author, length and why it is flagged, if it is. Add downloads it into the project; Add at playhead also places it on the B-roll track (2 s for a picture, up to 3 s for a video). Downloads run in the background and can be undone.
+- The Footage tab searches the free footage providers with thumbnails. Filter by Any, Videos or Images. The source list is folded; Pexels stays off until you connect it: open Sources, press **Connect Pexels** and paste a free key from pexels.com/api. VeeCut checks the key with Pexels and saves it in the workspace `.env` (or set `PEXELS_API_KEY` yourself). If one source does not answer, the panel says so in plain words and still shows the other results; if none answers, it asks you to check your internet connection. Each result shows its licence, author, length and why it is flagged, if it is. Add downloads it into the project; Add at playhead also places it on the B-roll track (2 s for a picture, up to 3 s for a video). Downloads run in the background and can be undone.
 - The Sources tab lists every found file with its provider, licence, author and a button to open its page. Approve (I checked the rights) clears a flag; Flag with a reason adds one. Credit lines for the video description sit below with Copy credits.
 - Exporting at final quality lists flagged sources nobody approved and stays disabled until each is approved or no longer used.
 - In the inspector, clips have a Grade section (Look, Pixelate, Halftone, Vignette and Recolor; Soft mono is one of the looks) and the transitions Negative, Glitch, Tiles, Focus, Whip and Pixelate. On overlay tracks the transition is how the clip enters; picking a kind fills in its usual length. A cut-out clip shows its Mask with an Outline slider and Remove mask. A selected video clip on the main track offers "Cut out the speaker": a length from the playhead, an outline and an optional mega word.
@@ -372,11 +383,11 @@ Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 | Cmd+F | Search styles in the Styles tab, otherwise find media by filename or generation prompt. Esc clears the search. |
 | Cmd+Shift+F | Find spoken words. Enter steps forward, Shift+Enter back. Esc clears the search. |
 | M | Pin a note at the playhead with the selected items |
-| Cmd+K / Cmd+Enter | Focus the agent prompt / send the note |
+| Cmd+K / Cmd+Enter | Open the Agent tab to type a note / send it |
 | Cmd+= / Cmd+- / Shift+Z | Zoom the timeline in / out / to fit |
 | Esc | Cancel a drag, close a dialog or clear the selection |
 
-For development, `cargo run -p veecut-studio --example studio -- <workspace> [project.json]` starts the editor straight from the repository. Set `VEECUT_STUDIO_SHOTS=<empty directory>` and open a project at least 3 seconds long to save four screenshots: `00-paused.png`, `01-playback.png`, `02-playback.png`, and `03-agent.png` with the model and effort pickers. The editor then quits. This hook captures only the editor's own window and needs no GUI automation.
+For development, `cargo run -p veecut-studio --example studio -- <workspace> [project.json]` starts the editor straight from the repository. Set `VEECUT_STUDIO_SHOTS=<empty directory>` and open a project at least 3 seconds long to save four screenshots: `00-paused.png`, `01-playback.png`, `02-playback.png`, and `03-agent.png` with the Agent tab: the model and effort pickers, or the offer to choose an agent. The editor then quits. This hook captures only the editor's own window and needs no GUI automation.
 
 These options change what the hook captures. They take effect only with `VEECUT_STUDIO_SHOTS` set:
 
@@ -385,6 +396,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_TAB=media\|sources\|footage\|agent\|guide\|inspector` | Opens that tab, saves only `00-paused.png` and quits |
 | `VEECUT_STUDIO_SELECT=<item id>` | Selects that item first, so the inspector shows it |
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there before the first screenshot |
+| `VEECUT_STUDIO_DIALOG=connections` | Opens Connections, over a project or, with `VEECUT_STUDIO_NEW_KIND`, the welcome screen. `VEECUT_STUDIO_CONNECT=claude` (or another agent, `higgsfield`, `pexels`, `groq`) opens the terms on that card. Nothing is connected. |
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest note with saved before and after edits |
 | `VEECUT_STUDIO_DIALOG=review\|failed` | Show the draft or agent review panel reached from Export |
 | `VEECUT_STUDIO_DIALOG=mix` | Inspect the available style parts without saving a mix |
@@ -395,7 +407,7 @@ These options change what the hook captures. They take effect only with `VEECUT_
 | `VEECUT_STUDIO_DIALOG=exports` | Show this project's earlier videos without opening a player. |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Show the safe area in the viewer and export preview. |
 | `VEECUT_STUDIO_QUERY=<words>` | Filters `media` locally or runs the `footage` search (default `moon`). Captures wait for thumbnails. |
-| `VEECUT_STUDIO_SOURCES=1` | With `footage`, opens the Sources list (where Pexels is connected) instead of searching |
+| `VEECUT_STUDIO_SOURCES=1` | With `footage`, opens the Sources list instead of searching |
 | `VEECUT_STUDIO_TAB=preview` | Captures the expanded preview |
 | `VEECUT_STUDIO_TAB=speech` | Browse spoken lines. `VEECUT_STUDIO_QUERY` filters them and `VEECUT_STUDIO_AT` selects a matching line at that time. |
 | `VEECUT_STUDIO_SKILLS=1` | Opens the Manage skills window |
@@ -734,7 +746,8 @@ evidence; missing evidence is a check failure, not proof that captions are safe.
 
 - Your recordings stay where you put them. VeeCut never modifies `inbox/`; drafts and finals go to `outbox/`.
 - Video, pictures and sound are processed on your computer.
-- Transcription is local unless you set `GROQ_API_KEY`; then audio goes to Groq.
+- Transcription is local unless you give VeeCut a Groq key, in **Connections** or the workspace `.env`; then audio goes to Groq.
+- Studio starts no agent and asks Higgsfield, Pexels or Groq nothing until you connect it.
 - The network is used to download whisper models and the cut-out model on first use, to sync the skills catalog from GitHub and to download skills you install or add from a link.
 - Footage search and downloads (`veecut find`, `veecut fetch`, `veecut edit --find` and Studio's Footage tab) send your search words to the providers searched and download the chosen files. Nothing is uploaded.
 - Coding agents send your prompts and what they read (such as transcripts and command output) to their model provider.

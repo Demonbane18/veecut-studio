@@ -100,13 +100,7 @@ impl Studio {
         }
         self.note_draft.revision = notes::revision(&doc.project);
         self.shown_note = None;
-        self.right_tab = RightTab::Agent;
-        let focused = ctx.memory(|memory| memory.focused());
-        if !focused.is_some_and(prompt_widget) {
-            self.focus_before_prompt = Some(focused);
-        }
-        self.focus_note = true;
-        ctx.request_repaint();
+        self.open_agent(ctx);
     }
 
     pub(super) fn run_agent(&mut self, ctx: &egui::Context) {
@@ -124,7 +118,8 @@ impl Studio {
         if text.is_empty() {
             anyhow::bail!("Tell the agent what to change first.");
         }
-        if let Some(reason) = self.services.note_disabled_reason(self.services.agent) {
+        let agent = self.services.agent.context("Choose an agent first.")?;
+        if let Some(reason) = self.services.note_disabled_reason(agent) {
             anyhow::bail!("{reason}");
         }
         let Some(doc) = &self.document else {
@@ -173,8 +168,8 @@ impl Studio {
             marker,
             self.note_draft.revision.or(revision),
             anchored,
-            self.services.agent,
-            self.services.note_settings(self.services.agent),
+            agent,
+            self.services.note_settings(agent),
             &self.note_draft,
         )?;
         self.services.prompt.clear();

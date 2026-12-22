@@ -82,17 +82,21 @@ enum Msg {
         idx: usize,
         result: Result<egui::ColorImage, String>,
     },
-    /// A Pexels key was checked and, when accepted, saved.
-    Pexels(Result<(), String>),
+}
+
+/// What the person asked the app for.
+pub(crate) enum Ask {
+    /// This candidate, placed at the playhead when true, else only added to the files.
+    Fetch(String, bool),
+    /// Pexels, which needs its key in Connections.
+    ConnectPexels,
 }
 
 pub(crate) struct FootagePanel {
     query: String,
     kind: KindFilter,
-    /// Checked providers, in `Provider::ALL` order.
+    /// Checked providers, in `Provider::ALL` order. Pexels also needs its key.
     providers: [bool; 5],
-    /// Providers that can be used (Pexels needs its key).
-    available: [bool; 5],
     /// Bumped by every search; answers from older ones are dropped.
     generation: u64,
     phase: Phase,
@@ -101,11 +105,6 @@ pub(crate) struct FootagePanel {
     /// How many sources that search asked.
     asked: usize,
     warnings: Vec<String>,
-    /// The Pexels key being typed; cleared once saved.
-    pexels_key: String,
-    pexels_checking: bool,
-    /// What the last Pexels connect said: accepted or the problem.
-    pexels_note: Option<Result<(), String>>,
     /// Opens the Sources list on the next frame.
     open_sources: bool,
     items: Vec<Item>,
@@ -122,22 +121,16 @@ pub(crate) struct FootagePanel {
 
 impl Default for FootagePanel {
     fn default() -> Self {
-        let live = Provider::available();
-        let available = Provider::ALL.map(|p| live.contains(&p));
         let (tx, rx) = mpsc::channel();
         FootagePanel {
             query: String::new(),
             kind: KindFilter::Any,
-            providers: available,
-            available,
+            providers: [true; 5],
             generation: 0,
             phase: Phase::Idle,
             searched: String::new(),
             asked: 0,
             warnings: Vec::new(),
-            pexels_key: String::new(),
-            pexels_checking: false,
-            pexels_note: None,
             open_sources: false,
             items: Vec::new(),
             queue: VecDeque::new(),
@@ -151,30 +144,25 @@ impl Default for FootagePanel {
 }
 
 impl FootagePanel {
-    /// Draws the panel. Returns `(candidate id, true)` for "Add at playhead" and
-    /// `(candidate id, false)` for "Add" (to the project without placing it); it changes nothing else.
-    pub(crate) fn show(
-        &mut self,
-        ui: &mut Ui,
-        root: &std::path::Path,
-        can_add: bool,
-    ) -> Option<(String, bool)> {
+    /// Draws the panel and returns what the person asked for; it changes nothing else. `pexels` is
+    /// whether Pexels has its key.
+    pub(crate) fn show(&mut self, ui: &mut Ui, pexels: bool, can_add: bool) -> Option<Ask> {
         self.poll(ui.ctx());
-        self.controls(ui, root);
+        let connect = self.controls(ui, pexels);
         ui.separator();
         self.status(ui);
         let width = ui.available_width();
         let cols = columns(width);
         let card_w = ((width - GAP * (cols - 1) as f32) / cols as f32).max(1.0);
-        let mut action = None;
+        let mut action = connect.then_some(Ask::ConnectPexels);
         egui::Grid::new("footage_grid")
             .num_columns(cols)
             .spacing([GAP, GAP])
             .show(ui, |ui| {
                 for (i, item) in self.items.iter().enumerate() {
                     ui.vertical(|ui| {
-                        if let Some(a) = card(ui, item, card_w, can_add) {
-                            action = Some(a);
+                        if let Some((id, at_playhead)) = card(ui, item, card_w, can_add) {
+                            action = Some(Ask::Fetch(id, at_playhead));
                         }
                     });
                     if (i + 1) % cols == 0 {
@@ -191,7 +179,7 @@ impl FootagePanel {
         self.start();
     }
 
-    /// Opens the Sources list, where Pexels is connected.
+    /// Opens the Sources list.
     pub(crate) fn show_sources(&mut self) {
         self.open_sources = true;
     }
@@ -199,9 +187,7 @@ impl FootagePanel {
     /// True when no search is running or every search has finished (results or an error) with
     /// every thumbnail settled (shown, failed or missing), so a capture shows the final picture.
     pub(crate) fn ready(&self) -> bool {
-        !matches!(self.phase, Phase::Searching)
-            && !self.pexels_checking
-            && self.items.iter().all(|i| i.thumb.settled())
+        !matches!(self.phase, Phase::Searching) && self.items.iter().all(|i| i.thumb.settled())
     }
 
     /// Takes finished worker answers and starts queued downloads. `show` calls this.
@@ -209,7 +195,6 @@ impl FootagePanel {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Search { generation, result } => self.search_done(generation, result),
-                Msg::Pexels(result) => self.pexels_done(result),
                 Msg::Thumb {
                     generation,
                     idx,
@@ -238,97 +223,13 @@ impl FootagePanel {
     }
 
     fn busy(&self) -> bool {
-        matches!(self.phase, Phase::Searching)
-            || self.in_flight > 0
-            || !self.queue.is_empty()
-            || self.pexels_checking
+        matches!(self.phase, Phase::Searching) || self.in_flight > 0 || !self.queue.is_empty()
     }
 
-    /// Checks the typed key with Pexels on a worker thread, then saves it in the workspace `.env`.
-    fn connect_pexels(&mut self, root: &std::path::Path) {
-        let key = self.pexels_key.trim().to_owned();
-        if !veecut_engine::config::valid_key(&key) {
-            self.pexels_note = Some(Err(
-                "That does not look like a Pexels key. Copy it again from pexels.com/api.".into(),
-            ));
-            return;
-        }
-        self.pexels_checking = true;
-        self.pexels_note = None;
-        let root = root.to_path_buf();
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let result = match veecut_engine::footage::check_pexels_key(&key) {
-                Ok(true) => {
-                    veecut_engine::config::save_key(&root, "PEXELS_API_KEY", &key).map_err(|e| {
-                        format!("Pexels accepted the key, but VeeCut could not save it: {e:#}")
-                    })
-                }
-                Ok(false) => {
-                    Err("Pexels did not accept that key. Copy it again from pexels.com/api.".into())
-                }
-                Err(e) => Err(format!(
-                    "Could not reach Pexels ({e:#}). Check your internet connection, then try again."
-                )),
-            };
-            let _ = tx.send(Msg::Pexels(result));
-        });
-    }
-
-    fn pexels_done(&mut self, result: Result<(), String>) {
-        self.pexels_checking = false;
-        if result.is_ok() {
-            let pexels = Provider::ALL
-                .iter()
-                .position(|provider| *provider == Provider::Pexels);
-            if let Some(i) = pexels {
-                self.available[i] = true;
-                self.providers[i] = true;
-            }
-            self.pexels_key.clear();
-        }
-        self.pexels_note = Some(result);
-    }
-
-    fn pexels_form(&mut self, ui: &mut Ui, root: &std::path::Path) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Pexels adds free photos and videos. Get a free key at");
-            ui.hyperlink_to("pexels.com/api", "https://www.pexels.com/api/");
-            ui.label("and paste it here.");
-        });
-        let mut connect = false;
-        ui.horizontal(|ui| {
-            let button_w = 80.0;
-            let field = ui.add_enabled(
-                !self.pexels_checking,
-                TextEdit::singleline(&mut self.pexels_key)
-                    .password(true)
-                    .hint_text("Pexels API key")
-                    .desired_width((ui.available_width() - button_w - GAP).max(60.0)),
-            );
-            let can_connect = !self.pexels_checking && !self.pexels_key.trim().is_empty();
-            connect |=
-                can_connect && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            connect |= ui
-                .add_enabled(can_connect, Button::new("Connect"))
-                .clicked();
-        });
-        if self.pexels_checking {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Checking the key with Pexels...");
-            });
-        } else if let Some(Err(problem)) = &self.pexels_note {
-            ui.colored_label(theme::WARN, problem);
-        }
-        ui.small("Saved in this workspace's .env file, which is never committed or shown.");
-        if connect {
-            self.connect_pexels(root);
-        }
-    }
-
-    fn controls(&mut self, ui: &mut Ui, root: &std::path::Path) {
+    /// The search row and the Sources list. True when the person wants to connect Pexels.
+    fn controls(&mut self, ui: &mut Ui, pexels: bool) -> bool {
         let mut submit = false;
+        let mut connect = false;
         ui.horizontal(|ui| {
             let button_w = 70.0;
             let kind_w = 90.0;
@@ -358,28 +259,17 @@ impl FootagePanel {
                     }
                 });
             submit |= ui
-                .add_sized([button_w, 0.0], Button::new("Search"))
+                .add_sized(
+                    [button_w, ui.spacing().interact_size.y],
+                    Button::new("Search"),
+                )
                 .clicked();
         });
-        let pexels_off = Provider::ALL
-            .iter()
-            .position(|provider| *provider == Provider::Pexels)
-            .is_some_and(|index| !self.available[index]);
-        let header = if pexels_off {
-            "Sources · Pexels not connected"
-        } else {
-            "Sources"
-        };
-        egui::CollapsingHeader::new(header)
+        egui::CollapsingHeader::new("Sources")
             .id_salt("footage_sources")
             .default_open(false)
             .open(std::mem::take(&mut self.open_sources).then_some(true))
             .show(ui, |ui| {
-                if pexels_off {
-                    self.pexels_form(ui, root);
-                } else if matches!(self.pexels_note, Some(Ok(()))) {
-                    ui.colored_label(theme::OK, "Pexels is connected. Searches include it now.");
-                }
                 for (i, p) in Provider::ALL.into_iter().enumerate() {
                     let name = match p {
                         Provider::Nasa => "NASA",
@@ -388,18 +278,23 @@ impl FootagePanel {
                         Provider::Openverse => "Openverse",
                         Provider::Pexels => "Pexels",
                     };
-                    let response = ui.add_enabled(
-                        self.available[i],
-                        Checkbox::new(&mut self.providers[i], name),
-                    );
-                    if !self.available[i] {
-                        response.on_disabled_hover_text("Connect Pexels above to search it");
+                    if p == Provider::Pexels && !pexels {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.add_enabled(false, Checkbox::new(&mut false, name));
+                            connect = ui
+                                .button("Connect Pexels")
+                                .on_hover_text("Free photos and videos, with a free key.")
+                                .clicked();
+                        });
+                    } else {
+                        ui.checkbox(&mut self.providers[i], name);
                     }
                 }
             });
         if submit {
             self.start();
         }
+        connect
     }
 
     fn status(&mut self, ui: &mut Ui) {
@@ -470,11 +365,12 @@ impl FootagePanel {
                 Phase::Failed("Enter something to search for, such as \"rocket launch\".".into());
             return;
         }
+        let available = Provider::available();
         let providers: Vec<Provider> = Provider::ALL
             .into_iter()
-            .enumerate()
-            .filter(|(i, _)| self.providers[*i] && self.available[*i])
-            .map(|(_, p)| p)
+            .zip(self.providers)
+            .filter(|(provider, on)| *on && available.contains(provider))
+            .map(|(provider, _)| provider)
             .collect();
         if providers.is_empty() {
             self.phase = Phase::Failed("Pick at least one provider.".into());
@@ -784,28 +680,6 @@ mod tests {
         assert_eq!(short_duration(5.4), "0:05");
         assert_eq!(short_duration(125.0), "2:05");
         assert_eq!(short_duration(3725.0), "1:02:05");
-    }
-
-    #[test]
-    fn a_connected_pexels_key_turns_the_source_on_and_a_refusal_keeps_the_typed_key() {
-        let mut panel = FootagePanel::default();
-        let pexels = Provider::ALL
-            .iter()
-            .position(|provider| *provider == Provider::Pexels)
-            .unwrap();
-        panel.available[pexels] = false;
-        panel.providers[pexels] = false;
-        panel.pexels_key = "typed-key".into();
-        panel.pexels_checking = true;
-        assert!(!panel.ready());
-        panel.pexels_done(Err("Pexels did not accept that key.".into()));
-        assert!(!panel.pexels_checking && panel.ready());
-        assert!(!panel.available[pexels]);
-        assert_eq!(panel.pexels_key, "typed-key");
-        panel.pexels_done(Ok(()));
-        assert!(panel.available[pexels] && panel.providers[pexels]);
-        assert!(panel.pexels_key.is_empty());
-        assert_eq!(panel.pexels_note, Some(Ok(())));
     }
 
     #[test]

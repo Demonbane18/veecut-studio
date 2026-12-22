@@ -43,6 +43,10 @@ jobs:
       - run: cargo fmt --all -- --check
       # Every crate's tests run even when an earlier binary fails.
       - run: cargo test --workspace --locked --no-fail-fast
+      # These open the whole editor, whose services read and write a home folder.
+      - run: cargo test -p veecut-studio --lib --locked -- --ignored app::closing app::listening
+        env:
+          VEECUT_HOME: ${{ runner.temp }}/veecut-home
 
   clippy:
     runs-on: ubuntu-latest

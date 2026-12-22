@@ -87,6 +87,8 @@ struct Gesture {
     press_time: f64,
     active: bool,
     row_offset: f32,
+    /// Letting go leaves only this item selected; until then the press keeps the group.
+    alone: bool,
     /// The time an edge snapped to, and since when.
     snapped: Option<(f64, Instant)>,
 }
@@ -652,7 +654,7 @@ impl Timeline {
                                 if !selection.insert(item.id.clone()) {
                                     selection.remove(&item.id);
                                 }
-                            } else if !selection.contains(&item.id) || selection.len() != 1 {
+                            } else if !selection.contains(&item.id) {
                                 selection.clear();
                                 selection.insert(item.id.clone());
                             }
@@ -663,6 +665,7 @@ impl Timeline {
                                 press_time: x_to_time(pos.x, origin, pps),
                                 active: false,
                                 row_offset,
+                                alone: !additive,
                                 snapped: None,
                             });
                         } else if !additive {
@@ -819,6 +822,9 @@ impl Timeline {
                         }
                     }
                     if !down {
+                        if gesture.alone && selection.len() > 1 {
+                            selection.retain(|id| *id == gesture.item);
+                        }
                         // A click (no drag) on a caption shows its frame, so the words in the
                         // inspector can be checked against the picture.
                         if !gesture.active
@@ -2918,6 +2924,33 @@ mod tests {
             assert!(self.frame(vec![egui::Event::PointerMoved(to)]).is_empty());
             to
         }
+    }
+
+    #[test]
+    fn pressing_a_selected_item_keeps_the_group_until_it_is_let_go() {
+        let mut rig = Rig::new(cut_project());
+        let group: HashSet<_> = ["clip-1", "title"].map(String::from).into();
+        rig.selection = group.clone();
+        // A drag cancelled half way leaves the group; one let go keeps the item it moved.
+        let pos = rig.drag("title", 3.0, 30.0);
+        assert_eq!(rig.selection, group);
+        rig.timeline.cancel_drag();
+        rig.frame(vec![button(pos, false)]);
+        assert_eq!(rig.selection, group);
+        let pos = rig.drag("title", 3.0, 30.0);
+        rig.frame(vec![button(pos, false)]);
+        assert_eq!(rig.selection, ["title".to_string()].into());
+        // A plain click on one of them selects that one; Shift takes it out of the group.
+        rig.selection = group.clone();
+        let pos = rig.drag("title", 3.0, 0.0);
+        rig.frame(vec![button(pos, false)]);
+        assert_eq!(rig.selection, ["title".to_string()].into());
+        rig.selection = group;
+        let shift = egui::Modifiers::SHIFT;
+        rig.frame(vec![egui::Event::ModifiersChanged(shift)]);
+        let pos = rig.drag("title", 3.0, 0.0);
+        rig.frame(vec![button(pos, false)]);
+        assert_eq!(rig.selection, ["clip-1".to_string()].into());
     }
 
     #[test]

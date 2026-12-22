@@ -1574,12 +1574,16 @@ mod tests {
             self.frame(events);
         }
 
-        fn click(&mut self, label: &str) {
+        /// Clicks the text `label`, in the timeline's panel or above it.
+        fn click(&mut self, label: &str, timeline: bool) {
             let shapes = self.frame(vec![]);
+            let panel = self.studio.timeline.panel().unwrap();
             let pos = shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t) if t.galley.text() == label => {
+                    egui::Shape::Text(t)
+                        if t.galley.text() == label && (t.pos.y > panel.top()) == timeline =>
+                    {
                         Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
                     }
                     _ => None,
@@ -1666,7 +1670,7 @@ mod tests {
         for button in [false, true] {
             rig.studio.seek(1.5);
             if button {
-                rig.click("Split");
+                rig.click("Split", true);
             } else {
                 rig.key(Key::S);
             }
@@ -1696,7 +1700,7 @@ mod tests {
             for _ in 0..4 {
                 rig.studio.selection = [clip.id.clone(), caption.id.clone()].into();
                 if button {
-                    rig.click("Delete");
+                    rig.click("Delete", true);
                 } else {
                     rig.key(Key::Delete);
                 }
@@ -1704,6 +1708,25 @@ mod tests {
                 assert!(rig.project().item(&caption.id).is_none(), "button {button}");
                 one_step(&mut rig, "Delete");
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
+    fn a_group_is_deleted_or_duplicated_as_one_step_from_the_inspector() {
+        let mut rig = Rig::open();
+        rig.studio.right_tab = RightTab::Inspector;
+        let original = rig.project().clone();
+        let ids = [0, 1].map(|n| original.main().items[n].id.clone());
+        for (label, clips) in [("Delete", 3), ("Duplicate", 7)] {
+            rig.studio.selection = ids.clone().into();
+            rig.frame(vec![]);
+            // The timeline toolbar has a Delete of its own.
+            rig.click(label, false);
+            assert_eq!(rig.project().main().items.len(), clips, "{label}");
+            assert_eq!(rig.studio.document.as_ref().unwrap().undo.len(), 1);
+            rig.studio.undo(false);
+            assert_eq!(*rig.project(), original);
         }
     }
 

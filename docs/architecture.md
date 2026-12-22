@@ -1390,7 +1390,9 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   cut. Delete takes other tracks before the main track, whose ripple can remove them. D selects the
   clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
-  selected the receipt is open above the project settings.
+  selected the receipt is open above the project settings. With several items selected it shows
+  only their number and Delete, Duplicate and Ask agent. Pressing one of them keeps the group;
+  letting go leaves that one selected.
 - **Rebuild from transcript.** Caption settings indexes page positions once per document
   revision. Word and line length targets affect future rebuilds. A worker builds pages
   from `transcript.json` for the first captions track. Review lists the current and

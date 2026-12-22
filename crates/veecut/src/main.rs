@@ -87,6 +87,9 @@ enum Command {
     Redo(ProjectArg),
     /// Render a draft, a section test (--range) or the full video (--final).
     Render(RenderArgs),
+    /// Go on in Final Cut Pro or DaVinci Resolve: the cuts, layers and sound as FCPXML, the
+    /// captions as SRT.
+    Handoff(HandoffArgs),
     /// Save one finished frame as PNG, to look at the edit.
     Frame(FrameArgs),
     /// Save a contact sheet of frames across the edit.
@@ -157,6 +160,7 @@ fn main() -> ExitCode {
         Command::Edit(args) => Ctx::open(ws).and_then(|c| c.edit(args, &mut progress)),
         Command::Status(args) => open_project().and_then(|c| c.status(args)),
         Command::Transcript(args) => open_project().and_then(|c| c.transcript(args)),
+        Command::Handoff(args) => open_project().and_then(|c| c.handoff(args)),
         Command::TranscriptSearch(args) => open_project().and_then(|c| c.transcript_search(args)),
         Command::CutPhrase(args) => open_project().and_then(|c| c.cut_phrase(args)),
         Command::Cutout(args) => open_project().and_then(|c| c.cutout(args, &mut progress)),

@@ -72,7 +72,9 @@ pub(super) struct Export {
     pub(super) result: Option<Result<PathBuf, String>>,
     check: Option<Check>,
     /// Why Export did not start, or why the finished video would not open.
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
+    /// The files last saved for another editor, with what to say about them.
+    pub(super) handed_off: Option<(PathBuf, String)>,
     shape: Option<ShapePreview>,
 }
 
@@ -98,6 +100,7 @@ impl Default for Export {
             result: None,
             check: None,
             problem: None,
+            handed_off: None,
             shape: None,
         }
     }
@@ -117,6 +120,7 @@ impl Export {
         if self.running {
             return;
         }
+        self.handed_off = None;
         if self.project != project {
             self.project = project.to_owned();
             self.result = None;
@@ -337,6 +341,7 @@ impl Studio {
         let (mut close, mut start, mut settle) = (false, false, None);
         let mut browse = false;
         let mut test = false;
+        let mut hand_off = false;
         let modal = egui::Modal::new(egui::Id::new("export_dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 680.0));
             ui.label(egui::RichText::new("Export video").text_style(theme::title()));
@@ -384,6 +389,7 @@ impl Studio {
                         });
                     }
                 });
+            self.handed_off_ui(ui);
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 if saved {
@@ -405,11 +411,17 @@ impl Studio {
                     browse = ui.button("Previous exports")
                         .on_hover_text("Find this project's videos in outbox, including drafts made by an agent.")
                         .clicked();
+                    hand_off = ui.button("For Resolve or Final Cut…")
+                        .on_hover_text("Go on in another editor. Saves the cuts, layers and sound as FCPXML and the captions as SRT.")
+                        .clicked();
                 }
             });
         });
         if close || modal.should_close() {
             self.export.open = false;
+        } else if hand_off {
+            self.apply(inspector::take_draft(ctx));
+            self.hand_off();
         } else if browse {
             self.open_export_history();
         } else if test {

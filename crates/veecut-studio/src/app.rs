@@ -55,6 +55,8 @@ pub(crate) mod flow;
 mod footage_panel;
 #[path = "guide.rs"]
 mod guide;
+#[path = "handoff.rs"]
+mod handoff;
 #[path = "library.rs"]
 mod library;
 #[path = "listening.rs"]
@@ -493,6 +495,11 @@ impl Studio {
                         studio.review_captions()?;
                     }
                     "exports" => studio.open_export_history(),
+                    "handoff" => {
+                        studio.open_export();
+                        let out = studio.workspace.outbox().join("handoff.fcpxml");
+                        studio.save_hand_off(&out);
+                    }
                     "versions" => studio.open_versions(),
                     "shortcuts" => studio.shortcuts_open = true,
                     "quit" => {
@@ -548,7 +555,7 @@ impl Studio {
                         studio.note_action(notes::Action::Compare(note.id));
                     }
                     _ => anyhow::bail!(
-                        "VEECUT_STUDIO_DIALOG must be export, section, section-note, exports, versions, shortcuts, quit, rebuild, review, failed, mix or compare"
+                        "VEECUT_STUDIO_DIALOG must be export, section, section-note, exports, handoff, versions, shortcuts, quit, rebuild, review, failed, mix or compare"
                     ),
                 }
             }

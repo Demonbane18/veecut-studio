@@ -45,6 +45,7 @@ pub struct StudioOptions {
 /// `VEECUT_STUDIO_DIALOG=section-note` opens an unsent draft for those frames.
 /// `VEECUT_STUDIO_DIALOG=rebuild` reviews caption pages without applying them.
 /// `VEECUT_STUDIO_DIALOG=exports` opens Previous exports without launching a player.
+/// `VEECUT_STUDIO_DIALOG=handoff` saves `outbox/handoff.fcpxml` for another editor and says so.
 /// `VEECUT_STUDIO_DIALOG=versions|shortcuts` opens that window, `quit` the question Studio asks
 /// before it closes on a running export.
 /// `VEECUT_STUDIO_DIALOG=review|failed` shows open draft notes or unfinished agent edits.

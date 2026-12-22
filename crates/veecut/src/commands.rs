@@ -29,7 +29,7 @@ use veecut_engine::skills;
 use veecut_engine::style::{self, Format, Style};
 use veecut_engine::transcript::Transcript;
 use veecut_engine::workspace::{Conflict, ExportName, ReadOnly, Workspace};
-use veecut_engine::{captions, fsutil, generate, look, media, qa, transcribe};
+use veecut_engine::{captions, fsutil, generate, handoff, look, media, qa, transcribe};
 
 /// A command's result.
 pub struct Out {
@@ -210,6 +210,15 @@ pub struct TranscriptArgs {
     pub raw: bool,
     #[command(flatten)]
     #[serde(flatten)]
+    pub project: ProjectArg,
+}
+
+#[derive(Args, Default)]
+pub struct HandoffArgs {
+    /// Where to write it, ending in .fcpxml. Default: a new file in outbox/.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    #[command(flatten)]
     pub project: ProjectArg,
 }
 
@@ -1330,6 +1339,49 @@ impl Ctx {
             "base_style": p.style.as_ref().map(|s| &s.name), "style_parts": style_parts,
         });
         Ok(Out::new(text, json))
+    }
+
+    /// The edit for another editor. A default name never replaces an earlier hand-off.
+    pub fn handoff(&self, args: HandoffArgs) -> Result<Out> {
+        let (dir, project) = self.project(&args.project)?;
+        let out = match args.out {
+            Some(out) => {
+                if out.extension().is_none_or(|end| end != "fcpxml") {
+                    bail!("--out must end in .fcpxml, for example outbox/my-edit.fcpxml");
+                }
+                self.check_named(&out)?;
+                out
+            }
+            None => {
+                let name = dir.file_name().unwrap_or_default().to_string_lossy();
+                (1..)
+                    .map(|n| match n {
+                        1 => self.ws.outbox().join(format!("{name}.fcpxml")),
+                        n => self.ws.outbox().join(format!("{name}-{n}.fcpxml")),
+                    })
+                    .find(|out| !out.exists() && !out.with_extension("srt").exists())
+                    .expect("a free name")
+            }
+        };
+        let saved = handoff::save(&project, &dir, &out)?;
+        let mut text = format!(
+            "Saved {}. Import it in Final Cut Pro or DaVinci Resolve.",
+            rel(&self.ws, &saved.fcpxml)
+        );
+        if let Some(srt) = &saved.srt {
+            let _ = write!(text, "\nCaptions: {}", rel(&self.ws, srt));
+        }
+        if !saved.left_out.is_empty() {
+            let _ = write!(text, "\nStays in VeeCut: {}", saved.left_out.join(", "));
+        }
+        Ok(Out::new(
+            text,
+            json!({
+                "path": rel(&self.ws, &saved.fcpxml),
+                "captions": saved.srt.as_deref().map(|srt| rel(&self.ws, srt)),
+                "left_out": saved.left_out,
+            }),
+        ))
     }
 
     pub fn transcript(&self, args: TranscriptArgs) -> Result<Out> {

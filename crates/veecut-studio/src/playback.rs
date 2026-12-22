@@ -186,6 +186,8 @@ pub(crate) struct Playback {
     pub player: Option<Arc<Player>>,
     pub from: f64,
     pub playing: bool,
+    /// Playing the edit itself, not a line of it.
+    pub whole: bool,
 }
 
 impl Playback {
@@ -260,6 +262,7 @@ impl Playback {
             player: None,
             from: 0.0,
             playing: false,
+            whole: false,
         }
     }
 
@@ -291,6 +294,7 @@ impl Playback {
         self.stop();
         self.asked = Some(self.generation());
         self.playing = !matches!(mode, Mode::Still { .. });
+        self.whole = matches!(mode, Mode::Play);
         self.drafted = matches!(mode, Mode::Still { draft: true });
         let request = Request {
             generation: self.generation(),

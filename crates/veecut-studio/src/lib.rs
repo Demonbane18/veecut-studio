@@ -4,6 +4,7 @@ mod app;
 mod capture;
 mod generate_panel;
 mod inspector;
+mod landing;
 mod motion;
 mod notes;
 mod playback;

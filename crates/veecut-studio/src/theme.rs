@@ -43,6 +43,8 @@ pub const IMAGE_BADGE: Color32 = Color32::from_black_alpha(170);
 pub const MICRO: f32 = 0.08;
 /// Edits a person makes, jumps of the view, and egui's fades.
 pub const STANDARD: f32 = 0.16;
+/// Edits someone else makes, which the eye has to find first.
+pub const LARGE: f32 = 0.32;
 
 pub const PANEL_MARGIN: i8 = 12;
 pub const CARD_RADIUS: u8 = 8;

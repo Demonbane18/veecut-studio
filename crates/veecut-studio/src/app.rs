@@ -162,6 +162,8 @@ pub(crate) struct Studio {
     playhead: f64,
     timecode: String,
     playback: Playback,
+    /// An agent's edit interrupted playback; go on from the playhead.
+    resume: bool,
     texture: Option<egui::TextureHandle>,
     style_trial: Option<StyleTrial>,
     texture_generation: Option<u64>,
@@ -296,6 +298,7 @@ impl Studio {
             playhead: 0.0,
             timecode: String::new(),
             playback: Playback::new(),
+            resume: false,
             texture: None,
             style_trial: None,
             texture_generation: None,
@@ -1008,6 +1011,9 @@ impl Studio {
             }
         }
         self.autosave(ctx);
+        if std::mem::take(&mut self.resume) && !self.playback.playing {
+            self.toggle_play(ctx);
+        }
         self.poll_welcome();
         self.poll_export();
         // The guide's last step stays done when Export starts over.
@@ -1757,6 +1763,58 @@ mod tests {
             rig.studio.undo(false);
             assert_eq!(*rig.project(), original);
         }
+    }
+
+    /// Another program cuts a second out while the edit plays.
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample, and sound"]
+    fn an_outside_edit_lands_marked_and_playback_goes_on() {
+        let mut rig = Rig::open();
+        // SAFETY: a silent run; nothing reads the environment at the same time.
+        unsafe { std::env::set_var("VEECUT_STUDIO_FLOW", "1") };
+        let original = rig.project().clone();
+        let path = rig.studio.document.as_ref().unwrap().path.clone();
+        rig.studio.seek(6.0);
+        rig.key(egui::Key::Space);
+        let start = Instant::now();
+        while rig.studio.playhead < 6.5 {
+            assert!(start.elapsed() < Duration::from_secs(20), "no playback");
+            rig.frame(vec![]);
+        }
+        let mut edited = original.clone();
+        ops::apply(&mut edited, &Op::CutRange { from: 1.0, to: 2.0 }).unwrap();
+        edited.save(&path).unwrap();
+        let before = rig.studio.playhead;
+        while *rig.project() == original {
+            assert!(start.elapsed() < Duration::from_secs(20), "no reload");
+            rig.frame(vec![]);
+        }
+        let landed = Instant::now();
+        // The same words go on, a second earlier in the edit.
+        assert!(rig.studio.playback.playing, "playback stopped");
+        assert!(rig.studio.playhead < before + 0.6 - 1.0 + 0.1);
+        assert_eq!(rig.studio.timeline.first_change(rig.project()), Some(1.0));
+        while rig.studio.playhead < before {
+            assert!(
+                landed.elapsed() < Duration::from_secs(10),
+                "playback did not go on"
+            );
+            rig.frame(vec![]);
+        }
+        let status = |rig: &mut Rig| {
+            let shapes = rig.frame(vec![]);
+            shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().starts_with("Outside Studio: Length"))
+            })
+        };
+        assert!(status(&mut rig));
+        // An edit made here takes the marks and their message away.
+        rig.studio.undo(false);
+        assert_eq!(*rig.project(), original);
+        assert!(!status(&mut rig) && rig.studio.timeline.first_change(&original).is_none());
+        original.save(&path).unwrap();
+        // SAFETY: as above; another test in this process opens a project.
+        unsafe { std::env::remove_var("VEECUT_STUDIO_FLOW") };
     }
 
     #[test]

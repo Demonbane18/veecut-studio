@@ -8,6 +8,7 @@ use std::{
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, emath};
 use veecut_engine::{ops::Op, project::*};
 
+use crate::landing::{Diff, Landing, Moments, Seam};
 use crate::notes::{Notes, State};
 use crate::theme::{self, *};
 
@@ -47,6 +48,12 @@ pub(crate) struct Timeline {
     pub(crate) ask_selection: bool,
     pub(crate) highlight_range: Option<(f64, f64)>,
     geometry: Option<Geometry>,
+    landing: Option<Landing>,
+    /// Where a drag let its item go, which is where the edit it made should start from.
+    dropped: Option<(String, f64, f64)>,
+    /// What agents changed since the last edit made here, and where they took time out.
+    marks: HashSet<String>,
+    seams: Vec<Seam>,
 }
 
 impl Default for Timeline {
@@ -69,6 +76,10 @@ impl Default for Timeline {
             ask_selection: false,
             highlight_range: None,
             geometry: None,
+            landing: None,
+            dropped: None,
+            marks: HashSet::new(),
+            seams: Vec::new(),
         }
     }
 }
@@ -305,6 +316,65 @@ impl Timeline {
         self.clicked_item
     }
 
+    /// The edit changed from `old` to `new`: items glide from where they were drawn to where they
+    /// are now. What an agent changed also stays marked until the next edit made here. Returns
+    /// where each moment of the old edit went.
+    pub(crate) fn landed(&mut self, old: &Project, new: &Project, by_agent: bool) -> Moments {
+        let seconds = if by_agent {
+            theme::LARGE
+        } else {
+            theme::STANDARD
+        };
+        let current = self.landing.take().map(|landing| {
+            let t = theme::ease(landing.since.elapsed().as_secs_f32(), landing.seconds);
+            (landing, t)
+        });
+        let mut diff = Diff::new(old, new, seconds, |item| match &current {
+            Some((landing, t)) => landing.place(item, *t),
+            None => (item.start, item.duration),
+        });
+        self.landing = diff.landing.take();
+        if let Some(landing) = &mut self.landing
+            && let Some((id, start, duration)) = self.dropped.take()
+        {
+            landing.begin_at(id, start, duration);
+        }
+        if by_agent {
+            self.marks.retain(|id| new.find(id).is_some());
+            self.marks.extend(diff.changed);
+            for seam in &mut self.seams {
+                seam.at = diff.moments.follow(seam.at);
+            }
+            self.seams.extend(diff.seams);
+            self.seams.sort_by(|a, b| a.at.total_cmp(&b.at));
+            // Two cuts that meet are one place.
+            self.seams.dedup_by(|next, seam| {
+                let same = next.at - seam.at < 1e-3;
+                if same {
+                    seam.removed += next.removed;
+                }
+                same
+            });
+        } else {
+            self.clear_marks();
+        }
+        diff.moments
+    }
+
+    pub(crate) fn clear_marks(&mut self) {
+        self.marks.clear();
+        self.seams.clear();
+    }
+
+    /// The time of the first thing an agent changed.
+    pub(crate) fn first_change(&self, project: &Project) -> Option<f64> {
+        let marks = self.marks.iter().filter_map(|id| project.item(id));
+        marks
+            .map(|item| item.start)
+            .chain(self.seams.iter().map(|seam| seam.at))
+            .min_by(f64::total_cmp)
+    }
+
     /// Ends the drag of an item or its edge without changing it. False when there was none.
     pub(crate) fn cancel_drag(&mut self) -> bool {
         self.gesture.take().is_some()
@@ -381,6 +451,7 @@ impl Timeline {
         self.clicked_note = None;
         self.ask_selection = false;
         self.trim = None;
+        self.dropped = None;
         let panel = ui.max_rect();
         ui.horizontal_wrapped(|ui| {
             ui.strong("Timeline");
@@ -450,9 +521,16 @@ impl Timeline {
 
         let area = ui.available_rect_before_wrap();
         let duration = project.duration();
-        self.move_view(ui, area, duration, *playhead);
+        let settle = self.landing.take().and_then(|landing| {
+            let t = theme::glide(ui.ctx(), landing.since, landing.seconds);
+            (t < 1.0).then_some((landing, t))
+        });
+        let shown = settle
+            .as_ref()
+            .map_or(duration, |(landing, t)| landing.duration(duration, *t));
+        self.move_view(ui, area, shown, *playhead);
         let pps = BASE_PPS * self.zoom;
-        let end = GUTTER + time_to_x(duration.max(*playhead), 0.0, pps);
+        let end = GUTTER + time_to_x(shown.max(*playhead), 0.0, pps);
         // Leave room to extend the last clip when zoomed in, but no scrollbar at Fit.
         let width = if end + 12.0 <= area.width() {
             area.width()
@@ -574,6 +652,20 @@ impl Timeline {
                             }
                         }
                     }
+                    if let Some((landing, t)) = &settle {
+                        // What was removed fades in the first half of the way.
+                        let left = 1.0 - t / theme::ease(0.5, 1.0);
+                        for gone in landing.gone.iter().filter(|gone| gone.track == track.id) {
+                            let end = gone.start + gone.duration;
+                            let rect = item_rect(gone.start, end, top, item_height, origin, pps);
+                            painter.rect_stroke(
+                                rect,
+                                4.0,
+                                Stroke::new(1.0, TEXT_MUTED.gamma_multiply(left.max(0.0))),
+                                StrokeKind::Inside,
+                            );
+                        }
+                    }
                     let regular = track
                         .items
                         .iter()
@@ -598,13 +690,34 @@ impl Timeline {
                         if hovered.is_some() {
                             hovered_item = Some((track, item, rect, row_offset));
                         }
-                        if rect.intersects(time_clip) {
+                        // Clicks go by where the item is, not by where it is drawn on the way.
+                        let drawn = settle.as_ref().map_or(rect, |(landing, t)| {
+                            let (start, duration) = landing.place(item, *t);
+                            item_rect(
+                                start,
+                                start + duration,
+                                top + row_offset,
+                                item_height,
+                                origin,
+                                pps,
+                            )
+                        });
+                        if drawn.intersects(time_clip) {
                             let handle = hovered
                                 .filter(|_| !dragging)
                                 .map(|pos| edge_mode(rect, pos.x));
+                            let fresh = settle
+                                .as_ref()
+                                .filter(|(landing, _)| landing.is_fresh(item))
+                                .map(|(_, t)| {
+                                    let mut painter = painter.clone();
+                                    painter.set_opacity(*t);
+                                    painter
+                                });
+                            let painter = fresh.as_ref().unwrap_or(&painter);
                             paint_item(
-                                &painter,
-                                rect,
+                                painter,
+                                drawn,
                                 item,
                                 project,
                                 track.kind,
@@ -613,7 +726,29 @@ impl Timeline {
                                 pps,
                                 waveforms,
                             );
+                            if self.marks.contains(&item.id) {
+                                let bar = drawn.shrink2(Vec2::new(2.0, 0.0));
+                                painter.rect_filled(
+                                    bar.with_max_y(bar.top() + 3.0)
+                                        .translate(Vec2::new(0.0, 1.0)),
+                                    1.5,
+                                    OK,
+                                );
+                            }
+                            if let Some((landing, t)) = &settle
+                                && landing.is_half(item)
+                            {
+                                painter.rect_stroke(
+                                    drawn,
+                                    4.0,
+                                    Stroke::new(2.0, TEXT.gamma_multiply(1.0 - t)),
+                                    StrokeKind::Inside,
+                                );
+                            }
                         }
+                    }
+                    if track.kind == TrackKind::Main {
+                        paint_seams(&painter, &self.seams, top..=top + height, origin, pps);
                     }
                     top += height;
                 }
@@ -796,6 +931,7 @@ impl Timeline {
                                 _ => None,
                             };
                             if released {
+                                self.dropped = Some((item.id.clone(), start, end - start));
                                 ops.extend(self.trim.take());
                                 match gesture.mode {
                                     EditMode::Move if index.is_some_and(|at| at != ii) => {
@@ -1019,6 +1155,7 @@ impl Timeline {
                 show_gutter(ui, canvas, gutter_left, project, &self.rows, &mut ops);
             });
         self.scroll_x = scroll.state.clamped_offset().x;
+        self.landing = settle.map(|(landing, _)| landing);
         self.edge_scroll(ui);
         ops
     }
@@ -1718,6 +1855,38 @@ fn paint_item(
                     x += 2.0;
                 }
             }
+        }
+    }
+}
+
+/// A tick where time was taken out, with how much when there is room for it.
+fn paint_seams(
+    painter: &egui::Painter,
+    seams: &[Seam],
+    row: std::ops::RangeInclusive<f32>,
+    origin: f32,
+    pps: f32,
+) {
+    let mut free = f32::NEG_INFINITY;
+    let view = painter.clip_rect().x_range();
+    for seam in seams {
+        let x = time_to_x(seam.at, origin, pps);
+        if !view.contains(x) {
+            continue;
+        }
+        painter.vline(x, row.clone(), Stroke::new(3.0, OK));
+        let label = painter.layout_no_wrap(
+            format!("-{:.1} s", seam.removed),
+            FontId::monospace(11.0),
+            OK,
+        );
+        let size = label.size() + Vec2::new(8.0, 2.0);
+        let left = (x - size.x * 0.5).clamp(view.min, (view.max - size.x).max(view.min));
+        if left >= free {
+            let pill = Rect::from_min_size(Pos2::new(left, *row.end() - size.y), size);
+            painter.rect_filled(pill, 3.0, BG_APP);
+            painter.galley(pill.min + Vec2::new(4.0, 1.0), label, OK);
+            free = pill.right() + 4.0;
         }
     }
 }
@@ -2924,6 +3093,107 @@ mod tests {
             assert!(self.frame(vec![egui::Event::PointerMoved(to)]).is_empty());
             to
         }
+    }
+
+    impl Rig {
+        /// Applies `ops` the way `Studio::apply` does, or as an edit from outside.
+        fn edit(&mut self, ops: &[Op], by_agent: bool) {
+            let old = self.project.clone();
+            veecut_engine::ops::apply_all(&mut self.project, ops).unwrap();
+            self.timeline.landed(&old, &self.project, by_agent);
+        }
+
+        fn placed(&self, id: &str) -> (f64, f64) {
+            let landing = self.timeline.landing.as_ref().unwrap();
+            landing.place(self.project.item(id).unwrap(), 0.0)
+        }
+    }
+
+    #[test]
+    fn an_agents_changes_stay_marked_until_an_edit_made_here() {
+        let mut rig = Rig::new(cut_project());
+        let cut = Op::CutRange { from: 4.5, to: 5.5 };
+        rig.edit(&[cut], true);
+        assert!(rig.timeline.landing.is_some());
+        let seam = Seam {
+            at: 4.5,
+            removed: 1.0,
+        };
+        assert_eq!(rig.timeline.seams, [seam]);
+        // The next edit of the same run moves the first seam along with the footage.
+        let text = Op::Set {
+            path: format!(
+                "/tracks/{}/items/0/text",
+                rig.project.find("title").unwrap().0
+            ),
+            value: "New".into(),
+        };
+        rig.edit(&[Op::CutRange { from: 0.0, to: 0.5 }, text], true);
+        let at: Vec<_> = rig.timeline.seams.iter().map(|seam| seam.at).collect();
+        assert_eq!(at, [0.0, 4.0]);
+        assert_eq!(rig.timeline.marks, ["title".to_string()].into());
+        assert_eq!(rig.timeline.first_change(&rig.project), Some(0.0));
+        rig.frame(vec![]);
+        std::thread::sleep(std::time::Duration::from_secs_f32(theme::LARGE + 0.02));
+        rig.frame(vec![]);
+        assert!(rig.timeline.landing.is_none(), "it ends");
+        assert_eq!(rig.timeline.marks.len(), 1, "the marks do not");
+        let trim = Op::Trim {
+            item: rig.project.main().items[0].id.clone(),
+            start: None,
+            end: Some(2.0),
+        };
+        rig.edit(&[trim], false);
+        assert!(rig.timeline.marks.is_empty() && rig.timeline.seams.is_empty());
+    }
+
+    #[test]
+    fn with_reduced_motion_an_edit_is_drawn_where_it_ends_at_once() {
+        let mut rig = Rig::new(cut_project());
+        theme::set_motion(&rig.ctx, true);
+        rig.edit(
+            &[Op::Delete {
+                item: "clip-1".into(),
+            }],
+            true,
+        );
+        rig.frame(vec![]);
+        assert!(rig.timeline.landing.is_none());
+        let g = rig.timeline.geometry.unwrap();
+        // Fitted to the new length, not to one on its way there.
+        assert_eq!(g.duration, 4.0);
+        assert!((rig.width() - rig.x(4.0) - FIT_PADDING).abs() < 0.1);
+        assert_eq!(rig.timeline.seams.len(), 1, "and still says what was cut");
+    }
+
+    #[test]
+    fn a_dragged_item_lands_from_where_it_was_let_go() {
+        let mut rig = Rig::new(cut_project());
+        rig.timeline.snapping = false;
+        let pps = f64::from(rig.timeline.geometry.unwrap().pps);
+        // The first clip goes behind the second, from under the pointer.
+        let pos = rig.drag("clip-1", 1.0, (6.0 * pps) as f32);
+        let ops = rig.frame(vec![button(pos, false)]);
+        rig.edit(&ops, false);
+        assert_eq!(rig.project.main().items[0].id, "clip-2");
+        assert!(
+            (rig.placed("clip-1").0 - 6.0).abs() < 0.01,
+            "{:?}",
+            rig.placed("clip-1")
+        );
+        assert_eq!(rig.placed("clip-2").0, 4.0);
+        // A trimmed start: the clip closes up from the edge that was dragged.
+        let mut rig = Rig::new(cut_project());
+        rig.timeline.snapping = false;
+        let pos = rig.drag("clip-2", 4.01, pps as f32);
+        let ops = rig.frame(vec![button(pos, false)]);
+        rig.edit(&ops, false);
+        let (start, duration) = rig.placed("clip-2");
+        assert!(
+            (start - 5.0).abs() < 0.01 && (duration - 3.0).abs() < 0.01,
+            "{start}"
+        );
+        assert_eq!(rig.project.item("clip-2").unwrap().start, 4.0);
     }
 
     #[test]

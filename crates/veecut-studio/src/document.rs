@@ -102,6 +102,10 @@ impl Studio {
         };
         match doc.apply(&changes) {
             Ok(true) => {
+                if let Some(old) = doc.undo.last() {
+                    self.timeline.landed(old, &doc.project, false);
+                }
+                self.notices.clear_change();
                 self.selection.retain(|id| doc.project.find(id).is_some());
                 self.playhead = self.playhead.min(doc.project.duration());
                 self.autosave_failed = false;
@@ -122,6 +126,11 @@ impl Studio {
             return;
         };
         if doc.undo(redo) {
+            let old = if redo { &doc.undo } else { &doc.redo };
+            if let Some(old) = old.last() {
+                self.timeline.landed(old, &doc.project, false);
+            }
+            self.notices.clear_change();
             self.selection.retain(|id| doc.project.find(id).is_some());
             self.playhead = self.playhead.min(doc.project.duration());
             self.autosave_failed = false;
@@ -173,7 +182,16 @@ impl Studio {
             return Ok(());
         }
         let unsaved = doc.dirty.is_some();
-        let mut message = "Project updated outside Studio.".to_owned();
+        // While a note runs, the changes are the agent's. `finish_note` names it at the end.
+        let who = if self.services.agent_busy {
+            "The agent"
+        } else {
+            "Outside Studio"
+        };
+        let mut message = format!(
+            "{who}: {}",
+            notes::change_lines(&doc.project, &next).join(". ")
+        );
         if doc.dirty.is_some() {
             let stamp = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)?
@@ -195,18 +213,25 @@ impl Studio {
         doc.redo.clear();
         doc.dirty = None;
         doc.revision += 1;
+        let moments = doc
+            .undo
+            .last()
+            .map(|old| self.timeline.landed(old, &doc.project, true));
         self.selection.retain(|id| doc.project.find(id).is_some());
-        self.playhead = self.playhead.min(doc.project.duration());
+        // The playhead stays on the same moment of the footage, and playback goes on from there.
+        let at = self.playback.position().unwrap_or(self.playhead);
+        self.playhead = moments
+            .map_or(at, |moments| moments.follow(at))
+            .min(doc.project.duration());
+        self.resume =
+            self.playback.playing && self.playback.whole && self.playhead < doc.project.duration();
         self.invalidate_preview();
         self.queue_waveforms();
-        self.post_status(
-            if unsaved {
-                StatusKind::Warning
-            } else {
-                StatusKind::Status
-            },
-            message,
-        );
+        if unsaved {
+            self.post_status(StatusKind::Warning, message);
+        } else {
+            self.post_change(message, None);
+        }
         Ok(())
     }
 

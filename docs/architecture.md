@@ -1359,7 +1359,17 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   feature makes that API public): hover, press and keyboard focus look different on ordinary and
   `theme::primary` buttons, and small buttons are at least 24 points tall. A `.fill()` on a button
   would override those states.
-- **Motion.** `theme.rs` holds the durations (`MICRO` 80 ms, `STANDARD` 160 ms) and one curve.
+- **How an edit lands.** `landing.rs` compares the edit before and after a change. Items glide
+  by timeline time from where they were drawn to where they are, so a cut closes from where the
+  footage was; clicks always go by where they are. An edit made here takes `STANDARD`; one from
+  an agent or another program (`reload_external`) takes `LARGE` and leaves marks: a green bar on
+  what it changed and a tick with the seconds where it took time out of the main track. Items
+  that only moved along with a cut are not marked. The status bar says what changed, with Show
+  (seek to the first change) and, for a finished note, the agent's name and Undo. Marks and
+  message stay until the next edit made here, an undo or a new note. The playhead keeps the
+  moment of the footage it was on, and playback goes on from there.
+- **Motion.** `theme.rs` holds the durations (`MICRO` 80 ms, `STANDARD` 160 ms, `LARGE` 320 ms)
+  and one curve.
   `motion.rs` reads the system's reduce-motion setting at launch and when the window comes back
   to the front: `NSWorkspace` on macOS, `SPI_GETCLIENTAREAANIMATION` on Windows, and on Linux the
   desktop portal's `reduced-motion` or GNOME's `enable-animations`. `theme::set_motion` turns it

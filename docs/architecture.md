@@ -281,6 +281,8 @@ encode before that) with the same picture, frame for frame. There the export is 
 processor, mostly x264 and its RGBA-to-YUV conversion. Progress reports the `video` stage first,
 then `audio` while the sound finishes. A final `publish` callback checks for cancellation
 after encoder flush, muxing and peak checks, immediately before renaming the temporary file.
+Where macOS cannot rename without replacing (exFAT and FAT drives), a draft first takes its name
+with a new empty file, which only one writer can create, and then replaces that.
 Studio labels these stages "Making the picture", "Finishing the sound" and "Saving video".
 After a click on Cancel export, Studio shows "Cancelling export…" until the worker returns.
 Export measures the finished file's loudness once, without decoding the picture, and

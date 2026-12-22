@@ -18,6 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use tempfile::{PathPersistError, TempPath};
 
 use crate::graphics::Graphics;
 use crate::media::{self, ffmpeg};
@@ -451,7 +452,7 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// A fresh empty file next to `out`, removed on drop unless [`publish`]ed.
-fn temp_sibling(out: &Path) -> Result<tempfile::TempPath> {
+fn temp_sibling(out: &Path) -> Result<TempPath> {
     let dir = match out.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -470,7 +471,7 @@ fn temp_sibling(out: &Path) -> Result<tempfile::TempPath> {
 
 /// The publication itself, not just the path check before encoding, must respect
 /// the overwrite policy. Two callers may have picked the same free draft name.
-fn publish(tmp: tempfile::TempPath, out: &Path, replace_existing: bool) -> Result<()> {
+fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
     // Windows flushes only through a handle with write access.
     std::fs::OpenOptions::new()
         .write(true)
@@ -490,12 +491,37 @@ fn publish(tmp: tempfile::TempPath, out: &Path, replace_existing: bool) -> Resul
         tmp.persist(out)
     } else {
         tmp.persist_noclobber(out)
+            .or_else(|refused| claim(refused, out))
     };
     saved.map_err(|e| {
         if !replace_existing && e.error.kind() == std::io::ErrorKind::AlreadyExists {
             anyhow!("{} already exists. The earlier file is unchanged. Choose a new name or render again.", out.display())
         } else {
             anyhow!("writing {}: {}", out.display(), e.error)
+        }
+    })
+}
+
+/// Takes the name `out` where the file system cannot rename without replacing: macOS refuses
+/// that on exFAT and FAT drives. Only one writer can create the empty file that holds the name,
+/// and only that file is then replaced, so an earlier one is never overwritten.
+fn claim(refused: PathPersistError, out: &Path) -> Result<(), PathPersistError> {
+    let taken = std::io::ErrorKind::AlreadyExists;
+    if refused.error.kind() == taken {
+        return Err(refused);
+    }
+    let tmp = refused.path;
+    if let Err(error) = std::fs::File::create_new(out) {
+        return Err(PathPersistError { error, path: tmp });
+    }
+    let empty = || std::fs::metadata(out).is_ok_and(|m| m.len() == 0);
+    if !empty() {
+        let error = taken.into();
+        return Err(PathPersistError { error, path: tmp });
+    }
+    tmp.persist(out).inspect_err(|_| {
+        if empty() {
+            let _ = std::fs::remove_file(out);
         }
     })
 }
@@ -1210,17 +1236,69 @@ mod smoke {
         }
     }
 
+    /// A finished export in `dir`, not published yet.
+    fn encoded_in(dir: &Path, data: &[u8]) -> TempPath {
+        let tmp = tempfile::NamedTempFile::new_in(dir)
+            .unwrap()
+            .into_temp_path();
+        std::fs::write(&tmp, data).unwrap();
+        tmp
+    }
+
+    #[test]
+    fn a_claimed_name_goes_to_one_draft_and_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("edit-v1.mp4");
+        // What macOS answers on an exFAT drive.
+        let draft = |data| PathPersistError {
+            error: std::io::ErrorKind::Unsupported.into(),
+            path: encoded_in(dir.path(), data),
+        };
+        claim(draft(b"first edit"), &out).unwrap();
+        for earlier in [b"first edit".as_slice(), b""] {
+            std::fs::write(&out, earlier).unwrap();
+            let refused = claim(draft(b"second edit"), &out).unwrap_err();
+            assert_eq!(refused.error.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&out).unwrap(), earlier);
+        }
+        // A finished file that cannot take the name does not leave the empty one behind.
+        let lost = draft(b"third edit");
+        std::fs::remove_file(&lost.path).unwrap();
+        let other = dir.path().join("edit-v2.mp4");
+        assert!(claim(lost, &other).is_err() && !other.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "mounts a small exFAT disk image"]
+    fn a_draft_lands_on_an_exfat_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (image, drive) = (dir.path().join("exfat.dmg"), dir.path().join("drive"));
+        let hdiutil = |args: &[&str], path: &Path| {
+            media::run(Command::new("hdiutil").args(args).arg(path)).unwrap();
+        };
+        hdiutil(
+            &["create", "-size", "4m", "-fs", "ExFAT", "-volname", "v"],
+            &image,
+        );
+        let at = drive.to_str().unwrap();
+        hdiutil(&["attach", "-nobrowse", "-mountpoint", at], &image);
+        let out = drive.join("edit-v1.mp4");
+        let first = publish(encoded_in(&drive, b"first edit"), &out, false);
+        let second = publish(encoded_in(&drive, b"second edit"), &out, false);
+        let kept = std::fs::read(&out);
+        hdiutil(&["detach", "-force"], &drive);
+        first.unwrap();
+        assert!(second.unwrap_err().to_string().contains("already exists"));
+        assert_eq!(kept.unwrap(), b"first edit");
+    }
+
     #[test]
     fn competing_draft_publications_cannot_overwrite_the_winner() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("edit-v1.mp4");
-        let encoded = |data: &[u8]| {
-            let tmp = tempfile::NamedTempFile::new_in(dir.path())
-                .unwrap()
-                .into_temp_path();
-            std::fs::write(&tmp, data).unwrap();
-            tmp
-        };
+        let encoded = |data: &[u8]| encoded_in(dir.path(), data);
         let first = encoded(b"first edit");
         let second = encoded(b"second edit");
         publish(first, &out, false).unwrap();

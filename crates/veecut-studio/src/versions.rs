@@ -93,6 +93,8 @@ impl Studio {
         egui::Window::new(egui::RichText::new("Earlier versions").text_style(theme::title()))
             .open(&mut open)
             .collapsible(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .default_width(460.0)
             .show(ctx, |ui| {
                 ui.label("VeeCut keeps this project's last 50 saves, yours and your agent's.");

@@ -481,6 +481,12 @@ impl Studio {
                         studio.review_captions()?;
                     }
                     "exports" => studio.open_export_history(),
+                    "versions" => studio.open_versions(),
+                    "shortcuts" => studio.shortcuts_open = true,
+                    "quit" => {
+                        studio.export.running = true;
+                        studio.closing = Some(closing::Closing::Working(closing::Work::Export));
+                    }
                     "export" | "section" | "section-note" => {
                         studio.open_export();
                         if let Ok(aspect) = std::env::var("VEECUT_STUDIO_EXPORT_ASPECT") {
@@ -530,7 +536,7 @@ impl Studio {
                         studio.note_action(notes::Action::Compare(note.id));
                     }
                     _ => anyhow::bail!(
-                        "VEECUT_STUDIO_DIALOG must be export, section, section-note, exports, rebuild, review, failed, mix or compare"
+                        "VEECUT_STUDIO_DIALOG must be export, section, section-note, exports, versions, shortcuts, quit, rebuild, review, failed, mix or compare"
                     ),
                 }
             }

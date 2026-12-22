@@ -543,6 +543,8 @@ impl Studio {
         egui::Window::new(egui::RichText::new("Keyboard shortcuts").text_style(theme::title()))
             .open(&mut self.shortcuts_open)
             .collapsible(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
                 egui::Panel::bottom("about_studio")
                     .frame(egui::Frame::NONE)

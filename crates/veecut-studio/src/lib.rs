@@ -45,6 +45,8 @@ pub struct StudioOptions {
 /// `VEECUT_STUDIO_DIALOG=section-note` opens an unsent draft for those frames.
 /// `VEECUT_STUDIO_DIALOG=rebuild` reviews caption pages without applying them.
 /// `VEECUT_STUDIO_DIALOG=exports` opens Previous exports without launching a player.
+/// `VEECUT_STUDIO_DIALOG=versions|shortcuts` opens that window, `quit` the question Studio asks
+/// before it closes on a running export.
 /// `VEECUT_STUDIO_DIALOG=review|failed` shows open draft notes or unfinished agent edits.
 /// `VEECUT_STUDIO_DIALOG=mix` opens Save style mix without writing a skill.
 /// `VEECUT_STUDIO_DIALOG=compare` compares the most recent note with saved snapshots.

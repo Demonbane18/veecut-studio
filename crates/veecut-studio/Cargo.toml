@@ -15,7 +15,8 @@ whisper = ["veecut-engine/whisper"]
 
 [dependencies]
 anyhow.workspace = true
-eframe = "0.37"
+# `experimental` makes egui's style providers public: `theme.rs` sets button states in one place.
+eframe = { version = "0.37", features = ["experimental"] }
 hound = "3.5"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 open = "5"

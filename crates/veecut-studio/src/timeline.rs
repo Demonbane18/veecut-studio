@@ -87,6 +87,8 @@ struct Gesture {
     press_time: f64,
     active: bool,
     row_offset: f32,
+    /// The time an edge snapped to, and since when.
+    snapped: Option<(f64, Instant)>,
 }
 
 /// A zoom step or Fit on its way.
@@ -301,6 +303,11 @@ impl Timeline {
         self.clicked_item
     }
 
+    /// Ends the drag of an item or its edge without changing it. False when there was none.
+    pub(crate) fn cancel_drag(&mut self) -> bool {
+        self.gesture.take().is_some()
+    }
+
     /// The playhead is being dragged.
     pub(crate) fn scrubbing(&self) -> bool {
         self.scrubbing
@@ -501,6 +508,7 @@ impl Timeline {
                 let mut hovered_item = None;
                 let mut hovered_track = None;
                 let mut over_group = false;
+                let dragging = self.scrubbing || self.gesture.is_some() || payload.is_some();
 
                 let mut top = canvas.top() + RULER;
                 for (row, (index, track)) in ordered_tracks(project).enumerate() {
@@ -584,7 +592,14 @@ impl Timeline {
                             origin,
                             pps,
                         );
+                        let hovered = pointer.filter(|p| inside && rect.contains(*p));
+                        if hovered.is_some() {
+                            hovered_item = Some((track, item, rect, row_offset));
+                        }
                         if rect.intersects(time_clip) {
+                            let handle = hovered
+                                .filter(|_| !dragging)
+                                .map(|pos| edge_mode(rect, pos.x));
                             paint_item(
                                 &painter,
                                 rect,
@@ -592,12 +607,10 @@ impl Timeline {
                                 project,
                                 track.kind,
                                 selection.contains(&item.id),
+                                handle,
                                 pps,
                                 waveforms,
                             );
-                        }
-                        if inside && pointer.is_some_and(|p| rect.contains(p)) {
-                            hovered_item = Some((track, item, rect, row_offset));
                         }
                     }
                     top += height;
@@ -650,6 +663,7 @@ impl Timeline {
                                 press_time: x_to_time(pos.x, origin, pps),
                                 active: false,
                                 row_offset,
+                                snapped: None,
                             });
                         } else if !additive {
                             selection.clear();
@@ -676,8 +690,11 @@ impl Timeline {
                             let track = &project.tracks[ti];
                             let item = &track.items[ii];
                             let delta = x_to_time(pos.x, origin, pps) - gesture.press_time;
-                            let snap = self.snapping && !shift;
-                            let (start, end) = edit_bounds(
+                            let reorder =
+                                gesture.mode == EditMode::Move && track.kind == TrackKind::Main;
+                            // A main clip lands on a cut wherever it is let go.
+                            let snap = self.snapping && !shift && !reorder;
+                            let (start, end, target) = edit_bounds(
                                 project,
                                 item,
                                 gesture.mode,
@@ -686,6 +703,18 @@ impl Timeline {
                                 pps,
                                 snap,
                             );
+                            gesture.snapped = target.map(|at| match gesture.snapped {
+                                Some(held) if held.0 == at => held,
+                                _ => (at, Instant::now()),
+                            });
+                            if let Some((at, since)) = gesture.snapped {
+                                let t = theme::glide(ui.ctx(), since, theme::MICRO);
+                                painter.vline(
+                                    time_to_x(at, origin, pps),
+                                    canvas.top() + RULER..=canvas.bottom(),
+                                    Stroke::new(emath::lerp(3.0..=1.0, t), TEXT),
+                                );
+                            }
                             let top = canvas.top()
                                 + RULER
                                 + ordered_tracks(project)
@@ -702,15 +731,8 @@ impl Timeline {
                                 Stroke::new(2.0, ACCENT),
                                 StrokeKind::Inside,
                             );
-                            painter.with_clip_rect(ghost.intersect(time_clip)).text(
-                                ghost.left_top() + Vec2::new(8.0, 7.0),
-                                Align2::LEFT_TOP,
-                                format!("{} to {}", format_clock(start), format_clock(end)),
-                                FontId::monospace(11.0),
-                                TEXT,
-                            );
                             let mut index = None;
-                            if gesture.mode == EditMode::Move && track.kind == TrackKind::Main {
+                            if reorder {
                                 let midpoint = x_to_time(pos.x, origin, pps);
                                 let at = track
                                     .items
@@ -741,6 +763,14 @@ impl Timeline {
                                     Stroke::new(3.0, ACCENT),
                                 );
                             }
+                            let label = match index {
+                                Some(at) => format!("Clip {} of {}", at + 1, track.items.len()),
+                                None if gesture.mode == EditMode::Move => {
+                                    format!("Starts at {}", fine_clock(start))
+                                }
+                                None => trim_label(end - start, item.duration),
+                            };
+                            drag_label(&painter, time_clip, ghost, label);
                             ui.ctx().set_cursor_icon(if gesture.mode == EditMode::Move {
                                 egui::CursorIcon::Grabbing
                             } else {
@@ -1144,19 +1174,22 @@ fn x_to_time(x: f32, origin: f32, pps: f32) -> f64 {
     (f64::from(x - origin) / f64::from(pps)).max(0.0)
 }
 
-fn snap_time(time: f64, targets: impl Iterator<Item = f64>, pps: f32) -> f64 {
-    let mut best = time;
+/// The target nearest to `time`, at most ten points away.
+fn snap_time(time: f64, targets: impl Iterator<Item = f64>, pps: f32) -> Option<f64> {
+    let mut best = None;
     let mut distance = 10.0 / f64::from(pps);
     for target in targets {
         let d = (time - target).abs();
         if target >= 0.0 && d <= distance + 1e-9 {
-            best = target;
+            best = Some(target);
             distance = d;
         }
     }
     best
 }
 
+/// Where a drag of `delta` seconds puts the item's start and end, and the time one of them
+/// snapped to.
 fn edit_bounds(
     project: &Project,
     item: &Item,
@@ -1165,32 +1198,42 @@ fn edit_bounds(
     playhead: f64,
     pps: f32,
     snapping: bool,
-) -> (f64, f64) {
-    let targets = || {
-        project
-            .tracks
-            .iter()
-            .flat_map(|t| &t.items)
-            .filter(|i| i.id != item.id)
-            .flat_map(|i| [i.start, i.end()])
-            .chain([0.0, playhead])
+) -> (f64, f64, Option<f64>) {
+    let snap = |time| {
+        snapping
+            .then(|| {
+                let targets = project
+                    .tracks
+                    .iter()
+                    .flat_map(|t| &t.items)
+                    .filter(|i| i.id != item.id)
+                    .flat_map(|i| [i.start, i.end()])
+                    .chain([0.0, playhead]);
+                snap_time(time, targets, pps)
+            })
+            .flatten()
     };
-    let snap = |t| {
-        if snapping {
-            snap_time(t, targets(), pps)
-        } else {
-            t
-        }
+    // Clamping can move an edge off what it snapped to.
+    let edge = |raw: f64, min: f64, max: f64| {
+        let target = snap(raw);
+        let at = target.unwrap_or(raw).clamp(min, max.max(min));
+        (at, target.filter(|target| *target == at))
     };
     match mode {
         EditMode::Move => {
             let raw = (item.start + delta).max(0.0);
-            let start = if snapping {
-                snap_time(raw, targets().flat_map(|t| [t, t - item.duration]), pps)
-            } else {
-                raw
-            };
-            (start, start + item.duration)
+            // Whichever of its two ends is nearer to something takes the item there.
+            let start = snap(raw).map(|target| (target, target));
+            let end = snap(raw + item.duration)
+                .map(|target| (target - item.duration, target))
+                .filter(|(start, _)| *start >= 0.0);
+            let far = |(at, _): &(f64, f64)| (at - raw).abs();
+            let best = start
+                .into_iter()
+                .chain(end)
+                .min_by(|a, b| far(a).total_cmp(&far(b)));
+            let start = best.map_or(raw, |(start, _)| start);
+            (start, start + item.duration, best.map(|(_, target)| target))
         }
         EditMode::Left => {
             let min_duration = (1.0 / project.canvas.fps.max(1.0)).min(item.duration);
@@ -1203,10 +1246,8 @@ fn edit_bounds(
                     max = max.min(item.start + (last.start + last.end) * 0.5 - 1e-6);
                 }
             }
-            (
-                snap(item.start + delta).clamp(min, max.max(min)),
-                item.end(),
-            )
+            let (start, target) = edge(item.start + delta, min, max);
+            (start, item.end(), target)
         }
         EditMode::Right => {
             let min_duration = (1.0 / project.canvas.fps.max(1.0)).min(item.duration);
@@ -1223,12 +1264,34 @@ fn edit_bounds(
                 .map_or(f64::INFINITY, |(a, c)| {
                     item.start + (a.duration - c.src_in) / c.speed
                 });
-            (
-                item.start,
-                snap(item.end() + delta).clamp(min, max.max(min)),
-            )
+            let (end, target) = edge(item.end() + delta, min, max);
+            (item.start, end, target)
         }
     }
+}
+
+/// The new length and the change, to a hundredth of a second: "0:02.84 (-0.52 s)".
+fn trim_label(duration: f64, before: f64) -> String {
+    format!("{} ({:+.2} s)", fine_clock(duration), duration - before)
+}
+
+/// Names what letting go would do, above the dragged item and never cut off by its size.
+fn drag_label(painter: &egui::Painter, view: Rect, item: Rect, text: String) {
+    let galley = painter.layout_no_wrap(text, FontId::monospace(12.0), TEXT);
+    let size = galley.size() + Vec2::new(12.0, 6.0);
+    let min = Pos2::new(
+        item.left().min(view.right() - size.x).max(view.left()),
+        (item.top() - size.y - 4.0).max(view.top()),
+    );
+    let pill = Rect::from_min_size(min, size);
+    painter.rect(
+        pill,
+        4.0,
+        BG_APP,
+        Stroke::new(1.0, LINE_STRONG),
+        StrokeKind::Inside,
+    );
+    painter.galley(pill.min + Vec2::new(6.0, 3.0), galley, TEXT);
 }
 
 fn item_rect(start: f64, end: f64, top: f32, height: f32, origin: f32, pps: f32) -> Rect {
@@ -1552,6 +1615,8 @@ fn paint_item(
     project: &Project,
     kind: TrackKind,
     selected: bool,
+    // Where the pointer is on it: near an edge, which a drag would trim, or between them.
+    hovered: Option<EditMode>,
     pps: f32,
     waveforms: &HashMap<String, Vec<f32>>,
 ) {
@@ -1590,11 +1655,26 @@ fn paint_item(
             TEXT,
         );
     }
-    for x in [rect.left() + 3.0, rect.right() - 3.0] {
+    for (x, edge) in [
+        (rect.left() + 3.0, EditMode::Left),
+        (rect.right() - 3.0, EditMode::Right),
+    ] {
+        // The handle a press would take is the brightest and largest.
+        let (reach, width) = if hovered == Some(edge) {
+            (rect.height() * 0.5 - 4.0, 3.0)
+        } else {
+            (6.0, 1.0)
+        };
+        let color = match hovered {
+            Some(_) => TEXT,
+            None if selected => ACCENT,
+            None => TEXT_MUTED,
+        };
+        let middle = rect.center().y;
         painter.vline(
             x,
-            rect.center().y - 6.0..=rect.center().y + 6.0,
-            Stroke::new(1.0, if selected { ACCENT } else { TEXT_MUTED }),
+            middle - reach..=middle + reach,
+            Stroke::new(width, color),
         );
     }
     if let (Some(clip), Some(asset)) = (item.clip(), asset) {
@@ -2334,13 +2414,13 @@ mod tests {
 
     #[test]
     fn snapping_uses_nearest_edge_within_ten_pixels_at_every_zoom() {
-        assert_eq!(snap_time(4.12, [4.0, 4.15].into_iter(), 50.0), 4.15);
-        assert_eq!(snap_time(4.0, [4.2].into_iter(), 50.0), 4.2);
-        assert_eq!(snap_time(4.0, [4.21].into_iter(), 50.0), 4.0);
-        assert_eq!(snap_time(4.12, [4.0].into_iter(), 5000.0), 4.12);
-        assert_eq!(snap_time(4.12, [4.0].into_iter(), 5.0), 4.0);
-        assert_eq!(snap_time(0.05, [-0.05].into_iter(), 50.0), 0.05);
-        assert_eq!(snap_time(3.0, [].into_iter(), 50.0), 3.0);
+        assert_eq!(snap_time(4.12, [4.0, 4.15].into_iter(), 50.0), Some(4.15));
+        assert_eq!(snap_time(4.0, [4.2].into_iter(), 50.0), Some(4.2));
+        assert_eq!(snap_time(4.0, [4.21].into_iter(), 50.0), None);
+        assert_eq!(snap_time(4.12, [4.0].into_iter(), 5000.0), None);
+        assert_eq!(snap_time(4.12, [4.0].into_iter(), 5.0), Some(4.0));
+        assert_eq!(snap_time(0.05, [-0.05].into_iter(), 50.0), None);
+        assert_eq!(snap_time(3.0, [].into_iter(), 50.0), None);
     }
 
     #[test]
@@ -2816,6 +2896,89 @@ mod tests {
             .map(|track| track.items.iter().map(|item| item.id.clone()).collect())
             .collect();
         (ids, edited)
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    impl Rig {
+        /// Presses `id` at `at` seconds and drags it by `by` points, without letting go.
+        fn drag(&mut self, id: &str, at: f64, by: f32) -> Pos2 {
+            let (track, _) = self.project.find(id).unwrap();
+            let row = self.timeline.row_span(&self.project, track).unwrap();
+            let from = Pos2::new(self.timeline.x_at(at).unwrap(), row.center());
+            let to = from + Vec2::new(by, 0.0);
+            self.frame(vec![egui::Event::PointerMoved(from), button(from, true)]);
+            assert!(self.frame(vec![egui::Event::PointerMoved(to)]).is_empty());
+            to
+        }
+    }
+
+    #[test]
+    fn escape_ends_a_drag_without_an_edit() {
+        let mut rig = Rig::new(cut_project());
+        rig.timeline.snapping = false;
+        let pps = f64::from(rig.timeline.geometry.unwrap().pps);
+        // An edge, and the whole item.
+        for (id, at) in [("clip-1", 3.99), ("title", 3.0)] {
+            let pos = rig.drag(id, at, -40.0);
+            assert_eq!(rig.timeline.trim.is_some(), id == "clip-1");
+            assert!(rig.timeline.cancel_drag(), "{id}");
+            assert!(rig.frame(vec![]).is_empty() && rig.timeline.trim.is_none());
+            assert!(rig.frame(vec![button(pos, false)]).is_empty(), "{id}");
+            assert!(!rig.timeline.cancel_drag(), "nothing left to cancel");
+            // Without Escape the same drag edits.
+            let pos = rig.drag(id, at, -40.0);
+            let ops = rig.frame(vec![button(pos, false)]);
+            let moved = 40.0 / pps;
+            match ops.as_slice() {
+                [Op::Trim { end: Some(end), .. }] => assert!((4.0 - moved - end).abs() < 1e-3),
+                [
+                    Op::Move {
+                        start: Some(start), ..
+                    },
+                ] => {
+                    assert!((1.0 - moved - start).abs() < 1e-3);
+                }
+                other => panic!("{id}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_says_what_it_does_and_draws_what_it_snapped_to() {
+        assert_eq!(trim_label(2.84, 3.36), "0:02.84 (-0.52 s)");
+        assert_eq!(trim_label(1.0 / 3.0 + 1.0, 1.0), "0:01.33 (+0.33 s)");
+        let mut project = cut_project();
+        let captions = project.find("cap-1").unwrap().0;
+        project.tracks[captions].items.clear();
+        let title = project.item("title").unwrap();
+        let bounds = |mode, delta| edit_bounds(&project, title, mode, delta, 5.5, 50.0, true);
+        // Ten points are 0.2 s here. The end of the title reaches 8 s, the end of the edit.
+        assert_eq!(bounds(EditMode::Move, 0.9), (2.0, 8.0, Some(8.0)));
+        assert_eq!(bounds(EditMode::Move, -0.9), (0.0, 6.0, Some(0.0)));
+        assert_eq!(bounds(EditMode::Right, -1.6), (1.0, 5.5, Some(5.5)));
+        let (start, _, target) = bounds(EditMode::Left, 1.35);
+        assert!((start - 2.35).abs() < 1e-9 && target.is_none());
+        // Stopping at the first frame of the recording is a limit, not a snap.
+        let clip = project.item("clip-1").unwrap();
+        let (start, _, target) = edit_bounds(&project, clip, EditMode::Left, -1.0, 0.0, 50.0, true);
+        assert_eq!((start, target), (0.0, None));
+        // The line appears with the snap, and stays put while the edge does.
+        let mut rig = Rig::new(project);
+        let pps = rig.timeline.geometry.unwrap().pps;
+        let pos = rig.drag("title", 3.0, pps * 0.97);
+        let held = rig.timeline.gesture.as_ref().unwrap().snapped.unwrap();
+        assert_eq!(held.0, 8.0);
+        rig.frame(vec![egui::Event::PointerMoved(pos + Vec2::new(1.0, 0.0))]);
+        let gesture = rig.timeline.gesture.as_ref().unwrap();
+        assert_eq!(gesture.snapped.unwrap().1, held.1);
     }
 
     #[test]

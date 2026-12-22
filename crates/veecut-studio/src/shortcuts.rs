@@ -194,7 +194,7 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         &[(PLAIN, Key::Questionmark), (CMD, Key::Slash)],
     ),
     (
-        "Close a dialog or leave the prompt; otherwise clear selection",
+        "Cancel a drag, close a dialog or leave the prompt; otherwise clear selection",
         Command::Escape,
         &[(PLAIN, Key::Escape)],
     ),
@@ -474,6 +474,8 @@ impl Studio {
                         ctx.memory_mut(|memory| memory.request_focus(prompt));
                     }
                 }
+                // A drag in progress is the first thing to leave.
+                Command::Escape if self.timeline.cancel_drag() => {}
                 Command::Escape => {
                     // egui may clear focus in begin_pass before we see the Escape event.
                     let left = |id| {

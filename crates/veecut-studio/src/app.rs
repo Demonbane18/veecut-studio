@@ -1707,6 +1707,34 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
+    fn escape_cancels_a_drag_before_anything_else() {
+        let mut rig = Rig::open();
+        let original = rig.project().clone();
+        let first = &original.main().items[0];
+        let row = rig.studio.timeline.row_span(&original, 0).unwrap();
+        let edge = egui::pos2(
+            rig.studio.timeline.x_at(first.end()).unwrap() - 2.0,
+            row.center(),
+        );
+        rig.pointer(edge, Some(true));
+        rig.pointer(edge - egui::vec2(60.0, 0.0), None);
+        assert!(rig.studio.timeline.trim.is_some());
+        rig.key(egui::Key::Escape);
+        assert_eq!(
+            rig.studio.selection.len(),
+            1,
+            "the selection stays for the next Escape"
+        );
+        rig.pointer(edge - egui::vec2(80.0, 0.0), Some(false));
+        assert_eq!(*rig.project(), original);
+        assert!(rig.studio.document.as_ref().unwrap().undo.is_empty());
+        rig.settle();
+        rig.key(egui::Key::Escape);
+        assert!(rig.studio.selection.is_empty());
+    }
+
     /// Ten seconds of video that no test decodes.
     fn test_asset() -> veecut_engine::project::Asset {
         veecut_engine::project::Asset {

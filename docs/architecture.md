@@ -1352,8 +1352,14 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   pointer; the zoom keys, buttons and Fit ease around the playhead, or the middle of the view
   when it is out of sight. A seek that lands out of view pans there, playback turns the page
   until someone scrolls away, and a drag within 32 points of a side edge scrolls. Ruler marks
-  always meet whole seconds: a frame step divides the frame rate.
-  Expand preview (F) hides the panels and timeline and raises the paused preview limit to
+  always meet whole seconds: a frame step divides the frame rate. A dragged item names what
+  letting go does ("0:02.84 (-0.52 s)", "Starts at 0:04.25", "Clip 3 of 5") and draws a line
+  across every track where an edge snapped. Escape cancels the drag before it does anything else.
+- **Widgets.** `theme::Widgets` is egui's style provider for buttons (eframe's `experimental`
+  feature makes that API public): hover, press and keyboard focus look different on ordinary and
+  `theme::primary` buttons, and small buttons are at least 24 points tall. A `.fill()` on a button
+  would override those states.
+- **Viewer and items.** Expand preview (F) hides the panels and timeline and raises the paused preview limit to
   1280 pixels. Paused frames use physical display pixels up to that limit (640 in the editor);
   playback and speech auditions keep the logical size. While the playhead moves (`move_preview`:
   scrubs, seeks, held arrow keys) one still is drawn at a time and the next one waits for it

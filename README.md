@@ -373,7 +373,8 @@ Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 | Cmd+Shift+F | Find spoken words. Enter steps forward, Shift+Enter back. Esc clears the search. |
 | M | Pin a note at the playhead with the selected items |
 | Cmd+K / Cmd+Enter | Focus the agent prompt / send the note |
-| Esc | Clear the selection |
+| Cmd+= / Cmd+- / Shift+Z | Zoom the timeline in / out / to fit |
+| Esc | Cancel a drag, close a dialog or clear the selection |
 
 For development, `cargo run -p veecut-studio --example studio -- <workspace> [project.json]` starts the editor straight from the repository. Set `VEECUT_STUDIO_SHOTS=<empty directory>` and open a project at least 3 seconds long to save four screenshots: `00-paused.png`, `01-playback.png`, `02-playback.png`, and `03-agent.png` with the model and effort pickers. The editor then quits. This hook captures only the editor's own window and needs no GUI automation.
 

@@ -293,7 +293,7 @@ fn transport_button(ui: &mut egui::Ui, kind: Transport) -> bool {
         Transport::Forward => ("Forward one frame", Command::ForwardFrame),
     };
     let response = match kind {
-        Transport::Play(_) => ui.add_sized([64.0, 26.0], egui::Button::new("").fill(theme::ACCENT)),
+        Transport::Play(_) => ui.add_sized([64.0, 26.0], theme::primary("")),
         _ => ui.add_sized([28.0, 26.0], egui::Button::new("")),
     }
     .on_hover_ui(|ui| {

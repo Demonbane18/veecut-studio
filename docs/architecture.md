@@ -526,9 +526,12 @@ model lookups cannot redirect the upload. A document or a symlink outside is ref
 
 Every creation obtains a fresh quote. The accepted price must match within 0.01 credits.
 `[higgsfield] max_credits_per_job = 40` and `max_credits_per_day = 200` are the defaults;
-`Config::higgsfield_limits()` supplies them. A home-level file lock serializes quote/check/create
-and the append-only spend ledger, preventing two workspaces from spending the same allowance.
-Malformed ledgers fail closed. Each job is saved atomically in the workspace before waiting.
+`Config::higgsfield_limits()` supplies them. `agents_may_spend` (default false) is separate: MCP
+`generate`, and `veecut generate` and `edit --generate-pictures` in an agent run, refuse without it
+before anything is quoted or uploaded, because an agent can fetch and repeat a price itself.
+A home-level file lock serializes quote/check/create and the append-only spend ledger, preventing
+two workspaces from spending the same allowance. Malformed ledgers fail closed. Each job is saved
+atomically in the workspace before waiting.
 `JobRecord` keeps `job_id`, `model`, `display_name`, `media`, `prompt`, `params`, `credits`,
 `created_at`, `project`, `status` and optional downloaded `path`. Cancel and timeout leave server
 jobs running; `resume` never creates a replacement or charges again.
@@ -776,6 +779,10 @@ agents call it and some pass their MCP servers no environment. With it set:
 - `veecut skills install`, `add`, `update` and `remove` refuse, and a catalog refresh never
   installs updates, whatever `auto_update` says. A skill's instructions steer every later run, so
   only a person changes them.
+- Paid Higgsfield jobs need `[higgsfield] agents_may_spend = true`. Price checks and
+  `veecut generate wait`, which costs nothing, stay open.
+
+This stops a mistaken or misled agent, not a hostile one: a command line can unset the variable.
 
 Studio's Agent tab shows the selected agent's readiness and its fix, with Copy for the command
 and Connect for an agent that is signed out or has no sign-in check. Connect replaces
@@ -2001,8 +2008,9 @@ MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the 
 `transcript_search`, `cut_phrase`, `captions`, `note`, `undo`, `redo`, `skills_search`,
 `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
 `fetch_footage`, `sources`, `cutout`, `verify_words`, `higgsfield_status`, `generate_models`,
-`generate_quote`, `generate`, `generate_wait`. Generation requires the quoted `credits` the
-person accepted; `wait_seconds` defaults to 120 and must be 1 through 600. `add_to_project`
+`generate_quote`, `generate`, `generate_wait`. Generation requires `[higgsfield] agents_may_spend`
+and the quoted `credits` the person accepted; `wait_seconds` defaults to 120 and must be 1
+through 600. `add_to_project`
 imports the result and optional `at` places it on B-roll. All generation tools confine start
 media to the workspace. No MCP tool installs, adds, updates or removes a skill: outside content
 stays a human action. `skills_new` with `from_project: true` accepts `only` as a

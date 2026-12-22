@@ -533,7 +533,12 @@ VeeCut never sees your Higgsfield password or token.
 [higgsfield]
 max_credits_per_job = 40
 max_credits_per_day = 200
+agents_may_spend = false   # true lets agents create paid jobs within these limits
 ```
+
+An agent can always check a price. It cannot create a paid job, through MCP, `veecut generate`
+or `edit --generate-pictures`, until you set `agents_may_spend = true`: nothing proves to VeeCut
+that you approved the price an agent repeats.
 
 The daily limit covers the last 24 hours across VeeCut workspaces. Generation requires an
 existing workspace. Files download to `footage/` with Higgsfield provenance and an

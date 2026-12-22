@@ -22,6 +22,7 @@ use veecut_engine::project::{PROJECT_FILE, Project};
 use veecut_engine::workspace::Conflict;
 
 use crate::commands::*;
+use crate::generate_cmd::check_agent_may_spend;
 use crate::schema_cmd::{SchemaArgs, schema};
 
 const SUPPORTED: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -316,7 +317,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "higgsfield_status",
-                description: "Higgsfield readiness, plan and credits only; never account identity or tokens. The user connects through Studio or `veecut connect higgsfield`; agents never sign in or handle credentials.",
+                description: "Higgsfield readiness, plan, credits and whether agents may spend them; never account identity or tokens. The user connects through Studio or `veecut connect higgsfield`; agents never sign in or handle credentials.",
                 schema: json!({ "type": "object", "properties": {} }),
             },
             Tool {
@@ -331,7 +332,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "generate",
-                description: "Create AI-generated media with Higgsfield after the human approves generate_quote's price; credits is required and checked against a fresh quote and spending limits. start_image is uploaded to Higgsfield: obtain upload permission first. Returns status=done with path/credits/media, or running with job_id. add_to_project imports into Files; at also places on B-roll. Integer wait_seconds defaults to 120, range 1..600.",
+                description: "Create AI-generated media with Higgsfield after the human approves generate_quote's price. Refused unless the user lets agents spend (agents_may_spend in higgsfield_status). credits is required and checked against a fresh quote and spending limits. start_image is uploaded to Higgsfield: obtain upload permission first. Returns status=done with path/credits/media, or running with job_id. add_to_project imports into Files; at also places on B-roll. Integer wait_seconds defaults to 120, range 1..600.",
                 schema: {
                     let mut schema = input_schema::<GenerateArgs>();
                     schema["properties"]["at"]["exclusiveMaximum"] = json!(86_400);
@@ -691,10 +692,9 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             let status = Higgsfield::find()
                 .map(|hf| hf.status())
                 .unwrap_or(Readiness::NotInstalled);
-            Ok(Out::new(
-                serde_json::to_string_pretty(&status)?,
-                json!(status),
-            ))
+            let mut status = json!(status);
+            status["agents_may_spend"] = Config::load()?.higgsfield.agents_may_spend.into();
+            Ok(Out::new(serde_json::to_string_pretty(&status)?, status))
         }
         "generate_models" => {
             let args: GenerateModelsArgs = parse(args)?;
@@ -727,9 +727,14 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
                 project.as_ref(),
             )?;
             let credits = hf.quote(&job)?;
+            let next = if Config::load()?.higgsfield.agents_may_spend {
+                "Tell the human the price and get approval before calling generate with these credits and the same inputs."
+            } else {
+                "Agents may not spend credits here: tell the human the price and ask them to generate it in Studio's Generate tab or with `veecut generate`."
+            };
             Ok(Out::new(
                 format!(
-                    "{credits} credits. Tell the human the price and get approval before calling generate with these credits and the same inputs. A start image is uploaded to Higgsfield even for a quote; get permission before supplying one."
+                    "{credits} credits. {next} A start image is uploaded to Higgsfield even for a quote; get permission before supplying one."
                 ),
                 json!({
                     "credits": credits, "media": media, "model": job.model,
@@ -750,6 +755,9 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             }
             let start = generation_start(ctx, args.job.start_image.as_deref())?;
             let project = generation_project(ctx, &args.job.project, args.add_to_project)?;
+            // Repeating a quoted price proves nothing: an agent can fetch the quote itself.
+            let config = Config::load()?;
+            check_agent_may_spend(&config)?;
             let hf = higgsfield()?;
             let media = args.job.media.into();
             let job = generation_job(
@@ -761,7 +769,7 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             if let Some(at) = args.at {
                 generate::validate_placement(&job, media, at)?;
             }
-            let limits = Config::load()?.higgsfield_limits();
+            let limits = config.higgsfield_limits();
             // Engine progress and errors are already sanitized; never relay raw CLI stderr.
             let outcome = generate::generate(
                 &ctx.ws,

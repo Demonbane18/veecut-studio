@@ -123,8 +123,9 @@ ordered `broll`, narration supplied through `voice` or `files`, and optional `mu
 
 For missing visuals, B-roll or explainers without footage, read `reference/higgsfield.md`.
 `higgsfield_status`, `generate_models`, `generate_quote`, `generate` and `generate_wait`
-use the user's Higgsfield CLI sign-in without reading tokens. Tell the human the quoted price
-before spending credits. A start image is uploaded to Higgsfield even for a quote; ask first.
+use the user's Higgsfield CLI sign-in without reading tokens. Tell the human the quoted price;
+only they can spend credits unless they let agents. A start image is uploaded to Higgsfield even
+for a quote; ask first.
 
 ## Never
 

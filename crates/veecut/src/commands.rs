@@ -928,6 +928,9 @@ impl Ctx {
     }
 
     pub fn edit(&self, args: EditArgs, progress: &mut dyn FnMut(&str)) -> Result<Out> {
+        if args.generate_pictures && in_agent_run() {
+            crate::generate_cmd::check_agent_may_spend(&Config::load()?)?;
+        }
         let style = Style::load(&self.ws.style_path())?;
         let kind = match &args.kind {
             Some(k) => kind_of(k)?,

@@ -55,10 +55,10 @@ The built-in `reference/higgsfield.md` is embedded in both workspace skill copie
 
 | Tool | Inputs and result |
 | --- | --- |
-| `higgsfield_status` | No arguments. Returns tagged readiness: `ready` with `plan` and `credits`, or `not_installed`, `signed_out`, `no_workspace`, `check_failed`. No account identity or tokens. |
+| `higgsfield_status` | No arguments. Returns tagged readiness: `ready` with `plan` and `credits`, or `not_installed`, `signed_out`, `no_workspace`, `check_failed`; `agents_may_spend` says whether `generate` may create paid jobs. No account identity or tokens. |
 | `generate_models` | Required `media`: `image` or `video`. Returns `models` with `id` and `name`. Optional `model` also returns its `params` schema. |
 | `generate_quote` | Required `media`, `prompt`; optional `model`, `params`, `start_image`, `project`. Returns `credits`, resolved `model`/`params`, `media`, `project`, `start_image` and `start_image_uploaded`. Creates no job. |
-| `generate` | Same job inputs, plus required accepted `credits`; optional `add_to_project`, `at`, `wait_seconds`. Checks a fresh quote and limits before creation. Returns `status: done` with `path`, `job_id`, `credits`, `media`, `ai_generated`, `asset`, `project`, `at`; or `status: running` with `job_id`, `project`, `add_to_project`, `at`. |
+| `generate` | Same job inputs, plus required accepted `credits`; optional `add_to_project`, `at`, `wait_seconds`. Refuses unless the human set `agents_may_spend = true`. Checks a fresh quote and limits before creation. Returns `status: done` with `path`, `job_id`, `credits`, `media`, `ai_generated`, `asset`, `project`, `at`; or `status: running` with `job_id`, `project`, `add_to_project`, `at`. |
 | `generate_wait` | Required `job_id`; optional `project`, `add_to_project`, `at`, `wait_seconds`. Resumes a job recorded in this workspace; no new job or charge. Same done/running result as `generate`. |
 
 Tell the human the quote and get approval before calling `generate`. A start image is uploaded
@@ -85,8 +85,9 @@ The CLI also supports `edit --generate-pictures [--picture-style TEXT]` for expl
 music-video and documentary. It quotes the missing-line batch before creating jobs and asks
 for terminal confirmation; `--yes` accepts that total. These consent flags are not MCP `edit`
 inputs. Through MCP, quote each required picture with `generate_quote`, tell the person the
-combined price, then call `generate` only with their accepted credits. Generation failures
-must keep the recipe's fallback and be named in review, not replaced by another paid attempt.
+combined price, then, if agents may spend, call `generate` with their accepted credits.
+Generation failures must keep the recipe's fallback and be named in review, not replaced by
+another paid attempt.
 
 
 `wait_seconds` must be an integer from 1 to 600, default 120. Out-of-range or fractional values
@@ -99,9 +100,11 @@ Resume with `generate_wait`, repeating `add_to_project` and `at` if requested. W
 Do not start another generation because a wait timed out.
 
 Default limits are 40 credits per job and 200 credits over a rolling 24 hours across workspaces,
-set by `[higgsfield]` in `~/.veecut/config.toml`. Only the human changes spending limits or
-accepts a changed price. Agents never sign in, sign out, switch billing workspaces or handle
-tokens. Label generated media as AI-generated and disclose realistic AI content when publishing.
+set by `[higgsfield]` in `~/.veecut/config.toml`. Agents spend nothing until `agents_may_spend = true`
+is set there; `veecut generate` and `edit --generate-pictures` follow it too when an agent VeeCut
+started runs them. Only the human changes these settings or accepts a changed price. Agents
+never sign in, sign out, switch billing workspaces or handle tokens. Label generated media as
+AI-generated and disclose realistic AI content when publishing.
 
 The harness discovery checks below predate these tools; they do not establish real generation
 or upload verification.

@@ -30,12 +30,15 @@ pub struct Config {
     pub higgsfield: HiggsfieldConfig,
 }
 
-/// Credit ceilings for jobs created by VeeCut, across all workspaces.
+/// Who may spend Higgsfield credits through VeeCut, and how many, across all workspaces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HiggsfieldConfig {
     pub max_credits_per_job: f64,
     pub max_credits_per_day: f64,
+    /// Lets an agent create paid jobs within these limits. Off, it can only quote a price: nothing
+    /// proves to VeeCut that a person approved it.
+    pub agents_may_spend: bool,
 }
 
 impl Default for HiggsfieldConfig {
@@ -43,6 +46,7 @@ impl Default for HiggsfieldConfig {
         Self {
             max_credits_per_job: 40.0,
             max_credits_per_day: 200.0,
+            agents_may_spend: false,
         }
     }
 }
@@ -545,12 +549,18 @@ mod tests {
     }
 
     #[test]
-    fn skill_updates_wait_for_a_person_unless_a_saved_config_says_otherwise() {
-        assert!(!Config::default().skills.auto_update);
-        let silent: Config = toml::from_str("[skills]\nauto_sync_hours = 12\n").unwrap();
-        assert!(!silent.skills.auto_update);
-        let chosen: Config = toml::from_str("[skills]\nauto_update = true\n").unwrap();
-        assert!(chosen.skills.auto_update);
+    fn skill_updates_and_agent_spending_are_off_unless_the_config_turns_them_on() {
+        let fresh = Config::default();
+        assert!(!fresh.skills.auto_update && !fresh.higgsfield.agents_may_spend);
+        // Saved before the spending switch existed.
+        let saved: Config = toml::from_str(
+            "[skills]\nauto_update = true\n[higgsfield]\nmax_credits_per_job = 5.0\n",
+        )
+        .unwrap();
+        assert!(saved.skills.auto_update && !saved.higgsfield.agents_may_spend);
+        assert_eq!(saved.higgsfield.max_credits_per_job, 5.0);
+        let allowed: Config = toml::from_str("[higgsfield]\nagents_may_spend = true\n").unwrap();
+        assert!(allowed.higgsfield.agents_may_spend && !allowed.skills.auto_update);
     }
 
     #[test]

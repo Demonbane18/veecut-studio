@@ -87,9 +87,9 @@ pub struct ExportReport {
 }
 
 /// Renders the project to an MP4 (H.264 + AAC). Refuses an `out` that is one of the project's
-/// own asset files. Encodes to a temp file beside `out` and publishes it only after
-/// success, so a failed or cancelled export (return false from `progress`) removes just the
-/// temp file and leaves any earlier `out` untouched. With `VEECUT_TIMINGS=1` in the environment
+/// own asset files. Encodes in a hidden folder beside `out` and publishes the file only after
+/// success, so a failed or cancelled export (return false from `progress`) removes just that
+/// folder and leaves any earlier `out` untouched. With `VEECUT_TIMINGS=1` in the environment
 /// it prints each stage's time to stderr (audio, video with its decode, compose and encoder
 /// write totals, post).
 pub fn export(
@@ -137,12 +137,10 @@ pub fn export(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let tmp = temp_sibling(out)?;
+    let unfinished = Unfinished::beside(out)?;
+    let tmp = unfinished.file("video", out);
     // With sound, the frames are encoded to a file of their own first.
-    let silent = match sound {
-        Some(_) => Some(temp_sibling(out)?),
-        None => None,
-    };
+    let silent = sound.as_ref().map(|_| unfinished.file("silent", out));
     let frames_out: &Path = silent.as_deref().unwrap_or(&tmp);
     let mut enc = spawn_encoder(
         frames_out,
@@ -451,22 +449,71 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
     }
 }
 
-/// A fresh empty file next to `out`, removed on drop unless [`publish`]ed.
-fn temp_sibling(out: &Path) -> Result<TempPath> {
-    let dir = match out.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
+const UNFINISHED: &str = ".veecut-export-";
+
+/// The hidden folder an export works in, removed on drop. It is beside `out`, so the finished
+/// file only has to be renamed, and locked, so other exports see that this one still runs.
+struct Unfinished {
+    // Before `dir`: Windows keeps a folder while a file in it is open.
+    _lock: Option<std::fs::File>,
+    dir: tempfile::TempDir,
+}
+
+impl Unfinished {
+    fn beside(out: &Path) -> Result<Self> {
+        let parent = match out.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        sweep(parent);
+        loop {
+            let dir = tempfile::Builder::new()
+                .prefix(UNFINISHED)
+                .tempdir_in(parent)
+                .with_context(|| format!("creating a temp folder beside {}", out.display()))?;
+            let path = dir.path().join("lock");
+            let lock = crate::fsutil::lock(&path)?;
+            // Another export can take a folder for a killed one's between these two lines.
+            if path.exists() {
+                return Ok(Self { _lock: lock, dir });
+            }
+        }
+    }
+
+    /// Where to write a file with `out`'s extension; it goes on drop unless [`publish`]ed.
+    fn file(&self, name: &str, out: &Path) -> TempPath {
+        let extension = out.extension().unwrap_or("mp4".as_ref());
+        TempPath::from_path(self.dir.path().join(name).with_extension(extension))
+    }
+}
+
+/// Removes what killed exports left in `dir`; a running one holds its lock. Where there is no
+/// lock to ask (files 0.2.0 left, drives without locks), only what nobody wrote to for a day
+/// goes.
+fn sweep(dir: &Path) {
+    let untouched = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() > 24 * 3600))
     };
-    let suffix = format!(
-        ".{}",
-        out.extension().and_then(|e| e.to_str()).unwrap_or("mp4")
-    );
-    Ok(tempfile::Builder::new()
-        .prefix(".veecut-export-")
-        .suffix(&suffix)
-        .tempfile_in(dir)
-        .with_context(|| format!("creating a temp file beside {}", out.display()))?
-        .into_temp_path())
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
+            continue;
+        }
+        let path = entry.path();
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path.join("lock"));
+        let mut files = std::fs::read_dir(&path).into_iter().flatten().flatten();
+        let killed = match lock.as_ref().map(std::fs::File::try_lock) {
+            Ok(Ok(())) => true,
+            Ok(Err(std::fs::TryLockError::WouldBlock)) => false,
+            _ => untouched(&path) && files.all(|file| untouched(&file.path())),
+        };
+        if killed {
+            let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
+        }
+    }
 }
 
 /// The publication itself, not just the path check before encoding, must respect
@@ -1292,6 +1339,39 @@ mod smoke {
         first.unwrap();
         assert!(second.unwrap_err().to_string().contains("already exists"));
         assert_eq!(kept.unwrap(), b"first edit");
+    }
+
+    #[test]
+    fn an_export_removes_what_killed_ones_left_and_nothing_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let out = at("edit-v1.mp4");
+        std::fs::write(&out, b"finished").unwrap();
+        let running = Unfinished::beside(&out).unwrap();
+        let frames = running.file("silent", &out);
+        std::fs::write(&frames, b"frames").unwrap();
+        // Killed a moment ago: its lock is free.
+        let killed = at(".veecut-export-killed");
+        std::fs::create_dir(&killed).unwrap();
+        for file in ["lock", "silent.mp4"] {
+            std::fs::write(killed.join(file), b"").unwrap();
+        }
+        // 0.2.0 locked nothing: one file from last week, one that may still be written.
+        let (old, young) = (
+            at(".veecut-export-Qw3rTy.mp4"),
+            at(".veecut-export-As9dFg.mp4"),
+        );
+        for (file, age) in [(&old, 7), (&young, 0)] {
+            let day = Duration::from_secs(24 * 3600);
+            let file = std::fs::File::create(file).unwrap();
+            file.set_modified(std::time::SystemTime::now() - day * age)
+                .unwrap();
+        }
+        let next = Unfinished::beside(&out).unwrap();
+        assert!(!killed.exists() && !old.exists());
+        assert!(frames.exists() && young.exists() && out.exists());
+        drop((next, frames, running));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

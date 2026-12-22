@@ -241,8 +241,9 @@ pub struct ExportReport { pub path: PathBuf, pub duration: f64, pub width: u32, 
                           pub loudness: Option<qa::Loudness> /* the finished file's, measured on its audio alone */ }
 
 /// Renders the project to an MP4 (H.264 + AAC). Returning false from `progress` cancels.
-/// Refuses an `out` that is any project asset (same canonical path or file identity). Encodes to a
-/// temp sibling and renames onto `out` only after success; failure or cancel removes only the temp.
+/// Refuses an `out` that is any project asset (same canonical path or file identity). Encodes in a
+/// hidden folder beside `out` and renames onto `out` only after success; failure or cancel removes
+/// only that folder.
 /// `for_canvas` permits replacement. Studio, recipe drafts, automatic CLI/MCP drafts and
 /// every CLI/MCP range set `replace_existing` to false, including a race at publication.
 pub fn export(project: &Project, project_dir: &Path, out: &Path, opts: &RenderOptions,
@@ -288,7 +289,11 @@ section takes 12.3 s (14.4 s before the read-ahead and `ebur128`, 19.1 s with th
 encode before that) with the same picture, frame for frame. There the export is bound by the
 processor, mostly x264 and its RGBA-to-YUV conversion. Progress reports the `video` stage first,
 then `audio` while the sound finishes. A final `publish` callback checks for cancellation
-after encoder flush, muxing and peak checks, immediately before renaming the temporary file.
+after encoder flush, muxing and peak checks, immediately before renaming the finished file.
+An export works in a `.veecut-export-*` folder and holds the lock in it. A killed one leaves the
+folder behind; the next export to the same place removes every such folder whose lock is free.
+Without a lock to ask (files 0.2.0 left, drives without locks) only what nobody wrote to for a
+day goes.
 Where macOS cannot rename without replacing (exFAT and FAT drives), a draft first takes its name
 with a new empty file, which only one writer can create, and then replaces that.
 Studio labels these stages "Making the picture", "Finishing the sound" and "Saving video".

@@ -217,10 +217,18 @@ not an attached picture (ffmpeg `V:0`), and the sound is the first audio stream 
 describes those two, and every ffmpeg and ffprobe run that reads a picture or a sound names them
 (`media::PICTURE`, `media::SOUND`, `media::picture_args`), so a file with a second video stream
 or several audio tracks is decoded as the stream it was probed as. Cover art is not a picture.
-Only the first sound stream is read. Past its last frame a video shows that frame: when sound
-outlasts the picture, `frame_rgba` and the decoders hold the last frame instead of failing, and
-`probe`'s duration stays the container's. A killed `veecut` can still leave an ffmpeg child
-running; nothing ties the children to their parent yet.
+Only the first sound stream is read. A killed `veecut` can still leave an ffmpeg child running;
+nothing ties the children to their parent yet.
+
+Pictures and sound keep the times the file gives them. `picture_args` decodes from the keyframe
+before the time asked for, and each output frame takes the source frame on screen at its time. A
+screen recorder stores no frame while nothing moves, so a cut inside such a stretch shows the
+still, and the picture changes when the recording does. A picture that begins after the sound
+shows its first frame until then. Past its last frame a video shows that one: `frame_rgba` and the
+decoders hold it instead of failing, and `probe`'s duration stays the container's. No frame from
+a clip's out point on is shown. `media::IN_TIME` fills a sound that begins late, and any gap in
+it, with silence, in the mix and in `pcm_mono`. A clip whose source has no sound there at all is
+silent in the mix.
 
 ### `render`
 

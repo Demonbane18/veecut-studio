@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 
-use crate::media::{self, Picture};
+use crate::media::{self, Frames, Picture};
 use crate::project::{AssetKind, Clip, Fit, Point, Rect};
 
 use super::hdr;
@@ -40,11 +40,6 @@ pub(crate) struct FrameReq {
     pub stretch: bool,
     /// No frame (a mask past its end) is a transparent picture, not an error.
     pub optional: bool,
-}
-
-pub(crate) fn video_filter(speed: f64, fps: f64, framing: &str) -> String {
-    // STARTPTS so a mid-clip seek still starts at time 0. setpts stays before fps.
-    format!("setpts=(PTS-STARTPTS)/{speed:.6},fps={fps:.6}:round=near,{framing}")
 }
 
 /// Letterbox bars are transparent in sources with an alpha plane, and in HDR ones, whose bars get
@@ -155,7 +150,7 @@ impl Drop for VideoDecoder {
 
 impl VideoDecoder {
     /// Decodes `req`'s picture from its source time on, framed by `filter`; with `hold`, the
-    /// frames up to that time instead (see `media::picture_args`). A thread reads up to `ahead`
+    /// frames up to that time instead (see `media::Frames`). A thread reads up to `ahead`
     /// frames (and the one it is reading) before they are asked for.
     fn spawn(
         req: &FrameReq,
@@ -167,17 +162,20 @@ impl VideoDecoder {
         let mut cmd = media::ffmpeg_command()?;
         // No -noautorotate: phone rotation metadata is applied. +genpts keeps VFR timestamps usable.
         cmd.args(["-fflags", "+genpts"]);
-        if !hold {
-            let len = (req.src_out - req.src_t)
-                .max(req.speed / req.fps.max(1.0))
-                .max(0.04);
-            cmd.arg("-t").arg(format!("{len:.6}"));
-        }
         if info.libvpx {
             // ffmpeg's own VP9 decoder drops the alpha plane of transparent WebM; libvpx keeps it.
             cmd.args(["-c:v", "libvpx-vp9"]);
         }
-        media::picture_args(&mut cmd, &req.path, req.src_t, hold, filter);
+        let frames = if hold {
+            Frames::UpTo
+        } else {
+            Frames::From {
+                speed: req.speed,
+                fps: req.fps,
+                len: (req.src_out - req.src_t).max(req.speed / req.fps).max(0.04),
+            }
+        };
+        media::picture_args(&mut cmd, &req.path, req.src_t, frames, filter);
         let pixels = if info.hdr.is_some() {
             "rgba64le"
         } else {
@@ -571,10 +569,9 @@ fn decoder(
     Ok((map, dec))
 }
 
-/// Reads the frame at `req.src_t` from `slot`'s new decoder. Where nothing comes from there on
-/// (past the picture's last frame, or in a gap of a variable-frame-rate recording) the slot
-/// shows the last frame before it, as `media::picture_args` describes; an optional picture (a
-/// mask past its end) stays transparent instead.
+/// Reads the frame at `req.src_t` from `slot`'s new decoder. Past the picture's last frame
+/// nothing comes, and the slot shows that frame, as `media::picture_args` describes; an optional
+/// picture (a mask past its end) stays transparent instead.
 fn first_frame(slot: &mut Slot, req: &FrameReq, info: Picture) -> Result<()> {
     if pull(slot)? || req.optional {
         return Ok(());
@@ -672,10 +669,7 @@ fn video_framing(req: &FrameReq, info: Picture) -> (FocusMap, String) {
     let (map, crop) = video_map(
         req.fit, req.src_w, req.src_h, req.dec_w, req.dec_h, req.focus,
     );
-    (
-        map,
-        video_filter(req.speed, req.fps, &framing_filter(req, crop, info)),
-    )
+    (map, framing_filter(req, crop, info))
 }
 
 /// Where `r`, a rectangle of the source picture (fractions of the source), lands on the canvas
@@ -954,16 +948,6 @@ mod tests {
     }
 
     #[test]
-    fn speed_filter_puts_setpts_before_fps() {
-        let f = video_filter(1.5, 30.0, "crop=8:8:0:0");
-        let s = f.find("setpts=").expect("setpts");
-        let p = f.find("fps=").expect("fps");
-        assert!(s < p, "{f}");
-        assert!(f.contains("PTS-STARTPTS)/1.500000"), "{f}");
-        assert!(!f.contains("noautorotate"));
-    }
-
-    #[test]
     fn canvas_rect_follows_the_crop_and_the_punch_in() {
         // A 16:9 source in a 9:16 canvas keeps the full height and 608 of 1920 px of width.
         let mut clip = Clip::new("a", 0.0);
@@ -1094,6 +1078,97 @@ mod tests {
                     .zip(px)
                     .map(|(want, got)| want.abs_diff(*got));
                 assert!(off.max() <= Some(6), "{transfer}: {px:?}");
+            }
+        }
+    }
+
+    /// A screen recorder stores no frame while nothing moves, and a picture can begin after the
+    /// sound. A cut in either stretch shows what is on screen there and changes when it does.
+    #[test]
+    fn a_cut_where_no_frame_is_stored_keeps_the_pictures_time() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Red until 4 s with nothing stored after 1 s, then green for a second.
+        let still = dir.path().join("still.mp4");
+        make(
+            &still,
+            "-f lavfi -i color=c=red:s=64x36:r=10:d=4 -f lavfi -i color=c=lime:s=64x36:r=10:d=1 \
+             -filter_complex [0:v][1:v]concat=n=2:v=1,select=not(between(t\\,1.05\\,3.95))[v] \
+             -map [v] -fps_mode vfr -pix_fmt yuv420p",
+        );
+        // The same half a second late under a sound: red until 4.5 s.
+        let late = dir.path().join("late.mkv");
+        let args = format!(
+            "-itsoffset 0.5 -i {} -f lavfi -i sine=d=6 -map 0:v -map 1:a -c:v copy",
+            still.display()
+        );
+        make(&late, &args);
+        for (video, start, change, speed) in [
+            (&still, 2.0, 4.0, 1.0),
+            (&still, 2.0, 4.0, 2.0),
+            (&still, 3.23, 4.0, 0.5),
+            (&late, 0.0, 4.5, 1.0),
+        ] {
+            let mut pool = DecoderPool::new(true);
+            let mut out = Vec::new();
+            for k in 0..((change - start + 0.8) * 10.0 / speed) as u32 {
+                let t = start + f64::from(k) * speed / 10.0;
+                let req = FrameReq {
+                    src_t: t,
+                    src_out: change + 1.0,
+                    speed,
+                    ..whole(video, start)
+                };
+                pool.fill(&req, 1.0, Point::CENTER, 64, 36, &mut out)
+                    .unwrap();
+                // Frames are timed to the nearest one shown, so within half a frame either will do.
+                if (t - change).abs() > speed / 20.0 + 1e-6 {
+                    let green = out[1] > 200 && out[0] < 60;
+                    assert_eq!(
+                        green,
+                        t > change,
+                        "{speed}x from {start}: {:?} at {t}",
+                        &out[..3]
+                    );
+                }
+            }
+        }
+        let thumb = media::frame_rgba(&still, 3.0, 64).unwrap();
+        assert!(thumb.get_pixel(32, 18)[0] > 200, "the thumbnail is early");
+    }
+
+    /// A cut between two source frames ends on the frame before its out point, not on the first
+    /// one of what was cut off.
+    #[test]
+    fn a_clip_never_shows_the_frame_after_its_end() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("cut.mp4");
+        make(
+            &video,
+            "-f lavfi -i color=c=red:s=64x36:r=10:d=1 -f lavfi -i color=c=lime:s=64x36:r=10:d=1 \
+             -filter_complex [0:v][1:v]concat=n=2:v=1[v] -map [v] -pix_fmt yuv420p",
+        );
+        for src_t in [0.0, 0.17, 0.44, 0.78] {
+            let mut pool = DecoderPool::new(true);
+            let mut out = Vec::new();
+            for k in 0..((1.0 - src_t) * 10.0_f64).ceil() as u32 {
+                let req = FrameReq {
+                    src_t: src_t + f64::from(k) / 10.0,
+                    src_out: 1.0,
+                    ..whole(&video, src_t)
+                };
+                pool.fill(&req, 1.0, Point::CENTER, 64, 36, &mut out)
+                    .unwrap();
+                assert!(
+                    out[0] > 200 && out[1] < 60,
+                    "from {src_t}, frame {k}: {:?}",
+                    &out[..3]
+                );
             }
         }
     }

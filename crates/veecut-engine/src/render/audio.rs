@@ -492,8 +492,9 @@ fn lane_streams(
 /// The mix from sample `start` to `end` with one clip's sound in it and silence around that.
 fn clip_chain(i: usize, c: &Aud, label: &str, start: i64, end: i64) -> String {
     let mut chain = vec![format!(
-        "[{i}:{}]aformat=sample_rates=48000:channel_layouts=stereo",
-        media::SOUND
+        "[{i}:{}]{},aformat=sample_rates=48000:channel_layouts=stereo",
+        media::SOUND,
+        media::IN_TIME
     )];
     for t in atempo_chain(c.speed) {
         chain.push(format!("atempo={t:.6}"));
@@ -512,8 +513,10 @@ fn clip_chain(i: usize, c: &Aud, label: &str, start: i64, end: i64) -> String {
     if c.at > start {
         chain.push(format!("adelay=delays={}S:all=1", c.at - start));
     }
+    // Timed by counting samples: where the source has no sound at all, `apad` makes the whole
+    // segment without a timestamp, and the mix ended there.
     chain.push(format!(
-        "asetpts=PTS-STARTPTS,atrim=end_sample={},apad=whole_len={}{label}",
+        "atrim=end_sample={},apad=whole_len={},asetpts=N/SR/TB{label}",
         (c.at + c.samples).min(end) - start,
         end - start
     ));
@@ -1113,6 +1116,56 @@ mod preview_tests {
                 "click at {heard}, wanted {wanted}"
             );
         }
+    }
+
+    /// A recorder that opens its microphone late: the click 1 s into the recording is there in
+    /// the mix and in what transcribers and waveforms read, and a cut before the sound begins
+    /// is silent without moving what follows.
+    #[test]
+    fn a_sound_that_starts_late_stays_in_time() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new("late", VideoKind::Vlog, Canvas::vertical());
+        // 0.7 s after a sound that starts 0.3 s late.
+        let click = "if(eq(n\\,33600)\\,0.9\\,0)";
+        sound(
+            &mut project,
+            dir.path(),
+            "click",
+            click,
+            2.0,
+            AssetRole::Voice,
+        );
+        let late = dir.path().join("late.mkv");
+        let mut cmd = media::ffmpeg_command().unwrap();
+        cmd.args(["-f", "lavfi", "-i", "color=s=32x32:r=10:d=2.3"])
+            .args(["-itsoffset", "0.3", "-i"])
+            .arg(dir.path().join("click.wav"))
+            .args(["-map", "0:v", "-map", "1:a", "-c:a", "copy"]);
+        media::run(cmd.arg(&late)).unwrap();
+        project.assets[0].path = late.clone();
+        project.audio.voice_cleanup = false;
+        for (id, at, src_in, len) in [
+            ("a", 0.0, 0.0, 0.2),
+            ("b", 0.2, 0.0, 1.5),
+            ("c", 2.0, 0.6, 1.0),
+        ] {
+            place(&mut project, "sfx", id, "click", at, src_in, len);
+        }
+        let loud = |samples: &[f32]| -> Vec<usize> {
+            (0..samples.len())
+                .filter(|&i| samples[i].abs() > 0.3)
+                .collect()
+        };
+        let heard = loud(&left(&project, dir.path(), None));
+        let near = |i: usize, t: f64| (i as f64 - t * 48_000.0).abs() <= 48.0;
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert!(near(heard[0], 1.2) && near(heard[1], 2.4), "{heard:?}");
+        let pcm = media::pcm_mono(&late, 48_000, None).unwrap();
+        assert!(loud(&pcm).iter().all(|&i| near(i, 1.0)), "{:?}", loud(&pcm));
+        assert!((pcm.len() as f64 / 48_000.0 - 2.3).abs() < 0.01);
     }
 
     /// Speech cut with crossfades, cleaned up and ducking the music, with sounds on top: mixed

@@ -84,6 +84,11 @@ pub(crate) const PICTURE: &str = "V:0";
 // only its first track. Mix the tracks (amix) here and in `probe` if such files turn up.
 pub(crate) const SOUND: &str = "a:0";
 
+/// Audio filter that keeps a sound at its own time when it begins after the file does or has
+/// gaps: silence fills those. Left alone, ffmpeg hands over the samples there are, and
+/// everything after a gap comes early.
+pub(crate) const IN_TIME: &str = "aresample=async=1:first_pts=0";
+
 /// Output options for video drawn in RGB: BT.709 pixels in TV range, tagged as that. Left to
 /// choose, ffmpeg writes BT.601 pixels without a tag, and players, which take HD video for
 /// BT.709, show other greens and skin tones than the preview did.
@@ -174,20 +179,28 @@ fn picture_of(stream: &ProbeStream) -> Picture {
     }
 }
 
-/// Opens `path`'s picture at source time `t` and filters it with `filter`. Input options such
-/// as `-t` go on `cmd` before this call, output options after it.
+/// Which frames [`picture_args`] decodes for a time `t`.
+pub(crate) enum Frames {
+    /// `fps` a second from `t` on, of the source played at `speed`, each the one on screen then.
+    /// A frame `len` source seconds after `t` or later belongs to what was cut off and never
+    /// shows in that stretch. The stream goes on past it: stop reading, or give an output `-t`.
+    From { speed: f64, fps: f64, len: f64 },
+    /// All from the keyframe before `t` up to `t`; the last one is on screen at `t`.
+    UpTo,
+}
+
+/// Opens `path`'s picture at source time `t` and filters its `frames` with `filter`. Input
+/// options go on `cmd` before this call, output options after it.
 ///
-/// Past its last frame a video shows that last frame, as players do. The sound can outlast the
-/// picture (by 20 ms in ordinary files, by seconds in some recordings), `probe` keeps the
-/// container's longer duration, which callers rely on, and a variable-frame-rate recording can
-/// have gaps; a decode from `t` returns nothing there. A reader that gets no frame decodes again
-/// with `hold`: from the keyframe before `t` up to `t`, so the last frame read is the one that
-/// shows at `t`. A file with no frame there either is an error that names it.
-pub(crate) fn picture_args(cmd: &mut Command, path: &Path, t: f64, hold: bool, filter: &str) {
-    if hold {
-        cmd.arg("-noaccurate_seek");
-    }
-    cmd.arg("-ss").arg(format!("{:.6}", t.max(0.0)));
+/// Decoding starts at the keyframe before `t`, because the frame on screen at `t` can be older
+/// than `t`: a screen recorder stores none while nothing moves, for seconds or minutes. Past its
+/// last frame a video shows that one, as players do. The sound can outlast the picture (by 20 ms
+/// in ordinary files, by seconds in some recordings), and `probe` keeps the container's longer
+/// duration, which callers rely on. [`Frames::From`] returns nothing there; a reader that gets no
+/// frame decodes again with [`Frames::UpTo`]. A file with none there either is an error that
+/// names it.
+pub(crate) fn picture_args(cmd: &mut Command, path: &Path, t: f64, frames: Frames, filter: &str) {
+    cmd.args(["-noaccurate_seek", "-ss", &format!("{:.6}", t.max(0.0))]);
     cmd.arg("-i")
         .arg(path)
         .args(["-map", &format!("0:{PICTURE}"), "-vf"]);
@@ -195,12 +208,20 @@ pub(crate) fn picture_args(cmd: &mut Command, path: &Path, t: f64, hold: bool, f
         Some(matrix) => format!("setparams=colorspace={matrix},"),
         None => String::new(),
     };
-    if hold {
-        // Times count from `t`: stop there, and start the frames at 0 so raw output keeps them.
-        cmd.arg(format!("{colour}trim=end=0,setpts=PTS-STARTPTS,{filter}"));
-    } else {
-        cmd.arg(format!("{colour}{filter}"));
-    }
+    // Times count from `t` here, and frames before it are negative.
+    let timing = match frames {
+        // `fps` starts with the last frame that is not after 0. Frames from `len` on, to the
+        // millisecond files time them by, are put off by two output frames: dropped instead,
+        // they would end the stream a frame early.
+        Frames::From { speed, fps, len } => format!(
+            "setpts=(PTS+gte(T\\,{:.6})*{:.6}/TB)/{speed:.6},fps={fps:.6}:round=near:start_time=0",
+            len - 0.001,
+            2.0 * speed / fps
+        ),
+        // From 0 on, or raw output would drop them.
+        Frames::UpTo => "trim=end=0,setpts=PTS-STARTPTS".into(),
+    };
+    cmd.arg(format!("{colour}{timing},{filter}"));
 }
 
 /// Runs a command to completion and returns stdout. Failures carry the last lines of stderr.
@@ -412,6 +433,8 @@ pub fn pcm_mono(path: &Path, sample_rate: u32, range: Option<(f64, f64)>) -> Res
     cmd.args([
         "-map",
         &format!("0:{SOUND}"),
+        "-af",
+        IN_TIME,
         "-ac",
         "1",
         "-ar",
@@ -451,20 +474,26 @@ pub fn frame_rgba(path: &Path, t: f64, max_width: u32) -> Result<image::RgbaImag
     } else {
         ("rgba", 4)
     };
-    let decode = |hold: bool| -> Result<Vec<u8>> {
+    let decode = |frames: Frames| -> Result<Vec<u8>> {
         let mut cmd = ffmpeg_command()?;
-        picture_args(&mut cmd, path, t, hold, &scale);
-        if !hold {
+        let one = matches!(frames, Frames::From { .. });
+        picture_args(&mut cmd, path, t, frames, &scale);
+        if one {
             cmd.args(["-frames:v", "1"]);
         }
         run(cmd.args(["-f", "rawvideo", "-pix_fmt", pixels, "-"]))
     };
     let frame = width as usize * height as usize * depth;
-    let mut bytes = decode(false)?;
+    // Fast enough that rounding to a frame moves `t` by 5 ms at most.
+    let mut bytes = decode(Frames::From {
+        speed: 1.0,
+        fps: 100.0,
+        len: 1.0,
+    })?;
     if bytes.len() < frame {
         // ponytail: keeps every frame since the keyframe before `t` in memory, small at
         // thumbnail sizes; read them one at a time if a caller wants full-size frames.
-        bytes = decode(true)?;
+        bytes = decode(Frames::UpTo)?;
         bytes.drain(..(bytes.len() / frame).saturating_sub(1) * frame);
     }
     bytes.truncate(frame);

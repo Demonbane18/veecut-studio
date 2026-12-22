@@ -1156,10 +1156,16 @@ impl Studio {
                 .map(|main| main.start),
             _ => None,
         };
-        if self.apply(changes)
-            && let Some(start) = start
-        {
+        if !self.apply(changes) {
+            return;
+        }
+        if let Some(start) = start {
             self.seek(start);
+        }
+        // Both halves stay where the clip was, so a split has to be said as well as shown.
+        if matches!(cut, Cut::Split) {
+            let at = crate::timeline::fine_clock(self.playhead);
+            self.post_status(StatusKind::Status, format!("Split at {at}."));
         }
     }
 }
@@ -1815,6 +1821,72 @@ mod tests {
         original.save(&path).unwrap();
         // SAFETY: as above; another test in this process opens a project.
         unsafe { std::env::remove_var("VEECUT_STUDIO_FLOW") };
+    }
+
+    /// A note ends as `poll` ends it, without an agent running: the file changed and the run is
+    /// done. The status bar names the agent, and its buttons work.
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
+    fn a_finished_note_names_its_agent_and_can_be_shown_and_undone() {
+        use crate::notes::{Draft, State};
+        use veecut_engine::agent::AgentKind;
+        let mut rig = Rig::open();
+        let original = rig.project().clone();
+        let (path, dir) = {
+            let doc = rig.studio.document.as_ref().unwrap();
+            (doc.path.clone(), doc.dir().to_owned())
+        };
+        let marker = veecut_engine::project::Marker {
+            at: 0.0,
+            note: "Cut the pause".into(),
+            done: false,
+            region: None,
+            items: Vec::new(),
+        };
+        let (agent, model) = (AgentKind::Claude, Default::default());
+        let id = rig
+            .studio
+            .notes
+            .enqueue(
+                &dir,
+                &original,
+                marker,
+                None,
+                false,
+                agent,
+                model,
+                &Draft::default(),
+            )
+            .unwrap();
+        let note = rig.studio.notes.get(id).unwrap().clone();
+        original.save(&note.before(&dir)).unwrap();
+        rig.studio
+            .notes
+            .transition(&dir, id, State::Working, None, None)
+            .unwrap();
+        let mut edited = original.clone();
+        ops::apply(&mut edited, &Op::CutRange { from: 4.5, to: 5.5 }).unwrap();
+        edited.save(&path).unwrap();
+        let reloaded = rig.studio.reload_external(true);
+        rig.studio.finish_note(reloaded);
+        let line = format!("{}: Length 0:18 to 0:17", agent.label());
+        let named = |rig: &mut Rig| {
+            let shapes = rig.frame(vec![]);
+            shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().starts_with(&line))
+            })
+        };
+        assert!(named(&mut rig));
+        rig.click("Show", true);
+        assert!((rig.studio.playhead - 4.5).abs() < 0.02);
+        assert!(named(&mut rig), "looking at the change keeps its message");
+        rig.click("Undo", true);
+        assert_eq!(rig.project().tracks, original.tracks);
+        assert_eq!(rig.studio.notes.get(id).unwrap().state, State::Undone);
+        assert!(!named(&mut rig));
+        assert_eq!(rig.studio.timeline.first_change(rig.project()), None);
+        rig.studio.notes.remove(&dir, id).unwrap();
+        original.save(&path).unwrap();
     }
 
     #[test]

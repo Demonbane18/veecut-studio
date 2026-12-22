@@ -455,9 +455,10 @@ pub fn to_vtt(project: &Project) -> String;
 
 ### `generate` (Higgsfield)
 
-`Higgsfield::find` resolves `VEECUT_HIGGSFIELD` or `higgsfield` on PATH, including PATHEXT on
-Windows. It runs the npm package's native `vendor/hf` (`hf.exe`) instead of Node or a `.cmd`
-shim and sets `HIGGSFIELD_INSTALL_METHOD=npm`. A shim without its native executable is refused.
+`Higgsfield::find` resolves `VEECUT_HIGGSFIELD`, or `higgsfield` with the same lookup as the agents,
+which also searches the usual install folders that an app opened from Finder has no PATH for. It
+runs the npm package's native `vendor/hf` (`hf.exe`) instead of Node or a `.cmd` shim and sets
+`HIGGSFIELD_INSTALL_METHOD=npm`. A shim without its native executable is refused.
 Every call uses an argv, never a shell. VeeCut never reads, stores or prints the Higgsfield token.
 The official CLI owns browser sign-in and its credentials. VeeCut inherits the child environment
 but removes names ending in `_API_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`, except `HIGGSFIELD_*`.
@@ -474,7 +475,7 @@ pub enum Outcome { Done(Generated), Running { job_id: String } }
 pub struct Stop; // Clone + Default; stop() cancels local waiting, is_stopped() reads the flag
 impl Higgsfield {
     pub fn find() -> Option<Self>;
-    pub fn status(&self) -> Readiness; // bounded to 15 seconds; only plan and credits leave the account response
+    pub fn status(&self) -> Readiness; // up to 40 seconds, so never on the UI thread; only plan and credits leave the account response
     pub fn login(&self) -> std::process::Command; // caller chooses terminal or piped stdio
     pub fn logout(&self) -> Result<()>;
     pub fn workspaces(&self) -> Result<Vec<(String, String)>>;

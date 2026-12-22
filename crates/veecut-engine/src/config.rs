@@ -894,8 +894,6 @@ UNCLOSED="oops
                 hf.login().get_program(),
                 std::env::current_exe().unwrap().canonicalize().unwrap()
             );
-        } else {
-            assert!(crate::generate::Higgsfield::find().is_none());
         }
     }
 }

@@ -347,6 +347,35 @@ fn config_keeps_fractional_credit_limits_and_defaults() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn the_cli_is_found_where_agents_are_when_an_app_has_a_short_path() {
+    const EXPECTED: &str = "VEECUT_TEST_HIGGSFIELD_AT";
+    if let Some(expected) = std::env::var_os(EXPECTED) {
+        let found = Higgsfield::find().expect("found outside PATH");
+        assert_eq!(found.program, fs::canonicalize(expected).unwrap());
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let cli = home.path().join(".local/bin/higgsfield");
+    fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    fs::write(&cli, "#!/bin/sh\n").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "generate::tests::the_cli_is_found_where_agents_are_when_an_app_has_a_short_path",
+        ])
+        .env(EXPECTED, &cli)
+        .env("HOME", home.path())
+        // What macOS gives an app opened from Finder.
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env_remove("VEECUT_HIGGSFIELD")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("1 passed"), "{text}");
+}
+
 #[test]
 fn resolves_npm_launcher_to_vendor_and_refuses_bare_cmd() {
     let tmp = tempfile::tempdir().unwrap();

@@ -2148,6 +2148,13 @@ and each `v*` tag. Every action in `.github/workflows/` is pinned to a commit. O
 files to the release. It is the only job that may write or sign, and it never replaces a published
 file.
 
+Each ZIP holds `LICENSE` and `THIRD_PARTY_NOTICES`. `scripts/third-party-notices.py` writes the
+notices while packaging, so they match the locked dependencies: CREDITS.md, the licence files
+beside the built-in fonts, model, sounds and looks, and the licence texts of every crate linked on
+macOS or Windows. It fails when one of those has no licence text or a crate has a licence outside
+its list; CI runs it on every pull request. `scripts/licenses/` holds the texts of crates that are
+published without one.
+
 ## Windows
 
 CI runs every test on Windows (x64) as well as macOS and Ubuntu. Where Windows differs:

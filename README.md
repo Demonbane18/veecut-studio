@@ -112,6 +112,8 @@ shasum -a 256 -c veecut-macos-arm64.zip.sha256   # Windows: compare it with Get-
 gh attestation verify veecut-macos-arm64.zip --repo Demonbane18/veecut-studio
 ```
 
+Those ZIPs also hold `THIRD_PARTY_NOTICES`, the licences of everything built into VeeCut.
+
 ## Quick start
 
 ```

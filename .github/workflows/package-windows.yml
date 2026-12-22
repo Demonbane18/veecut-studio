@@ -5,8 +5,8 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
-  pull_request: # proves a changed packaging workflow before it reaches main
-    paths: [.github/workflows/package-windows.yml]
+  pull_request: # proves changed packaging before it reaches main
+    paths: [.github/workflows/package-windows.yml, scripts/third-party-notices.py]
 
 permissions:
   contents: read
@@ -26,12 +26,13 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p veecut --bin veecut
-      - name: Zip veecut.exe, licence and install notes, with a checksum
+      - run: python scripts/third-party-notices.py target/THIRD_PARTY_NOTICES
+      - name: Zip veecut.exe, licences and install notes, with a checksum
         run: |
           $dir = "target/dist/veecut-windows-x64"
           $zip = "veecut-windows-x64.zip"
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item target/release/veecut.exe, LICENSE $dir
+          Copy-Item target/release/veecut.exe, LICENSE, target/THIRD_PARTY_NOTICES $dir
           $version = (& target/release/veecut.exe --version) -replace '^veecut ', ''
           $notes = @'
           1. Install FFmpeg and ffprobe and put them on your PATH, for example:

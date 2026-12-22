@@ -29,6 +29,7 @@ cp -X "$binary" "$payload/veecut"
 cp -X "$binary" "$contents/MacOS/veecut"
 cp -X "$root/scripts/VeeCut.icns" "$contents/Resources/"
 cp -X "$root/LICENSE" "$payload/"
+python3 "$root/scripts/third-party-notices.py" "$payload/THIRD_PARTY_NOTICES"
 
 cat > "$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

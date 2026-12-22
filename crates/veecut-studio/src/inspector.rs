@@ -965,18 +965,6 @@ fn clip_fields(
     if visual && let Some(asset) = asset {
         ch |= camera::controls(ui, project, track, item, c, asset, thumbnail);
     }
-    if asset.is_some_and(|a| a.kind != AssetKind::Image) {
-        ui.weak(format!(
-            "Source: {} to {}",
-            crate::timeline::fine_clock(c.src_in),
-            crate::timeline::fine_clock(c.src_out(dur)),
-        ));
-        ch |= section(ui, "Timing", true, |ui| {
-            let mut ch = drag(ui, "Source start", &mut c.src_in, 0.0..=src_max, 0.02, " s");
-            ch |= drag(ui, "Speed", &mut c.speed, 0.1..=16.0, 0.01, "x");
-            ch
-        });
-    }
     if sound {
         ch |= section(ui, "Audio", true, |ui| {
             let mut ch = slider(ui, "Volume", &mut c.volume, 0.0..=2.0);
@@ -988,6 +976,18 @@ fn clip_fields(
                 ch |= drag(ui, "Fade in", &mut c.fade_in, 0.0..=dur, 0.02, " s");
                 ch |= drag(ui, "Fade out", &mut c.fade_out, 0.0..=dur, 0.02, " s");
             }
+            ch
+        });
+    }
+    if asset.is_some_and(|a| a.kind != AssetKind::Image) {
+        ch |= section(ui, "Timing", true, |ui| {
+            ui.weak(format!(
+                "Source: {} to {}",
+                crate::timeline::fine_clock(c.src_in),
+                crate::timeline::fine_clock(c.src_out(dur)),
+            ));
+            let mut ch = drag(ui, "Source start", &mut c.src_in, 0.0..=src_max, 0.02, " s");
+            ch |= drag(ui, "Speed", &mut c.speed, 0.1..=16.0, 0.01, "x");
             ch
         });
     }

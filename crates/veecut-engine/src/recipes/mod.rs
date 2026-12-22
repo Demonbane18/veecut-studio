@@ -23,7 +23,7 @@ use crate::generate::{self, PictureLine, PictureQuote};
 use crate::graphics::{self, FaceFit, Graphics, Slot};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, ItemBody, KenBurns, Point,
+    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, ItemBody, KenBurns, Point,
     Project, TextPreset, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
@@ -792,11 +792,74 @@ pub(crate) fn music_bed(
         None => None,
     };
     let Some(file) = file else { return Ok(()) };
-    let id = job.ws.add_asset(project, dir, &file, AssetRole::Music)?;
+    if lay_music(job.ws, project, dir, &file, ducked)? {
+        job.report.summary.push(format!(
+            "Music: {}",
+            file.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    Ok(())
+}
+
+/// The music of an edit: the first music file that plays on an audio track.
+pub fn music(project: &Project) -> Option<&Asset> {
+    project
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackKind::Audio)
+        .flat_map(|track| &track.items)
+        .filter_map(|item| project.asset(&item.clip()?.asset))
+        .find(|asset| asset.role == AssetRole::Music)
+}
+
+/// Takes the music off the timeline. Its file stays in the project.
+pub fn remove_music(project: &mut Project) -> Result<()> {
+    let ops: Vec<Op> = project
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackKind::Audio)
+        .flat_map(|track| &track.items)
+        .filter(|item| {
+            item.clip()
+                .and_then(|clip| project.asset(&clip.asset))
+                .is_some_and(|asset| asset.role == AssetRole::Music)
+        })
+        .map(|item| Op::Delete {
+            item: item.id.clone(),
+        })
+        .collect();
+    ops::apply_all(project, &ops)?;
+    Ok(())
+}
+
+/// Puts `file` under the whole edit as its music, the way recipes do, in place of the music
+/// there. It ducks when someone speaks in the edit. Does not save.
+pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path) -> Result<()> {
+    remove_music(project)?;
+    if project.duration() <= 0.0 {
+        bail!("Add a clip first. Music follows the length of the edit.");
+    }
+    let ducked = !listen::speakers(project).is_empty();
+    if !lay_music(ws, project, dir, file, ducked)? {
+        bail!("{} is shorter than a second.", file.display());
+    }
+    Ok(())
+}
+
+/// Repeats `file` on the music track to the end of the edit, faded in and out. False when either
+/// is too short.
+fn lay_music(
+    ws: &Workspace,
+    project: &mut Project,
+    dir: &Path,
+    file: &Path,
+    ducked: bool,
+) -> Result<bool> {
+    let id = ws.add_asset(project, dir, file, AssetRole::Music)?;
     let asset_len = project.asset(&id).map(|a| a.duration).unwrap_or(0.0);
     let total = project.duration();
     if asset_len < 1.0 || total <= 0.0 {
-        return Ok(());
+        return Ok(false);
     }
     let volume = if ducked {
         10f32.powf(-11.0 / 20.0)
@@ -829,11 +892,7 @@ pub(crate) fn music_bed(
             },
         )?;
     }
-    job.report.summary.push(format!(
-        "Music: {}",
-        file.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    Ok(())
+    Ok(true)
 }
 
 /// Sound effects on visible actions (text landing), never on every cut, cycling through the
@@ -871,8 +930,8 @@ pub(crate) fn text_sfx(job: &mut Job, dir: &Path, project: &mut Project) -> Resu
             .and_then(|a| sfx::loudness(&project.asset_path(dir, a), None).ok());
         let placed = sfx::place(job.ws, project, dir, &cues, voice)?;
         job.report.summary.push(format!(
-            "Sound effects on {} (a soft tick from the built-in kit)",
-            count(placed, "text moment")
+            "Put a soft tick where text appears ({})",
+            count(placed, "time")
         ));
         return Ok(());
     }
@@ -1059,7 +1118,6 @@ pub(crate) fn track_face(
         }
     };
     let focus = analyze::focus(&track);
-    let found = track.len();
     let mut faces = project.faces.clone();
     faces.insert(asset.to_string(), track);
     match ops::apply(
@@ -1069,10 +1127,10 @@ pub(crate) fn track_face(
             value: serde_json::json!(faces),
         },
     ) {
-        Ok(_) => job.report.summary.push(format!(
-            "Face found at {found} checks over {:.0} s; captions are checked against the full detected boxes",
-            range.1 - range.0
-        )),
+        Ok(_) => job
+            .report
+            .summary
+            .push("Found your face, to keep captions off it".into()),
         Err(e) => job.report.review.push(format!(
             "Could not keep the face boxes ({e:#}), so captions were not checked against the face."
         )),
@@ -1108,10 +1166,9 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
             .map(|p| p.start)
     };
     if report.moved > 0 {
-        job.report.summary.push(format!(
-            "One caption slot chosen for the whole edit to stay clear of faces and text ({} pages)",
-            report.moved
-        ));
+        job.report
+            .summary
+            .push("Kept captions in one place, clear of faces and text".into());
     }
     if report.hidden > 0 {
         let review: Vec<_> = graphics.caption_placements(project).into_iter()
@@ -1159,10 +1216,9 @@ pub(crate) fn add_captions(
         return Ok(());
     }
     let pages = captions::apply(project, transcript)?;
-    job.report.summary.push(format!(
-        "{pages} caption pages ({:?})",
-        project.captions.mode
-    ));
+    job.report
+        .summary
+        .push(format!("Added {}", count(pages, "caption")));
     Ok(())
 }
 
@@ -1388,6 +1444,66 @@ mod tests {
         discard_unfinished(&ws, &job.report);
         assert!(!half.exists());
         assert!(done.exists());
+    }
+
+    #[test]
+    fn new_music_replaces_the_old_and_follows_the_edit() {
+        if crate::media::ffprobe().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        let (edit, mut project) = ws
+            .create_project("Music", VideoKind::default(), Canvas::square())
+            .unwrap();
+        let kit = sfx::kit(&ws).unwrap();
+        let file = |sound| kit.iter().find(|k| k.sound == sound).unwrap().path.clone();
+        let (outro, tick) = (file(sfx::Sound::Outro), file(sfx::Sound::Tick));
+        let error = set_music(&ws, &mut project, &edit, &outro).unwrap_err();
+        assert!(error.to_string().contains("Add a clip first"));
+
+        let main_clip = |project: &mut Project, id: &str, kind, has_audio| {
+            project.assets.push(Asset {
+                id: id.into(),
+                path: id.into(),
+                kind,
+                role: AssetRole::Source,
+                duration: 9.0,
+                width: 100,
+                height: 100,
+                fps: 30.0,
+                has_audio,
+            });
+            lay_main(project, id, &[(0.0, 3.0)]).unwrap();
+        };
+        let bed = |project: &Project| -> Vec<(f64, f64, bool)> {
+            let track = project.track_of_kind(TrackKind::Audio).unwrap();
+            project.tracks[track]
+                .items
+                .iter()
+                .map(|item| (item.start, item.end(), item.clip().unwrap().duck))
+                .collect()
+        };
+        main_clip(&mut project, "picture", AssetKind::Video, false);
+        // 2.5 s of music under 3 s of silent picture: twice, cut at the end, never ducked.
+        set_music(&ws, &mut project, &edit, &outro).unwrap();
+        let [first, second] = bed(&project)[..] else {
+            panic!("{:?}", bed(&project));
+        };
+        assert!(first.0 == 0.0 && (second.1 - 3.0).abs() < 1e-6 && !first.2 && !second.2);
+
+        main_clip(&mut project, "speaker", AssetKind::Video, true);
+        set_music(&ws, &mut project, &edit, &outro).unwrap();
+        let bed_now = bed(&project);
+        assert!((bed_now.last().unwrap().1 - 6.0).abs() < 1e-6);
+        assert!(bed_now.iter().all(|&(_, _, ducked)| ducked));
+        assert_eq!(bed_now.len(), 3, "the old music is gone");
+        project.validate().unwrap();
+
+        assert!(music(&project).is_some());
+        assert!(set_music(&ws, &mut project.clone(), &edit, &tick).is_err());
+        remove_music(&mut project).unwrap();
+        assert!(bed(&project).is_empty() && music(&project).is_none());
     }
 
     #[test]

@@ -264,9 +264,14 @@ impl Studio {
                                 });
                         }
                         Tab::Audio => {
+                            self.music_ui(ui);
                             if let Some(doc) = &self.document {
                                 let changes = inspector::audio(ui, &doc.project);
                                 self.apply(changes);
+                                ui.separator();
+                                egui::CollapsingHeader::new("Built-in sounds")
+                                    .default_open(true)
+                                    .show(ui, |ui| self.kit_ui(ui));
                             }
                         }
                     });

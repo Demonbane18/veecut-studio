@@ -67,6 +67,8 @@ mod preview;
 mod shortcuts;
 #[path = "side_panel.rs"]
 mod side_panel;
+#[path = "sounds.rs"]
+mod sounds;
 #[path = "speech.rs"]
 mod speech;
 #[path = "versions.rs"]
@@ -228,6 +230,7 @@ pub(crate) struct Studio {
     listening: Option<listening::Listening>,
     /// Why Add captions did not work the last time, for the open project.
     listening_error: Option<String>,
+    sounds: sounds::Sounds,
     /// The last auto-edit failure, shown under its button until the next try.
     auto_error: Option<String>,
     /// The project name follows the chosen file until the person types one.
@@ -364,6 +367,7 @@ impl Studio {
             auto: None,
             listening: None,
             listening_error: None,
+            sounds: sounds::Sounds::default(),
             auto_error: None,
             name_auto: true,
             new_style_kinds: Vec::new(),
@@ -1038,6 +1042,7 @@ impl Studio {
         self.autosave();
         self.poll_welcome();
         self.poll_listening();
+        self.poll_sounds();
         self.poll_export();
         // The guide's last step stays done when Export starts over.
         if let Some(Ok(path)) = &self.export.result

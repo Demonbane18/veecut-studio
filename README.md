@@ -358,8 +358,8 @@ Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 | Left / Right | Back / forward 1 frame |
 | Shift+Left / Shift+Right | Back / forward 5 seconds |
 | Home or Enter / End | Go to the start / end |
-| S | Split at the playhead |
-| Q / W | Split and delete the left / right part |
+| S | Split the clip at the playhead |
+| Q / W | Cut off the clip before / after the playhead |
 | Delete or Backspace | Delete the selection |
 | Cmd+C / Cmd+V | Copy / paste at the playhead |
 | Cmd+D | Duplicate |

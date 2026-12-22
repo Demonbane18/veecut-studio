@@ -1372,7 +1372,11 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   inspector. Review rows offer Play this part for a time inside the edit and Play from start
   otherwise. Source times are never treated as timeline positions. Dismiss is undoable.
   Zoom buttons are named, and shortcut names follow the platform. Right-click a clip for
-  Split, Duplicate and Delete. Split is off unless the playhead is inside a clip. D selects the
+  Split, Duplicate and Delete. Split is off unless the playhead is inside a clip. S, Q, W and the
+  Split button share `timeline::cut_ops`: they cut the selected items under the playhead, or with
+  none of those, the main clip there, and never the titles, captions and music over it. Q and W
+  are one `trim` each; on the main track the engine moves every other track, and Q seeks to the
+  cut. Delete takes other tracks before the main track, whose ripple can remove them. D selects the
   clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
   selected the receipt is open above the project settings.

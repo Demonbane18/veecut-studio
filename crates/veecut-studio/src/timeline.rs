@@ -201,11 +201,7 @@ impl Timeline {
         let panel = ui.max_rect();
         ui.horizontal_wrapped(|ui| {
             ui.strong("Timeline");
-            let can_split = project
-                .tracks
-                .iter()
-                .flat_map(|track| &track.items)
-                .any(|item| can_split_at(item, *playhead));
+            let can_split = cut_targets(project, selection, *playhead).next().is_some();
             if ui
                 .add_enabled(can_split, egui::Button::new("Split"))
                 .on_hover_text(format!(
@@ -215,25 +211,16 @@ impl Timeline {
                 .on_disabled_hover_text("Move the playhead onto a clip to split it.")
                 .clicked()
             {
-                ops.push(Op::Split {
-                    at: *playhead,
-                    track: None,
-                });
+                ops.extend(cut_ops(project, selection, *playhead, Cut::Split));
                 self.gesture = None;
             }
             if ui
                 .add_enabled(!selection.is_empty(), egui::Button::new("Delete"))
                 .on_hover_text("Delete selection (Delete)")
+                .on_disabled_hover_text("Select something to delete first.")
                 .clicked()
             {
-                ops.extend(
-                    project
-                        .tracks
-                        .iter()
-                        .flat_map(|t| &t.items)
-                        .filter(|i| selection.contains(&i.id))
-                        .map(|i| Op::Delete { item: i.id.clone() }),
-                );
+                ops.extend(delete_ops(project, selection));
                 selection.clear();
                 self.gesture = None;
             }
@@ -1140,6 +1127,118 @@ pub(crate) fn format_clock(seconds: f64) -> String {
 
 fn can_split_at(item: &Item, at: f64) -> bool {
     item.start + 1e-6 < at && item.end() - 1e-6 > at
+}
+
+/// What a cutting command does with the clips the playhead is over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cut {
+    Split,
+    /// Take off everything before the playhead.
+    Before,
+    /// Take off everything after it.
+    After,
+}
+
+/// What S, Q, W and the Split button cut: the selected items under `at`, or with none of those,
+/// the main clip there. Titles, captions and music over the clip stay whole.
+fn cut_targets<'a>(
+    project: &'a Project,
+    selection: &'a HashSet<String>,
+    at: f64,
+) -> impl Iterator<Item = (&'a Track, &'a Item)> {
+    let under = move |selected: bool| {
+        project
+            .tracks
+            .iter()
+            .flat_map(|track| track.items.iter().map(move |item| (track, item)))
+            .filter(move |(track, item)| {
+                can_split_at(item, at)
+                    && if selected {
+                        selection.contains(&item.id)
+                    } else {
+                        track.kind == TrackKind::Main
+                    }
+            })
+    };
+    under(under(true).next().is_some())
+}
+
+/// The ops for `cut` at `at`; none when there is nothing to cut. Trimming the main clip closes
+/// the gap on every track, so when it is one of the targets nothing else is trimmed.
+pub(crate) fn cut_ops(
+    project: &Project,
+    selection: &HashSet<String>,
+    at: f64,
+    cut: Cut,
+) -> Vec<Op> {
+    let targets: Vec<_> = cut_targets(project, selection, at).collect();
+    if cut == Cut::Split {
+        let mut tracks: Vec<&str> = targets.iter().map(|(track, _)| track.id.as_str()).collect();
+        tracks.dedup();
+        return tracks
+            .into_iter()
+            .map(|track| Op::Split {
+                at,
+                track: Some(track.into()),
+            })
+            .collect();
+    }
+    let main = targets
+        .iter()
+        .position(|(track, _)| track.kind == TrackKind::Main);
+    let targets = main.map_or(&targets[..], |main| &targets[main..=main]);
+    targets
+        .iter()
+        .map(|(_, item)| {
+            // A caption keeps the words whose middle is on the kept side. With none left it goes.
+            if let ItemBody::Caption(caption) = &item.body
+                && !caption.words.iter().any(|word| {
+                    let after = item.start + (word.start + word.end) / 2.0 >= at;
+                    after == (cut == Cut::Before)
+                })
+            {
+                return Op::Delete {
+                    item: item.id.clone(),
+                };
+            }
+            Op::Trim {
+                item: item.id.clone(),
+                start: (cut == Cut::Before).then_some(at),
+                end: (cut == Cut::After).then_some(at),
+            }
+        })
+        .collect()
+}
+
+/// The selected items, main track last: deleting a main clip takes its time out of every other
+/// track, and with it items that are themselves to be deleted.
+fn selected<'a>(
+    project: &'a Project,
+    selection: &'a HashSet<String>,
+) -> impl Iterator<Item = &'a String> {
+    [false, true]
+        .into_iter()
+        .flat_map(|main| {
+            project
+                .tracks
+                .iter()
+                .filter(move |track| (track.kind == TrackKind::Main) == main)
+        })
+        .flat_map(|track| &track.items)
+        .map(|item| &item.id)
+        .filter(|id| selection.contains(*id))
+}
+
+pub(crate) fn delete_ops(project: &Project, selection: &HashSet<String>) -> Vec<Op> {
+    selected(project, selection)
+        .map(|item| Op::Delete { item: item.clone() })
+        .collect()
+}
+
+pub(crate) fn duplicate_ops(project: &Project, selection: &HashSet<String>) -> Vec<Op> {
+    selected(project, selection)
+        .map(|item| Op::Duplicate { item: item.clone() })
+        .collect()
 }
 
 /// Paired asterisks are accent marks. An unmatched asterisk stays literal.
@@ -2222,6 +2321,167 @@ mod tests {
             "Shift+Z"
         );
         assert!(!shortcut_name(egui::Modifiers::COMMAND, egui::Key::S, false).contains("Cmd"));
+    }
+
+    /// Two main clips with a title over both and two captions over the first.
+    fn cut_project() -> Project {
+        let mut project = Project::new("Cut", VideoKind::default(), Canvas::vertical());
+        project.assets.push(veecut_engine::project::Asset {
+            id: "asset-1".into(),
+            path: "a.mp4".into(),
+            kind: veecut_engine::project::AssetKind::Video,
+            role: veecut_engine::project::AssetRole::Source,
+            duration: 20.0,
+            width: 1080,
+            height: 1920,
+            fps: 30.0,
+            has_audio: true,
+        });
+        for (id, start) in [("clip-1", 0.0), ("clip-2", 4.0)] {
+            project.main_mut().items.push(Item::new(
+                id,
+                start,
+                4.0,
+                ItemBody::Clip(Clip::new("asset-1", start)),
+            ));
+        }
+        let track = |project: &Project, kind| {
+            let mut tracks = project.tracks.iter();
+            tracks.position(|track| track.kind == kind).unwrap()
+        };
+        let text = track(&project, TrackKind::Text);
+        let title = Text {
+            text: "Title".into(),
+            preset: TextPreset::Card,
+            style: TextStyle::default(),
+            position: None,
+            anim_in: Anim::None,
+            anim_out: Anim::None,
+        };
+        let title = Item::new("title", 1.0, 6.0, ItemBody::Text(title));
+        project.tracks[text].items.push(title);
+        let captions = track(&project, TrackKind::Captions);
+        for (id, start) in [("cap-1", 0.5), ("cap-2", 2.0)] {
+            let word = |text: &str, start| Word {
+                text: text.into(),
+                start,
+                end: start + 0.6,
+                emphasis: false,
+            };
+            project.tracks[captions].items.push(Item::new(
+                id,
+                start,
+                1.4,
+                ItemBody::Caption(Caption {
+                    words: vec![word("one", 0.0), word("two", 0.7)],
+                }),
+            ));
+        }
+        project
+    }
+
+    /// Item ids by track, and the project after `ops`.
+    fn cut_result(project: &Project, ops: &[Op]) -> (Vec<Vec<String>>, Project) {
+        let mut edited = project.clone();
+        veecut_engine::ops::apply_all(&mut edited, ops).unwrap();
+        let ids = edited
+            .tracks
+            .iter()
+            .filter(|track| !track.items.is_empty())
+            .map(|track| track.items.iter().map(|item| item.id.clone()).collect())
+            .collect();
+        (ids, edited)
+    }
+
+    #[test]
+    fn cutting_under_a_title_and_a_caption_leaves_them_whole() {
+        let project = cut_project();
+        let none = HashSet::new();
+        // S at 1.3 s lies inside clip-1, the title and cap-1. Only the clip is cut.
+        let split = cut_ops(&project, &none, 1.3, Cut::Split);
+        let (ids, _) = cut_result(&project, &split);
+        assert_eq!(ids[0].len(), 3);
+        assert_eq!(ids[1], ["title"]);
+        assert_eq!(ids[2], ["cap-1", "cap-2"]);
+        // Q takes the time before the playhead off the clip and every track, W the time after it.
+        // What a cut crosses goes on under a new id, in one piece.
+        let (ids, before) = cut_result(&project, &cut_ops(&project, &none, 1.3, Cut::Before));
+        assert_eq!(ids[0], ["clip-1", "clip-2"]);
+        assert_eq!((ids[1].len(), ids[2].len()), (1, 2));
+        assert!((before.duration() - 6.7).abs() < 1e-6);
+        assert_eq!(before.item("clip-1").unwrap().clip().unwrap().src_in, 1.3);
+        let (_, after) = cut_result(&project, &cut_ops(&project, &none, 1.3, Cut::After));
+        assert!((after.duration() - 5.3).abs() < 1e-6);
+        assert!(
+            after.item("cap-2").is_none(),
+            "its words were cut with the clip"
+        );
+    }
+
+    #[test]
+    fn cutting_keys_take_the_selected_items_under_the_playhead_or_else_the_main_clip() {
+        let project = cut_project();
+        let ops = |ids: &[&str], at, cut| {
+            let selection = ids.iter().map(|id| id.to_string()).collect();
+            cut_ops(&project, &selection, at, cut)
+        };
+        let trim = |item: &str, start, end| Op::Trim {
+            item: item.into(),
+            start,
+            end,
+        };
+        assert_eq!(
+            ops(&["title"], 2.5, Cut::Before),
+            [trim("title", Some(2.5), None)]
+        );
+        assert_eq!(
+            ops(&["title"], 2.5, Cut::After),
+            [trim("title", None, Some(2.5))]
+        );
+        // With the main clip among them, its trim already moves the rest.
+        assert_eq!(
+            ops(&["title", "clip-1"], 2.5, Cut::After),
+            [trim("clip-1", None, Some(2.5))]
+        );
+        // Selected but elsewhere: the clip under the playhead.
+        assert_eq!(
+            ops(&["cap-1"], 5.0, Cut::After),
+            [trim("clip-2", None, Some(5.0))]
+        );
+        // A caption with no word left on the kept side goes instead of failing the edit.
+        let gone = Op::Delete {
+            item: "cap-2".into(),
+        };
+        assert_eq!(ops(&["cap-2"], 2.2, Cut::After), [gone.clone()]);
+        assert_eq!(ops(&["cap-2"], 3.3, Cut::Before), [gone]);
+        for cut in [Cut::Before, Cut::After] {
+            for at in [2.2, 2.6, 3.3] {
+                cut_result(&project, &ops(&["cap-2"], at, cut));
+            }
+        }
+        // On a cut or past the end there is nothing to cut.
+        assert!(ops(&[], 4.0, Cut::Split).is_empty());
+        assert!(ops(&[], 9.0, Cut::Before).is_empty());
+    }
+
+    #[test]
+    fn deleting_a_clip_with_its_caption_takes_the_main_track_last() {
+        let project = cut_project();
+        let selection = ["clip-1", "cap-1", "cap-2"].map(String::from).into();
+        let ops = delete_ops(&project, &selection);
+        assert_eq!(
+            ops.last(),
+            Some(&Op::Delete {
+                item: "clip-1".into()
+            })
+        );
+        let (ids, edited) = cut_result(&project, &ops);
+        assert_eq!((&ids[0][..], ids.len()), (&["clip-2".to_string()][..], 2));
+        assert_eq!(edited.duration(), 4.0);
+        // The project lists the main track first, which is what failed.
+        let mut wrong = ops.clone();
+        wrong.rotate_right(1);
+        assert!(veecut_engine::ops::apply_all(&mut project.clone(), &wrong).is_err());
     }
 
     #[test]

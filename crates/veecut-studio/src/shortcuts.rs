@@ -391,22 +391,18 @@ impl Studio {
                 }
                 Command::AddNote => self.begin_note(None, ctx),
                 Command::SendNote => self.run_agent(ctx),
-                Command::Split => self.split(None),
-                Command::DeleteBefore => self.split(Some(true)),
-                Command::DeleteAfter => self.split(Some(false)),
+                Command::Split => self.cut(Cut::Split),
+                Command::DeleteBefore => self.cut(Cut::Before),
+                Command::DeleteAfter => self.cut(Cut::After),
                 Command::Delete | Command::Duplicate => {
-                    let changes = self
-                        .selection
-                        .iter()
-                        .map(|item| {
-                            if command == Command::Duplicate {
-                                Op::Duplicate { item: item.clone() }
-                            } else {
-                                Op::Delete { item: item.clone() }
-                            }
-                        })
-                        .collect();
-                    self.apply(changes);
+                    if let Some(doc) = &self.document {
+                        let changes = if command == Command::Delete {
+                            crate::timeline::delete_ops(&doc.project, &self.selection)
+                        } else {
+                            crate::timeline::duplicate_ops(&doc.project, &self.selection)
+                        };
+                        self.apply(changes);
+                    }
                 }
                 Command::Snap => self.timeline.snapping = !self.timeline.snapping,
                 Command::Undo | Command::Redo => {

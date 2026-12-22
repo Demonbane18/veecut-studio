@@ -27,7 +27,7 @@ use crate::{
     playback::{self, Playback},
     services::{Services, StyleTrial},
     theme,
-    timeline::Timeline,
+    timeline::{Cut, Timeline},
 };
 
 #[path = "bars.rs"]
@@ -1086,51 +1086,42 @@ impl Studio {
         }
     }
 
-    fn split(&mut self, delete_left: Option<bool>) {
+    /// S, Q and W: one undo step on the clips the playhead is over (see `timeline::cut_ops`).
+    fn cut(&mut self, cut: Cut) {
         let Some(doc) = &self.document else {
             return;
         };
-        let mut scratch = doc.project.clone();
-        let mut changes = Vec::new();
-        for track in &doc.project.tracks {
-            let crossing: Vec<_> = track
+        let changes = crate::timeline::cut_ops(&doc.project, &self.selection, self.playhead, cut);
+        if changes.is_empty() {
+            self.post_status(
+                StatusKind::Warning,
+                "Nothing to cut here. Move the playhead onto a clip.",
+            );
+            return;
+        }
+        // The main track closes up behind a clip that loses its start, so what was under the
+        // playhead is now at the cut before it.
+        let start = match changes.as_slice() {
+            [
+                Op::Trim {
+                    item,
+                    start: Some(_),
+                    ..
+                },
+            ] => doc
+                .project
+                .main()
                 .items
                 .iter()
-                .filter(|item| {
-                    item.start < self.playhead
-                        && item.end() > self.playhead
-                        && (self.selection.is_empty() || self.selection.contains(&item.id))
-                })
-                .map(|item| item.id.clone())
-                .collect();
-            if crossing.is_empty() {
-                continue;
-            }
-            let op = Op::Split {
-                at: self.playhead,
-                track: Some(track.id.clone()),
-            };
-            let applied = match ops::apply(&mut scratch, &op) {
-                Ok(applied) => applied,
-                Err(error) => {
-                    self.notice(format!("{error:#}"));
-                    return;
-                }
-            };
-            changes.push(op);
-            if let Some(left) = delete_left {
-                let delete = if left { crossing } else { applied.items };
-                for item in delete {
-                    let op = Op::Delete { item };
-                    if let Err(error) = ops::apply(&mut scratch, &op) {
-                        self.notice(format!("{error:#}"));
-                        return;
-                    }
-                    changes.push(op);
-                }
-            }
+                .find(|main| main.id == *item)
+                .map(|main| main.start),
+            _ => None,
+        };
+        if self.apply(changes)
+            && let Some(start) = start
+        {
+            self.seek(start);
         }
-        self.apply(changes);
     }
 }
 
@@ -1496,66 +1487,124 @@ fn add_clip(asset: String, start: f64) -> Op {
 mod tests {
     use super::*;
 
+    /// The whole editor without a window, on the copied project in `VEECUT_PLAY_PROJECT`, whose
+    /// workspace needs its own `VEECUT_HOME`. Frames take real time, like a 60 Hz display.
+    struct Rig {
+        studio: Studio,
+        ctx: egui::Context,
+        native: eframe::Frame,
+        began: Instant,
+    }
+
+    impl Rig {
+        fn open() -> Self {
+            let path =
+                PathBuf::from(std::env::var_os("VEECUT_PLAY_PROJECT").expect("project path"));
+            let studio = Studio::new(StudioOptions {
+                workspace: path.ancestors().nth(3).unwrap().to_owned(),
+                project: Some(path),
+            })
+            .unwrap();
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut rig = Self {
+                studio,
+                ctx,
+                native: eframe::Frame::_new_kittest(),
+                began: Instant::now(),
+            };
+            rig.settle();
+            rig
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+            let output = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1440.0, 900.0),
+                    )),
+                    time: Some(self.began.elapsed().as_secs_f64()),
+                    events,
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(&mut self.studio, ui, &mut self.native),
+            );
+            let shapes = output.shapes.clone();
+            output.drop_without_applying_deltas();
+            thread::sleep(Duration::from_millis(14));
+            shapes
+        }
+
+        /// Runs until the picture on screen is the edit at the playhead.
+        fn settle(&mut self) {
+            let start = Instant::now();
+            loop {
+                self.frame(vec![]);
+                if self.studio.preview_current() {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(30), "no picture");
+            }
+        }
+
+        fn key(&mut self, key: egui::Key) {
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![event(true), event(false)]);
+        }
+
+        fn pointer(&mut self, pos: egui::Pos2, pressed: Option<bool>) {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }));
+            self.frame(events);
+        }
+
+        fn click(&mut self, label: &str) {
+            let shapes = self.frame(vec![]);
+            let pos = shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no {label} on screen"));
+            self.pointer(pos, Some(true));
+            self.pointer(pos, Some(false));
+        }
+
+        fn project(&self) -> &Project {
+            &self.studio.document.as_ref().unwrap().project
+        }
+    }
+
     /// Drags across the ruler for three seconds at 60 Hz and counts the pictures that arrive.
     /// `VEECUT_HOME=<dir> VEECUT_PLAY_PROJECT=<copy>/project.json cargo test -p veecut-studio
     /// scrub_picture_rate -- --ignored --nocapture`
     #[test]
     #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copied project in its workspace"]
     fn scrub_picture_rate() {
-        use egui::{Event, Pos2};
-        let path = PathBuf::from(std::env::var_os("VEECUT_PLAY_PROJECT").expect("project path"));
-        let mut studio = Studio::new(StudioOptions {
-            workspace: path.ancestors().nth(3).unwrap().to_owned(),
-            project: Some(path),
-        })
-        .unwrap();
-        let ctx = egui::Context::default();
-        theme::apply(&ctx);
-        let mut native = eframe::Frame::_new_kittest();
-        let began = Instant::now();
-        let mut frame = |studio: &mut Studio, events| {
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        Pos2::ZERO,
-                        egui::vec2(1440.0, 900.0),
-                    )),
-                    time: Some(began.elapsed().as_secs_f64()),
-                    events,
-                    ..Default::default()
-                },
-                |ui| eframe::App::ui(studio, ui, &mut native),
-            );
-            output.drop_without_applying_deltas();
-            thread::sleep(Duration::from_millis(14));
-        };
-        while studio.texture_generation != Some(studio.playback.generation())
-            || studio.preview_due.is_some()
-        {
-            assert!(
-                began.elapsed() < Duration::from_secs(30),
-                "no first picture"
-            );
-            frame(&mut studio, vec![]);
-        }
-        let tracks = studio.timeline.tracks().unwrap();
-        let at = |x: f32| Pos2::new(tracks.left() + x * tracks.width(), tracks.top() - 8.0);
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(
-            &mut studio,
-            vec![Event::PointerMoved(at(0.05)), button(at(0.05), true)],
-        );
-        let (start, mut shown, mut pictures) = (Instant::now(), studio.texture_generation, 0);
+        let mut rig = Rig::open();
+        let tracks = rig.studio.timeline.tracks().unwrap();
+        let at = |x: f32| egui::pos2(tracks.left() + x * tracks.width(), tracks.top() - 8.0);
+        rig.pointer(at(0.05), Some(true));
+        let (start, mut shown, mut pictures) = (Instant::now(), rig.studio.texture_generation, 0);
         while start.elapsed() < Duration::from_secs(3) {
-            let x = 0.05 + 0.85 * start.elapsed().as_secs_f32() / 3.0;
-            frame(&mut studio, vec![Event::PointerMoved(at(x))]);
-            if studio.texture_generation != shown {
-                shown = studio.texture_generation;
+            rig.pointer(at(0.05 + 0.85 * start.elapsed().as_secs_f32() / 3.0), None);
+            if rig.studio.texture_generation != shown {
+                shown = rig.studio.texture_generation;
                 pictures += 1;
             }
         }
@@ -1563,21 +1612,95 @@ mod tests {
             "{:.1} pictures per second while scrubbing",
             pictures as f64 / 3.0
         );
-        frame(&mut studio, vec![button(at(0.9), false)]);
+        rig.pointer(at(0.9), Some(false));
         let released = Instant::now();
-        while studio.texture_generation != Some(studio.playback.generation())
-            || studio.preview_due.is_some()
-        {
-            assert!(
-                released.elapsed() < Duration::from_secs(10),
-                "no last picture"
-            );
-            frame(&mut studio, vec![]);
-        }
+        rig.settle();
         println!(
             "exact picture {:.0} ms after release",
             released.elapsed().as_secs_f64() * 1e3
         );
+    }
+
+    /// Presses the real keys and buttons on the bundled sample's first edit, whose title and
+    /// captions lie over the main clips.
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
+    fn cutting_keys_and_buttons_keep_titles_and_captions() {
+        use egui::Key;
+        let mut rig = Rig::open();
+        let original = rig.project().clone();
+        let count = |project: &Project, kind: TrackKind| -> usize {
+            let tracks = project.tracks.iter().filter(|track| track.kind == kind);
+            tracks.map(|track| track.items.len()).sum()
+        };
+        let one_step = |rig: &mut Rig, what: &str| {
+            assert_eq!(rig.studio.notices.first_error(), None, "{what}");
+            let doc = rig.studio.document.as_ref().unwrap();
+            assert_eq!(doc.undo.len(), 1, "{what} is one undo step");
+            rig.studio.undo(false);
+            assert_eq!(*rig.project(), original, "{what} undone");
+        };
+        for (key, at) in [(Key::Q, 1.5), (Key::W, 1.5), (Key::Q, 4.0)] {
+            rig.studio.seek(at);
+            rig.key(key);
+            let what = format!("{key:?} at {at}");
+            assert!(
+                rig.project().duration() < original.duration() - 0.5,
+                "{what}"
+            );
+            assert_eq!(count(rig.project(), TrackKind::Main), 5, "{what}");
+            assert_eq!(count(rig.project(), TrackKind::Text), 1, "{what}");
+            let start = if at < 2.0 {
+                0.0
+            } else {
+                original.main().items[1].start
+            };
+            let want = if key == Key::Q { start } else { at };
+            assert!((rig.studio.playhead - want).abs() < 0.02, "{what}");
+            one_step(&mut rig, &what);
+        }
+        for button in [false, true] {
+            rig.studio.seek(1.5);
+            if button {
+                rig.click("Split");
+            } else {
+                rig.key(Key::S);
+            }
+            assert_eq!(count(rig.project(), TrackKind::Main), 6);
+            for kind in [TrackKind::Text, TrackKind::Captions, TrackKind::Audio] {
+                assert_eq!(
+                    count(rig.project(), kind),
+                    count(&original, kind),
+                    "{kind:?}"
+                );
+            }
+            one_step(&mut rig, "Split");
+        }
+        let clip = &original.main().items[1];
+        let captions = original
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Captions);
+        let caption = captions
+            .unwrap()
+            .items
+            .iter()
+            .find(|item| item.start >= clip.start && item.end() <= clip.end())
+            .unwrap();
+        for button in [false, true] {
+            // The key's order came from a hash set, so one try proves little.
+            for _ in 0..4 {
+                rig.studio.selection = [clip.id.clone(), caption.id.clone()].into();
+                if button {
+                    rig.click("Delete");
+                } else {
+                    rig.key(Key::Delete);
+                }
+                assert!(rig.project().item(&clip.id).is_none(), "button {button}");
+                assert!(rig.project().item(&caption.id).is_none(), "button {button}");
+                one_step(&mut rig, "Delete");
+            }
+        }
     }
 
     /// Ten seconds of video that no test decodes.

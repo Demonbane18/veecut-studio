@@ -101,7 +101,7 @@ pub(super) fn validate_roots(ws: &Workspace) -> Result<()> {
 pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
     match import(ws, source, None)? {
         Step::Installed(report) => Ok(report),
-        Step::Same | Step::Skipped(_) => {
+        Step::Same | Step::Skipped(_) | Step::Available(_) => {
             unreachable!("only an update compares a source with what is installed")
         }
     }
@@ -605,6 +605,16 @@ pub(super) fn safe_rel(path: &Path) -> Result<bool> {
         .any(|c| matches!(c, Component::Normal(n) if n == ".git" || n == "node_modules")))
 }
 
+/// Adds files about to be unpacked to an import's total. The limit stops a small archive from
+/// filling the disk or memory.
+pub(super) fn count_unpacked(total: &mut u64, bytes: u64) -> Result<()> {
+    *total = total.saturating_add(bytes);
+    if *total > MAX_ARCHIVE {
+        bail!("expanded skill content is over 200 MB");
+    }
+    Ok(())
+}
+
 fn write_entry(
     rel: &Path,
     size: u64,
@@ -620,12 +630,7 @@ fn write_entry(
         skipped.push(rel.display().to_string());
         return Ok(());
     }
-    *total = total
-        .checked_add(size)
-        .ok_or_else(|| anyhow!("skill archive size overflow"))?;
-    if *total > MAX_ARCHIVE {
-        bail!("expanded skill content is over 200 MB");
-    }
+    count_unpacked(total, size)?;
     let target = dest.join(rel);
     fs::create_dir_all(target.parent().expect("file has a parent"))?;
     let mut file = fs::OpenOptions::new()

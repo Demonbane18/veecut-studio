@@ -3,9 +3,10 @@ name: Package Windows
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
-  pull_request: # proves a changed packaging workflow before it reaches main
-    paths: [.github/workflows/package-windows.yml]
+  pull_request: # proves changed packaging before it reaches main
+    paths: [.github/workflows/package-windows.yml, scripts/third-party-notices.py]
 
 permissions:
   contents: read
@@ -17,17 +18,21 @@ jobs:
   package:
     runs-on: windows-latest # x86_64; also runs on Windows 11 ARM through emulation
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Point bindgen at the image's LLVM
         run: echo "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p veecut --bin veecut
-      - name: Zip veecut.exe, licence and install notes
+      - run: python scripts/third-party-notices.py target/THIRD_PARTY_NOTICES
+      - name: Zip veecut.exe, licences and install notes, with a checksum
         run: |
           $dir = "target/dist/veecut-windows-x64"
+          $zip = "veecut-windows-x64.zip"
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item target/release/veecut.exe, LICENSE $dir
+          Copy-Item target/release/veecut.exe, LICENSE, target/THIRD_PARTY_NOTICES $dir
           $version = (& target/release/veecut.exe --version) -replace '^veecut ', ''
           $notes = @'
           1. Install FFmpeg and ffprobe and put them on your PATH, for example:
@@ -43,10 +48,23 @@ jobs:
           Rust is not needed to run it.
           '@
           "VeeCut $version for Windows (x64)`n`n$notes" | Set-Content "$dir/README.txt"
-          Compress-Archive -Path "$dir/*" -DestinationPath target/dist/veecut-windows-x64.zip
-      - uses: actions/upload-artifact@v4
+          Compress-Archive -Path "$dir/*" -DestinationPath "target/dist/$zip"
+          $hash = (Get-FileHash "target/dist/$zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip`n" | Set-Content -NoNewline "target/dist/$zip.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: veecut-windows-x64
-          path: target/dist/veecut-windows-x64.zip
+          path: target/dist/veecut-windows-x64.zip* # and its .sha256
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      name: veecut-windows-x64

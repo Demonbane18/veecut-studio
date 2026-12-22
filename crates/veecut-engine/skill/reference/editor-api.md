@@ -9,7 +9,9 @@ veecut ops --file ops.json                           ops from a file (best on Wi
 veecut ops -                                         ops from standard input
 ```
 
-`veecut schema` prints the JSON schema of every op. `veecut undo` restores the project as it was before the last change, and `veecut redo` brings it back.
+`veecut schema` lists every op with its fields and types on one short page, and `veecut schema OP` prints the full JSON schema of one. `veecut undo` restores the project as it was before the last change, and `veecut redo` brings it back.
+
+This file is long. For one change, search it for the op's name, or for the user's words in [Notes and the ops that fix them](#notes-and-the-ops-that-fix-them).
 
 ## Times, places and ids
 

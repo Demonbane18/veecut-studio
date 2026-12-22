@@ -30,7 +30,7 @@ pub struct Config {
     pub higgsfield: HiggsfieldConfig,
 }
 
-/// Whether VeeCut may use Higgsfield, and credit ceilings for the jobs it creates, across all
+/// Whether VeeCut may use Higgsfield, who may spend its credits, and how many, across all
 /// workspaces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -40,6 +40,9 @@ pub struct HiggsfieldConfig {
     pub connected: bool,
     pub max_credits_per_job: f64,
     pub max_credits_per_day: f64,
+    /// Lets an agent create paid jobs within these limits. Off, it can only quote a price: nothing
+    /// proves to VeeCut that a person approved it.
+    pub agents_may_spend: bool,
 }
 
 impl Default for HiggsfieldConfig {
@@ -48,6 +51,7 @@ impl Default for HiggsfieldConfig {
             connected: false,
             max_credits_per_job: 40.0,
             max_credits_per_day: 200.0,
+            agents_may_spend: false,
         }
     }
 }
@@ -58,7 +62,8 @@ impl Default for HiggsfieldConfig {
 pub struct SkillsConfig {
     /// Re-sync the catalog when it is older than this. 0 turns automatic syncing off.
     pub auto_sync_hours: u32,
-    /// After an automatic sync, update installed SAFE skills whose upstream moved.
+    /// After an automatic sync, install the newest commit of installed SAFE skills. Off, VeeCut
+    /// only names them: a skill's instructions steer every later agent run.
     pub auto_update: bool,
     /// Refuse to install skills not graded SAFE unless forced.
     pub safe_only: bool,
@@ -68,7 +73,7 @@ impl Default for SkillsConfig {
     fn default() -> Self {
         SkillsConfig {
             auto_sync_hours: 24,
-            auto_update: true,
+            auto_update: false,
             safe_only: true,
         }
     }
@@ -725,6 +730,21 @@ mod tests {
     }
 
     #[test]
+    fn skill_updates_and_agent_spending_are_off_unless_the_config_turns_them_on() {
+        let fresh = Config::default();
+        assert!(!fresh.skills.auto_update && !fresh.higgsfield.agents_may_spend);
+        // Saved before the spending switch existed.
+        let saved: Config = toml::from_str(
+            "[skills]\nauto_update = true\n[higgsfield]\nmax_credits_per_job = 5.0\n",
+        )
+        .unwrap();
+        assert!(saved.skills.auto_update && !saved.higgsfield.agents_may_spend);
+        assert_eq!(saved.higgsfield.max_credits_per_job, 5.0);
+        let allowed: Config = toml::from_str("[higgsfield]\nagents_may_spend = true\n").unwrap();
+        assert!(allowed.higgsfield.agents_may_spend && !allowed.skills.auto_update);
+    }
+
+    #[test]
     fn the_fallback_chain_round_trips_and_skips_unknown_names() {
         let mut config = Config::default();
         assert!(config.agent.fallback.is_empty());
@@ -1039,8 +1059,6 @@ UNCLOSED="oops
                 hf.login().get_program(),
                 std::env::current_exe().unwrap().canonicalize().unwrap()
             );
-        } else {
-            assert!(crate::generate::Higgsfield::find().is_none());
         }
     }
 }

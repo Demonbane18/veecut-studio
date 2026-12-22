@@ -31,7 +31,8 @@ Install VeeCut Studio (https://github.com/Demonbane18/veecut-studio) on this Mac
 3. GET THE APP, first option that works:
    a. If a release includes veecut-macos-arm64.zip, download it from
       https://github.com/Demonbane18/veecut-studio/releases
-      (or `gh release download <tag> -R Demonbane18/veecut-studio -p veecut-macos-arm64.zip`).
+      (or `gh release download <tag> -R Demonbane18/veecut-studio -p "veecut-macos-arm64.zip*"`).
+      If veecut-macos-arm64.zip.sha256 is there too, check the ZIP with `shasum -a 256 -c`.
    b. If the macOS ZIP is missing and the GitHub CLI is signed in, download the `veecut-macos-arm64` artifact
       from the newest successful "Package macOS" run on main
       (`gh run list -R Demonbane18/veecut-studio -w package-macos.yml -b main -s success -L 1`,
@@ -101,6 +102,17 @@ For development builds, sign in to GitHub and download the `veecut-windows-x64` 
 To build from source instead, install Rust 1.95 or newer, Visual Studio Build Tools with the C++ workload, CMake, and LLVM (bindgen uses its clang to build local transcription), then run the `cargo install` command above. If the build can't find clang, set `LIBCLANG_PATH` to LLVM's `bin` folder.
 
 FFmpeg and ffprobe are required. Install them with `winget install Gyan.FFmpeg`, then open a new terminal so they are on your `PATH`. Run `.\veecut.exe doctor` from the extracted folder or `veecut doctor` if VeeCut is on your `PATH`. For npm-installed coding agents, VeeCut resolves Windows `.cmd` shims to the underlying executable.
+
+### Check a download
+
+Releases after v0.2.0 have a SHA-256 file for each ZIP and a signed record of the commit and workflow that built it. Download the ZIP and its `.sha256` file into one folder, then run these there. The second needs the [GitHub CLI](https://cli.github.com).
+
+```sh
+shasum -a 256 -c veecut-macos-arm64.zip.sha256   # Windows: compare it with Get-FileHash veecut-windows-x64.zip
+gh attestation verify veecut-macos-arm64.zip --repo Demonbane18/veecut-studio
+```
+
+Those ZIPs also hold `THIRD_PARTY_NOTICES`, the licences of everything built into VeeCut.
 
 ## Quick start
 
@@ -534,7 +546,12 @@ VeeCut never sees your Higgsfield password or token.
 [higgsfield]
 max_credits_per_job = 40
 max_credits_per_day = 200
+agents_may_spend = false   # true lets agents create paid jobs within these limits
 ```
+
+An agent can always check a price. It cannot create a paid job, through MCP, `veecut generate`
+or `edit --generate-pictures`, until you set `agents_may_spend = true`: nothing proves to VeeCut
+that you approved the price an agent repeats.
 
 The daily limit covers the last 24 hours across VeeCut workspaces. Generation requires an
 existing workspace. Files download to `footage/` with Higgsfield provenance and an
@@ -653,12 +670,14 @@ VeeCut's built-in looks contain none of these packs' code, art, sounds or fonts.
 
 `veecut skills recommend --kind K` shows the best catalog skills for a kind of video: SAFE ones, tested first, then by stars. `veecut skills search Q`, `show REPO`, `install REPO`, `update [REPO]` and `remove REPO` do the rest. VeeCut never runs anything from a skill repository: it downloads the repository at a pinned commit, copies the folders that hold a `SKILL.md` into the workspace and records the commit in `skills.lock.json`. Each skill keeps its own license. Many catalog skills need Node, Chrome, Remotion or HyperFrames; read a skill's README before you use it.
 
+After its daily sync VeeCut names the installed skills that have a newer version; `veecut skills update` installs them. Installing, adding, updating and removing skills are yours to do: these commands refuse when an agent runs them.
+
 The catalog settings live in `~/.veecut/config.toml` (or under `VEECUT_HOME`):
 
 ```toml
 [skills]
 auto_sync_hours = 24   # 0 turns automatic syncing off
-auto_update = true     # update installed SAFE skills after a sync
+auto_update = false    # true installs new versions of SAFE skills after a sync
 safe_only = true       # refuse skills not graded SAFE unless you pass --force
 ```
 

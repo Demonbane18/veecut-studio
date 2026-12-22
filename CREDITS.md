@@ -125,7 +125,7 @@ Licenses as reported by `cargo metadata --format-version 1`.
 | tract-onnx | 0.23.9 | MIT OR Apache-2.0 | running the cut-out model in Rust |
 | zip | 2.6.1 | MIT | reading `.zip` skill archives |
 
-`cargo metadata` lists every other dependency with its license.
+`cargo metadata` lists every other dependency with its license. The macOS and Windows ZIPs carry every license text in `THIRD_PARTY_NOTICES`, written by `scripts/third-party-notices.py`.
 
 ## Not bundled
 

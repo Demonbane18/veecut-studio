@@ -176,7 +176,10 @@ for JSON examples, parameter ranges and enum values.
 `patch` (JSON merge patch on an item), `set` (JSON pointer on the project), `add_marker`,
 `add_track`. `add_item` accepts a complete item and requires a new ID. `apply` and `apply_all`
 are atomic and validate after each op. The JSON schema comes
-from `schemars::schema_for!(Op)`.
+from `schemars::schema_for!(Op)`. `crates/veecut/src/schema_cmd.rs` prints it for agents: one line
+per op (fields, types, what is required, its meaning) and one per type, under 7 KB, or the full
+JSON schema of one op with only the `$defs` it uses. Both are read from that schema. MCP returns
+them as text without `structuredContent`, which some clients would add a second time.
 
 Phrase edits use `Transcript::find_phrase(&Project, &str) -> Result<Vec<PhraseMatch>>` and
 `Transcript::cut_phrase(&mut Project, &str, Option<usize>) -> Result<PhraseCut>`.
@@ -453,9 +456,10 @@ pub fn to_vtt(project: &Project) -> String;
 
 ### `generate` (Higgsfield)
 
-`Higgsfield::find` resolves `VEECUT_HIGGSFIELD` or `higgsfield` on PATH, including PATHEXT on
-Windows. It runs the npm package's native `vendor/hf` (`hf.exe`) instead of Node or a `.cmd`
-shim and sets `HIGGSFIELD_INSTALL_METHOD=npm`. A shim without its native executable is refused.
+`Higgsfield::find` resolves `VEECUT_HIGGSFIELD`, or `higgsfield` with the same lookup as the agents,
+which also searches the usual install folders that an app opened from Finder has no PATH for. It
+runs the npm package's native `vendor/hf` (`hf.exe`) instead of Node or a `.cmd` shim and sets
+`HIGGSFIELD_INSTALL_METHOD=npm`. A shim without its native executable is refused.
 Every call uses an argv, never a shell. VeeCut never reads, stores or prints the Higgsfield token.
 The official CLI owns browser sign-in and its credentials. VeeCut inherits the child environment
 but removes names ending in `_API_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`, except `HIGGSFIELD_*`.
@@ -472,7 +476,7 @@ pub enum Outcome { Done(Generated), Running { job_id: String } }
 pub struct Stop; // Clone + Default; stop() cancels local waiting, is_stopped() reads the flag
 impl Higgsfield {
     pub fn find() -> Option<Self>;
-    pub fn status(&self) -> Readiness; // bounded to 15 seconds; only plan and credits leave the account response
+    pub fn status(&self) -> Readiness; // up to 40 seconds, so never on the UI thread; only plan and credits leave the account response
     pub fn login(&self) -> std::process::Command; // caller chooses terminal or piped stdio
     pub fn logout(&self) -> Result<()>;
     pub fn workspaces(&self) -> Result<Vec<(String, String)>>;
@@ -524,9 +528,12 @@ model lookups cannot redirect the upload. A document or a symlink outside is ref
 
 Every creation obtains a fresh quote. The accepted price must match within 0.01 credits.
 `[higgsfield] max_credits_per_job = 40` and `max_credits_per_day = 200` are the defaults;
-`Config::higgsfield_limits()` supplies them. A home-level file lock serializes quote/check/create
-and the append-only spend ledger, preventing two workspaces from spending the same allowance.
-Malformed ledgers fail closed. Each job is saved atomically in the workspace before waiting.
+`Config::higgsfield_limits()` supplies them. `agents_may_spend` (default false) is separate: MCP
+`generate`, and `veecut generate` and `edit --generate-pictures` in an agent run, refuse without it
+before anything is quoted or uploaded, because an agent can fetch and repeat a price itself.
+A home-level file lock serializes quote/check/create and the append-only spend ledger, preventing
+two workspaces from spending the same allowance. Malformed ledgers fail closed. Each job is saved
+atomically in the workspace before waiting.
 `JobRecord` keeps `job_id`, `model`, `display_name`, `media`, `prompt`, `params`, `credits`,
 `created_at`, `project`, `status` and optional downloaded `path`. Cancel and timeout leave server
 jobs running; `resume` never creates a replacement or charges again.
@@ -765,8 +772,21 @@ the call with "could not start".
 nothing, and when two attempts both used tokens the summed cost is unknown. When the chain
 runs out, the error is the last started agent's. Fallback is off until `[agent] fallback`
 lists agents; unknown names in it are ignored. `veecut-eval` calls `run`, so an evaluation
-always measures the named agent. Every agent `run` starts has `VEECUT_AGENT_RUN=1`, and
-`veecut agent` and `veecut connect` refuse to run inside one.
+always measures the named agent.
+
+Every agent `run` starts has `VEECUT_AGENT_RUN=1`. `veecut mcp` sets it for itself, since only
+agents call it and some pass their MCP servers no environment. With it set:
+
+- `veecut agent` and `veecut connect` refuse to run.
+- `veecut skills install`, `add`, `update` and `remove` refuse, and a catalog refresh never
+  installs updates, whatever `auto_update` says. A skill's instructions steer every later run, so
+  only a person changes them.
+- Paid Higgsfield jobs need `[higgsfield] agents_may_spend = true`. Price checks and
+  `veecut generate wait`, which costs nothing, stay open.
+- The `--out` of `frame`, `frames` and `render` and an `edit --copy` text file must be inside the
+  workspace after following links, as over MCP.
+
+This stops a mistaken or misled agent, not a hostile one: a command line can unset the variable.
 
 Studio's Agent tab shows the selected agent's readiness and its fix, with Copy for the command
 and Connect for an agent that is signed out or has no sign-in check. Connect replaces
@@ -925,6 +945,9 @@ pub struct Entry { pub repo: String, pub url: String, pub stars: u32, pub descri
 pub fn sync() -> Result<SyncReport>;                       // fetch the awesome list, write ~/.veecut/catalog.json
 pub fn load_catalog() -> Result<Option<Catalog>>;
 pub fn auto_sync_if_stale(config: &Config) -> Option<Result<SyncReport>>;
+pub fn auto_sync_and_update(ws: &Workspace, config: &Config) -> Option<Result<(SyncReport, Vec<UpdateReport>)>>;
+// After that daily sync the CLI names installed SAFE GitHub skills with a newer commit (UpdateReport::available)
+// and writes nothing. It installs them only with [skills] auto_update = true (default false).
 pub fn search<'a>(catalog: &'a Catalog, query: &str, category: Option<&str>) -> Vec<&'a Entry>;
 pub fn install(ws: &Workspace, repo: &str, force: bool) -> Result<InstallReport>; // non-SAFE entries need force or safe_only off
 pub fn update(ws: &Workspace, repo: Option<&str>) -> Result<Vec<UpdateReport>>;  // UpdateReport { .., skipped: Option<String> }
@@ -1807,11 +1830,12 @@ with `-2`, `-3` and so on after a clash.
 
 Content is staged and validated before anything installed changes. Links and special files are
 refused, as are absolute, `..` and drive-letter paths; `.git` and `node_modules` are skipped. An
-archive may be at most 200 MB and so may its expanded content; files over 25 MB are skipped and
-reported, and zips inside the archive unpack at most four levels deep. A symlinked skill root is
-refused. Nothing is executed. Notes list the scripts found (`*.sh`, `*.py`, `*.js`, `*.mjs`,
-`*.ps1`, `package.json`) with "VeeCut never runs these", and the licence files or "No licence file:
-personal use only; do not redistribute". When a skill folder holds scripts, `mark_scripts` inserts
+archive may be at most 200 MB and so may its expanded content, for catalog installs too; files over
+25 MB are skipped and reported, and zips inside the archive unpack at most four levels deep. A
+redirect to plain HTTP and a symlinked skill root are refused. Nothing is executed. Notes list the
+scripts found (`*.sh`, `*.py`, `*.js`, `*.mjs`, `*.ps1`, `package.json`) with "VeeCut never runs
+these", and the licence files or "No licence file: personal use only; do not redistribute". When a
+skill folder holds scripts, `mark_scripts` inserts
 `SCRIPT_NOTE` after the frontmatter of both installed `SKILL.md` copies (once; catalog installs
 too), telling agents not to run its scripts or install its tools; the lock digest is taken from the
 source before that. The workspace `AGENTS.md` block and the core skill carry the same rule. Adding
@@ -1874,11 +1898,13 @@ owning workspace, even from outside a workspace. An explicit `--workspace DIR` i
 authoritative; MCP stays rooted in its server workspace. Both reject project paths outside
 the selected workspace, including symlink escapes. Rooted MCP also confines what it writes
 (`frame`/`frames`/`render` `out`) and text files it reads (`edit` `copy`) to the workspace; MCP
-`ops` takes JSON only. Every output path of `frame`, `frames` and `render` passes
+`ops` takes JSON only. It is declared as a required array of objects with a string `op`, a form every
+client's argument check accepts (OpenCode refuses what a tool does not declare); one object or a
+JSON string works too. Every output path of `frame`, `frames` and `render` passes
 `Workspace::check_output`, so no command replaces a project file, the style, an agent file or a
-source recording; frames also stay out of `outbox/`, and `render` refuses a file name that does
-not end in `.mp4`, `.mov` or `.mkv` before it renders. Times must be finite and inside the
-project (`frame --at`, `note --at`, `render --range`); a frame or sheet tile is at most 3840
+source recording; frames also stay out of `outbox/` and must end in `.png`, and `render` refuses a
+file name that does not end in `.mp4`, `.mov` or `.mkv` before it renders. Times must be finite and
+inside the project (`frame --at`, `note --at`, `render --range`); a frame or sheet tile is at most 3840
 pixels a side whatever the canvas. Parse errors give the line number and reason without echoing
 input. An op with an unknown field, an empty list of ops, or a `cut_range` that removes
 nothing is an error; ops that leave the project as it was print "Nothing changed." and add no
@@ -1928,7 +1954,8 @@ veecut transcript-search "PHRASE"     exact spoken-word matches with word timing
 veecut cut-phrase "PHRASE" [--occurrence N]
                                       remove one selected match; refuses ambiguous cuts
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds
-veecut schema                         JSON schema of the ops
+veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
+                                      schema; --json without OP is the full JSON schema
 veecut undo / veecut redo
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       draft to outbox/<slug>-v<n>.mp4, final to outbox/<slug>-final.mp4
@@ -1942,8 +1969,8 @@ veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       Render JSON range is {from, to} in seconds or null for full renders.
 veecut frame [--at T] [--width W] [--out FILE]    composited PNG plus caption placement; defaults T=0, W=540
 veecut frames [--every S] [--out FILE]            contact sheet; default interval max(length/12, 0.5) seconds
-                                      check PNGs default to project .cache; inbox/outbox destinations are refused,
-                                      including symlink aliases, before rendering
+                                      check PNGs default to project .cache; inbox/outbox destinations, including
+                                      symlink aliases, and names not ending in .png are refused before rendering
 veecut captions [--rebuild [--keep-matching]] [--mode word_pop|highlight|pills|subtitle|off]   (the parser also takes reveal)
                                       --keep-matching keeps the words of pages whose start and end match; a
                                       rebuild refuses another recording's transcript and never replaces pages
@@ -2007,13 +2034,14 @@ veecut fonts                          list caption and text fonts
 
 MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the workspace only), `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
 `transcript_search`, `cut_phrase`, `captions`, `note`, `undo`, `redo`, `skills_search`,
-`skills_install`, `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
+`skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
 `fetch_footage`, `sources`, `cutout`, `verify_words`, `higgsfield_status`, `generate_models`,
-`generate_quote`, `generate`, `generate_wait`. Generation requires the quoted `credits` the
-person accepted; `wait_seconds` defaults to 120 and must be 1 through 600. `add_to_project`
+`generate_quote`, `generate`, `generate_wait`. Generation requires `[higgsfield] agents_may_spend`
+and the quoted `credits` the person accepted; `wait_seconds` defaults to 120 and must be 1
+through 600. `add_to_project`
 imports the result and optional `at` places it on B-roll. All generation tools confine start
-media to the workspace. There is no MCP `skills add`: installing outside
-content stays a human action. `skills_new` with `from_project: true` accepts `only` as a
+media to the workspace. No MCP tool installs, adds, updates or removes a skill: outside content
+stays a human action. `skills_new` with `from_project: true` accepts `only` as a
 nonempty array of unique section names. Creation reports `parts_only` and `sections`.
 `skills_installed` and `skills list --installed --json` also show `parts_only` and `sections`
 for readable packs. A broken or incompatible look has `needs_check: true` instead.
@@ -2136,10 +2164,24 @@ Archive Cutout and Eyeshine are first-party add-ons in `looks/`, installed separ
 relative to the loaded `SKILL.md` directory
 (`.agents/skills/veecut/` or `.claude/skills/veecut/`), never the workspace root.
 
+## Packages
+
+`Package macOS` and `Package Windows` build a ZIP and its `.sha256` file on each push to `main`
+and each `v*` tag. Every action in `.github/workflows/` is pinned to a commit. On a tag,
+`publish.yml` checks the checksum, attests which commit and workflow built the ZIP, and adds both
+files to the release. It is the only job that may write or sign, and it never replaces a published
+file.
+
+Each ZIP holds `LICENSE` and `THIRD_PARTY_NOTICES`. `scripts/third-party-notices.py` writes the
+notices while packaging, so they match the locked dependencies: CREDITS.md, the licence files
+beside the built-in fonts, model, sounds and looks, and the licence texts of every crate linked on
+macOS or Windows. It fails when one of those has no licence text or a crate has a licence outside
+its list; CI runs it on every pull request. `scripts/licenses/` holds the texts of crates that are
+published without one.
+
 ## Windows
 
-CI runs every test on Windows (x64) as well as macOS and Ubuntu; `Package Windows` builds
-`veecut-windows-x64.zip` on each push to `main`. Where Windows differs:
+CI runs every test on Windows (x64) as well as macOS and Ubuntu. Where Windows differs:
 
 - Agents run in a Job Object that kills every process in it when Stop terminates the job or its
   last handle closes. `launch` starts the agent suspended and resumes it only after it joins the

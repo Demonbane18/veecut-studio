@@ -7,6 +7,7 @@ mod cutout_cmd;
 mod footage_cmd;
 mod generate_cmd;
 mod mcp;
+mod schema_cmd;
 mod sfx_cmd;
 mod verify_cmd;
 
@@ -78,8 +79,8 @@ enum Command {
     Cutout(cutout_cmd::CutoutArgs),
     /// Apply Editor API operations (JSON) atomically.
     Ops(OpsArgs),
-    /// JSON schema of the Editor API operations.
-    Schema,
+    /// The Editor API operations, briefly; name one for its JSON schema (--json: all of it).
+    Schema(schema_cmd::SchemaArgs),
     /// Restore the project as it was before the last change.
     Undo(ProjectArg),
     /// Bring back what the last undo replaced.
@@ -160,7 +161,7 @@ fn main() -> ExitCode {
         Command::CutPhrase(args) => open_project().and_then(|c| c.cut_phrase(args)),
         Command::Cutout(args) => open_project().and_then(|c| c.cutout(args, &mut progress)),
         Command::Ops(args) => open_project().and_then(|c| c.ops(args)),
-        Command::Schema => schema(),
+        Command::Schema(args) => schema_cmd::schema(args),
         Command::Undo(args) => open_project().and_then(|c| c.undo(args, false)),
         Command::Add(args) => open_project().and_then(|c| c.add(args)),
         Command::Relink(args) => open_project().and_then(|c| c.relink(args)),

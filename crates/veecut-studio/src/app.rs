@@ -635,6 +635,44 @@ impl Studio {
         self.preview_due = Some(Instant::now() + Duration::from_millis(100));
     }
 
+    /// The playhead moved and the edit did not, so a picture still being drawn may finish and
+    /// show; the next one is drawn at the newest time. An edit calls `invalidate_preview`.
+    fn move_preview(&mut self) {
+        if self.playback.playing {
+            self.playback.stop();
+        }
+        self.preview_due.get_or_insert_with(Instant::now);
+    }
+
+    /// Requests the paused picture when it is due: the edit at the playhead, or while an edge is
+    /// being trimmed, the frame that edge would leave.
+    fn draw_still(&mut self, ctx: &egui::Context) {
+        let Some(doc) = &self.document else { return };
+        let dragging = self.timeline.scrubbing() || self.timeline.trim.is_some();
+        let Some(mode) = self
+            .playback
+            .still_due(&mut self.preview_due, dragging, ctx)
+        else {
+            return;
+        };
+        let project = doc.preview_project(self.style_trial.as_ref());
+        let trimmed = self
+            .timeline
+            .trim
+            .as_ref()
+            .and_then(|trim| trim_picture(project, trim));
+        let (project, at) = trimmed
+            .as_ref()
+            .map_or((project, self.playhead), |(project, at)| (project, *at));
+        self.playback
+            .request(project, doc.dir(), at, self.still_size, mode, ctx);
+    }
+
+    /// The picture on screen is the edit at the playhead.
+    fn preview_current(&self) -> bool {
+        self.preview_due.is_none() && self.texture_generation == Some(self.playback.generation())
+    }
+
     fn queue_waveforms(&mut self) {
         if let Some(doc) = &self.document {
             for asset in &doc.project.assets {
@@ -745,7 +783,7 @@ impl Studio {
         if let Some(doc) = &self.document {
             let project = doc.preview_project(self.style_trial.as_ref());
             self.playhead = project.canvas.snap(at).clamp(0.0, project.duration());
-            self.invalidate_preview();
+            self.move_preview();
         }
     }
 
@@ -955,19 +993,6 @@ impl Studio {
             }
         }
         self.autosave();
-        if self.preview_due.is_some_and(|due| Instant::now() >= due) {
-            self.preview_due = None;
-            if let Some(doc) = &self.document {
-                self.playback.request(
-                    doc.preview_project(self.style_trial.as_ref()),
-                    doc.dir(),
-                    self.playhead,
-                    self.still_size,
-                    playback::Mode::Still,
-                    ctx,
-                );
-            }
-        }
         self.poll_welcome();
         self.poll_export();
         // The guide's last step stays done when Export starts over.
@@ -1161,6 +1186,7 @@ impl eframe::App for Studio {
                 .show(ui, |ui| {
                     if let Some(doc) = &self.document {
                         let before = self.playhead;
+                        let trimming = self.timeline.trim.clone();
                         self.timeline.highlight_range = if self.right_tab == RightTab::Agent
                             && self.note_draft.section.is_some()
                         {
@@ -1188,9 +1214,9 @@ impl eframe::App for Studio {
                             self.ask_selection(&ctx);
                         } else if let Some(id) = self.timeline.take_clicked_note() {
                             self.note_action(notes::Action::Seek(id));
-                        } else if self.playhead != before {
+                        } else if self.playhead != before || self.timeline.trim != trimming {
                             self.note_draft.drag = None;
-                            self.invalidate_preview();
+                            self.move_preview();
                         }
                     }
                 });
@@ -1231,6 +1257,9 @@ impl eframe::App for Studio {
         if self.right_tab != visible_right_tab {
             ctx.request_repaint();
         }
+        // Last, so a playhead moved this frame is drawn at once.
+        self.draw_still(&ctx);
+        let preview_current = self.preview_current();
         if let Some(capture) = &mut self.capture
             && !ctx.will_discard()
         {
@@ -1246,8 +1275,7 @@ impl eframe::App for Studio {
                     && self.services.generate.capture_ready()
                     && !self.drops.importing()
                     && self.reveal_file.is_none()
-                    && self.preview_due.is_none()
-                    && self.texture_generation == Some(self.playback.generation())
+                    && preview_current
                     && self.document.as_ref().is_some_and(|doc| {
                         self.texture.as_ref().is_some_and(|texture| {
                             playback::matches_canvas(&doc.project.canvas, texture.size())
@@ -1277,9 +1305,7 @@ impl eframe::App for Studio {
                     .probe
                     .as_ref()
                     .is_none_or(|(_, job)| job.result.is_some())
-                && (self.document.is_none()
-                    || (self.preview_due.is_none()
-                        && self.texture_generation == Some(self.playback.generation())));
+                && (self.document.is_none() || preview_current);
             match capture.advance(
                 &ctx,
                 preview_ready && self.export.preview_ready(),
@@ -1370,6 +1396,23 @@ pub(crate) fn paint_texture(
     picture
 }
 
+/// The edit as `trim` would leave it, and the time of the frame at the trimmed edge: the first
+/// one kept on the left, the last one on the right.
+fn trim_picture(project: &Project, trim: &Op) -> Option<(Project, f64)> {
+    let Op::Trim { item, start, .. } = trim else {
+        return None;
+    };
+    let mut project = project.clone();
+    ops::apply(&mut project, trim).ok()?;
+    let item = project.item(item)?;
+    let at = if start.is_some() {
+        item.start
+    } else {
+        item.end() - 1.0 / project.canvas.fps
+    };
+    Some((project, at))
+}
+
 fn prompt_widget(id: egui::Id) -> bool {
     id == egui::Id::new(AGENT_PROMPT_ID) || id == egui::Id::new(NOTE_PROMPT_ID)
 }
@@ -1452,6 +1495,133 @@ fn add_clip(asset: String, start: f64) -> Op {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Drags across the ruler for three seconds at 60 Hz and counts the pictures that arrive.
+    /// `VEECUT_HOME=<dir> VEECUT_PLAY_PROJECT=<copy>/project.json cargo test -p veecut-studio
+    /// scrub_picture_rate -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copied project in its workspace"]
+    fn scrub_picture_rate() {
+        use egui::{Event, Pos2};
+        let path = PathBuf::from(std::env::var_os("VEECUT_PLAY_PROJECT").expect("project path"));
+        let mut studio = Studio::new(StudioOptions {
+            workspace: path.ancestors().nth(3).unwrap().to_owned(),
+            project: Some(path),
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut native = eframe::Frame::_new_kittest();
+        let began = Instant::now();
+        let mut frame = |studio: &mut Studio, events| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        Pos2::ZERO,
+                        egui::vec2(1440.0, 900.0),
+                    )),
+                    time: Some(began.elapsed().as_secs_f64()),
+                    events,
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(studio, ui, &mut native),
+            );
+            output.drop_without_applying_deltas();
+            thread::sleep(Duration::from_millis(14));
+        };
+        while studio.texture_generation != Some(studio.playback.generation())
+            || studio.preview_due.is_some()
+        {
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "no first picture"
+            );
+            frame(&mut studio, vec![]);
+        }
+        let tracks = studio.timeline.tracks().unwrap();
+        let at = |x: f32| Pos2::new(tracks.left() + x * tracks.width(), tracks.top() - 8.0);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut studio,
+            vec![Event::PointerMoved(at(0.05)), button(at(0.05), true)],
+        );
+        let (start, mut shown, mut pictures) = (Instant::now(), studio.texture_generation, 0);
+        while start.elapsed() < Duration::from_secs(3) {
+            let x = 0.05 + 0.85 * start.elapsed().as_secs_f32() / 3.0;
+            frame(&mut studio, vec![Event::PointerMoved(at(x))]);
+            if studio.texture_generation != shown {
+                shown = studio.texture_generation;
+                pictures += 1;
+            }
+        }
+        println!(
+            "{:.1} pictures per second while scrubbing",
+            pictures as f64 / 3.0
+        );
+        frame(&mut studio, vec![button(at(0.9), false)]);
+        let released = Instant::now();
+        while studio.texture_generation != Some(studio.playback.generation())
+            || studio.preview_due.is_some()
+        {
+            assert!(
+                released.elapsed() < Duration::from_secs(10),
+                "no last picture"
+            );
+            frame(&mut studio, vec![]);
+        }
+        println!(
+            "exact picture {:.0} ms after release",
+            released.elapsed().as_secs_f64() * 1e3
+        );
+    }
+
+    /// Ten seconds of video that no test decodes.
+    fn test_asset() -> veecut_engine::project::Asset {
+        veecut_engine::project::Asset {
+            id: "asset-1".into(),
+            path: "a.mp4".into(),
+            kind: AssetKind::Video,
+            role: veecut_engine::project::AssetRole::Source,
+            duration: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: true,
+        }
+    }
+
+    #[test]
+    fn a_trim_shows_the_first_or_the_last_frame_the_edge_would_leave() {
+        let mut project = Project::new("Trim", VideoKind::default(), Canvas::vertical());
+        project.assets.push(test_asset());
+        for (id, start) in [("clip-1", 0.0), ("clip-2", 4.0)] {
+            let clip = Clip::new("asset-1", start);
+            project
+                .main_mut()
+                .items
+                .push(Item::new(id, start, 4.0, ItemBody::Clip(clip)));
+        }
+        let frame = 1.0 / project.canvas.fps;
+        let trim = |start, end| Op::Trim {
+            item: "clip-2".into(),
+            start,
+            end,
+        };
+        // The main track closes up, so the clip still starts at its cut, on a later source frame.
+        let (edit, at) = trim_picture(&project, &trim(Some(5.0), None)).unwrap();
+        assert!((at - 4.0).abs() < 1e-6, "{at}");
+        assert_eq!(edit.item("clip-2").unwrap().clip().unwrap().src_in, 5.0);
+        let (edit, at) = trim_picture(&project, &trim(None, Some(7.0))).unwrap();
+        assert!((at - (7.0 - frame)).abs() < 1e-6, "{at}");
+        assert!((edit.duration() - 7.0).abs() < 1e-6);
+        assert_eq!(project.duration(), 8.0, "only a copy is trimmed");
+        assert!(trim_picture(&project, &trim(Some(8.0), None)).is_none());
+    }
 
     #[test]
     fn inbox_lists_audio_and_video_before_pictures() {

@@ -238,6 +238,7 @@ pub fn export(project: &Project, project_dir: &Path, out: &Path, opts: &RenderOp
               progress: &mut dyn FnMut(&Progress) -> bool) -> Result<ExportReport>;
 /// One fully composited frame (video, color, graphics, captions) at timeline time `t`.
 pub fn render_frame(project: &Project, project_dir: &Path, t: f64, width: u32, height: u32) -> Result<tiny_skia::Pixmap>;
+pub fn render_draft_frame(/* the same */) -> Result<tiny_skia::Pixmap>; // clips start at the keyframe before t; for dragging
 /// Composited frames from `from` onward at the canvas frame rate, for playback.
 pub struct FrameStream;
 impl FrameStream { pub fn new(project: &Project, project_dir: &Path, from: f64, width: u32, height: u32) -> Result<Self>; }
@@ -1349,7 +1350,15 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   put the clock on its own line. Fit follows the window and text size until a manual zoom.
   Expand preview (F) hides the panels and timeline and raises the paused preview limit to
   1280 pixels. Paused frames use physical display pixels up to that limit (640 in the editor);
-  playback and speech auditions keep the logical size. Timeline edit shortcuts stay off until
+  playback and speech auditions keep the logical size. While the playhead moves (`move_preview`:
+  scrubs, seeks, held arrow keys) one still is drawn at a time and the next one waits for it
+  with the newest time (`Playback::still_due`); an edit (`invalidate_preview`) cancels the
+  picture being drawn. When the first exact still of a drag takes over 120 ms, the rest of the
+  drag shows `render_draft_frame` pictures and the exact frame follows on release. Trimming an
+  edge shows the first frame it would keep on the left, or the last on the right, from a
+  trimmed copy of the edit. `scrub_picture_rate` (ignored; needs `VEECUT_PLAY_PROJECT`) counts
+  the pictures a three-second drag shows: 47 per second on the 720p sample and 9 on 45 Mbit/s
+  4K HEVC on an M6 MacBook, against none before. Timeline edit shortcuts stay off until
   the user returns (F or Escape).
   Safe area (G) is a session-only overlay. Both viewers map `graphics::safe_area` to the
   fitted picture, outside the renderer and note hit testing. `VEECUT_STUDIO_SAFE_AREA=1`

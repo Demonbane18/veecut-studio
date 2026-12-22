@@ -143,13 +143,15 @@ impl Drop for VideoDecoder {
 
 impl VideoDecoder {
     /// Decodes `req`'s picture from its source time on, framed by `filter`; with `hold`, the
-    /// frames up to that time instead (see `media::picture_args`). A thread reads up to `ahead`
-    /// frames (and the one it is reading) before they are asked for.
+    /// frames up to that time instead (see `media::picture_args`). `draft` starts at the keyframe
+    /// before that time, which skips decoding up to it. A thread reads up to `ahead` frames (and
+    /// the one it is reading) before they are asked for.
     fn spawn(
         req: &FrameReq,
         filter: &str,
         vp9_alpha: bool,
         hold: bool,
+        draft: bool,
         ahead: usize,
     ) -> Result<Self> {
         let mut cmd = media::ffmpeg_command()?;
@@ -160,6 +162,9 @@ impl VideoDecoder {
                 .max(req.speed / req.fps.max(1.0))
                 .max(0.04);
             cmd.arg("-t").arg(format!("{len:.6}"));
+        }
+        if draft {
+            cmd.arg("-noaccurate_seek");
         }
         if vp9_alpha {
             // ffmpeg's own VP9 decoder drops the alpha plane of transparent WebM; libvpx keeps it.
@@ -277,12 +282,16 @@ struct Slot {
     alpha: bool,
     alpha_checked: bool,
     generation: u64,
+    /// The decoder started at a keyframe before the time asked for.
+    draft: bool,
 }
 
 /// Keeps decoders alive across frames. Scrub keeps the last few; playback drops clips that ended.
 pub(crate) struct DecoderPool {
     slots: Vec<Slot>,
     drop_unused: bool,
+    /// Any picture near the time will do, as fast as possible (see `render_draft_frame`).
+    pub draft: bool,
     generation: u64,
     resizer: Resizer,
     probes: HashMap<PathBuf, (u32, u32)>,
@@ -297,6 +306,7 @@ impl DecoderPool {
         DecoderPool {
             slots: Vec::new(),
             drop_unused,
+            draft: false,
             generation: 0,
             resizer: Resizer::new(),
             probes: HashMap::new(),
@@ -427,7 +437,7 @@ impl DecoderPool {
             let (pixels, map) = frame_image(req)?;
             (pixels, map, None)
         } else {
-            let (map, dec) = decoder(req, info, false, self.ahead())?;
+            let (map, dec) = decoder(req, info, false, self.draft, self.ahead())?;
             (Vec::new(), map, Some(dec))
         };
         let step = req.speed / req.fps.max(1.0);
@@ -447,6 +457,7 @@ impl DecoderPool {
             alpha: false,
             alpha_checked: false,
             generation: self.generation,
+            draft: self.draft,
         };
         if req.image {
             check_alpha(&mut slot);
@@ -466,10 +477,12 @@ impl DecoderPool {
         let next = self.slots[idx].next_i as i64;
         let frame_bytes = self.slots[idx].w as usize * self.slots[idx].h as usize * 4;
         let max_skip: i64 = if frame_bytes > 4_000_000 { 3 } else { 12 };
-        if self.slots[idx].has_frame && want == next - 1 {
+        // A draft's pictures are early by up to a keyframe gap; an exact frame starts over.
+        let usable = self.draft || !self.slots[idx].draft;
+        if usable && self.slots[idx].has_frame && want == next - 1 {
             return Ok(());
         }
-        if want >= next && want - next <= max_skip {
+        if usable && want >= next && want - next <= max_skip {
             while (self.slots[idx].next_i as i64) <= want {
                 if !pull(&mut self.slots[idx])? {
                     break;
@@ -479,8 +492,10 @@ impl DecoderPool {
         }
         // Jump. Restart at the requested source time.
         let info = self.alpha_info(&req.path, req.fit);
-        let (map, dec) = decoder(req, info, false, self.ahead())?;
+        let (map, dec) = decoder(req, info, false, self.draft, self.ahead())?;
+        let draft = self.draft;
         let slot = &mut self.slots[idx];
+        slot.draft = draft;
         slot.dec = Some(dec);
         slot.map = map;
         slot.origin = req.src_t;
@@ -591,10 +606,11 @@ fn decoder(
     req: &FrameReq,
     info: AlphaInfo,
     hold: bool,
+    draft: bool,
     ahead: usize,
 ) -> Result<(FocusMap, VideoDecoder)> {
     let (map, filter) = video_framing(req, info.alpha);
-    let dec = VideoDecoder::spawn(req, &filter, info.libvpx, hold, ahead)?;
+    let dec = VideoDecoder::spawn(req, &filter, info.libvpx, hold, draft, ahead)?;
     Ok((map, dec))
 }
 
@@ -609,7 +625,7 @@ fn first_frame(slot: &mut Slot, req: &FrameReq, info: AlphaInfo) -> Result<()> {
     // ponytail: frames every frame since the keyframe before src_t (one GOP) on each start;
     // keep the held frame per file if long-GOP screen recordings scrub slowly past their end.
     // Every frame up to the time is read, so reading ahead only helps.
-    let (_, mut last) = decoder(req, info, true, READ_AHEAD)?;
+    let (_, mut last) = decoder(req, info, true, false, READ_AHEAD)?;
     while last.read_into(&mut slot.spare)? {
         std::mem::swap(&mut slot.pixels, &mut slot.spare);
         slot.has_frame = true;
@@ -1079,6 +1095,30 @@ mod tests {
         assert!(px[0] > 200 && px[2] < 60, "{px:?} is not red");
     }
 
+    /// A draft shows the keyframe before the time, and the exact frame is decoded afterwards
+    /// instead of being taken for it.
+    #[test]
+    fn a_draft_starts_at_the_keyframe_and_never_stands_in_for_the_exact_frame() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("one-keyframe.mp4");
+        make(
+            &video,
+            "-f lavfi -i color=c=red:s=64x36:r=10:d=2 -f lavfi -i color=c=lime:s=64x36:r=10:d=2 \
+             -filter_complex [0:v][1:v]concat=n=2:v=1[v] -map [v] -pix_fmt yuv420p \
+             -c:v libx264 -g 100 -sc_threshold 0",
+        );
+        let mut pool = DecoderPool::new(false);
+        pool.draft = true;
+        let px = centre(&mut pool, &video, 3.0).unwrap();
+        assert!(px[0] > 200 && px[1] < 60, "{px:?} is not the keyframe");
+        pool.draft = false;
+        let px = centre(&mut pool, &video, 3.0).unwrap();
+        assert!(px[1] > 200 && px[0] < 60, "{px:?} is not the exact frame");
+    }
+
     /// Past its last frame (the sound runs 2 s longer) a video holds that frame, in a fresh
     /// decode and after jumps back and forth; a file without a picture is an error naming it.
     #[test]
@@ -1100,6 +1140,11 @@ mod tests {
             let px = centre(&mut pool, &longer, t).unwrap();
             assert_eq!(px[1] > 200 && px[0] < 60, t > 1.0, "{px:?} at {t} s");
         }
+        // Past the end, a draft still shows the same last frame.
+        pool.draft = true;
+        let px = centre(&mut pool, &longer, 2.8).unwrap();
+        assert!(px[1] > 200 && px[0] < 60, "{px:?}");
+        pool.draft = false;
         let sound = dir.path().join("sound.wav");
         make(&sound, "-f lavfi -i sine=d=1");
         let err = centre(&mut pool, &sound, 0.0).unwrap_err();

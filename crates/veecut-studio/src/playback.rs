@@ -5,7 +5,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -136,9 +136,14 @@ impl Source for Wav {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
-    Still,
+    /// `draft` pictures may be early by up to a keyframe gap (see `render_draft_frame`).
+    Still {
+        draft: bool,
+    },
     Play,
-    Audition { until: f64 },
+    Audition {
+        until: f64,
+    },
 }
 
 struct Request {
@@ -169,6 +174,14 @@ pub(crate) struct Playback {
     pub events: mpsc::Receiver<Event>,
     pub frame: Arc<Mutex<Option<Frame>>>,
     generation: Arc<AtomicU64>,
+    /// The generation of the last request, until something stops it, and the last one the worker
+    /// finished with.
+    asked: Option<u64>,
+    finished: Arc<AtomicU64>,
+    /// The exact still at the start of this drag was too slow to follow a pointer.
+    slow: Arc<AtomicBool>,
+    /// The last still was a draft, so the exact one is still owed.
+    drafted: bool,
     audio: Arc<Mutex<PreviewAudio>>,
     pub player: Option<Arc<Player>>,
     pub from: f64,
@@ -185,6 +198,10 @@ impl Playback {
         let worker_frame = Arc::clone(&frame);
         let generation = Arc::new(AtomicU64::new(0));
         let worker_generation = Arc::clone(&generation);
+        let finished = Arc::new(AtomicU64::new(0));
+        let worker_finished = Arc::clone(&finished);
+        let slow = Arc::new(AtomicBool::new(false));
+        let worker_slow = Arc::clone(&slow);
         let audio = Arc::new(Mutex::new(PreviewAudio::default()));
         let worker_audio = Arc::clone(&audio);
         thread::spawn(move || {
@@ -199,6 +216,7 @@ impl Playback {
                 if worker_generation.load(Ordering::Relaxed) != request.generation {
                     continue;
                 }
+                let began = Instant::now();
                 let result = render_request(
                     &request,
                     &worker_generation,
@@ -221,6 +239,10 @@ impl Playback {
                             events_tx.send(Event::Error(request.generation, format!("{error:#}")));
                     }
                 }
+                if matches!(request.mode, Mode::Still { draft: false }) {
+                    worker_slow.store(began.elapsed() > SLOW_STILL, Ordering::Relaxed);
+                }
+                worker_finished.store(request.generation, Ordering::Release);
                 request.context.request_repaint();
             }
         });
@@ -230,6 +252,10 @@ impl Playback {
             events,
             frame,
             generation,
+            asked: None,
+            finished,
+            slow,
+            drafted: false,
             audio,
             player: None,
             from: 0.0,
@@ -243,6 +269,7 @@ impl Playback {
 
     pub fn stop(&mut self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
+        self.asked = None;
         if let Some(player) = self.player.take() {
             player.stop();
         }
@@ -262,7 +289,9 @@ impl Playback {
         context: &egui::Context,
     ) {
         self.stop();
-        self.playing = !matches!(mode, Mode::Still);
+        self.asked = Some(self.generation());
+        self.playing = !matches!(mode, Mode::Still { .. });
+        self.drafted = matches!(mode, Mode::Still { draft: true });
         let request = Request {
             generation: self.generation(),
             project: project.clone(),
@@ -277,6 +306,44 @@ impl Playback {
             *pending = Some(request);
         }
         let _ = self.tx.try_send(());
+    }
+
+    /// Whether to request a still now, and which kind. One is drawn at a time once it is `due`,
+    /// and the next waits with whatever time the playhead has by then, so a scrub shows every
+    /// picture the decoder can keep up with instead of cancelling each one for the next. Sources
+    /// too slow for that show drafts while `dragging` and the exact frame where it stops.
+    pub fn still_due(
+        &mut self,
+        due: &mut Option<Instant>,
+        dragging: bool,
+        context: &egui::Context,
+    ) -> Option<Mode> {
+        if !dragging {
+            self.slow.store(false, Ordering::Relaxed);
+            if std::mem::take(&mut self.drafted) {
+                due.get_or_insert_with(Instant::now);
+            }
+        }
+        let wait = (*due)?.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            context.request_repaint_after(wait);
+            return None;
+        }
+        if self.drawing() {
+            return None;
+        }
+        *due = None;
+        Some(Mode::Still {
+            draft: dragging && self.slow.load(Ordering::Relaxed),
+        })
+    }
+
+    /// The last request is still being worked on, or its picture has not been taken yet. The
+    /// worker asks for a repaint when that ends.
+    fn drawing(&self) -> bool {
+        self.asked
+            .is_some_and(|asked| asked != self.finished.load(Ordering::Acquire))
+            || self.frame.lock().is_ok_and(|frame| frame.is_some())
     }
 
     pub fn position(&self) -> Option<f64> {
@@ -299,6 +366,9 @@ impl Drop for Playback {
         self.stop();
     }
 }
+
+/// An exact still that takes longer than this cannot follow a dragged playhead.
+const SLOW_STILL: Duration = Duration::from_millis(120);
 
 pub(crate) fn paused_frame_time(project: &Project, at: f64) -> f64 {
     let fps = project.canvas.fps;
@@ -549,15 +619,14 @@ fn render_request(
     let cache = request.dir.join(".cache");
     clean_preview_cache(&cache)?;
     let [width, height] = request.size;
-    if matches!(request.mode, Mode::Still) {
+    if let Mode::Still { draft } = request.mode {
         let at = paused_frame_time(&request.project, request.at);
-        publish(render::render_frame(
-            &request.project,
-            &request.dir,
-            at,
-            width,
-            height,
-        )?);
+        let render = if draft {
+            render::render_draft_frame
+        } else {
+            render::render_frame
+        };
+        publish(render(&request.project, &request.dir, at, width, height)?);
         return Ok(None);
     }
     let audition = matches!(request.mode, Mode::Audition { .. });
@@ -809,6 +878,135 @@ fn render_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text and a colour are enough: no media, no ffmpeg.
+    fn drawn_project(dir: &Path) -> Project {
+        use veecut_engine::{
+            ops::{self, Op},
+            project::{TextPreset, VideoKind},
+        };
+        std::fs::create_dir_all(dir.join(".cache")).unwrap();
+        let mut project = Project::new("Scrub", VideoKind::default(), Canvas::vertical());
+        ops::apply(
+            &mut project,
+            &Op::AddText {
+                text: "Scrub".into(),
+                start: 0.0,
+                duration: 4.0,
+                preset: TextPreset::Card,
+                position: None,
+                style: None,
+                anim_in: None,
+                anim_out: None,
+                track: None,
+            },
+        )
+        .unwrap();
+        project
+    }
+
+    #[test]
+    fn a_moving_playhead_keeps_showing_new_pictures_and_ends_on_the_last_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = drawn_project(dir.path());
+        let ctx = egui::Context::default();
+        let mut playback = Playback::new();
+        let (mut due, mut at, mut asked, mut shown) = (None, 0.0, Vec::new(), Vec::new());
+        let mut step = |playback: &mut Playback, due: &mut Option<Instant>, at: f64| {
+            if let Some(mode) = playback.still_due(due, true, &ctx) {
+                playback.request(&project, dir.path(), at, [72, 128], mode, &ctx);
+                asked.push((playback.generation(), at));
+            }
+            if let Some(frame) = playback.frame.lock().unwrap().take()
+                && frame.generation == playback.generation()
+            {
+                shown.push(
+                    asked
+                        .iter()
+                        .find(|(generation, _)| *generation == frame.generation)
+                        .unwrap()
+                        .1,
+                );
+            }
+            thread::sleep(Duration::from_millis(16));
+            shown.clone()
+        };
+        // One second of a drag, moving every frame: `Studio::move_preview` marks it due.
+        for _ in 0..60 {
+            at += 0.05;
+            due.get_or_insert_with(Instant::now);
+            step(&mut playback, &mut due, at);
+        }
+        let moving = step(&mut playback, &mut due, at);
+        assert!(moving.len() >= 5, "{moving:?}");
+        assert!(
+            moving.is_sorted_by(|a, b| a < b),
+            "newest time wins: {moving:?}"
+        );
+        let wait = Instant::now();
+        while step(&mut playback, &mut due, at).last() != Some(&at) {
+            assert!(wait.elapsed() < Duration::from_secs(10), "no last picture");
+        }
+    }
+
+    #[test]
+    fn an_edit_cancels_the_picture_being_drawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = drawn_project(dir.path());
+        let ctx = egui::Context::default();
+        let mut playback = Playback::new();
+        let draw = |playback: &mut Playback, due: &mut Option<Instant>| {
+            if let Some(mode) = playback.still_due(due, false, &ctx) {
+                playback.request(&project, dir.path(), 1.0, [72, 128], mode, &ctx);
+            }
+        };
+        draw(&mut playback, &mut Some(Instant::now()));
+        let old = playback.generation();
+        // Another playhead position waits; an edit does not.
+        let mut due = Some(Instant::now());
+        draw(&mut playback, &mut due);
+        assert!(due.is_some() && playback.generation() == old);
+        playback.stop();
+        draw(&mut playback, &mut due);
+        assert!(due.is_none() && playback.generation() > old);
+        let wait = Instant::now();
+        let shown = loop {
+            assert!(wait.elapsed() < Duration::from_secs(10), "no picture");
+            if let Some(frame) = playback.frame.lock().unwrap().take() {
+                break frame.generation;
+            }
+            thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(shown, playback.generation());
+    }
+
+    #[test]
+    fn slow_sources_get_drafts_while_dragging_and_the_exact_frame_after() {
+        let ctx = egui::Context::default();
+        let mut playback = Playback::new();
+        let now = || Some(Instant::now());
+        let kind = |mode| match mode {
+            Some(Mode::Still { draft }) => Some(draft),
+            _ => None,
+        };
+        // A drag starts exact; only a slow exact still turns the rest of it into drafts.
+        assert_eq!(
+            kind(playback.still_due(&mut now(), true, &ctx)),
+            Some(false)
+        );
+        playback.slow.store(true, Ordering::Relaxed);
+        assert_eq!(kind(playback.still_due(&mut now(), true, &ctx)), Some(true));
+        playback.drafted = true;
+        // Held still, the draft stays. Released, the exact frame follows by itself, once.
+        assert_eq!(kind(playback.still_due(&mut None, true, &ctx)), None);
+        let mut due = None;
+        assert_eq!(kind(playback.still_due(&mut due, false, &ctx)), Some(false));
+        assert_eq!(kind(playback.still_due(&mut due, false, &ctx)), None);
+        assert_eq!(
+            kind(playback.still_due(&mut now(), true, &ctx)),
+            Some(false)
+        );
+    }
 
     #[test]
     fn stopping_preview_stops_joined_sound_without_waiting_for_video() {

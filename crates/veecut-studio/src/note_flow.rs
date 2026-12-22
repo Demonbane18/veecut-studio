@@ -5,7 +5,7 @@ use crate::notes::State as NoteState;
 
 impl Studio {
     pub(super) fn preview_note(&mut self, ui: &egui::Ui, picture: egui::Rect) {
-        if self.texture_generation != Some(self.playback.generation()) || !picture.is_positive() {
+        if !self.preview_current() || !picture.is_positive() {
             self.note_draft.drag = None;
             return;
         }
@@ -305,7 +305,9 @@ impl Studio {
                             .is_some_and(|current| current != captured)
                     });
                     self.note_draft = Draft::default();
-                    self.style_trial = None;
+                    if self.style_trial.take().is_some() {
+                        self.invalidate_preview();
+                    }
                     self.seek(at);
                     self.shown_note = Some(id);
                     self.right_tab = RightTab::Agent;

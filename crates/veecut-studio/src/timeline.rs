@@ -24,6 +24,8 @@ pub(crate) struct Timeline {
     pub snapping: bool,
     scroll_x: f32,
     gesture: Option<Gesture>,
+    /// The trim that letting go of the dragged edge would make.
+    pub(crate) trim: Option<Op>,
     scrubbing: bool,
     expanded_looks: HashSet<String>,
     rows: Vec<TrackRows>,
@@ -43,6 +45,7 @@ impl Default for Timeline {
             snapping: true,
             scroll_x: 0.0,
             gesture: None,
+            trim: None,
             scrubbing: false,
             expanded_looks: HashSet::new(),
             rows: Vec::new(),
@@ -123,6 +126,11 @@ impl Timeline {
         self.clicked_item
     }
 
+    /// The playhead is being dragged.
+    pub(crate) fn scrubbing(&self) -> bool {
+        self.scrubbing
+    }
+
     pub fn take_clicked_note(&mut self) -> Option<u64> {
         self.clicked_note.take()
     }
@@ -188,6 +196,7 @@ impl Timeline {
         self.clicked_item = false;
         self.clicked_note = None;
         self.ask_selection = false;
+        self.trim = None;
         let old_zoom = self.zoom;
         let panel = ui.max_rect();
         ui.horizontal_wrapped(|ui| {
@@ -606,7 +615,24 @@ impl Timeline {
                             } else {
                                 egui::CursorIcon::ResizeHorizontal
                             });
+                            let trim = |start, end| {
+                                Some(Op::Trim {
+                                    item: item.id.clone(),
+                                    start,
+                                    end,
+                                })
+                            };
+                            self.trim = match gesture.mode {
+                                EditMode::Left if (start - item.start).abs() > 1e-6 => {
+                                    trim(Some(start), None)
+                                }
+                                EditMode::Right if (end - item.end()).abs() > 1e-6 => {
+                                    trim(None, Some(end))
+                                }
+                                _ => None,
+                            };
                             if released {
+                                ops.extend(self.trim.take());
                                 match gesture.mode {
                                     EditMode::Move if index.is_some_and(|at| at != ii) => {
                                         ops.push(Op::Move {
@@ -624,19 +650,6 @@ impl Timeline {
                                             start: Some(start),
                                             track: None,
                                             index: None,
-                                        })
-                                    }
-                                    EditMode::Left if (start - item.start).abs() > 1e-6 => ops
-                                        .push(Op::Trim {
-                                            item: item.id.clone(),
-                                            start: Some(start),
-                                            end: None,
-                                        }),
-                                    EditMode::Right if (end - item.end()).abs() > 1e-6 => {
-                                        ops.push(Op::Trim {
-                                            item: item.id.clone(),
-                                            start: None,
-                                            end: Some(end),
                                         })
                                     }
                                     _ => {}

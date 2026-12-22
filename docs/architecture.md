@@ -1420,14 +1420,16 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   what follows. If the queue runs dry, the next sound joins at the clock again with the
   fade-in. "Preparing sound…" shows only while no sound plays. Preview keeps the project's mixing, fades and ducking, limits sample peaks to
   -6 dBFS without boosting quiet sound, and skips export's measured loudness passes. Export
-  audio is unchanged. `PreviewMix::command` takes the output path after Studio checks the
-  cache. The key hashes the mix arguments and each audible source's size and modification time.
+  audio is unchanged. `PreviewMix::commands` takes the job's folder after Studio checks the
+  cache; a mix of hundreds of clips is several ffmpeg runs, and `AudioMix` starts each one when
+  the last is done. The key hashes the mix arguments and each audible source's size and modification time.
   A picture-only edit that keeps the same audio and duration reuses the WAV. A replacement
   that preserves both size and timestamp requires a cache clear. Ranges and sources without
   timestamps never populate the full cache. Completed mixes use `preview-fast-<hash>.wav` in `.cache`; a mix in
   progress works in a `.preview-<pid>-<n>.part` folder whose lock file, `.preview-<pid>-<n>.lock`,
   sits beside it and is taken before the folder exists (Windows refuses to rename or remove a
-  folder holding an open file). The finished WAV is renamed out of the folder.
+  folder holding an open file). The finished WAV is renamed out of the folder, and only the
+  newest three stay: each holds the whole edit, 11.5 MB a minute.
   Close kills and reaps the mixer, then removes the folder and the lock.
   Opening a project removes abandoned preview folders and lock files and old PID-named preview
   WAVs; work whose lock another running Studio holds is left alone. `VEECUT_TIMINGS=1` reports

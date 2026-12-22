@@ -480,6 +480,7 @@ impl AudioMix {
         }
         if let Some(wav) = &self.wav {
             std::fs::rename(self.directory.join("mix.wav"), wav)?;
+            keep_newest(wav);
         }
         Ok(true)
     }
@@ -496,6 +497,32 @@ impl Drop for AudioMix {
         let _ = std::fs::remove_dir_all(&self.directory);
         self._lock.take();
         let _ = std::fs::remove_file(&self.lock_path);
+    }
+}
+
+/// Finished preview sounds a project keeps: this edit's and two to come back to with Undo. Each
+/// holds the whole edit, 11.5 MB a minute.
+const PREVIEWS: usize = 3;
+
+/// Deletes the oldest finished sounds beside `newest`, down to [`PREVIEWS`] with it.
+fn keep_newest(newest: &Path) {
+    let cache = newest.parent().unwrap_or(newest);
+    let mut older: Vec<_> = std::fs::read_dir(cache)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path != newest)
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("preview-fast-"))
+        })
+        .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
+        .collect();
+    older.sort_unstable();
+    let extra = older.len().saturating_sub(PREVIEWS - 1);
+    for (_, path) in &older[..extra] {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -1051,6 +1078,19 @@ mod tests {
         mix_in_two_runs(cache.path(), &wav);
         assert_eq!(hound::WavReader::open(&wav).unwrap().duration(), 4_800);
         assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn ten_edits_leave_the_newest_three_preview_sounds() {
+        let cache = tempfile::tempdir().unwrap();
+        let sound = |key: u64| cache.path().join(format!("preview-fast-{key:016x}.wav"));
+        std::fs::write(cache.path().join("frame-1.00.png"), b"").unwrap();
+        for key in (0..10).rev() {
+            mix_in_two_runs(cache.path(), &sound(key));
+        }
+        let kept: Vec<_> = (0..10).filter(|&key| sound(key).is_file()).collect();
+        assert_eq!(kept, [0, 1, 2]);
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 4);
     }
 
     #[test]

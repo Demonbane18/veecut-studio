@@ -300,16 +300,16 @@ mod tests {
         let main = || primary("Export");
         let plain = || Button::new("Undo");
         assert_eq!(button(main, &[]).0, ACCENT);
-        assert_eq!(button(main, &[hover.clone()]).0, ACCENT_HOVER);
+        assert_eq!(button(main, std::slice::from_ref(&hover)).0, ACCENT_HOVER);
         assert_eq!(
             button(main, &[hover.clone(), press.clone()]).0,
             ACCENT_PRESSED
         );
         assert_eq!(button(plain, &[]).0, BG_RAISED);
-        assert_eq!(button(plain, &[hover.clone()]).0, BG_HOVER);
+        assert_eq!(button(plain, std::slice::from_ref(&hover)).0, BG_HOVER);
         assert_eq!(button(plain, &[hover, press]).0, BG_PRESSED);
         // Focus is a ring that stands out from the fill, not a press.
-        let (fill, ring, _) = button(main, &[tab.clone()]);
+        let (fill, ring, _) = button(main, std::slice::from_ref(&tab));
         assert_eq!((fill, ring.color, ring.width), (ACCENT, TEXT, 2.0));
         let (fill, ring, _) = button(plain, &[tab]);
         assert_eq!((fill, ring.color, ring.width), (BG_HOVER, ACCENT, 2.0));

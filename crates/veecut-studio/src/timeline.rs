@@ -2162,7 +2162,7 @@ fn ruler_step(desired: f64, fps: f64) -> f64 {
     ];
     let rate = fps.round().max(1.0) as u32;
     (1..=rate / 2)
-        .filter(|frames| rate % frames == 0)
+        .filter(|frames| rate.is_multiple_of(*frames))
         .map(|frames| f64::from(frames) / fps)
         .chain(SECONDS)
         .find(|step| *step >= desired)
@@ -3343,7 +3343,10 @@ mod tests {
         let gone = Op::Delete {
             item: "cap-2".into(),
         };
-        assert_eq!(ops(&["cap-2"], 2.2, Cut::After), [gone.clone()]);
+        assert_eq!(
+            ops(&["cap-2"], 2.2, Cut::After),
+            std::slice::from_ref(&gone)
+        );
         assert_eq!(ops(&["cap-2"], 3.3, Cut::Before), [gone]);
         for cut in [Cut::Before, Cut::After] {
             for at in [2.2, 2.6, 3.3] {

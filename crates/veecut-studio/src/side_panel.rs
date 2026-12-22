@@ -59,6 +59,10 @@ impl Studio {
                     }
                     return;
                 }
+                if visible_tab == RightTab::Inspector && self.selection.len() > 1 {
+                    self.group_panel(ui);
+                    return;
+                }
                 let mut act = None;
                 egui::ScrollArea::vertical()
                     .id_salt((
@@ -101,6 +105,32 @@ impl Studio {
                     self.guide_act(act, ui.ctx());
                 }
             });
+    }
+
+    /// What several selected items can do together. Their own settings show one at a time.
+    fn group_panel(&mut self, ui: &mut egui::Ui) {
+        use crate::timeline::{delete_ops, duplicate_ops};
+        ui.heading(format!("{} items selected", self.selection.len()));
+        let (delete, duplicate, ask) = ui
+            .horizontal_wrapped(|ui| {
+                (
+                    ui.button("Delete").clicked(),
+                    ui.button("Duplicate").clicked(),
+                    ui.button("Ask agent")
+                        .on_hover_text("Pin these items to a new note. Review it before sending.")
+                        .clicked(),
+                )
+            })
+            .inner;
+        ui.weak("Select one item to change its settings.");
+        let Some(doc) = &self.document else { return };
+        if delete {
+            self.apply(delete_ops(&doc.project, &self.selection));
+        } else if duplicate {
+            self.apply(duplicate_ops(&doc.project, &self.selection));
+        } else if ask {
+            self.ask_selection(ui.ctx());
+        }
     }
 
     /// Keep the return action above the scroll area, even with a long note or a tiny window.

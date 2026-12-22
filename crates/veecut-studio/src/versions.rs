@@ -101,7 +101,7 @@ impl Studio {
                 ui.add_space(4.0);
                 let rows = match &versions.rows.result {
                     None => {
-                        ui.spinner();
+                        theme::busy(ui);
                         ctx.request_repaint_after(Duration::from_millis(100));
                         return;
                     }

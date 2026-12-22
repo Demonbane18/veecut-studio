@@ -34,13 +34,24 @@ struct Status {
     message: String,
     kind: StatusKind,
     at: Instant,
+    about: About,
+}
+
+/// What a message offers beside it.
+#[derive(Clone, Copy, PartialEq)]
+enum About {
+    Nothing,
     /// "Video exported." offers Show, which reopens Export on the finished file.
-    shows_export: bool,
+    Export,
+    /// An edit made by an agent or another program: Show goes to the first change, and with a
+    /// note, Undo takes it back. It stays as long as the marks on the timeline.
+    Change(Option<u64>),
 }
 
 impl Status {
     fn active(&self, now: Instant) -> bool {
-        now.duration_since(self.at) < Duration::from_secs(12)
+        matches!(self.about, About::Change(_))
+            || now.duration_since(self.at) < Duration::from_secs(12)
     }
 }
 
@@ -53,6 +64,12 @@ pub(super) struct Notices {
 impl Notices {
     pub(super) fn clear_status(&mut self) {
         self.status = None;
+    }
+
+    /// The next edit made here clears the marks of an agent's edit, and what named them.
+    pub(super) fn clear_change(&mut self) {
+        self.status
+            .take_if(|status| matches!(status.about, About::Change(_)));
     }
 
     fn error(&mut self, message: String) {
@@ -77,7 +94,22 @@ impl Studio {
             message: message.into(),
             kind,
             at: Instant::now(),
-            shows_export: false,
+            about: About::Nothing,
+        });
+    }
+
+    /// Says what an agent or another program changed. `note` is the finished note that Undo
+    /// would take back.
+    pub(super) fn post_change(&mut self, message: String, note: Option<u64>) {
+        self.notices.status = Some(Status {
+            message,
+            kind: if note.is_some() {
+                StatusKind::Success
+            } else {
+                StatusKind::Status
+            },
+            at: Instant::now(),
+            about: About::Change(note),
         });
     }
 
@@ -92,7 +124,7 @@ impl Studio {
             .into(),
             kind: StatusKind::Success,
             at: Instant::now(),
-            shows_export: true,
+            about: About::Export,
         });
     }
 
@@ -241,6 +273,8 @@ impl Studio {
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let mut show_export = false;
+        let mut show_change = None;
+        let mut undo_note = None;
         egui::Panel::bottom("status")
             .exact_size(38.0)
             .frame(panel_frame(ui).inner_margin(egui::Margin::symmetric(theme::PANEL_MARGIN, 5)))
@@ -280,26 +314,55 @@ impl Studio {
                     }
                     ui.separator();
                     if let Some(work) = &self.doc_work {
-                        ui.spinner();
-                        status_label(ui, &work.progress, theme::TEXT_MUTED, false);
+                        theme::busy(ui);
+                        status_label(ui, &work.progress, theme::TEXT_MUTED, 0.0);
                     } else if self.inbox_copy.is_some() || self.export.running {
-                        ui.spinner();
-                        ui.label(if self.inbox_copy.is_some() {
-                            "Copying files to the inbox..."
-                        } else if self.export.test_range.is_some() {
-                            "Exporting section…"
+                        theme::busy(ui);
+                        if self.inbox_copy.is_some() {
+                            ui.label("Copying files to the inbox...");
                         } else {
-                            "Exporting video..."
-                        });
+                            ui.label(self.export.status());
+                        }
                     } else if let Some(status) = self
                         .notices
                         .status
                         .as_ref()
                         .filter(|status| status.active(Instant::now()))
                     {
-                        let shows = status.shows_export && self.document.is_some();
-                        status_label(ui, &status.message, status.kind.color(), shows);
-                        show_export = shows && ui.button("Show").clicked();
+                        let doc = self.document.as_ref();
+                        let first = match status.about {
+                            About::Change(_) => {
+                                doc.and_then(|doc| self.timeline.first_change(&doc.project))
+                            }
+                            _ => None,
+                        };
+                        let note = match status.about {
+                            About::Change(note) => note.filter(|_| !self.services.agent_busy),
+                            _ => None,
+                        };
+                        let export = status.about == About::Export && doc.is_some();
+                        // Show and Undo get their room before a long message takes it.
+                        let room = |follows: bool| if follows { 58.0 } else { 0.0 };
+                        status_label(
+                            ui,
+                            &status.message,
+                            status.kind.color(),
+                            room(export || first.is_some()) + room(note.is_some()),
+                        );
+                        if export {
+                            show_export = ui.button("Show").clicked();
+                        } else if let Some(at) = first {
+                            let show = ui.button("Show").on_hover_text(
+                                "Go to the first change. Changes are green on the timeline.",
+                            );
+                            show_change = show.clicked().then_some(at);
+                        }
+                        if let Some(note) = note {
+                            let undo = ui
+                                .button("Undo")
+                                .on_hover_text("Restore the project before this note.");
+                            undo_note = undo.clicked().then_some(note);
+                        }
                     } else if self.document.is_some()
                         && self.export.resume_tab.is_some()
                         && (self.expanded_preview || !matches!(self.right_tab, RightTab::Review(_)))
@@ -324,6 +387,12 @@ impl Studio {
             });
         if show_export {
             self.open_export();
+        }
+        if let Some(at) = show_change {
+            self.seek(at);
+        }
+        if let Some(note) = undo_note {
+            self.note_action(notes::Action::Undo(note));
         }
         self.error_banner(ui);
         self.missing_banner(ui);
@@ -612,11 +681,10 @@ fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
         .x
 }
 
-fn status_label(ui: &mut egui::Ui, message: &str, color: egui::Color32, shows: bool) {
-    // Leave room for Text size, and Show when it follows, even with Large text and a long status.
-    let after = if shows { 220.0 } else { 162.0 };
+fn status_label(ui: &mut egui::Ui, message: &str, color: egui::Color32, follows: f32) {
+    // Leave room for Text size, and for what follows, even with Large text and a long status.
     ui.scope(|ui| {
-        ui.set_max_width((ui.available_width() - after).max(32.0));
+        ui.set_max_width((ui.available_width() - 162.0 - follows).max(32.0));
         ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate())
             .on_hover_text(message);
     });
@@ -633,7 +701,7 @@ mod tests {
             message: "Saved".into(),
             kind: StatusKind::Success,
             at: now,
-            shows_export: false,
+            about: About::Nothing,
         };
         let mut notices = Notices {
             status: Some(status),

@@ -139,7 +139,7 @@ impl Studio {
         kit.poll();
         let kit = match &kit.result {
             None => {
-                ui.spinner();
+                theme::busy(ui);
                 return;
             }
             Some(Err(error)) => {

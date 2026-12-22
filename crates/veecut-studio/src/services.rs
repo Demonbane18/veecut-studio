@@ -457,6 +457,7 @@ impl Services {
             // global catalog; it must not publish a second, older snapshot of installed styles.
             let result = send_installed(&worker, &Workspace { root });
             let _ = worker.send(Event::SkillsDone(result.map(|()| String::new())));
+            crate::wake();
             send_catalog(&worker);
             if let Some(config) = sync
                 && matches!(skills::auto_sync_if_stale(&config), Some(Ok(_)))
@@ -641,6 +642,7 @@ impl Services {
             thread::spawn(move || {
                 let status = agent::detect(&[kind]).remove(0);
                 let _ = tx.send(Event::Agent(ticket, status));
+                crate::wake();
             });
         }
         reload
@@ -838,6 +840,7 @@ impl Services {
                 &stop,
                 &mut |output| {
                     let _ = tx.send(Event::Output(Instant::now(), output));
+                    crate::wake();
                 },
             ) {
                 Ok(agent::Outcome::Stopped) => Event::AgentStopped,
@@ -853,6 +856,7 @@ impl Services {
                 ),
             };
             let _ = tx.send(done);
+            crate::wake();
         });
     }
 
@@ -898,6 +902,7 @@ impl Services {
         thread::spawn(move || {
             let states = skills::part_states(&Workspace { root }, &sources);
             let _ = tx.send(Event::PartsChecked(sources, states));
+            crate::wake();
         });
     }
 
@@ -958,7 +963,7 @@ impl Services {
         ui.horizontal(|ui| {
             ui.heading("Installed");
             if self.skills_busy {
-                ui.spinner();
+                crate::theme::busy(ui);
                 ui.label("Checking skills…");
             } else if ui
                 .button("Refresh installed")
@@ -1306,6 +1311,7 @@ impl Services {
             let _ = tx.send(Event::SkillsDone(
                 result.and_then(|message| scan.map(|()| message)),
             ));
+            crate::wake();
         });
     }
 }
@@ -1394,6 +1400,7 @@ fn send_catalog(tx: &mpsc::Sender<Event>) {
     let _ = tx.send(Event::Catalog(
         skills::load_catalog().map_err(|error| format!("{error:#}")),
     ));
+    crate::wake();
 }
 
 fn fetch_models(tx: &mpsc::Sender<Event>, kind: AgentKind) {
@@ -1403,6 +1410,7 @@ fn fetch_models(tx: &mpsc::Sender<Event>, kind: AgentKind) {
             kind,
             agent::models(kind).map_err(|error| format!("{error:#}")),
         ));
+        crate::wake();
     });
 }
 

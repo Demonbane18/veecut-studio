@@ -130,6 +130,9 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "webp",
 ];
 
+/// How often to look for edits an agent or the command line made to the open project.
+const RELOAD_EVERY: Duration = Duration::from_millis(500);
+
 type CardJob = (PathBuf, Option<SystemTime>);
 type CardResult = (PathBuf, Option<SystemTime>, Option<tiny_skia::Pixmap>);
 type InboxCopy = mpsc::Receiver<Vec<Result<(PathBuf, InboxKind), String>>>;
@@ -162,6 +165,8 @@ pub(crate) struct Studio {
     playhead: f64,
     timecode: String,
     playback: Playback,
+    /// An agent's edit interrupted playback; go on from the playhead.
+    resume: bool,
     texture: Option<egui::TextureHandle>,
     style_trial: Option<StyleTrial>,
     texture_generation: Option<u64>,
@@ -261,6 +266,7 @@ impl Studio {
                 if wave_results.send((epoch, id, result)).is_err() {
                     break;
                 }
+                crate::wake();
             }
         });
         let projects = if opts.project.is_none() {
@@ -282,6 +288,7 @@ impl Studio {
                 if card_results.send((path, modified, thumbnail)).is_err() {
                     break;
                 }
+                crate::wake();
             }
         });
         let inbox = inbox_files(&workspace);
@@ -308,6 +315,7 @@ impl Studio {
             playhead: 0.0,
             timecode: String::new(),
             playback: Playback::new(),
+            resume: false,
             texture: None,
             style_trial: None,
             texture_generation: None,
@@ -869,6 +877,12 @@ impl Studio {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        if self.capture.is_none()
+            && self.flow.is_none()
+            && ctx.input(|input| input.events.contains(&egui::Event::WindowFocused(true)))
+        {
+            crate::motion::follow_system(ctx);
+        }
         self.poll_documentary();
         self.poll_inbox_copy();
         self.poll_import();
@@ -1034,7 +1048,7 @@ impl Studio {
                 .unwrap_or(at);
             self.timeline.follow(before, self.playhead);
         }
-        if self.last_poll.elapsed() >= Duration::from_millis(500) {
+        if self.last_poll.elapsed() >= RELOAD_EVERY {
             self.last_poll = Instant::now();
             match self.reload_external(false) {
                 Ok(()) => self.last_reload_error = None,
@@ -1047,7 +1061,10 @@ impl Studio {
                 }
             }
         }
-        self.autosave();
+        self.autosave(ctx);
+        if std::mem::take(&mut self.resume) && !self.playback.playing {
+            self.toggle_play(ctx);
+        }
         self.poll_welcome();
         self.poll_listening();
         self.poll_sounds();
@@ -1063,11 +1080,29 @@ impl Studio {
         {
             self.guide.exported = Some(path.clone());
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.playback.playing {
-            16
+        ctx.request_repaint_after(if self.playback.playing {
+            Duration::from_millis(16)
+        } else if self.working() {
+            Duration::from_millis(100)
         } else {
-            100
-        }));
+            // Workers wake the window. What is left is looking for edits made outside Studio.
+            RELOAD_EVERY
+        });
+    }
+
+    /// Something is running whose progress only this loop picks up.
+    fn working(&self) -> bool {
+        self.export.running
+            || self.doc_work.is_some()
+            || self.sample.is_some()
+            || self.auto.is_some()
+            || self.readiness.result.is_none()
+            || self
+                .probe
+                .as_ref()
+                .is_some_and(|(_, job)| job.result.is_none())
+            || !self.services.styles_ready()
+            || !self.services.agents_ready()
     }
 
     fn copy(&mut self) {
@@ -1174,10 +1209,16 @@ impl Studio {
                 .map(|main| main.start),
             _ => None,
         };
-        if self.apply(changes)
-            && let Some(start) = start
-        {
+        if !self.apply(changes) {
+            return;
+        }
+        if let Some(start) = start {
             self.seek(start);
+        }
+        // Both halves stay where the clip was, so a split has to be said as well as shown.
+        if matches!(cut, Cut::Split) {
+            let at = crate::timeline::fine_clock(self.playhead);
+            self.post_status(StatusKind::Status, format!("Split at {at}."));
         }
     }
 }
@@ -1616,12 +1657,16 @@ mod tests {
             self.frame(events);
         }
 
-        fn click(&mut self, label: &str) {
+        /// Clicks the text `label`, in the timeline's panel or above it.
+        fn click(&mut self, label: &str, timeline: bool) {
             let shapes = self.frame(vec![]);
+            let panel = self.studio.timeline.panel().unwrap();
             let pos = shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t) if t.galley.text() == label => {
+                    egui::Shape::Text(t)
+                        if t.galley.text() == label && (t.pos.y > panel.top()) == timeline =>
+                    {
                         Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
                     }
                     _ => None,
@@ -1708,7 +1753,7 @@ mod tests {
         for button in [false, true] {
             rig.studio.seek(1.5);
             if button {
-                rig.click("Split");
+                rig.click("Split", true);
             } else {
                 rig.key(Key::S);
             }
@@ -1738,7 +1783,7 @@ mod tests {
             for _ in 0..4 {
                 rig.studio.selection = [clip.id.clone(), caption.id.clone()].into();
                 if button {
-                    rig.click("Delete");
+                    rig.click("Delete", true);
                 } else {
                     rig.key(Key::Delete);
                 }
@@ -1747,6 +1792,143 @@ mod tests {
                 one_step(&mut rig, "Delete");
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
+    fn a_group_is_deleted_or_duplicated_as_one_step_from_the_inspector() {
+        let mut rig = Rig::open();
+        rig.studio.right_tab = RightTab::Inspector;
+        let original = rig.project().clone();
+        let ids = [0, 1].map(|n| original.main().items[n].id.clone());
+        for (label, clips) in [("Delete", 3), ("Duplicate", 7)] {
+            rig.studio.selection = ids.clone().into();
+            rig.frame(vec![]);
+            // The timeline toolbar has a Delete of its own.
+            rig.click(label, false);
+            assert_eq!(rig.project().main().items.len(), clips, "{label}");
+            assert_eq!(rig.studio.document.as_ref().unwrap().undo.len(), 1);
+            rig.studio.undo(false);
+            assert_eq!(*rig.project(), original);
+        }
+    }
+
+    /// Another program cuts a second out while the edit plays.
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample, and sound"]
+    fn an_outside_edit_lands_marked_and_playback_goes_on() {
+        let mut rig = Rig::open();
+        // SAFETY: a silent run; nothing reads the environment at the same time.
+        unsafe { std::env::set_var("VEECUT_STUDIO_FLOW", "1") };
+        let original = rig.project().clone();
+        let path = rig.studio.document.as_ref().unwrap().path.clone();
+        rig.studio.seek(6.0);
+        rig.key(egui::Key::Space);
+        let start = Instant::now();
+        while rig.studio.playhead < 6.5 {
+            assert!(start.elapsed() < Duration::from_secs(20), "no playback");
+            rig.frame(vec![]);
+        }
+        let mut edited = original.clone();
+        ops::apply(&mut edited, &Op::CutRange { from: 1.0, to: 2.0 }).unwrap();
+        edited.save(&path).unwrap();
+        let before = rig.studio.playhead;
+        while *rig.project() == original {
+            assert!(start.elapsed() < Duration::from_secs(20), "no reload");
+            rig.frame(vec![]);
+        }
+        let landed = Instant::now();
+        // The same words go on, a second earlier in the edit.
+        assert!(rig.studio.playback.playing, "playback stopped");
+        assert!(rig.studio.playhead < before + 0.6 - 1.0 + 0.1);
+        assert_eq!(rig.studio.timeline.first_change(rig.project()), Some(1.0));
+        while rig.studio.playhead < before {
+            assert!(
+                landed.elapsed() < Duration::from_secs(10),
+                "playback did not go on"
+            );
+            rig.frame(vec![]);
+        }
+        let status = |rig: &mut Rig| {
+            let shapes = rig.frame(vec![]);
+            shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().starts_with("Outside Studio: Length"))
+            })
+        };
+        assert!(status(&mut rig));
+        // An edit made here takes the marks and their message away.
+        rig.studio.undo(false);
+        assert_eq!(*rig.project(), original);
+        assert!(!status(&mut rig) && rig.studio.timeline.first_change(&original).is_none());
+        original.save(&path).unwrap();
+        // SAFETY: as above; another test in this process opens a project.
+        unsafe { std::env::remove_var("VEECUT_STUDIO_FLOW") };
+    }
+
+    /// A note ends as `poll` ends it, without an agent running: the file changed and the run is
+    /// done. The status bar names the agent, and its buttons work.
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
+    fn a_finished_note_names_its_agent_and_can_be_shown_and_undone() {
+        use crate::notes::{Draft, State};
+        use veecut_engine::agent::AgentKind;
+        let mut rig = Rig::open();
+        let original = rig.project().clone();
+        let (path, dir) = {
+            let doc = rig.studio.document.as_ref().unwrap();
+            (doc.path.clone(), doc.dir().to_owned())
+        };
+        let marker = veecut_engine::project::Marker {
+            at: 0.0,
+            note: "Cut the pause".into(),
+            done: false,
+            region: None,
+            items: Vec::new(),
+        };
+        let (agent, model) = (AgentKind::Claude, Default::default());
+        let id = rig
+            .studio
+            .notes
+            .enqueue(
+                &dir,
+                &original,
+                marker,
+                None,
+                false,
+                agent,
+                model,
+                &Draft::default(),
+            )
+            .unwrap();
+        let note = rig.studio.notes.get(id).unwrap().clone();
+        original.save(&note.before(&dir)).unwrap();
+        rig.studio
+            .notes
+            .transition(&dir, id, State::Working, None, None)
+            .unwrap();
+        let mut edited = original.clone();
+        ops::apply(&mut edited, &Op::CutRange { from: 4.5, to: 5.5 }).unwrap();
+        edited.save(&path).unwrap();
+        let reloaded = rig.studio.reload_external(true);
+        rig.studio.finish_note(reloaded);
+        let line = format!("{}: Length 0:18 to 0:17", agent.label());
+        let named = |rig: &mut Rig| {
+            let shapes = rig.frame(vec![]);
+            shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().starts_with(&line))
+            })
+        };
+        assert!(named(&mut rig));
+        rig.click("Show", true);
+        assert!((rig.studio.playhead - 4.5).abs() < 0.02);
+        assert!(named(&mut rig), "looking at the change keeps its message");
+        rig.click("Undo", true);
+        assert_eq!(rig.project().tracks, original.tracks);
+        assert_eq!(rig.studio.notes.get(id).unwrap().state, State::Undone);
+        assert!(!named(&mut rig));
+        assert_eq!(rig.studio.timeline.first_change(rig.project()), None);
+        rig.studio.notes.remove(&dir, id).unwrap();
+        original.save(&path).unwrap();
     }
 
     #[test]

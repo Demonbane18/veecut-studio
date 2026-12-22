@@ -504,7 +504,7 @@ impl GeneratePanel {
     pub fn progress_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(work) = &self.work {
             ui.horizontal_wrapped(|ui| {
-                ui.spinner();
+                theme::busy(ui);
                 ui.label(format!(
                     "{} · {}s",
                     work.label,
@@ -545,7 +545,7 @@ impl GeneratePanel {
         let mut action = None;
         if self.checking {
             ui.horizontal(|ui| {
-                ui.spinner();
+                theme::busy(ui);
                 ui.small("Checking Higgsfield…");
             });
         }

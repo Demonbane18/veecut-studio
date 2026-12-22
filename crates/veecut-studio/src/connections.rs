@@ -366,7 +366,7 @@ impl Services {
         match status {
             None => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::theme::busy(ui);
                     ui.label("Checking...");
                 });
             }
@@ -532,7 +532,7 @@ impl Services {
                 }
                 if row.working {
                     ui.horizontal(|ui| {
-                        ui.spinner();
+                        crate::theme::busy(ui);
                         ui.label(if row.plan.is_none() {
                             "Reading its settings..."
                         } else {
@@ -573,6 +573,7 @@ impl Services {
                         plan.map_err(words),
                         problem.map(words),
                     ));
+                    crate::wake();
                 });
             });
     }
@@ -714,7 +715,7 @@ impl Services {
         );
         if checking {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::theme::busy(ui);
                 ui.label(format!("Checking the key with {}...", about.label));
             });
         } else if let Some(problem) = &form.problem {
@@ -746,6 +747,7 @@ impl Services {
         thread::spawn(move || {
             let accepted = (about.check)(&key).map_err(|error| format!("{error:#}"));
             let _ = tx.send(Event::Key(service, key, accepted));
+            crate::wake();
         });
     }
 

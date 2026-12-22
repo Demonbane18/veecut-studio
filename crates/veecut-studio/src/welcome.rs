@@ -73,11 +73,13 @@ impl<T: Send + 'static> Job<T> {
             let result = work(
                 &mut |line: &str| {
                     let _ = lines.send(Message::Line(line.to_owned()));
+                    crate::wake();
                 },
                 &flag,
             )
             .map_err(|error| format!("{error:#}"));
             let _ = tx.send(Message::Done(result));
+            crate::wake();
         });
         Job {
             rx,
@@ -858,7 +860,7 @@ impl Studio {
         let Some(result) = &self.readiness.result else {
             if chosen {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    theme::busy(ui);
                     ui.weak("Checking what this computer has...");
                 });
             }
@@ -959,7 +961,7 @@ impl Studio {
     fn sample_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(job) = &self.sample {
             ui.horizontal_wrapped(|ui| {
-                ui.spinner();
+                theme::busy(ui);
                 ui.label(
                     job.lines
                         .back()
@@ -1026,7 +1028,7 @@ impl Studio {
                 .unwrap_or(0.0);
             ui.horizontal(|ui| {
                 if !cancelling {
-                    ui.spinner();
+                    theme::busy(ui);
                 }
                 ui.label(format!(
                     "{}, {} so far",
@@ -1288,7 +1290,7 @@ impl Studio {
         }
         let Some(result) = &self.new_pictures.result else {
             ui.horizontal(|ui| {
-                ui.spinner();
+                theme::busy(ui);
                 ui.weak("Checking Higgsfield and the picture estimate...");
             });
             return;

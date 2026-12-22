@@ -5,18 +5,30 @@ mod capture;
 mod diagnostics;
 mod generate_panel;
 mod inspector;
+mod landing;
+mod motion;
 mod notes;
 mod playback;
 mod services;
 mod theme;
 mod timeline;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::OnceLock};
 
 /// Workspace and optional project to open in the editor.
 pub struct StudioOptions {
     pub workspace: PathBuf,
     pub project: Option<PathBuf>,
+}
+
+static WINDOW: OnceLock<eframe::egui::Context> = OnceLock::new();
+
+/// Draws the window again soon. Workers call it after sending the editor something, so that it
+/// can rest while nothing happens.
+pub(crate) fn wake() {
+    if let Some(window) = WINDOW.get() {
+        window.request_repaint();
+    }
 }
 
 /// Opens the native editor and runs until its window closes.
@@ -96,6 +108,13 @@ pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
         native,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
+            let _ = WINDOW.set(cc.egui_ctx.clone());
+            // Screenshots show where things end up, whatever this computer prefers.
+            if automated {
+                theme::set_motion(&cc.egui_ctx, true);
+            } else {
+                motion::follow_system(&cc.egui_ctx);
+            }
             let text_size = veecut_engine::config::Config::load()
                 .map(|config| config.studio.text_size)
                 .unwrap_or_default();

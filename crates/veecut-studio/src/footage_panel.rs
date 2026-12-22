@@ -305,7 +305,7 @@ impl FootagePanel {
             }
             Phase::Searching => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    theme::busy(ui);
                     ui.label(format!("Searching for \"{}\"...", self.searched));
                 });
             }

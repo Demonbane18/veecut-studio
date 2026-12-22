@@ -1498,6 +1498,26 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   feature makes that API public): hover, press and keyboard focus look different on ordinary and
   `theme::primary` buttons, and small buttons are at least 24 points tall. A `.fill()` on a button
   would override those states.
+- **How an edit lands.** `landing.rs` compares the edit before and after a change. Items glide
+  by timeline time from where they were drawn to where they are, so a cut closes from where the
+  footage was; clicks always go by where they are. An edit made here takes `STANDARD`; one from
+  an agent or another program (`reload_external`) takes `LARGE` and leaves marks: a green bar on
+  what it changed and a tick with the seconds where it took time out of the main track. Items
+  that only moved along with a cut are not marked. The status bar says what changed, with Show
+  (seek to the first change) and, for a finished note, the agent's name and Undo. Marks and
+  message stay until the next edit made here, an undo or a new note. The playhead keeps the
+  moment of the footage it was on, and playback goes on from there.
+- **Motion.** `theme.rs` holds the durations (`MICRO` 80 ms, `STANDARD` 160 ms, `LARGE` 320 ms)
+  and one curve.
+  `motion.rs` reads the system's reduce-motion setting at launch and when the window comes back
+  to the front: `NSWorkspace` on macOS, `SPI_GETCLIENTAREAANIMATION` on Windows, and on Linux the
+  desktop portal's `reduced-motion` or GNOME's `enable-animations`. `theme::set_motion` turns it
+  into `animation_time = 0`, which egui's own fades follow, and every move then jumps to where it
+  ends. Captures always run that way. There is no setting in Studio.
+- **Redraws.** Idle, the window draws twice a second, the rate at which it looks for edits made
+  outside Studio; a worker calls `crate::wake` after sending it something. Jobs without that
+  (`Studio::working`) are polled ten times a second, which is also how fast `theme::busy` steps.
+  Use it instead of egui's spinner, which redraws the window at the display's rate.
 - **Viewer and items.** Expand preview (F) hides the panels and timeline and raises the paused preview limit to
   1280 pixels. Paused frames use physical display pixels up to that limit (640 in the editor);
   playback and speech auditions keep the logical size. While the playhead moves (`move_preview`:
@@ -1529,7 +1549,9 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   cut. Delete takes other tracks before the main track, whose ripple can remove them. D selects the
   clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
-  selected the receipt is open above the project settings.
+  selected the receipt is open above the project settings. With several items selected it shows
+  only their number and Delete, Duplicate and Ask agent. Pressing one of them keeps the group;
+  letting go leaves that one selected.
 - **Add captions.** The Captions tab of an edit without captions. A worker runs `recipes::listen`
   on a copy of the project while editing goes on; the pages are then built for the edit as it is
   and applied in one undo step, turning captions on if they were off.
@@ -1623,7 +1645,7 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   with any open edit review notes named beside it). After a successful export the dialog leads
   with Open video, Show in folder and Done; the form for another export is folded under Export
   another version. The result stays until the next export or another project; "Video exported.
-  Show" in the status bar reopens it. The form follows the project dimensions unless the user
+  Show" in the status bar reopens it. While it runs, the status bar names the stage and its percent. The form follows the project dimensions unless the user
   picks a destination. As in `render --aspect`, both preview and export change the logical
   canvas of a private snapshot, preserving fps and background. Match project clears the override.
   The preview starts at the playhead and scrubs independently. Only one frame is requested

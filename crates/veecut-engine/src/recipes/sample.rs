@@ -15,7 +15,7 @@ use tiny_skia::{
 };
 
 use crate::media;
-use crate::project::{FaceSample, Project, VideoKind};
+use crate::project::FaceSample;
 use crate::transcript::Transcript;
 use crate::workspace::Workspace;
 
@@ -404,7 +404,7 @@ fn stop(position: f32, [r, g, b, a]: [u8; 4]) -> GradientStop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::ItemBody;
+    use crate::project::{ItemBody, Project, VideoKind};
     use crate::recipes::{EditRequest, edit};
 
     /// The script the voice reads.

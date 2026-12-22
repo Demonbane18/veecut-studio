@@ -432,7 +432,7 @@ impl Services {
         };
         let checking = self.route(kind) == Route::Checking;
         if checking {
-            ui.spinner();
+            crate::theme::busy(ui);
         }
         let color = if checking { TEXT_MUTED } else { WARN };
         ui.label(egui::RichText::new(reason).small().color(color));
@@ -526,7 +526,7 @@ impl Services {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if self.agent_busy {
-                        ui.spinner();
+                        crate::theme::busy(ui);
                     }
                     ui.strong(self.activity_label(now));
                     if self.agent_busy

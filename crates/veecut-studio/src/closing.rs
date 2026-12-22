@@ -107,7 +107,7 @@ impl Unsaved {
 
 impl Studio {
     /// The work that would be lost with the app.
-    fn working(&self) -> Option<Work> {
+    fn unfinished(&self) -> Option<Work> {
         if self.export.running {
             Some(Work::Export)
         } else if self.auto.is_some() {
@@ -128,7 +128,7 @@ impl Studio {
         let ask = !self.quit_anyway && self.capture.is_none() && self.flow.is_none();
         self.closing = match self.save() {
             Err(error) => Some(Closing::Unsaved(format!("{error:#}"))),
-            Ok(()) if ask => self.working().map(Closing::Working),
+            Ok(()) if ask => self.unfinished().map(Closing::Working),
             Ok(()) => None,
         };
         if self.closing.is_some() {
@@ -148,7 +148,7 @@ impl Studio {
             Closing::Working(work) => work.question(),
         };
         // The work can end while the question is up.
-        if matches!(closing, Closing::Working(_)) && self.working().is_none() {
+        if matches!(closing, Closing::Working(_)) && self.unfinished().is_none() {
             self.closing = None;
             return;
         }

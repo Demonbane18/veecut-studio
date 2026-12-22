@@ -242,6 +242,8 @@ impl Studio {
         note.check_section(&doc.project)?;
         self.notes
             .transition(doc.dir(), note.id, NoteState::Working, None, None)?;
+        self.timeline.clear_marks();
+        self.notices.clear_change();
         self.services
             .start_note(&self.workspace, &doc.path, &doc.project, note);
         Ok(())
@@ -267,9 +269,10 @@ impl Studio {
             state = NoteState::Unknown;
             message = Some(format!("Could not record the result: {error:#}"));
         }
+        let (id, agent) = (note.id, outcome.agent.label());
         if let Err(error) = self.notes.finish(
             doc.dir(),
-            note.id,
+            id,
             state,
             outcome.cost,
             message,
@@ -277,6 +280,10 @@ impl Studio {
         ) {
             self.notes.paused = true;
             self.notice(format!("Could not save the note result: {error:#}"));
+        } else if state == NoteState::Done
+            && let Some(changes) = self.notes.get(id).and_then(notes::Note::changes)
+        {
+            self.post_change(format!("{agent}: {changes}"), Some(id));
         }
     }
 
@@ -380,6 +387,8 @@ impl Studio {
         let before = Project::load(&note.before(doc.dir()))?;
         let cost = note.cost;
         doc.restore_note(&before, &after)?;
+        self.timeline.landed(&after, &doc.project, false);
+        self.notices.clear_change();
         self.save()?;
         let doc = self.document.as_ref().context("no project is open")?;
         self.notes

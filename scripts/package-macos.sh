@@ -94,4 +94,5 @@ codesign --verify --deep --strict "$app"
 ditto -c -k --sequesterRsrc "$payload" "$staging/$archive"
 mkdir -p "$out"
 mv -- "$staging/$archive" "$out/$archive"
-printf '%s\n' "$out/$archive"
+(cd -- "$out" && shasum -a 256 "$archive" > "$archive.sha256")
+printf '%s\n' "$out/$archive" "$out/$archive.sha256"

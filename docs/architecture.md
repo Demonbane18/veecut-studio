@@ -2140,10 +2140,17 @@ Archive Cutout and Eyeshine are first-party add-ons in `looks/`, installed separ
 relative to the loaded `SKILL.md` directory
 (`.agents/skills/veecut/` or `.claude/skills/veecut/`), never the workspace root.
 
+## Packages
+
+`Package macOS` and `Package Windows` build a ZIP and its `.sha256` file on each push to `main`
+and each `v*` tag. Every action in `.github/workflows/` is pinned to a commit. On a tag,
+`publish.yml` checks the checksum, attests which commit and workflow built the ZIP, and adds both
+files to the release. It is the only job that may write or sign, and it never replaces a published
+file.
+
 ## Windows
 
-CI runs every test on Windows (x64) as well as macOS and Ubuntu; `Package Windows` builds
-`veecut-windows-x64.zip` on each push to `main`. Where Windows differs:
+CI runs every test on Windows (x64) as well as macOS and Ubuntu. Where Windows differs:
 
 - Agents run in a Job Object that kills every process in it when Stop terminates the job or its
   last handle closes. `launch` starts the agent suspended and resumes it only after it joins the

@@ -783,6 +783,7 @@ impl Studio {
         if let Some(doc) = &self.document {
             let project = doc.preview_project(self.style_trial.as_ref());
             self.playhead = project.canvas.snap(at).clamp(0.0, project.duration());
+            self.timeline.reveal(self.playhead);
             self.move_preview();
         }
     }
@@ -803,6 +804,7 @@ impl Studio {
             if self.playhead >= duration {
                 self.playhead = 0.0;
             }
+            self.timeline.reveal(self.playhead);
             self.preview_due = None;
             self.playback.request(
                 project,
@@ -973,11 +975,13 @@ impl Studio {
             if at - self.playback.from >= 3.0 {
                 self.guide.watched = true;
             }
+            let before = self.playhead;
             self.playhead = self
                 .document
                 .as_ref()
                 .map(|doc| at.min(doc.preview_project(self.style_trial.as_ref()).duration()))
                 .unwrap_or(at);
+            self.timeline.follow(before, self.playhead);
         }
         if self.last_poll.elapsed() >= Duration::from_millis(500) {
             self.last_poll = Instant::now();

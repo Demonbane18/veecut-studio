@@ -1,12 +1,15 @@
 //! Timeline gestures preview locally and emit editor operations only on release.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
-use eframe::egui::{self, Align2, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, emath};
 use veecut_engine::{ops::Op, project::*};
 
 use crate::notes::{Notes, State};
-use crate::theme::*;
+use crate::theme::{self, *};
 
 const GUTTER: f32 = 176.0;
 const RULER: f32 = 34.0;
@@ -15,10 +18,21 @@ const EDGE: f32 = 7.0;
 const FIT_PADDING: f32 = 32.0;
 const MAX_ZOOM: f32 = 100.0;
 const LOOK_LANE: f32 = 30.0;
+const ZOOM_STEP: f32 = 1.7;
+/// Zoom keys and buttons cover nine tenths of the way in this many seconds.
+const ZOOM_EASE: f32 = 0.12;
+/// A drag this close to a side edge scrolls the timeline, at most this many points a second.
+const EDGE_ZONE: f32 = 32.0;
+const EDGE_SPEED: f32 = 720.0;
+/// Where a playhead that had left the view reappears, as a share of its width.
+const REVEAL_AT: f32 = 0.1;
 
 pub(crate) struct Timeline {
     zoom: f32,
+    /// What the zoom keys and buttons asked for since the last frame.
     zoom_factor: f32,
+    zooming: Option<ZoomEase>,
+    panning: Option<Pan>,
     fitted: bool,
     clicked_item: bool,
     pub snapping: bool,
@@ -40,6 +54,8 @@ impl Default for Timeline {
         Self {
             zoom: 1.0,
             zoom_factor: 1.0,
+            zooming: None,
+            panning: None,
             fitted: true,
             clicked_item: false,
             snapping: true,
@@ -73,6 +89,20 @@ struct Gesture {
     row_offset: f32,
 }
 
+/// A zoom step or Fit on its way.
+struct ZoomEase {
+    /// None is Fit, which follows the window.
+    to: Option<f32>,
+    /// A time and how far from the left of the tracks it is drawn. It stays there.
+    hold: Option<(f64, f32)>,
+}
+
+struct Pan {
+    from: f32,
+    to: f32,
+    since: Instant,
+}
+
 /// Where the last frame drew the timeline: what a file dropped from outside lands on.
 #[derive(Clone, Copy)]
 struct Geometry {
@@ -83,32 +113,177 @@ struct Geometry {
     top: f32,
     origin: f32,
     pps: f32,
+    duration: f64,
 }
 
 impl Timeline {
     pub fn zoom_in(&mut self) {
-        self.zoom_factor *= 1.7;
+        self.zoom_factor *= ZOOM_STEP;
     }
 
     pub fn zoom_out(&mut self) {
-        self.zoom_factor /= 1.7;
+        self.zoom_factor /= ZOOM_STEP;
     }
 
     pub fn fit_zoom(&mut self) {
-        self.fitted = true;
         self.zoom_factor = 1.0;
+        if !self.fitted {
+            self.zooming = Some(ZoomEase {
+                to: None,
+                hold: None,
+            });
+        }
+    }
+
+    /// Whether `at` is, or is about to be, inside the visible width of the tracks.
+    fn shows(&self, at: f64) -> bool {
+        self.geometry.is_none_or(|g| {
+            let left = self.panning.as_ref().map_or(self.scroll_x, |pan| pan.to);
+            let x = time_to_x(at, -left, g.pps);
+            (0.0..=g.tracks.width()).contains(&x)
+        })
+    }
+
+    /// The scroll that puts `at` near the left, without empty space past the end of the edit.
+    fn scroll_for(&self, at: f64) -> f32 {
+        self.geometry.map_or(0.0, |g| {
+            let width = g.tracks.width();
+            let last = time_to_x(g.duration, 0.0, g.pps) + FIT_PADDING - width;
+            (time_to_x(at, 0.0, g.pps) - width * REVEAL_AT)
+                .min(last)
+                .max(0.0)
+        })
     }
 
     /// Leave the zoom alone. Pan only when a jump would land off screen.
     pub(crate) fn reveal(&mut self, at: f64) {
-        if !self.fitted
-            && let Some(g) = self.geometry
+        if !self.fitted && !self.shows(at) {
+            self.panning = Some(Pan {
+                from: self.scroll_x,
+                to: self.scroll_for(at),
+                since: Instant::now(),
+            });
+        }
+    }
+
+    /// Playback moved the playhead. When it runs out of the view the view turns the page; a
+    /// playhead someone scrolled away from stays where it is until the next Play or seek.
+    pub(crate) fn follow(&mut self, before: f64, now: f64) {
+        if !self.fitted && self.gesture.is_none() && self.shows(before) && !self.shows(now) {
+            self.panning = None;
+            self.scroll_x = self.scroll_for(now);
+        }
+    }
+
+    /// Settles zoom and scroll for this frame: Fit, then the wheel and pinch at the pointer, then
+    /// what keys and buttons asked for around the playhead, then a pan.
+    fn move_view(&mut self, ui: &egui::Ui, area: Rect, duration: f64, playhead: f64) {
+        let ctx = ui.ctx();
+        let view = (area.width() - GUTTER).max(1.0);
+        let fit = fit_zoom(area.width(), duration);
+        if self.fitted {
+            self.zoom = fit;
+            self.scroll_x = 0.0;
+        }
+        let by = std::mem::replace(&mut self.zoom_factor, 1.0);
+        if by != 1.0 {
+            let ease = self.zooming.take();
+            let from = ease.as_ref().and_then(|ease| ease.to).unwrap_or(self.zoom);
+            self.zooming = Some(ZoomEase {
+                to: Some((from * by).clamp(f32::MIN_POSITIVE, MAX_ZOOM)),
+                hold: ease.and_then(|ease| ease.hold),
+            });
+        }
+        let (pinch, scrolled, pointer) = ui.input(|i| {
+            (
+                i.zoom_delta(),
+                i.smooth_scroll_delta().x != 0.0,
+                i.pointer.hover_pos().filter(|pos| area.contains(*pos)),
+            )
+        });
+        if let Some(pos) = pointer
+            && pinch != 1.0
+            && self.gesture.is_none()
+            && !self.scrubbing
+            && ui.rect_contains_pointer(area)
         {
-            let x = time_to_x(at, g.origin, g.pps);
-            if !(g.tracks.left()..g.tracks.right()).contains(&x) {
-                self.scroll_x =
-                    (self.scroll_x + x - g.tracks.left() - g.tracks.width() * 0.2).max(0.0);
+            let x = (pos.x - area.left() - GUTTER).max(0.0);
+            let zoom = (self.zoom * pinch).clamp(f32::MIN_POSITIVE, MAX_ZOOM);
+            self.scroll_x = ((self.scroll_x + x) * zoom / self.zoom - x).max(0.0);
+            self.zoom = zoom;
+            self.fitted = false;
+            (self.zooming, self.panning) = (None, None);
+        } else if let Some(ease) = self.zooming.take() {
+            self.panning = None;
+            let pps = BASE_PPS * self.zoom;
+            let (at, x) = ease.hold.unwrap_or_else(|| {
+                let x = time_to_x(playhead, -self.scroll_x, pps);
+                if (0.0..=view).contains(&x) {
+                    (playhead, x)
+                } else {
+                    (x_to_time(view * 0.5, -self.scroll_x, pps), view * 0.5)
+                }
+            });
+            let to = ease.to.unwrap_or(fit);
+            let left = (to / self.zoom).ln();
+            let share = if theme::still(ctx) || left.abs() < 5e-4 {
+                1.0
+            } else {
+                let dt = ui.input(|i| i.stable_dt).min(1.0 / 30.0);
+                emath::exponential_smooth_factor(0.9, ZOOM_EASE, dt)
+            };
+            // Fit also moves the held time to where Fit draws it.
+            let x = ease.to.map_or(
+                emath::lerp(x..=time_to_x(at, 0.0, BASE_PPS * fit), share),
+                |_| x,
+            );
+            self.zoom = if share < 1.0 {
+                self.zoom * (left * share).exp()
+            } else {
+                to
+            };
+            self.scroll_x = (time_to_x(at, 0.0, BASE_PPS * self.zoom) - x).max(0.0);
+            self.fitted = share == 1.0 && ease.to.is_none();
+            if share < 1.0 {
+                self.zooming = Some(ZoomEase {
+                    hold: Some((at, x)),
+                    ..ease
+                });
+                ctx.request_repaint();
             }
+        }
+        if scrolled && pointer.is_some() {
+            self.panning = None;
+        }
+        if let Some(pan) = &self.panning {
+            let t = theme::glide(ctx, pan.since, theme::STANDARD);
+            self.scroll_x = emath::lerp(pan.from..=pan.to, t);
+            if t == 1.0 {
+                self.panning = None;
+            }
+        }
+    }
+
+    /// Scrolls while something is dragged near a side edge, faster further out.
+    fn edge_scroll(&mut self, ui: &egui::Ui) {
+        let dragging = self.scrubbing
+            || self.gesture.as_ref().is_some_and(|gesture| gesture.active)
+            || egui::DragAndDrop::has_any_payload(ui.ctx());
+        let (Some(tracks), true, false) = (self.tracks(), dragging, self.fitted) else {
+            return;
+        };
+        let (pointer, dt) = ui.input(|i| (i.pointer.interact_pos(), i.stable_dt));
+        let Some(pos) = pointer.filter(|pos| {
+            // A file card on its way to the timeline must be over it.
+            self.scrubbing || self.gesture.is_some() || tracks.contains(*pos)
+        }) else {
+            return;
+        };
+        let speed = edge_speed(pos.x, tracks.x_range());
+        if speed != 0.0 {
+            self.scroll_x = (self.scroll_x + speed * dt.min(1.0 / 30.0)).max(0.0);
+            self.panning = None;
+            ui.ctx().request_repaint();
         }
     }
 
@@ -197,7 +372,6 @@ impl Timeline {
         self.clicked_note = None;
         self.ask_selection = false;
         self.trim = None;
-        let old_zoom = self.zoom;
         let panel = ui.max_rect();
         ui.horizontal_wrapped(|ui| {
             ui.strong("Timeline");
@@ -266,39 +440,8 @@ impl Timeline {
         });
 
         let area = ui.available_rect_before_wrap();
-        let zooming = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
-        if zooming && ui.rect_contains_pointer(area) && self.gesture.is_none() && !self.scrubbing {
-            let wheel = ui.input(|i| {
-                i.events
-                    .iter()
-                    .filter_map(|event| match event {
-                        egui::Event::MouseWheel {
-                            delta, modifiers, ..
-                        } if modifiers.ctrl || modifiers.command => Some(delta.y),
-                        _ => None,
-                    })
-                    .sum::<f32>()
-            });
-            self.zoom_factor *= (wheel * 0.005).exp();
-        }
         let duration = project.duration();
-        if self.fitted {
-            self.zoom = fit_zoom(area.width(), duration);
-            self.scroll_x = 0.0;
-        }
-        // Stay fitted across resizes and text zooms until an explicit timeline zoom.
-        self.fitted &= self.zoom_factor == 1.0;
-        self.zoom = (self.zoom * std::mem::replace(&mut self.zoom_factor, 1.0))
-            .clamp(f32::MIN_POSITIVE, MAX_ZOOM);
-        if !self.fitted && self.zoom != old_zoom {
-            let anchor = ui
-                .input(|i| i.pointer.hover_pos())
-                .filter(|p| area.contains(*p))
-                .map_or((area.width() - GUTTER).max(0.0) * 0.5, |p| {
-                    (p.x - area.left() - GUTTER).max(0.0)
-                });
-            self.scroll_x = ((self.scroll_x + anchor) * self.zoom / old_zoom - anchor).max(0.0);
-        }
+        self.move_view(ui, area, duration, *playhead);
         let pps = BASE_PPS * self.zoom;
         let end = GUTTER + time_to_x(duration.max(*playhead), 0.0, pps);
         // Leave room to extend the last clip when zoomed in, but no scrollbar at Fit.
@@ -318,7 +461,7 @@ impl Timeline {
             .auto_shrink([false, false])
             .horizontal_scroll_offset(self.scroll_x)
             .scroll_source(egui::scroll_area::ScrollSource {
-                mouse_wheel: !zooming,
+                mouse_wheel: true,
                 ..egui::scroll_area::ScrollSource::SCROLL_BAR
             })
             .show_viewport(ui, |ui, viewport| {
@@ -342,6 +485,7 @@ impl Timeline {
                     top: canvas.top(),
                     origin,
                     pps,
+                    duration,
                 });
                 let painter = ui.painter().with_clip_rect(time_clip);
                 painter.rect_filled(canvas, 0.0, BG_PANEL);
@@ -517,7 +661,7 @@ impl Timeline {
                     if (down || released)
                         && let Some(pos) = pointer
                     {
-                        *playhead = x_to_time(pos.x, origin, pps);
+                        *playhead = x_to_time(pos.x, origin, pps).min(duration);
                     }
                     if !down {
                         self.scrubbing = false;
@@ -839,6 +983,7 @@ impl Timeline {
                 show_gutter(ui, canvas, gutter_left, project, &self.rows, &mut ops);
             });
         self.scroll_x = scroll.state.clamped_offset().x;
+        self.edge_scroll(ui);
         ops
     }
 }
@@ -983,6 +1128,12 @@ impl TrackRows {
 
 fn fit_zoom(width: f32, duration: f64) -> f32 {
     ((width - GUTTER - FIT_PADDING).max(1.0) / (duration.max(1.0) as f32 * BASE_PPS)).min(MAX_ZOOM)
+}
+
+/// Points a second to scroll for a drag at `x`, over the visible tracks `view`.
+fn edge_speed(x: f32, view: egui::Rangef) -> f32 {
+    let depth = |past: f32| (past / EDGE_ZONE).clamp(0.0, 1.0);
+    EDGE_SPEED * (depth(x - view.max + EDGE_ZONE) - depth(view.min + EDGE_ZONE - x))
 }
 
 fn time_to_x(time: f64, origin: f32, pps: f32) -> f32 {
@@ -1497,12 +1648,8 @@ fn paint_ruler(
     painter.rect_filled(ruler, 0.0, BG_HOVER);
     let desired = 90.0 / f64::from(pps);
     let fps = project.canvas.fps;
-    let frames = desired < 1.0;
-    let step = if frames {
-        ruler_step(desired * fps) / fps
-    } else {
-        ruler_step(desired)
-    };
+    let step = ruler_step(desired, fps);
+    let frames = step < 1.0;
     let first = (x_to_time(painter.clip_rect().left(), origin, pps) / step).floor() as u64;
     let last = (x_to_time(painter.clip_rect().right(), origin, pps) / step).ceil() as u64;
     for tick in first..=last {
@@ -1752,14 +1899,19 @@ fn track_toggle(
     response.clicked()
 }
 
-fn ruler_step(desired: f64) -> f64 {
-    let desired = desired.max(1.0);
-    let power = 10.0_f64.powf(desired.log10().floor());
-    [1.0, 2.0, 5.0, 10.0]
-        .into_iter()
-        .map(|step| step * power)
+/// The smallest step of at least `desired` seconds that lands on whole seconds and minutes: a
+/// number of frames that divides the frame rate, else a step a clock face has.
+fn ruler_step(desired: f64, fps: f64) -> f64 {
+    const SECONDS: [f64; 13] = [
+        1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0,
+    ];
+    let rate = fps.round().max(1.0) as u32;
+    (1..=rate / 2)
+        .filter(|frames| rate % frames == 0)
+        .map(|frames| f64::from(frames) / fps)
+        .chain(SECONDS)
         .find(|step| *step >= desired)
-        .unwrap_or(power * 10.0)
+        .unwrap_or_else(|| (desired / 3600.0).ceil() * 3600.0)
 }
 
 fn ruler_minutes(time: f64) -> String {
@@ -1845,6 +1997,8 @@ mod tests {
     #[test]
     fn fit_tracks_window_resizes_but_preserves_a_manual_zoom() {
         let ctx = egui::Context::default();
+        ctx.set_theme(egui::Theme::Dark);
+        theme::set_motion(&ctx, true);
         let mut project = Project::new("Resize", VideoKind::Podcast, Canvas::landscape());
         project.main_mut().items.push(Item::new(
             "clip",
@@ -1884,13 +2038,284 @@ mod tests {
         assert!((870.0..960.0).contains(&frame(&mut timeline, 960.0)));
     }
 
+    /// A timeline drawn frame by frame, without the rest of the editor.
+    struct Rig {
+        ctx: egui::Context,
+        project: Project,
+        timeline: Timeline,
+        playhead: f64,
+        selection: HashSet<String>,
+        time: f64,
+    }
+
+    impl Rig {
+        fn new(project: Project) -> Self {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut rig = Self {
+                ctx,
+                project,
+                timeline: Timeline::default(),
+                playhead: 0.0,
+                selection: HashSet::new(),
+                time: 0.0,
+            };
+            rig.frame(vec![]);
+            rig
+        }
+
+        /// One frame at 60 Hz.
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<Op> {
+            self.frame_after(1.0 / 60.0, events)
+        }
+
+        fn frame_after(&mut self, dt: f64, events: Vec<egui::Event>) -> Vec<Op> {
+            self.time += dt;
+            let mut ops = Vec::new();
+            let output = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 400.0))),
+                    time: Some(self.time),
+                    predicted_dt: dt as f32,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ops = self.timeline.show(
+                        ui,
+                        &self.project,
+                        &mut self.selection,
+                        &mut self.playhead,
+                        &HashMap::new(),
+                        &Notes::default(),
+                    );
+                },
+            );
+            output.drop_without_applying_deltas();
+            ops
+        }
+
+        /// The x of `at`, from the left of the visible tracks.
+        fn x(&self, at: f64) -> f32 {
+            self.timeline.x_at(at).unwrap() - self.timeline.tracks().unwrap().left()
+        }
+
+        fn width(&self) -> f32 {
+            self.timeline.tracks().unwrap().width()
+        }
+
+        /// Frames at 60 Hz until nothing moves.
+        fn settle(&mut self) {
+            for _ in 0..120 {
+                self.frame(vec![]);
+                if self.timeline.panning.is_some() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            assert!(self.timeline.zooming.is_none() && self.timeline.panning.is_none());
+        }
+    }
+
+    /// Two minutes in four main clips.
+    fn long_project() -> Project {
+        let mut project = Project::new("Long", VideoKind::Podcast, Canvas::landscape());
+        for n in 0..4 {
+            project.main_mut().items.push(Item::new(
+                format!("clip-{n}"),
+                f64::from(n) * 30.0,
+                30.0,
+                ItemBody::Clip(Clip::new("asset-1", f64::from(n) * 30.0)),
+            ));
+        }
+        project
+    }
+
+    #[test]
+    fn pinch_and_both_kinds_of_wheel_zoom_around_the_pointer() {
+        use egui::{Event, Modifiers, MouseWheelUnit, TouchPhase};
+        let wheel = |unit, y| Event::MouseWheel {
+            unit,
+            delta: Vec2::new(0.0, y),
+            phase: TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::COMMAND,
+        };
+        // One notch of a mouse that counts lines, the same distance in points, and a pinch.
+        for (event, want) in [
+            (wheel(MouseWheelUnit::Line, 1.0), 1.2214),
+            (wheel(MouseWheelUnit::Point, 40.0), 1.2214),
+            (Event::Zoom(1.5), 1.5),
+        ] {
+            let mut rig = Rig::new(long_project());
+            let pointer = Pos2::new(700.0, 200.0);
+            rig.frame(vec![Event::PointerMoved(pointer)]);
+            let g = rig.timeline.geometry.unwrap();
+            let at = x_to_time(pointer.x, g.origin, g.pps);
+            rig.frame(vec![event]);
+            for _ in 0..30 {
+                rig.frame(vec![]);
+            }
+            let zoomed = rig.timeline.geometry.unwrap().pps / g.pps;
+            assert!((zoomed - want).abs() < 0.01, "{zoomed} is not {want}");
+            let moved = rig.timeline.x_at(at).unwrap() - pointer.x;
+            assert!(
+                moved.abs() < 1.0,
+                "the time under the pointer moved {moved}"
+            );
+        }
+    }
+
+    #[test]
+    fn zoom_keys_ease_around_the_playhead_the_same_at_every_frame_rate() {
+        // The zoom and the playhead's place 0.1 s after the second of two presses.
+        let run = |hz: f64| {
+            let mut rig = Rig::new(long_project());
+            rig.playhead = 40.0;
+            rig.frame(vec![]);
+            let (x, zoom) = (rig.x(40.0), rig.timeline.zoom);
+            rig.timeline.zoom_in();
+            rig.timeline.zoom_in();
+            for _ in 0..(hz * 0.1).round() as usize {
+                rig.frame_after(1.0 / hz, vec![]);
+                assert!((rig.x(40.0) - x).abs() < 0.5, "the playhead moved");
+            }
+            let part = rig.timeline.zoom / zoom;
+            assert!(part > 1.5 && part < 2.8, "{part}");
+            rig.settle();
+            let whole = rig.timeline.zoom / zoom;
+            assert!((whole - ZOOM_STEP * ZOOM_STEP).abs() < 1e-3, "{whole}");
+            assert!((rig.x(40.0) - x).abs() < 0.5);
+            // Fit eases back and then follows the window again.
+            rig.timeline.fit_zoom();
+            rig.frame(vec![]);
+            assert!(!rig.timeline.fitted);
+            rig.settle();
+            assert!(rig.timeline.fitted && (rig.timeline.zoom - zoom).abs() < 1e-6);
+            part
+        };
+        let (slow, middle, fast) = (run(30.0), run(60.0), run(120.0));
+        assert!((slow - fast).abs() < 1e-3, "{slow} {middle} {fast}");
+        assert!((middle - fast).abs() < 1e-3, "{slow} {middle} {fast}");
+    }
+
+    #[test]
+    fn a_zoom_with_the_playhead_out_of_view_holds_the_middle() {
+        let mut rig = Rig::new(long_project());
+        theme::set_motion(&rig.ctx, true);
+        rig.timeline.zoom_in();
+        rig.timeline.zoom_in();
+        rig.frame(vec![]);
+        rig.timeline.scroll_x = 1500.0;
+        rig.frame(vec![]);
+        assert!(rig.x(0.0) < 0.0);
+        let g = rig.timeline.geometry.unwrap();
+        let middle = x_to_time(g.tracks.center().x, g.origin, g.pps);
+        rig.timeline.zoom_out();
+        rig.frame(vec![]);
+        assert!((rig.x(middle) - rig.width() * 0.5).abs() < 1.0);
+        assert!(rig.timeline.zooming.is_none(), "with less motion it jumps");
+    }
+
+    #[test]
+    fn the_view_follows_seeks_and_playback_until_someone_scrolls_away() {
+        let mut rig = Rig::new(long_project());
+        for _ in 0..3 {
+            rig.timeline.zoom_in();
+        }
+        rig.settle();
+        // A seek out of the view pans; one inside it does not.
+        rig.timeline.reveal(90.0);
+        rig.settle();
+        assert!((rig.x(90.0) - rig.width() * REVEAL_AT).abs() < 1.0);
+        let scroll = rig.timeline.scroll_x;
+        rig.timeline.reveal(91.0);
+        rig.settle();
+        assert_eq!(rig.timeline.scroll_x, scroll);
+        // The end shows at the right, with no empty timeline behind it.
+        rig.timeline.reveal(120.0);
+        rig.settle();
+        assert!((rig.width() - rig.x(120.0) - FIT_PADDING).abs() < 1.0);
+        // Playback turns the page as the playhead leaves the view.
+        rig.timeline.reveal(30.0);
+        rig.settle();
+        let g = rig.timeline.geometry.unwrap();
+        let edge = x_to_time(g.tracks.right(), g.origin, g.pps);
+        rig.timeline.follow(edge - 0.01, edge + 0.01);
+        rig.frame(vec![]);
+        assert!((rig.x(edge) - rig.width() * REVEAL_AT).abs() < 2.0);
+        // Scrolled away from, it leaves the view alone.
+        rig.timeline.scroll_x = 0.0;
+        rig.frame(vec![]);
+        rig.timeline.follow(edge, edge + 0.02);
+        assert_eq!(rig.timeline.scroll_x, 0.0);
+    }
+
+    #[test]
+    fn a_drag_at_the_edge_scrolls_as_far_at_every_frame_rate() {
+        assert_eq!(edge_speed(500.0, egui::Rangef::new(100.0, 900.0)), 0.0);
+        assert_eq!(
+            edge_speed(884.0, egui::Rangef::new(100.0, 900.0)),
+            EDGE_SPEED * 0.5
+        );
+        assert_eq!(
+            edge_speed(990.0, egui::Rangef::new(100.0, 900.0)),
+            EDGE_SPEED
+        );
+        assert_eq!(
+            edge_speed(20.0, egui::Rangef::new(100.0, 900.0)),
+            -EDGE_SPEED
+        );
+        let run = |hz: f64| {
+            let mut rig = Rig::new(long_project());
+            rig.timeline.zoom_in();
+            rig.timeline.zoom_in();
+            rig.settle();
+            let tracks = rig.timeline.tracks().unwrap();
+            let ruler = Pos2::new(tracks.right() + 5.0, tracks.top() - 8.0);
+            let press = |pos| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let start = Pos2::new(tracks.center().x, ruler.y);
+            rig.frame(vec![egui::Event::PointerMoved(start), press(start)]);
+            let before = rig.timeline.scroll_x;
+            rig.frame_after(1.0 / hz, vec![egui::Event::PointerMoved(ruler)]);
+            for _ in 1..(hz * 0.5) as usize {
+                rig.frame_after(1.0 / hz, vec![]);
+            }
+            assert!(rig.timeline.scrubbing());
+            // The playhead stays under the pointer.
+            assert!((rig.timeline.x_at(rig.playhead).unwrap() - ruler.x).abs() < 1.0);
+            rig.timeline.scroll_x - before
+        };
+        let (slow, fast) = (run(30.0), run(120.0));
+        assert!((slow - EDGE_SPEED * 0.5).abs() < 30.0, "{slow}");
+        assert!((slow - fast).abs() < 30.0, "{slow} {fast}");
+    }
+
     #[test]
     fn ruler_stays_on_whole_seconds_until_it_can_use_frames() {
         assert_eq!(ruler_minutes(126.0), "2:06");
         assert_eq!(fine_clock(61.5), "1:01.50");
         assert_eq!(fine_clock(10.0 / 30.0), "0:00.33");
-        assert_eq!(ruler_step(2.2), 5.0);
-        assert_eq!(ruler_step(0.4), 1.0);
+        for (desired, step) in [
+            (0.6, 1.0),
+            (2.2, 5.0),
+            (12.0, 15.0),
+            (61.0, 120.0),
+            (4e3, 7200.0),
+        ] {
+            assert_eq!(ruler_step(desired, 30.0), step);
+        }
+        // Below a second the marks still meet every whole second.
+        for fps in [24.0, 25.0, 30.0, 60.0] {
+            for desired in [0.01, 0.1, 0.3] {
+                let marks = 1.0 / ruler_step(desired, fps);
+                assert!((marks - marks.round()).abs() < 1e-9, "{desired} at {fps}");
+            }
+        }
     }
 
     #[test]

@@ -1348,6 +1348,11 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   the file name is in the tooltip, and `*emphasis*` marks are stripped from labels. The preview
   clock is `m:ss.hh`; leaving it without typing does not move the playhead. Narrow previews
   put the clock on its own line. Fit follows the window and text size until a manual zoom.
+  Pinch and Cmd/Ctrl+wheel (egui's `zoom_delta`, so lines and pixels count alike) zoom around the
+  pointer; the zoom keys, buttons and Fit ease around the playhead, or the middle of the view
+  when it is out of sight. A seek that lands out of view pans there, playback turns the page
+  until someone scrolls away, and a drag within 32 points of a side edge scrolls. Ruler marks
+  always meet whole seconds: a frame step divides the frame rate.
   Expand preview (F) hides the panels and timeline and raises the paused preview limit to
   1280 pixels. Paused frames use physical display pixels up to that limit (640 in the editor);
   playback and speech auditions keep the logical size. While the playhead moves (`move_preview`:

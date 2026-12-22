@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use eframe::egui::{self, Color32, FontId, Stroke, TextStyle};
 
 pub const BG_APP: Color32 = Color32::from_rgb(0x0E, 0x0F, 0x11);
@@ -26,6 +28,10 @@ pub const TRACK_LOOK: Color32 = Color32::from_rgb(0x3B, 0x45, 0x62);
 pub const IMAGE_TINT: Color32 = Color32::WHITE;
 pub const IMAGE_BADGE: Color32 = Color32::from_black_alpha(170);
 
+/// How long the editor's own moves take, in seconds, all with `ease`: edits a person makes and
+/// jumps of the view.
+pub const STANDARD: f32 = 0.16;
+
 pub const PANEL_MARGIN: i8 = 12;
 pub const CARD_RADIUS: u8 = 8;
 
@@ -41,9 +47,49 @@ pub fn primary(text: impl Into<String>) -> egui::Button<'static> {
     egui::Button::new(egui::RichText::new(text).color(ACCENT_INK)).fill(ACCENT)
 }
 
+/// With `reduced`, every move jumps to where it ends. `animation_time` is the one switch, so
+/// egui's own fades and folds follow it too.
+pub fn set_motion(ctx: &egui::Context, reduced: bool) {
+    use egui::style::ScrollAnimation;
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        (style.animation_time, style.scroll_animation) = if reduced {
+            (0.0, ScrollAnimation::none())
+        } else {
+            (STANDARD, ScrollAnimation::default())
+        };
+    });
+}
+
+pub fn still(ctx: &egui::Context) -> bool {
+    ctx.global_style().animation_time == 0.0
+}
+
+/// How far a move of `seconds` is after `elapsed` of them, 0 to 1: a fast start and a soft end.
+pub fn ease(elapsed: f32, seconds: f32) -> f32 {
+    if elapsed >= seconds {
+        1.0
+    } else {
+        egui::emath::easing::cubic_out(elapsed / seconds)
+    }
+}
+
+/// [`ease`] for a move that began at `since`. Asks for the next frame until it ends.
+pub fn glide(ctx: &egui::Context, since: Instant, seconds: f32) -> f32 {
+    let t = if still(ctx) {
+        1.0
+    } else {
+        ease(since.elapsed().as_secs_f32(), seconds)
+    };
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    t
+}
+
 pub fn apply(ctx: &egui::Context) {
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
     ctx.set_theme(egui::Theme::Dark);
+    set_motion(ctx, false);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
         for (key, font) in [
             (title(), FontId::proportional(18.0)),

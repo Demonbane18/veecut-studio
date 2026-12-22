@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use veecut_engine::config::Config;
@@ -95,6 +95,29 @@ struct GenerateQuoteArgs {
     project: ProjectArg,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct OpsCallArgs {
+    /// Operations to apply together, all or none, for example
+    /// [{"op":"cut_range","from":2.0,"to":3.5}]. Each one's fields go beside `op`.
+    #[schemars(schema_with = "ops_input")]
+    ops: Value,
+    #[serde(flatten)]
+    project: ProjectArg,
+}
+
+/// OpenCode checks arguments against this and refuses what it does not declare, and other clients
+/// read only simple schemas. The engine checks each operation's own fields and names a wrong one.
+fn ops_input(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": { "op": { "type": "string" } },
+            "required": ["op"]
+        }
+    })
+}
+
 fn default_generation_wait() -> u64 {
     120
 }
@@ -153,8 +176,8 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "ops",
-                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. `ops` is one op, an array or JSON lines. Times are timeline seconds. `schema` lists the operations and their fields.",
-                schema: input_schema::<OpsArgs>(),
+                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. Times are timeline seconds. `schema` lists the operations and their fields.",
+                schema: input_schema::<OpsCallArgs>(),
             },
             Tool {
                 name: "add",
@@ -402,8 +425,10 @@ fn validate_args(name: &str, args: &Value) -> Result<()> {
     if let Some(required) = tool.schema["required"].as_array() {
         for key in required.iter().filter_map(Value::as_str) {
             if !object.is_some_and(|object| object.contains_key(key)) {
+                let help = tool.schema["properties"][key]["description"].as_str();
                 bail!(
-                    "missing argument {key:?} for {name}; call tools/list for its schema, for example transcript_search takes {{\"phrase\":\"hello there\",\"project\":\"my-edit\"}}"
+                    "missing argument {key:?} for {name}. {}",
+                    help.unwrap_or("Call tools/list for its schema")
                 );
             }
         }
@@ -582,21 +607,15 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             ctx.edit(args, &mut progress)
         }),
         "cutout" => project_call(ws, args, |ctx, args| ctx.cutout(args, &mut progress)),
-        "ops" => {
-            let mut args = args.clone();
-            if let Some(ops) = args.get_mut("ops") {
-                if !ops.is_string() {
-                    *ops = Value::String(ops.to_string());
-                }
-            }
-            // JSON only: never a file or standard input, which carries this protocol.
-            project_call(ws, &args, |ctx, args: OpsArgs| {
-                let ops = args.ops.context(
-                    "give the ops as JSON, for example {\"ops\":{\"op\":\"cut_range\",\"from\":2.0,\"to\":3.5}}; call schema for every op",
-                )?;
-                ctx.apply_ops(&ops, &args.project)
-            })
-        }
+        // JSON only: never a file or standard input, which carries this protocol. One op outside an
+        // array, or any of them as a JSON string, works as well.
+        "ops" => project_call(ws, args, |ctx, args: OpsCallArgs| {
+            let ops = match args.ops {
+                Value::String(text) => text,
+                ops => ops.to_string(),
+            };
+            ctx.apply_ops(&ops, &args.project)
+        }),
         "schema" => {
             let mut out = schema(parse(args)?)?;
             // The text is the whole answer. Clients that show structured content as well would
@@ -1459,6 +1478,50 @@ mod tests {
         assert_eq!(op["properties"]["op"]["const"], "trim");
         assert!(one.get("structuredContent").is_none(), "{one}");
         assert_eq!(reply(json!({"op": "nope"}))["isError"], true);
+    }
+
+    #[test]
+    fn ops_declares_a_required_array_and_also_takes_one_op_or_text() {
+        let tool = tools().iter().find(|tool| tool.name == "ops").unwrap();
+        assert_eq!(tool.schema["required"], json!(["ops"]));
+        let mut declared = tool.schema["properties"]["ops"].clone();
+        declared.as_object_mut().unwrap().remove("description");
+        // The plain form every client's own check accepts: no reference and no choice of types.
+        assert_eq!(
+            declared,
+            json!({"type": "array", "items": {
+                "type": "object", "properties": {"op": {"type": "string"}}, "required": ["op"]
+            }})
+        );
+        let (_temp, ctx, dir) = crate::commands::tests::speech_project();
+        let workspace = Some(ctx.ws.root.clone());
+        let marker = |note: &str| json!({"op": "add_marker", "at": 1.0, "note": note});
+        for ops in [
+            json!([marker("array 1"), marker("array 2")]),
+            marker("object"),
+            json!(marker("text").to_string()),
+            json!(format!("{}\n{}", marker("line 1"), marker("line 2"))),
+        ] {
+            let result = handle(
+                &workspace,
+                "tools/call",
+                &json!({"name": "ops", "arguments": {"project": "my-edit", "ops": ops}}),
+            )
+            .unwrap();
+            assert_eq!(result["isError"], false, "{result}");
+        }
+        let project = ctx.ws.load_project(&dir).unwrap().project;
+        let notes: Vec<_> = project.markers.iter().map(|m| m.note.as_str()).collect();
+        assert_eq!(
+            notes,
+            ["array 1", "array 2", "object", "text", "line 1", "line 2"]
+        );
+        let missing = call(&workspace, "ops", &json!({"project": "my-edit"}));
+        let missing = missing.err().unwrap().to_string();
+        assert!(
+            missing.contains("\"ops\"") && missing.contains("cut_range"),
+            "{missing}"
+        );
     }
 
     #[test]

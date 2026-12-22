@@ -234,17 +234,15 @@ pub struct CutPhraseArgs {
     pub project: ProjectArg,
 }
 
-#[derive(Args, Deserialize, JsonSchema, Default)]
-#[serde(default)]
+// Command line only: MCP takes the ops as JSON (`mcp::OpsCallArgs`), never from a file.
+#[derive(Args, Default)]
 pub struct OpsArgs {
-    /// One op, a JSON array of ops, or JSON lines. On the command line `-` reads standard input.
+    /// One op, a JSON array of ops, or JSON lines. `-` reads standard input.
     pub ops: Option<String>,
-    /// Read the ops from a file. Not offered over MCP: tools send the ops as JSON.
+    /// Read the ops from a file.
     #[arg(long)]
-    #[serde(skip)]
     pub file: Option<PathBuf>,
     #[command(flatten)]
-    #[serde(flatten)]
     pub project: ProjectArg,
 }
 

@@ -1853,7 +1853,9 @@ owning workspace, even from outside a workspace. An explicit `--workspace DIR` i
 authoritative; MCP stays rooted in its server workspace. Both reject project paths outside
 the selected workspace, including symlink escapes. Rooted MCP also confines what it writes
 (`frame`/`frames`/`render` `out`) and text files it reads (`edit` `copy`) to the workspace; MCP
-`ops` takes JSON only. Every output path of `frame`, `frames` and `render` passes
+`ops` takes JSON only. It is declared as a required array of objects with a string `op`, a form every
+client's argument check accepts (OpenCode refuses what a tool does not declare); one object or a
+JSON string works too. Every output path of `frame`, `frames` and `render` passes
 `Workspace::check_output`, so no command replaces a project file, the style, an agent file or a
 source recording; frames also stay out of `outbox/`, and `render` refuses a file name that does
 not end in `.mp4`, `.mov` or `.mkv` before it renders. Times must be finite and inside the

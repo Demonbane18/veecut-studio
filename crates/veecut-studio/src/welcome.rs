@@ -111,8 +111,30 @@ impl<T: Send + 'static> Job<T> {
         self.cancel.stop();
     }
 
-    fn cancelling(&self) -> bool {
+    pub(super) fn cancelling(&self) -> bool {
         self.cancel.is_stopped()
+    }
+
+    /// How far the work is, from its own words, with Cancel.
+    pub(super) fn show(&self, ui: &mut egui::Ui, doing: &str) {
+        let cancelling = self.cancelling();
+        ui.label(format!(
+            "{}, {} so far",
+            if cancelling { "Cancelling" } else { doing },
+            short_duration(self.started.elapsed().as_secs_f64())
+        ));
+        let latest = self.lines.back().map_or("Starting", String::as_str);
+        ui.add(
+            egui::ProgressBar::new(self.fraction)
+                .show_percentage()
+                .text(latest),
+        );
+        if ui
+            .add_enabled(!cancelling, egui::Button::new("Cancel"))
+            .clicked()
+        {
+            self.cancel();
+        }
     }
 
     /// Collects new progress lines and, once the work has ended, its result.
@@ -141,7 +163,7 @@ impl<T: Send + 'static> Job<T> {
     }
 
     /// [`Job::poll`], then hands over the result once there is one. Drop the job after.
-    fn finished(&mut self) -> Option<Result<T, String>> {
+    pub(super) fn finished(&mut self) -> Option<Result<T, String>> {
         self.poll();
         self.result.take()
     }
@@ -167,9 +189,9 @@ pub(super) struct Readiness {
     /// Missing programs, each as the engine's fix.
     tools: Vec<String>,
     /// Why speech to text cannot run, when it cannot.
-    speech: Option<String>,
+    pub(super) speech: Option<String>,
     /// Said before starting when the first transcription downloads a speech model.
-    download: Option<String>,
+    pub(super) download: Option<String>,
 }
 
 /// How `transcribe::status()` marks the provider used when config.toml names none.
@@ -225,7 +247,7 @@ impl Readiness {
                     .and_then(|(_, rest)| rest.split_once(')'))
                     .map_or(String::new(), |(size, _)| format!(" (about {size})"));
                 ready.download = Some(format!(
-                    "The first auto-edit downloads a speech model{size}, so it takes longer."
+                    "The first time, VeeCut downloads a speech model{size}, so it takes longer."
                 ));
             }
         }

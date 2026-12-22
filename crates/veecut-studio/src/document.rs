@@ -531,8 +531,8 @@ mod tests {
             locked: None,
             dirty: None,
             revision: 0,
-            undo: vec![],
-            redo: vec![],
+            undo: Vec::new(),
+            redo: Vec::new(),
         };
         let audition = |doc: &Document, name: &str| {
             StyleTrial::new(

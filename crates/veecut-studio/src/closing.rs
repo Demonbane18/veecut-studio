@@ -17,6 +17,7 @@ pub(super) enum Closing {
 pub(super) enum Work {
     Export,
     AutoEdit,
+    Listening,
     Agent,
 }
 
@@ -30,6 +31,10 @@ impl Work {
             Self::AutoEdit => [
                 "An Auto-edit is still running",
                 "If you quit now it stops and you start it again next time.",
+            ],
+            Self::Listening => [
+                "VeeCut is still listening for captions",
+                "If you quit now it stops and you add the captions again next time.",
             ],
             Self::Agent => [
                 "An agent is still working",
@@ -107,6 +112,8 @@ impl Studio {
             Some(Work::Export)
         } else if self.auto.is_some() {
             Some(Work::AutoEdit)
+        } else if self.listening.is_some() {
+            Some(Work::Listening)
         } else if self.services.agent_busy {
             Some(Work::Agent)
         } else {
@@ -374,6 +381,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
     fn quitting_from_the_menu_still_saves_the_last_edit() {
         let mut rig = Rig::new();
         rig.frame(vec![]);
@@ -384,6 +392,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
     fn a_failed_last_save_leaves_the_edit_beside_the_project() {
         let mut rig = Rig::new();
         rig.frame(vec![]);
@@ -396,6 +405,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
     fn closing_asks_before_it_throws_running_work_away() {
         let mut rig = Rig::new();
         rig.studio.export.running = true;
@@ -420,6 +430,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
     fn an_export_whose_worker_dies_ends_with_an_error() {
         let mut rig = Rig::new();
         let ((tx, rx), (_, check)) = (mpsc::channel(), mpsc::channel());

@@ -3,6 +3,7 @@ use super::*;
 use crate::timeline::fine_clock;
 use veecut_engine::{
     captions::{self, PageChange, PageRow},
+    recipes,
     transcript::Transcript,
 };
 
@@ -12,7 +13,7 @@ pub(super) struct Review {
 }
 
 struct Proposal {
-    transcript: Transcript,
+    transcripts: Vec<Transcript>,
     pages: Vec<Item>,
     rows: Vec<Row>,
     changes: usize,
@@ -38,17 +39,16 @@ impl Row {
 
 impl Proposal {
     fn new(project: &Project, dir: &Path) -> Result<Self> {
-        let path = dir.join("transcript.json");
         anyhow::ensure!(
-            path.try_exists()?,
-            "This edit has no transcript. Use Auto-edit on a spoken recording to create one."
+            !Transcript::paths(dir)?.is_empty(),
+            "This edit has no transcript. Delete its captions and use Add captions to make one."
         );
-        let transcript = Transcript::load(&path).context("Could not read the main transcript")?;
+        let transcripts = recipes::heard(dir, project).context("Could not read the transcript")?;
         anyhow::ensure!(
-            project.asset(&transcript.asset).is_some(),
+            !transcripts.is_empty(),
             "The transcript belongs to a different recording."
         );
-        let pages = captions::build(project, &transcript);
+        let pages = captions::build_all(project, &transcripts);
         anyhow::ensure!(
             !pages.is_empty(),
             "No transcribed words play in this edit. Your captions are unchanged."
@@ -66,7 +66,7 @@ impl Proposal {
             .filter(|r| matches!(r.page.change, PageChange::Words(_)))
             .count();
         Ok(Self {
-            transcript,
+            transcripts,
             pages,
             rows,
             changes,
@@ -90,7 +90,7 @@ impl Proposal {
             "The edit changed. Review the captions again."
         );
         anyhow::ensure!(
-            Transcript::load(&doc.dir().join("transcript.json"))? == self.transcript,
+            recipes::heard(doc.dir(), &doc.project)? == self.transcripts,
             "The transcript changed. Review the captions again."
         );
         if self.kept == self.changes {

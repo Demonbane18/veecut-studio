@@ -305,7 +305,8 @@ pub struct FramesArgs {
 #[derive(Args, Deserialize, JsonSchema, Default)]
 #[serde(default)]
 pub struct CaptionsArgs {
-    /// Rebuild captions from the transcript.
+    /// Rebuild captions from the words in the edit. Listens to it first when it has no
+    /// transcript yet, which can take minutes.
     #[arg(long)]
     pub rebuild: bool,
     /// With --rebuild: pages whose start and end match a rebuilt page keep their current
@@ -1989,6 +1990,14 @@ impl Ctx {
             bail!("--keep-matching only works with --rebuild");
         }
         let dir = self.ws.resolve_project(args.project.project.as_deref())?;
+        if args.rebuild && Transcript::paths(&dir)?.is_empty() {
+            // An edit made by hand has no words yet. Listening can take minutes, so it is done
+            // before the project is locked.
+            let (_, project) = self.writable_project(&args.project)?;
+            recipes::listen(&self.ws, &dir, &project, &Default::default(), &mut |line| {
+                eprintln!("{line}")
+            })?;
+        }
         self.ws.edit_project(&dir, |p| {
             let before = p.captions.mode;
             if let Some(m) = &args.mode {
@@ -2008,15 +2017,17 @@ impl Ctx {
             if args.rebuild
                 || (!has_pages && before == CaptionMode::Off && p.captions.mode != CaptionMode::Off)
             {
-                let t = Transcript::load(&dir.join("transcript.json"))
-                    .context("no transcript to build captions from")?;
-                if p.asset(&t.asset).is_none() {
+                let transcripts = recipes::heard(&dir, p)?;
+                if transcripts.is_empty() {
+                    let t = Transcript::load(&dir.join("transcript.json")).context(
+                        "no transcript to build captions from; with --rebuild, VeeCut listens to the edit and makes one",
+                    )?;
                     bail!(
                         "transcript.json belongs to asset {:?}, which this project does not use; the captions are unchanged",
                         t.asset
                     );
                 }
-                let mut pages = captions::build(p, &t);
+                let mut pages = captions::build_all(p, &transcripts);
                 let current = captions::current(p);
                 if pages.is_empty() && !current.is_empty() {
                     bail!("no transcribed words play in this edit; the captions are unchanged");

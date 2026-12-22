@@ -6,9 +6,11 @@
 
 mod beat;
 mod documentary;
+mod listen;
 mod receipt;
 pub mod sample;
 mod speech;
+pub use listen::{heard, listen};
 pub use receipt::save_edit_receipt;
 
 use std::path::{Path, PathBuf};
@@ -266,11 +268,15 @@ pub(crate) struct Job<'a> {
 impl Job<'_> {
     /// Fails with [`CANCELLED`] once the edit was cancelled.
     fn gate(&self) -> Result<()> {
-        if self.cancel.is_stopped() {
-            bail!(CANCELLED);
-        }
-        Ok(())
+        gate(&self.cancel)
     }
+}
+
+fn gate(cancel: &generate::Stop) -> Result<()> {
+    if cancel.is_stopped() {
+        bail!(CANCELLED);
+    }
+    Ok(())
 }
 
 impl Job<'_> {
@@ -398,10 +404,10 @@ impl Job<'_> {
     }
 
     fn language(&self) -> Option<String> {
-        self.req.language.clone().or_else(|| {
-            let l = self.style.language.trim();
-            (!l.is_empty() && l != "auto").then(|| l.to_string())
-        })
+        self.req
+            .language
+            .clone()
+            .or_else(|| style_language(&self.style))
     }
 
     /// The transcript of an asset, cached in the project folder.
@@ -433,17 +439,7 @@ impl Job<'_> {
             }
             opts
         } else {
-            let config = Config::load()?;
-            TranscribeOptions {
-                provider: match config.transcribe.provider.as_str() {
-                    "groq" => Some(Provider::Groq),
-                    "local" => Some(Provider::Local),
-                    _ => None,
-                },
-                language: self.language(),
-                model: Some(config.transcribe.local_model).filter(|m| !m.is_empty()),
-                ..Default::default()
-            }
+            transcribe_options(self.language())?
         };
         Ok(opts)
     }
@@ -456,25 +452,7 @@ impl Job<'_> {
         opts: &TranscribeOptions,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Transcript> {
-        if let Ok(t) = Transcript::load(path)
-            && t.asset == asset_id
-        {
-            return Ok(t);
-        }
-        // The sample recording carries its own words: no transcriber, speech model or network.
-        if let Some(words) = sample::transcript(file, asset_id) {
-            words.save(path)?;
-            return Ok(words);
-        }
-        progress(&format!(
-            "Transcribing {}",
-            file.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        self.gate()?;
-        let transcript = transcribe::transcribe(file, asset_id, opts, progress)?;
-        self.gate()?;
-        transcript.save(path)?;
-        Ok(transcript)
+        words_of(file, asset_id, path, opts, &self.cancel, progress)
     }
 
     /// Saves, renders a draft when asked, checks it, and records the result.
@@ -663,6 +641,57 @@ fn face_between(track: &[FaceSample], a: f64, b: f64) -> Option<Point> {
         .map(|(_, s)| s)
         .collect();
     analyze::focus(&picked)
+}
+
+/// The language `my-style.toml` names, or None to detect it.
+fn style_language(style: &Style) -> Option<String> {
+    let language = style.language.trim();
+    (!language.is_empty() && language != "auto").then(|| language.to_string())
+}
+
+/// How config.toml says to transcribe.
+fn transcribe_options(language: Option<String>) -> Result<TranscribeOptions> {
+    let config = Config::load()?;
+    Ok(TranscribeOptions {
+        provider: match config.transcribe.provider.as_str() {
+            "groq" => Some(Provider::Groq),
+            "local" => Some(Provider::Local),
+            _ => None,
+        },
+        language,
+        model: Some(config.transcribe.local_model).filter(|m| !m.is_empty()),
+        ..Default::default()
+    })
+}
+
+/// The transcript of `file`, read from `path` when it is already there, else made and saved there.
+fn words_of(
+    file: &Path,
+    asset_id: &str,
+    path: &Path,
+    opts: &TranscribeOptions,
+    cancel: &generate::Stop,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Transcript> {
+    if let Ok(t) = Transcript::load(path)
+        && t.asset == asset_id
+    {
+        return Ok(t);
+    }
+    // The sample recording carries its own words: no transcriber, speech model or network.
+    if let Some(words) = sample::transcript(file, asset_id) {
+        words.save(path)?;
+        return Ok(words);
+    }
+    progress(&format!(
+        "Transcribing {}",
+        file.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    gate(cancel)?;
+    let transcript = transcribe::transcribe(file, asset_id, opts, progress)?;
+    gate(cancel)?;
+    transcript.save(path)?;
+    Ok(transcript)
 }
 
 /// The first asset transcribed in a project owns `transcript.json` (what `veecut transcript` and

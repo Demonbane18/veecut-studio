@@ -57,6 +57,8 @@ mod footage_panel;
 mod guide;
 #[path = "library.rs"]
 mod library;
+#[path = "listening.rs"]
+mod listening;
 #[path = "note_flow.rs"]
 mod note_flow;
 #[path = "preview.rs"]
@@ -222,6 +224,10 @@ pub(crate) struct Studio {
     probe: Option<(PathBuf, Job<Recording>)>,
     sample: Option<Job<PathBuf>>,
     auto: Option<Job<EditReport>>,
+    /// Add captions, while VeeCut listens to an edit.
+    listening: Option<listening::Listening>,
+    /// Why Add captions did not work the last time, for the open project.
+    listening_error: Option<String>,
     /// The last auto-edit failure, shown under its button until the next try.
     auto_error: Option<String>,
     /// The project name follows the chosen file until the person types one.
@@ -356,6 +362,8 @@ impl Studio {
             probe: None,
             sample: None,
             auto: None,
+            listening: None,
+            listening_error: None,
             auto_error: None,
             name_auto: true,
             new_style_kinds: Vec::new(),
@@ -613,6 +621,7 @@ impl Studio {
             self.notice(document::locked_message(field));
         }
         self.unsaved = closing::Unsaved::find(&path, &project);
+        self.listening_error = None;
         self.document = Some(Document {
             project,
             modified: mtime(&path),
@@ -1028,6 +1037,7 @@ impl Studio {
         }
         self.autosave();
         self.poll_welcome();
+        self.poll_listening();
         self.poll_export();
         // The guide's last step stays done when Export starts over.
         if let Some(Ok(path)) = &self.export.result

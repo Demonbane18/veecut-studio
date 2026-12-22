@@ -3,7 +3,7 @@
 mod groq;
 mod local;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use schemars::JsonSchema;
@@ -21,6 +21,18 @@ pub enum Provider {
     /// whisper.cpp on this computer; the model downloads to `~/.veecut/models` on first use.
     Local,
 }
+
+/// The error when a recording has sound but nobody speaks in it.
+#[derive(Debug)]
+pub struct NoSpeech(PathBuf);
+
+impl std::fmt::Display for NoSpeech {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no speech was found in {}", self.0.display())
+    }
+}
+
+impl std::error::Error for NoSpeech {}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TranscribeOptions {
@@ -81,7 +93,7 @@ pub fn transcribe(
     transcript.asset = asset_id.to_string();
     transcript.duration = transcript.duration.max(info.duration);
     if transcript.words.is_empty() {
-        bail!("no speech was found in {}", media.display());
+        return Err(NoSpeech(media.to_owned()).into());
     }
     Ok(transcript)
 }

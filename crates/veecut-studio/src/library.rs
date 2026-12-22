@@ -188,8 +188,10 @@ impl Studio {
                             }
                         }
                         Tab::Captions => {
-                            if self.document.is_some() {
+                            if self.has_captions() {
                                 self.caption_word_bar(ui);
+                            } else {
+                                self.add_captions_ui(ui);
                             }
                             if let Some(doc) = &self.document {
                                 let changes = inspector::captions(ui, &doc.project, doc.dir());
@@ -514,8 +516,6 @@ impl Studio {
         }) = here
         {
             ui.weak(format!("At the playhead: {}", caption_phrase(caption)));
-        } else if prev.is_none() && next.is_none() {
-            ui.weak("No captions in this video.");
         } else {
             ui.weak("No caption at the playhead.");
         }

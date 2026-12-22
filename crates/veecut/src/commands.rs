@@ -448,14 +448,6 @@ pub struct SkillsSearchArgs {
     pub category: Option<String>,
 }
 
-#[derive(Args, Deserialize, JsonSchema, Default)]
-pub struct SkillsInstallArgs {
-    /// owner/name of a repo in the catalog.
-    pub repo: String,
-    #[serde(default)]
-    pub force: bool,
-}
-
 #[derive(Deserialize, JsonSchema, Default)]
 pub struct SkillsCheckArgs {
     /// Name of an installed skill.
@@ -2551,12 +2543,51 @@ fn entry_line(e: &skills::Entry, installed: bool) -> String {
     )
 }
 
+/// "Catalog refreshed: 732 skills; updates available for owner/a, owner/b ..."
+fn refreshed(report: &skills::SyncReport, updates: &[skills::UpdateReport]) -> String {
+    let mut text = format!("Catalog refreshed: {} skills", report.entries);
+    let updated = updates.iter().filter(|u| u.updated).count();
+    if updated > 0 {
+        let _ = write!(text, "; {updated} installed skills updated");
+    }
+    let skipped = updates.iter().filter(|u| u.skipped.is_some()).count();
+    if skipped > 0 {
+        let _ = write!(
+            text,
+            "; {skipped} skipped (`veecut skills update` says why)"
+        );
+    }
+    let available: Vec<_> = updates
+        .iter()
+        .filter(|u| u.available())
+        .map(|u| u.repo.as_str())
+        .collect();
+    if !available.is_empty() {
+        let _ = write!(
+            text,
+            "; updates available for {} (`veecut skills update` installs them)",
+            available.join(", ")
+        );
+    }
+    text
+}
+
 /// Skills commands. Listing and searching work outside a workspace; installing needs one.
 pub fn skills(
     workspace: Option<&Path>,
     command: Option<SkillsCommand>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Out> {
+    let person_only = match &command {
+        Some(SkillsCommand::Install { .. }) => Some("skills install"),
+        Some(SkillsCommand::Add { .. }) => Some("skills add"),
+        Some(SkillsCommand::Update { .. }) => Some("skills update"),
+        Some(SkillsCommand::Remove { .. }) => Some("skills remove"),
+        _ => None,
+    };
+    if let Some(name) = person_only {
+        refuse_in_agent_run(name, std::env::var_os(agent::AGENT_RUN_ENV).as_deref())?;
+    }
     // Local commands never touch the network, so no catalog refresh runs before them.
     let local = matches!(
         &command,
@@ -2580,29 +2611,18 @@ pub fn skills(
     };
     let ctx = Ctx::open_project(workspace, selector).ok();
     if !local && !matches!(command, Some(SkillsCommand::Sync)) {
-        let config = Config::load()?;
+        let mut config = Config::load()?;
+        // An agent's search may refresh the catalog, never the skills already installed.
+        config.skills.auto_update &= !in_agent_run();
         let auto = match &ctx {
-            Some(c) => skills::auto_sync_and_update(&c.ws, &config).map(|r| {
-                r.map(|(s, u)| {
-                    (
-                        s,
-                        u.iter().filter(|u| u.updated).count(),
-                        u.iter().filter(|u| u.skipped.is_some()).count(),
-                    )
-                })
-            }),
-            None => skills::auto_sync_if_stale(&config).map(|r| r.map(|s| (s, 0, 0))),
+            // `update` itself looks for newer versions next.
+            Some(c) if !matches!(command, Some(SkillsCommand::Update { .. })) => {
+                skills::auto_sync_and_update(&c.ws, &config)
+            }
+            _ => skills::auto_sync_if_stale(&config).map(|r| r.map(|s| (s, Vec::new()))),
         };
         match auto {
-            Some(Ok((s, updated, skipped))) => progress(&format!(
-                "Catalog refreshed: {} skills; {updated} installed skills updated{}",
-                s.entries,
-                if skipped > 0 {
-                    format!(", {skipped} skipped (`veecut skills update` says why)")
-                } else {
-                    String::new()
-                }
-            )),
+            Some(Ok((report, updates))) => progress(&refreshed(&report, &updates)),
             Some(Err(e)) => progress(&format!("Could not refresh the catalog: {e:#}")),
             None => {}
         }
@@ -3116,9 +3136,15 @@ fn agent_json(
     document
 }
 
+/// Whether an agent runs this command: VeeCut started that agent, or this process is the MCP
+/// server, which only agents call.
+pub(crate) fn in_agent_run() -> bool {
+    std::env::var_os(agent::AGENT_RUN_ENV).is_some_and(|value| !value.is_empty())
+}
+
 /// An agent may run `veecut` commands, but one VeeCut started must not start another agent or a
-/// sign-in nobody can answer, so `veecut agent` and `veecut connect` refuse while `marker` (the
-/// value of [`agent::AGENT_RUN_ENV`]) is set.
+/// sign-in nobody can answer, or change the installed skills, whose instructions steer every later
+/// run. Those commands refuse while `marker` (the value of [`agent::AGENT_RUN_ENV`]) is set.
 pub(crate) fn refuse_in_agent_run(command: &str, marker: Option<&OsStr>) -> Result<()> {
     if marker.is_some_and(|value| !value.is_empty()) {
         bail!(
@@ -4078,6 +4104,38 @@ pub(crate) mod tests {
         );
         let stopped = agent_json(AgentKind::Codex, "", &[], json!({ "seconds": 1.0 }), true);
         assert_eq!(stopped["stopped"], true);
+    }
+
+    #[test]
+    fn a_catalog_refresh_names_the_updates_a_person_can_install() {
+        let report = skills::SyncReport {
+            commit: "c".into(),
+            entries: 732,
+            categories: 9,
+        };
+        let update = |repo: &str, to: &str, updated| skills::UpdateReport {
+            repo: repo.into(),
+            from: "1".into(),
+            to: to.into(),
+            updated,
+            error: None,
+            skipped: None,
+        };
+        assert_eq!(
+            refreshed(
+                &report,
+                &[
+                    update("a/same", "1", false),
+                    update("a/moved", "2", false),
+                    update("b/moved", "2", false)
+                ]
+            ),
+            "Catalog refreshed: 732 skills; updates available for a/moved, b/moved (`veecut skills update` installs them)"
+        );
+        assert_eq!(
+            refreshed(&report, &[update("a/moved", "2", true)]),
+            "Catalog refreshed: 732 skills; 1 installed skills updated"
+        );
     }
 
     #[test]

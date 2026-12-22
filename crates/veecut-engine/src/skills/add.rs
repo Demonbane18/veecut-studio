@@ -101,7 +101,7 @@ pub(super) fn validate_roots(ws: &Workspace) -> Result<()> {
 pub fn add(ws: &Workspace, source: &str) -> Result<InstallReport> {
     match import(ws, source, None)? {
         Step::Installed(report) => Ok(report),
-        Step::Same | Step::Skipped(_) => {
+        Step::Same | Step::Skipped(_) | Step::Available(_) => {
             unreachable!("only an update compares a source with what is installed")
         }
     }

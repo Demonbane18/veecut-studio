@@ -652,12 +652,14 @@ VeeCut's built-in looks contain none of these packs' code, art, sounds or fonts.
 
 `veecut skills recommend --kind K` shows the best catalog skills for a kind of video: SAFE ones, tested first, then by stars. `veecut skills search Q`, `show REPO`, `install REPO`, `update [REPO]` and `remove REPO` do the rest. VeeCut never runs anything from a skill repository: it downloads the repository at a pinned commit, copies the folders that hold a `SKILL.md` into the workspace and records the commit in `skills.lock.json`. Each skill keeps its own license. Many catalog skills need Node, Chrome, Remotion or HyperFrames; read a skill's README before you use it.
 
+After its daily sync VeeCut names the installed skills that have a newer version; `veecut skills update` installs them. Installing, adding, updating and removing skills are yours to do: these commands refuse when an agent runs them.
+
 The catalog settings live in `~/.veecut/config.toml` (or under `VEECUT_HOME`):
 
 ```toml
 [skills]
 auto_sync_hours = 24   # 0 turns automatic syncing off
-auto_update = true     # update installed SAFE skills after a sync
+auto_update = false    # true installs new versions of SAFE skills after a sync
 safe_only = true       # refuse skills not graded SAFE unless you pass --force
 ```
 

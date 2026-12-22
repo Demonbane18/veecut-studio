@@ -278,6 +278,13 @@ pub struct UpdateReport {
     pub skipped: Option<String>,
 }
 
+impl UpdateReport {
+    /// A newer commit was found and not installed.
+    pub fn available(&self) -> bool {
+        !self.updated && self.to != self.from
+    }
+}
+
 /// Fetches the awesome list at its newest commit and writes `~/.veecut/catalog.json`.
 pub fn sync() -> Result<SyncReport> {
     let commit = head_commit(&mut fetch, LIST_REPO, "main")?;
@@ -339,19 +346,16 @@ pub fn auto_sync_if_stale(config: &Config) -> Option<Result<SyncReport>> {
     (!fresh).then(sync)
 }
 
-/// [`auto_sync_if_stale`], then, when `auto_update` is on, updates the workspace's installed
-/// SAFE skills whose upstream moved.
+/// [`auto_sync_if_stale`], then looks for newer commits of the workspace's installed SAFE skills.
+/// They are installed only when `auto_update` is on; otherwise each is reported as
+/// [`UpdateReport::available`] and nothing in the workspace changes.
 pub fn auto_sync_and_update(
     ws: &Workspace,
     config: &Config,
 ) -> Option<Result<(SyncReport, Vec<UpdateReport>)>> {
     let synced = auto_sync_if_stale(config)?;
     Some(synced.and_then(|report| {
-        let updates = if config.skills.auto_update {
-            update_where(ws, None, true, &mut fetch)?
-        } else {
-            Vec::new()
-        };
+        let updates = update_where(ws, None, true, config.skills.auto_update, &mut fetch)?;
         Ok((report, updates))
     }))
 }
@@ -454,7 +458,7 @@ pub fn install(ws: &Workspace, repo: &str, force: bool) -> Result<InstallReport>
 /// Brings installed entries (all, or one) up to date with their sources. A GitHub repo costs one
 /// request on its recorded branch unless it moved; see [`UpdateReport`] for what is skipped.
 pub fn update(ws: &Workspace, repo: Option<&str>) -> Result<Vec<UpdateReport>> {
-    update_where(ws, repo, false, &mut fetch)
+    update_where(ws, repo, false, true, &mut fetch)
 }
 
 /// What an update did with one lock entry.
@@ -463,17 +467,24 @@ enum Step {
     Same,
     /// Left as it is, with the reason and what to do.
     Skipped(String),
+    /// A newer commit, not installed because this was only a check.
+    Available(String),
     Installed(InstallReport),
 }
 
+/// Without `install` this only checks: one or two small requests per GitHub repository, nothing
+/// written. An added source would have to be read whole, so a check leaves it out.
 fn update_where(
     ws: &Workspace,
     repo: Option<&str>,
     safe_only: bool,
+    install: bool,
     get: &mut Get<'_>,
 ) -> Result<Vec<UpdateReport>> {
     let lock = installed(ws)?;
-    lock.writable()?;
+    if install {
+        lock.writable()?;
+    }
     let wanted: Vec<LockedRepo> = match repo {
         Some(r) => {
             let r = match lock.repos.iter().find(|entry| {
@@ -509,6 +520,9 @@ fn update_where(
         if safe_only && !is_safe(&security) {
             continue;
         }
+        if !install && locked.source.is_some() {
+            continue;
+        }
         let mut report = UpdateReport {
             repo: locked.repo.clone(),
             from: locked.commit.clone(),
@@ -525,13 +539,14 @@ fn update_where(
                 .ok_or_else(|| anyhow!("unknown skill source {source:?}"))
                 .and_then(|source| add::import(ws, source, Some(&locked))),
             (None, Some(reason)) => Ok(Step::Skipped(reason.clone())),
-            (None, None) => github_step(ws, &locked, security, get, &mut learned),
+            (None, None) => github_step(ws, &locked, security, install, get, &mut learned),
         };
         match step {
             Ok(Step::Same) => {}
             // One named update that did not happen is an error, like any failure.
             Ok(Step::Skipped(reason)) if repo.is_some() => bail!("{reason}"),
             Ok(Step::Skipped(reason)) => report.skipped = Some(reason),
+            Ok(Step::Available(head)) => report.to = head,
             Ok(Step::Installed(done)) => {
                 report.updated = done.commit != locked.commit;
                 report.to = done.commit;
@@ -548,7 +563,9 @@ fn update_where(
         }
         reports.push(report);
     }
-    record_branches(ws, &learned)?;
+    if install {
+        record_branches(ws, &learned)?;
+    }
     Ok(reports)
 }
 
@@ -558,6 +575,7 @@ fn github_step(
     ws: &Workspace,
     locked: &LockedRepo,
     security: String,
+    install: bool,
     get: &mut Get<'_>,
     learned: &mut Vec<(String, String)>,
 ) -> Result<Step> {
@@ -580,6 +598,9 @@ fn github_step(
     }
     if let Some(reason) = kept(ws, locked) {
         return Ok(Step::Skipped(reason));
+    }
+    if !install {
+        return Ok(Step::Available(head));
     }
     let info = match info {
         Some(info) => info,
@@ -1640,7 +1661,7 @@ mod tests {
         answers: impl Fn(&str, usize) -> ureq::http::Response<ureq::Body>,
     ) -> (Vec<UpdateReport>, Vec<String>) {
         let mut asked = Vec::new();
-        let reports = update_where(ws, None, false, &mut |url: &str, _: &str| {
+        let reports = update_where(ws, None, false, true, &mut |url: &str, _: &str| {
             asked.push(url.to_string());
             answer(url, answers(url, asked.len()))
         })
@@ -1841,6 +1862,52 @@ mod tests {
             installed(&ws).unwrap().get("owner/tool").unwrap().commit,
             format!("{:040x}", 2)
         );
+    }
+
+    #[test]
+    fn a_check_names_newer_safe_skills_and_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().to_path_buf(),
+        };
+        let mut risky = github_entry("risky", 3, Some("main"));
+        risky.security = "CAUTION".into();
+        let mut added = github_entry("added", 4, None);
+        added.source = Some("url:https://example.org/added.zip".into());
+        let lock = Lock {
+            // The first entry is from before branches were recorded; a check must not save one.
+            repos: vec![
+                github_entry("moved", 1, None),
+                github_entry("still", 2, Some("main")),
+                risky,
+                added,
+            ],
+            ..Lock::default()
+        };
+        let path = ws.root.join(LOCK_FILE);
+        lock.save(&path).unwrap();
+        let before = fs::read(&path).unwrap();
+        let reports = update_where(&ws, None, true, false, &mut |url: &str, _: &str| {
+            let body = match url {
+                "https://api.github.com/repos/owner/moved" => {
+                    r#"{"full_name":"owner/moved","default_branch":"trunk","license":null}"#.into()
+                }
+                "https://api.github.com/repos/owner/moved/commits/trunk" => format!("{:040x}", 9),
+                "https://api.github.com/repos/owner/still/commits/main" => format!("{:040x}", 2),
+                _ => panic!("unexpected request {url}"),
+            };
+            Ok(reply(200, &[], body))
+        })
+        .unwrap();
+        let named: Vec<_> = reports
+            .iter()
+            .map(|r| (r.repo.as_str(), r.available(), r.updated))
+            .collect();
+        assert_eq!(
+            named,
+            [("owner/moved", true, false), ("owner/still", false, false)]
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]

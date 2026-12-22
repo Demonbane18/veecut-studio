@@ -53,7 +53,8 @@ impl Default for HiggsfieldConfig {
 pub struct SkillsConfig {
     /// Re-sync the catalog when it is older than this. 0 turns automatic syncing off.
     pub auto_sync_hours: u32,
-    /// After an automatic sync, update installed SAFE skills whose upstream moved.
+    /// After an automatic sync, install the newest commit of installed SAFE skills. Off, VeeCut
+    /// only names them: a skill's instructions steer every later agent run.
     pub auto_update: bool,
     /// Refuse to install skills not graded SAFE unless forced.
     pub safe_only: bool,
@@ -63,7 +64,7 @@ impl Default for SkillsConfig {
     fn default() -> Self {
         SkillsConfig {
             auto_sync_hours: 24,
-            auto_update: true,
+            auto_update: false,
             safe_only: true,
         }
     }
@@ -541,6 +542,15 @@ mod tests {
         let old: Config = toml::from_str("[studio]\nguide = false\n").unwrap();
         assert!(!old.studio.guide);
         assert_eq!(old.studio.text_size, TextSize::Small);
+    }
+
+    #[test]
+    fn skill_updates_wait_for_a_person_unless_a_saved_config_says_otherwise() {
+        assert!(!Config::default().skills.auto_update);
+        let silent: Config = toml::from_str("[skills]\nauto_sync_hours = 12\n").unwrap();
+        assert!(!silent.skills.auto_update);
+        let chosen: Config = toml::from_str("[skills]\nauto_update = true\n").unwrap();
+        assert!(chosen.skills.auto_update);
     }
 
     #[test]

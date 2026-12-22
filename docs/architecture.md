@@ -767,8 +767,15 @@ the call with "could not start".
 nothing, and when two attempts both used tokens the summed cost is unknown. When the chain
 runs out, the error is the last started agent's. Fallback is off until `[agent] fallback`
 lists agents; unknown names in it are ignored. `veecut-eval` calls `run`, so an evaluation
-always measures the named agent. Every agent `run` starts has `VEECUT_AGENT_RUN=1`, and
-`veecut agent` and `veecut connect` refuse to run inside one.
+always measures the named agent.
+
+Every agent `run` starts has `VEECUT_AGENT_RUN=1`. `veecut mcp` sets it for itself, since only
+agents call it and some pass their MCP servers no environment. With it set:
+
+- `veecut agent` and `veecut connect` refuse to run.
+- `veecut skills install`, `add`, `update` and `remove` refuse, and a catalog refresh never
+  installs updates, whatever `auto_update` says. A skill's instructions steer every later run, so
+  only a person changes them.
 
 Studio's Agent tab shows the selected agent's readiness and its fix, with Copy for the command
 and Connect for an agent that is signed out or has no sign-in check. Connect replaces
@@ -927,6 +934,9 @@ pub struct Entry { pub repo: String, pub url: String, pub stars: u32, pub descri
 pub fn sync() -> Result<SyncReport>;                       // fetch the awesome list, write ~/.veecut/catalog.json
 pub fn load_catalog() -> Result<Option<Catalog>>;
 pub fn auto_sync_if_stale(config: &Config) -> Option<Result<SyncReport>>;
+pub fn auto_sync_and_update(ws: &Workspace, config: &Config) -> Option<Result<(SyncReport, Vec<UpdateReport>)>>;
+// After that daily sync the CLI names installed SAFE GitHub skills with a newer commit (UpdateReport::available)
+// and writes nothing. It installs them only with [skills] auto_update = true (default false).
 pub fn search<'a>(catalog: &'a Catalog, query: &str, category: Option<&str>) -> Vec<&'a Entry>;
 pub fn install(ws: &Workspace, repo: &str, force: bool) -> Result<InstallReport>; // non-SAFE entries need force or safe_only off
 pub fn update(ws: &Workspace, repo: Option<&str>) -> Result<Vec<UpdateReport>>;  // UpdateReport { .., skipped: Option<String> }
@@ -1989,13 +1999,13 @@ veecut fonts                          list caption and text fonts
 
 MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the workspace only), `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
 `transcript_search`, `cut_phrase`, `captions`, `note`, `undo`, `redo`, `skills_search`,
-`skills_install`, `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
+`skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
 `fetch_footage`, `sources`, `cutout`, `verify_words`, `higgsfield_status`, `generate_models`,
 `generate_quote`, `generate`, `generate_wait`. Generation requires the quoted `credits` the
 person accepted; `wait_seconds` defaults to 120 and must be 1 through 600. `add_to_project`
 imports the result and optional `at` places it on B-roll. All generation tools confine start
-media to the workspace. There is no MCP `skills add`: installing outside
-content stays a human action. `skills_new` with `from_project: true` accepts `only` as a
+media to the workspace. No MCP tool installs, adds, updates or removes a skill: outside content
+stays a human action. `skills_new` with `from_project: true` accepts `only` as a
 nonempty array of unique section names. Creation reports `parts_only` and `sections`.
 `skills_installed` and `skills list --installed --json` also show `parts_only` and `sections`
 for readable packs. A broken or incompatible look has `needs_check: true` instead.

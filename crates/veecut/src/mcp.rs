@@ -13,6 +13,7 @@ use base64::Engine as _;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use veecut_engine::agent::AGENT_RUN_ENV;
 use veecut_engine::config::Config;
 use veecut_engine::generate::{
     self, ConfinedUpload, Higgsfield, Job, Media, Outcome, Readiness, Stop,
@@ -256,13 +257,8 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_search",
-                description: "Search the skills catalog synced from awesome-claude-video-skills (refreshes itself when stale).",
+                description: "Search the skills catalog synced from awesome-claude-video-skills (refreshes itself when stale). Installing one is the user's step: Manage skills in Studio, or `veecut skills install REPO` in their terminal.",
                 schema: input_schema::<SkillsSearchArgs>(),
-            },
-            Tool {
-                name: "skills_install",
-                description: "Install a catalog repo's agent skills into this workspace. Ask the user first.",
-                schema: input_schema::<SkillsInstallArgs>(),
             },
             Tool {
                 name: "skills_installed",
@@ -653,17 +649,6 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
                 &mut progress,
             )
         }
-        "skills_install" => {
-            let a: SkillsInstallArgs = parse(args)?;
-            skills(
-                ws,
-                Some(SkillsCommand::Install {
-                    repo: a.repo,
-                    force: a.force,
-                }),
-                &mut progress,
-            )
-        }
         "skills_installed" => skills(
             ws,
             Some(SkillsCommand::List {
@@ -977,6 +962,10 @@ fn reply(workspace: &Option<PathBuf>, line: &[u8]) -> Option<Value> {
 }
 
 pub fn serve(workspace: Option<PathBuf>) -> Result<()> {
+    // Whoever calls these tools is an agent, also when VeeCut did not start it (and some agents
+    // pass their MCP servers no environment), so what an agent run may not do is refused here too.
+    // SAFETY: `veecut mcp` has started no threads yet.
+    unsafe { std::env::set_var(AGENT_RUN_ENV, "1") };
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().split(b'\n') {
         if let Some(message) = reply(&workspace, &line?) {
@@ -1676,7 +1665,7 @@ mod tests {
     }
 
     #[test]
-    fn skills_tools_are_listed_without_add_and_apply_rejects_unknown_names() {
+    fn skills_tools_never_install_and_apply_rejects_unknown_names() {
         let list = handle(&None, "tools/list", &Value::Null).unwrap();
         let names: Vec<&str> = list["tools"]
             .as_array()
@@ -1692,10 +1681,17 @@ mod tests {
         ] {
             assert!(names.contains(&name), "{name} missing from {names:?}");
         }
-        assert!(
-            !names.contains(&"skills_add"),
-            "installing outside content stays a human action: {names:?}"
-        );
+        for name in [
+            "skills_add",
+            "skills_install",
+            "skills_update",
+            "skills_remove",
+        ] {
+            assert!(
+                !names.contains(&name),
+                "installing outside content stays a human action: {names:?}"
+            );
+        }
         let apply = list["tools"]
             .as_array()
             .unwrap()

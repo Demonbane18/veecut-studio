@@ -194,6 +194,14 @@ impl Studio {
                         self.apply(inspector::take_draft(ui.ctx()));
                         self.undo(true);
                     }
+                    if ui
+                        .button("Versions")
+                        .on_hover_text("See earlier saves of this project and go back to one.")
+                        .clicked()
+                    {
+                        self.apply(inspector::take_draft(ui.ctx()));
+                        self.open_versions();
+                    }
                     if inline_prompt {
                         let doc = self.document.as_ref().expect("project is open");
                         (send, set_up) = self.services.agent_composer(
@@ -349,6 +357,7 @@ impl Studio {
         }
         self.error_banner(ui);
         self.missing_banner(ui);
+        self.unsaved_banner(ui);
     }
 
     /// Names the media files the open project cannot find, with Look in a folder.

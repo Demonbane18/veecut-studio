@@ -252,7 +252,8 @@ impl Studio {
                 focused.is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
             let in_dialog = self.shortcuts_open
                 || self.export.open
-                || self.close_error.is_some()
+                || self.closing.is_some()
+                || self.versions.is_some()
                 || self.services.style_dialog_open();
             let open = self.document.is_some();
             let command = ctx.input_mut(|input| {
@@ -490,8 +491,10 @@ impl Studio {
                         if !self.export.close_section() {
                             self.export.open = false;
                         }
-                    } else if self.close_error.is_some() {
-                        self.close_error = None;
+                    } else if self.closing.is_some() {
+                        self.closing = None;
+                    } else if self.versions.take().is_some() {
+                        // Closed; the project is as it was.
                     } else if self.note_draft.drag.take().is_some() {
                         // Escape cancels the active gesture without discarding the previous note.
                     } else if self.speech.confirming {
@@ -536,10 +539,14 @@ impl Studio {
         if !self.shortcuts_open {
             return;
         }
+        let last_error = self.notices.first_error();
         egui::Window::new(egui::RichText::new("Keyboard shortcuts").text_style(theme::title()))
             .open(&mut self.shortcuts_open)
             .collapsible(false)
             .show(ctx, |ui| {
+                egui::Panel::bottom("about_studio")
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| crate::diagnostics::footer(ui, last_error));
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     egui::Grid::new("shortcut_list")
                         .striped(true)

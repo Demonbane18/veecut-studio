@@ -567,6 +567,11 @@ impl Workspace {
         Ok(out)
     }
 
+    /// The project's undo snapshots, oldest first.
+    pub fn snapshots(&self, project_dir: &Path) -> Result<Vec<PathBuf>> {
+        snapshots(&project_dir.join(".history"))
+    }
+
     /// Restores the newest snapshot. The replaced version becomes a redo step.
     pub fn undo(&self, project_dir: &Path) -> Result<Project> {
         let _lock = lock_project(project_dir)?;

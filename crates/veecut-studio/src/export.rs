@@ -168,7 +168,7 @@ impl Export {
     }
 
     /// A render started: it replaces the last result and its check.
-    fn started(
+    pub(super) fn started(
         &mut self,
         rx: mpsc::Receiver<Result<PathBuf, String>>,
         check: mpsc::Receiver<Checked>,
@@ -928,9 +928,15 @@ impl Studio {
 
     /// Collects the export worker's result, then its check of the file.
     pub(super) fn poll_export(&mut self) {
-        if let Some(rx) = &self.export.rx
-            && let Ok(result) = rx.try_recv()
-        {
+        let result = self.export.rx.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            // The worker died without an answer, so it never comes.
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(
+                "The export stopped unexpectedly. Your project is safe. Try again, and if it happens again, Shortcuts has the details for a bug report.".into(),
+            )),
+        });
+        if let Some(result) = result {
             let current = self
                 .document
                 .as_ref()

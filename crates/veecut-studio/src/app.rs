@@ -34,6 +34,8 @@ use crate::{
 mod bars;
 #[path = "caption_review.rs"]
 mod caption_review;
+#[path = "closing.rs"]
+mod closing;
 #[path = "compare.rs"]
 mod compare;
 #[path = "document.rs"]
@@ -65,6 +67,8 @@ mod shortcuts;
 mod side_panel;
 #[path = "speech.rs"]
 mod speech;
+#[path = "versions.rs"]
+mod versions;
 #[path = "welcome.rs"]
 mod welcome;
 
@@ -200,7 +204,16 @@ pub(crate) struct Studio {
     doc_work: Option<documentary::Work>,
     cutout: documentary::Cutout,
     source_reasons: HashMap<String, String>,
-    close_error: Option<String>,
+    /// Why the window is still open after a close request.
+    closing: Option<closing::Closing>,
+    /// The person chose to quit although something was lost or still running.
+    quit_anyway: bool,
+    /// An edit from the last session that could not be saved, on offer.
+    unsaved: Option<closing::Unsaved>,
+    /// The Earlier versions window, while it is open.
+    versions: Option<versions::Versions>,
+    /// Kept for the last save, which runs after the last frame.
+    context: Option<egui::Context>,
     capture: Option<Capture>,
     flow: Option<flow::Flow>,
     /// What this computer has for Auto-edit, checked once at startup.
@@ -332,7 +345,11 @@ impl Studio {
             doc_work: None,
             cutout: documentary::Cutout::default(),
             source_reasons: HashMap::new(),
-            close_error: None,
+            closing: None,
+            quit_anyway: false,
+            unsaved: None,
+            versions: None,
+            context: None,
             capture: None,
             flow: None,
             readiness: Job::spawn(|_| Ok(Readiness::check())),
@@ -353,6 +370,12 @@ impl Studio {
                 studio.workspace.root.join(path)
             };
             studio.open_project(path)?;
+        }
+        if crate::diagnostics::crashed_last_time() {
+            studio.post_status(
+                StatusKind::Warning,
+                "VeeCut closed unexpectedly last time. Shortcuts has the details for a bug report.",
+            );
         }
         studio.flow = flow::Flow::from_env()?;
         if studio.flow.is_some() {
@@ -583,6 +606,7 @@ impl Studio {
         if let Some(field) = &locked {
             self.notice(document::locked_message(field));
         }
+        self.unsaved = closing::Unsaved::find(&path, &project);
         self.document = Some(Document {
             project,
             modified: mtime(&path),
@@ -1132,6 +1156,7 @@ impl Studio {
 impl eframe::App for Studio {
     fn on_exit(&mut self) {
         self.services.stop_agent();
+        self.save_at_exit();
     }
 
     /// A drop capture plays the system's part through the same input a real drop arrives in.
@@ -1151,6 +1176,7 @@ impl eframe::App for Studio {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.context.get_or_insert_with(|| ctx.clone());
         self.poll(&ctx);
         self.shortcuts(&ctx);
         // Draw both composers from the same tab snapshot when a click changes tabs mid-pass.
@@ -1327,28 +1353,10 @@ impl eframe::App for Studio {
             self.advance_flow(&ctx);
         }
         if ctx.input(|input| input.viewport().close_requested()) {
-            self.apply(inspector::take_draft(&ctx));
-            if let Err(error) = self.save() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.close_error = Some(format!("{error:#}"));
-            } else {
-                self.playback.stop();
-                self.export.cancel.store(true, Ordering::Relaxed);
-            }
+            self.close_requested(&ctx);
         }
-        if let Some(error) = self.close_error.clone() {
-            egui::Window::new(
-                egui::RichText::new("Project was not saved").text_style(theme::title()),
-            )
-            .collapsible(false)
-            .show(&ctx, |ui| {
-                ui.label(error);
-                ui.label("Keep the editor open to preserve your changes.");
-                if ui.button("Keep editing").clicked() {
-                    self.close_error = None;
-                }
-            });
-        }
+        self.closing_dialog(&ctx);
+        self.versions_window(&ctx);
         if !self.focus_note && !ctx.memory(|memory| memory.focused().is_some_and(prompt_widget)) {
             self.focus_before_prompt = None;
         }

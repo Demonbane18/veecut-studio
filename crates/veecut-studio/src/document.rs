@@ -51,7 +51,7 @@ impl Document {
         if self.project == before {
             return Ok(false);
         }
-        // ponytail: 100 in-memory undo steps; older saves remain in the workspace history.
+        // ponytail: 100 in-memory undo steps; older saves are in Earlier versions.
         if self.undo.len() == 100 {
             self.undo.remove(0);
         }
@@ -175,14 +175,7 @@ impl Studio {
         let unsaved = doc.dirty.is_some();
         let mut message = "Project updated outside Studio.".to_owned();
         if doc.dirty.is_some() {
-            let stamp = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)?
-                .as_nanos();
-            let recovery = doc
-                .dir()
-                .join(".history")
-                .join(format!("studio-unsaved-{stamp}.json"));
-            doc.project.save(&recovery)?;
+            let recovery = doc.keep_unsaved()?;
             message = format!(
                 "Project updated outside Studio. Your unsaved edit is in {}",
                 recovery.display()

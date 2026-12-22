@@ -2,6 +2,7 @@
 
 mod app;
 mod capture;
+mod diagnostics;
 mod generate_panel;
 mod inspector;
 mod notes;
@@ -66,6 +67,7 @@ pub struct StudioOptions {
 /// opening it again on the result. Each step saves a screenshot (`10-ready.png` to
 /// `16-found.png`), and `run` returns an error when a step fails.
 pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
+    diagnostics::log_crashes();
     let size = capture::window_size()?;
     let app = app::Studio::new(opts)?;
     // Capture geometry is explicit; AppKit can constrain the initial window to its work area.

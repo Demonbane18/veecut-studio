@@ -1798,18 +1798,24 @@ pub(super) fn project_cards(workspace: &Workspace) -> Result<Vec<ProjectCard>> {
 }
 
 fn edited_label(elapsed: Option<Duration>) -> String {
-    let Some(minutes) = elapsed.map(|elapsed| elapsed.as_secs() / 60) else {
-        return "Last edit unknown".into();
-    };
+    elapsed.map_or_else(
+        || "Last edit unknown".into(),
+        |elapsed| format!("Edited {}", ago(elapsed)),
+    )
+}
+
+/// Such as "5 min ago" or "yesterday".
+pub(super) fn ago(elapsed: Duration) -> String {
+    let minutes = elapsed.as_secs() / 60;
     let hours = minutes / 60;
     let days = hours / 24;
     match (minutes, hours, days) {
-        (0, _, _) => "Edited just now".into(),
-        (_, 0, _) => format!("Edited {minutes} min ago"),
-        (_, _, 0) => format!("Edited {hours} h ago"),
-        (_, _, 1) => "Edited yesterday".into(),
-        (_, _, 2..=13) => format!("Edited {days} days ago"),
-        _ => format!("Edited {} weeks ago", days / 7),
+        (0, _, _) => "just now".into(),
+        (_, 0, _) => format!("{minutes} min ago"),
+        (_, _, 0) => format!("{hours} h ago"),
+        (_, _, 1) => "yesterday".into(),
+        (_, _, 2..=13) => format!("{days} days ago"),
+        _ => format!("{} weeks ago", days / 7),
     }
 }
 

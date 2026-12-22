@@ -401,7 +401,7 @@ impl Bridge {
         let end = (at + BRIDGE).min(end);
         let mix = render::preview_mix(&request.project, &request.dir, Some((start, end)))?;
         let mut job = AudioMix::new(cache, None)?;
-        job.start(mix.command(&job.directory.join("mix.wav")))?;
+        job.start(mix.commands(&job.directory)?)?;
         Ok(Self { job, start, end })
     }
 }
@@ -413,6 +413,8 @@ impl Bridge {
 /// open file.
 struct AudioMix {
     child: Option<Child>,
+    /// ffmpeg runs still to come after `child`: a mix of hundreds of clips takes several.
+    runs: std::vec::IntoIter<Command>,
     directory: PathBuf,
     _lock: Option<File>,
     lock_path: PathBuf,
@@ -433,6 +435,7 @@ impl AudioMix {
         // From here on, dropping the job removes what it made, also when the folder fails.
         let job = Self {
             child: None,
+            runs: Vec::new().into_iter(),
             directory: cache.join(format!("{stem}.part")),
             _lock: Some(lock),
             lock_path,
@@ -442,7 +445,15 @@ impl AudioMix {
         Ok(job)
     }
 
-    fn start(&mut self, mut cmd: Command) -> Result<()> {
+    fn start(&mut self, runs: Vec<Command>) -> Result<()> {
+        self.runs = runs.into_iter();
+        self.next_run()
+    }
+
+    fn next_run(&mut self) -> Result<()> {
+        let Some(mut cmd) = self.runs.next() else {
+            return Ok(());
+        };
         self.child = Some(
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -463,6 +474,10 @@ impl AudioMix {
             "preparing preview audio: {}",
             std::fs::read_to_string(self.directory.join("error")).unwrap_or_default()
         );
+        self.next_run()?;
+        if self.child.is_some() {
+            return Ok(false);
+        }
         if let Some(wav) = &self.wav {
             std::fs::rename(self.directory.join("mix.wav"), wav)?;
         }
@@ -632,7 +647,7 @@ fn render_request(
             state.bridge = Some(Bridge::start(request, &cache, request.at, end)?);
         }
         let mut job = AudioMix::new(&cache, wav.clone())?;
-        job.start(mix.command(&job.directory.join("mix.wav")))?;
+        job.start(mix.commands(&job.directory)?)?;
         state.mix = Some(job);
     }
     let mut sound_started = false;
@@ -995,12 +1010,47 @@ mod tests {
                 "anullsrc=r=48000:cl=stereo",
             ])
             .arg(directory.join("mix.wav"));
-        job.start(command).unwrap();
+        job.start(vec![command]).unwrap();
         drop(job);
         assert!(!directory.exists());
         assert!(!cache.path().join("complete.wav").exists());
         // Nothing at all is left: no folder, no lock.
         assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+
+    /// Mixes a moment of silence in two ffmpeg runs and waits until it is kept as `wav`.
+    fn mix_in_two_runs(cache: &Path, wav: &Path) {
+        let mut job = AudioMix::new(cache, Some(wav.to_owned())).unwrap();
+        let batch = job.directory.join("batch-0.w64");
+        let run = |input: &str, out: &Path| {
+            let mut command = veecut_engine::media::ffmpeg_command().unwrap();
+            command.args(["-f", input, "-t", "0.1", "-i"]);
+            if input == "lavfi" {
+                command.arg("anullsrc=r=48000:cl=stereo");
+            } else {
+                command.arg(&batch);
+            }
+            command.arg(out);
+            command
+        };
+        let runs = vec![
+            run("lavfi", &batch),
+            run("w64", &job.directory.join("mix.wav")),
+        ];
+        job.start(runs).unwrap();
+        while !job.ready().unwrap() {
+            assert!(!wav.exists(), "ready before the last run");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_mix_in_several_runs_is_kept_after_the_last() {
+        let cache = tempfile::tempdir().unwrap();
+        let wav = cache.path().join("complete.wav");
+        mix_in_two_runs(cache.path(), &wav);
+        assert_eq!(hound::WavReader::open(&wav).unwrap().duration(), 4_800);
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 1);
     }
 
     #[test]

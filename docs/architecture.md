@@ -207,7 +207,10 @@ updating every caller.
 `ffmpeg()`, `ffprobe()`, `ffmpeg_command()`, `run(&mut Command) -> Result<Vec<u8>>`,
 `probe(&Path) -> Result<MediaInfo>`, `probe_export(&Path) -> Result<MediaInfo>` (local MP4 only),
 `pcm_mono(&Path, sample_rate, Option<(start, end)>) -> Result<Vec<f32>>`,
-`frame_rgba(&Path, t, max_width) -> Result<image::RgbaImage>`.
+`frame_rgba(&Path, t, max_width) -> Result<image::RgbaImage>`, `raise_open_file_limit()`.
+
+The CLI and Studio call `raise_open_file_limit` first. macOS starts an app with 256 open files,
+and every ffmpeg run inherits the limit; it goes up to 10,240 or the system's own maximum.
 
 One rule says which streams of a file are read. The picture is the first video stream that is
 not an attached picture (ffmpeg `V:0`), and the sound is the first audio stream (`a:0`). `probe`
@@ -245,6 +248,8 @@ impl Iterator for FrameStream { type Item = Result<(f64, tiny_skia::Pixmap)>; }
 /// The project's mixed audio as 48 kHz stereo 16-bit WAV.
 pub fn mix_audio(project: &Project, project_dir: &Path, out_wav: &Path, range: Option<(f64, f64)>, normalize: bool) -> Result<()>;
 pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f64)>) -> Result<PreviewMix>;
+/// The ffmpeg runs, in order, that leave the preview mix in `dir/mix.wav`.
+impl PreviewMix { pub fn commands(self, dir: &Path) -> Result<Vec<Command>>; }
 // Export and preview share one filter graph. Clips that never overlap share a lane: each is cut or
 // padded with silence to the exact sample where the next one starts and the lane is concatenated,
 // so a mix sums a few lanes instead of one silence-padded stream per clip (mixing time used to grow
@@ -252,6 +257,11 @@ pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f6
 // only up to the edit's length, because an endless `apad` after amix over concat can spin in ffmpeg 9.
 // The voice and the ducked music reach the side-chain compressor in fixed 1,024-sample frames
 // (`asetnsamples`); fed whatever frames the threads delivered, ducked mixes differed run to run.
+// One run opens at most 100 files and its clips take at most 28,000 characters, so hundreds of clips
+// mix under macOS's 256 open files and Windows' 32,767-character commands. Longer edits first sum the
+// most crowded of voice, ducked and dry in batches, each into a float file that the last run mixes
+// like any clip. Clips start and end on whole samples, and a test holds a batched mix to within one
+// 16-bit step of a single run.
 /// Maps a normalized source rectangle through the compositor's crop, focus and zoom.
 pub fn canvas_rect(clip: &Clip, src: (u32, u32), canvas: (u32, u32), local: f64, duration: f64, rect: Rect) -> Rect;
 ```

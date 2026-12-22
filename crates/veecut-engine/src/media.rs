@@ -42,6 +42,24 @@ fn find_tool(env: &str, name: &str) -> Option<PathBuf> {
     crate::agent::find_program(name)
 }
 
+/// Lets this process, and the ffmpeg runs that inherit its limit, open more files at once. macOS
+/// starts an app with 256. Each program calls this once, first; it changes nothing on Windows.
+pub fn raise_open_file_limit() {
+    #[cfg(unix)]
+    // SAFETY: both calls only read or write `limit`, which outlives them.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            // macOS refuses more than 10,240 (OPEN_MAX), whatever its hard limit says.
+            let most = limit.rlim_max.min(10_240);
+            if limit.rlim_cur < most {
+                limit.rlim_cur = most;
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
+    }
+}
+
 /// A quiet ffmpeg command: no banner, errors only, never waits for keyboard input.
 pub fn ffmpeg_command() -> Result<Command> {
     let mut cmd = Command::new(ffmpeg()?);

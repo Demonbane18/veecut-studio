@@ -135,6 +135,7 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    veecut_engine::media::raise_open_file_limit();
     let cli = Cli::parse();
     let ws = cli.workspace.as_deref();
     let open_project = || Ctx::open_project(ws, cli.project.as_deref());

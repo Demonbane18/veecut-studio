@@ -95,9 +95,10 @@ impl Document {
 }
 
 impl Studio {
-    pub(super) fn apply(&mut self, changes: Vec<Op>) {
+    /// Applies `changes` as one undo step. False when nothing changed.
+    pub(super) fn apply(&mut self, changes: Vec<Op>) -> bool {
         let Some(doc) = &mut self.document else {
-            return;
+            return false;
         };
         match doc.apply(&changes) {
             Ok(true) => {
@@ -106,9 +107,13 @@ impl Studio {
                 self.autosave_failed = false;
                 self.invalidate_preview();
                 self.queue_waveforms();
+                true
             }
-            Ok(false) => {}
-            Err(error) => self.notice(format!("{error:#}")),
+            Ok(false) => false,
+            Err(error) => {
+                self.notice(format!("{error:#}"));
+                false
+            }
         }
     }
 

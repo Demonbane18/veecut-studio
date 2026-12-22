@@ -194,7 +194,7 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         &[(PLAIN, Key::Questionmark), (CMD, Key::Slash)],
     ),
     (
-        "Close a dialog or leave the prompt; otherwise clear selection",
+        "Cancel a drag, close a dialog or leave the prompt; otherwise clear selection",
         Command::Escape,
         &[(PLAIN, Key::Escape)],
     ),
@@ -391,22 +391,18 @@ impl Studio {
                 }
                 Command::AddNote => self.begin_note(None, ctx),
                 Command::SendNote => self.run_agent(ctx),
-                Command::Split => self.split(None),
-                Command::DeleteBefore => self.split(Some(true)),
-                Command::DeleteAfter => self.split(Some(false)),
+                Command::Split => self.cut(Cut::Split),
+                Command::DeleteBefore => self.cut(Cut::Before),
+                Command::DeleteAfter => self.cut(Cut::After),
                 Command::Delete | Command::Duplicate => {
-                    let changes = self
-                        .selection
-                        .iter()
-                        .map(|item| {
-                            if command == Command::Duplicate {
-                                Op::Duplicate { item: item.clone() }
-                            } else {
-                                Op::Delete { item: item.clone() }
-                            }
-                        })
-                        .collect();
-                    self.apply(changes);
+                    if let Some(doc) = &self.document {
+                        let changes = if command == Command::Delete {
+                            crate::timeline::delete_ops(&doc.project, &self.selection)
+                        } else {
+                            crate::timeline::duplicate_ops(&doc.project, &self.selection)
+                        };
+                        self.apply(changes);
+                    }
                 }
                 Command::Snap => self.timeline.snapping = !self.timeline.snapping,
                 Command::Undo | Command::Redo => {
@@ -478,6 +474,8 @@ impl Studio {
                         ctx.memory_mut(|memory| memory.request_focus(prompt));
                     }
                 }
+                // A drag in progress is the first thing to leave.
+                Command::Escape if self.timeline.cancel_drag() => {}
                 Command::Escape => {
                     // egui may clear focus in begin_pass before we see the Escape event.
                     let left = |id| {

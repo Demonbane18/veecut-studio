@@ -14,12 +14,8 @@ use tiny_skia::{
     Rect, SpreadMode, Stroke, Transform,
 };
 
-use crate::graphics::Graphics;
 use crate::media;
-use crate::ops::{self, Op};
-use crate::project::{
-    Anim, Canvas, Color, FaceSample, Point, Project, TextPreset, TextStyle, VideoKind,
-};
+use crate::project::{FaceSample, Project, VideoKind};
 use crate::transcript::Transcript;
 use crate::workspace::Workspace;
 
@@ -245,8 +241,7 @@ fn send_frames(
     Ok(())
 }
 
-/// Everything that stays still: the background, the presenter without eyes and mouth, and the
-/// label.
+/// Everything that stays still: the background, and the presenter without eyes and mouth.
 fn backdrop() -> Result<Pixmap> {
     let mut p = Pixmap::new(WIDTH, HEIGHT).context("allocating the sample's picture")?;
     let sky = LinearGradient::new(
@@ -328,40 +323,7 @@ fn backdrop() -> Result<Pixmap> {
         let x = HEAD_X + side * 95.0;
         oval(&mut p, x, HEAD_Y + 50.0, 26.0, 26.0, &cheek);
     }
-    label(&mut p)?;
     Ok(p)
-}
-
-/// "Sample recording" at the top centre, drawn by the engine's text renderer. Low enough that the
-/// talking-head recipe's 1.15x punch-ins keep all of it, high enough to stay above the captions.
-fn label(p: &mut Pixmap) -> Result<()> {
-    let mut scratch = Project::new(
-        "Sample recording",
-        VideoKind::TalkingHeadLong,
-        Canvas::new(WIDTH, HEIGHT),
-    );
-    ops::apply(
-        &mut scratch,
-        &Op::AddText {
-            text: "Sample recording".into(),
-            start: 0.0,
-            duration: 1.0,
-            preset: TextPreset::Label,
-            position: Some(Point::new(0.5, 0.1)),
-            style: Some(TextStyle {
-                size: Some(0.03),
-                color: Some(Color::rgb(46, 52, 74)),
-                background: Some(Color::rgba(255, 255, 255, 230)),
-                uppercase: Some(false),
-                ..TextStyle::default()
-            }),
-            anim_in: Some(Anim::None),
-            anim_out: Some(Anim::None),
-            track: None,
-        },
-    )?;
-    Graphics::new().draw(&scratch, 0.5, &mut p.as_mut());
-    Ok(())
 }
 
 /// Draws what moves: the eyes, open by `eyes`, and the mouth, open by `open` (both 0 to 1).
@@ -482,6 +444,19 @@ mod tests {
         let second = t.words.iter().position(|w| w.text == "When").unwrap();
         let pause = t.words[second].start - t.words[second - 1].end;
         assert!(pause >= 2.0, "the first pause is only {pause} s");
+    }
+
+    /// Titles and the captions of a vertical edit land above the head, so the picture has no
+    /// words of its own there: only background light, which fades without an edge.
+    #[test]
+    fn nothing_is_drawn_above_the_head() {
+        let p = backdrop().unwrap();
+        for y in 40..(HEAD_Y - HEAD_R) as u32 - 5 {
+            let red = |x| i16::from(p.pixel(x, y).unwrap().red());
+            for x in 500..780 {
+                assert!((red(x) - red(x - 1)).abs() <= 3, "an edge at {x},{y}");
+            }
+        }
     }
 
     /// A small video for `is_sample` to look at.

@@ -291,7 +291,7 @@ With a project open:
 - The inspector on the right edits the selected item, or the project when nothing is selected. A caption is one text line. Video kind does not re-cut the video. The picture's proportions are Shape.
 - When **Cover** crops a shot, the inspector shows the source with the part you keep outlined. Click the subject to reframe, or choose **Fit whole shot** to keep the edges with bars and clear the camera move and zooms.
 - **Camera move** pushes in, pulls back, pans or tilts. Reverse a move, adjust its start and end, or turn easing off for constant speed. These controls work on pictures and video. The transition picker lets you set the length in frames and **Play cut** from just before the change.
-- The timeline at the bottom has the magnetic main track, overlay, text, caption and audio tracks, with waveforms and snapping. Main clips are labelled with the words under them. Right-click a clip to split, duplicate or delete it. D selects the clip under the playhead.
+- The timeline at the bottom has the magnetic main track, overlay, text, caption and audio tracks, with waveforms and snapping. Pinch, or hold Cmd/Ctrl and scroll, to zoom around the pointer. Main clips are labelled with the words under them. Right-click a clip to split, duplicate or delete it. D selects the clip under the playhead.
 - Select one or more items and click **Ask agent**, or right-click an item and choose **Ask agent about this**. Check the pinned time and targets, type your request, then send. Selecting something else won't redirect the draft. A picture stays local unless you choose to share it.
 - In **Agent > Notes**, click **Compare** to see the saved edits before and after a run. Scrub both pictures together without moving your playhead. **Undo this note** restores the earlier edit if nothing else has changed since.
 - Studio notes apply ops and refresh the preview. Agents render or open a video only when
@@ -358,8 +358,8 @@ Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 | Left / Right | Back / forward 1 frame |
 | Shift+Left / Shift+Right | Back / forward 5 seconds |
 | Home or Enter / End | Go to the start / end |
-| S | Split at the playhead |
-| Q / W | Split and delete the left / right part |
+| S | Split the clip at the playhead |
+| Q / W | Cut off the clip before / after the playhead |
 | Delete or Backspace | Delete the selection |
 | Cmd+C / Cmd+V | Copy / paste at the playhead |
 | Cmd+D | Duplicate |
@@ -373,7 +373,8 @@ Keyboard shortcuts (Cmd on macOS, Ctrl elsewhere):
 | Cmd+Shift+F | Find spoken words. Enter steps forward, Shift+Enter back. Esc clears the search. |
 | M | Pin a note at the playhead with the selected items |
 | Cmd+K / Cmd+Enter | Focus the agent prompt / send the note |
-| Esc | Clear the selection |
+| Cmd+= / Cmd+- / Shift+Z | Zoom the timeline in / out / to fit |
+| Esc | Cancel a drag, close a dialog or clear the selection |
 
 For development, `cargo run -p veecut-studio --example studio -- <workspace> [project.json]` starts the editor straight from the repository. Set `VEECUT_STUDIO_SHOTS=<empty directory>` and open a project at least 3 seconds long to save four screenshots: `00-paused.png`, `01-playback.png`, `02-playback.png`, and `03-agent.png` with the model and effort pickers. The editor then quits. This hook captures only the editor's own window and needs no GUI automation.
 

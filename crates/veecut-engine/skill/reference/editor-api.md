@@ -366,6 +366,8 @@ Look up ids with `veecut status --json` and times with `veecut transcript --json
 | "Put back the part you cut" | `add_clip` with the source time from `veecut transcript` (see the add_clip example) |
 | "Vertical version" | `veecut render --aspect 9:16` |
 | "Horizontal version" | `veecut render --aspect 16:9` |
+| "I want to finish it in Resolve / Final Cut" | `veecut handoff`. Tell the user which file to import and what stays in VeeCut (`left_out`). |
+| "Caption this edit" (made by hand, no transcript yet) | `veecut captions --rebuild`. It listens to the edit first, which can take minutes. |
 | "Undo that", "ibalik mo" | `veecut undo` |
 | "Wrong picture here" (documentary) | `veecut find "IDEA"`, look at the contact sheet, `veecut fetch N`, then patch the B-roll clip at that time: `{"op":"patch","item":"clip-12","patch":{"asset":"asset-15","src_in":0}}`. Keep the clip; delete it only when they want their face there. |
 | "Black and white on this picture" | `{"op":"patch","item":"clip-12","patch":{"grade":{"look":"mono"}}}`; `{"grade":null}` for no grade |

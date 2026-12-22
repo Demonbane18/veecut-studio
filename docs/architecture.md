@@ -395,10 +395,11 @@ in its final position.
 ```rust
 pub enum Provider { Groq, Local }
 pub struct TranscribeOptions { pub provider: Option<Provider>, pub language: Option<String>, pub model: Option<String>, pub cpu_only: bool }
-/// Auto provider: Groq when GROQ_API_KEY is set, else local whisper.cpp. Models download on first
+/// Auto provider: Groq when the person gave VeeCut a GROQ_API_KEY (workspace .env or Studio), else
+/// local whisper.cpp. A key that is only in the environment is not used. Models download on first
 /// use to ~/.veecut/models from whisper.cpp's Hugging Face repo at a pinned commit, with size and
 /// SHA-256 checked; a `<model>.sha256` marker records the verified file so later runs check size only.
-pub fn transcribe(media: &Path, asset_id: &str, opts: &TranscribeOptions, progress: &mut dyn FnMut(&str)) -> Result<Transcript>;
+pub fn transcribe(media: &Path, asset_id: &str, opts: &TranscribeOptions, progress: &mut dyn FnMut(&str)) -> Result<Transcript>; // error NoSpeech when nobody speaks
 pub fn status() -> Vec<String>; // one line per provider: ready or what is missing
 ```
 
@@ -438,6 +439,8 @@ pub fn emphasis(words: &[TranscriptWord]) -> Vec<bool>;
 /// and pages hold for 0.6 s where the available timeline permits. Rendering omits trailing
 /// commas and periods in uppercase.
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item>;
+/// `build` for every recording, merged in timeline order with new IDs and no overlaps.
+pub fn build_all(project: &Project, transcripts: &[Transcript]) -> Vec<Item>;
 /// Plan a single undoable batch from the reviewed `build` result, avoiding ID collisions.
 pub fn replacement_ops(project: &Project, items: Vec<Item>) -> Result<Vec<Op>>;
 /// Replaces the items on the first captions track with `build`.
@@ -453,6 +456,26 @@ pub fn keep_words(current: &[Item], pages: &mut [Item], rows: impl IntoIterator<
 pub fn to_srt(project: &Project) -> String;
 pub fn to_vtt(project: &Project) -> String;
 ```
+
+### `handoff`
+
+```rust
+pub struct Handoff { pub fcpxml: String, pub left_out: Vec<String> }
+pub fn fcpxml(project: &Project, project_dir: &Path) -> Result<Handoff>;
+pub struct Saved { pub fcpxml: PathBuf, pub srt: Option<PathBuf>, pub left_out: Vec<String> }
+pub fn save(project: &Project, project_dir: &Path, out: &Path) -> Result<Saved>; // captions beside it as .srt
+```
+
+FCPXML 1.10 for Final Cut Pro and DaVinci Resolve. The main track is the storyline; overlay
+tracks are lanes 1 and up, audio tracks lanes -1 and down, and a gap carries what plays past the
+last clip. Times are fractions: timeline times on the canvas frame grid, source times on the
+asset's, whose rate is the nearest one editors know. A connected clip's offset is on its host's
+clock, which starts at the host's `start`. Speed becomes a linear `timeMap`; `Fit::Cover` with a
+focus becomes `fill` plus the shift that keeps the subject in frame; volume becomes dB. A missing
+media file is an error. Titles, zooms, transitions, colour, effects, fades and ducking do not
+travel: `left_out` counts them for the person. Checked against Apple's 1.10 DTD, with
+OpenTimelineIO's reader and by placing every clip with the DTD's own rules, all within one frame.
+Not yet opened in either editor.
 
 ### `generate` (Higgsfield)
 
@@ -932,7 +955,10 @@ Callers: short CLI and MCP edits (`ops`, `cut-phrase`, `captions`, `note`, `sour
 `edit_project` with a check that what they read is unchanged; otherwise they fail with "The
 project changed while this command ran" and save nothing. Studio saves with the revision it
 loaded. On a conflict it takes the version on disk and keeps the unsaved edit as
-`.history/studio-unsaved-<time>.json`, as it does when it notices an outside change first. A
+`.history/studio-unsaved-<time>.json`, as it does when it notices an outside change first, or when
+the last save before quitting fails. When that project is opened again and the kept edit is newer
+than `project.json`, Studio offers it ("Bring it back" is one undo step); once answered the file is
+renamed `studio-seen-<time>.json`. A
 project that loads `ReadOnly` opens in Studio for playing and exporting and refuses edits. Two
 Studio windows on one project can still overwrite each other's notes index.
 
@@ -989,11 +1015,23 @@ pub fn check(path: &Path) -> Result<QaReport>; // qa.rs: duration, size, fps, lo
 pub struct Loudness { pub integrated_lufs: Option<f32>, pub true_peak_db: Option<f32> }
 pub fn loudness(path: &Path) -> Result<Loudness>;                               // the audio alone, without decoding the picture
 pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport>; // check, reusing a measurement of this file
+// recipes::listen, for an edit made by hand
+pub fn listen(ws: &Workspace, dir: &Path, project: &Project, cancel: &generate::Stop, progress: &mut dyn FnMut(&str)) -> Result<Vec<Transcript>>;
+pub fn heard(dir: &Path, project: &Project) -> Result<Vec<Transcript>>; // the saved words captions come from
+// Music under the whole edit the way recipes lay it: repeated, faded, ducked when someone speaks.
+pub fn music(project: &Project) -> Option<&Asset>;
+pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path) -> Result<()>;
+pub fn remove_music(project: &mut Project) -> Result<()>;
 // recipes::sample
 pub const SAMPLE_NAME: &str = "veecut-sample.mp4";
 pub fn install(ws: &Workspace, progress: &mut dyn FnMut(&str)) -> Result<PathBuf>; // draws inbox/veecut-sample.mp4
 pub fn is_sample(path: &Path) -> bool; // the tag install writes plus the voice's length (runs ffprobe)
 ```
+
+`listen` transcribes every recording heard in an edit: clips with sound on the main track or, when
+none is heard there, voices on audio tracks. Music, ducked beds and sound effects do not count.
+Recordings without speech are left out. The first transcript of a project is `transcript.json`,
+others are `transcript-<asset>.json`; a saved one is used again.
 
 An explicit recipe transcription override bypasses global provider settings. Evaluation
 baselines use local transcription with `cpu_only = true`, so configured Groq credentials
@@ -1313,7 +1351,20 @@ of `impl Studio` is a child module declared with `#[path]`: `welcome.rs` (welcom
 edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, save and reload),
 `export.rs`, `note_flow.rs`, `library.rs` (left panel), `speech.rs` (spoken lines), `side_panel.rs` (right panel), `bars.rs`
 (top bar, status bar, error banner), `preview.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`,
-`footage_panel.rs` and `flow.rs`.
+`footage_panel.rs`, `closing.rs` (quitting and unsaved edits), `versions.rs`, `listening.rs`
+(Add captions), `sounds.rs` (music and the sound kit), `handoff.rs` and `flow.rs`.
+
+- **Quitting.** Every way out saves, including Quit in the menu or the Dock, which reach only
+  `on_exit`, and an inspector field still being typed. Closing the window asks first while an
+  export, an Auto-edit, Add captions or an agent runs. Captures and the scripted first edit are
+  never asked.
+- **Versions.** Lists the project's `.history` snapshots, newest first, with their age and
+  contents; going back is one undo step. Undo itself stops at this session's edits, because an
+  Auto-edit's first snapshots are an empty project and a half-built one.
+- **When it breaks.** `diagnostics.rs` writes each panic to `~/.veecut/logs`: `crash-` for the
+  window, `worker-` for a thread. The next start mentions a crash once. Shortcuts has Copy details
+  for a bug report: version, system, ffmpeg path, connected agents by name, last error and newest
+  log, with the home folder shortened to `~`. Nothing is sent. The newest five logs of each kind stay.
 
 - **Project cards** open on click; right-click offers Open, Make a copy (`copy_project`, the
   copy is marked New), Copy for older editors when `style_parts` has entries,
@@ -1414,9 +1465,14 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
   selected the receipt is open above the project settings.
+- **Add captions.** The Captions tab of an edit without captions. A worker runs `recipes::listen`
+  on a copy of the project while editing goes on; the pages are then built for the edit as it is
+  and applied in one undo step, turning captions on if they were off.
+- **Audio.** Add music lays a file under the whole edit; Change and Remove follow. Built-in sounds
+  play on their own output and go in at the playhead through `sfx::place`.
 - **Rebuild from transcript.** Caption settings indexes page positions once per document
   revision. Word and line length targets affect future rebuilds. A worker builds pages
-  from `transcript.json` for the first captions track. Review lists the current and
+  from the words `recipes::heard` returns for the first captions track. Review lists the current and
   proposed words and times side by side, aligned by start time. Only visible rows are
   laid out. When both page edges match, Keep retains the current page's words, emphasis
   and word timing at that occurrence only. Nothing is written if all changes are kept.
@@ -1526,6 +1582,8 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   Escape or Back to export restores the form and updates only an untouched automatic
   filename. A project switch drops the list and its pending scan. `VEECUT_STUDIO_DIALOG=exports`
   waits for the listing and the selected file’s details without launching a player.
+  For Resolve or Final Cut saves the hand-off where the person chooses and says what stays in
+  VeeCut. `VEECUT_STUDIO_DIALOG=handoff` saves it to `outbox/handoff.fcpxml`.
   After 180 ms on one selection, a worker probes only that local MP4. Multiple selections
   cannot queue probes. Refresh and selection changes retire any earlier answer. The file
   must still match before and after inspection. Studio compares container duration with
@@ -1974,8 +2032,11 @@ veecut frames [--every S] [--out FILE]            contact sheet; default interva
 veecut captions [--rebuild [--keep-matching]] [--mode word_pop|highlight|pills|subtitle|off]   (the parser also takes reveal)
                                       --keep-matching keeps the words of pages whose start and end match; a
                                       rebuild refuses another recording's transcript and never replaces pages
-                                      with none. JSON `rebuilt` counts pages, added, removed, retimed,
-                                      different_words and kept
+                                      with none. An edit without a transcript is listened to first, before
+                                      the project is locked. JSON `rebuilt` counts pages, added, removed,
+                                      retimed, different_words and kept
+veecut handoff [--out FILE.fcpxml]    FCPXML for Final Cut Pro or DaVinci Resolve plus the captions as SRT;
+                                      defaults to a new name in outbox/. JSON: path, captions, left_out
 veecut note "NOTE" [--at T] [--rule]             pin a note; --rule also saves it to my-rules.md
 veecut rules [add "RULE" --words "USER WORDS"]   list or add lasting rules
 veecut style [show|set KEY VALUE]

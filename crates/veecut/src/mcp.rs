@@ -21,6 +21,7 @@ use veecut_engine::project::{PROJECT_FILE, Project};
 use veecut_engine::workspace::Conflict;
 
 use crate::commands::*;
+use crate::schema_cmd::{SchemaArgs, schema};
 
 const SUPPORTED: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const LATEST: &str = "2025-06-18";
@@ -152,7 +153,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "ops",
-                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. `ops` is one op, an array or JSON lines. Times are timeline seconds. Call `schema` for every op.",
+                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. `ops` is one op, an array or JSON lines. Times are timeline seconds. `schema` lists the operations and their fields.",
                 schema: input_schema::<OpsArgs>(),
             },
             Tool {
@@ -172,8 +173,8 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "schema",
-                description: "JSON schema of every Editor API operation.",
-                schema: json!({ "type": "object", "properties": {} }),
+                description: "Every Editor API operation with its fields and types, one line each. Pass op only when you need the full JSON schema of that one.",
+                schema: input_schema::<SchemaArgs>(),
             },
             Tool {
                 name: "render",
@@ -596,7 +597,13 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
                 ctx.apply_ops(&ops, &args.project)
             })
         }
-        "schema" => schema(),
+        "schema" => {
+            let mut out = schema(parse(args)?)?;
+            // The text is the whole answer. Clients that show structured content as well would
+            // pay for it twice.
+            out.json = Value::Null;
+            Ok(out)
+        }
         "render" => project_call(ws, args, |ctx, mut args: RenderArgs| {
             args.out = args.out.map(|o| mcp_write_path(ctx, &o)).transpose()?;
             ctx.render(args, &mut progress)
@@ -820,12 +827,13 @@ fn tool_result(out: Result<Out>) -> Value {
             if let Some(png) = out.png {
                 content.push(json!({ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png" }));
             }
-            let structured = if out.json.is_object() {
-                out.json
-            } else {
-                json!({ "result": out.json })
-            };
-            json!({ "content": content, "structuredContent": structured, "isError": false })
+            let mut result = json!({ "content": content, "isError": false });
+            match out.json {
+                Value::Null => {}
+                object @ Value::Object(_) => result["structuredContent"] = object,
+                other => result["structuredContent"] = json!({ "result": other }),
+            }
+            result
         }
         Err(e) => {
             json!({ "content": [{ "type": "text", "text": format!("{e:#}") }], "isError": true })
@@ -1429,6 +1437,28 @@ mod tests {
         assert_eq!(schema["isError"], false);
         let bad = tool_result(call(&None, "nope", &Value::Null));
         assert_eq!(bad["isError"], true);
+    }
+
+    #[test]
+    fn schema_replies_are_short_and_sent_once() {
+        let reply = |arguments: Value| {
+            handle(
+                &None,
+                "tools/call",
+                &json!({"name": "schema", "arguments": arguments}),
+            )
+            .unwrap()
+        };
+        let list = reply(json!({}));
+        let size = list.to_string().len();
+        assert!(size < 7_000, "{size} bytes");
+        assert!(list.get("structuredContent").is_none(), "{list}");
+        let one = reply(json!({"op": "trim"}));
+        let text = one["content"][0]["text"].as_str().unwrap();
+        let op: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(op["properties"]["op"]["const"], "trim");
+        assert!(one.get("structuredContent").is_none(), "{one}");
+        assert_eq!(reply(json!({"op": "nope"}))["isError"], true);
     }
 
     #[test]

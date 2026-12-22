@@ -176,7 +176,10 @@ for JSON examples, parameter ranges and enum values.
 `patch` (JSON merge patch on an item), `set` (JSON pointer on the project), `add_marker`,
 `add_track`. `add_item` accepts a complete item and requires a new ID. `apply` and `apply_all`
 are atomic and validate after each op. The JSON schema comes
-from `schemars::schema_for!(Op)`.
+from `schemars::schema_for!(Op)`. `crates/veecut/src/schema_cmd.rs` prints it for agents: one line
+per op (fields, types, what is required, its meaning) and one per type, under 7 KB, or the full
+JSON schema of one op with only the `$defs` it uses. Both are read from that schema. MCP returns
+them as text without `structuredContent`, which some clients would add a second time.
 
 Phrase edits use `Transcript::find_phrase(&Project, &str) -> Result<Vec<PhraseMatch>>` and
 `Transcript::cut_phrase(&mut Project, &str, Option<usize>) -> Result<PhraseCut>`.
@@ -1904,7 +1907,8 @@ veecut transcript-search "PHRASE"     exact spoken-word matches with word timing
 veecut cut-phrase "PHRASE" [--occurrence N]
                                       remove one selected match; refuses ambiguous cuts
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds
-veecut schema                         JSON schema of the ops
+veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
+                                      schema; --json without OP is the full JSON schema
 veecut undo / veecut redo
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       draft to outbox/<slug>-v<n>.mp4, final to outbox/<slug>-final.mp4

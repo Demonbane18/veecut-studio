@@ -2489,12 +2489,6 @@ fn full_stop(text: &str) -> &'static str {
     if text.ends_with('.') { "" } else { "." }
 }
 
-pub fn schema() -> Result<Out> {
-    let schema = schemars::schema_for!(Op);
-    let text = serde_json::to_string_pretty(&schema)?;
-    Ok(Out::new(text, serde_json::to_value(&schema)?))
-}
-
 pub fn qa(file: &Path) -> Result<Out> {
     if file.is_dir() {
         bail!(

@@ -108,7 +108,7 @@ pub struct EditArgs {
     #[arg(long, value_name = "MOTION")]
     pub motion: Option<ExplainerMotion>,
     /// Text the edit shows (promo lines, list items, LRC lyrics), or a path to a text file
-    /// (inside the workspace over MCP).
+    /// (inside the workspace for agents).
     #[arg(long)]
     pub copy: Option<String>,
     #[arg(long)]
@@ -276,8 +276,8 @@ pub struct FrameArgs {
     /// Preferred width in pixels (default 540); previews fit within 3840 pixels on either side.
     #[arg(long)]
     pub width: Option<u32>,
-    /// Check PNG destination; default project .cache. inbox/ and outbox/ are protected; MCP keeps
-    /// it inside the workspace.
+    /// Check frame, a .png file; default project .cache. inbox/ and outbox/ are protected; agents
+    /// stay inside the workspace.
     #[arg(long)]
     pub out: Option<PathBuf>,
     #[command(flatten)]
@@ -291,8 +291,8 @@ pub struct FramesArgs {
     /// Seconds between frames. Default: about 12 frames across the edit.
     #[arg(long, allow_hyphen_values = true)]
     pub every: Option<f64>,
-    /// Check PNG destination; default project .cache. inbox/ and outbox/ are protected; MCP keeps
-    /// it inside the workspace.
+    /// Check sheet, a .png file; default project .cache. inbox/ and outbox/ are protected; agents
+    /// stay inside the workspace.
     #[arg(long)]
     pub out: Option<PathBuf>,
     #[command(flatten)]
@@ -623,6 +623,16 @@ fn frame_output_path(ws: &Workspace, path: &Path) -> Result<PathBuf> {
             path.display()
         );
     }
+    // The command writes a PNG, so it has no business replacing any other kind of file.
+    if !out
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+    {
+        bail!(
+            "check frames are PNG pictures; {} must end in .png",
+            path.display()
+        );
+    }
     Ok(out)
 }
 
@@ -901,16 +911,25 @@ impl Ctx {
         Ok((dir, loaded.project))
     }
 
-    /// MCP files must resolve inside the workspace, including symlink targets.
+    /// An agent's files must resolve inside the workspace, including symlink targets.
     pub(crate) fn workspace_path(&self, path: &Path) -> Result<PathBuf> {
         let file = resolved(path)?;
         if !file.starts_with(resolved(&self.ws.root)?) {
             bail!(
-                "{} is outside this workspace; MCP tools only use files inside it",
+                "{} is outside this workspace; agents can only use files inside it",
                 path.display()
             );
         }
         Ok(file)
+    }
+
+    /// Checks a text file to read or an output to write that the caller named. A person may name
+    /// any; an agent's command is held to what MCP allows.
+    fn check_named(&self, path: &Path) -> Result<()> {
+        if in_agent_run() {
+            self.workspace_path(path)?;
+        }
+        Ok(())
     }
 
     /// An input file: a path as given, or a name inside inbox/ or the workspace.
@@ -953,6 +972,7 @@ impl Ctx {
         req.motion = args.motion;
         req.copy = match args.copy {
             Some(c) if Path::new(&c).is_file() => {
+                self.check_named(Path::new(&c))?;
                 Some(std::fs::read_to_string(&c).with_context(|| {
                     format!("reading copy text {c}; it must be a UTF-8 text file")
                 })?)
@@ -1765,7 +1785,10 @@ impl Ctx {
         }
         let custom = args.out.is_some();
         let out = match args.out {
-            Some(path) => path,
+            Some(path) => {
+                self.check_named(&path)?;
+                path
+            }
             None if args.final_ && opts.range.is_none() => {
                 self.ws.outbox().join(format!("{slug}-final{suffix}.mp4"))
             }
@@ -1849,6 +1872,9 @@ impl Ctx {
         let (dir, p) = self.project(&args.project)?;
         timeline_time(args.at, p.duration())?;
         let (width, height) = preview_size(&p.canvas, args.width.unwrap_or(540))?;
+        if let Some(out) = &args.out {
+            self.check_named(out)?;
+        }
         let out = frame_output_path(
             &self.ws,
             &args
@@ -1901,6 +1927,9 @@ impl Ctx {
 
     pub fn frames(&self, args: FramesArgs) -> Result<Out> {
         let (dir, p) = self.project(&args.project)?;
+        if let Some(out) = &args.out {
+            self.check_named(out)?;
+        }
         let out = frame_output_path(
             &self.ws,
             &args

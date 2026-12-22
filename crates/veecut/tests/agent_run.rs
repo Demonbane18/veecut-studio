@@ -6,6 +6,8 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 use veecut_engine::agent::AGENT_RUN_ENV;
+use veecut_engine::ops::{self, Op};
+use veecut_engine::project::{Canvas, PROJECT_FILE, Project, VideoKind};
 
 /// A workspace and a VeeCut home that never asks the network for the skills catalog.
 fn setup() -> (tempfile::TempDir, std::path::PathBuf) {
@@ -122,6 +124,49 @@ esac
     assert_eq!(result["structuredContent"]["job_id"], "job-1", "{result}");
     assert!(veecut(&root, true, &paid).status.success());
     assert_eq!(calls().matches("generate create").count(), 2);
+}
+
+#[test]
+fn check_frames_are_png_and_agents_name_files_inside_the_workspace() {
+    let (temp, root) = setup();
+    let mut project = Project::new("Titles", VideoKind::default(), Canvas::new(90, 160));
+    let title = json!({"op": "add_text", "text": "Hello", "start": 0.0, "duration": 1.0});
+    ops::apply(&mut project, &serde_json::from_value::<Op>(title).unwrap()).unwrap();
+    project
+        .save(&root.join("projects/titles").join(PROJECT_FILE))
+        .unwrap();
+    let path = |name: &str| temp.path().join(name).to_str().unwrap().to_string();
+    let (notes, picture, video) = (path("notes.txt"), path("frame.png"), path("cut.mp4"));
+    std::fs::write(&notes, "mine").unwrap();
+
+    for command in ["frame", "frames"] {
+        refused(
+            &veecut(&root, false, &[command, "--out", &notes]),
+            "must end in .png",
+        );
+    }
+    for args in [
+        ["frame", "--out", &notes].as_slice(),
+        &["frame", "--out", &picture],
+        &["frames", "--out", &picture],
+        &["render", "--out", &video],
+        &["edit", "--kind", "promo", "--copy", &notes],
+    ] {
+        refused(&veecut(&root, true, args), "outside this workspace");
+    }
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "mine");
+    assert!(!Path::new(&picture).exists() && !Path::new(&video).exists());
+
+    // An agent may choose a place in the workspace, and a person any place.
+    for (agent, out) in [(true, path("workspace/frame.png")), (false, picture)] {
+        let made = veecut(&root, agent, &["frame", "--out", &out]);
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        assert!(Path::new(&out).is_file());
+    }
 }
 
 #[test]

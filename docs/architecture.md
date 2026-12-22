@@ -781,6 +781,8 @@ agents call it and some pass their MCP servers no environment. With it set:
   only a person changes them.
 - Paid Higgsfield jobs need `[higgsfield] agents_may_spend = true`. Price checks and
   `veecut generate wait`, which costs nothing, stay open.
+- The `--out` of `frame`, `frames` and `render` and an `edit --copy` text file must be inside the
+  workspace after following links, as over MCP.
 
 This stops a mistaken or misled agent, not a hostile one: a command line can unset the variable.
 
@@ -1874,9 +1876,9 @@ the selected workspace, including symlink escapes. Rooted MCP also confines what
 client's argument check accepts (OpenCode refuses what a tool does not declare); one object or a
 JSON string works too. Every output path of `frame`, `frames` and `render` passes
 `Workspace::check_output`, so no command replaces a project file, the style, an agent file or a
-source recording; frames also stay out of `outbox/`, and `render` refuses a file name that does
-not end in `.mp4`, `.mov` or `.mkv` before it renders. Times must be finite and inside the
-project (`frame --at`, `note --at`, `render --range`); a frame or sheet tile is at most 3840
+source recording; frames also stay out of `outbox/` and must end in `.png`, and `render` refuses a
+file name that does not end in `.mp4`, `.mov` or `.mkv` before it renders. Times must be finite and
+inside the project (`frame --at`, `note --at`, `render --range`); a frame or sheet tile is at most 3840
 pixels a side whatever the canvas. Parse errors give the line number and reason without echoing
 input. An op with an unknown field, an empty list of ops, or a `cut_range` that removes
 nothing is an error; ops that leave the project as it was print "Nothing changed." and add no
@@ -1941,8 +1943,8 @@ veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       Render JSON range is {from, to} in seconds or null for full renders.
 veecut frame [--at T] [--width W] [--out FILE]    composited PNG plus caption placement; defaults T=0, W=540
 veecut frames [--every S] [--out FILE]            contact sheet; default interval max(length/12, 0.5) seconds
-                                      check PNGs default to project .cache; inbox/outbox destinations are refused,
-                                      including symlink aliases, before rendering
+                                      check PNGs default to project .cache; inbox/outbox destinations, including
+                                      symlink aliases, and names not ending in .png are refused before rendering
 veecut captions [--rebuild [--keep-matching]] [--mode word_pop|highlight|pills|subtitle|off]   (the parser also takes reveal)
                                       --keep-matching keeps the words of pages whose start and end match; a
                                       rebuild refuses another recording's transcript and never replaces pages

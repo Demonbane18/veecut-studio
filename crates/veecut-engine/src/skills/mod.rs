@@ -768,9 +768,11 @@ fn install_at(
     archive.rewind()?;
     let mut skills: Vec<(PathBuf, String)> = Vec::new();
     let mut source_files = Vec::new();
+    let mut unpacked = 0;
     for_each_file(&archive, |rel, size, reader| {
         source_files.push(rel.to_path_buf());
         if rel.file_name().is_some_and(|n| n == "SKILL.md") && size <= MAX_FILE {
+            add::count_unpacked(&mut unpacked, size)?;
             let mut text = String::new();
             reader.read_to_string(&mut text).ok();
             skills.push((rel.parent().unwrap_or(Path::new("")).to_path_buf(), text));
@@ -839,6 +841,7 @@ fn install_at(
     fs::create_dir_all(&staging_root)?;
     let staging = tempfile::tempdir_in(&staging_root).context("creating a staging folder")?;
     let mut skipped = Vec::new();
+    let mut unpacked = 0;
     archive.rewind()?;
     for_each_file(&archive, |rel, size, reader| {
         let owners: Vec<usize> = (0..skills.len())
@@ -851,6 +854,8 @@ fn install_at(
             skipped.push(rel.display().to_string());
             return Ok(());
         }
+        // A skill inside another skill's folder is copied into both.
+        add::count_unpacked(&mut unpacked, size.saturating_mul(owners.len() as u64))?;
         let mut data = Vec::new();
         reader.read_to_end(&mut data)?;
         for i in owners {
@@ -1056,6 +1061,8 @@ static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_per_read(Some(Duration::from_secs(60)))
+        // Redirects included.
+        .https_only(true)
         // Every status reaches `answer`, so a rate limit's headers can be read.
         .http_status_as_error(false)
         .build()
@@ -1087,9 +1094,12 @@ fn fetch_with(
     {
         req = req.header("Authorization", format!("Bearer {}", token.trim()));
     }
-    let response = req
-        .call()
-        .map_err(|e| anyhow!("could not reach {url}: {e}. Check the internet connection."))?;
+    let response = req.call().map_err(|e| match e {
+        ureq::Error::RequireHttpsOnly(plain) => {
+            anyhow!("{url} leads to {plain}, which is not HTTPS; VeeCut does not download from it")
+        }
+        e => anyhow!("could not reach {url}: {e}. Check the internet connection."),
+    })?;
     answer(url, response)
 }
 
@@ -1862,6 +1872,50 @@ mod tests {
             installed(&ws).unwrap().get("owner/tool").unwrap().commit,
             format!("{:040x}", 2)
         );
+    }
+
+    #[test]
+    fn an_archive_that_unpacks_past_the_limit_installs_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            root: tmp.path().to_path_buf(),
+        };
+        // Nine skills, each inside the last. A 24 MB file in the innermost belongs to all of them,
+        // so an archive of a few KB unpacks to 216 MB.
+        let folders: Vec<_> = (0..9)
+            .map(|n| format!("tool-1/{}", "a/".repeat(n)))
+            .collect();
+        let big = "x".repeat(24 * 1024 * 1024);
+        let mut files: Vec<_> = folders
+            .iter()
+            .map(|folder| (format!("{folder}SKILL.md"), "---\nname: tool\n---\n"))
+            .collect();
+        files.push((format!("{}big.txt", folders[8]), &big));
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, text)| (name.as_str(), *text))
+            .collect();
+        let archive = tarball(&files);
+        assert!(archive.len() < 100_000);
+        let error = install_at(
+            &mut |_, _| Ok(reply(200, &[], archive.clone())),
+            &ws,
+            "owner/tool",
+            "1",
+            "main",
+            None,
+            "SAFE".into(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("over 200 MB"), "{error:#}");
+        assert!(ws.skill_dirs().iter().all(|dir| !dir.exists()));
+        assert!(!ws.root.join(LOCK_FILE).exists());
+    }
+
+    #[test]
+    fn plain_http_is_refused_before_connecting() {
+        let error = fetch("http://127.0.0.1:9/skill.zip", "application/octet-stream").unwrap_err();
+        assert!(error.to_string().contains("not HTTPS"), "{error:#}");
     }
 
     #[test]

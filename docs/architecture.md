@@ -1805,11 +1805,12 @@ with `-2`, `-3` and so on after a clash.
 
 Content is staged and validated before anything installed changes. Links and special files are
 refused, as are absolute, `..` and drive-letter paths; `.git` and `node_modules` are skipped. An
-archive may be at most 200 MB and so may its expanded content; files over 25 MB are skipped and
-reported, and zips inside the archive unpack at most four levels deep. A symlinked skill root is
-refused. Nothing is executed. Notes list the scripts found (`*.sh`, `*.py`, `*.js`, `*.mjs`,
-`*.ps1`, `package.json`) with "VeeCut never runs these", and the licence files or "No licence file:
-personal use only; do not redistribute". When a skill folder holds scripts, `mark_scripts` inserts
+archive may be at most 200 MB and so may its expanded content, for catalog installs too; files over
+25 MB are skipped and reported, and zips inside the archive unpack at most four levels deep. A
+redirect to plain HTTP and a symlinked skill root are refused. Nothing is executed. Notes list the
+scripts found (`*.sh`, `*.py`, `*.js`, `*.mjs`, `*.ps1`, `package.json`) with "VeeCut never runs
+these", and the licence files or "No licence file: personal use only; do not redistribute". When a
+skill folder holds scripts, `mark_scripts` inserts
 `SCRIPT_NOTE` after the frontmatter of both installed `SKILL.md` copies (once; catalog installs
 too), telling agents not to run its scripts or install its tools; the lock digest is taken from the
 source before that. The workspace `AGENTS.md` block and the core skill carry the same rule. Adding

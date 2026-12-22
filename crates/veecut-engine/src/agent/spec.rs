@@ -19,6 +19,8 @@ pub(super) struct Spec {
     /// Short name used in config.toml, in serialized notes and on the command line.
     pub(super) name: &'static str,
     pub(super) label: &'static str,
+    /// What a person learns before they connect it.
+    pub(super) about: About,
     /// The CLI VeeCut looks up and starts.
     pub(super) program: &'static str,
     /// How to install the agent. A function, so the text can differ on Windows.
@@ -60,6 +62,18 @@ pub(super) struct Spec {
     pub(super) check_covers: &'static str,
     /// Answer events are successive chunks instead of complete replies.
     pub(super) streams_answer: bool,
+}
+
+/// What a person learns about an agent before they connect it, in plain words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct About {
+    /// Whose account or plan it runs on, as a full sentence.
+    pub account: &'static str,
+    /// Who gets the note and what the agent reads, to follow "goes to".
+    pub sends_to: &'static str,
+    /// It also has tools of its own that VeeCut cannot switch off, with the rules set in the
+    /// agent. Without them it can change nothing but the project, and only through VeeCut.
+    pub own_tools: bool,
 }
 
 /// How readiness is checked for an installed CLI. No check signs in or edits settings.

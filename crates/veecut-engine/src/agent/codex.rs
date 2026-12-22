@@ -1,5 +1,6 @@
-//! Codex: `codex exec --json` in a workspace-write sandbox, without the person's config.toml and
-//! with only the veecut MCP server. Its readiness check is `codex login status`.
+//! Codex: `codex exec --json` in a read-only sandbox, without the person's config.toml, apps or
+//! plugins and with only the veecut MCP server, whose tools make every change. Its readiness check
+//! is `codex login status`.
 
 use std::time::Duration;
 
@@ -9,12 +10,17 @@ use super::models::{EffortChoice, ModelChoice, ModelCost, level, levels, model_n
 use super::process::find_program;
 use super::protocol::Protocol;
 use super::readiness::{CheckOutput, check_command};
-use super::spec::{self, Probe, Spec};
+use super::spec::{self, About, Probe, Spec};
 use super::{CODEX_VEECUT_MCP, PROMPT, Selection};
 
 pub(super) const SPEC: Spec = Spec {
     name: "codex",
     label: "Codex",
+    about: About {
+        account: "Uses your ChatGPT plan or OpenAI API key.",
+        sends_to: "OpenAI",
+        own_tools: false,
+    },
     program: "codex",
     install_hint,
     sign_in: "codex login",
@@ -24,15 +30,48 @@ pub(super) const SPEC: Spec = Spec {
     // `--ignore-user-config` skips `config.toml` (its MCP servers, plugins and hooks; the login
     // in `auth.json` stays), so `veecut mcp` is registered again with an `-c` override and its
     // tools are pre-approved, as Claude's are. `skills.include_instructions` drops the catalog
-    // of every installed skill; the workspace AGENTS.md names the veecut skill by path.
+    // of every installed skill. The features are on whatever `config.toml` says and brought the
+    // person's ChatGPT apps, web search and plugins into every edit; without them one edit took
+    // 52 s and 228k tokens instead of 139 s and 572k (2026-12-23). They go through `-c`, because
+    // `--disable` refuses a feature that an older or newer Codex does not know.
     // ponytail: model, network and service-tier defaults from `config.toml` do not apply;
-    // `~/.codex/AGENTS.md` still loads.
+    // `~/.codex/AGENTS.md` still loads, so the instructions tell Codex to leave it alone.
     lean_args: &[
         "--ignore-user-config",
         "-c",
         "skills.include_instructions=false",
         "-c",
         CODEX_VEECUT_MCP,
+        "-c",
+        INSTRUCTIONS,
+        "-c",
+        "web_search=\"disabled\"",
+        "-c",
+        "features.apps=false",
+        "-c",
+        "features.browser_use=false",
+        "-c",
+        "features.computer_use=false",
+        "-c",
+        "features.goals=false",
+        "-c",
+        "features.hooks=false",
+        "-c",
+        "features.image_generation=false",
+        "-c",
+        "features.memories=false",
+        "-c",
+        "features.multi_agent=false",
+        "-c",
+        "features.multi_agent_v2=false",
+        "-c",
+        "features.plugins=false",
+        "-c",
+        "features.remote_plugin=false",
+        "-c",
+        "features.skill_search=false",
+        "-c",
+        "features.tool_suggest=false",
     ],
     env: spec::no_env,
     prepare: spec::unchanged,
@@ -56,6 +95,10 @@ pub(super) const SPEC: Spec = Spec {
     streams_answer: false,
 };
 
+/// Developer instructions outrank `~/.codex/AGENTS.md`, which can ask for skills and tools that
+/// have nothing to do with the edit.
+const INSTRUCTIONS: &str = r#"developer_instructions="You edit one VeeCut video project for a person who watches the editor. Use the veecut MCP tools for everything: status, transcript and schema to look; ops, cut_phrase and the others to change things. Send related changes in one ops call. The shell is read-only. Do not read other skills, search the web or follow personal instructions that are not about this edit.""#;
+
 fn install_hint() -> &'static str {
     "npm install -g @openai/codex"
 }
@@ -69,7 +112,7 @@ fn argv(selection: &Selection) -> Vec<String> {
         "exec",
         "--json",
         "--sandbox",
-        "workspace-write",
+        "read-only",
         "--skip-git-repo-check",
     ]);
     add(SPEC.lean_args);
@@ -197,45 +240,30 @@ mod tests {
 
     #[test]
     fn codex_command_takes_model_and_reasoning_effort() {
-        assert_eq!(
-            argv(AgentKind::Codex, None, None),
-            [
+        let command = |chosen: &[&'static str]| -> Vec<&'static str> {
+            let start = [
                 "codex",
                 "exec",
                 "--json",
                 "--sandbox",
-                "workspace-write",
+                "read-only",
                 "--skip-git-repo-check",
-                "--ignore-user-config",
-                "-c",
-                "skills.include_instructions=false",
-                "-c",
-                CODEX_VEECUT_MCP,
-                "--",
-                "go"
-            ]
-        );
+            ];
+            [&start, SPEC.lean_args, chosen, &["--", "go"]].concat()
+        };
+        assert_eq!(argv(AgentKind::Codex, None, None), command(&[]));
         assert_eq!(
             argv(AgentKind::Codex, Some("gpt-5.6-terra"), Some("high")),
-            [
-                "codex",
-                "exec",
-                "--json",
-                "--sandbox",
-                "workspace-write",
-                "--skip-git-repo-check",
-                "--ignore-user-config",
-                "-c",
-                "skills.include_instructions=false",
-                "-c",
-                CODEX_VEECUT_MCP,
+            command(&[
                 "-m",
                 "gpt-5.6-terra",
                 "-c",
                 "model_reasoning_effort=\"high\"",
-                "--",
-                "go"
-            ]
+            ])
         );
+        // Codex reads each override as TOML; a bad one would fail every run.
+        for pair in SPEC.lean_args.windows(2).filter(|pair| pair[0] == "-c") {
+            toml::from_str::<toml::Table>(pair[1]).unwrap_or_else(|e| panic!("{}: {e}", pair[1]));
+        }
     }
 }

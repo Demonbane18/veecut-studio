@@ -1060,11 +1060,9 @@ fn fetch_with(
         req = req.header(name, value);
     }
     if url.starts_with("https://api.github.com/")
-        && let Some(token) = std::env::var("GITHUB_TOKEN")
-            .ok()
-            .filter(|t| !t.trim().is_empty())
+        && let Some(token) = crate::config::provider_key("GITHUB_TOKEN")
     {
-        req = req.header("Authorization", format!("Bearer {}", token.trim()));
+        req = req.header("Authorization", format!("Bearer {token}"));
     }
     let response = req
         .call()

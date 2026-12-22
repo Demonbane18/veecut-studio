@@ -2170,7 +2170,12 @@ impl Ctx {
         let config = Config::load()?;
         let kind = match agent_named(&args)? {
             Some(kind) => kind,
-            None => config.default_agent(),
+            None => config.default_agent().ok_or_else(|| {
+                let names = AgentKind::ALL.map(AgentKind::name).join(", ");
+                anyhow!(
+                    "no agent is connected yet. Connect one with `veecut connect <agent>`, or name one for this run with --with. Choices: {names}"
+                )
+            })?,
         };
         let Some(prompt) = args.prompt.as_deref() else {
             bail!("say what the agent should do, or use --models");
@@ -2449,7 +2454,7 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
         ),
         Err(e) => check("skills catalog", false, format!("{e:#}")),
     }
-    for status in agent::detect() {
+    for status in agent::detect(&Config::load().unwrap_or_default().agent.connected()) {
         lines.push(agent_line(&status));
         checks.push(json!({
             "name": status.kind.name(), "ok": status.can_run(), "detail": status.detail,
@@ -2473,6 +2478,7 @@ pub(crate) fn agent_line(status: &agent::AgentStatus) -> String {
         agent::Readiness::Ready => "ready",
         agent::Readiness::NotInstalled => "missing",
         agent::Readiness::SignedOut => "signed out",
+        agent::Readiness::NeedsModel => "needs a model",
         agent::Readiness::CheckFailed => "check failed",
         agent::Readiness::Unverified => "unchecked",
     };

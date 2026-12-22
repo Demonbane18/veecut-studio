@@ -1,5 +1,7 @@
-//! `veecut connect`: agent and Higgsfield readiness, workspace wiring and terminal sign-in.
-//! It never installs anything or loads the workspace `.env`.
+//! `veecut connect` and `veecut disconnect`: which agents VeeCut may use, their readiness, the
+//! workspace wiring, Higgsfield and terminal sign-in. Naming an agent here is how a person opts in
+//! to it; until then VeeCut starts none, not even to check it. It never installs anything or loads
+//! the workspace `.env`.
 
 use std::io::IsTerminal;
 use std::path::Path;
@@ -17,8 +19,8 @@ use crate::commands::{Out, agent_kind, agent_line, refuse_in_agent_run};
 
 #[derive(Args)]
 pub struct ConnectArgs {
-    /// higgsfield, opencode, claude, codex, antigravity, gemini, omp, or acp for another ACP
-    /// agent set in config.toml. Without it, every connection's status.
+    /// higgsfield, opencode, claude, codex, antigravity, gemini, hermes, omp, or acp for another
+    /// ACP agent set in config.toml. Without it, the status of what is connected.
     pub agent: Option<String>,
     /// Run sign-in even when it looks signed in (an expired sign-in, another account).
     #[arg(long, requires = "agent")]
@@ -35,7 +37,9 @@ pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Resul
         .map(|ws| harness::check(&ws))
         .unwrap_or_default();
     let Some(name) = args.agent.as_deref() else {
-        let mut out = report(&agent::detect(), &wiring);
+        let config = Config::load()?;
+        let mut out = report(&agent::detect(&config.agent.connected()), &wiring);
+        append_available(&mut out, &config);
         append_higgsfield(&mut out, &higgsfield_status());
         return Ok(out);
     };
@@ -100,19 +104,54 @@ pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Resul
     done(&after, text, &wiring)
 }
 
-/// One agent's readiness.
-// ponytail: detect() checks every agent (in parallel, about five seconds at most) to read
-// one; add an engine `detect_one` when that wait matters.
-fn check(kind: AgentKind) -> AgentStatus {
-    agent::detect()
-        .into_iter()
-        .find(|status| status.kind == kind)
-        .expect("detect() reports every agent")
+/// `veecut disconnect AGENT`: VeeCut stops using it. Its sign-in stays its own.
+pub fn disconnect(name: &str) -> Result<Out> {
+    refuse_in_agent_run(
+        "disconnect",
+        std::env::var_os(agent::AGENT_RUN_ENV).as_deref(),
+    )?;
+    let kind = agent_kind(name)?;
+    let mut config = Config::load()?;
+    if !config.agent.connected().contains(&kind) {
+        return Ok(Out::new(
+            format!("{} is not connected.", kind.label()),
+            json!({ "agent": kind.name(), "connected": false }),
+        ));
+    }
+    config.disconnect_agent(kind);
+    config.save()?;
+    let mut text = format!(
+        "Disconnected {}. VeeCut no longer checks or starts it. You stay signed in to {} itself.",
+        kind.label(),
+        kind.label()
+    );
+    if let Some(next) = config.default_agent() {
+        text.push_str(&format!("\nNotes now go to {}.", next.label()));
+    }
+    Ok(Out::new(
+        text,
+        json!({ "agent": kind.name(), "connected": false, "default": config.default_agent().map(AgentKind::name) }),
+    ))
 }
 
-/// `text` as the result when the agent can run, else as the error, so the exit code says
-/// whether the agent is usable.
+/// One agent's readiness.
+fn check(kind: AgentKind) -> AgentStatus {
+    agent::detect(&[kind]).remove(0)
+}
+
+/// Connects the agent and gives `text` as the result when it can run, else as the error, so the
+/// exit code says whether the agent is usable.
 fn done(status: &AgentStatus, mut text: String, wiring: &[harness::Wiring]) -> Result<Out> {
+    if status.can_run() {
+        let mut config = Config::load()?;
+        let first = config.default_agent().is_none();
+        config.connect_agent(status.kind);
+        config.save()?;
+        text.push_str(&format!("\nConnected {}.", status.kind.label()));
+        if first {
+            text.push_str(" Your notes go to it.");
+        }
+    }
     if !wiring.is_empty() {
         text.push('\n');
         text.push_str(&harness::summary(wiring));
@@ -155,6 +194,42 @@ fn report(statuses: &[AgentStatus], wiring: &[harness::Wiring]) -> Out {
         lines.join("\n"),
         json!({ "agents": agents, "wiring": (!wiring.is_empty()).then_some(wiring) }),
     )
+}
+
+/// Names the agents that are not connected, and which of them are on this computer. Looking for a
+/// program starts nothing.
+fn append_available(out: &mut Out, config: &Config) {
+    let connected = config.agent.connected();
+    let others: Vec<AgentKind> = AgentKind::ALL
+        .into_iter()
+        .filter(|kind| !connected.contains(kind))
+        .collect();
+    let names: Vec<String> = others
+        .iter()
+        .map(|&kind| {
+            let installed = agent::installed(kind, config);
+            format!(
+                "{}{}",
+                kind.name(),
+                if installed { " (installed)" } else { "" }
+            )
+        })
+        .collect();
+    if !names.is_empty() {
+        out.text
+            .push_str(&format!("\nNot connected: {}", names.join(", ")));
+    }
+    out.json["default"] = json!(config.default_agent().map(AgentKind::name));
+    out.json["not_connected"] = others
+        .iter()
+        .map(|&kind| {
+            json!({
+                "name": kind.name(),
+                "label": kind.label(),
+                "installed": agent::installed(kind, config),
+            })
+        })
+        .collect();
 }
 
 /// Adds Higgsfield to the existing doctor report without changing its other checks.

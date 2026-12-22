@@ -107,12 +107,22 @@ fn execution_mode(opts: &TranscribeOptions, force_local_cpu: bool) -> (Provider,
     }
 }
 
+/// Groq only for a key the person gave VeeCut. A `GROQ_API_KEY` that is just in the environment
+/// belongs to some other program, and Groq gets the recording's sound.
 fn auto_provider() -> Provider {
-    if groq::api_key().is_some() {
+    if crate::config::given_key(groq::KEY).is_some() {
         Provider::Groq
     } else {
         Provider::Local
     }
+}
+
+/// The name of the key that lets VeeCut transcribe with Groq, for [`crate::config::save_key`].
+pub const GROQ_KEY: &str = groq::KEY;
+
+/// Whether Groq accepts `key`; an error when Groq cannot be reached. Sends no audio.
+pub fn check_groq_key(key: &str) -> Result<bool> {
+    groq::check_key(key.trim())
 }
 
 /// One line per provider: ready, or what is missing.
@@ -121,6 +131,7 @@ pub fn status() -> Vec<String> {
     let mark = |p: Provider| if p == auto { " (used by default)" } else { "" };
     let ffmpeg = media::ffmpeg().err().map(|e| format!(" but {e}"));
     let groq = match groq::api_key() {
+        Some(_) if auto == Provider::Local => "groq: not used (GROQ_API_KEY is in your environment; put it in the workspace .env if VeeCut may send recordings' sound to Groq)".to_string(),
         Some(_) => format!("groq: ready (GROQ_API_KEY is set; uploads audio to Groq){}", ffmpeg.as_deref().unwrap_or("")),
         None => "groq: GROQ_API_KEY is not set; get a free key at https://console.groq.com/keys and put GROQ_API_KEY=... in the workspace .env".to_string(),
     };

@@ -1,6 +1,7 @@
 //! The client side of the Agent Client Protocol (ACP) v1: JSON-RPC 2.0 messages, one per line,
 //! on the agent's stdin and stdout. A run sends `initialize`, then `session/new` with the
-//! workspace and VeeCut's own MCP server, then `session/prompt`, whose response ends it. The
+//! workspace and VeeCut's own MCP server, then `session/set_config_option` for a model or effort
+//! the session does not have yet, then `session/prompt`, whose response ends it. The
 //! agent's permission requests get the answer Claude's allowed tools would give; any other
 //! request from the agent gets "method not found".
 
@@ -11,9 +12,9 @@ use std::time::Instant;
 use anyhow::anyhow;
 use serde_json::{Value, json};
 
-use super::{Common, Output, Reported, Stream, stdout_json};
+use super::{Common, Output, Reported, Stream, count, stdout_json};
 use crate::agent::decode::{StepDescription, StepKind, describe_tool, emit_plan, result_text};
-use crate::agent::{AgentKind, FailureKind, capped};
+use crate::agent::{AgentKind, FailureKind, Unavailable, capped};
 
 /// How much of the end of its stderr, in characters, the error of an agent that stops early
 /// can quote: as much as [`capped`] lets a message hold.
@@ -21,6 +22,19 @@ const STDERR_TAIL: usize = 600;
 
 /// The result a refused tool call's step shows.
 const REFUSED: &str = "VeeCut refused permission for this.";
+
+/// The model and effort a session gets before the prompt goes out, for an agent that takes them
+/// over ACP. Nothing set leaves both to the agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::agent) struct Setup {
+    /// The model the person chose. The run fails when the session does not offer it.
+    pub(in crate::agent) model: Option<String>,
+    /// Without a chosen model: the first of these the session offers. The run fails when it
+    /// offers none, so an agent never falls back to a model that costs money.
+    pub(in crate::agent) free: &'static [&'static str],
+    /// Left out when the model does not offer it.
+    pub(in crate::agent) effort: Option<String>,
+}
 
 /// What an ACP run keeps.
 #[derive(Default)]
@@ -39,8 +53,13 @@ pub(super) struct State {
     waiting: Option<(u64, Call)>,
     /// What `session/new` carries, kept to ask again after `authenticate`.
     session_params: Value,
+    setup: Setup,
+    /// The model [`State::configure`] asked for last, to tell a refused switch from a new one.
+    asked_model: Option<String>,
     prompt: String,
     session: Option<String>,
+    /// OpenCode before 2.0 counts only its last model request in the prompt's response.
+    partial_usage: bool,
     /// A sign-in method that only reuses saved credentials, tried once when `session/new` asks
     /// for a sign-in.
     sign_in: Option<String>,
@@ -59,6 +78,7 @@ enum Call {
     Initialize,
     Authenticate,
     NewSession,
+    Configure,
     Prompt,
 }
 
@@ -69,6 +89,9 @@ struct Tool {
     name: Option<String>,
     kind: Option<String>,
     status: Option<String>,
+    /// The VeeCut tool this call runs under the name its agent gave it (see [`listed_tool`]). It
+    /// says how the step reads and never allows anything.
+    listed: Option<String>,
     input: Value,
     /// Its step ended, or VeeCut refused it; later updates change nothing.
     ended: bool,
@@ -76,17 +99,19 @@ struct Tool {
 
 impl State {
     /// Queues `initialize` and keeps what follows it: `session/new` in `root` with `veecut` (an
-    /// absolute path) as the one MCP server, then `prompt` as the turn's only text.
-    pub(super) fn start(&mut self, root: &Path, veecut: &Path, prompt: &str) {
+    /// absolute path) as the one MCP server, then `setup`, then `prompt` as the turn's only text.
+    /// The server gets the workspace by name, because an agent may start it in another folder.
+    pub(super) fn start(&mut self, root: &Path, veecut: &Path, setup: Setup, prompt: &str) {
         self.session_params = json!({
             "cwd": root.to_string_lossy(),
             "mcpServers": [{
                 "name": "veecut",
                 "command": veecut.to_string_lossy(),
-                "args": ["mcp"],
+                "args": ["mcp", "--workspace", root.to_string_lossy()],
                 "env": []
             }]
         });
+        self.setup = setup;
         self.prompt = prompt.to_owned();
         // No file system or terminal capability, so the agent uses its own tools.
         let params = json!({
@@ -117,6 +142,11 @@ impl State {
                 self.stderr.push_str(tail(text, STDERR_TAIL));
                 let cut = self.stderr.len() - tail(&self.stderr, STDERR_TAIL).len();
                 self.stderr.replace_range(..cut, "");
+            }
+            // OpenCode before 2.0 retries a used-up free allowance for hours and says so only in
+            // its error log.
+            if self.agent == Some(AgentKind::OpenCode) && !self.done && free_limit(text) {
+                self.end(common, free_limit_reached(AgentKind::OpenCode).into());
             }
             return emit(Output::Log(line));
         }
@@ -222,7 +252,7 @@ impl State {
             // VeeCut offers the agent no file system, terminal or other methods; the agent hears
             // so and goes on.
             (Some(_), Some(id)) => self.respond_error(id.clone(), -32601, "Method not found"),
-            (None, Some(id)) => self.response(common, id, message),
+            (None, Some(id)) => self.response(common, id, message, emit),
             _ => {}
         }
     }
@@ -258,7 +288,15 @@ impl State {
             return;
         };
         let tool = self.tools.entry(id.to_owned()).or_default();
-        let changed = tool.merge(update);
+        let mut changed = tool.merge(update);
+        if tool.listed.is_none()
+            && let Some(agent) = self.agent
+            && let Some(name) = update["name"].as_str().or(update["title"].as_str())
+            && let Some(veecut) = listed_tool(agent, name)
+        {
+            tool.listed = Some(veecut.to_owned());
+            changed = true;
+        }
         if tool.ended {
             return;
         }
@@ -334,7 +372,13 @@ impl State {
     }
 
     /// The response to the request the run waits for; any other response is only logged.
-    fn response(&mut self, common: &mut Common, id: &Value, message: &Value) {
+    fn response(
+        &mut self,
+        common: &mut Common,
+        id: &Value,
+        message: &Value,
+        emit: &mut dyn FnMut(Output),
+    ) {
         let Some((waiting, call)) = self.waiting else {
             return;
         };
@@ -357,7 +401,12 @@ impl State {
                 self.end(common, error);
             }
             Call::Initialize => {
-                let agent = result["agentInfo"]["name"].as_str().unwrap_or_default();
+                let info = &result["agentInfo"];
+                let agent = info["name"].as_str().unwrap_or_default();
+                self.partial_usage = agent == "OpenCode"
+                    && info["version"]
+                        .as_str()
+                        .is_some_and(|v| v.starts_with("1."));
                 // A `terminal` method is an interactive login and never goes to `authenticate`.
                 self.sign_in = result["authMethods"]
                     .as_array()
@@ -371,13 +420,20 @@ impl State {
             }
             Call::Authenticate => self.new_session(),
             Call::NewSession => match result["sessionId"].as_str() {
-                Some(session) => self.open_session(session),
+                Some(session) => {
+                    self.open_session(session);
+                    self.configure(common, &result["configOptions"]);
+                }
                 None => {
                     let error = anyhow!("{} did not start a session.", self.label());
                     self.end(common, error);
                 }
             },
+            Call::Configure => self.configure(common, &result["configOptions"]),
             Call::Prompt => {
+                if !self.partial_usage {
+                    turn_usage(common, &result["usage"], emit);
+                }
                 let reason = result["stopReason"].as_str().unwrap_or("unknown");
                 self.stop_reason = Some(reason.to_owned());
                 self.done = true;
@@ -415,17 +471,67 @@ impl State {
         self.request(Call::NewSession, "session/new", params);
     }
 
-    /// Opens `session`: Stop can cancel it from now on, and the prompt goes out.
+    /// Opens `session`: Stop can cancel it from now on.
     fn open_session(&mut self, session: &str) {
         self.cancel = Some(json!({
             "jsonrpc": "2.0",
             "method": "session/cancel",
             "params": {"sessionId": session}
         }));
-        let prompt = std::mem::take(&mut self.prompt);
-        let params = json!({"sessionId": session, "prompt": [{"type": "text", "text": prompt}]});
-        self.request(Call::Prompt, "session/prompt", params);
         self.session = Some(session.to_owned());
+    }
+
+    /// Asks for the next part of [`Setup`] the session does not have yet, given its current
+    /// config `options`; once they match, the prompt goes out. A model is set before the effort,
+    /// because each model has efforts of its own. Nothing is sent to a model nobody chose.
+    fn configure(&mut self, common: &mut Common, options: &Value) {
+        let agent = self.agent.unwrap_or(AgentKind::OpenCode);
+        let model = config_option(options, "model");
+        let wanted = match &self.setup.model {
+            Some(chosen) => Some(chosen.clone()),
+            None => self
+                .setup
+                .free
+                .iter()
+                .find(|id| model.is_some_and(|option| offers(&option["options"], id)))
+                .map(|id| (*id).to_owned()),
+        };
+        if let Some(wanted) = wanted {
+            let current = model.and_then(|option| option["currentValue"].as_str());
+            if current != Some(wanted.as_str()) {
+                let offered = model.is_some_and(|option| offers(&option["options"], &wanted));
+                if !offered || self.asked_model.as_ref() == Some(&wanted) {
+                    return self.end(common, model_missing(agent, &wanted).into());
+                }
+                self.asked_model = Some(wanted.clone());
+                return self.set_option(model, &wanted);
+            }
+            common.model = Some(wanted);
+        } else if !self.setup.free.is_empty() {
+            return self.end(common, no_free_model(agent).into());
+        }
+        if let Some(effort) = self.setup.effort.take()
+            && let Some(option) = config_option(options, "thought_level")
+            && option["currentValue"] != *effort
+            && offers(&option["options"], &effort)
+        {
+            return self.set_option(Some(option), &effort);
+        }
+        let prompt = std::mem::take(&mut self.prompt);
+        let params = json!({
+            "sessionId": self.session,
+            "prompt": [{"type": "text", "text": prompt}]
+        });
+        self.request(Call::Prompt, "session/prompt", params);
+    }
+
+    fn set_option(&mut self, option: Option<&Value>, value: &str) {
+        let params = json!({
+            "sessionId": self.session,
+            "configId": option.map(|option| &option["id"]),
+            "value": value
+        });
+        self.request(Call::Configure, "session/set_config_option", params);
     }
 
     fn request(&mut self, call: Call, method: &str, params: Value) {
@@ -508,7 +614,7 @@ impl Tool {
     /// The step this call shows as. VeeCut's tools and `veecut` commands read as they do from
     /// other agents; anything else goes by its ACP kind, else its name.
     fn describe(&self) -> StepDescription {
-        if let Some(tool) = self.veecut_tool() {
+        if let Some(tool) = self.veecut_tool().or(self.listed.as_deref()) {
             return describe_tool(&format!("mcp__veecut__{tool}"), &self.input);
         }
         let tool = match self.kind.as_deref() {
@@ -603,7 +709,6 @@ fn tail(text: &str, chars: usize) -> &str {
 }
 
 /// The VeeCut MCP tool `name` stands for: `mcp__veecut__<tool>`, or omp's `mcp__veecut_<tool>`.
-/// The tool part may hold only lower-case letters, digits and `_`, so nothing can trail it.
 ///
 /// ponytail: a server the user named `veecut_<x>` in their own omp config also mints
 /// `mcp__veecut_<x>_<tool>`. omp's ACP sessions load only the servers `session/new` passes,
@@ -612,11 +717,27 @@ fn veecut_mcp(name: &str) -> Option<&str> {
     let tool = name
         .strip_prefix("mcp__veecut__")
         .or_else(|| name.strip_prefix("mcp__veecut_"))?;
+    is_tool_name(tool).then_some(tool)
+}
+
+/// The VeeCut MCP tool in the name `agent` lists it under: OpenCode's `veecut_<tool>`, before 2.0
+/// only in the call's title, or Hermes' `mcp__editor_veecut_<id>__<tool>`, always in the title.
+fn listed_tool(agent: AgentKind, name: &str) -> Option<&str> {
+    let tool = match agent {
+        AgentKind::OpenCode => name.strip_prefix("veecut_")?,
+        AgentKind::Hermes => {
+            let (id, tool) = name.strip_prefix("mcp__editor_veecut_")?.split_once("__")?;
+            id.bytes().all(|b| b.is_ascii_hexdigit()).then_some(tool)?
+        }
+        _ => return None,
+    };
+    is_tool_name(tool).then_some(tool)
+}
+
+/// Only lower-case letters, digits and `_`, so nothing can trail a tool's name.
+fn is_tool_name(tool: &str) -> bool {
     let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
-    if tool.is_empty() || !tool.bytes().all(valid) {
-        return None;
-    }
-    Some(tool)
+    !tool.is_empty() && tool.bytes().all(valid)
 }
 
 /// Whether shell `command` runs the `veecut` program alone, like Claude's `Bash(veecut *)`: its
@@ -653,6 +774,81 @@ fn veecut_command(command: &str) -> bool {
     quote.is_none()
 }
 
+/// The session option of `category` in ACP's `configOptions`.
+fn config_option<'a>(options: &'a Value, category: &str) -> Option<&'a Value> {
+    options
+        .as_array()?
+        .iter()
+        .find(|option| option["category"] == category)
+}
+
+/// Whether a select's `options`, flat or in named groups, hold `value`.
+fn offers(options: &Value, value: &str) -> bool {
+    options
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|option| option["value"] == value || offers(&option["options"], value))
+}
+
+/// Adds the tokens a prompt's response counts for the whole turn. ACP's total includes the cache,
+/// which some agents leave out of the input count and others do not.
+fn turn_usage(common: &mut Common, turn: &Value, emit: &mut dyn FnMut(Output)) {
+    let Some(total) = turn["totalTokens"].as_u64().filter(|total| *total > 0) else {
+        return;
+    };
+    let usage = &mut common.usage;
+    usage.output_tokens = count(&turn["outputTokens"]) + count(&turn["thoughtTokens"]);
+    usage.cached_tokens = count(&turn["cachedReadTokens"]) + count(&turn["cachedWriteTokens"]);
+    usage.input_tokens = total.saturating_sub(usage.output_tokens + usage.cached_tokens);
+    emit(Output::Usage(usage.clone()));
+}
+
+/// Whether a line of OpenCode's error log says its free allowance is used up.
+fn free_limit(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    [
+        "free usage limit reached",
+        "freeusagelimiterror",
+        "free usage exceeded",
+    ]
+    .iter()
+    .any(|words| line.contains(words))
+}
+
+fn free_limit_reached(agent: AgentKind) -> Unavailable {
+    Unavailable::new(
+        agent,
+        FailureKind::Limit,
+        format!(
+            "{}'s free allowance is used up. It can take a day or more to come back; pick another agent or model.",
+            agent.label()
+        ),
+    )
+}
+
+fn model_missing(agent: AgentKind, model: &str) -> Unavailable {
+    Unavailable::new(
+        agent,
+        FailureKind::ModelUnavailable,
+        format!(
+            "{} does not offer the model {model} any more. Pick another model or agent.",
+            agent.label()
+        ),
+    )
+}
+
+fn no_free_model(agent: AgentKind) -> Unavailable {
+    Unavailable::new(
+        agent,
+        FailureKind::ModelUnavailable,
+        format!(
+            "{} offers no free model that keeps your text private right now, so VeeCut sent nothing. Pick a model for it, or another agent.",
+            agent.label()
+        ),
+    )
+}
+
 /// Whether sign-in method `id` of the agent named `agent` in its `agentInfo` only reuses
 /// credentials saved on this computer, so asking for it never opens a login: omp's `agent`
 /// ("Use existing local credentials") and Grok's `cached_token`.
@@ -662,7 +858,8 @@ fn saved_credentials(agent: &str, id: &str) -> bool {
 
 /// The kind a JSON-RPC `error` names by its code and data alone; its words are never read.
 /// -32000 is ACP's "authentication required". Then an exact tag in `data.code`, `data.type` or
-/// `data.kind`; then the provider HTTP status omp puts in `data.httpStatus`. -32003 is a limit
+/// `data.kind`; then the provider HTTP status, which omp puts in `data.httpStatus` and OpenCode in
+/// `data.status`. -32003 is a limit
 /// only with the quota fields of ACP's limits proposal, because omp also sends it for a busy
 /// session.
 fn error_kind(error: &Value) -> Option<FailureKind> {
@@ -677,7 +874,8 @@ fn error_kind(error: &Value) -> Option<FailureKind> {
     let quota = ["poolId", "meterId", "resetsAt"]
         .iter()
         .any(|key| !data[*key].is_null());
-    match (code, data["httpStatus"].as_u64()) {
+    let status = data["httpStatus"].as_u64().or(data["status"].as_u64());
+    match (code, status) {
         (_, Some(401 | 403)) => Some(FailureKind::SignedOut),
         (_, Some(429)) => Some(FailureKind::Limit),
         (Some(-32003), _) if quota => Some(FailureKind::Limit),
@@ -685,10 +883,10 @@ fn error_kind(error: &Value) -> Option<FailureKind> {
     }
 }
 
-/// The kind an exact tag in an error's `data.code`, `data.type` or `data.kind` names: an
-/// unavailable model, or a usage or rate limit.
+/// The kind an exact tag in an error's `data.code`, `data.type`, `data.kind` or `data.errorName`
+/// names: an unavailable model, a usage or rate limit, or a refused sign-in.
 fn tagged_kind(data: &Value) -> Option<FailureKind> {
-    ["code", "type", "kind"]
+    ["code", "type", "kind", "errorName"]
         .iter()
         .find_map(|key| match data[*key].as_str()? {
             "model_not_found" | "model_unavailable" | "unsupported_model" => {
@@ -697,6 +895,11 @@ fn tagged_kind(data: &Value) -> Option<FailureKind> {
             "rate_limit_exceeded" | "usage_limit" | "rate_limited" | "quota_exceeded" => {
                 Some(FailureKind::Limit)
             }
+            // OpenCode 2's names.
+            "provider.free-limit" | "provider.go-limit" | "provider.quota" => {
+                Some(FailureKind::Limit)
+            }
+            "provider.auth" => Some(FailureKind::SignedOut),
             _ => None,
         })
 }
@@ -742,13 +945,30 @@ mod tests {
 
     impl Run {
         fn new() -> Self {
+            Run::with(None, Setup::default())
+        }
+
+        fn with(agent: Option<AgentKind>, setup: Setup) -> Self {
             let mut state = State::default();
-            state.start(Path::new("/work/space"), Path::new("/bin/veecut"), PROMPT);
+            let (root, veecut) = (Path::new("/work/space"), Path::new("/bin/veecut"));
+            state.start(root, veecut, setup, PROMPT);
             Run {
                 state,
-                common: Common::default(),
+                common: Common {
+                    agent,
+                    ..Common::default()
+                },
                 out: Vec::new(),
             }
+        }
+
+        /// The method and the model or effort of every request queued since the last call.
+        fn asked(&mut self) -> Vec<(String, String)> {
+            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            self.sent()
+                .iter()
+                .map(|message| (text(&message["method"]), text(&message["params"]["value"])))
+                .collect()
         }
 
         /// A run whose session `s1` is open and whose prompt (id 3) went out.
@@ -867,7 +1087,7 @@ mod tests {
             assert_eq!(run.sent(), [initialize]);
             let mut lines = recording.lines();
             run.line(lines.next().unwrap());
-            let new = json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/work/space", "mcpServers": [{"name": "veecut", "command": "/bin/veecut", "args": ["mcp"], "env": []}]}});
+            let new = json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/work/space", "mcpServers": [{"name": "veecut", "command": "/bin/veecut", "args": ["mcp", "--workspace", "/work/space"], "env": []}]}});
             assert_eq!(run.sent(), [new]);
             // Stop has nothing to cancel before the session exists.
             assert!(run.state.cancel.is_none());
@@ -886,6 +1106,194 @@ mod tests {
             assert!(run.sent().is_empty());
             run.state.finish().unwrap();
         }
+    }
+
+    // One scripted edit each by real OpenCode 1.19.4 and 2.6.7, stdout only, recorded on
+    // 2026-12-23 with an empty HOME and a model served by a local script: `initialize`,
+    // `session/new`, the switch from model `mock/a` to `mock/m`, then the prompt (id 4).
+    const OPENCODE_1_RUN: &str = include_str!("testdata/acp-opencode-1-run.jsonl");
+    const OPENCODE_2_RUN: &str = include_str!("testdata/acp-opencode-2-run.jsonl");
+
+    fn wants(model: Option<&str>, free: &'static [&'static str], effort: Option<&str>) -> Setup {
+        Setup {
+            model: model.map(str::to_owned),
+            free,
+            effort: effort.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn both_opencode_versions_switch_to_the_model_before_the_prompt_goes_out() {
+        for (recording, ok, tokens) in [
+            // 1.x counts only its last request, so no total is claimed for the run.
+            (OPENCODE_1_RUN, Some(true), 0),
+            // 2.6.7 refused the array of ops that the MCP schema of the day called a string.
+            (OPENCODE_2_RUN, Some(false), 330),
+        ] {
+            for setup in [
+                wants(Some("mock/m"), &["mock/a"], None),
+                wants(None, &["mock/gone", "mock/m", "mock/a"], Some("ultra")),
+            ] {
+                let mut run = Run::with(Some(AgentKind::OpenCode), setup);
+                let mut lines = recording.lines();
+                run.line(lines.next().unwrap());
+                run.sent();
+                run.line(lines.next().unwrap());
+                let switch = json!({"jsonrpc": "2.0", "id": 3, "method": "session/set_config_option", "params": {"sessionId": "ses_1", "configId": "model", "value": "mock/m"}});
+                assert_eq!(run.sent(), [switch]);
+                for line in lines.by_ref() {
+                    run.line(line);
+                    if id_of(line) == Some(3) {
+                        break;
+                    }
+                }
+                // An effort the model does not have is left out, not sent.
+                assert_eq!(run.asked(), [("session/prompt".into(), String::new())]);
+                for line in lines {
+                    run.line(line);
+                }
+                assert!(run.state.done && run.common.failure.is_none());
+                run.state.finish().unwrap();
+                assert_eq!(run.common.model.as_deref(), Some("mock/m"));
+                assert_eq!(last_usage(&run.out).total_tokens(), tokens);
+                assert_eq!(last_usage(&run.out).cost_usd, Some(0.0));
+                // The tool's name says what the step does, though 1.x sends it only as a title.
+                let steps = steps(&run.out);
+                assert!(
+                    steps
+                        .iter()
+                        .all(|(_, _, label, _)| !label.contains("a tool")),
+                    "{steps:?}"
+                );
+                assert_eq!(steps.last().unwrap().3, ok);
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_is_sent_to_a_model_nobody_chose() {
+        const PAID: &str = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[{"id":"model","category":"model","currentValue":"vendor/paid","options":[{"value":"vendor/paid"},{"value":"opencode/trains-free"}]}]}}"#;
+        let refused = |setup: Setup, session: &str| {
+            let mut run = Run::with(Some(AgentKind::OpenCode), setup);
+            run.line(INITIALIZED);
+            run.sent();
+            run.line(session);
+            assert!(run.sent().is_empty() && run.state.done, "{session}");
+            assert_eq!(run.failure_kind(), Some(FailureKind::ModelUnavailable));
+            run.common.failure.unwrap().error.to_string()
+        };
+        // The free models VeeCut may pick are gone: it does not settle for what is current.
+        let none = refused(wants(None, &["opencode/a-free"], None), PAID);
+        assert!(none.contains("sent nothing"), "{none}");
+        // A chosen model that left, and a session that names no model at all.
+        let gone = refused(wants(Some("vendor/gone"), &["vendor/paid"], None), PAID);
+        assert!(gone.contains("vendor/gone"), "{gone}");
+        let bare = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#;
+        refused(wants(None, &["opencode/a-free"], None), bare);
+        refused(wants(Some("vendor/paid"), &[], None), bare);
+
+        // An agent that says yes and keeps its model gets one try, never the prompt.
+        let mut run = Run::with(
+            Some(AgentKind::OpenCode),
+            wants(Some("opencode/trains-free"), &[], None),
+        );
+        run.line(INITIALIZED);
+        run.sent();
+        run.line(PAID);
+        assert_eq!(run.asked()[0].1, "opencode/trains-free");
+        run.line(&PAID.replace("\"id\":2", "\"id\":3"));
+        assert!(run.sent().is_empty() && run.state.done);
+        assert_eq!(run.failure_kind(), Some(FailureKind::ModelUnavailable));
+
+        // Other agents keep the model of their own settings.
+        let mut run = Run::with(Some(AgentKind::OhMyPi), Setup::default());
+        run.line(INITIALIZED);
+        run.sent();
+        run.line(PAID);
+        assert_eq!(run.asked(), [("session/prompt".into(), String::new())]);
+    }
+
+    #[test]
+    fn an_effort_is_set_after_the_model_from_what_that_model_offers() {
+        let session = |id: u64, model: &str, effort: &str| {
+            json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": "s1", "configOptions": [
+                {"id": "model", "category": "model", "currentValue": model, "options": [
+                    {"group": "free", "name": "Free", "options": [{"value": "a"}, {"value": "b"}]}
+                ]},
+                {"id": "effort", "category": "thought_level", "currentValue": effort, "options": [
+                    {"value": "low"}, {"value": "high"}
+                ]}
+            ]}})
+        };
+        let mut run = Run::with(
+            Some(AgentKind::OpenCode),
+            wants(Some("b"), &[], Some("high")),
+        );
+        run.line(INITIALIZED);
+        run.sent();
+        run.send(session(2, "a", "low"));
+        let set = |value: &str| ("session/set_config_option".to_owned(), value.to_owned());
+        assert_eq!(run.asked(), [set("b")]);
+        run.send(session(3, "b", "low"));
+        assert_eq!(run.asked(), [set("high")]);
+        run.send(session(4, "b", "high"));
+        assert_eq!(run.asked(), [("session/prompt".into(), String::new())]);
+    }
+
+    #[test]
+    fn a_used_up_free_allowance_ends_an_opencode_run_at_once() {
+        let limit = |stream: Stream, line: &str, agent| {
+            let mut run = Run::open();
+            run.common.agent = Some(agent);
+            run.feed(stream, line);
+            run.state.done.then(|| run.failure_kind().unwrap())
+        };
+        // 1.x, which goes on retrying: its error log, as recorded.
+        let log = r#"timestamp=2026-12-22T22:28:43.608Z level=ERROR message="stream error" providerID=opencode error.error="AI_APICallError: Free usage exceeded, subscribe to Go https://opencode.ai/go""#;
+        assert_eq!(
+            limit(Stream::Stderr, log, AgentKind::OpenCode),
+            Some(FailureKind::Limit)
+        );
+        // 2.x: the prompt's own error, as recorded.
+        let error = r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.","data":{"service":"session","errorName":"provider.free-limit","status":429,"retryAfterMs":3600000}}}"#;
+        assert_eq!(
+            limit(Stream::Stdout, error, AgentKind::OpenCode),
+            Some(FailureKind::Limit)
+        );
+        // The same words in a reply, or from another agent, end nothing.
+        let quoted = update(
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Free usage exceeded"}}),
+        )
+        .to_string();
+        assert_eq!(limit(Stream::Stdout, &quoted, AgentKind::OpenCode), None);
+        assert_eq!(limit(Stream::Stderr, log, AgentKind::OhMyPi), None);
+    }
+
+    #[test]
+    fn veecut_tools_read_as_themselves_under_each_agents_own_names() {
+        for (agent, name, tool) in [
+            (AgentKind::OpenCode, "veecut_ops", Some("ops")),
+            (AgentKind::OpenCode, "veecut_ops; rm", None),
+            (AgentKind::OpenCode, "bash", None),
+            (
+                AgentKind::Hermes,
+                "mcp__editor_veecut_628312d0__cut_phrase",
+                Some("cut_phrase"),
+            ),
+            (AgentKind::Hermes, "mcp__editor_veecut_x-y__ops", None),
+            (AgentKind::Hermes, "veecut_ops", None),
+            (AgentKind::OhMyPi, "veecut_ops", None),
+        ] {
+            assert_eq!(listed_tool(agent, name), tool, "{agent:?} {name}");
+        }
+        // A name the agent chose shows a step; it never answers a permission request.
+        let mut run = Run::open();
+        run.common.agent = Some(AgentKind::OpenCode);
+        run.send(update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "veecut_ops", "kind": "other"}),
+        ));
+        run.send(ask(9, json!({"toolCallId": "t1"}), &options()));
+        assert_eq!(run.sent()[0]["result"]["outcome"]["optionId"], "no");
     }
 
     #[test]

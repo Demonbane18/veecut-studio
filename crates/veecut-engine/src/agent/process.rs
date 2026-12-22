@@ -55,7 +55,8 @@ struct Tree {
     /// Only duplex protocols keep stdin open. The writer owns the pipe so Stop never blocks
     /// behind an agent that stopped reading a large prompt.
     input: Option<mpsc::SyncSender<Input>>,
-    cancel: Option<String>,
+    /// The protocol's cancellation, and how long the agent may take to act on it.
+    cancel: Option<(String, Duration)>,
 }
 
 impl Stop {
@@ -64,14 +65,16 @@ impl Stop {
     }
 
     /// Sends a registered protocol cancellation, then kills the running agent and everything
-    /// it started (MCP servers, hooks, shells). Keeps later agents of this call from starting.
+    /// it started (MCP servers, hooks, shells): at once, or when the cancellation's grace is over
+    /// and the agent has not ended by itself. Never waits for that. Keeps later agents of this
+    /// call from starting.
     /// [`run`] returns [`Outcome::Stopped`] once the agent is reaped and its output drained.
     ///
     /// [`run`]: super::run
     pub fn stop(&self) {
         let mut tree = self.lock();
         tree.stopped = true;
-        if let (Some(input), Some(line)) = (tree.input.take(), tree.cancel.take()) {
+        if let (Some(input), Some((line, grace))) = (tree.input.take(), tree.cancel.take()) {
             let (sent, received) = mpsc::channel();
             if input
                 .try_send(Input {
@@ -83,6 +86,16 @@ impl Stop {
                 // Give the small cancel notification time to reach stdin, then keep Stop
                 // bounded even when the agent no longer reads its pipe.
                 let _ = received.recv_timeout(Duration::from_millis(100));
+                if !grace.is_zero() {
+                    // Its input stays open: a closed one tells the agent to leave, not to cancel.
+                    let stop = self.clone();
+                    thread::spawn(move || {
+                        thread::sleep(grace);
+                        drop(input);
+                        stop.end_attempt();
+                    });
+                    return;
+                }
             }
         }
         if let Some(group) = tree.group.take() {
@@ -115,8 +128,8 @@ impl Stop {
             .map_err(|error| anyhow!("writing to the agent: {error}"))
     }
 
-    pub(super) fn on_stop(&self, cancel: String) {
-        self.lock().cancel = Some(cancel);
+    pub(super) fn on_stop(&self, cancel: String, grace: Duration) {
+        self.lock().cancel = Some((cancel, grace));
     }
 
     /// True once the caller called [`Stop::stop`].
@@ -633,7 +646,8 @@ mod search_tests {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::agent::{FailureKind, OPENCODE_DEFAULT_MODEL, Protocol, Unavailable, drive};
+    use crate::agent::protocol::Decoder;
+    use crate::agent::{AgentKind, FailureKind, Protocol, Setup, Unavailable, drive_decoder};
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
@@ -642,7 +656,7 @@ mod tests {
         let (input, receive) = mpsc::sync_channel(1);
         stop.lock().input = Some(input);
         let cancel = r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}"#;
-        stop.on_stop(cancel.into());
+        stop.on_stop(cancel.into(), Duration::ZERO);
         let writer = thread::spawn(move || {
             let input = receive.recv_timeout(Duration::from_secs(1)).unwrap();
             input.sent.unwrap().send(()).unwrap();
@@ -652,6 +666,41 @@ mod tests {
         assert_eq!(writer.join().unwrap(), cancel);
         assert!(stop.is_stopped());
         assert!(stop.lock().input.is_none());
+    }
+
+    /// Hermes edits from a background service, so Stop lets its process pass the cancel on.
+    #[test]
+    fn stop_gives_an_agent_with_grace_time_to_act_on_the_cancel() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cancelled, killed) = (tmp.path().join("cancelled"), tmp.path().join("late"));
+        // Answers the first line, then notes the cancel and works on; the kill comes before "late".
+        let script = format!(
+            "read -r a; echo ready; read -r b; echo \"$b\" > '{}'; sleep 3; touch '{}'",
+            cancelled.display(),
+            killed.display()
+        );
+        let args = ["-c".to_string(), script];
+        let spawn = Spawn {
+            program: Path::new("/bin/sh"),
+            args: &args,
+            root: tmp.path(),
+            env: &[],
+        };
+        let stop = Stop::default();
+        let stopper = stop.clone();
+        let started = Instant::now();
+        let outcome = launch(&spawn, &stop, Some("go".into()), &mut |_, line| {
+            assert_eq!(line, "ready");
+            stopper.on_stop("cancel it".into(), Duration::from_millis(400));
+            let called = Instant::now();
+            stopper.stop();
+            assert!(called.elapsed() < Duration::from_millis(300), "Stop waited");
+        })
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Stopped));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(std::fs::read_to_string(cancelled).unwrap(), "cancel it\n");
+        assert!(!killed.exists());
     }
 
     #[test]
@@ -785,8 +834,10 @@ mod tests {
                 root: tmp.path(),
                 env: &[],
             };
-            let model = Some(OPENCODE_DEFAULT_MODEL);
-            drive(&spawn, &stop, Protocol::OpenCode, model, None, &mut |_| {}).unwrap_err()
+            let mut opencode = Decoder::new(Protocol::Acp);
+            opencode.common.agent = Some(AgentKind::OpenCode);
+            opencode.start_acp(tmp.path(), Path::new("veecut"), Setup::default(), "go");
+            drive_decoder(&spawn, &stop, opencode, &mut |_| {}).unwrap_err()
         };
         assert_eq!(
             error
@@ -865,7 +916,10 @@ mod tests {
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
-    use crate::agent::{FailureKind, OPENCODE_DEFAULT_MODEL, Output, Protocol, Unavailable, drive};
+    use crate::agent::protocol::Decoder;
+    use crate::agent::{
+        AgentKind, FailureKind, Output, Protocol, Setup, Unavailable, drive, drive_decoder,
+    };
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
     use windows_sys::Win32::System::Threading::{
@@ -981,8 +1035,10 @@ mod windows_tests {
                 root: tmp.path(),
                 env: &[],
             };
-            let model = Some(OPENCODE_DEFAULT_MODEL);
-            drive(&spawn, &stop, Protocol::OpenCode, model, None, &mut |_| {}).unwrap_err()
+            let mut opencode = Decoder::new(Protocol::Acp);
+            opencode.common.agent = Some(AgentKind::OpenCode);
+            opencode.start_acp(tmp.path(), Path::new("veecut"), Setup::default(), "go");
+            drive_decoder(&spawn, &stop, opencode, &mut |_| {}).unwrap_err()
         };
         assert_eq!(
             error

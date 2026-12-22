@@ -14,7 +14,7 @@ use super::models::{EffortChoice, ModelChoice, ModelCost, levels, model_name};
 use super::process::find_program;
 use super::protocol::Protocol;
 use super::readiness::{AgentStatus, CheckOutput, Readiness, check_command};
-use super::spec::{self, Probe, Spec};
+use super::spec::{self, About, Probe, Spec};
 use super::{
     ANTIGRAVITY_ALLOW_FIX, ANTIGRAVITY_DEFAULT_MODEL, ANTIGRAVITY_HYDROGEN, ANTIGRAVITY_SETTINGS,
     ANTIGRAVITY_SIGN_IN, AgentKind, PROMPT, Selection,
@@ -23,6 +23,11 @@ use super::{
 pub(super) const SPEC: Spec = Spec {
     name: "antigravity",
     label: "Antigravity CLI",
+    about: About {
+        account: "Uses your Google account. One model is free.",
+        sends_to: "Google",
+        own_tools: true,
+    },
     program: "agy",
     install_hint,
     sign_in: "agy",

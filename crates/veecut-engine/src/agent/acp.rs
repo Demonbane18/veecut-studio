@@ -5,11 +5,16 @@
 use super::Selection;
 use super::models::{EffortChoice, ModelChoice, ModelCost, model_name};
 use super::protocol::Protocol;
-use super::spec::{self, Probe, Spec};
+use super::spec::{self, About, Probe, Spec};
 
 pub(super) const SPEC: Spec = Spec {
     name: "acp",
     label: "Other agent (ACP)",
+    about: About {
+        account: "Any agent that speaks the Agent Client Protocol, with its own account.",
+        sends_to: "whoever runs that agent's model",
+        own_tools: true,
+    },
     // No default program: an empty one means "configure a command" (see `readiness`).
     program: "",
     install_hint,

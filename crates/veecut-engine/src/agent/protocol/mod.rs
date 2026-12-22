@@ -2,11 +2,10 @@
 //! the run's usage and reads the failures the CLI reports in its own events; [`Decoder`] holds
 //! what they share and ends every attempt the same way.
 
-mod acp;
+pub(super) mod acp;
 mod antigravity;
 mod claude;
 mod codex;
-mod opencode;
 mod plain;
 
 use std::collections::{HashMap, HashSet};
@@ -23,7 +22,6 @@ use super::{AgentKind, FailureKind, Outcome, Unavailable, Usage, capped};
 pub(super) enum Protocol {
     Plain,
     Codex,
-    OpenCode,
     Claude,
     Antigravity,
     Acp,
@@ -56,7 +54,6 @@ pub(super) struct Common {
 enum State {
     Plain(plain::State),
     Codex(codex::State),
-    OpenCode(opencode::State),
     Claude(claude::State),
     Antigravity(antigravity::State),
     Acp(Box<acp::State>),
@@ -74,7 +71,6 @@ impl Decoder {
         let state = match protocol {
             Protocol::Plain => State::Plain(plain::State),
             Protocol::Codex => State::Codex(codex::State::new()),
-            Protocol::OpenCode => State::OpenCode(opencode::State::default()),
             Protocol::Claude => State::Claude(claude::State::default()),
             Protocol::Antigravity => State::Antigravity(antigravity::State::default()),
             Protocol::Acp => State::Acp(Box::default()),
@@ -89,10 +85,11 @@ impl Decoder {
         &mut self,
         root: &std::path::Path,
         veecut: &std::path::Path,
+        setup: acp::Setup,
         prompt: &str,
     ) {
         if let State::Acp(state) = &mut self.state {
-            state.start(root, veecut, prompt);
+            state.start(root, veecut, setup, prompt);
         }
     }
 
@@ -109,7 +106,13 @@ impl Decoder {
     pub(super) fn flush(&mut self, stop: &Stop) -> Result<()> {
         if let State::Acp(state) = &mut self.state {
             if let Some(cancel) = state.cancel.take() {
-                stop.on_stop(cancel.to_string());
+                // Hermes edits from a background service that outlives this process, so killing
+                // the process alone would not stop it. The others stop with their process.
+                let grace = match self.common.agent {
+                    Some(AgentKind::Hermes) => std::time::Duration::from_secs(2),
+                    _ => std::time::Duration::ZERO,
+                };
+                stop.on_stop(cancel.to_string(), grace);
             }
             for message in state.outgoing.drain(..) {
                 stop.write(message.to_string())?;
@@ -148,31 +151,9 @@ impl Decoder {
                 state.decode(stream, line, emit)
             }
             State::Codex(state) => state.decode(common, stream, line, emit),
-            State::OpenCode(state) => state.decode(common, stream, line, emit),
             State::Claude(state) => state.decode(common, stream, line, emit),
             State::Antigravity(state) => state.decode(common, stream, line, emit),
             State::Acp(state) => state.decode(common, stream, line, emit),
-        }
-    }
-
-    /// [`Decoder::decode`] while the CLI runs. A line in which OpenCode says it cannot go on
-    /// ends the attempt once the line and its usage went out, and [`Decoder::finish`] returns
-    /// its failure. Only that attempt ends: the caller's [`Stop`] stays free for a fallback
-    /// agent.
-    pub(super) fn line(
-        &mut self,
-        stream: Stream,
-        line: String,
-        stop: &Stop,
-        emit: &mut dyn FnMut(Output),
-    ) {
-        let ended = match &mut self.state {
-            State::OpenCode(opencode) => opencode.ends_attempt(&self.common, &line),
-            _ => false,
-        };
-        self.decode(stream, line, emit);
-        if ended {
-            stop.end_attempt();
         }
     }
 
@@ -200,11 +181,6 @@ impl Decoder {
             // ACP servers wait for another turn rather than exiting. The prompt response is
             // the result; ending that server's process group must not turn success into a kill.
             return Ok(Outcome::Finished(std::process::ExitStatus::default()));
-        }
-        if let State::OpenCode(opencode) = &mut self.state
-            && let Some(failure) = opencode.take_failure()
-        {
-            return Err(failure.into());
         }
         let Outcome::Finished(status) = outcome? else {
             return Ok(Outcome::Stopped);
@@ -342,6 +318,7 @@ mod tests {
             decoder.start_acp(
                 std::path::Path::new("/workspace"),
                 std::path::Path::new("/bin/veecut"),
+                acp::Setup::default(),
                 "edit",
             );
             for line in [
@@ -446,7 +423,7 @@ mod tests {
         root: &Path,
         script: &str,
         format: Protocol,
-        opencode_model: Option<&str>,
+        model: Option<&str>,
         on_output: &mut dyn FnMut(Output),
     ) -> Result<Outcome> {
         let args = ["-c".to_string(), script.to_string()];
@@ -456,31 +433,13 @@ mod tests {
             root,
             env: &[],
         };
-        drive(
-            &spawn,
-            &Stop::default(),
-            format,
-            opencode_model,
-            None,
-            on_output,
-        )
+        drive(&spawn, &Stop::default(), format, model, None, on_output)
     }
 
     #[test]
     fn first_request_tokens_come_from_the_first_request_only() {
         let first =
             |format, lines: &[&str]| last_usage_of(format, lines).first_request_input_tokens;
-        let step = |input: u64, read: u64| {
-            format!(
-                r#"{{"type":"step_finish","part":{{"cost":0,"tokens":{{"input":{input},"output":3,"reasoning":0,"cache":{{"read":{read},"write":10}}}}}}}}"#
-            )
-        };
-        let (one, two) = (step(100, 40), step(500, 400));
-        assert_eq!(
-            first(Protocol::OpenCode, &[one.as_str(), two.as_str()]),
-            Some(100 + 40 + 10)
-        );
-
         // Claude: the first main-thread message, cache read and written counted once; a later
         // message, a subagent message and the final result do not replace it.
         let main = |id: &str, input: u64, read: u64, parent: &str| {
@@ -530,7 +489,7 @@ mod tests {
 
     #[test]
     fn quoted_limit_words_in_replies_and_tool_output_are_no_failure() {
-        let cases: [(Protocol, &[&str]); 4] = [
+        let cases: [(Protocol, &[&str]); 3] = [
             (
                 Protocol::Claude,
                 &[
@@ -546,13 +505,6 @@ mod tests {
                     r#"{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"veecut status","aggregated_output":"401 Unauthorized, quota exceeded","exit_code":1,"status":"failed"}}"#,
                     r#"{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"You've hit your usage limit, Codex says."}}"#,
                     r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#,
-                ],
-            ),
-            (
-                Protocol::OpenCode,
-                &[
-                    r#"{"type":"text","part":{"text":"statusCode 429: Too Many Requests. Invalid credential."}}"#,
-                    r#"{"type":"tool_use","part":{"id":"p1","tool":"bash","state":{"status":"completed","input":{"command":"veecut status"},"output":"401 Unauthorized"}}}"#,
                 ],
             ),
             (
@@ -598,13 +550,6 @@ mod tests {
             Outcome::Finished(status) => status.success(),
             Outcome::Stopped => panic!("the run was stopped"),
         };
-        // OpenCode's error events count once OpenCode exits non-zero.
-        let opencode = r#"{"type":"error","error":{"name":"APIError","data":{"message":"Invalid credential","statusCode":401}}}"#;
-        assert_eq!(
-            kind(run(Protocol::OpenCode, opencode, 1)),
-            Some(FailureKind::SignedOut)
-        );
-        assert!(succeeded(run(Protocol::OpenCode, opencode, 0)));
         // The CLI's final event fails even a zero exit.
         let claude = r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login","num_turns":1}"#;
         assert_eq!(

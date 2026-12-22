@@ -5,11 +5,16 @@
 use super::Selection;
 use super::models::{EffortChoice, ModelChoice, ModelCost, model_name};
 use super::protocol::Protocol;
-use super::spec::{self, Probe, Spec};
+use super::spec::{self, About, Probe, Spec};
 
 pub(super) const SPEC: Spec = Spec {
     name: "omp",
     label: "oh-my-pi",
+    about: About {
+        account: "Uses the model providers you set up in oh-my-pi.",
+        sends_to: "the provider you chose in oh-my-pi",
+        own_tools: true,
+    },
     program: "omp",
     install_hint,
     sign_in: "omp login",

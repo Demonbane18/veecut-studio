@@ -3,12 +3,17 @@
 
 use super::models::{EffortChoice, ModelChoice, ModelCost, model_name};
 use super::protocol::Protocol;
-use super::spec::{self, Probe, Spec};
+use super::spec::{self, About, Probe, Spec};
 use super::{PROMPT, Selection};
 
 pub(super) const SPEC: Spec = Spec {
     name: "gemini",
     label: "Gemini CLI",
+    about: About {
+        account: "Uses your Gemini API key or Google account.",
+        sends_to: "Google",
+        own_tools: true,
+    },
     program: "gemini",
     install_hint,
     sign_in: "gemini",

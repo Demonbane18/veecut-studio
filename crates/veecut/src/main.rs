@@ -48,8 +48,14 @@ enum Command {
     },
     /// Check ffmpeg, transcription, agents, Higgsfield and the skills catalog.
     Doctor,
-    /// Agent and Higgsfield readiness; name one to sign it in from this terminal.
+    /// Let VeeCut use an agent or Higgsfield, signing in from this terminal when needed. Without a
+    /// name, the status of what is connected.
     Connect(connect_cmd::ConnectArgs),
+    /// Stop using an agent. Its own sign-in stays.
+    Disconnect {
+        /// The agent, as in `veecut connect`.
+        agent: String,
+    },
     /// Put a short sample recording in inbox/, for a first edit without footage of your own.
     Sample,
     /// Edit recordings with the recipe for a kind of video and render a draft.
@@ -145,6 +151,7 @@ fn main() -> ExitCode {
         Command::Init { dir } => init(dir.as_deref().or(ws)),
         Command::Doctor => connect_cmd::doctor(ws),
         Command::Connect(args) => connect_cmd::connect(args, cli.json, ws),
+        Command::Disconnect { agent } => connect_cmd::disconnect(&agent),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),
         Command::Edit(args) => Ctx::open(ws).and_then(|c| c.edit(args, &mut progress)),
         Command::Status(args) => open_project().and_then(|c| c.status(args)),

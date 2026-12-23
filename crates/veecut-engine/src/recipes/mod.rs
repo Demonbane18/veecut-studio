@@ -1016,9 +1016,7 @@ const HOOK_BAD_OPENERS: &[&str] = &[
 
 /// Openings of a hello (lowercase, letters only). It is no reason to keep watching.
 const GREETINGS: &[&str] = &[
-    "hi",
     "hey",
-    "hello",
     "yo",
     "welcome",
     "greetings",
@@ -1054,10 +1052,12 @@ fn can_open(text: &str) -> bool {
         })
         .collect();
     let word = said.first().map_or("", String::as_str);
-    // "Hey, stop wasting money on ads." says something after its hello.
-    let hello = said.len() <= 6
-        && (GREETINGS.contains(&word)
-            || GREETINGS.contains(&said[..said.len().min(2)].join(" ").as_str()));
+    // "Hey, stop wasting money on ads." says something after its hello. What follows a hi is the
+    // speaker's name or what the video is about.
+    let hello = ["hi", "hello"].contains(&word)
+        || said.len() <= 6
+            && (GREETINGS.contains(&word)
+                || GREETINGS.contains(&said[..said.len().min(2)].join(" ").as_str()));
     !hello
         && text.ends_with(['.', '?', '!'])
         && !first
@@ -1459,6 +1459,7 @@ mod tests {
     fn a_hello_is_not_a_hook() {
         for hello in [
             "Hi everyone.",
+            "Hi, this is Karl and today we fix a sink.",
             "Hello guys, welcome back!",
             "Welcome back to my channel.",
             "Good morning po sa lahat.",

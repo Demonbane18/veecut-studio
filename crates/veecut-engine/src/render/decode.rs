@@ -1055,7 +1055,7 @@ mod tests {
                 &video,
                 &format!(
                     "-f lavfi -i color=c={skin}:s=64x36:r=10:d=0.5,format=gbrp -vf \
-                     scale=out_color_matrix=bt2020nc:out_range=tv,format=yuv444p10le,setparams=color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc \
+                     scale=out_color_matrix=bt2020:out_range=tv,format=yuv444p10le,setparams=color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc \
                      -c:v ffv1"
                 ),
             );

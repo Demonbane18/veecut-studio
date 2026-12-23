@@ -9,7 +9,8 @@ small decisions.
 
 - **Rust does the picture work.** ffmpeg only decodes, encodes and filters audio. Cutting,
   zooms, reframing, color, text, captions and transitions are drawn in Rust, so any stock ffmpeg
-  works, including builds without libass or drawtext (Homebrew's current build has neither).
+  from 5.1 on works, including builds without libass or drawtext (Homebrew's current build has
+  neither).
 - **Preview equals export.** The desktop preview and the final render use the same compositor
   and the same graphics code.
 - **One project file, one Editor API.** `project.json` plus the ops in `ops.rs`. The CLI, the
@@ -211,6 +212,9 @@ updating every caller.
 
 The CLI and Studio call `raise_open_file_limit` first. macOS starts an app with 256 open files,
 and every ffmpeg run inherits the limit; it goes up to 10,240 or the system's own maximum.
+
+`ffmpeg()` refuses a version older than 5.1, the first whose limiter has `latency`, with an error
+that names it, so `doctor`, Studio's readiness check and every command say the same.
 
 One rule says which streams of a file are read. The picture is the first video stream that is
 not an attached picture (ffmpeg `V:0`), and the sound is the first audio stream (`a:0`). `probe`

@@ -770,39 +770,25 @@ fn spawn_encoder(
 }
 
 fn encoder_args(quality: Quality) -> Result<&'static [&'static str]> {
-    Ok(match (detect_encoder()?, quality) {
-        (Enc::X264, Quality::Draft) => &["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"],
-        (Enc::X264, Quality::Final) => &["-c:v", "libx264", "-preset", "slow", "-crf", "18"],
-        (Enc::Vt, Quality::Draft) => &["-c:v", "h264_videotoolbox", "-b:v", "4M"],
-        (Enc::Vt, Quality::Final) => &["-c:v", "h264_videotoolbox", "-b:v", "12M"],
-        (Enc::Mpeg4, Quality::Draft) => &["-c:v", "mpeg4", "-q:v", "7"],
-        (Enc::Mpeg4, Quality::Final) => &["-c:v", "mpeg4", "-q:v", "3"],
+    Ok(match (encoder()?, quality) {
+        ("libx264", Quality::Draft) => &["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"],
+        ("libx264", Quality::Final) => &["-c:v", "libx264", "-preset", "slow", "-crf", "18"],
+        ("h264_videotoolbox", Quality::Draft) => &["-c:v", "h264_videotoolbox", "-b:v", "4M"],
+        ("h264_videotoolbox", Quality::Final) => &["-c:v", "h264_videotoolbox", "-b:v", "12M"],
+        (_, Quality::Draft) => &["-c:v", "mpeg4", "-q:v", "7"],
+        (_, Quality::Final) => &["-c:v", "mpeg4", "-q:v", "3"],
     })
 }
 
-#[derive(Clone, Copy)]
-enum Enc {
-    X264,
-    Vt,
-    Mpeg4,
-}
-
-fn detect_encoder() -> Result<Enc> {
-    let mut cmd = Command::new(ffmpeg()?);
-    cmd.args(["-hide_banner", "-encoders"]);
-    let out = cmd
-        .output()
+/// The encoder exports use: the first of these three that ffmpeg has.
+pub fn encoder() -> Result<&'static str> {
+    let has = media::run(Command::new(ffmpeg()?).args(["-hide_banner", "-encoders"]))
         .context("asking ffmpeg which encoders it has")?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    if text.contains(" libx264 ") {
-        Ok(Enc::X264)
-    } else if text.contains(" h264_videotoolbox ") {
-        Ok(Enc::Vt)
-    } else if text.contains(" mpeg4 ") {
-        Ok(Enc::Mpeg4)
-    } else {
-        bail!("ffmpeg has no libx264, h264_videotoolbox, or mpeg4 encoder")
-    }
+    let has = String::from_utf8_lossy(&has);
+    ["libx264", "h264_videotoolbox", "mpeg4"]
+        .into_iter()
+        .find(|name| has.split_whitespace().any(|word| word == *name))
+        .context("ffmpeg has no libx264, h264_videotoolbox, or mpeg4 encoder")
 }
 
 fn fps_arg(fps: f64) -> String {

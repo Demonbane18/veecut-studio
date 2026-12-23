@@ -2375,25 +2375,15 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
                 .and_then(|o| String::from_utf8_lossy(&o).lines().next().map(String::from))
                 .unwrap_or_default();
             check("ffmpeg", true, version);
-            let encoders =
-                media::run(std::process::Command::new(&path).args(["-hide_banner", "-encoders"]))
-                    .map(|o| String::from_utf8_lossy(&o).to_string())
-                    .unwrap_or_default();
-            let h264 = [
-                "libx264",
-                "h264_videotoolbox",
-                "h264_nvenc",
-                "h264_qsv",
-                "h264_mf",
-            ]
-            .into_iter()
-            .find(|e| encoders.contains(e));
-            check(
-                "H.264 encoder",
-                h264.is_some(),
-                h264.unwrap_or("none found; renders fall back to MPEG-4")
-                    .to_string(),
-            );
+            let (h264, encoder) = match render::encoder() {
+                Ok("mpeg4") => (
+                    false,
+                    "no libx264 or h264_videotoolbox; exports use MPEG-4".into(),
+                ),
+                Ok(name) => (true, name.into()),
+                Err(e) => (false, format!("{e:#}")),
+            };
+            check("H.264 encoder", h264, encoder);
         }
         Err(e) => check("ffmpeg", false, format!("{e:#}")),
     }

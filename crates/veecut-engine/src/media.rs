@@ -1,6 +1,6 @@
 //! ffmpeg and ffprobe, the only programs VeeCut runs besides itself. They decode and encode;
 //! everything else (cutting, zooms, color, text, captions) happens in Rust, so any stock ffmpeg
-//! build works, including ones without libass or drawtext.
+//! build from 5.1 on works, including ones without libass or drawtext.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,17 @@ use serde::{Deserialize, Serialize};
 use crate::project::AssetKind;
 use crate::render::hdr::{self, Hdr};
 
-static FFMPEG: LazyLock<Option<PathBuf>> = LazyLock::new(|| find_tool("VEECUT_FFMPEG", "ffmpeg"));
+static FFMPEG: LazyLock<Result<PathBuf, String>> = LazyLock::new(|| {
+    let path = find_tool("VEECUT_FFMPEG", "ffmpeg").ok_or("ffmpeg is not installed. Install it (macOS: brew install ffmpeg, Windows: winget install Gyan.FFmpeg, Linux: your package manager), or set VEECUT_FFMPEG to its path.")?;
+    let version = run(Command::new(&path).arg("-version")).unwrap_or_default();
+    match too_old(&String::from_utf8_lossy(&version)) {
+        Some(version) => Err(format!(
+            "{} is version {version}, and VeeCut needs ffmpeg 5.1 or newer. Update it (macOS: brew upgrade ffmpeg, Windows: winget upgrade Gyan.FFmpeg, Linux: your package manager or a build from ffmpeg.org), or set VEECUT_FFMPEG to a newer one.",
+            path.display()
+        )),
+        None => Ok(path),
+    }
+});
 
 static FFPROBE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     find_tool("VEECUT_FFPROBE", "ffprobe").or_else(|| {
@@ -24,9 +34,23 @@ static FFPROBE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     })
 });
 
-/// `ffmpeg` from `VEECUT_FFMPEG`, the PATH or the usual install folders.
+/// `ffmpeg` from `VEECUT_FFMPEG`, the PATH or the usual install folders. One that is too old for
+/// VeeCut is an error that says so.
 pub fn ffmpeg() -> Result<PathBuf> {
-    FFMPEG.clone().ok_or_else(|| anyhow!("ffmpeg is not installed. Install it (macOS: brew install ffmpeg, Windows: winget install Gyan.FFmpeg, Linux: your package manager), or set VEECUT_FFMPEG to its path."))
+    FFMPEG.clone().map_err(anyhow::Error::msg)
+}
+
+/// The version in `ffmpeg -version`'s answer when it is older than 5.1, which brought the
+/// limiter's `latency`. The filter library tells, because a build from git names itself after a
+/// date or a commit; one that does not say is taken for new enough.
+fn too_old(answer: &str) -> Option<&str> {
+    // "libavfilter     8. 44.100 /  8. 44.100"
+    let filters = answer
+        .lines()
+        .find_map(|line| line.strip_prefix("libavfilter"))?;
+    let mut numbers = filters.split('.').map(|n| n.trim().parse::<u32>().ok());
+    let filters = (numbers.next()??, numbers.next()??);
+    (filters < (8, 44)).then(|| answer.split_whitespace().nth(2).unwrap_or("unknown"))
 }
 
 /// `ffprobe` from `VEECUT_FFPROBE`, next to ffmpeg, the PATH or the usual install folders.
@@ -570,6 +594,32 @@ mod tests {
         assert!(frame_rgba(&song, 0.0, 32).is_err());
         let pcm = pcm_mono(&song, 16_000, None).unwrap();
         assert!(pcm.iter().any(|s| s.abs() > 0.05), "the sound is missing");
+    }
+
+    #[test]
+    fn an_ffmpeg_from_before_5_1_is_too_old() {
+        let answer = |version: &str, filters: &str| {
+            format!("ffmpeg version {version} Copyright (c) 2000\nlibavutil 9.  1.100\n{filters}\n")
+        };
+        for (version, filters, old) in [
+            ("4.4.6", "libavfilter     7.110.100 /  7.110.100", true),
+            ("5.0.3", "libavfilter     8. 24.100 /  8. 24.100", true),
+            (
+                "5.1.7-0+deb12u1",
+                "libavfilter     8. 44.100 /  8. 44.100",
+                false,
+            ),
+            ("9.0.2", "libavfilter    12.  1.102 / 12.  1.102", false),
+            (
+                "N-118193-g5f38c82536",
+                "libavfilter    11.  0.100 / 11.  0.100",
+                false,
+            ),
+            ("custom", "", false),
+        ] {
+            let answer = answer(version, filters);
+            assert_eq!(too_old(&answer), old.then_some(version));
+        }
     }
 
     #[test]

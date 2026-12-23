@@ -546,7 +546,15 @@ fn measure(path: &Path) -> Result<Measured> {
     let mut cmd = Command::new(ffmpeg()?);
     cmd.args(["-hide_banner", "-nostdin", "-f", "wav", "-i"])
         .arg(path);
-    cmd.args(["-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"]);
+    // `verbose` keeps the running readings out of the log, only the summary is wanted; `quiet`
+    // would too, but ffmpeg 5.1 does not know it.
+    cmd.args([
+        "-af",
+        "ebur128=peak=true:framelog=verbose",
+        "-f",
+        "null",
+        "-",
+    ]);
     let out = cmd
         .output()
         .with_context(|| format!("measuring loudness of {}", path.display()))?;

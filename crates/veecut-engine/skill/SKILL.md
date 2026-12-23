@@ -36,7 +36,7 @@ footage/          found and AI-generated media, with a .source.json beside each 
 
 ## Notes from VeeCut Studio
 
-The editor is already open and previews changes. Use `veecut cut-phrase` for a quoted phrase, or ops for other notes; optionally check `veecut frame` (saved in the project's `.cache/`), reply in one or two lines, and stop. Do not render or open a video unless the note explicitly asks for a video, draft or export. This overrides the render/open steps in every workflow below. If a Studio note needs a recipe, use `veecut edit --no-render`.
+The editor is already open and previews changes. Skip the first-time steps. Use `veecut cut-phrase` for a quoted phrase, or ops for other notes. `veecut status --json` has the ids and current values and `veecut schema` lists the ops on one short page, so a small edit needs no reference file. Optionally check `veecut frame` (saved in the project's `.cache/`), reply in one or two lines, and stop. Do not render or open a video unless the note explicitly asks for a video, draft or export. This overrides the render/open steps in every workflow below. If a Studio note needs a recipe, use `veecut edit --no-render`.
 
 ## The edit loop
 
@@ -47,7 +47,7 @@ The editor is already open and previews changes. Use `veecut cut-phrase` for a q
 5. If you can look at images, look before the user does: `veecut frames` saves a contact sheet, `veecut frame --at T` saves one frame. Both default to the project's `.cache/`; leave check images there, never in `inbox/` or `outbox/`. Check that captions stay off the mouth, the hook is readable and nothing is cut off at the edges.
 6. Outside Studio, open the returned draft path for the user: `open "PATH"` on macOS, `start "" "PATH"` on Windows, `xdg-open "PATH"` on Linux. Never guess a version number. With `--no-render` (MCP `no_render: true`) the timeline is saved but there is no new video to open.
 7. Tell them what changed in 3 to 5 short bullets, then ask for notes. Turn review items into plain questions ("At 0:12 you said the intro twice. Keep the second one?").
-8. For a phrase cut, run `veecut transcript-search "PHRASE" --json`, then `veecut cut-phrase "PHRASE"`. If search finds several matches, ask which one and pass its 1-based `--occurrence N`. The command refuses ambiguity; never guess times or fall back to a fuzzy match. For other notes, use Editor API ops (`reference/editor-api.md`) with `veecut ops`. Bring new files in with `veecut add FILE` and use the printed asset id. Save lasting notes as rules (`reference/notes-and-rules.md`) and confirm in one line.
+8. For a phrase cut, run `veecut transcript-search "PHRASE" --json`, then `veecut cut-phrase "PHRASE"`. If search finds several matches, ask which one and pass its 1-based `--occurrence N`. The command refuses ambiguity; never guess times or fall back to a fuzzy match. For other notes, send ops with `veecut ops`. If `veecut schema` does not answer a question, search `reference/editor-api.md` for the op or the user's words; do not read the whole file for one change. Bring new files in with `veecut add FILE` and use the printed asset id. Save lasting notes as rules (`reference/notes-and-rules.md`) and confirm in one line.
 9. Outside Studio, run `veecut render` after each round of notes. Drafts count up: `-v2`, `-v3`. Open the new draft and say in one or two lines what you fixed. In Studio, follow "Notes from VeeCut Studio" above.
    For a short test, use `veecut render --range 2-5` (MCP `range: "2-5"`). Omit `--out`. Even with `--final`, a range gets its own numbered section file. `status` lists these under `sections`, not `drafts` or `finals`. Never deliver a test as the whole edit or check it against the full transcript.
 10. When the user approves ("ok na", "approved", "final", "goods na", "ship it"), run `veecut render --final`. It writes `outbox/<slug>-final.mp4`. If the edit uses a found file whose rights are flagged and not approved, it refuses and lists them: show the user that list (see "Found footage, sound and cut-outs" below). If their style format is `both`, the recipe's first draft already comes in two shapes (for example `<slug>-v1.mp4` and `<slug>-v1-16x9.mp4`). For later drafts and the final, run the render a second time with `--aspect 16:9` for a vertical edit, or `--aspect 9:16` for a horizontal one.
@@ -88,7 +88,8 @@ These habits keep small models on track, and they work for big ones too.
 - An op that fails changes nothing. Read the error, fix that one thing and try again.
 - Put the ops for one note in one JSON array so they apply together.
 - On Windows, quoting JSON on the command line is fragile. Write the ops to a file and run `veecut ops --file ops.json`.
-- `veecut schema` prints the full JSON schema of every op.
+- `veecut schema` lists every op with its fields and types on one short page. `veecut schema OP` prints the full JSON schema of one op; you rarely need it.
+- `set` paths follow `veecut status --json`: `/captions/size`, `/captions/position` (smaller is higher), `/look/preset`, `/audio/duck_db`, `/tracks/N/muted`.
 
 ## Found footage, sound and cut-outs
 
@@ -109,13 +110,12 @@ To reuse selected parts, use `veecut skills new NAME --from-project --only capti
 
 - `veecut skills recommend --kind K` lists the best matches for a kind: SAFE ones, tested first, then by stars.
 - `veecut skills search Q` and `veecut skills show REPO` tell you more about one.
-- `veecut skills install REPO` copies its skills into `.agents/skills/` and `.claude/skills/` at a pinned commit. Install only after the user says yes. Without `--force` it refuses anything not graded SAFE; use `--force` only when the user says they trust that repo.
+- Installing, adding, updating and removing skills is the user's step, because a skill's text steers every later run. Point them to Manage skills in Studio, or give them the command for their own terminal: `veecut skills install REPO` (pinned to a commit; anything not graded SAFE needs `--force`), `veecut skills update` or `veecut skills remove REPO`. These refuse inside an agent run.
 - Catalog skills often need Node, Chrome, Remotion or HyperFrames, and some call paid APIs. Never run their scripts or install those tools (see the rule at the top). Read the skill's `SKILL.md` for its look, and ask before anything that costs money.
-- `veecut skills update` updates installed skills; `veecut skills remove REPO` removes one.
 
 ## MCP tools
 
-When VeeCut is connected as an MCP server (`veecut mcp`, which `veecut init` registers in `opencode.json`), you can call tools instead of the command line: `status`, `add`, `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`, `transcript_search`, `cut_phrase`, `cutout`, `captions`, `note`, `undo`, `redo`, `skills_search`, `skills_install`, `verify_words`, `find_footage`, `fetch_footage` and `sources`. Tool fields follow the matching command's options; `project` accepts the same selectors as `-p`. Search with `transcript_search` using `{"phrase":"PHRASE"}`, then call `cut_phrase` with the same phrase and, if needed, `"occurrence":2`. `frame`, `frames` and `find_footage` return the PNG as an image you can look at. `edit` takes `find` for documentary edits; `verify_words` is `veecut qa FILE --words`; `sources` cannot approve. `ops` takes JSON only, never a file. An `out` path or `copy` file must be inside the workspace, and nothing is written into inbox/. Use one way or the other; both change the same project.
+When VeeCut is connected as an MCP server (`veecut mcp`, which `veecut init` registers in `opencode.json`), you can call tools instead of the command line: `status`, `add`, `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`, `transcript_search`, `cut_phrase`, `cutout`, `captions`, `note`, `undo`, `redo`, `skills_search`, `verify_words`, `find_footage`, `fetch_footage` and `sources`. Tool fields follow the matching command's options; `project` accepts the same selectors as `-p`. Search with `transcript_search` using `{"phrase":"PHRASE"}`, then call `cut_phrase` with the same phrase and, if needed, `"occurrence":2`. `frame`, `frames` and `find_footage` return the PNG as an image you can look at. `edit` takes `find` for documentary edits; `verify_words` is `veecut qa FILE --words`; `sources` cannot approve. `ops` takes JSON only, never a file. An `out` path or `copy` file must be inside the workspace, and nothing is written into inbox/. Use one way or the other; both change the same project.
 
 Explainer `edit` accepts optional `"motion":"hold"`, `"push"` or `"glide"` alongside
 ordered `broll`, narration supplied through `voice` or `files`, and optional `music`. Other kinds reject
@@ -123,8 +123,9 @@ ordered `broll`, narration supplied through `voice` or `files`, and optional `mu
 
 For missing visuals, B-roll or explainers without footage, read `reference/higgsfield.md`.
 `higgsfield_status`, `generate_models`, `generate_quote`, `generate` and `generate_wait`
-use the user's Higgsfield CLI sign-in without reading tokens. Tell the human the quoted price
-before spending credits. A start image is uploaded to Higgsfield even for a quote; ask first.
+use the user's Higgsfield CLI sign-in without reading tokens. Tell the human the quoted price;
+only they can spend credits unless they let agents. A start image is uploaded to Higgsfield even
+for a quote; ask first.
 
 ## Never
 

@@ -5,7 +5,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -136,9 +136,14 @@ impl Source for Wav {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
-    Still,
+    /// `draft` pictures may be early by up to a keyframe gap (see `render_draft_frame`).
+    Still {
+        draft: bool,
+    },
     Play,
-    Audition { until: f64 },
+    Audition {
+        until: f64,
+    },
 }
 
 struct Request {
@@ -155,6 +160,8 @@ struct Request {
 pub(crate) struct Frame {
     pub generation: u64,
     pub pixels: tiny_skia::Pixmap,
+    /// Where each item is on a still. None while playing.
+    pub boxes: Option<render::ItemBoxes>,
 }
 
 pub(crate) enum Event {
@@ -169,10 +176,20 @@ pub(crate) struct Playback {
     pub events: mpsc::Receiver<Event>,
     pub frame: Arc<Mutex<Option<Frame>>>,
     generation: Arc<AtomicU64>,
+    /// The generation of the last request, until something stops it, and the last one the worker
+    /// finished with.
+    asked: Option<u64>,
+    finished: Arc<AtomicU64>,
+    /// The exact still at the start of this drag was too slow to follow a pointer.
+    slow: Arc<AtomicBool>,
+    /// The last still was a draft, so the exact one is still owed.
+    drafted: bool,
     audio: Arc<Mutex<PreviewAudio>>,
     pub player: Option<Arc<Player>>,
     pub from: f64,
     pub playing: bool,
+    /// Playing the edit itself, not a line of it.
+    pub whole: bool,
 }
 
 impl Playback {
@@ -185,6 +202,10 @@ impl Playback {
         let worker_frame = Arc::clone(&frame);
         let generation = Arc::new(AtomicU64::new(0));
         let worker_generation = Arc::clone(&generation);
+        let finished = Arc::new(AtomicU64::new(0));
+        let worker_finished = Arc::clone(&finished);
+        let slow = Arc::new(AtomicBool::new(false));
+        let worker_slow = Arc::clone(&slow);
         let audio = Arc::new(Mutex::new(PreviewAudio::default()));
         let worker_audio = Arc::clone(&audio);
         thread::spawn(move || {
@@ -199,6 +220,7 @@ impl Playback {
                 if worker_generation.load(Ordering::Relaxed) != request.generation {
                     continue;
                 }
+                let began = Instant::now();
                 let result = render_request(
                     &request,
                     &worker_generation,
@@ -221,6 +243,10 @@ impl Playback {
                             events_tx.send(Event::Error(request.generation, format!("{error:#}")));
                     }
                 }
+                if matches!(request.mode, Mode::Still { draft: false }) {
+                    worker_slow.store(began.elapsed() > SLOW_STILL, Ordering::Relaxed);
+                }
+                worker_finished.store(request.generation, Ordering::Release);
                 request.context.request_repaint();
             }
         });
@@ -230,10 +256,15 @@ impl Playback {
             events,
             frame,
             generation,
+            asked: None,
+            finished,
+            slow,
+            drafted: false,
             audio,
             player: None,
             from: 0.0,
             playing: false,
+            whole: false,
         }
     }
 
@@ -243,6 +274,7 @@ impl Playback {
 
     pub fn stop(&mut self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
+        self.asked = None;
         if let Some(player) = self.player.take() {
             player.stop();
         }
@@ -262,7 +294,10 @@ impl Playback {
         context: &egui::Context,
     ) {
         self.stop();
-        self.playing = !matches!(mode, Mode::Still);
+        self.asked = Some(self.generation());
+        self.playing = !matches!(mode, Mode::Still { .. });
+        self.whole = matches!(mode, Mode::Play);
+        self.drafted = matches!(mode, Mode::Still { draft: true });
         let request = Request {
             generation: self.generation(),
             project: project.clone(),
@@ -277,6 +312,44 @@ impl Playback {
             *pending = Some(request);
         }
         let _ = self.tx.try_send(());
+    }
+
+    /// Whether to request a still now, and which kind. One is drawn at a time once it is `due`,
+    /// and the next waits with whatever time the playhead has by then, so a scrub shows every
+    /// picture the decoder can keep up with instead of cancelling each one for the next. Sources
+    /// too slow for that show drafts while `dragging` and the exact frame where it stops.
+    pub fn still_due(
+        &mut self,
+        due: &mut Option<Instant>,
+        dragging: bool,
+        context: &egui::Context,
+    ) -> Option<Mode> {
+        if !dragging {
+            self.slow.store(false, Ordering::Relaxed);
+            if std::mem::take(&mut self.drafted) {
+                due.get_or_insert_with(Instant::now);
+            }
+        }
+        let wait = (*due)?.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            context.request_repaint_after(wait);
+            return None;
+        }
+        if self.drawing() {
+            return None;
+        }
+        *due = None;
+        Some(Mode::Still {
+            draft: dragging && self.slow.load(Ordering::Relaxed),
+        })
+    }
+
+    /// The last request is still being worked on, or its picture has not been taken yet. The
+    /// worker asks for a repaint when that ends.
+    fn drawing(&self) -> bool {
+        self.asked
+            .is_some_and(|asked| asked != self.finished.load(Ordering::Acquire))
+            || self.frame.lock().is_ok_and(|frame| frame.is_some())
     }
 
     pub fn position(&self) -> Option<f64> {
@@ -299,6 +372,9 @@ impl Drop for Playback {
         self.stop();
     }
 }
+
+/// An exact still that takes longer than this cannot follow a dragged playhead.
+const SLOW_STILL: Duration = Duration::from_millis(120);
 
 pub(crate) fn paused_frame_time(project: &Project, at: f64) -> f64 {
     let fps = project.canvas.fps;
@@ -401,7 +477,7 @@ impl Bridge {
         let end = (at + BRIDGE).min(end);
         let mix = render::preview_mix(&request.project, &request.dir, Some((start, end)))?;
         let mut job = AudioMix::new(cache, None)?;
-        job.start(mix.command(&job.directory.join("mix.wav")))?;
+        job.start(mix.commands(&job.directory)?)?;
         Ok(Self { job, start, end })
     }
 }
@@ -413,6 +489,8 @@ impl Bridge {
 /// open file.
 struct AudioMix {
     child: Option<Child>,
+    /// ffmpeg runs still to come after `child`: a mix of hundreds of clips takes several.
+    runs: std::vec::IntoIter<Command>,
     directory: PathBuf,
     _lock: Option<File>,
     lock_path: PathBuf,
@@ -433,6 +511,7 @@ impl AudioMix {
         // From here on, dropping the job removes what it made, also when the folder fails.
         let job = Self {
             child: None,
+            runs: Vec::new().into_iter(),
             directory: cache.join(format!("{stem}.part")),
             _lock: Some(lock),
             lock_path,
@@ -442,7 +521,15 @@ impl AudioMix {
         Ok(job)
     }
 
-    fn start(&mut self, mut cmd: Command) -> Result<()> {
+    fn start(&mut self, runs: Vec<Command>) -> Result<()> {
+        self.runs = runs.into_iter();
+        self.next_run()
+    }
+
+    fn next_run(&mut self) -> Result<()> {
+        let Some(mut cmd) = self.runs.next() else {
+            return Ok(());
+        };
         self.child = Some(
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -463,8 +550,13 @@ impl AudioMix {
             "preparing preview audio: {}",
             std::fs::read_to_string(self.directory.join("error")).unwrap_or_default()
         );
+        self.next_run()?;
+        if self.child.is_some() {
+            return Ok(false);
+        }
         if let Some(wav) = &self.wav {
             std::fs::rename(self.directory.join("mix.wav"), wav)?;
+            keep_newest(wav);
         }
         Ok(true)
     }
@@ -481,6 +573,32 @@ impl Drop for AudioMix {
         let _ = std::fs::remove_dir_all(&self.directory);
         self._lock.take();
         let _ = std::fs::remove_file(&self.lock_path);
+    }
+}
+
+/// Finished preview sounds a project keeps: this edit's and two to come back to with Undo. Each
+/// holds the whole edit, 11.5 MB a minute.
+const PREVIEWS: usize = 3;
+
+/// Deletes the oldest finished sounds beside `newest`, down to [`PREVIEWS`] with it.
+fn keep_newest(newest: &Path) {
+    let cache = newest.parent().unwrap_or(newest);
+    let mut older: Vec<_> = std::fs::read_dir(cache)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path != newest)
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("preview-fast-"))
+        })
+        .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
+        .collect();
+    older.sort_unstable();
+    let extra = older.len().saturating_sub(PREVIEWS - 1);
+    for (_, path) in &older[..extra] {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -535,12 +653,13 @@ fn render_request(
     audio: &Mutex<PreviewAudio>,
 ) -> Result<Option<f64>> {
     let active = || generation.load(Ordering::Relaxed) == request.generation;
-    let publish = |pixels| {
+    let publish = |pixels, boxes| {
         if active() {
             if let Ok(mut slot) = frame.lock() {
                 *slot = Some(Frame {
                     generation: request.generation,
                     pixels,
+                    boxes,
                 });
             }
             request.context.request_repaint();
@@ -549,15 +668,15 @@ fn render_request(
     let cache = request.dir.join(".cache");
     clean_preview_cache(&cache)?;
     let [width, height] = request.size;
-    if matches!(request.mode, Mode::Still) {
+    if let Mode::Still { draft } = request.mode {
         let at = paused_frame_time(&request.project, request.at);
-        publish(render::render_frame(
-            &request.project,
-            &request.dir,
-            at,
-            width,
-            height,
-        )?);
+        let render = if draft {
+            render::render_draft_frame
+        } else {
+            render::render_review_frame
+        };
+        let (pixels, boxes) = render(&request.project, &request.dir, at, width, height)?;
+        publish(pixels, Some(boxes));
         return Ok(None);
     }
     let audition = matches!(request.mode, Mode::Audition { .. });
@@ -569,7 +688,7 @@ fn render_request(
         render::FrameStream::new(&request.project, &request.dir, request.at, width, height)?;
     // Decode the first frame before starting the clock, so playback starts with a picture.
     if let Some(first) = stream.next() {
-        publish(first?.1);
+        publish(first?.1, None);
     }
     if !active() {
         return Ok(None);
@@ -632,7 +751,7 @@ fn render_request(
             state.bridge = Some(Bridge::start(request, &cache, request.at, end)?);
         }
         let mut job = AudioMix::new(&cache, wav.clone())?;
-        job.start(mix.command(&job.directory.join("mix.wav")))?;
+        job.start(mix.commands(&job.directory)?)?;
         state.mix = Some(job);
     }
     let mut sound_started = false;
@@ -782,7 +901,7 @@ fn render_request(
         let clock = request.at + player.get_pos().as_secs_f64();
         // Keep only the newest frame; decoding never builds an unbounded image queue.
         if at + 0.15 >= clock {
-            publish(pixels);
+            publish(pixels, None);
             video_after.get_or_insert_with(|| request.started.elapsed().as_secs_f64());
         }
         if !reported && let (Some(video), Some(sound)) = (video_after, sound_after) {
@@ -809,6 +928,135 @@ fn render_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text and a colour are enough: no media, no ffmpeg.
+    fn drawn_project(dir: &Path) -> Project {
+        use veecut_engine::{
+            ops::{self, Op},
+            project::{TextPreset, VideoKind},
+        };
+        std::fs::create_dir_all(dir.join(".cache")).unwrap();
+        let mut project = Project::new("Scrub", VideoKind::default(), Canvas::vertical());
+        ops::apply(
+            &mut project,
+            &Op::AddText {
+                text: "Scrub".into(),
+                start: 0.0,
+                duration: 4.0,
+                preset: TextPreset::Card,
+                position: None,
+                style: None,
+                anim_in: None,
+                anim_out: None,
+                track: None,
+            },
+        )
+        .unwrap();
+        project
+    }
+
+    #[test]
+    fn a_moving_playhead_keeps_showing_new_pictures_and_ends_on_the_last_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = drawn_project(dir.path());
+        let ctx = egui::Context::default();
+        let mut playback = Playback::new();
+        let (mut due, mut at, mut asked, mut shown) = (None, 0.0, Vec::new(), Vec::new());
+        let mut step = |playback: &mut Playback, due: &mut Option<Instant>, at: f64| {
+            if let Some(mode) = playback.still_due(due, true, &ctx) {
+                playback.request(&project, dir.path(), at, [72, 128], mode, &ctx);
+                asked.push((playback.generation(), at));
+            }
+            if let Some(frame) = playback.frame.lock().unwrap().take()
+                && frame.generation == playback.generation()
+            {
+                shown.push(
+                    asked
+                        .iter()
+                        .find(|(generation, _)| *generation == frame.generation)
+                        .unwrap()
+                        .1,
+                );
+            }
+            thread::sleep(Duration::from_millis(16));
+            shown.clone()
+        };
+        // One second of a drag, moving every frame: `Studio::move_preview` marks it due.
+        for _ in 0..60 {
+            at += 0.05;
+            due.get_or_insert_with(Instant::now);
+            step(&mut playback, &mut due, at);
+        }
+        let moving = step(&mut playback, &mut due, at);
+        assert!(moving.len() >= 5, "{moving:?}");
+        assert!(
+            moving.is_sorted_by(|a, b| a < b),
+            "newest time wins: {moving:?}"
+        );
+        let wait = Instant::now();
+        while step(&mut playback, &mut due, at).last() != Some(&at) {
+            assert!(wait.elapsed() < Duration::from_secs(10), "no last picture");
+        }
+    }
+
+    #[test]
+    fn an_edit_cancels_the_picture_being_drawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = drawn_project(dir.path());
+        let ctx = egui::Context::default();
+        let mut playback = Playback::new();
+        let draw = |playback: &mut Playback, due: &mut Option<Instant>| {
+            if let Some(mode) = playback.still_due(due, false, &ctx) {
+                playback.request(&project, dir.path(), 1.0, [72, 128], mode, &ctx);
+            }
+        };
+        draw(&mut playback, &mut Some(Instant::now()));
+        let old = playback.generation();
+        // Another playhead position waits; an edit does not.
+        let mut due = Some(Instant::now());
+        draw(&mut playback, &mut due);
+        assert!(due.is_some() && playback.generation() == old);
+        playback.stop();
+        draw(&mut playback, &mut due);
+        assert!(due.is_none() && playback.generation() > old);
+        let wait = Instant::now();
+        let shown = loop {
+            assert!(wait.elapsed() < Duration::from_secs(10), "no picture");
+            if let Some(frame) = playback.frame.lock().unwrap().take() {
+                break frame.generation;
+            }
+            thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(shown, playback.generation());
+    }
+
+    #[test]
+    fn slow_sources_get_drafts_while_dragging_and_the_exact_frame_after() {
+        let ctx = egui::Context::default();
+        let mut playback = Playback::new();
+        let now = || Some(Instant::now());
+        let kind = |mode| match mode {
+            Some(Mode::Still { draft }) => Some(draft),
+            _ => None,
+        };
+        // A drag starts exact; only a slow exact still turns the rest of it into drafts.
+        assert_eq!(
+            kind(playback.still_due(&mut now(), true, &ctx)),
+            Some(false)
+        );
+        playback.slow.store(true, Ordering::Relaxed);
+        assert_eq!(kind(playback.still_due(&mut now(), true, &ctx)), Some(true));
+        playback.drafted = true;
+        // Held still, the draft stays. Released, the exact frame follows by itself, once.
+        assert_eq!(kind(playback.still_due(&mut None, true, &ctx)), None);
+        let mut due = None;
+        assert_eq!(kind(playback.still_due(&mut due, false, &ctx)), Some(false));
+        assert_eq!(kind(playback.still_due(&mut due, false, &ctx)), None);
+        assert_eq!(
+            kind(playback.still_due(&mut now(), true, &ctx)),
+            Some(false)
+        );
+    }
 
     #[test]
     fn stopping_preview_stops_joined_sound_without_waiting_for_video() {
@@ -995,12 +1243,60 @@ mod tests {
                 "anullsrc=r=48000:cl=stereo",
             ])
             .arg(directory.join("mix.wav"));
-        job.start(command).unwrap();
+        job.start(vec![command]).unwrap();
         drop(job);
         assert!(!directory.exists());
         assert!(!cache.path().join("complete.wav").exists());
         // Nothing at all is left: no folder, no lock.
         assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
+
+    /// Mixes a moment of silence in two ffmpeg runs and waits until it is kept as `wav`.
+    fn mix_in_two_runs(cache: &Path, wav: &Path) {
+        let mut job = AudioMix::new(cache, Some(wav.to_owned())).unwrap();
+        let batch = job.directory.join("batch-0.w64");
+        let run = |input: &str, out: &Path| {
+            let mut command = veecut_engine::media::ffmpeg_command().unwrap();
+            command.args(["-f", input, "-t", "0.1", "-i"]);
+            if input == "lavfi" {
+                command.arg("anullsrc=r=48000:cl=stereo");
+            } else {
+                command.arg(&batch);
+            }
+            command.arg(out);
+            command
+        };
+        let runs = vec![
+            run("lavfi", &batch),
+            run("w64", &job.directory.join("mix.wav")),
+        ];
+        job.start(runs).unwrap();
+        while !job.ready().unwrap() {
+            assert!(!wav.exists(), "ready before the last run");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_mix_in_several_runs_is_kept_after_the_last() {
+        let cache = tempfile::tempdir().unwrap();
+        let wav = cache.path().join("complete.wav");
+        mix_in_two_runs(cache.path(), &wav);
+        assert_eq!(hound::WavReader::open(&wav).unwrap().duration(), 4_800);
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn ten_edits_leave_the_newest_three_preview_sounds() {
+        let cache = tempfile::tempdir().unwrap();
+        let sound = |key: u64| cache.path().join(format!("preview-fast-{key:016x}.wav"));
+        std::fs::write(cache.path().join("frame-1.00.png"), b"").unwrap();
+        for key in (0..10).rev() {
+            mix_in_two_runs(cache.path(), &sound(key));
+        }
+        let kept: Vec<_> = (0..10).filter(|&key| sound(key).is_file()).collect();
+        assert_eq!(kept, [0, 1, 2]);
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 4);
     }
 
     #[test]

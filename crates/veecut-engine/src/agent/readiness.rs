@@ -21,6 +21,8 @@ pub enum Readiness {
     Ready,
     NotInstalled,
     SignedOut,
+    /// Installed, but the model a run would use is not on offer; the person picks another.
+    NeedsModel,
     CheckFailed,
     /// Installed, but this CLI or custom command has no supported sign-in check.
     Unverified,
@@ -51,14 +53,14 @@ impl AgentStatus {
     }
 }
 
-/// Every agent in [`AgentKind::ALL`] order. Checks never sign in or edit settings.
-/// Supported auth checks take at most five seconds, plus the bounded pipe drain.
-pub fn detect() -> Vec<AgentStatus> {
+/// The state of `kinds`, in that order. Only these programs start; checks never sign in or edit
+/// settings. Supported auth checks take at most five seconds, plus the bounded pipe drain.
+pub fn detect(kinds: &[AgentKind]) -> Vec<AgentStatus> {
     let config = Config::load().map_err(|error| format!("{error:#}"));
     thread::scope(|scope| {
-        let handles: Vec<_> = AgentKind::ALL
-            .into_iter()
-            .map(|kind| {
+        let handles: Vec<_> = kinds
+            .iter()
+            .map(|&kind| {
                 let config = config.as_ref().map_err(String::as_str);
                 scope.spawn(move || detect_kind(kind, config))
             })
@@ -68,6 +70,13 @@ pub fn detect() -> Vec<AgentStatus> {
             .map(|handle| handle.join().expect("agent readiness check panicked"))
             .collect()
     })
+}
+
+/// Whether `kind`'s CLI, or the program of its custom command, is on this computer. Starts
+/// nothing.
+pub fn installed(kind: AgentKind, config: &Config) -> bool {
+    let program = super::agent_program(config, kind);
+    !program.is_empty() && find_program(program).is_some()
 }
 
 fn detect_kind(kind: AgentKind, config: std::result::Result<&Config, &str>) -> AgentStatus {

@@ -82,6 +82,12 @@ fn ratio(a: f32, b: f32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// Whether letters of `fill` are clear against an outline of `outline`.
+pub(super) fn stands_out(fill: Color, outline: Color) -> bool {
+    let of = |c: Color| luminance(c.r, c.g, c.b);
+    ratio(of(fill), of(outline)) >= 4.5
+}
+
 fn needs_scrim(background: f32, fills: &[f32]) -> bool {
     fills.iter().any(|fill| ratio(*fill, background) < 3.0)
 }

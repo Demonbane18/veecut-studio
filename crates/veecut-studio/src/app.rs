@@ -25,15 +25,17 @@ use crate::{
     inspector,
     notes::{self, Draft, Notes},
     playback::{self, Playback},
-    services::{Services, StyleTrial},
-    theme,
-    timeline::Timeline,
+    services::{Card, Services, StyleTrial},
+    strips, theme,
+    timeline::{Cut, Timeline},
 };
 
 #[path = "bars.rs"]
 mod bars;
 #[path = "caption_review.rs"]
 mod caption_review;
+#[path = "closing.rs"]
+mod closing;
 #[path = "compare.rs"]
 mod compare;
 #[path = "document.rs"]
@@ -53,18 +55,28 @@ pub(crate) mod flow;
 mod footage_panel;
 #[path = "guide.rs"]
 mod guide;
+#[path = "handoff.rs"]
+mod handoff;
 #[path = "library.rs"]
 mod library;
+#[path = "listening.rs"]
+mod listening;
 #[path = "note_flow.rs"]
 mod note_flow;
+#[path = "picture.rs"]
+mod picture;
 #[path = "preview.rs"]
 mod preview;
 #[path = "shortcuts.rs"]
 mod shortcuts;
 #[path = "side_panel.rs"]
 mod side_panel;
+#[path = "sounds.rs"]
+mod sounds;
 #[path = "speech.rs"]
 mod speech;
+#[path = "versions.rs"]
+mod versions;
 #[path = "welcome.rs"]
 mod welcome;
 
@@ -110,22 +122,18 @@ enum RightTab {
     Review(Review),
 }
 
-impl RightTab {
-    fn prompt_id(self) -> egui::Id {
-        egui::Id::new(match self {
-            Self::Guide | Self::Inspector | Self::Review(_) => AGENT_PROMPT_ID,
-            Self::Agent => NOTE_PROMPT_ID,
-        })
-    }
+/// The note field in the Agent tab.
+pub(crate) fn note_field() -> egui::Id {
+    egui::Id::unique("agent_side_prompt")
 }
-
-pub(super) const AGENT_PROMPT_ID: &str = "agent_top_prompt";
-pub(super) const NOTE_PROMPT_ID: &str = "agent_side_prompt";
 
 const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "mkv", "webm", "m4v", "mp3", "wav", "m4a", "aac", "flac", "ogg", "aiff", "png",
     "jpg", "jpeg", "webp",
 ];
+
+/// How often to look for edits an agent or the command line made to the open project.
+const RELOAD_EVERY: Duration = Duration::from_millis(500);
 
 type CardJob = (PathBuf, Option<SystemTime>);
 type CardResult = (PathBuf, Option<SystemTime>, Option<tiny_skia::Pixmap>);
@@ -159,7 +167,10 @@ pub(crate) struct Studio {
     playhead: f64,
     timecode: String,
     playback: Playback,
+    /// An agent's edit interrupted playback; go on from the playhead.
+    resume: bool,
     texture: Option<egui::TextureHandle>,
+    picture: picture::Picture,
     style_trial: Option<StyleTrial>,
     texture_generation: Option<u64>,
     preview_due: Option<Instant>,
@@ -177,6 +188,7 @@ pub(crate) struct Studio {
     focus_note: bool,
     export: Export,
     waveforms: HashMap<String, Vec<f32>>,
+    strips: strips::Reader,
     wave_pending: HashSet<String>,
     wave_tx: mpsc::Sender<WaveJob>,
     wave_rx: mpsc::Receiver<WaveResult>,
@@ -200,7 +212,16 @@ pub(crate) struct Studio {
     doc_work: Option<documentary::Work>,
     cutout: documentary::Cutout,
     source_reasons: HashMap<String, String>,
-    close_error: Option<String>,
+    /// Why the window is still open after a close request.
+    closing: Option<closing::Closing>,
+    /// The person chose to quit although something was lost or still running.
+    quit_anyway: bool,
+    /// An edit from the last session that could not be saved, on offer.
+    unsaved: Option<closing::Unsaved>,
+    /// The Earlier versions window, while it is open.
+    versions: Option<versions::Versions>,
+    /// Kept for the last save, which runs after the last frame.
+    context: Option<egui::Context>,
     capture: Option<Capture>,
     flow: Option<flow::Flow>,
     /// What this computer has for Auto-edit, checked once at startup.
@@ -209,6 +230,13 @@ pub(crate) struct Studio {
     probe: Option<(PathBuf, Job<Recording>)>,
     sample: Option<Job<PathBuf>>,
     auto: Option<Job<EditReport>>,
+    /// Add captions, while VeeCut listens to an edit.
+    listening: Option<listening::Listening>,
+    /// Why Add captions did not work the last time, for the open project.
+    listening_error: Option<String>,
+    /// The spoken language in the style file at this path, once shown.
+    language: Option<(PathBuf, String)>,
+    sounds: sounds::Sounds,
     /// The last auto-edit failure, shown under its button until the next try.
     auto_error: Option<String>,
     /// The project name follows the chosen file until the person types one.
@@ -244,6 +272,7 @@ impl Studio {
                 if wave_results.send((epoch, id, result)).is_err() {
                     break;
                 }
+                crate::wake();
             }
         });
         let projects = if opts.project.is_none() {
@@ -265,6 +294,7 @@ impl Studio {
                 if card_results.send((path, modified, thumbnail)).is_err() {
                     break;
                 }
+                crate::wake();
             }
         });
         let inbox = inbox_files(&workspace);
@@ -291,7 +321,9 @@ impl Studio {
             playhead: 0.0,
             timecode: String::new(),
             playback: Playback::new(),
+            resume: false,
             texture: None,
+            picture: picture::Picture::default(),
             style_trial: None,
             texture_generation: None,
             preview_due: None,
@@ -309,6 +341,7 @@ impl Studio {
             focus_note: false,
             export: Export::default(),
             waveforms: HashMap::new(),
+            strips: strips::Reader::start(),
             wave_pending: HashSet::new(),
             wave_tx,
             wave_rx,
@@ -332,13 +365,21 @@ impl Studio {
             doc_work: None,
             cutout: documentary::Cutout::default(),
             source_reasons: HashMap::new(),
-            close_error: None,
+            closing: None,
+            quit_anyway: false,
+            unsaved: None,
+            versions: None,
+            context: None,
             capture: None,
             flow: None,
             readiness: Job::spawn(|_| Ok(Readiness::check())),
             probe: None,
             sample: None,
             auto: None,
+            listening: None,
+            listening_error: None,
+            language: None,
+            sounds: sounds::Sounds::default(),
             auto_error: None,
             name_auto: true,
             new_style_kinds: Vec::new(),
@@ -353,6 +394,12 @@ impl Studio {
                 studio.workspace.root.join(path)
             };
             studio.open_project(path)?;
+        }
+        if crate::diagnostics::crashed_last_time() {
+            studio.post_status(
+                StatusKind::Warning,
+                "VeeCut closed unexpectedly last time. Shortcuts has the details for a bug report.",
+            );
         }
         studio.flow = flow::Flow::from_env()?;
         if studio.flow.is_some() {
@@ -424,6 +471,11 @@ impl Studio {
             if let Ok(item) = std::env::var("VEECUT_STUDIO_SELECT") {
                 studio.selection.insert(item);
             }
+            match std::env::var("VEECUT_STUDIO_PICTURE").as_deref() {
+                Ok("point") => studio.picture.point = true,
+                Ok("drag") => studio.picture.demo = true,
+                _ => {}
+            }
             if let Ok(at) = std::env::var("VEECUT_STUDIO_AT") {
                 let at: f64 = at.parse().context("VEECUT_STUDIO_AT must be seconds")?;
                 anyhow::ensure!(
@@ -448,16 +500,35 @@ impl Studio {
             }
             if let Ok(dialog) = std::env::var("VEECUT_STUDIO_DIALOG") {
                 anyhow::ensure!(
-                    studio.document.is_some(),
+                    studio.document.is_some() || dialog == "connections",
                     "A dialog capture needs an open project"
                 );
                 match dialog.as_str() {
+                    "connections" => {
+                        let card = std::env::var("VEECUT_STUDIO_CONNECT").ok().map(|name| {
+                            Card::from_name(&name).with_context(|| {
+                                format!("VEECUT_STUDIO_CONNECT names no agent or service: {name}")
+                            })
+                        });
+                        studio.services.open_connections(card.transpose()?);
+                    }
                     "rebuild" => {
                         studio.tab = Tab::Captions;
                         studio.speech.open = false;
                         studio.review_captions()?;
                     }
                     "exports" => studio.open_export_history(),
+                    "handoff" => {
+                        studio.open_export();
+                        let out = studio.workspace.outbox().join("handoff.fcpxml");
+                        studio.save_hand_off(&out);
+                    }
+                    "versions" => studio.open_versions(),
+                    "shortcuts" => studio.shortcuts_open = true,
+                    "quit" => {
+                        studio.export.running = true;
+                        studio.closing = Some(closing::Closing::Working(closing::Work::Export));
+                    }
                     "export" | "section" | "section-note" => {
                         studio.open_export();
                         if let Ok(aspect) = std::env::var("VEECUT_STUDIO_EXPORT_ASPECT") {
@@ -507,7 +578,7 @@ impl Studio {
                         studio.note_action(notes::Action::Compare(note.id));
                     }
                     _ => anyhow::bail!(
-                        "VEECUT_STUDIO_DIALOG must be export, section, section-note, exports, rebuild, review, failed, mix or compare"
+                        "VEECUT_STUDIO_DIALOG must be connections, export, section, section-note, exports, handoff, versions, shortcuts, quit, rebuild, review, failed, mix or compare"
                     ),
                 }
             }
@@ -565,6 +636,7 @@ impl Studio {
         self.wave_pending.clear();
         self.epoch += 1;
         self.texture = None;
+        self.picture = picture::Picture::default();
         self.preview_size = playback::preview_size(&project.canvas, 480);
         self.still_size = self.preview_size;
         let snapping = self.timeline.snapping;
@@ -583,6 +655,8 @@ impl Studio {
         if let Some(field) = &locked {
             self.notice(document::locked_message(field));
         }
+        self.unsaved = closing::Unsaved::find(&path, &project);
+        self.listening_error = None;
         self.document = Some(Document {
             project,
             modified: mtime(&path),
@@ -635,13 +709,63 @@ impl Studio {
         self.preview_due = Some(Instant::now() + Duration::from_millis(100));
     }
 
+    /// The playhead moved and the edit did not, so a picture still being drawn may finish and
+    /// show; the next one is drawn at the newest time. An edit calls `invalidate_preview`.
+    fn move_preview(&mut self) {
+        if self.playback.playing {
+            self.playback.stop();
+        }
+        self.preview_due.get_or_insert_with(Instant::now);
+    }
+
+    /// Requests the paused picture when it is due: the edit at the playhead, or while something is
+    /// being dragged, what letting go would make of it: the frame a trimmed edge would leave, or
+    /// an item in its new place on the picture.
+    fn draw_still(&mut self, ctx: &egui::Context) {
+        let Some(doc) = &self.document else { return };
+        let dragging =
+            self.timeline.scrubbing() || self.timeline.trim.is_some() || self.picture.dragging();
+        let Some(mode) = self
+            .playback
+            .still_due(&mut self.preview_due, dragging, ctx)
+        else {
+            return;
+        };
+        let project = doc.preview_project(self.style_trial.as_ref());
+        let changed = if let Some(trim) = &self.timeline.trim {
+            trim_picture(project, trim)
+        } else {
+            self.picture.moving().and_then(|change| {
+                let mut project = project.clone();
+                ops::apply(&mut project, &change).ok()?;
+                Some((project, self.playhead))
+            })
+        };
+        let (project, at) = changed
+            .as_ref()
+            .map_or((project, self.playhead), |(project, at)| (project, *at));
+        self.playback
+            .request(project, doc.dir(), at, self.still_size, mode, ctx);
+    }
+
+    /// The picture on screen is the edit at the playhead.
+    fn preview_current(&self) -> bool {
+        self.preview_due.is_none() && self.texture_generation == Some(self.playback.generation())
+    }
+
+    /// Reads the sound and the pictures the timeline shows for files not read yet.
     fn queue_waveforms(&mut self) {
         if let Some(doc) = &self.document {
             for asset in &doc.project.assets {
                 let path = doc.project.asset_path(doc.dir(), asset);
                 // A missing file is named once by the missing-media banner, not by each reader.
+                if !path.is_file() {
+                    continue;
+                }
+                if asset.kind != AssetKind::Audio {
+                    self.strips.read(self.epoch, &asset.id, path.clone());
+                }
                 if (asset.has_audio || asset.kind == AssetKind::Audio)
-                    && path.is_file()
                     && self.wave_pending.insert(asset.id.clone())
                 {
                     let _ = self.wave_tx.send((self.epoch, asset.id.clone(), path));
@@ -745,7 +869,8 @@ impl Studio {
         if let Some(doc) = &self.document {
             let project = doc.preview_project(self.style_trial.as_ref());
             self.playhead = project.canvas.snap(at).clamp(0.0, project.duration());
-            self.invalidate_preview();
+            self.timeline.reveal(self.playhead);
+            self.move_preview();
         }
     }
 
@@ -757,6 +882,7 @@ impl Studio {
             self.invalidate_preview();
         } else if let Some(doc) = &self.document {
             self.note_draft.drag = None;
+            self.picture.forget_press();
             let project = doc.preview_project(self.style_trial.as_ref());
             let duration = project.duration();
             if duration <= 0.0 {
@@ -765,6 +891,7 @@ impl Studio {
             if self.playhead >= duration {
                 self.playhead = 0.0;
             }
+            self.timeline.reveal(self.playhead);
             self.preview_due = None;
             self.playback.request(
                 project,
@@ -778,6 +905,12 @@ impl Studio {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        if self.capture.is_none()
+            && self.flow.is_none()
+            && ctx.input(|input| input.events.contains(&egui::Event::WindowFocused(true)))
+        {
+            crate::motion::follow_system(ctx);
+        }
         self.poll_documentary();
         self.poll_inbox_copy();
         self.poll_import();
@@ -852,6 +985,9 @@ impl Studio {
                 }
             }
         }
+        while let Some((id, pictures)) = self.strips.next(self.epoch, ctx) {
+            self.timeline.pictures.insert(id, pictures);
+        }
         while let Ok((path, modified, image)) = self.card_rx.try_recv() {
             if let Some(card) = self
                 .projects
@@ -921,6 +1057,7 @@ impl Studio {
                 })
             {
                 self.texture_generation = Some(frame.generation);
+                self.picture.boxes = frame.boxes;
                 let image = pixmap_image(&frame.pixels);
                 if let Some(texture) = &mut self.texture {
                     texture.set(image, egui::TextureOptions::LINEAR);
@@ -935,13 +1072,15 @@ impl Studio {
             if at - self.playback.from >= 3.0 {
                 self.guide.watched = true;
             }
+            let before = self.playhead;
             self.playhead = self
                 .document
                 .as_ref()
                 .map(|doc| at.min(doc.preview_project(self.style_trial.as_ref()).duration()))
                 .unwrap_or(at);
+            self.timeline.follow(before, self.playhead);
         }
-        if self.last_poll.elapsed() >= Duration::from_millis(500) {
+        if self.last_poll.elapsed() >= RELOAD_EVERY {
             self.last_poll = Instant::now();
             match self.reload_external(false) {
                 Ok(()) => self.last_reload_error = None,
@@ -954,21 +1093,13 @@ impl Studio {
                 }
             }
         }
-        self.autosave();
-        if self.preview_due.is_some_and(|due| Instant::now() >= due) {
-            self.preview_due = None;
-            if let Some(doc) = &self.document {
-                self.playback.request(
-                    doc.preview_project(self.style_trial.as_ref()),
-                    doc.dir(),
-                    self.playhead,
-                    self.still_size,
-                    playback::Mode::Still,
-                    ctx,
-                );
-            }
+        self.autosave(ctx);
+        if std::mem::take(&mut self.resume) && !self.playback.playing {
+            self.toggle_play(ctx);
         }
         self.poll_welcome();
+        self.poll_listening();
+        self.poll_sounds();
         self.poll_export();
         // The guide's last step stays done when Export starts over.
         if let Some(Ok(path)) = &self.export.result
@@ -981,11 +1112,29 @@ impl Studio {
         {
             self.guide.exported = Some(path.clone());
         }
-        ctx.request_repaint_after(Duration::from_millis(if self.playback.playing {
-            16
+        ctx.request_repaint_after(if self.playback.playing {
+            Duration::from_millis(16)
+        } else if self.working() {
+            Duration::from_millis(100)
         } else {
-            100
-        }));
+            // Workers wake the window. What is left is looking for edits made outside Studio.
+            RELOAD_EVERY
+        });
+    }
+
+    /// Something is running whose progress only this loop picks up.
+    fn working(&self) -> bool {
+        self.export.running
+            || self.doc_work.is_some()
+            || self.sample.is_some()
+            || self.auto.is_some()
+            || self.readiness.result.is_none()
+            || self
+                .probe
+                .as_ref()
+                .is_some_and(|(_, job)| job.result.is_none())
+            || !self.services.styles_ready()
+            || !self.services.agents_ready()
     }
 
     fn copy(&mut self) {
@@ -1061,57 +1210,55 @@ impl Studio {
         }
     }
 
-    fn split(&mut self, delete_left: Option<bool>) {
+    /// S, Q and W: one undo step on the clips the playhead is over (see `timeline::cut_ops`).
+    fn cut(&mut self, cut: Cut) {
         let Some(doc) = &self.document else {
             return;
         };
-        let mut scratch = doc.project.clone();
-        let mut changes = Vec::new();
-        for track in &doc.project.tracks {
-            let crossing: Vec<_> = track
+        let changes = crate::timeline::cut_ops(&doc.project, &self.selection, self.playhead, cut);
+        if changes.is_empty() {
+            self.post_status(
+                StatusKind::Warning,
+                "Nothing to cut here. Move the playhead onto a clip.",
+            );
+            return;
+        }
+        // The main track closes up behind a clip that loses its start, so what was under the
+        // playhead is now at the cut before it.
+        let start = match changes.as_slice() {
+            [
+                Op::Trim {
+                    item,
+                    start: Some(_),
+                    ..
+                },
+            ] => doc
+                .project
+                .main()
                 .items
                 .iter()
-                .filter(|item| {
-                    item.start < self.playhead
-                        && item.end() > self.playhead
-                        && (self.selection.is_empty() || self.selection.contains(&item.id))
-                })
-                .map(|item| item.id.clone())
-                .collect();
-            if crossing.is_empty() {
-                continue;
-            }
-            let op = Op::Split {
-                at: self.playhead,
-                track: Some(track.id.clone()),
-            };
-            let applied = match ops::apply(&mut scratch, &op) {
-                Ok(applied) => applied,
-                Err(error) => {
-                    self.notice(format!("{error:#}"));
-                    return;
-                }
-            };
-            changes.push(op);
-            if let Some(left) = delete_left {
-                let delete = if left { crossing } else { applied.items };
-                for item in delete {
-                    let op = Op::Delete { item };
-                    if let Err(error) = ops::apply(&mut scratch, &op) {
-                        self.notice(format!("{error:#}"));
-                        return;
-                    }
-                    changes.push(op);
-                }
-            }
+                .find(|main| main.id == *item)
+                .map(|main| main.start),
+            _ => None,
+        };
+        if !self.apply(changes) {
+            return;
         }
-        self.apply(changes);
+        if let Some(start) = start {
+            self.seek(start);
+        }
+        // Both halves stay where the clip was, so a split has to be said as well as shown.
+        if matches!(cut, Cut::Split) {
+            let at = crate::timeline::fine_clock(self.playhead);
+            self.post_status(StatusKind::Status, format!("Split at {at}."));
+        }
     }
 }
 
 impl eframe::App for Studio {
     fn on_exit(&mut self) {
         self.services.stop_agent();
+        self.save_at_exit();
     }
 
     /// A drop capture plays the system's part through the same input a real drop arrives in.
@@ -1131,6 +1278,7 @@ impl eframe::App for Studio {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.context.get_or_insert_with(|| ctx.clone());
         self.poll(&ctx);
         self.shortcuts(&ctx);
         // Draw both composers from the same tab snapshot when a click changes tabs mid-pass.
@@ -1161,6 +1309,7 @@ impl eframe::App for Studio {
                 .show(ui, |ui| {
                     if let Some(doc) = &self.document {
                         let before = self.playhead;
+                        let trimming = self.timeline.trim.clone();
                         self.timeline.highlight_range = if self.right_tab == RightTab::Agent
                             && self.note_draft.section.is_some()
                         {
@@ -1188,9 +1337,9 @@ impl eframe::App for Studio {
                             self.ask_selection(&ctx);
                         } else if let Some(id) = self.timeline.take_clicked_note() {
                             self.note_action(notes::Action::Seek(id));
-                        } else if self.playhead != before {
+                        } else if self.playhead != before || self.timeline.trim != trimming {
                             self.note_draft.drag = None;
-                            self.invalidate_preview();
+                            self.move_preview();
                         }
                     }
                 });
@@ -1209,6 +1358,9 @@ impl eframe::App for Studio {
             self.document.as_ref().map(|doc| &doc.project),
         ) {
             self.configure_style(name, path);
+        }
+        if self.services.connections_window(&ctx, &self.workspace) {
+            self.readiness = Job::spawn(|_| Ok(Readiness::check()));
         }
         let revision = self.document.as_ref().map(|doc| (self.epoch, doc.revision));
         if let Some((name, path, input)) =
@@ -1231,6 +1383,9 @@ impl eframe::App for Studio {
         if self.right_tab != visible_right_tab {
             ctx.request_repaint();
         }
+        // Last, so a playhead moved this frame is drawn at once.
+        self.draw_still(&ctx);
+        let preview_current = self.preview_current();
         if let Some(capture) = &mut self.capture
             && !ctx.will_discard()
         {
@@ -1243,11 +1398,11 @@ impl eframe::App for Studio {
                 || ((self.tab != Tab::Media
                     || self.media_tab != MediaTab::Footage
                     || self.footage.ready())
-                    && self.services.generate.capture_ready()
+                    && (!self.services.higgsfield_connected()
+                        || self.services.generate.capture_ready())
                     && !self.drops.importing()
                     && self.reveal_file.is_none()
-                    && self.preview_due.is_none()
-                    && self.texture_generation == Some(self.playback.generation())
+                    && preview_current
                     && self.document.as_ref().is_some_and(|doc| {
                         self.texture.as_ref().is_some_and(|texture| {
                             playback::matches_canvas(&doc.project.canvas, texture.size())
@@ -1256,12 +1411,14 @@ impl eframe::App for Studio {
                     && self
                         .wave_pending
                         .iter()
-                        .all(|id| self.waveforms.contains_key(id)));
+                        .all(|id| self.waveforms.contains_key(id))
+                    && self.strips.idle());
             let agent_ready = self.services.agent_panel_ready();
             let assets_ready = self.comparison.as_ref().is_none_or(compare::Comparison::ready)
                 && self.caption_review.as_ref().is_none_or(caption_review::Review::ready)
                 && self.services.styles_ready()
                 && self.services.library_previews_ready()
+                && self.services.connections_ready()
                 && !self
                     .projects
                     .iter()
@@ -1277,9 +1434,7 @@ impl eframe::App for Studio {
                     .probe
                     .as_ref()
                     .is_none_or(|(_, job)| job.result.is_some())
-                && (self.document.is_none()
-                    || (self.preview_due.is_none()
-                        && self.texture_generation == Some(self.playback.generation())));
+                && (self.document.is_none() || preview_current);
             match capture.advance(
                 &ctx,
                 preview_ready && self.export.preview_ready(),
@@ -1306,28 +1461,10 @@ impl eframe::App for Studio {
             self.advance_flow(&ctx);
         }
         if ctx.input(|input| input.viewport().close_requested()) {
-            self.apply(inspector::take_draft(&ctx));
-            if let Err(error) = self.save() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.close_error = Some(format!("{error:#}"));
-            } else {
-                self.playback.stop();
-                self.export.cancel.store(true, Ordering::Relaxed);
-            }
+            self.close_requested(&ctx);
         }
-        if let Some(error) = self.close_error.clone() {
-            egui::Window::new(
-                egui::RichText::new("Project was not saved").text_style(theme::title()),
-            )
-            .collapsible(false)
-            .show(&ctx, |ui| {
-                ui.label(error);
-                ui.label("Keep the editor open to preserve your changes.");
-                if ui.button("Keep editing").clicked() {
-                    self.close_error = None;
-                }
-            });
-        }
+        self.closing_dialog(&ctx);
+        self.versions_window(&ctx);
         if !self.focus_note && !ctx.memory(|memory| memory.focused().is_some_and(prompt_widget)) {
             self.focus_before_prompt = None;
         }
@@ -1370,8 +1507,25 @@ pub(crate) fn paint_texture(
     picture
 }
 
+/// The edit as `trim` would leave it, and the time of the frame at the trimmed edge: the first
+/// one kept on the left, the last one on the right.
+fn trim_picture(project: &Project, trim: &Op) -> Option<(Project, f64)> {
+    let Op::Trim { item, start, .. } = trim else {
+        return None;
+    };
+    let mut project = project.clone();
+    ops::apply(&mut project, trim).ok()?;
+    let item = project.item(item)?;
+    let at = if start.is_some() {
+        item.start
+    } else {
+        item.end() - 1.0 / project.canvas.fps
+    };
+    Some((project, at))
+}
+
 fn prompt_widget(id: egui::Id) -> bool {
-    id == egui::Id::new(AGENT_PROMPT_ID) || id == egui::Id::new(NOTE_PROMPT_ID)
+    id == note_field()
 }
 
 pub(crate) fn pixmap_image(image: &tiny_skia::Pixmap) -> egui::ColorImage {
@@ -1452,6 +1606,438 @@ fn add_clip(asset: String, start: f64) -> Op {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The whole editor without a window, on the copied project in `VEECUT_PLAY_PROJECT`, whose
+    /// workspace needs its own `VEECUT_HOME`. Frames take real time, like a 60 Hz display.
+    pub(super) struct Rig {
+        pub(super) studio: Studio,
+        pub(super) ctx: egui::Context,
+        native: eframe::Frame,
+        began: Instant,
+    }
+
+    impl Rig {
+        fn open() -> Self {
+            Self::on(PathBuf::from(
+                std::env::var_os("VEECUT_PLAY_PROJECT").expect("project path"),
+            ))
+        }
+
+        /// On the project file `path`, in its workspace's `projects/<name>/`.
+        pub(super) fn on(path: PathBuf) -> Self {
+            let studio = Studio::new(StudioOptions {
+                workspace: path.ancestors().nth(3).unwrap().to_owned(),
+                project: Some(path),
+            })
+            .unwrap();
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut rig = Self {
+                studio,
+                ctx,
+                native: eframe::Frame::_new_kittest(),
+                began: Instant::now(),
+            };
+            rig.settle();
+            rig
+        }
+
+        pub(super) fn frame(
+            &mut self,
+            events: Vec<egui::Event>,
+        ) -> Vec<egui::epaint::ClippedShape> {
+            let output = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1440.0, 900.0),
+                    )),
+                    time: Some(self.began.elapsed().as_secs_f64()),
+                    events,
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(&mut self.studio, ui, &mut self.native),
+            );
+            let shapes = output.shapes.clone();
+            output.drop_without_applying_deltas();
+            thread::sleep(Duration::from_millis(14));
+            shapes
+        }
+
+        /// Runs until the picture on screen is the edit at the playhead.
+        pub(super) fn settle(&mut self) {
+            let start = Instant::now();
+            loop {
+                self.frame(vec![]);
+                if self.studio.preview_current() {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(30), "no picture");
+            }
+        }
+
+        pub(super) fn key(&mut self, key: egui::Key) {
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![event(true), event(false)]);
+        }
+
+        pub(super) fn pointer(&mut self, pos: egui::Pos2, pressed: Option<bool>) {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }));
+            self.frame(events);
+        }
+
+        /// Clicks the text `label`, in the timeline's panel or above it.
+        pub(super) fn click(&mut self, label: &str, timeline: bool) {
+            let shapes = self.frame(vec![]);
+            let panel = self.studio.timeline.panel().unwrap();
+            let pos = shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t)
+                        if t.galley.text() == label && (t.pos.y > panel.top()) == timeline =>
+                    {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no {label} on screen"));
+            self.pointer(pos, Some(true));
+            self.pointer(pos, Some(false));
+        }
+
+        pub(super) fn project(&self) -> &Project {
+            &self.studio.document.as_ref().unwrap().project
+        }
+    }
+
+    /// Drags across the ruler for three seconds at 60 Hz and counts the pictures that arrive.
+    /// `VEECUT_HOME=<dir> VEECUT_PLAY_PROJECT=<copy>/project.json cargo test -p veecut-studio
+    /// scrub_picture_rate -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copied project in its workspace"]
+    fn scrub_picture_rate() {
+        let mut rig = Rig::open();
+        let tracks = rig.studio.timeline.tracks().unwrap();
+        let at = |x: f32| egui::pos2(tracks.left() + x * tracks.width(), tracks.top() - 8.0);
+        rig.pointer(at(0.05), Some(true));
+        let (start, mut shown, mut pictures) = (Instant::now(), rig.studio.texture_generation, 0);
+        while start.elapsed() < Duration::from_secs(3) {
+            rig.pointer(at(0.05 + 0.85 * start.elapsed().as_secs_f32() / 3.0), None);
+            if rig.studio.texture_generation != shown {
+                shown = rig.studio.texture_generation;
+                pictures += 1;
+            }
+        }
+        println!(
+            "{:.1} pictures per second while scrubbing",
+            pictures as f64 / 3.0
+        );
+        rig.pointer(at(0.9), Some(false));
+        let released = Instant::now();
+        rig.settle();
+        println!(
+            "exact picture {:.0} ms after release",
+            released.elapsed().as_secs_f64() * 1e3
+        );
+    }
+
+    /// Presses the real keys and buttons on the bundled sample's first edit, whose title and
+    /// captions lie over the main clips.
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
+    fn cutting_keys_and_buttons_keep_titles_and_captions() {
+        use egui::Key;
+        let mut rig = Rig::open();
+        let original = rig.project().clone();
+        let count = |project: &Project, kind: TrackKind| -> usize {
+            let tracks = project.tracks.iter().filter(|track| track.kind == kind);
+            tracks.map(|track| track.items.len()).sum()
+        };
+        let one_step = |rig: &mut Rig, what: &str| {
+            assert_eq!(rig.studio.notices.first_error(), None, "{what}");
+            let doc = rig.studio.document.as_ref().unwrap();
+            assert_eq!(doc.undo.len(), 1, "{what} is one undo step");
+            rig.studio.undo(false);
+            assert_eq!(*rig.project(), original, "{what} undone");
+        };
+        for (key, at) in [(Key::Q, 1.5), (Key::W, 1.5), (Key::Q, 4.0)] {
+            rig.studio.seek(at);
+            rig.key(key);
+            let what = format!("{key:?} at {at}");
+            assert!(
+                rig.project().duration() < original.duration() - 0.5,
+                "{what}"
+            );
+            assert_eq!(count(rig.project(), TrackKind::Main), 5, "{what}");
+            assert_eq!(count(rig.project(), TrackKind::Text), 1, "{what}");
+            let start = if at < 2.0 {
+                0.0
+            } else {
+                original.main().items[1].start
+            };
+            let want = if key == Key::Q { start } else { at };
+            assert!((rig.studio.playhead - want).abs() < 0.02, "{what}");
+            one_step(&mut rig, &what);
+        }
+        for button in [false, true] {
+            rig.studio.seek(1.5);
+            if button {
+                rig.click("Split", true);
+            } else {
+                rig.key(Key::S);
+            }
+            assert_eq!(count(rig.project(), TrackKind::Main), 6);
+            for kind in [TrackKind::Text, TrackKind::Captions, TrackKind::Audio] {
+                assert_eq!(
+                    count(rig.project(), kind),
+                    count(&original, kind),
+                    "{kind:?}"
+                );
+            }
+            one_step(&mut rig, "Split");
+        }
+        let clip = &original.main().items[1];
+        let captions = original
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Captions);
+        let caption = captions
+            .unwrap()
+            .items
+            .iter()
+            .find(|item| item.start >= clip.start && item.end() <= clip.end())
+            .unwrap();
+        for button in [false, true] {
+            // The key's order came from a hash set, so one try proves little.
+            for _ in 0..4 {
+                rig.studio.selection = [clip.id.clone(), caption.id.clone()].into();
+                if button {
+                    rig.click("Delete", true);
+                } else {
+                    rig.key(Key::Delete);
+                }
+                assert!(rig.project().item(&clip.id).is_none(), "button {button}");
+                assert!(rig.project().item(&caption.id).is_none(), "button {button}");
+                one_step(&mut rig, "Delete");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
+    fn a_group_is_deleted_or_duplicated_as_one_step_from_the_inspector() {
+        let mut rig = Rig::open();
+        rig.studio.right_tab = RightTab::Inspector;
+        let original = rig.project().clone();
+        let ids = [0, 1].map(|n| original.main().items[n].id.clone());
+        for (label, clips) in [("Delete", 3), ("Duplicate", 7)] {
+            rig.studio.selection = ids.clone().into();
+            rig.frame(vec![]);
+            // The timeline toolbar has a Delete of its own.
+            rig.click(label, false);
+            assert_eq!(rig.project().main().items.len(), clips, "{label}");
+            assert_eq!(rig.studio.document.as_ref().unwrap().undo.len(), 1);
+            rig.studio.undo(false);
+            assert_eq!(*rig.project(), original);
+        }
+    }
+
+    /// Another program cuts a second out while the edit plays.
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample, and sound"]
+    fn an_outside_edit_lands_marked_and_playback_goes_on() {
+        let mut rig = Rig::open();
+        let original = rig.project().clone();
+        let path = rig.studio.document.as_ref().unwrap().path.clone();
+        rig.studio.seek(6.0);
+        rig.key(egui::Key::Space);
+        let start = Instant::now();
+        while rig.studio.playhead < 6.5 {
+            assert!(start.elapsed() < Duration::from_secs(20), "no playback");
+            rig.frame(vec![]);
+        }
+        let mut edited = original.clone();
+        ops::apply(&mut edited, &Op::CutRange { from: 1.0, to: 2.0 }).unwrap();
+        edited.save(&path).unwrap();
+        let before = rig.studio.playhead;
+        while *rig.project() == original {
+            assert!(start.elapsed() < Duration::from_secs(20), "no reload");
+            rig.frame(vec![]);
+        }
+        let landed = Instant::now();
+        // The same words go on, a second earlier in the edit.
+        assert!(rig.studio.playback.playing, "playback stopped");
+        assert!(rig.studio.playhead < before + 0.6 - 1.0 + 0.1);
+        assert_eq!(rig.studio.timeline.first_change(rig.project()), Some(1.0));
+        while rig.studio.playhead < before {
+            assert!(
+                landed.elapsed() < Duration::from_secs(10),
+                "playback did not go on"
+            );
+            rig.frame(vec![]);
+        }
+        let status = |rig: &mut Rig| {
+            let shapes = rig.frame(vec![]);
+            shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().starts_with("Outside Studio: Length"))
+            })
+        };
+        assert!(status(&mut rig));
+        // An edit made here takes the marks and their message away.
+        rig.studio.undo(false);
+        assert_eq!(*rig.project(), original);
+        assert!(!status(&mut rig) && rig.studio.timeline.first_change(&original).is_none());
+        original.save(&path).unwrap();
+    }
+
+    /// A note ends as `poll` ends it, without an agent running: the file changed and the run is
+    /// done. The status bar names the agent, and its buttons work.
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
+    fn a_finished_note_names_its_agent_and_can_be_shown_and_undone() {
+        use crate::notes::{Draft, State};
+        use veecut_engine::agent::AgentKind;
+        let mut rig = Rig::open();
+        let original = rig.project().clone();
+        let (path, dir) = {
+            let doc = rig.studio.document.as_ref().unwrap();
+            (doc.path.clone(), doc.dir().to_owned())
+        };
+        let marker = veecut_engine::project::Marker {
+            at: 0.0,
+            note: "Cut the pause".into(),
+            done: false,
+            region: None,
+            items: Vec::new(),
+        };
+        let (agent, model) = (AgentKind::Claude, Default::default());
+        let id = rig
+            .studio
+            .notes
+            .enqueue(
+                &dir,
+                &original,
+                marker,
+                None,
+                false,
+                agent,
+                model,
+                &Draft::default(),
+            )
+            .unwrap();
+        let note = rig.studio.notes.get(id).unwrap().clone();
+        original.save(&note.before(&dir)).unwrap();
+        rig.studio
+            .notes
+            .transition(&dir, id, State::Working, None, None)
+            .unwrap();
+        let mut edited = original.clone();
+        ops::apply(&mut edited, &Op::CutRange { from: 4.5, to: 5.5 }).unwrap();
+        edited.save(&path).unwrap();
+        let reloaded = rig.studio.reload_external(true);
+        rig.studio.finish_note(reloaded);
+        let line = format!("{}: Length 0:18 to 0:17", agent.label());
+        let named = |rig: &mut Rig| {
+            let shapes = rig.frame(vec![]);
+            shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().starts_with(&line))
+            })
+        };
+        assert!(named(&mut rig));
+        rig.click("Show", true);
+        assert!((rig.studio.playhead - 4.5).abs() < 0.02);
+        assert!(named(&mut rig), "looking at the change keeps its message");
+        rig.click("Undo", true);
+        assert_eq!(rig.project().tracks, original.tracks);
+        assert_eq!(rig.studio.notes.get(id).unwrap().state, State::Undone);
+        assert!(!named(&mut rig));
+        assert_eq!(rig.studio.timeline.first_change(rig.project()), None);
+        rig.studio.notes.remove(&dir, id).unwrap();
+        original.save(&path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
+    fn escape_cancels_a_drag_before_anything_else() {
+        let mut rig = Rig::open();
+        let original = rig.project().clone();
+        let first = &original.main().items[0];
+        let row = rig.studio.timeline.row_span(&original, 0).unwrap();
+        let edge = egui::pos2(
+            rig.studio.timeline.x_at(first.end()).unwrap() - 2.0,
+            row.center(),
+        );
+        rig.pointer(edge, Some(true));
+        rig.pointer(edge - egui::vec2(60.0, 0.0), None);
+        assert!(rig.studio.timeline.trim.is_some());
+        rig.key(egui::Key::Escape);
+        assert_eq!(
+            rig.studio.selection.len(),
+            1,
+            "the selection stays for the next Escape"
+        );
+        rig.pointer(edge - egui::vec2(80.0, 0.0), Some(false));
+        assert_eq!(*rig.project(), original);
+        assert!(rig.studio.document.as_ref().unwrap().undo.is_empty());
+        rig.settle();
+        rig.key(egui::Key::Escape);
+        assert!(rig.studio.selection.is_empty());
+    }
+
+    /// Ten seconds of video that no test decodes.
+    fn test_asset() -> veecut_engine::project::Asset {
+        veecut_engine::project::Asset {
+            id: "asset-1".into(),
+            path: "a.mp4".into(),
+            kind: AssetKind::Video,
+            role: veecut_engine::project::AssetRole::Source,
+            duration: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: true,
+        }
+    }
+
+    #[test]
+    fn a_trim_shows_the_first_or_the_last_frame_the_edge_would_leave() {
+        let mut project = Project::new("Trim", VideoKind::default(), Canvas::vertical());
+        project.assets.push(test_asset());
+        for (id, start) in [("clip-1", 0.0), ("clip-2", 4.0)] {
+            let clip = Clip::new("asset-1", start);
+            project
+                .main_mut()
+                .items
+                .push(Item::new(id, start, 4.0, ItemBody::Clip(clip)));
+        }
+        let frame = 1.0 / project.canvas.fps;
+        let trim = |start, end| Op::Trim {
+            item: "clip-2".into(),
+            start,
+            end,
+        };
+        // The main track closes up, so the clip still starts at its cut, on a later source frame.
+        let (edit, at) = trim_picture(&project, &trim(Some(5.0), None)).unwrap();
+        assert!((at - 4.0).abs() < 1e-6, "{at}");
+        assert_eq!(edit.item("clip-2").unwrap().clip().unwrap().src_in, 5.0);
+        let (edit, at) = trim_picture(&project, &trim(None, Some(7.0))).unwrap();
+        assert!((at - (7.0 - frame)).abs() < 1e-6, "{at}");
+        assert!((edit.duration() - 7.0).abs() < 1e-6);
+        assert_eq!(project.duration(), 8.0, "only a copy is trimmed");
+        assert!(trim_picture(&project, &trim(Some(8.0), None)).is_none());
+    }
 
     #[test]
     fn inbox_lists_audio_and_video_before_pictures() {

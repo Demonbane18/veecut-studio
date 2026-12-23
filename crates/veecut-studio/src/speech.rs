@@ -171,7 +171,7 @@ impl Speech {
             }
         }
         let Some(_) = self.recording else {
-            ui.label(self.error.as_deref().unwrap_or("No transcript here. Choose Projects and use Auto-edit on a recording with speech, or try the sample."));
+            ui.label(self.error.as_deref().unwrap_or("VeeCut has not listened to this edit yet. Go to Caption settings and choose Add captions."));
             return None;
         };
         let id = egui::Id::unique(SEARCH);

@@ -82,7 +82,7 @@ pub(crate) fn style_title(name: &str) -> String {
     if title.is_empty() { name.into() } else { title }
 }
 
-pub(crate) fn style_summary(project: &Project) -> Option<String> {
+fn style_summary(project: &Project) -> Option<String> {
     let base = project.style.as_ref().map(|s| s.name.as_str());
     let mut parts = project.style_parts.values();
     if let Some(first) = parts.next() {
@@ -1070,7 +1070,7 @@ impl Services {
         if self.style_cards.is_empty() && (only.is_none() || self.skills_busy) {
             if self.skills_busy {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    crate::theme::busy(ui);
                     ui.label("Checking installed styles…");
                 });
             } else {
@@ -1527,6 +1527,7 @@ impl Services {
                 .map(str::to_owned)
                 .collect();
             let _ = tx.send((capture, selected));
+            crate::wake();
         });
         self.save_mix = Some(MixDialog {
             revision: shot.revision,
@@ -1720,7 +1721,7 @@ impl MixDialog {
     fn choices(&mut self, ui: &mut egui::Ui) {
         let Some(capture) = &self.capture else {
             ui.horizontal(|ui| {
-                ui.spinner();
+                crate::theme::busy(ui);
                 ui.label("Checking reusable parts…");
             });
             return;

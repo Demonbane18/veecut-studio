@@ -16,9 +16,9 @@ pub(crate) fn failed() -> bool {
     FAILED.load(Ordering::Relaxed)
 }
 
-/// Playback stays silent during the walk.
+/// Playback stays silent during the walk and in tests.
 pub(crate) fn muted() -> bool {
-    std::env::var_os("VEECUT_STUDIO_FLOW").is_some()
+    cfg!(test) || std::env::var_os("VEECUT_STUDIO_FLOW").is_some()
 }
 
 #[derive(Clone, Copy)]

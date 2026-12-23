@@ -1,7 +1,7 @@
 //! The left panel: media files and import, found footage, rights, text presets, captions, styles
 //! and audio.
 use super::*;
-use crate::services::StyleAction;
+use crate::services::{Card, KeyService, StyleAction};
 
 const MEDIA_WIDTH: f32 = 280.0;
 const FILE_ROW: f32 = 88.0;
@@ -104,7 +104,11 @@ impl Studio {
                     return;
                 }
                 if self.tab == Tab::Media && self.media_tab == MediaTab::Generate {
-                    if let Some(doc) = &self.document {
+                    if !self.services.higgsfield_connected() {
+                        if crate::generate_panel::invitation(ui) {
+                            self.services.open_connections(Some(Card::Higgsfield));
+                        }
+                    } else if let Some(doc) = &self.document {
                         let action = self
                             .services
                             .generate
@@ -147,14 +151,19 @@ impl Studio {
                         Tab::Media => match self.media_tab {
                             MediaTab::Files => {}
                             MediaTab::Footage => {
-                                if let Some((id, at_playhead)) =
-                                    self.footage.show(
-                                        ui,
-                                        &self.workspace.root,
-                                        self.doc_work.is_none(),
-                                    )
-                                {
-                                    self.fetch_footage(id, at_playhead);
+                                match self.footage.show(
+                                    ui,
+                                    KeyService::Pexels.usable(),
+                                    self.doc_work.is_none(),
+                                ) {
+                                    Some(footage_panel::Ask::Fetch(id, at_playhead)) => {
+                                        self.fetch_footage(id, at_playhead);
+                                    }
+                                    Some(footage_panel::Ask::ConnectPexels) => {
+                                        let card = Card::Key(KeyService::Pexels);
+                                        self.services.open_connections(Some(card));
+                                    }
+                                    None => {}
                                 }
                             }
                             MediaTab::Generate => {}
@@ -188,8 +197,10 @@ impl Studio {
                             }
                         }
                         Tab::Captions => {
-                            if self.document.is_some() {
+                            if self.has_captions() {
                                 self.caption_word_bar(ui);
+                            } else {
+                                self.add_captions_ui(ui);
                             }
                             if let Some(doc) = &self.document {
                                 let changes = inspector::captions(ui, &doc.project, doc.dir());
@@ -262,9 +273,14 @@ impl Studio {
                                 });
                         }
                         Tab::Audio => {
+                            self.music_ui(ui);
                             if let Some(doc) = &self.document {
                                 let changes = inspector::audio(ui, &doc.project);
                                 self.apply(changes);
+                                ui.separator();
+                                egui::CollapsingHeader::new("Built-in sounds")
+                                    .default_open(true)
+                                    .show(ui, |ui| self.kit_ui(ui));
                             }
                         }
                     });
@@ -514,8 +530,6 @@ impl Studio {
         }) = here
         {
             ui.weak(format!("At the playhead: {}", caption_phrase(caption)));
-        } else if prev.is_none() && next.is_none() {
-            ui.weak("No captions in this video.");
         } else {
             ui.weak("No caption at the playhead.");
         }

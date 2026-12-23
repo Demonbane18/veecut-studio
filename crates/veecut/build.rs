@@ -10,7 +10,7 @@ fn git(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn main() {
+pub fn main() {
     let commit = git(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=VEECUT_COMMIT={commit}");
     // Rebuild the stamp when HEAD moves: a checkout changes HEAD, a commit or pull changes the branch ref.

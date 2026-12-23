@@ -107,7 +107,7 @@ pub(super) fn levels(ids: &[&'static str]) -> Vec<EffortChoice> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{OPENCODE_DEFAULT_MODEL, OPENCODE_RETIRED_MODELS, ULTRACODE};
+    use crate::agent::ULTRACODE;
 
     #[test]
     fn model_and_effort_lists_follow_the_agent_and_model() {
@@ -115,14 +115,10 @@ mod tests {
             efforts(kind, model).iter().map(|e| e.id).collect()
         };
         for kind in AgentKind::ALL {
-            // omp and other ACP agents have no built-in list; their models are the user's own.
-            let none = matches!(kind, AgentKind::OhMyPi | AgentKind::Acp);
+            // These have no built-in list; their models are the user's own.
+            let none = matches!(kind, AgentKind::Hermes | AgentKind::OhMyPi | AgentKind::Acp);
             assert_eq!(known_models(kind).is_empty(), none, "{kind:?}");
         }
-        assert_eq!(
-            known_models(AgentKind::OpenCode)[0].id,
-            OPENCODE_DEFAULT_MODEL
-        );
         assert_eq!(ids(AgentKind::Gemini, None), Vec::<&str>::new());
         assert_eq!(
             ids(AgentKind::Claude, Some("opus")),
@@ -139,15 +135,16 @@ mod tests {
             ids(AgentKind::Codex, Some("gpt-6-astra")).last(),
             Some(&"ultra")
         );
-        assert_eq!(ids(AgentKind::OpenCode, None), ["none", "high"]);
         assert!(ids(AgentKind::OpenCode, Some("opencode/big-pickle")).is_empty());
-        // Retired ids are no longer offered in pickers.
-        for retired in OPENCODE_RETIRED_MODELS {
-            assert!(
-                known_models(AgentKind::OpenCode)
-                    .iter()
-                    .all(|m| m.id != retired)
-            );
+        // Without a chosen model OpenCode gets one of its first two, so each must have the effort.
+        for model in &known_models(AgentKind::OpenCode)[..2] {
+            for effort in ids(AgentKind::OpenCode, None) {
+                assert!(
+                    ids(AgentKind::OpenCode, Some(&model.id)).contains(&effort),
+                    "{} has no {effort}",
+                    model.id
+                );
+            }
         }
     }
 }

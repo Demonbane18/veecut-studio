@@ -5,7 +5,13 @@ use std::collections::VecDeque;
 use super::shortcuts::{Command, shortcut_tip};
 use super::welcome::canvas_combo;
 use super::*;
-use crate::services::style_summary;
+
+/// Every control in the top bar is this tall, so all of them share one centre line.
+const CONTROL: f32 = 26.0;
+/// Room for "Saving..." and "Not saved", so nothing after it moves when it changes.
+const SAVE_STATE: f32 = 72.0;
+const SHAPE_MENU: f32 = 64.0;
+const ICON: f32 = 28.0;
 
 #[derive(Clone, Copy)]
 pub(super) enum StatusKind {
@@ -28,13 +34,24 @@ struct Status {
     message: String,
     kind: StatusKind,
     at: Instant,
+    about: About,
+}
+
+/// What a message offers beside it.
+#[derive(Clone, Copy, PartialEq)]
+enum About {
+    Nothing,
     /// "Video exported." offers Show, which reopens Export on the finished file.
-    shows_export: bool,
+    Export,
+    /// An edit made by an agent or another program: Show goes to the first change, and with a
+    /// note, Undo takes it back. It stays as long as the marks on the timeline.
+    Change(Option<u64>),
 }
 
 impl Status {
     fn active(&self, now: Instant) -> bool {
-        now.duration_since(self.at) < Duration::from_secs(12)
+        matches!(self.about, About::Change(_))
+            || now.duration_since(self.at) < Duration::from_secs(12)
     }
 }
 
@@ -47,6 +64,12 @@ pub(super) struct Notices {
 impl Notices {
     pub(super) fn clear_status(&mut self) {
         self.status = None;
+    }
+
+    /// The next edit made here clears the marks of an agent's edit, and what named them.
+    pub(super) fn clear_change(&mut self) {
+        self.status
+            .take_if(|status| matches!(status.about, About::Change(_)));
     }
 
     fn error(&mut self, message: String) {
@@ -71,7 +94,22 @@ impl Studio {
             message: message.into(),
             kind,
             at: Instant::now(),
-            shows_export: false,
+            about: About::Nothing,
+        });
+    }
+
+    /// Says what an agent or another program changed. `note` is the finished note that Undo
+    /// would take back.
+    pub(super) fn post_change(&mut self, message: String, note: Option<u64>) {
+        self.notices.status = Some(Status {
+            message,
+            kind: if note.is_some() {
+                StatusKind::Success
+            } else {
+                StatusKind::Status
+            },
+            at: Instant::now(),
+            about: About::Change(note),
         });
     }
 
@@ -86,191 +124,157 @@ impl Studio {
             .into(),
             kind: StatusKind::Success,
             at: Instant::now(),
-            shows_export: true,
+            about: About::Export,
         });
     }
 
-    pub(super) fn inline_prompt(&self, ctx: &egui::Context) -> bool {
-        self.right_tab != RightTab::Agent
-            && self.note_draft.at.is_none()
-            && ctx.content_rect().width() >= 840.0
+    /// Opens the Agent tab with the cursor in its note field. Escape goes back to what had it.
+    pub(super) fn open_agent(&mut self, ctx: &egui::Context) {
+        self.expanded_preview = false;
+        self.right_tab = RightTab::Agent;
+        let focused = ctx.memory(|memory| memory.focused());
+        if !focused.is_some_and(prompt_widget) {
+            self.focus_before_prompt = Some(focused);
+        }
+        self.focus_note = true;
+        ctx.request_repaint();
     }
 
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui) {
-        if self.document.is_none() {
-            return;
-        }
+        let Some(doc) = &self.document else { return };
+        let mut canvas = doc.project.canvas.clone();
+        let (mut back, mut reshape, mut undo, mut redo) = (false, false, false, false);
+        let (mut ask, mut export, mut versions) = (false, false, false);
         egui::Panel::top("top")
-            .frame(panel_frame(ui))
+            .exact_size(48.0)
+            .frame(panel_frame(ui).inner_margin(egui::Margin::symmetric(theme::PANEL_MARGIN, 11)))
             .show(ui, |ui| {
-                let mut back = false;
-                let (mut send, mut set_up) = (false, false);
-                let mut export = false;
-                // The Agent tab has its own prompt and activity card.
-                let agent_tab = self.right_tab == RightTab::Agent;
-                ui.horizontal(|ui| {
-                    back = ui
-                        .add_enabled(!self.services.agent_busy, egui::Button::new("Projects"))
-                        .on_disabled_hover_text("Stop the agent or wait for this note to finish.")
-                        .clicked();
-                    let Some(doc) = &self.document else { return };
-                    let name = egui::RichText::new(&doc.project.name).strong();
-                    let style = style_summary(&doc.project);
-                    let pinned = self.note_draft.at;
-                    let inline_prompt = self.inline_prompt(ui.ctx());
-                    let others = if agent_tab {
-                        300.0
-                    } else if inline_prompt {
-                        730.0
-                    } else {
-                        485.0
-                    };
-                    let natural = style
-                        .as_deref()
-                        .map_or(0.0, |style| {
-                            text_width(ui, egui::RichText::new(style).small()) + 54.0
-                        })
-                        .max(text_width(ui, name.clone()));
-                    let width = natural.clamp(100.0, (ui.available_width() - others).max(100.0));
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.add(egui::Label::new(name).truncate())
-                                .on_hover_text(&doc.project.name);
-                            let (save, color) = if self.autosave_failed {
-                                ("Not saved", theme::BAD)
-                            } else if doc.dirty.is_some() {
-                                ("Saving...", theme::TEXT_MUTED)
-                            } else {
-                                ("Saved", theme::OK)
-                            };
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().interact_size.y = 14.0;
-                                ui.colored_label(color, egui::RichText::new(save).small())
-                                    .on_hover_ui(|ui| {
-                                        ui.label(shortcut_tip(ui.ctx(), Command::Save));
-                                    });
-                                if let Some(label) = &style {
-                                    ui.add(
-                                        egui::Label::new(egui::RichText::new(label).small().weak())
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(label);
-                                }
-                            });
-                        },
-                    );
-                    let mut canvas = doc.project.canvas.clone();
-                    let can_undo = !doc.undo.is_empty();
-                    let can_redo = !doc.redo.is_empty();
-                    ui.label("Shape");
-                    if canvas_combo(ui, "top_canvas", &mut canvas) {
-                        self.apply(vec![Op::Set {
-                            path: "/canvas".into(),
-                            value: json!(canvas),
-                        }]);
-                    }
-                    if ui
-                        .add_enabled(can_undo, egui::Button::new("Undo"))
-                        .on_hover_ui(|ui| {
-                            ui.label(shortcut_tip(ui.ctx(), Command::Undo));
-                        })
-                        .on_disabled_hover_text("No changes to undo.")
-                        .clicked()
-                    {
-                        self.apply(inspector::take_draft(ui.ctx()));
-                        self.undo(false);
-                        // A draft belongs to the edit that preceded this Undo gesture.
-                    }
-                    if ui
-                        .add_enabled(can_redo, egui::Button::new("Redo"))
-                        .on_hover_ui(|ui| {
-                            ui.label(shortcut_tip(ui.ctx(), Command::Redo));
-                        })
-                        .on_disabled_hover_text("No changes to redo.")
-                        .clicked()
-                    {
-                        self.apply(inspector::take_draft(ui.ctx()));
-                        self.undo(true);
-                    }
-                    if inline_prompt {
-                        let doc = self.document.as_ref().expect("project is open");
-                        (send, set_up) = self.services.agent_composer(
-                            ui,
-                            (ui.available_width() - 235.0).max(148.0),
-                            &doc.project,
-                            self.playhead,
-                            &self.selection,
-                        );
-                    }
-                    if !agent_tab {
-                        let width = (ui.available_width() - 85.0).clamp(64.0, 154.0);
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(width, 26.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                if let Some(at) = pinned {
-                                    if ui
-                                        .button(format!(
-                                            "Pinned · {}",
-                                            crate::timeline::fine_clock(at)
-                                        ))
-                                        .on_hover_text(
-                                            "Review your pinned note and targets before sending.",
-                                        )
-                                        .clicked()
-                                    {
-                                        self.focus_note = true;
-                                        set_up = true;
-                                    }
-                                } else {
-                                    set_up |= self.services.agent_pill(ui, self.export.running);
-                                }
-                            },
-                        );
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // The name gives way when the window is narrow.
+                egui::Sides::new().height(CONTROL).shrink_left().show(
+                    ui,
+                    |ui| {
+                        back = ui
+                            .add_enabled(!self.services.agent_busy, egui::Button::new("Projects"))
+                            .on_disabled_hover_text(
+                                "Stop the agent or wait for this note to finish.",
+                            )
+                            .clicked();
+                        let slot = egui::Layout::left_to_right(egui::Align::Center);
+                        let after = SAVE_STATE
+                            + SHAPE_MENU
+                            + 2.0 * ICON
+                            + 4.0 * ui.spacing().item_spacing.x;
+                        let width = (ui.available_width() - after).clamp(24.0, 220.0);
+                        ui.allocate_ui_with_layout(egui::vec2(width, CONTROL), slot, |ui| {
+                            let name = egui::RichText::new(&doc.project.name).strong();
+                            ui.add(egui::Label::new(name).truncate());
+                        });
+                        let (save, color) = if self.autosave_failed {
+                            ("Not saved", theme::BAD)
+                        } else if doc.dirty.is_some() {
+                            ("Saving...", theme::TEXT_MUTED)
+                        } else {
+                            ("Saved", theme::OK)
+                        };
+                        ui.allocate_ui_with_layout(egui::vec2(SAVE_STATE, CONTROL), slot, |ui| {
+                            ui.set_min_width(SAVE_STATE);
+                            let state = egui::RichText::new(save).small().color(color);
+                            versions = ui
+                                .add(egui::Button::new(state).frame_when_inactive(false))
+                                .on_hover_ui(|ui| {
+                                    ui.label("Click to see earlier saves and go back to one.");
+                                    ui.label(shortcut_tip(ui.ctx(), Command::Save));
+                                })
+                                .clicked();
+                        });
+                        reshape = canvas_combo(ui, "top_canvas", &mut canvas);
+                        undo = history_button(ui, false, !doc.undo.is_empty());
+                        redo = history_button(ui, true, !doc.redo.is_empty());
+                    },
+                    |ui| {
                         export = ui
-                            .add(theme::primary("Export"))
+                            .add_sized([72.0, CONTROL], theme::primary("Export"))
                             .on_hover_ui(|ui| {
                                 ui.label(shortcut_tip(ui.ctx(), Command::Export));
                             })
                             .clicked();
-                    });
-                });
-                if send {
-                    self.run_agent(ui.ctx());
-                }
-                if set_up {
-                    self.right_tab = RightTab::Agent;
-                }
-                if export {
-                    self.open_export();
-                }
-                if back {
-                    self.apply(inspector::take_draft(ui.ctx()));
-                    match self.save() {
-                        Ok(()) => {
-                            self.playback.stop();
-                            self.document = None;
-                            self.style_trial = None;
-                            self.preview_due = None;
-                            self.texture = None;
-                            self.services.prompt.clear();
-                            self.notes = Notes::default();
-                            self.note_draft = Draft::default();
-                            self.refresh_projects();
-                            self.inbox = inbox_files(&self.workspace);
-                        }
-                        Err(error) => self.notice(format!("Could not save the project: {error:#}")),
-                    }
-                }
+                        ask = self.ask_button(ui);
+                    },
+                );
             });
+        if reshape {
+            self.apply(vec![Op::Set {
+                path: "/canvas".into(),
+                value: json!(canvas),
+            }]);
+        }
+        if undo || redo {
+            // A draft belongs to the edit that preceded this Undo gesture.
+            self.apply(inspector::take_draft(ui.ctx()));
+            self.undo(redo);
+        }
+        if versions {
+            self.apply(inspector::take_draft(ui.ctx()));
+            self.open_versions();
+        }
+        if ask {
+            self.open_agent(ui.ctx());
+        }
+        if export {
+            self.open_export();
+        }
+        if back {
+            self.apply(inspector::take_draft(ui.ctx()));
+            match self.save() {
+                Ok(()) => {
+                    self.playback.stop();
+                    self.document = None;
+                    self.style_trial = None;
+                    self.preview_due = None;
+                    self.texture = None;
+                    self.services.prompt.clear();
+                    self.notes = Notes::default();
+                    self.note_draft = Draft::default();
+                    self.refresh_projects();
+                    self.inbox = inbox_files(&self.workspace);
+                }
+                Err(error) => self.notice(format!("Could not save the project: {error:#}")),
+            }
+        }
+    }
+
+    /// Opens the Agent tab: "Ask agent", the moment a note is pinned to, or what the agent does.
+    fn ask_button(&self, ui: &mut egui::Ui) -> bool {
+        let (text, color, news) = match self.note_draft.at {
+            Some(at) => (
+                format!("Pinned · {}", crate::timeline::fine_clock(at)).into(),
+                theme::TEXT,
+                Some("Review your pinned note and targets before sending.".into()),
+            ),
+            None => self.services.agent_button(self.export.running),
+        };
+        if self.services.agent_busy {
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
+        let text = egui::RichText::new(text).color(color);
+        let width = text_width(ui, text.clone()) + 2.0 * ui.spacing().button_padding.x + 1.0;
+        ui.add_sized(
+            [width.min(200.0), CONTROL],
+            egui::Button::new(text).truncate(),
+        )
+        .on_hover_ui(|ui| {
+            if let Some(news) = news {
+                ui.label(news);
+            }
+            ui.label(shortcut_tip(ui.ctx(), Command::FocusAgent));
+        })
+        .clicked()
     }
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let mut show_export = false;
+        let mut show_change = None;
+        let mut undo_note = None;
         egui::Panel::bottom("status")
             .exact_size(38.0)
             .frame(panel_frame(ui).inner_margin(egui::Margin::symmetric(theme::PANEL_MARGIN, 5)))
@@ -281,6 +285,15 @@ impl Studio {
                     });
                     if open.clicked() {
                         self.shortcuts_open = true;
+                    }
+                    // The welcome screen has it beside Manage skills.
+                    if self.document.is_some()
+                        && ui
+                            .button("Connections")
+                            .on_hover_text("Choose the agents and services VeeCut may use.")
+                            .clicked()
+                    {
+                        self.services.open_connections(None);
                     }
                     if self.document.is_some()
                         && ui
@@ -301,27 +314,55 @@ impl Studio {
                     }
                     ui.separator();
                     if let Some(work) = &self.doc_work {
-                        ui.spinner();
-                        status_label(ui, &work.progress, theme::TEXT_MUTED);
+                        theme::busy(ui);
+                        status_label(ui, &work.progress, theme::TEXT_MUTED, 0.0);
                     } else if self.inbox_copy.is_some() || self.export.running {
-                        ui.spinner();
-                        ui.label(if self.inbox_copy.is_some() {
-                            "Copying files to the inbox..."
-                        } else if self.export.test_range.is_some() {
-                            "Exporting section…"
+                        theme::busy(ui);
+                        if self.inbox_copy.is_some() {
+                            ui.label("Copying files to the inbox...");
                         } else {
-                            "Exporting video..."
-                        });
+                            ui.label(self.export.status());
+                        }
                     } else if let Some(status) = self
                         .notices
                         .status
                         .as_ref()
                         .filter(|status| status.active(Instant::now()))
                     {
-                        status_label(ui, &status.message, status.kind.color());
-                        show_export = status.shows_export
-                            && self.document.is_some()
-                            && ui.button("Show").clicked();
+                        let doc = self.document.as_ref();
+                        let first = match status.about {
+                            About::Change(_) => {
+                                doc.and_then(|doc| self.timeline.first_change(&doc.project))
+                            }
+                            _ => None,
+                        };
+                        let note = match status.about {
+                            About::Change(note) => note.filter(|_| !self.services.agent_busy),
+                            _ => None,
+                        };
+                        let export = status.about == About::Export && doc.is_some();
+                        // Show and Undo get their room before a long message takes it.
+                        let room = |follows: bool| if follows { 58.0 } else { 0.0 };
+                        status_label(
+                            ui,
+                            &status.message,
+                            status.kind.color(),
+                            room(export || first.is_some()) + room(note.is_some()),
+                        );
+                        if export {
+                            show_export = ui.button("Show").clicked();
+                        } else if let Some(at) = first {
+                            let show = ui.button("Show").on_hover_text(
+                                "Go to the first change. Changes are green on the timeline.",
+                            );
+                            show_change = show.clicked().then_some(at);
+                        }
+                        if let Some(note) = note {
+                            let undo = ui
+                                .button("Undo")
+                                .on_hover_text("Restore the project before this note.");
+                            undo_note = undo.clicked().then_some(note);
+                        }
                     } else if self.document.is_some()
                         && self.export.resume_tab.is_some()
                         && (self.expanded_preview || !matches!(self.right_tab, RightTab::Review(_)))
@@ -347,8 +388,15 @@ impl Studio {
         if show_export {
             self.open_export();
         }
+        if let Some(at) = show_change {
+            self.seek(at);
+        }
+        if let Some(note) = undo_note {
+            self.note_action(notes::Action::Undo(note));
+        }
         self.error_banner(ui);
         self.missing_banner(ui);
+        self.unsaved_banner(ui);
     }
 
     /// Names the media files the open project cannot find, with Look in a folder.
@@ -582,6 +630,44 @@ impl Studio {
     }
 }
 
+/// Undo or Redo: an arrow that turns back, with its name in the hover text and for screen readers.
+fn history_button(ui: &mut egui::Ui, redo: bool, enabled: bool) -> bool {
+    let (command, name, nothing) = if redo {
+        (Command::Redo, "Redo", "No changes to redo.")
+    } else {
+        (Command::Undo, "Undo", "No changes to undo.")
+    };
+    let response = ui
+        .add_enabled_ui(enabled, |ui| {
+            ui.add_sized([ICON, CONTROL], egui::Button::new(""))
+        })
+        .inner
+        .on_hover_ui(|ui| {
+            ui.label(shortcut_tip(ui.ctx(), command));
+        })
+        .on_disabled_hover_text(nothing);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+    let side = if redo { -1.0 } else { 1.0 };
+    let center = response.rect.center();
+    let at = |x: f32, y: f32| center + egui::vec2(x * side, y);
+    let color = if enabled {
+        theme::TEXT
+    } else {
+        ui.visuals().disable(theme::TEXT)
+    };
+    let stroke = egui::Stroke::new(1.5, color);
+    let mut shaft = vec![at(-5.0, -2.0), at(1.5, -2.0)];
+    shaft.extend((1..=8).map(|step| {
+        let angle = (step as f32 / 8.0 - 0.5) * std::f32::consts::PI;
+        at(1.5 + 3.5 * angle.cos(), 1.5 + 3.5 * angle.sin())
+    }));
+    shaft.push(at(-0.5, 5.0));
+    ui.painter().add(egui::Shape::line(shaft, stroke));
+    let head = vec![at(-1.8, 1.2), at(-5.0, -2.0), at(-1.8, -5.2)];
+    ui.painter().add(egui::Shape::line(head, stroke));
+    response.clicked()
+}
+
 /// Width of `text` laid out on one line.
 fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
     text.into()
@@ -595,10 +681,10 @@ fn text_width(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
         .x
 }
 
-fn status_label(ui: &mut egui::Ui, message: &str, color: egui::Color32) {
-    // Leave room for Show and Text size even with Large text and a long status.
+fn status_label(ui: &mut egui::Ui, message: &str, color: egui::Color32, follows: f32) {
+    // Leave room for Text size, and for what follows, even with Large text and a long status.
     ui.scope(|ui| {
-        ui.set_max_width((ui.available_width() - 220.0).max(32.0));
+        ui.set_max_width((ui.available_width() - 162.0 - follows).max(32.0));
         ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate())
             .on_hover_text(message);
     });
@@ -615,7 +701,7 @@ mod tests {
             message: "Saved".into(),
             kind: StatusKind::Success,
             at: now,
-            shows_export: false,
+            about: About::Nothing,
         };
         let mut notices = Notices {
             status: Some(status),
@@ -639,5 +725,138 @@ mod tests {
             notices.errors.pop_front().as_deref(),
             Some("Could not export.")
         );
+    }
+
+    /// The editor on an empty project, in the smallest window at Large text.
+    #[cfg(unix)]
+    struct Small {
+        studio: Studio,
+        ctx: egui::Context,
+        native: eframe::Frame,
+    }
+
+    #[cfg(unix)]
+    impl Small {
+        fn open() -> Self {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let ws = Workspace::init(&home.join("videos")).unwrap();
+            let name = "A project name that is much longer than the room for it";
+            let (dir, _) = ws
+                .create_project(name, VideoKind::TalkingHeadShort, Canvas::vertical())
+                .unwrap();
+            let studio = Studio::new(StudioOptions {
+                workspace: ws.root,
+                project: Some(dir.join(PROJECT_FILE)),
+            })
+            .unwrap();
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            Self {
+                studio,
+                ctx,
+                native: eframe::Frame::_new_kittest(),
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+            let size = egui::vec2(738.0, 492.0);
+            let mut output = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| eframe::App::ui(&mut self.studio, ui, &mut self.native),
+            );
+            output.textures_delta.clear();
+            output.shapes
+        }
+
+        fn press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            };
+            self.frame(vec![event(true), event(false)]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_top_bar_is_one_line_with_room_for_everything() {
+        if !crate::services::isolated(
+            module_path!(),
+            "the_top_bar_is_one_line_with_room_for_everything",
+        ) {
+            return;
+        }
+        let mut small = Small::open();
+        small.studio.note_draft.at = Some(3599.0);
+        small.frame(vec![]);
+        let mut texts: Vec<_> = small
+            .frame(vec![])
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => {
+                    let area = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    (area.top() < 48.0).then(|| (area, text.galley.text().to_owned()))
+                }
+                _ => None,
+            })
+            .collect();
+        texts.sort_by(|(a, _), (b, _)| a.left().total_cmp(&b.left()));
+        let words: Vec<_> = texts.iter().map(|(_, text)| text.as_str()).collect();
+        let name = &small.studio.document.as_ref().unwrap().project.name;
+        assert_eq!(
+            words,
+            [
+                "Projects",
+                name,
+                "Saved",
+                "9:16",
+                // Undo and Redo are drawn, not written.
+                "",
+                "",
+                "Pinned · 59:59.00",
+                "Export"
+            ]
+        );
+        for pair in texts.windows(2) {
+            assert!(pair[0].0.right() + 8.0 <= pair[1].0.left(), "{pair:?}");
+        }
+        for (area, text) in &texts {
+            assert!((area.center().y - 24.0).abs() <= 1.5, "{text}: {area:?}");
+        }
+        assert!(texts.last().unwrap().0.right() < 738.0);
+    }
+
+    /// `Modal` closes on Escape only when no shortcut has taken the key first.
+    #[cfg(unix)]
+    #[test]
+    fn keys_reach_connections_and_not_the_edit_behind_it() {
+        if !crate::services::isolated(
+            module_path!(),
+            "keys_reach_connections_and_not_the_edit_behind_it",
+        ) {
+            return;
+        }
+        let mut small = Small::open();
+        small.studio.apply(vec![Op::Set {
+            path: "/canvas/background".into(),
+            value: json!("#112233"),
+        }]);
+        let undo = |small: &Small| small.studio.document.as_ref().unwrap().undo.len();
+        assert_eq!(undo(&small), 1);
+        small.studio.services.open_connections(None);
+        small.frame(vec![]);
+        small.press(egui::Key::Z, egui::Modifiers::COMMAND);
+        assert_eq!(undo(&small), 1);
+        small.press(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!small.studio.services.window_open());
+        small.press(egui::Key::Z, egui::Modifiers::COMMAND);
+        assert_eq!(undo(&small), 0);
     }
 }

@@ -23,7 +23,7 @@ Round 3, the finish:
 7. Graphics: A) minimal, B) some motion cards (default), C) heavy motion graphics.
 8. Color look: A) natural (default), B) warm, C) cool, D) black and white, E) teal and orange. The style also knows `vivid` and `matte` if they ask for something else.
 9. Sound: A) voice only, B) light sound effects (default), C) sound effects plus a quiet music bed.
-10. Language they speak in their videos: English, Tagalog, Taglish or another one. Taglish or unsure means `auto`.
+10. Language they speak in their videos: English, Tagalog, Taglish or another one. Taglish means `tl`; unsure means `auto`.
 
 ## Saving the answers
 
@@ -58,7 +58,7 @@ veecut style set captions.highlight "#FFD400"
 
 How the answers map: word by word is `word_pop`, the highlighted phrase is `highlight`, key-word pills is `pills`, full sentences is `subtitle`, none is `off`. White with a shadow is the default color (`#FFFFFF`). A brand color usually goes in `captions.highlight`; put it in `captions.color` only if they want every word in it. Sound effects plus music is `sfx_music`; the recipes then take the first track in `my-sounds/music/`, so ask the user to put one there. Sound effects come from `my-sounds/sfx/`. With `format = "both"`, each recipe's first draft comes in the other shape too, such as `<slug>-v1-16x9.mp4`.
 
-The style applies to new edits. To change a project that already exists, use `set` ops on it. Read `reference/editor-api.md` relative to the loaded `SKILL.md` directory, never the workspace root.
+The style applies to new edits. To change a project that already exists, use `set` ops on it. The paths are under "Common `set` paths" in `reference/editor-api.md`, beside the loaded `SKILL.md`.
 
 ## The 5-second sample
 

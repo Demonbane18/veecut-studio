@@ -42,7 +42,7 @@ impl Step {
             Step::AutoEdit => "Let VeeCut make the first cut",
             Step::Watch => "Play the draft",
             Step::Review => "Check what VeeCut was unsure about",
-            Step::Ask => "Ask for a change",
+            Step::Ask => "Ask for a change (optional)",
             Step::Export => "Export your video",
         }
     }
@@ -64,8 +64,8 @@ pub(crate) struct Facts<'a> {
     pub review_saved: bool,
     /// An agent note finished, or the draft was edited.
     pub changed: bool,
-    /// An agent, or one of its backups, can take a note.
-    pub agent_ready: bool,
+    /// The person connected an agent. When it cannot run, the Agent tab says so beside Send.
+    pub has_agent: bool,
     pub ask_skipped: bool,
     pub exported: bool,
 }
@@ -75,7 +75,7 @@ pub(crate) enum Act {
     ShowReviews,
     FindSpeech,
     TryPrompt,
-    SetUpAgent,
+    ChooseAgent,
     SkipAsk,
     ShowStyles,
     Export,
@@ -210,10 +210,10 @@ fn next_ui(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
                 .or(speech.then_some(Act::FindSpeech))
         }
         Step::Ask => {
-            let act = if facts.agent_ready {
+            let act = if facts.has_agent {
                 ui.label(
                     "Type what you want in plain words, for example: Make the captions bigger. \
-                     To point at something, pause and drag a circle on the picture first. You \
+                     To show where, press Point under the picture and circle the spot first. You \
                      can undo any change the agent makes.",
                 );
                 ui.button(format!("Try: {TRY_PROMPT}"))
@@ -221,17 +221,17 @@ fn next_ui(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
                     .then_some(Act::TryPrompt)
             } else {
                 ui.label(
-                    "Changes in plain words need a coding agent, and none is ready on this \
-                     computer. OpenCode is free and needs no account.",
+                    "An agent can make changes you ask for in plain words. You don't need one to \
+                     finish your video.",
                 );
-                ui.button("Set up an agent")
+                ui.button("Choose an agent")
                     .clicked()
-                    .then_some(Act::SetUpAgent)
+                    .then_some(Act::ChooseAgent)
             };
             ui.label("Or edit it yourself. Find a spoken line to cut, pick a look, or click any block on the timeline.");
             let speech = ui.button("Find speech").clicked();
             let styles = ui.button("Pick a look").clicked();
-            let skip = ui.small_button("Skip this step").clicked();
+            let skip = ui.button("Skip this step").clicked();
             act.or(speech.then_some(Act::FindSpeech))
                 .or(styles.then_some(Act::ShowStyles))
                 .or(skip.then_some(Act::SkipAsk))
@@ -295,12 +295,7 @@ impl Studio {
             review_saved,
             changed: doc.is_some_and(|doc| !doc.undo.is_empty())
                 || self.notes.rows.iter().any(|note| note.state == State::Done),
-            // While the first check runs, assume an agent will be ready rather than say none is.
-            agent_ready: !self.services.agents_ready()
-                || self
-                    .services
-                    .note_disabled_reason(self.services.agent)
-                    .is_none(),
+            has_agent: self.services.agent.is_some(),
             ask_skipped: self.guide.ask_skipped,
             exported: self.guide.exported.is_some(),
         }
@@ -327,14 +322,9 @@ impl Studio {
             Act::FindSpeech => self.find_speech(ctx),
             Act::TryPrompt => {
                 self.services.prompt = TRY_PROMPT.into();
-                if self.inline_prompt(ctx) {
-                    ctx.memory_mut(|memory| memory.request_focus(RightTab::Guide.prompt_id()));
-                } else {
-                    self.right_tab = RightTab::Agent;
-                    self.focus_note = true;
-                }
+                self.open_agent(ctx);
             }
-            Act::SetUpAgent => self.right_tab = RightTab::Agent,
+            Act::ChooseAgent => self.services.open_connections(None),
             Act::SkipAsk => self.guide.ask_skipped = true,
             Act::ShowStyles => self.tab = Tab::Styles,
             Act::Export => self.open_export(),
@@ -416,7 +406,7 @@ mod tests {
     fn steps_complete_in_order_from_what_studio_knows() {
         let mut facts = Facts {
             pending_reviews: 2,
-            agent_ready: true,
+            has_agent: true,
             ..Facts::default()
         };
         // Each fact finishes its step and moves the guide to the next one.
@@ -436,8 +426,8 @@ mod tests {
         assert!(STEPS.iter().all(|&step| done(step, &facts)));
 
         // A finished note or an edit completes asking as well as skipping does; whether an agent
-        // is ready only changes what the step says.
-        for (changed, skipped, agent_ready, asked) in [
+        // is connected only changes what the step says.
+        for (changed, skipped, has_agent, asked) in [
             (false, false, true, false),
             (false, false, false, false),
             (true, false, false, true),
@@ -446,7 +436,7 @@ mod tests {
             let facts = Facts {
                 changed,
                 ask_skipped: skipped,
-                agent_ready,
+                has_agent,
                 ..Facts::default()
             };
             assert_eq!(done(Step::Ask, &facts), asked);

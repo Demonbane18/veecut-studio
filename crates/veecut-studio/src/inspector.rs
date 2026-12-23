@@ -247,6 +247,7 @@ pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
         ch |= ui.checkbox(&mut s.uppercase, "Uppercase").changed();
         ch |= ui
             .checkbox(&mut s.ink_on_light, "Dark text on light pictures")
+            .on_hover_text("For white words with a white highlight. Other colors stay as they are.")
             .changed();
         ch |= section(ui, "Advanced", false, |ui| {
             let mut ch = slider(ui, "Custom position", &mut s.position, 0.0..=1.0);
@@ -539,9 +540,13 @@ fn item_inspector(
     let mut edited = item.clone();
     let mut changed = match &mut edited.body {
         ItemBody::Clip(c) => clip_fields(ui, project, item, track, c, thumbnail),
-        ItemBody::Text(t) => with_typography(project, dir, |fonts| {
-            text_fields(ui, t, &fonts.families, project.canvas.height as f32)
-        }),
+        ItemBody::Text(t) => {
+            let edit = ui.data_mut(|data| data.remove_temp::<String>(Id::unique(EDIT_WORDS)));
+            let edit = edit.is_some_and(|id| id == item.id);
+            with_typography(project, dir, |fonts| {
+                text_fields(ui, t, edit, &fonts.families, project.canvas.height as f32)
+            })
+        }
         ItemBody::Caption(c) => caption_fields(ui, item.duration, c),
         ItemBody::Shape(shape) => shape_fields(ui, shape, project.canvas.height as f32),
         ItemBody::Adjust(_) => false,
@@ -965,18 +970,6 @@ fn clip_fields(
     if visual && let Some(asset) = asset {
         ch |= camera::controls(ui, project, track, item, c, asset, thumbnail);
     }
-    if asset.is_some_and(|a| a.kind != AssetKind::Image) {
-        ui.weak(format!(
-            "Source: {} to {}",
-            crate::timeline::fine_clock(c.src_in),
-            crate::timeline::fine_clock(c.src_out(dur)),
-        ));
-        ch |= section(ui, "Timing", true, |ui| {
-            let mut ch = drag(ui, "Source start", &mut c.src_in, 0.0..=src_max, 0.02, " s");
-            ch |= drag(ui, "Speed", &mut c.speed, 0.1..=16.0, 0.01, "x");
-            ch
-        });
-    }
     if sound {
         ch |= section(ui, "Audio", true, |ui| {
             let mut ch = slider(ui, "Volume", &mut c.volume, 0.0..=2.0);
@@ -988,6 +981,18 @@ fn clip_fields(
                 ch |= drag(ui, "Fade in", &mut c.fade_in, 0.0..=dur, 0.02, " s");
                 ch |= drag(ui, "Fade out", &mut c.fade_out, 0.0..=dur, 0.02, " s");
             }
+            ch
+        });
+    }
+    if asset.is_some_and(|a| a.kind != AssetKind::Image) {
+        ch |= section(ui, "Timing", true, |ui| {
+            ui.weak(format!(
+                "Source: {} to {}",
+                crate::timeline::fine_clock(c.src_in),
+                crate::timeline::fine_clock(c.src_out(dur)),
+            ));
+            let mut ch = drag(ui, "Source start", &mut c.src_in, 0.0..=src_max, 0.02, " s");
+            ch |= drag(ui, "Speed", &mut c.speed, 0.1..=16.0, 0.01, "x");
             ch
         });
     }
@@ -1135,15 +1140,21 @@ fn transition_default(kind: TransitionKind, fps: f64, duration: f64) -> f64 {
     seconds.min(duration)
 }
 
-fn text_fields(ui: &mut Ui, t: &mut Text, families: &[String], height: f32) -> bool {
+/// `edit` puts the cursor in the words.
+fn text_fields(ui: &mut Ui, t: &mut Text, edit: bool, families: &[String], height: f32) -> bool {
     ui.label("Content");
     let mut ch = draft_widget(ui, &mut t.text, |ui, text| {
-        ui.add(
+        let words = ui.add(
             TextEdit::multiline(text)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
                 .hint_text("Put *asterisks* around words to use the accent color"),
-        )
+        );
+        if edit {
+            words.request_focus();
+            words.scroll_to_me(None);
+        }
+        words
     });
     ch |= pick(
         ui,
@@ -1231,6 +1242,27 @@ fn text_fields(ui: &mut Ui, t: &mut Text, families: &[String], height: f32) -> b
         ch
     });
     ch
+}
+
+const EDIT_WORDS: &str = "edit-words";
+
+/// Puts the cursor in the words of title `id` when the Inspector next shows it.
+pub(crate) fn edit_words(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|data| data.insert_temp(Id::unique(EDIT_WORDS), id.to_owned()));
+}
+
+/// Where a title is drawn, as its `position`. See [`Graphics::text_position`].
+pub(crate) fn text_position(
+    project: &Project,
+    dir: &Path,
+    item: &Item,
+    [width, height]: [u32; 2],
+) -> Option<Point> {
+    with_typography(project, dir, |fonts| {
+        fonts
+            .graphics
+            .text_position(&project.canvas, item, (width, height))
+    })
 }
 
 pub(crate) fn request_play(ctx: &egui::Context, at: f64) {

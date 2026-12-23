@@ -6,7 +6,9 @@ mod antigravity;
 mod claude;
 mod codex;
 mod decode;
+mod everywhere;
 mod gemini;
+mod hermes;
 mod models;
 mod oh_my_pi;
 mod opencode;
@@ -30,13 +32,15 @@ use crate::project::PROJECT_FILE;
 use crate::workspace::Workspace;
 
 pub use decode::{Output, PlanItem, PlanState, StepKind};
+pub use everywhere::{Commands, EntryState, Everywhere};
 pub use models::{EffortChoice, ModelChoice, ModelCost, efforts, known_models, models};
 pub use process::Stop;
 pub(crate) use process::find_program;
 use process::{Spawn, agent_command, launch};
 pub use prompt::{NoteAnnotation, NoteSection, SelectedItem, format_timecode, studio_prompt};
-use protocol::{Decoder, Protocol};
-pub use readiness::{AgentStatus, Readiness, detect};
+use protocol::{Decoder, Protocol, acp::Setup};
+pub use readiness::{AgentStatus, Readiness, detect, installed};
+pub use spec::About;
 
 /// A coding agent VeeCut can drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -47,6 +51,7 @@ pub enum AgentKind {
     Codex,
     Antigravity,
     Gemini,
+    Hermes,
     #[serde(rename = "omp", alias = "oh-my-pi")]
     OhMyPi,
     Acp,
@@ -65,9 +70,6 @@ const VEECUT_MCP_JSON: &str = r#"{"mcpServers":{"veecut":{"command":"veecut","ar
 const CODEX_VEECUT_MCP: &str =
     r#"mcp_servers.veecut={command="veecut",args=["mcp"],default_tools_approval_mode="approve"}"#;
 
-/// OpenCode's free model, used when no model is chosen so a run never spends money by accident.
-pub const OPENCODE_DEFAULT_MODEL: &str = "opencode/hy4-flash-free";
-
 /// The Antigravity model available on a free Google account.
 pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "gemini-4-hydrogen-medium";
 
@@ -82,16 +84,13 @@ const ANTIGRAVITY_ALLOW_FIX: &str =
     r#"Add "command(veecut)" to permissions.allow in ~/.gemini/antigravity-cli/settings.json."#;
 const ANTIGRAVITY_SIGN_IN: &str = "Run agy once to sign in.";
 
-/// Models OpenCode no longer serves. A saved choice naming one falls back to
-/// [`OPENCODE_DEFAULT_MODEL`] (see `AgentConfig::selection`), so older installs keep working.
-pub const OPENCODE_RETIRED_MODELS: [&str; 1] = ["opencode/glm-5.3-flash-free"];
-
 /// The Claude Code effort choice that turns on ultracode: `--effort max`, the `ultracode`
 /// setting, and `Workflow` among the allowed tools.
 pub const ULTRACODE: &str = "ultracode";
 
 /// Which model and effort an agent runs with. `None` leaves the choice to the agent's CLI,
-/// except for models VeeCut pins in [`AgentKind::default_model`]. Callers resolve the selection
+/// except for models VeeCut pins in [`AgentKind::default_model`] and for OpenCode, which then
+/// gets one of its free models that keep text private, or none at all. Callers resolve the selection
 /// (usually via `Config::agent_selection`) and pass it to [`run`]. A custom command override
 /// ignores it. Gemini CLI has no effort control.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,12 +210,13 @@ impl Usage {
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 7] = [
+    pub const ALL: [AgentKind; 8] = [
         AgentKind::OpenCode,
         AgentKind::Claude,
         AgentKind::Codex,
         AgentKind::Antigravity,
         AgentKind::Gemini,
+        AgentKind::Hermes,
         AgentKind::OhMyPi,
         AgentKind::Acp,
     ];
@@ -228,6 +228,7 @@ impl AgentKind {
             Self::Codex => &codex::SPEC,
             Self::Antigravity => &antigravity::SPEC,
             Self::Gemini => &gemini::SPEC,
+            Self::Hermes => &hermes::SPEC,
             Self::OhMyPi => &oh_my_pi::SPEC,
             Self::Acp => &acp::SPEC,
         }
@@ -240,6 +241,11 @@ impl AgentKind {
 
     pub fn label(self) -> &'static str {
         self.spec().label
+    }
+
+    /// What to tell a person before they connect it.
+    pub fn about(self) -> About {
+        self.spec().about
     }
 
     /// Accepts the short name or the label, in any case.
@@ -469,10 +475,8 @@ pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN";
 /// is certain, as is a missing CLI. Assistant text, tool output and plain output never count.
 /// The caller's Stop always gives `Ok(Outcome::Stopped)`, also when it came before the start.
 ///
-/// The default OpenCode command also stops at once with an error when OpenCode says its free
-/// allowance is used up or the model is unavailable. It runs with `--print-logs --log-level
-/// ERROR`, so provider errors reach stderr, where they are caught; a run that ends without
-/// edits or an answer can still be a refused model.
+/// A run by OpenCode's default command also ends at once with an error when OpenCode says its free
+/// allowance is used up, and before anything is sent when the model is not on offer.
 pub fn run(
     ws: &Workspace,
     kind: AgentKind,
@@ -498,7 +502,7 @@ pub fn run(
     let name = agent_program(&config, kind);
     let program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
     if custom.is_none() {
-        (kind.spec().prepare)(&mut argv);
+        (kind.spec().prepare)(&mut argv, &ws.root);
     }
     // The model a default command runs with, named in failure messages.
     let model = match custom {
@@ -520,15 +524,30 @@ pub fn run(
     if format == Protocol::Acp {
         let veecut = find_program("veecut")
             .context("VeeCut's MCP server is missing. Put the veecut program on PATH.")?;
-        let root = std::path::absolute(&ws.root)?;
+        let root = real_path(&ws.root)?;
         let veecut = std::path::absolute(veecut)?;
         let mut decoder = Decoder::new(format);
         decoder.common.agent = Some(kind);
         decoder.common.model = model.map(str::to_owned);
-        decoder.start_acp(&root, &veecut, prompt);
+        let setup = match kind {
+            AgentKind::OpenCode if custom.is_none() => opencode::setup(selection),
+            _ => Setup::default(),
+        };
+        decoder.start_acp(&root, &veecut, setup, prompt);
         drive_decoder(&spawn, stop, decoder, on_output)
     } else {
         drive(&spawn, stop, format, model, Some(kind), on_output)
+    }
+}
+
+/// `path` as an agent sees it once it runs there. OpenCode takes a file named through a symlink
+/// for one outside the workspace. Windows keeps the plain form, because many programs cannot open
+/// the `\\?\` one.
+fn real_path(path: &Path) -> io::Result<PathBuf> {
+    if cfg!(windows) {
+        std::path::absolute(path)
+    } else {
+        path.canonicalize()
     }
 }
 
@@ -580,14 +599,7 @@ pub fn run_with_fallback(
     on_output: &mut dyn FnMut(Output),
 ) -> Result<Outcome> {
     let config = Config::load()?;
-    let installed = |agent: AgentKind| {
-        (!agent.program().is_empty()
-            || config
-                .agent
-                .command(agent)
-                .is_some_and(|command| !command.is_empty()))
-            && find_program(agent_program(&config, agent)).is_some()
-    };
+    let installed = |agent: AgentKind| readiness::installed(agent, &config);
     fallback_loop(
         ws,
         kind,
@@ -860,7 +872,7 @@ fn drive_decoder(
     let opening = decoder.opening();
     let mut write_error = None;
     let outcome = launch(spawn, stop, opening, &mut |stream, line| {
-        decoder.line(stream, line, stop, on_output);
+        decoder.decode(stream, line, on_output);
         if write_error.is_none()
             && let Err(error) = decoder.flush(stop)
         {
@@ -1039,6 +1051,7 @@ IFS= read -r line
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(lines.len(), 8);
+        let root = root.canonicalize().unwrap();
         for run in lines.as_chunks::<4>().0 {
             assert_eq!(run[0]["id"], 1);
             assert_eq!(run[0]["method"], "initialize");
@@ -1051,7 +1064,10 @@ IFS= read -r line
             let server = &run[1]["params"]["mcpServers"][0];
             assert_eq!(server["name"], "veecut");
             assert!(Path::new(server["command"].as_str().unwrap()).is_absolute());
-            assert_eq!(server["args"], serde_json::json!(["mcp"]));
+            assert_eq!(
+                server["args"],
+                serde_json::json!(["mcp", "--workspace", root])
+            );
             assert_eq!(server["env"], serde_json::json!([]));
             assert_eq!(run[2]["id"], 3);
             assert_eq!(
@@ -1179,7 +1195,6 @@ mod output_tests {
     #[test]
     fn default_commands_load_only_veecut_context_and_keep_the_login() {
         let flags = |kind: AgentKind| argv(kind, None, None).join(" ");
-        assert!(flags(AgentKind::OpenCode).contains("--pure --print-logs --log-level ERROR"));
         assert!(
             flags(AgentKind::Claude)
                 .contains("--setting-sources project,local --strict-mcp-config")
@@ -1201,21 +1216,50 @@ mod output_tests {
         let opencode = env(AgentKind::OpenCode);
         assert!(opencode.contains(&("OPENCODE_DISABLE_CLAUDE_CODE", "1".to_string())));
         assert!(opencode.contains(&("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1".to_string())));
-        let (_, config) = opencode
-            .iter()
-            .find(|(key, _)| *key == "OPENCODE_CONFIG_CONTENT")
-            .expect("inline config");
-        let config: serde_json::Value = serde_json::from_str(config).unwrap();
-        let skills = Path::new("/work/space").join(".agents/skills");
-        assert_eq!(
-            config,
-            serde_json::json!({ "skills": { "paths": [skills.to_string_lossy()] } })
-        );
+        assert!(opencode.contains(&("OPENCODE_PURE", "1".to_string())));
         assert_eq!(
             env(AgentKind::Claude),
             [("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1".to_string())]
         );
         assert!(env(AgentKind::Codex).is_empty() && env(AgentKind::Gemini).is_empty());
+    }
+
+    /// Words in a recording, a file name or a downloaded skill reach the agent, so a run by
+    /// default can change nothing but the project, and only through VeeCut.
+    #[test]
+    fn default_runs_cannot_edit_files_or_run_other_programs() {
+        let claude = argv(AgentKind::Claude, None, None);
+        let after = |flag: &str| {
+            let at = claude.iter().position(|arg| arg == flag).unwrap();
+            claude[at + 1].as_str()
+        };
+        // `acceptEdits` would also let file edits and deletions through.
+        assert_eq!(after("--permission-mode"), "dontAsk");
+        let allowed: Vec<&str> = after("--allowedTools").split(',').collect();
+        for tool in ["Bash", "Edit", "Write", "WebFetch", "WebSearch", "Task"] {
+            assert!(!allowed.contains(&tool), "{tool}");
+        }
+        assert!(after("--disallowedTools").contains("Read(./.env)"));
+        for effort in [None, Some("low"), Some(ULTRACODE)] {
+            let args = argv(AgentKind::Claude, None, effort);
+            let at = args.iter().position(|arg| arg == "--settings").unwrap();
+            let settings: serde_json::Value = serde_json::from_str(&args[at + 1]).unwrap();
+            assert_eq!(settings["disableAllHooks"], true);
+            assert_eq!(settings["disableSkillShellExecution"], true);
+            assert_eq!(args.iter().filter(|arg| *arg == "--settings").count(), 1);
+        }
+
+        let codex = argv(AgentKind::Codex, None, None).join(" ");
+        assert!(codex.contains("--sandbox read-only"));
+        for feature in ["apps", "plugins", "browser_use", "computer_use", "hooks"] {
+            assert!(
+                codex.contains(&format!("-c features.{feature}=false")),
+                "{feature}"
+            );
+        }
+        assert!(codex.contains(r#"-c web_search="disabled""#));
+        // An unknown feature must not end the run, as `--disable` would.
+        assert!(!codex.contains("--disable"));
     }
 
     #[test]

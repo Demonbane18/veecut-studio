@@ -31,7 +31,8 @@ pub use pictures::{
     picture_sentences, pictures_for_lines, pictures_for_lines_until,
 };
 
-const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// The CLI's own account and workspace calls can take over 15 seconds.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(40);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 const LEDGER: &str = "higgsfield-spend.jsonl";
 const JOBS: &str = "higgsfield-jobs.json";
@@ -184,22 +185,7 @@ impl Higgsfield {
         if let Some(path) = std::env::var_os("VEECUT_HIGGSFIELD") {
             return Self::resolve(Path::new(&path));
         }
-        let paths = std::env::var_os("PATH")?;
-        for dir in std::env::split_paths(&paths) {
-            if let Some(found) = Self::resolve(&dir.join("higgsfield")) {
-                return Some(found);
-            }
-            #[cfg(windows)]
-            for ext in std::env::var("PATHEXT")
-                .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
-                .split(';')
-            {
-                if let Some(found) = Self::resolve(&dir.join(format!("higgsfield{ext}"))) {
-                    return Some(found);
-                }
-            }
-        }
-        None
+        Self::resolve(&crate::agent::find_program("higgsfield")?)
     }
 
     fn resolve(path: &Path) -> Option<Self> {
@@ -286,9 +272,10 @@ impl Higgsfield {
             Ok(Some(output)) => {
                 Readiness::CheckFailed(safe_error(&String::from_utf8_lossy(&output.stderr)))
             }
-            Ok(None) => Readiness::CheckFailed(
-                "Higgsfield did not answer within 15 seconds; check again.".into(),
-            ),
+            Ok(None) => Readiness::CheckFailed(format!(
+                "Higgsfield did not answer within {} seconds; check again.",
+                CHECK_TIMEOUT.as_secs()
+            )),
             Err(_) if !self.program.is_file() && !self.blocked_shim => Readiness::NotInstalled,
             Err(e) => Readiness::CheckFailed(e.to_string()),
         }

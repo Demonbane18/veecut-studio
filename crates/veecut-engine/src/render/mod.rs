@@ -6,6 +6,7 @@ mod compose;
 mod decode;
 mod fx;
 mod grade;
+pub(crate) mod hdr;
 pub(crate) mod layer;
 pub mod math;
 
@@ -17,9 +18,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use tempfile::{PathPersistError, TempPath};
 
+use crate::fsutil::{self, untouched};
 use crate::graphics::Graphics;
-use crate::media::ffmpeg;
+use crate::media::{self, ffmpeg};
 use crate::project::{Canvas, Project};
 
 use compose::{Grade, Scratch};
@@ -85,9 +88,9 @@ pub struct ExportReport {
 }
 
 /// Renders the project to an MP4 (H.264 + AAC). Refuses an `out` that is one of the project's
-/// own asset files. Encodes to a temp file beside `out` and publishes it only after
-/// success, so a failed or cancelled export (return false from `progress`) removes just the
-/// temp file and leaves any earlier `out` untouched. With `VEECUT_TIMINGS=1` in the environment
+/// own asset files. Encodes in a hidden folder beside `out` and publishes the file only after
+/// success, so a failed or cancelled export (return false from `progress`) removes just that
+/// folder and leaves any earlier `out` untouched. With `VEECUT_TIMINGS=1` in the environment
 /// it prints each stage's time to stderr (audio, video with its decode, compose and encoder
 /// write totals, post).
 pub fn export(
@@ -135,12 +138,10 @@ pub fn export(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let tmp = temp_sibling(out)?;
+    let unfinished = Unfinished::beside(out)?;
+    let tmp = unfinished.file("video", out);
     // With sound, the frames are encoded to a file of their own first.
-    let silent = match sound {
-        Some(_) => Some(temp_sibling(out)?),
-        None => None,
-    };
+    let silent = sound.as_ref().map(|_| unfinished.file("silent", out));
     let frames_out: &Path = silent.as_deref().unwrap_or(&tmp);
     let mut enc = spawn_encoder(
         frames_out,
@@ -250,35 +251,51 @@ pub fn render_frame(
     width: u32,
     height: u32,
 ) -> Result<tiny_skia::Pixmap> {
-    let mut guard = scrub().lock().unwrap_or_else(|e| e.into_inner());
-    let grade = Grade::new(&project.look);
-    let ScrubState { pool, scratch, gfx } = &mut *guard;
-    gfx.load_project_fonts(project, project_dir);
-    compose::render_at(
-        project,
-        project_dir,
-        t,
-        width,
-        height,
-        pool,
-        scratch,
-        gfx,
-        &grade,
-    )
+    scrub_frame(project, project_dir, t, width, height, false, false).map(|(frame, _)| frame)
 }
 
-/// Renders a review frame and returns item bounds in canvas fractions, back to front.
+/// Where each item is on a frame, in canvas fractions, back to front.
+pub type ItemBoxes = Vec<(String, crate::project::Rect)>;
+
+/// [`render_frame`] and where each item is on it.
 pub fn render_review_frame(
     project: &Project,
     project_dir: &Path,
     t: f64,
     width: u32,
     height: u32,
-) -> Result<(tiny_skia::Pixmap, Vec<(String, crate::project::Rect)>)> {
+) -> Result<(tiny_skia::Pixmap, ItemBoxes)> {
+    scrub_frame(project, project_dir, t, width, height, false, true)
+}
+
+/// Like [`render_review_frame`], but each clip shows a frame from the keyframe before its time
+/// on, not the exact one. On 4K phone footage that is about seven times faster: for a picture
+/// while the playhead is being dragged, before the exact frame where it stops.
+pub fn render_draft_frame(
+    project: &Project,
+    project_dir: &Path,
+    t: f64,
+    width: u32,
+    height: u32,
+) -> Result<(tiny_skia::Pixmap, ItemBoxes)> {
+    scrub_frame(project, project_dir, t, width, height, true, true)
+}
+
+fn scrub_frame(
+    project: &Project,
+    project_dir: &Path,
+    t: f64,
+    width: u32,
+    height: u32,
+    draft: bool,
+    boxes: bool,
+) -> Result<(tiny_skia::Pixmap, ItemBoxes)> {
     let mut guard = scrub().lock().unwrap_or_else(|e| e.into_inner());
+    let grade = Grade::new(&project.look);
     let ScrubState { pool, scratch, gfx } = &mut *guard;
     gfx.load_project_fonts(project, project_dir);
-    gfx.targets = Some(Vec::new());
+    gfx.targets = boxes.then(Vec::new);
+    pool.draft = draft;
     let frame = compose::render_at(
         project,
         project_dir,
@@ -288,10 +305,11 @@ pub fn render_review_frame(
         pool,
         scratch,
         gfx,
-        &Grade::new(&project.look),
+        &grade,
     );
-    let targets = gfx.targets.take().unwrap_or_default();
-    Ok((frame?, targets))
+    pool.draft = false;
+    let boxes = gfx.targets.take().unwrap_or_default();
+    Ok((frame?, boxes))
 }
 
 struct ScrubState {
@@ -449,27 +467,71 @@ fn file_id(path: &Path) -> Option<(u64, u64)> {
     }
 }
 
-/// A fresh empty file next to `out`, removed on drop unless [`publish`]ed.
-fn temp_sibling(out: &Path) -> Result<tempfile::TempPath> {
-    let dir = match out.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    let suffix = format!(
-        ".{}",
-        out.extension().and_then(|e| e.to_str()).unwrap_or("mp4")
-    );
-    Ok(tempfile::Builder::new()
-        .prefix(".veecut-export-")
-        .suffix(&suffix)
-        .tempfile_in(dir)
-        .with_context(|| format!("creating a temp file beside {}", out.display()))?
-        .into_temp_path())
+const UNFINISHED: &str = ".veecut-export-";
+
+/// The hidden folder an export works in, removed on drop. It is beside `out`, so the finished
+/// file only has to be renamed, and locked, so other exports see that this one still runs.
+struct Unfinished {
+    // Before `dir`: Windows keeps a folder while a file in it is open.
+    _lock: Option<std::fs::File>,
+    dir: tempfile::TempDir,
+}
+
+impl Unfinished {
+    fn beside(out: &Path) -> Result<Self> {
+        let parent = match out.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        sweep(parent);
+        loop {
+            let dir = tempfile::Builder::new()
+                .prefix(UNFINISHED)
+                .tempdir_in(parent)
+                .with_context(|| format!("creating a temp folder beside {}", out.display()))?;
+            let path = dir.path().join("lock");
+            let lock = fsutil::lock(&path)?;
+            // Another export can take a folder for a killed one's between these two lines.
+            if path.exists() {
+                return Ok(Self { _lock: lock, dir });
+            }
+        }
+    }
+
+    /// Where to write a file with `out`'s extension; it goes on drop unless [`publish`]ed.
+    fn file(&self, name: &str, out: &Path) -> TempPath {
+        let extension = out.extension().unwrap_or("mp4".as_ref());
+        TempPath::from_path(self.dir.path().join(name).with_extension(extension))
+    }
+}
+
+/// Removes what killed exports left in `dir`; a running one holds its lock. Where there is no
+/// lock to ask (files 0.2.0 left, drives without locks), only what nobody wrote to for a day
+/// goes.
+fn sweep(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
+            continue;
+        }
+        let path = entry.path();
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path.join("lock"));
+        let mut files = std::fs::read_dir(&path).into_iter().flatten().flatten();
+        let killed = match lock.as_ref().map(std::fs::File::try_lock) {
+            Ok(Ok(())) => true,
+            Ok(Err(std::fs::TryLockError::WouldBlock)) => false,
+            _ => untouched(&path) && files.all(|file| untouched(&file.path())),
+        };
+        if killed {
+            let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
+        }
+    }
 }
 
 /// The publication itself, not just the path check before encoding, must respect
 /// the overwrite policy. Two callers may have picked the same free draft name.
-fn publish(tmp: tempfile::TempPath, out: &Path, replace_existing: bool) -> Result<()> {
+fn publish(tmp: TempPath, out: &Path, replace_existing: bool) -> Result<()> {
     // Windows flushes only through a handle with write access.
     std::fs::OpenOptions::new()
         .write(true)
@@ -489,12 +551,37 @@ fn publish(tmp: tempfile::TempPath, out: &Path, replace_existing: bool) -> Resul
         tmp.persist(out)
     } else {
         tmp.persist_noclobber(out)
+            .or_else(|refused| claim(refused, out))
     };
     saved.map_err(|e| {
         if !replace_existing && e.error.kind() == std::io::ErrorKind::AlreadyExists {
             anyhow!("{} already exists. The earlier file is unchanged. Choose a new name or render again.", out.display())
         } else {
             anyhow!("writing {}: {}", out.display(), e.error)
+        }
+    })
+}
+
+/// Takes the name `out` where the file system cannot rename without replacing: macOS refuses
+/// that on exFAT and FAT drives. Only one writer can create the empty file that holds the name,
+/// and only that file is then replaced, so an earlier one is never overwritten.
+fn claim(refused: PathPersistError, out: &Path) -> Result<(), PathPersistError> {
+    let taken = std::io::ErrorKind::AlreadyExists;
+    if refused.error.kind() == taken {
+        return Err(refused);
+    }
+    let tmp = refused.path;
+    if let Err(error) = std::fs::File::create_new(out) {
+        return Err(PathPersistError { error, path: tmp });
+    }
+    let empty = || std::fs::metadata(out).is_ok_and(|m| m.len() == 0);
+    if !empty() {
+        let error = taken.into();
+        return Err(PathPersistError { error, path: tmp });
+    }
+    tmp.persist(out).inspect_err(|_| {
+        if empty() {
+            let _ = std::fs::remove_file(out);
         }
     })
 }
@@ -642,7 +729,7 @@ fn spawn_encoder(
     ]);
     cmd.arg("-r").arg(fps_arg(fps));
     cmd.args(["-i", "pipe:0", "-map", "0:v:0"]);
-    cmd.args(enc.iter().map(String::as_str));
+    cmd.args(media::BT709).args(enc);
     if finished {
         cmd.args(["-movflags", "+faststart"]);
     }
@@ -695,60 +782,26 @@ fn spawn_encoder(
     })
 }
 
-fn encoder_args(quality: Quality) -> Result<Vec<String>> {
-    let kind = detect_encoder()?;
-    let args: &[&str] = match (kind, quality) {
-        (Enc::X264, Quality::Draft) => &[
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-        ],
-        (Enc::X264, Quality::Final) => &[
-            "-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p",
-        ],
-        (Enc::Vt, Quality::Draft) => &[
-            "-c:v",
-            "h264_videotoolbox",
-            "-b:v",
-            "4M",
-            "-pix_fmt",
-            "yuv420p",
-        ],
-        (Enc::Vt, Quality::Final) => &[
-            "-c:v",
-            "h264_videotoolbox",
-            "-b:v",
-            "12M",
-            "-pix_fmt",
-            "yuv420p",
-        ],
-        (Enc::Mpeg4, Quality::Draft) => &["-c:v", "mpeg4", "-q:v", "7", "-pix_fmt", "yuv420p"],
-        (Enc::Mpeg4, Quality::Final) => &["-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p"],
-    };
-    Ok(args.iter().map(|s| (*s).to_string()).collect())
+fn encoder_args(quality: Quality) -> Result<&'static [&'static str]> {
+    Ok(match (encoder()?, quality) {
+        ("libx264", Quality::Draft) => &["-c:v", "libx264", "-preset", "veryfast", "-crf", "23"],
+        ("libx264", Quality::Final) => &["-c:v", "libx264", "-preset", "slow", "-crf", "18"],
+        ("h264_videotoolbox", Quality::Draft) => &["-c:v", "h264_videotoolbox", "-b:v", "4M"],
+        ("h264_videotoolbox", Quality::Final) => &["-c:v", "h264_videotoolbox", "-b:v", "12M"],
+        (_, Quality::Draft) => &["-c:v", "mpeg4", "-q:v", "7"],
+        (_, Quality::Final) => &["-c:v", "mpeg4", "-q:v", "3"],
+    })
 }
 
-#[derive(Clone, Copy)]
-enum Enc {
-    X264,
-    Vt,
-    Mpeg4,
-}
-
-fn detect_encoder() -> Result<Enc> {
-    let mut cmd = Command::new(ffmpeg()?);
-    cmd.args(["-hide_banner", "-encoders"]);
-    let out = cmd
-        .output()
+/// The encoder exports use: the first of these three that ffmpeg has.
+pub fn encoder() -> Result<&'static str> {
+    let has = media::run(Command::new(ffmpeg()?).args(["-hide_banner", "-encoders"]))
         .context("asking ffmpeg which encoders it has")?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    if text.contains(" libx264 ") {
-        Ok(Enc::X264)
-    } else if text.contains(" h264_videotoolbox ") {
-        Ok(Enc::Vt)
-    } else if text.contains(" mpeg4 ") {
-        Ok(Enc::Mpeg4)
-    } else {
-        bail!("ffmpeg has no libx264, h264_videotoolbox, or mpeg4 encoder")
-    }
+    let has = String::from_utf8_lossy(&has);
+    ["libx264", "h264_videotoolbox", "mpeg4"]
+        .into_iter()
+        .find(|name| has.split_whitespace().any(|word| word == *name))
+        .context("ffmpeg has no libx264, h264_videotoolbox, or mpeg4 encoder")
 }
 
 fn fps_arg(fps: f64) -> String {
@@ -1190,17 +1243,141 @@ mod smoke {
         }
     }
 
+    /// The file holds the colours the preview shows, coded as BT.709 and tagged as that.
+    #[test]
+    fn exported_colours_are_the_previews_and_say_how_they_are_coded() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let still = dir.path().join("green.png");
+        let green = image::Rgba([50, 200, 50, 255]);
+        image::RgbaImage::from_pixel(64, 64, green)
+            .save(&still)
+            .unwrap();
+        let mut project = asset_project(dir.path(), &still);
+        project.assets[0].kind = AssetKind::Image;
+        let out = dir.path().join("out.mp4");
+        let opts = RenderOptions::for_canvas(&project.canvas, Quality::Draft);
+        export(&project, dir.path(), &out, &opts, &mut |_| true).unwrap();
+        let mut probe = Command::new(media::ffprobe().unwrap());
+        let entries = "stream=color_range,color_space,color_transfer,color_primaries";
+        probe.args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v",
+            "-show_entries",
+            entries,
+        ]);
+        let tags = media::run(probe.args(["-of", "csv=p=0"]).arg(&out)).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&tags).trim(),
+            "tv,bt709,bt709,bt709"
+        );
+        let shown = render_frame(&project, dir.path(), 0.5, 64, 64).unwrap();
+        let saved = media::frame_rgba(&out, 0.5, 64).unwrap();
+        for (shown, saved) in shown.data().iter().zip(saved.as_raw()) {
+            assert!(shown.abs_diff(*saved) <= 5, "{shown} saved as {saved}");
+        }
+    }
+
+    /// A finished export in `dir`, not published yet.
+    fn encoded_in(dir: &Path, data: &[u8]) -> TempPath {
+        let tmp = tempfile::NamedTempFile::new_in(dir)
+            .unwrap()
+            .into_temp_path();
+        std::fs::write(&tmp, data).unwrap();
+        tmp
+    }
+
+    #[test]
+    fn a_claimed_name_goes_to_one_draft_and_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("edit-v1.mp4");
+        // What macOS answers on an exFAT drive.
+        let draft = |data| PathPersistError {
+            error: std::io::ErrorKind::Unsupported.into(),
+            path: encoded_in(dir.path(), data),
+        };
+        claim(draft(b"first edit"), &out).unwrap();
+        for earlier in [b"first edit".as_slice(), b""] {
+            std::fs::write(&out, earlier).unwrap();
+            let refused = claim(draft(b"second edit"), &out).unwrap_err();
+            assert_eq!(refused.error.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&out).unwrap(), earlier);
+        }
+        // A finished file that cannot take the name does not leave the empty one behind.
+        let lost = draft(b"third edit");
+        std::fs::remove_file(&lost.path).unwrap();
+        let other = dir.path().join("edit-v2.mp4");
+        assert!(claim(lost, &other).is_err() && !other.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "mounts a small exFAT disk image"]
+    fn a_draft_lands_on_an_exfat_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (image, drive) = (dir.path().join("exfat.dmg"), dir.path().join("drive"));
+        let hdiutil = |args: &[&str], path: &Path| {
+            media::run(Command::new("hdiutil").args(args).arg(path)).unwrap();
+        };
+        hdiutil(
+            &["create", "-size", "4m", "-fs", "ExFAT", "-volname", "v"],
+            &image,
+        );
+        let at = drive.to_str().unwrap();
+        hdiutil(&["attach", "-nobrowse", "-mountpoint", at], &image);
+        let out = drive.join("edit-v1.mp4");
+        let first = publish(encoded_in(&drive, b"first edit"), &out, false);
+        let second = publish(encoded_in(&drive, b"second edit"), &out, false);
+        let kept = std::fs::read(&out);
+        hdiutil(&["detach", "-force"], &drive);
+        first.unwrap();
+        assert!(second.unwrap_err().to_string().contains("already exists"));
+        assert_eq!(kept.unwrap(), b"first edit");
+    }
+
+    #[test]
+    fn an_export_removes_what_killed_ones_left_and_nothing_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let out = at("edit-v1.mp4");
+        std::fs::write(&out, b"finished").unwrap();
+        let running = Unfinished::beside(&out).unwrap();
+        let frames = running.file("silent", &out);
+        std::fs::write(&frames, b"frames").unwrap();
+        // Killed a moment ago: its lock is free.
+        let killed = at(".veecut-export-killed");
+        std::fs::create_dir(&killed).unwrap();
+        for file in ["lock", "silent.mp4"] {
+            std::fs::write(killed.join(file), b"").unwrap();
+        }
+        // 0.2.0 locked nothing: one file from last week, one that may still be written.
+        let (old, young) = (
+            at(".veecut-export-Qw3rTy.mp4"),
+            at(".veecut-export-As9dFg.mp4"),
+        );
+        for (file, age) in [(&old, 7), (&young, 0)] {
+            let day = Duration::from_secs(24 * 3600);
+            let file = std::fs::File::create(file).unwrap();
+            file.set_modified(std::time::SystemTime::now() - day * age)
+                .unwrap();
+        }
+        let next = Unfinished::beside(&out).unwrap();
+        assert!(!killed.exists() && !old.exists());
+        assert!(frames.exists() && young.exists() && out.exists());
+        drop((next, frames, running));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
     #[test]
     fn competing_draft_publications_cannot_overwrite_the_winner() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("edit-v1.mp4");
-        let encoded = |data: &[u8]| {
-            let tmp = tempfile::NamedTempFile::new_in(dir.path())
-                .unwrap()
-                .into_temp_path();
-            std::fs::write(&tmp, data).unwrap();
-            tmp
-        };
+        let encoded = |data: &[u8]| encoded_in(dir.path(), data);
         let first = encoded(b"first edit");
         let second = encoded(b"second edit");
         publish(first, &out, false).unwrap();

@@ -1,7 +1,8 @@
 //! Shared Rust text renderer for preview and export. Layouts and finished layers are cached.
 //!
 //! Caption lead, phone-safe region and edged caption boxes follow Herk Edit Kit (MIT).
-//! Unboxed copy samples the underlying footage and gets a neutral scrim below 3:1 contrast.
+//! Unboxed copy samples the underlying footage and gets a neutral scrim below 3:1 contrast, unless
+//! an outline it stands out from already keeps it readable on any picture, as captions have.
 //! Caption choices follow free247editor (MIT). Font files are OFL; licenses sit beside them.
 //! Montserrat comes from JulietaUla/Montserrat/fonts/ttf; other families from google/fonts/ofl.
 //! Inter is a static instance of that upstream font at wght=600, opsz=14 (fontTools 4.68).
@@ -660,6 +661,33 @@ impl Graphics {
         })
     }
 
+    /// The `position` that leaves a text item where it is drawn once its entrance is over: its own
+    /// or its preset's place, after the block is kept inside the picture. Moving that point moves
+    /// the item by as much. None when it has no words to draw.
+    pub fn text_position(
+        &mut self,
+        canvas: &Canvas,
+        item: &Item,
+        (w, h): (u32, u32),
+    ) -> Option<Point> {
+        let ItemBody::Text(text) = &item.body else {
+            return None;
+        };
+        let safe = safe_area(canvas);
+        let place = match text.preset {
+            TextPreset::Callout => return Some(callout_point(text, safe)),
+            TextPreset::Meter => meter_box(text, safe),
+            _ if text.text.trim().is_empty() => return None,
+            _ => {
+                let defaults = Preset::for_kind(text.preset, safe);
+                let layer = self.text_layer(item, text, &defaults, safe, w, h, false)?;
+                let (position, bounds) = text_place(text, &defaults, safe);
+                layer_box(layer.width, layer.height, w, h, position, bounds, 1.0)
+            }
+        };
+        Some(Point::new(place.x + place.w / 2.0, place.y + place.h / 2.0))
+    }
+
     pub(crate) fn draw_text_item_in(
         &mut self,
         target: &mut PixmapMut<'_>,
@@ -1103,6 +1131,8 @@ impl Preset {
                 p.font = "Anton";
                 p.size = 0.085;
                 p.uppercase = true;
+                // Enough to stand on any picture without a box, like the captions.
+                p.stroke = 0.09;
                 p.position.y = safe.y + safe.h * 0.25;
             }
             TextPreset::Title => {

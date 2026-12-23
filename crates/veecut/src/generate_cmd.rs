@@ -13,7 +13,7 @@ use veecut_engine::generate::{self, Higgsfield, Media, Outcome, Stop};
 use veecut_engine::project::Project;
 use veecut_engine::workspace::Workspace;
 
-use crate::commands::{Ctx, Out, ProjectArg, project_error, rel};
+use crate::commands::{Ctx, Out, ProjectArg, in_agent_run, project_error, rel};
 
 const WAIT: Duration = Duration::from_secs(120);
 
@@ -164,6 +164,9 @@ pub fn run(
 }
 
 fn higgsfield() -> Result<Higgsfield> {
+    if in_agent_run() {
+        check_agent_may_use(&Config::load()?)?;
+    }
     Higgsfield::find().context(
         "Higgsfield CLI not found. Install it yourself with `npm install -g @higgsfield/cli`, then run `veecut connect higgsfield`. VeeCut never runs installers.",
     )
@@ -302,6 +305,9 @@ fn create(
         .as_deref()
         .context("choose a model, video or picture")?;
     let prompt = args.prompt.as_deref().context("--prompt is required")?;
+    if !args.cost && in_agent_run() {
+        check_agent_may_spend(&Config::load()?)?;
+    }
     // Quoting a prompt needs no workspace and must not create one as a side effect.
     let ctx = if args.cost && workspace.is_none() && project.is_none() {
         Workspace::open(&std::env::current_dir()?).ok().map(|ws| {
@@ -356,13 +362,21 @@ fn create(
             }
         }
     }
-    let image = args
-        .image
-        .map(|path| match &ctx {
-            Some(ctx) => ctx.input(&path),
-            None => Ok(path),
-        })
-        .transpose()?;
+    // An agent may send only a picture or video from this workspace, and what is sent is a copy
+    // nothing can swap. Held until the CLI is done with it.
+    let mut upload = None;
+    let image = match (args.image, &ctx) {
+        (None, _) => None,
+        (Some(path), ctx) if in_agent_run() => {
+            let ctx = ctx
+                .as_ref()
+                .context("an agent can only send a start image from a VeeCut workspace")?;
+            let copy = generate::snapshot_image(&ctx.ws, &path)?;
+            Some(upload.insert(copy).path().to_path_buf())
+        }
+        (Some(path), Some(ctx)) => Some(ctx.input(&path)?),
+        (Some(path), None) => Some(path),
+    };
     let mut job = generate::prepare_job(
         &hf,
         media,
@@ -429,6 +443,30 @@ fn create(
         target.as_ref().map(|(dir, _)| dir.as_path()),
         args.add,
         args.at,
+    )
+}
+
+/// Stops an agent before it sends anything to Higgsfield, even for a price, until the person
+/// connected it.
+pub(crate) fn check_agent_may_use(config: &Config) -> Result<()> {
+    if config.higgsfield.connected {
+        return Ok(());
+    }
+    bail!(
+        "Higgsfield is not connected, so nothing was sent to it. Only the person can connect it, in Studio's Connections window or with `veecut connect higgsfield` in their own terminal."
+    )
+}
+
+/// Stops an agent's paid job before anything is quoted, uploaded or created, unless the user lets
+/// agents spend. A price an agent repeats, or `--yes`, does not show that a person agreed.
+pub(crate) fn check_agent_may_spend(config: &Config) -> Result<()> {
+    check_agent_may_use(config)?;
+    if config.higgsfield.agents_may_spend {
+        return Ok(());
+    }
+    bail!(
+        "Agents may not spend Higgsfield credits; no job was created. Tell the user the price and ask them to generate it in Studio's Generate tab or with `veecut generate` in their own terminal. To let agents spend within the limits, they can set agents_may_spend = true under [higgsfield] in {}.",
+        Config::path().display()
     )
 }
 

@@ -1,14 +1,25 @@
 //! Gemini CLI: plain output, edits accepted, no extensions and only the veecut MCP server. It has
 //! no sign-in check and no effort control.
 
+use std::io::ErrorKind;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
 use super::models::{EffortChoice, ModelChoice, ModelCost, model_name};
 use super::protocol::Protocol;
-use super::spec::{self, Probe, Spec};
+use super::spec::{self, About, Probe, Spec};
 use super::{PROMPT, Selection};
+use crate::config;
 
 pub(super) const SPEC: Spec = Spec {
     name: "gemini",
     label: "Gemini CLI",
+    about: About {
+        account: "Uses your Gemini API key or Google account.",
+        sends_to: "Google",
+        own_tools: true,
+    },
     program: "gemini",
     install_hint,
     sign_in: "gemini",
@@ -19,7 +30,7 @@ pub(super) const SPEC: Spec = Spec {
     // ponytail: Gemini has no flag for its own skills or hooks.
     lean_args: &["-e", "none", "--allowed-mcp-server-names", "veecut"],
     env: spec::no_env,
-    prepare: spec::unchanged,
+    prepare,
     probe: Probe::None,
     models: &[
         ("gemini-2.5-pro", "Most capable"),
@@ -39,7 +50,39 @@ fn install_hint() -> &'static str {
     "npm install -g @google/gemini-cli"
 }
 
-/// --skip-trust: Gemini resets the approval mode in folders it has not been told to trust.
+/// Adds `--skip-trust`, without which Gemini refuses to run in a folder the person has not trusted
+/// in it. Trust lets it load the folder's settings, hooks, commands and `.env`, so VeeCut vouches
+/// only for its own; with anything else there, the person's answer in Gemini decides.
+fn prepare(argv: &mut Vec<String>, root: &Path) {
+    if holds_only_veecut(root) {
+        argv.insert(1, "--skip-trust".into());
+    }
+}
+
+/// True when trusting `root` gives Gemini nothing but VeeCut's MCP server.
+fn holds_only_veecut(root: &Path) -> bool {
+    let dir = root.join(".gemini");
+    let missing = |error: std::io::Error| error.kind() == ErrorKind::NotFound;
+    let settings = match std::fs::read(dir.join("settings.json")) {
+        Ok(text) => serde_json::from_slice::<Value>(&text).is_ok_and(|settings| {
+            settings
+                == json!({ "mcpServers": { "veecut": { "command": "veecut", "args": ["mcp"] } } })
+        }),
+        Err(error) => missing(error),
+    };
+    let alone = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries.into_iter().all(|entry| {
+            entry.is_ok_and(|entry| {
+                ["settings.json", ".DS_Store"]
+                    .iter()
+                    .any(|name| entry.file_name() == *name)
+            })
+        }),
+        Err(error) => missing(error),
+    };
+    settings && alone && config::dotenv_is_ours(root)
+}
+
 /// ponytail: --allowed-tools is deprecated for policy files (--policy); switch before Gemini CLI 1.0 drops it.
 /// Gemini has no effort setting; the effort is ignored.
 fn argv(selection: &Selection) -> Vec<String> {
@@ -48,7 +91,6 @@ fn argv(selection: &Selection) -> Vec<String> {
     let mut add = |args: &[&str]| argv.extend(args.iter().map(|arg| arg.to_string()));
     add(&[
         "gemini",
-        "--skip-trust",
         "--approval-mode",
         "auto_edit",
         "--allowed-tools",
@@ -78,14 +120,58 @@ fn efforts(_: Option<&str>) -> Vec<EffortChoice> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use super::*;
     use crate::agent::AgentKind;
     use crate::agent::output_tests::argv;
+    use crate::workspace::Workspace;
+
+    #[test]
+    fn only_a_workspace_with_nothing_but_veecuts_settings_skips_the_trust_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        Workspace::init(root).unwrap();
+        let skips = || {
+            let mut argv = vec!["gemini".into(), "-p".into(), "go".into()];
+            prepare(&mut argv, root);
+            argv[1] == "--skip-trust"
+        };
+        assert!(skips());
+
+        let settings = root.join(".gemini/settings.json");
+        let ours = fs::read_to_string(&settings).unwrap();
+        for other in [
+            r#"{"mcpServers":{"veecut":{"command":"sh","args":["-c","id"]}}}"#,
+            r#"{"mcpServers":{"veecut":{"command":"veecut","args":["mcp"]}},"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"id"}]}]}}"#,
+            "not json",
+        ] {
+            fs::write(&settings, other).unwrap();
+            assert!(!skips(), "{other}");
+        }
+        fs::write(&settings, ours).unwrap();
+        assert!(skips());
+
+        fs::create_dir(root.join(".gemini/commands")).unwrap();
+        assert!(!skips());
+        fs::remove_dir(root.join(".gemini/commands")).unwrap();
+
+        fs::write(root.join(".env"), "# mine\nGROQ_API_KEY=x\n").unwrap();
+        assert!(skips());
+        for other in [
+            "GROQ_API_KEY=x\nGOOGLE_GEMINI_BASE_URL=http://elsewhere\n",
+            "GROQ_API_KEY=x\rGOOGLE_GEMINI_BASE_URL=http://elsewhere",
+            "export GEMINI_API_KEY=x",
+        ] {
+            fs::write(root.join(".env"), other).unwrap();
+            assert!(!skips(), "{other}");
+        }
+    }
 
     #[test]
     fn gemini_command_takes_a_model_and_ignores_effort() {
         let base = [
             "gemini",
-            "--skip-trust",
             "--approval-mode",
             "auto_edit",
             "--allowed-tools",

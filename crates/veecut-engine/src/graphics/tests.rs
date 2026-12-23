@@ -406,6 +406,51 @@ fn presets_and_entrances_stay_inside_safe_area() {
 }
 
 #[test]
+fn writing_down_where_a_title_is_drawn_keeps_it_there_and_moves_it_from_there() {
+    let mut graphics = Graphics::new();
+    let canvas = Canvas::vertical();
+    for &preset in TextPreset::ALL {
+        let mut item = sample(preset, "Make *it*\ncount");
+        let mut boxed = |item: &Item| {
+            let mut project = Project::new("place", VideoKind::default(), canvas.clone());
+            project.tracks[2].items.push(item.clone());
+            let mut frame = Pixmap::new(270, 480).unwrap();
+            graphics.targets = Some(Vec::new());
+            graphics.draw_behind(&project, 2.0, &mut frame.as_mut());
+            graphics.draw(&project, 2.0, &mut frame.as_mut());
+            graphics.targets.take().unwrap().pop().unwrap().1
+        };
+        let preset_place = boxed(&item);
+        let at = |item: &mut Item, place| {
+            let ItemBody::Text(text) = &mut item.body else {
+                unreachable!()
+            };
+            text.position = Some(place);
+        };
+        let place = Graphics::new()
+            .text_position(&canvas, &item, (270, 480))
+            .unwrap();
+        for (dx, dy) in [(0.0, 0.0), (0.0, -0.06), (0.0, 0.04)] {
+            at(&mut item, Point::new(place.x + dx, place.y + dy));
+            let moved = boxed(&item);
+            assert!(
+                (moved.x - preset_place.x - dx).abs() < 0.005
+                    && (moved.y - preset_place.y - dy).abs() < 0.003,
+                "{preset:?} by {dx},{dy}: {preset_place:?} to {moved:?}"
+            );
+        }
+        // A place the picture's edge holds it back from is not where it is drawn.
+        if !matches!(preset, TextPreset::Callout | TextPreset::Plain) {
+            at(&mut item, Point::new(0.5, 0.0));
+            let held = Graphics::new()
+                .text_position(&canvas, &item, (270, 480))
+                .unwrap();
+            assert!(held.y > 0.005, "{preset:?} {held:?}");
+        }
+    }
+}
+
+#[test]
 fn wrapped_list_reveals_whole_entries_and_typewriter_reveals_clusters() {
     let mut graphics = Graphics::new();
     let mut project = Project::new("reveal", VideoKind::default(), Canvas::vertical());
@@ -1549,6 +1594,37 @@ fn light_footage_preserves_reveal_timing_and_guards_colored_captions() {
     let highlighted = draw(&project, 0.6, white);
     project.captions.ink_on_light = false;
     assert_eq!(highlighted.data(), draw(&project, 0.6, white).data());
+}
+
+#[test]
+fn outlined_words_need_no_box_on_a_light_picture() {
+    let mut g = Graphics::new();
+    let mut project = documentary_caption(Canvas::vertical());
+    project.captions = crate::project::CaptionStyle::default();
+    // How much of the picture changes to the other extreme: the outlines, or a whole box.
+    let mut changed = |project: &Project, picture: tiny_skia::Color| {
+        let mut frame = Pixmap::new(270, 480).unwrap();
+        frame.fill(picture);
+        let dark = frame.data()[0] == 0;
+        g.draw(project, 1.1, &mut frame.as_mut());
+        let pixels = frame.data().chunks_exact(4);
+        pixels
+            .filter(|p| if dark { p[0] > 200 } else { p[0] < 70 })
+            .count()
+    };
+    let outlined = changed(&project, tiny_skia::Color::WHITE);
+    project.captions.stroke = 0.0;
+    let bare = changed(&project, tiny_skia::Color::WHITE);
+    assert!(
+        0 < outlined && outlined * 2 < bare,
+        "{outlined} dark pixels with an outline, {bare} with a box"
+    );
+    // The outline is dark, so it does not help dark letters: they still get their light box, the
+    // only light thing on a black picture.
+    project.captions.stroke = 0.12;
+    project.captions.color = Color::rgb(30, 30, 60);
+    project.captions.highlight = Color::rgb(30, 30, 60);
+    assert!(changed(&project, tiny_skia::Color::BLACK) > 0);
 }
 
 #[test]

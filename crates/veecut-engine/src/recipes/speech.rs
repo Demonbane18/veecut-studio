@@ -130,6 +130,18 @@ fn recording(path: &Path, speech: bool) -> Result<media::MediaInfo> {
     Ok(info)
 }
 
+/// Recorders can keep the microphone apart from the computer's sound. Only the first track is
+/// used, so a person whose voice is on another one has to know.
+fn note_tracks(job: &mut Job, source: &Path, info: &media::MediaInfo) {
+    if info.audio_tracks > 1 {
+        job.report.review.push(format!(
+            "{} has {} sound tracks, and VeeCut uses the first. If your voice is on another one, record or export it with one mixed track and run Auto-edit again.",
+            source.file_name().unwrap_or_default().to_string_lossy(),
+            info.audio_tracks
+        ));
+    }
+}
+
 pub(super) fn stem(path: &Path) -> String {
     path.file_stem()
         .unwrap_or_default()
@@ -195,6 +207,7 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
     let kind = job.req.kind;
     let source = source_video(job)?;
     let info = recording(&source, true)?;
+    note_tracks(job, &source, &info);
     let name = job.req.name.clone().unwrap_or_else(|| stem(&source));
     let canvas = job.canvas(info.fps);
     let (dir, mut p) = job.start(&name, canvas)?;
@@ -541,6 +554,7 @@ fn lay_voice(p: &mut Project, voice: &str, keeps: &[(f64, f64)]) -> Result<()> {
 pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
     let source = source_video(job)?;
     let info = recording(&source, true)?;
+    note_tracks(job, &source, &info);
     let base = job.req.name.clone().unwrap_or_else(|| stem(&source));
     let canvas = job.canvas(info.fps);
 
@@ -1766,7 +1780,7 @@ mod tests {
             cancel: Default::default(),
         };
         let mut p = speech_project();
-        add_hook(&mut job, &mut p, &transcript("Kumusta ka."), None).unwrap();
+        add_hook(&mut job, &mut p, &transcript("Umalis na ako."), None).unwrap();
         let hook = p
             .tracks
             .iter()
@@ -1775,6 +1789,40 @@ mod tests {
             .unwrap();
         assert_eq!(hook.start, 0.0);
         assert_eq!(hook.duration, 3.0);
+    }
+
+    #[test]
+    fn a_second_sound_track_is_pointed_out() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = crate::workspace::Workspace { root: ".".into() };
+        let req = super::super::EditRequest::new(VideoKind::Tutorial);
+        for (maps, tracks) in [
+            (&["-map", "0", "-map", "1"][..], 1),
+            (&["-map", "0", "-map", "1", "-map", "2"], 2),
+        ] {
+            let file = dir.path().join(format!("screen-{tracks}.mkv"));
+            let mut cmd = media::ffmpeg_command().unwrap();
+            for input in ["color=s=64x36:r=10:d=1", "sine=d=1", "anullsrc=d=1"] {
+                cmd.args(["-f", "lavfi", "-t", "1", "-i", input]);
+            }
+            cmd.args(maps).arg(&file);
+            media::run(&mut cmd).unwrap();
+            let mut job = Job {
+                ws: &ws,
+                req: &req,
+                style: crate::style::Style::default(),
+                report: super::super::EditReport::default(),
+                approve_pictures: &mut |q| Ok(q.credits),
+                cancel: Default::default(),
+            };
+            let info = recording(&file, true).unwrap();
+            assert_eq!(info.audio_tracks, tracks);
+            note_tracks(&mut job, &file, &info);
+            assert_eq!(job.report.review.len(), (tracks - 1) as usize);
+        }
     }
 
     #[test]

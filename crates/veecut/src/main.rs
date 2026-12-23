@@ -7,6 +7,7 @@ mod cutout_cmd;
 mod footage_cmd;
 mod generate_cmd;
 mod mcp;
+mod schema_cmd;
 mod sfx_cmd;
 mod verify_cmd;
 
@@ -48,8 +49,14 @@ enum Command {
     },
     /// Check ffmpeg, transcription, agents, Higgsfield and the skills catalog.
     Doctor,
-    /// Agent and Higgsfield readiness; name one to sign it in from this terminal.
+    /// Let VeeCut use an agent or Higgsfield, signing in from this terminal when needed. Without a
+    /// name, the status of what is connected.
     Connect(connect_cmd::ConnectArgs),
+    /// Stop using an agent or Higgsfield. Its own sign-in stays.
+    Disconnect {
+        /// The name, as in `veecut connect`.
+        agent: String,
+    },
     /// Put a short sample recording in inbox/, for a first edit without footage of your own.
     Sample,
     /// Edit recordings with the recipe for a kind of video and render a draft.
@@ -72,14 +79,17 @@ enum Command {
     Cutout(cutout_cmd::CutoutArgs),
     /// Apply Editor API operations (JSON) atomically.
     Ops(OpsArgs),
-    /// JSON schema of the Editor API operations.
-    Schema,
+    /// The Editor API operations, briefly; name one for its JSON schema (--json: all of it).
+    Schema(schema_cmd::SchemaArgs),
     /// Restore the project as it was before the last change.
     Undo(ProjectArg),
     /// Bring back what the last undo replaced.
     Redo(ProjectArg),
     /// Render a draft, a section test (--range) or the full video (--final).
     Render(RenderArgs),
+    /// Go on in Final Cut Pro or DaVinci Resolve: the cuts, layers and sound as FCPXML, the
+    /// captions as SRT.
+    Handoff(HandoffArgs),
     /// Save one finished frame as PNG, to look at the edit.
     Frame(FrameArgs),
     /// Save a contact sheet of frames across the edit.
@@ -110,7 +120,7 @@ enum Command {
         #[arg(long)]
         words: bool,
     },
-    /// Hand a request to a coding agent (OpenCode with a free model by default).
+    /// Hand a request to the coding agent you connected.
     Agent(AgentArgs),
     /// Run the MCP server on stdio for agents.
     Mcp,
@@ -135,6 +145,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    veecut_engine::transcribe::serve_speech_model();
+    veecut_engine::media::raise_open_file_limit();
     let cli = Cli::parse();
     let ws = cli.workspace.as_deref();
     let open_project = || Ctx::open_project(ws, cli.project.as_deref());
@@ -145,15 +157,17 @@ fn main() -> ExitCode {
         Command::Init { dir } => init(dir.as_deref().or(ws)),
         Command::Doctor => connect_cmd::doctor(ws),
         Command::Connect(args) => connect_cmd::connect(args, cli.json, ws),
+        Command::Disconnect { agent } => connect_cmd::disconnect(&agent),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),
         Command::Edit(args) => Ctx::open(ws).and_then(|c| c.edit(args, &mut progress)),
         Command::Status(args) => open_project().and_then(|c| c.status(args)),
         Command::Transcript(args) => open_project().and_then(|c| c.transcript(args)),
+        Command::Handoff(args) => open_project().and_then(|c| c.handoff(args)),
         Command::TranscriptSearch(args) => open_project().and_then(|c| c.transcript_search(args)),
         Command::CutPhrase(args) => open_project().and_then(|c| c.cut_phrase(args)),
         Command::Cutout(args) => open_project().and_then(|c| c.cutout(args, &mut progress)),
         Command::Ops(args) => open_project().and_then(|c| c.ops(args)),
-        Command::Schema => schema(),
+        Command::Schema(args) => schema_cmd::schema(args),
         Command::Undo(args) => open_project().and_then(|c| c.undo(args, false)),
         Command::Add(args) => open_project().and_then(|c| c.add(args)),
         Command::Relink(args) => open_project().and_then(|c| c.relink(args)),

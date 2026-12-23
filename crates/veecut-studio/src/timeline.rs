@@ -1,12 +1,17 @@
 //! Timeline gestures preview locally and emit editor operations only on release.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
-use eframe::egui::{self, Align2, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Align2, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, emath};
 use veecut_engine::{ops::Op, project::*};
 
+use crate::landing::{Diff, Landing, Moments, Seam};
 use crate::notes::{Notes, State};
-use crate::theme::*;
+use crate::strips::Pictures;
+use crate::theme::{self, *};
 
 const GUTTER: f32 = 176.0;
 const RULER: f32 = 34.0;
@@ -15,15 +20,32 @@ const EDGE: f32 = 7.0;
 const FIT_PADDING: f32 = 32.0;
 const MAX_ZOOM: f32 = 100.0;
 const LOOK_LANE: f32 = 30.0;
+/// A clip narrower than this keeps a plain fill.
+const PICTURE_FROM: f32 = 24.0;
+/// The dark bands behind a clip's name and its sound.
+const BAND: f32 = 17.0;
+const ZOOM_STEP: f32 = 1.7;
+/// Zoom keys and buttons cover nine tenths of the way in this many seconds.
+const ZOOM_EASE: f32 = 0.12;
+/// A drag this close to a side edge scrolls the timeline, at most this many points a second.
+const EDGE_ZONE: f32 = 32.0;
+const EDGE_SPEED: f32 = 720.0;
+/// Where a playhead that had left the view reappears, as a share of its width.
+const REVEAL_AT: f32 = 0.1;
 
 pub(crate) struct Timeline {
     zoom: f32,
+    /// What the zoom keys and buttons asked for since the last frame.
     zoom_factor: f32,
+    zooming: Option<ZoomEase>,
+    panning: Option<Pan>,
     fitted: bool,
     clicked_item: bool,
     pub snapping: bool,
     scroll_x: f32,
     gesture: Option<Gesture>,
+    /// The trim that letting go of the dragged edge would make.
+    pub(crate) trim: Option<Op>,
     scrubbing: bool,
     expanded_looks: HashSet<String>,
     rows: Vec<TrackRows>,
@@ -31,6 +53,14 @@ pub(crate) struct Timeline {
     pub(crate) ask_selection: bool,
     pub(crate) highlight_range: Option<(f64, f64)>,
     geometry: Option<Geometry>,
+    landing: Option<Landing>,
+    /// Where a drag let its items go, which is where the edit it made should start from.
+    dropped: Vec<(String, f64, f64)>,
+    /// What agents changed since the last edit made here, and where they took time out.
+    marks: HashSet<String>,
+    seams: Vec<Seam>,
+    /// What the project's files look like, by asset.
+    pub(crate) pictures: HashMap<String, Pictures>,
 }
 
 impl Default for Timeline {
@@ -38,11 +68,14 @@ impl Default for Timeline {
         Self {
             zoom: 1.0,
             zoom_factor: 1.0,
+            zooming: None,
+            panning: None,
             fitted: true,
             clicked_item: false,
             snapping: true,
             scroll_x: 0.0,
             gesture: None,
+            trim: None,
             scrubbing: false,
             expanded_looks: HashSet::new(),
             rows: Vec::new(),
@@ -50,6 +83,11 @@ impl Default for Timeline {
             ask_selection: false,
             highlight_range: None,
             geometry: None,
+            landing: None,
+            dropped: Vec::new(),
+            marks: HashSet::new(),
+            seams: Vec::new(),
+            pictures: HashMap::new(),
         }
     }
 }
@@ -68,6 +106,24 @@ struct Gesture {
     press_time: f64,
     active: bool,
     row_offset: f32,
+    /// Letting go leaves only this item selected; until then the press keeps the group.
+    alone: bool,
+    /// The time an edge snapped to, and since when.
+    snapped: Option<(f64, Instant)>,
+}
+
+/// A zoom step or Fit on its way.
+struct ZoomEase {
+    /// None is Fit, which follows the window.
+    to: Option<f32>,
+    /// A time and how far from the left of the tracks it is drawn. It stays there.
+    hold: Option<(f64, f32)>,
+}
+
+struct Pan {
+    from: f32,
+    to: f32,
+    since: Instant,
 }
 
 /// Where the last frame drew the timeline: what a file dropped from outside lands on.
@@ -80,32 +136,177 @@ struct Geometry {
     top: f32,
     origin: f32,
     pps: f32,
+    duration: f64,
 }
 
 impl Timeline {
     pub fn zoom_in(&mut self) {
-        self.zoom_factor *= 1.7;
+        self.zoom_factor *= ZOOM_STEP;
     }
 
     pub fn zoom_out(&mut self) {
-        self.zoom_factor /= 1.7;
+        self.zoom_factor /= ZOOM_STEP;
     }
 
     pub fn fit_zoom(&mut self) {
-        self.fitted = true;
         self.zoom_factor = 1.0;
+        if !self.fitted {
+            self.zooming = Some(ZoomEase {
+                to: None,
+                hold: None,
+            });
+        }
+    }
+
+    /// Whether `at` is, or is about to be, inside the visible width of the tracks.
+    fn shows(&self, at: f64) -> bool {
+        self.geometry.is_none_or(|g| {
+            let left = self.panning.as_ref().map_or(self.scroll_x, |pan| pan.to);
+            let x = time_to_x(at, -left, g.pps);
+            (0.0..=g.tracks.width()).contains(&x)
+        })
+    }
+
+    /// The scroll that puts `at` near the left, without empty space past the end of the edit.
+    fn scroll_for(&self, at: f64) -> f32 {
+        self.geometry.map_or(0.0, |g| {
+            let width = g.tracks.width();
+            let last = time_to_x(g.duration, 0.0, g.pps) + FIT_PADDING - width;
+            (time_to_x(at, 0.0, g.pps) - width * REVEAL_AT)
+                .min(last)
+                .max(0.0)
+        })
     }
 
     /// Leave the zoom alone. Pan only when a jump would land off screen.
     pub(crate) fn reveal(&mut self, at: f64) {
-        if !self.fitted
-            && let Some(g) = self.geometry
+        if !self.fitted && !self.shows(at) {
+            self.panning = Some(Pan {
+                from: self.scroll_x,
+                to: self.scroll_for(at),
+                since: Instant::now(),
+            });
+        }
+    }
+
+    /// Playback moved the playhead. When it runs out of the view the view turns the page; a
+    /// playhead someone scrolled away from stays where it is until the next Play or seek.
+    pub(crate) fn follow(&mut self, before: f64, now: f64) {
+        if !self.fitted && self.gesture.is_none() && self.shows(before) && !self.shows(now) {
+            self.panning = None;
+            self.scroll_x = self.scroll_for(now);
+        }
+    }
+
+    /// Settles zoom and scroll for this frame: Fit, then the wheel and pinch at the pointer, then
+    /// what keys and buttons asked for around the playhead, then a pan.
+    fn move_view(&mut self, ui: &egui::Ui, area: Rect, duration: f64, playhead: f64) {
+        let ctx = ui.ctx();
+        let view = (area.width() - GUTTER).max(1.0);
+        let fit = fit_zoom(area.width(), duration);
+        if self.fitted {
+            self.zoom = fit;
+            self.scroll_x = 0.0;
+        }
+        let by = std::mem::replace(&mut self.zoom_factor, 1.0);
+        if by != 1.0 {
+            let ease = self.zooming.take();
+            let from = ease.as_ref().and_then(|ease| ease.to).unwrap_or(self.zoom);
+            self.zooming = Some(ZoomEase {
+                to: Some((from * by).clamp(f32::MIN_POSITIVE, MAX_ZOOM)),
+                hold: ease.and_then(|ease| ease.hold),
+            });
+        }
+        let (pinch, scrolled, pointer) = ui.input(|i| {
+            (
+                i.zoom_delta(),
+                i.smooth_scroll_delta().x != 0.0,
+                i.pointer.hover_pos().filter(|pos| area.contains(*pos)),
+            )
+        });
+        if let Some(pos) = pointer
+            && pinch != 1.0
+            && self.gesture.is_none()
+            && !self.scrubbing
+            && ui.rect_contains_pointer(area)
         {
-            let x = time_to_x(at, g.origin, g.pps);
-            if !(g.tracks.left()..g.tracks.right()).contains(&x) {
-                self.scroll_x =
-                    (self.scroll_x + x - g.tracks.left() - g.tracks.width() * 0.2).max(0.0);
+            let x = (pos.x - area.left() - GUTTER).max(0.0);
+            let zoom = (self.zoom * pinch).clamp(f32::MIN_POSITIVE, MAX_ZOOM);
+            self.scroll_x = ((self.scroll_x + x) * zoom / self.zoom - x).max(0.0);
+            self.zoom = zoom;
+            self.fitted = false;
+            (self.zooming, self.panning) = (None, None);
+        } else if let Some(ease) = self.zooming.take() {
+            self.panning = None;
+            let pps = BASE_PPS * self.zoom;
+            let (at, x) = ease.hold.unwrap_or_else(|| {
+                let x = time_to_x(playhead, -self.scroll_x, pps);
+                if (0.0..=view).contains(&x) {
+                    (playhead, x)
+                } else {
+                    (x_to_time(view * 0.5, -self.scroll_x, pps), view * 0.5)
+                }
+            });
+            let to = ease.to.unwrap_or(fit);
+            let left = (to / self.zoom).ln();
+            let share = if theme::still(ctx) || left.abs() < 5e-4 {
+                1.0
+            } else {
+                let dt = ui.input(|i| i.stable_dt).min(1.0 / 30.0);
+                emath::exponential_smooth_factor(0.9, ZOOM_EASE, dt)
+            };
+            // Fit also moves the held time to where Fit draws it.
+            let x = ease.to.map_or(
+                emath::lerp(x..=time_to_x(at, 0.0, BASE_PPS * fit), share),
+                |_| x,
+            );
+            self.zoom = if share < 1.0 {
+                self.zoom * (left * share).exp()
+            } else {
+                to
+            };
+            self.scroll_x = (time_to_x(at, 0.0, BASE_PPS * self.zoom) - x).max(0.0);
+            self.fitted = share == 1.0 && ease.to.is_none();
+            if share < 1.0 {
+                self.zooming = Some(ZoomEase {
+                    hold: Some((at, x)),
+                    ..ease
+                });
+                ctx.request_repaint();
             }
+        }
+        if scrolled && pointer.is_some() {
+            self.panning = None;
+        }
+        if let Some(pan) = &self.panning {
+            let t = theme::glide(ctx, pan.since, theme::STANDARD);
+            self.scroll_x = emath::lerp(pan.from..=pan.to, t);
+            if t == 1.0 {
+                self.panning = None;
+            }
+        }
+    }
+
+    /// Scrolls while something is dragged near a side edge, faster further out.
+    fn edge_scroll(&mut self, ui: &egui::Ui) {
+        let dragging = self.scrubbing
+            || self.gesture.as_ref().is_some_and(|gesture| gesture.active)
+            || egui::DragAndDrop::has_any_payload(ui.ctx());
+        let (Some(tracks), true, false) = (self.tracks(), dragging, self.fitted) else {
+            return;
+        };
+        let (pointer, dt) = ui.input(|i| (i.pointer.interact_pos(), i.stable_dt));
+        let Some(pos) = pointer.filter(|pos| {
+            // A file card on its way to the timeline must be over it.
+            self.scrubbing || self.gesture.is_some() || tracks.contains(*pos)
+        }) else {
+            return;
+        };
+        let speed = edge_speed(pos.x, tracks.x_range());
+        if speed != 0.0 {
+            self.scroll_x = (self.scroll_x + speed * dt.min(1.0 / 30.0)).max(0.0);
+            self.panning = None;
+            ui.ctx().request_repaint();
         }
     }
 
@@ -121,6 +322,75 @@ impl Timeline {
 
     pub fn clicked_item(&self) -> bool {
         self.clicked_item
+    }
+
+    /// The edit changed from `old` to `new`: items glide from where they were drawn to where they
+    /// are now. What an agent changed also stays marked until the next edit made here. Returns
+    /// where each moment of the old edit went.
+    pub(crate) fn landed(&mut self, old: &Project, new: &Project, by_agent: bool) -> Moments {
+        let seconds = if by_agent {
+            theme::LARGE
+        } else {
+            theme::STANDARD
+        };
+        let current = self.landing.take().map(|landing| {
+            let t = theme::ease(landing.since.elapsed().as_secs_f32(), landing.seconds);
+            (landing, t)
+        });
+        let mut diff = Diff::new(old, new, seconds, |item| match &current {
+            Some((landing, t)) => landing.place(item, *t),
+            None => (item.start, item.duration),
+        });
+        self.landing = diff.landing.take();
+        if let Some(landing) = &mut self.landing {
+            for (id, start, duration) in self.dropped.drain(..) {
+                landing.begin_at(id, start, duration);
+            }
+        }
+        if by_agent {
+            self.marks.retain(|id| new.find(id).is_some());
+            self.marks.extend(diff.changed);
+            for seam in &mut self.seams {
+                seam.at = diff.moments.follow(seam.at);
+            }
+            self.seams.extend(diff.seams);
+            self.seams.sort_by(|a, b| a.at.total_cmp(&b.at));
+            // Two cuts that meet are one place.
+            self.seams.dedup_by(|next, seam| {
+                let same = next.at - seam.at < 1e-3;
+                if same {
+                    seam.removed += next.removed;
+                }
+                same
+            });
+        } else {
+            self.clear_marks();
+        }
+        diff.moments
+    }
+
+    pub(crate) fn clear_marks(&mut self) {
+        self.marks.clear();
+        self.seams.clear();
+    }
+
+    /// The time of the first thing an agent changed.
+    pub(crate) fn first_change(&self, project: &Project) -> Option<f64> {
+        let marks = self.marks.iter().filter_map(|id| project.item(id));
+        marks
+            .map(|item| item.start)
+            .chain(self.seams.iter().map(|seam| seam.at))
+            .min_by(f64::total_cmp)
+    }
+
+    /// Ends the drag of an item or its edge without changing it. False when there was none.
+    pub(crate) fn cancel_drag(&mut self) -> bool {
+        self.gesture.take().is_some()
+    }
+
+    /// The playhead is being dragged.
+    pub(crate) fn scrubbing(&self) -> bool {
+        self.scrubbing
     }
 
     pub fn take_clicked_note(&mut self) -> Option<u64> {
@@ -188,15 +458,12 @@ impl Timeline {
         self.clicked_item = false;
         self.clicked_note = None;
         self.ask_selection = false;
-        let old_zoom = self.zoom;
+        self.trim = None;
+        self.dropped.clear();
         let panel = ui.max_rect();
         ui.horizontal_wrapped(|ui| {
             ui.strong("Timeline");
-            let can_split = project
-                .tracks
-                .iter()
-                .flat_map(|track| &track.items)
-                .any(|item| can_split_at(item, *playhead));
+            let can_split = cut_targets(project, selection, *playhead).next().is_some();
             if ui
                 .add_enabled(can_split, egui::Button::new("Split"))
                 .on_hover_text(format!(
@@ -206,25 +473,16 @@ impl Timeline {
                 .on_disabled_hover_text("Move the playhead onto a clip to split it.")
                 .clicked()
             {
-                ops.push(Op::Split {
-                    at: *playhead,
-                    track: None,
-                });
+                ops.extend(cut_ops(project, selection, *playhead, Cut::Split));
                 self.gesture = None;
             }
             if ui
                 .add_enabled(!selection.is_empty(), egui::Button::new("Delete"))
                 .on_hover_text("Delete selection (Delete)")
+                .on_disabled_hover_text("Select something to delete first.")
                 .clicked()
             {
-                ops.extend(
-                    project
-                        .tracks
-                        .iter()
-                        .flat_map(|t| &t.items)
-                        .filter(|i| selection.contains(&i.id))
-                        .map(|i| Op::Delete { item: i.id.clone() }),
-                );
+                ops.extend(delete_ops(project, selection));
                 selection.clear();
                 self.gesture = None;
             }
@@ -270,41 +528,17 @@ impl Timeline {
         });
 
         let area = ui.available_rect_before_wrap();
-        let zooming = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
-        if zooming && ui.rect_contains_pointer(area) && self.gesture.is_none() && !self.scrubbing {
-            let wheel = ui.input(|i| {
-                i.events
-                    .iter()
-                    .filter_map(|event| match event {
-                        egui::Event::MouseWheel {
-                            delta, modifiers, ..
-                        } if modifiers.ctrl || modifiers.command => Some(delta.y),
-                        _ => None,
-                    })
-                    .sum::<f32>()
-            });
-            self.zoom_factor *= (wheel * 0.005).exp();
-        }
         let duration = project.duration();
-        if self.fitted {
-            self.zoom = fit_zoom(area.width(), duration);
-            self.scroll_x = 0.0;
-        }
-        // Stay fitted across resizes and text zooms until an explicit timeline zoom.
-        self.fitted &= self.zoom_factor == 1.0;
-        self.zoom = (self.zoom * std::mem::replace(&mut self.zoom_factor, 1.0))
-            .clamp(f32::MIN_POSITIVE, MAX_ZOOM);
-        if !self.fitted && self.zoom != old_zoom {
-            let anchor = ui
-                .input(|i| i.pointer.hover_pos())
-                .filter(|p| area.contains(*p))
-                .map_or((area.width() - GUTTER).max(0.0) * 0.5, |p| {
-                    (p.x - area.left() - GUTTER).max(0.0)
-                });
-            self.scroll_x = ((self.scroll_x + anchor) * self.zoom / old_zoom - anchor).max(0.0);
-        }
+        let settle = self.landing.take().and_then(|landing| {
+            let t = theme::glide(ui.ctx(), landing.since, landing.seconds);
+            (t < 1.0).then_some((landing, t))
+        });
+        let shown = settle
+            .as_ref()
+            .map_or(duration, |(landing, t)| landing.duration(duration, *t));
+        self.move_view(ui, area, shown, *playhead);
         let pps = BASE_PPS * self.zoom;
-        let end = GUTTER + time_to_x(duration.max(*playhead), 0.0, pps);
+        let end = GUTTER + time_to_x(shown.max(*playhead), 0.0, pps);
         // Leave room to extend the last clip when zoomed in, but no scrollbar at Fit.
         let width = if end + 12.0 <= area.width() {
             area.width()
@@ -322,7 +556,7 @@ impl Timeline {
             .auto_shrink([false, false])
             .horizontal_scroll_offset(self.scroll_x)
             .scroll_source(egui::scroll_area::ScrollSource {
-                mouse_wheel: !zooming,
+                mouse_wheel: true,
                 ..egui::scroll_area::ScrollSource::SCROLL_BAR
             })
             .show_viewport(ui, |ui, viewport| {
@@ -346,6 +580,7 @@ impl Timeline {
                     top: canvas.top(),
                     origin,
                     pps,
+                    duration,
                 });
                 let painter = ui.painter().with_clip_rect(time_clip);
                 painter.rect_filled(canvas, 0.0, BG_PANEL);
@@ -361,6 +596,10 @@ impl Timeline {
                 let mut hovered_item = None;
                 let mut hovered_track = None;
                 let mut over_group = false;
+                // What a dragged item takes along: the rest of the selection, except main clips,
+                // which sit back to back.
+                let mut group = Vec::new();
+                let dragging = self.scrubbing || self.gesture.is_some() || payload.is_some();
 
                 let mut top = canvas.top() + RULER;
                 for (row, (index, track)) in ordered_tracks(project).enumerate() {
@@ -424,6 +663,20 @@ impl Timeline {
                             }
                         }
                     }
+                    if let Some((landing, t)) = &settle {
+                        // What was removed fades in the first half of the way.
+                        let left = 1.0 - t / theme::ease(0.5, 1.0);
+                        for gone in landing.gone.iter().filter(|gone| gone.track == track.id) {
+                            let end = gone.start + gone.duration;
+                            let rect = item_rect(gone.start, end, top, item_height, origin, pps);
+                            painter.rect_stroke(
+                                rect,
+                                4.0,
+                                Stroke::new(1.0, TEXT_MUTED.gamma_multiply(left.max(0.0))),
+                                StrokeKind::Inside,
+                            );
+                        }
+                    }
                     let regular = track
                         .items
                         .iter()
@@ -444,21 +697,76 @@ impl Timeline {
                             origin,
                             pps,
                         );
-                        if rect.intersects(time_clip) {
+                        let hovered = pointer.filter(|p| inside && rect.contains(*p));
+                        if hovered.is_some() {
+                            hovered_item = Some((track, item, rect, row_offset));
+                        }
+                        if self.gesture.is_some()
+                            && track.kind != TrackKind::Main
+                            && selection.contains(&item.id)
+                        {
+                            group.push((item, rect));
+                        }
+                        // Clicks go by where the item is, not by where it is drawn on the way.
+                        let drawn = settle.as_ref().map_or(rect, |(landing, t)| {
+                            let (start, duration) = landing.place(item, *t);
+                            item_rect(
+                                start,
+                                start + duration,
+                                top + row_offset,
+                                item_height,
+                                origin,
+                                pps,
+                            )
+                        });
+                        if drawn.intersects(time_clip) {
+                            let handle = hovered
+                                .filter(|_| !dragging)
+                                .map(|pos| edge_mode(rect, pos.x));
+                            let fresh = settle
+                                .as_ref()
+                                .filter(|(landing, _)| landing.is_fresh(item))
+                                .map(|(_, t)| {
+                                    let mut painter = painter.clone();
+                                    painter.set_opacity(*t);
+                                    painter
+                                });
+                            let painter = fresh.as_ref().unwrap_or(&painter);
                             paint_item(
-                                &painter,
-                                rect,
+                                painter,
+                                drawn,
                                 item,
                                 project,
                                 track.kind,
                                 selection.contains(&item.id),
+                                handle,
                                 pps,
                                 waveforms,
+                                &self.pictures,
                             );
+                            if self.marks.contains(&item.id) {
+                                let bar = drawn.shrink2(Vec2::new(2.0, 0.0));
+                                painter.rect_filled(
+                                    bar.with_max_y(bar.top() + 3.0)
+                                        .translate(Vec2::new(0.0, 1.0)),
+                                    1.5,
+                                    OK,
+                                );
+                            }
+                            if let Some((landing, t)) = &settle
+                                && landing.is_half(item)
+                            {
+                                painter.rect_stroke(
+                                    drawn,
+                                    4.0,
+                                    Stroke::new(2.0, TEXT.gamma_multiply(1.0 - t)),
+                                    StrokeKind::Inside,
+                                );
+                            }
                         }
-                        if inside && pointer.is_some_and(|p| rect.contains(p)) {
-                            hovered_item = Some((track, item, rect, row_offset));
-                        }
+                    }
+                    if track.kind == TrackKind::Main {
+                        paint_seams(&painter, &self.seams, top..=top + height, origin, pps);
                     }
                     top += height;
                 }
@@ -499,7 +807,7 @@ impl Timeline {
                                 if !selection.insert(item.id.clone()) {
                                     selection.remove(&item.id);
                                 }
-                            } else if !selection.contains(&item.id) || selection.len() != 1 {
+                            } else if !selection.contains(&item.id) {
                                 selection.clear();
                                 selection.insert(item.id.clone());
                             }
@@ -510,6 +818,8 @@ impl Timeline {
                                 press_time: x_to_time(pos.x, origin, pps),
                                 active: false,
                                 row_offset,
+                                alone: !additive,
+                                snapped: None,
                             });
                         } else if !additive {
                             selection.clear();
@@ -521,7 +831,7 @@ impl Timeline {
                     if (down || released)
                         && let Some(pos) = pointer
                     {
-                        *playhead = x_to_time(pos.x, origin, pps);
+                        *playhead = x_to_time(pos.x, origin, pps).min(duration);
                     }
                     if !down {
                         self.scrubbing = false;
@@ -536,16 +846,50 @@ impl Timeline {
                             let track = &project.tracks[ti];
                             let item = &track.items[ii];
                             let delta = x_to_time(pos.x, origin, pps) - gesture.press_time;
-                            let snap = self.snapping && !shift;
-                            let (start, end) = edit_bounds(
+                            let reorder =
+                                gesture.mode == EditMode::Move && track.kind == TrackKind::Main;
+                            let together = gesture.mode == EditMode::Move
+                                && group.len() > 1
+                                && group.iter().any(|(other, _)| other.id == item.id);
+                            // A main clip lands on a cut wherever it is let go.
+                            let snap = self.snapping && !shift && !reorder;
+                            let still = |other: &Item| !(together && selection.contains(&other.id));
+                            let (mut start, mut end, mut target) = edit_bounds(
                                 project,
                                 item,
                                 gesture.mode,
                                 delta,
                                 *playhead,
                                 pps,
-                                snap,
+                                snap.then_some(&still),
                             );
+                            if together {
+                                // Letting go keeps the group selected.
+                                gesture.alone = false;
+                                let first = group
+                                    .iter()
+                                    .map(|(other, _)| other.start)
+                                    .fold(item.start, f64::min);
+                                // The first one stops at the start of the edit, and all with it.
+                                if start < item.start - first {
+                                    start = item.start - first;
+                                    end = start + item.duration;
+                                    target = None;
+                                }
+                            }
+                            let shift = start - item.start;
+                            gesture.snapped = target.map(|at| match gesture.snapped {
+                                Some(held) if held.0 == at => held,
+                                _ => (at, Instant::now()),
+                            });
+                            if let Some((at, since)) = gesture.snapped {
+                                let t = theme::glide(ui.ctx(), since, theme::MICRO);
+                                painter.vline(
+                                    time_to_x(at, origin, pps),
+                                    canvas.top() + RULER..=canvas.bottom(),
+                                    Stroke::new(emath::lerp(3.0..=1.0, t), TEXT),
+                                );
+                            }
                             let top = canvas.top()
                                 + RULER
                                 + ordered_tracks(project)
@@ -555,22 +899,23 @@ impl Timeline {
                                 + gesture.row_offset;
                             let height = row_height(track);
                             let ghost = item_rect(start, end, top, height, origin, pps);
-                            painter.rect(
-                                ghost,
-                                4.0,
-                                ACCENT.gamma_multiply(0.25),
-                                Stroke::new(2.0, ACCENT),
-                                StrokeKind::Inside,
-                            );
-                            painter.with_clip_rect(ghost.intersect(time_clip)).text(
-                                ghost.left_top() + Vec2::new(8.0, 7.0),
-                                Align2::LEFT_TOP,
-                                format!("{} to {}", format_clock(start), format_clock(end)),
-                                FontId::monospace(11.0),
-                                TEXT,
-                            );
+                            let others = group
+                                .iter()
+                                .filter(|(other, _)| together && other.id != item.id)
+                                .map(|(_, rect)| {
+                                    rect.translate(Vec2::new(shift as f32 * pps, 0.0))
+                                });
+                            for ghost in others.chain([ghost]) {
+                                painter.rect(
+                                    ghost,
+                                    4.0,
+                                    ACCENT.gamma_multiply(0.25),
+                                    Stroke::new(2.0, ACCENT),
+                                    StrokeKind::Inside,
+                                );
+                            }
                             let mut index = None;
-                            if gesture.mode == EditMode::Move && track.kind == TrackKind::Main {
+                            if reorder {
                                 let midpoint = x_to_time(pos.x, origin, pps);
                                 let at = track
                                     .items
@@ -601,13 +946,59 @@ impl Timeline {
                                     Stroke::new(3.0, ACCENT),
                                 );
                             }
+                            let label = match index {
+                                Some(at) => format!("Clip {} of {}", at + 1, track.items.len()),
+                                None if together => {
+                                    format!("{} items ({shift:+.2} s)", group.len())
+                                }
+                                None if gesture.mode == EditMode::Move => {
+                                    format!("Starts at {}", fine_clock(start))
+                                }
+                                None => trim_label(end - start, item.duration),
+                            };
+                            drag_label(&painter, time_clip, ghost, label);
                             ui.ctx().set_cursor_icon(if gesture.mode == EditMode::Move {
                                 egui::CursorIcon::Grabbing
                             } else {
                                 egui::CursorIcon::ResizeHorizontal
                             });
+                            let trim = |start, end| {
+                                Some(Op::Trim {
+                                    item: item.id.clone(),
+                                    start,
+                                    end,
+                                })
+                            };
+                            self.trim = match gesture.mode {
+                                EditMode::Left if (start - item.start).abs() > 1e-6 => {
+                                    trim(Some(start), None)
+                                }
+                                EditMode::Right if (end - item.end()).abs() > 1e-6 => {
+                                    trim(None, Some(end))
+                                }
+                                _ => None,
+                            };
                             if released {
+                                self.dropped = vec![(item.id.clone(), start, end - start)];
+                                ops.extend(self.trim.take());
                                 match gesture.mode {
+                                    EditMode::Move if together => {
+                                        if shift.abs() > 1e-6 {
+                                            self.dropped.clear();
+                                            for (other, _) in &group {
+                                                let start = other.start + shift;
+                                                let drop =
+                                                    (other.id.clone(), start, other.duration);
+                                                self.dropped.push(drop);
+                                                ops.push(Op::Move {
+                                                    item: other.id.clone(),
+                                                    start: Some(start),
+                                                    track: None,
+                                                    index: None,
+                                                });
+                                            }
+                                        }
+                                    }
                                     EditMode::Move if index.is_some_and(|at| at != ii) => {
                                         ops.push(Op::Move {
                                             item: item.id.clone(),
@@ -626,25 +1017,15 @@ impl Timeline {
                                             index: None,
                                         })
                                     }
-                                    EditMode::Left if (start - item.start).abs() > 1e-6 => ops
-                                        .push(Op::Trim {
-                                            item: item.id.clone(),
-                                            start: Some(start),
-                                            end: None,
-                                        }),
-                                    EditMode::Right if (end - item.end()).abs() > 1e-6 => {
-                                        ops.push(Op::Trim {
-                                            item: item.id.clone(),
-                                            start: None,
-                                            end: Some(end),
-                                        })
-                                    }
                                     _ => {}
                                 }
                             }
                         }
                     }
                     if !down {
+                        if gesture.alone && selection.len() > 1 {
+                            selection.retain(|id| *id == gesture.item);
+                        }
                         // A click (no drag) on a caption shows its frame, so the words in the
                         // inspector can be checked against the picture.
                         if !gesture.active
@@ -839,6 +1220,8 @@ impl Timeline {
                 show_gutter(ui, canvas, gutter_left, project, &self.rows, &mut ops);
             });
         self.scroll_x = scroll.state.clamped_offset().x;
+        self.landing = settle.map(|(landing, _)| landing);
+        self.edge_scroll(ui);
         ops
     }
 }
@@ -902,8 +1285,9 @@ fn row_height(track: &Track) -> f32 {
         return 24.0;
     }
     match track.kind {
-        TrackKind::Main => 56.0,
-        TrackKind::Overlay | TrackKind::Audio => 40.0,
+        TrackKind::Main => 64.0,
+        TrackKind::Overlay => 48.0,
+        TrackKind::Audio => 40.0,
         TrackKind::Text | TrackKind::Captions => 32.0,
     }
 }
@@ -985,6 +1369,12 @@ fn fit_zoom(width: f32, duration: f64) -> f32 {
     ((width - GUTTER - FIT_PADDING).max(1.0) / (duration.max(1.0) as f32 * BASE_PPS)).min(MAX_ZOOM)
 }
 
+/// Points a second to scroll for a drag at `x`, over the visible tracks `view`.
+fn edge_speed(x: f32, view: egui::Rangef) -> f32 {
+    let depth = |past: f32| (past / EDGE_ZONE).clamp(0.0, 1.0);
+    EDGE_SPEED * (depth(x - view.max + EDGE_ZONE) - depth(view.min + EDGE_ZONE - x))
+}
+
 fn time_to_x(time: f64, origin: f32, pps: f32) -> f32 {
     origin + (time * f64::from(pps)) as f32
 }
@@ -993,19 +1383,22 @@ fn x_to_time(x: f32, origin: f32, pps: f32) -> f64 {
     (f64::from(x - origin) / f64::from(pps)).max(0.0)
 }
 
-fn snap_time(time: f64, targets: impl Iterator<Item = f64>, pps: f32) -> f64 {
-    let mut best = time;
+/// The target nearest to `time`, at most ten points away.
+fn snap_time(time: f64, targets: impl Iterator<Item = f64>, pps: f32) -> Option<f64> {
+    let mut best = None;
     let mut distance = 10.0 / f64::from(pps);
     for target in targets {
         let d = (time - target).abs();
         if target >= 0.0 && d <= distance + 1e-9 {
-            best = target;
+            best = Some(target);
             distance = d;
         }
     }
     best
 }
 
+/// Where a drag of `delta` seconds puts the item's start and end, and the time one of them
+/// snapped to.
 fn edit_bounds(
     project: &Project,
     item: &Item,
@@ -1013,33 +1406,40 @@ fn edit_bounds(
     delta: f64,
     playhead: f64,
     pps: f32,
-    snapping: bool,
-) -> (f64, f64) {
-    let targets = || {
-        project
+    snap_to: Option<&dyn Fn(&Item) -> bool>,
+) -> (f64, f64, Option<f64>) {
+    let snap = |time| {
+        let still = snap_to?;
+        let targets = project
             .tracks
             .iter()
             .flat_map(|t| &t.items)
-            .filter(|i| i.id != item.id)
+            .filter(|i| i.id != item.id && still(i))
             .flat_map(|i| [i.start, i.end()])
-            .chain([0.0, playhead])
+            .chain([0.0, playhead]);
+        snap_time(time, targets, pps)
     };
-    let snap = |t| {
-        if snapping {
-            snap_time(t, targets(), pps)
-        } else {
-            t
-        }
+    // Clamping can move an edge off what it snapped to.
+    let edge = |raw: f64, min: f64, max: f64| {
+        let target = snap(raw);
+        let at = target.unwrap_or(raw).clamp(min, max.max(min));
+        (at, target.filter(|target| *target == at))
     };
     match mode {
         EditMode::Move => {
             let raw = (item.start + delta).max(0.0);
-            let start = if snapping {
-                snap_time(raw, targets().flat_map(|t| [t, t - item.duration]), pps)
-            } else {
-                raw
-            };
-            (start, start + item.duration)
+            // Whichever of its two ends is nearer to something takes the item there.
+            let start = snap(raw).map(|target| (target, target));
+            let end = snap(raw + item.duration)
+                .map(|target| (target - item.duration, target))
+                .filter(|(start, _)| *start >= 0.0);
+            let far = |(at, _): &(f64, f64)| (at - raw).abs();
+            let best = start
+                .into_iter()
+                .chain(end)
+                .min_by(|a, b| far(a).total_cmp(&far(b)));
+            let start = best.map_or(raw, |(start, _)| start);
+            (start, start + item.duration, best.map(|(_, target)| target))
         }
         EditMode::Left => {
             let min_duration = (1.0 / project.canvas.fps.max(1.0)).min(item.duration);
@@ -1052,10 +1452,8 @@ fn edit_bounds(
                     max = max.min(item.start + (last.start + last.end) * 0.5 - 1e-6);
                 }
             }
-            (
-                snap(item.start + delta).clamp(min, max.max(min)),
-                item.end(),
-            )
+            let (start, target) = edge(item.start + delta, min, max);
+            (start, item.end(), target)
         }
         EditMode::Right => {
             let min_duration = (1.0 / project.canvas.fps.max(1.0)).min(item.duration);
@@ -1072,12 +1470,34 @@ fn edit_bounds(
                 .map_or(f64::INFINITY, |(a, c)| {
                     item.start + (a.duration - c.src_in) / c.speed
                 });
-            (
-                item.start,
-                snap(item.end() + delta).clamp(min, max.max(min)),
-            )
+            let (end, target) = edge(item.end() + delta, min, max);
+            (item.start, end, target)
         }
     }
+}
+
+/// The new length and the change, to a hundredth of a second: "0:02.84 (-0.52 s)".
+fn trim_label(duration: f64, before: f64) -> String {
+    format!("{} ({:+.2} s)", fine_clock(duration), duration - before)
+}
+
+/// Names what letting go would do, above the dragged item and never cut off by its size.
+fn drag_label(painter: &egui::Painter, view: Rect, item: Rect, text: String) {
+    let galley = painter.layout_no_wrap(text, FontId::monospace(12.0), TEXT);
+    let size = galley.size() + Vec2::new(12.0, 6.0);
+    let min = Pos2::new(
+        item.left().min(view.right() - size.x).max(view.left()),
+        (item.top() - size.y - 4.0).max(view.top()),
+    );
+    let pill = Rect::from_min_size(min, size);
+    painter.rect(
+        pill,
+        4.0,
+        BG_APP,
+        Stroke::new(1.0, LINE_STRONG),
+        StrokeKind::Inside,
+    );
+    painter.galley(pill.min + Vec2::new(6.0, 3.0), galley, TEXT);
 }
 
 fn item_rect(start: f64, end: f64, top: f32, height: f32, origin: f32, pps: f32) -> Rect {
@@ -1127,6 +1547,118 @@ pub(crate) fn format_clock(seconds: f64) -> String {
 
 fn can_split_at(item: &Item, at: f64) -> bool {
     item.start + 1e-6 < at && item.end() - 1e-6 > at
+}
+
+/// What a cutting command does with the clips the playhead is over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cut {
+    Split,
+    /// Take off everything before the playhead.
+    Before,
+    /// Take off everything after it.
+    After,
+}
+
+/// What S, Q, W and the Split button cut: the selected items under `at`, or with none of those,
+/// the main clip there. Titles, captions and music over the clip stay whole.
+fn cut_targets<'a>(
+    project: &'a Project,
+    selection: &'a HashSet<String>,
+    at: f64,
+) -> impl Iterator<Item = (&'a Track, &'a Item)> {
+    let under = move |selected: bool| {
+        project
+            .tracks
+            .iter()
+            .flat_map(|track| track.items.iter().map(move |item| (track, item)))
+            .filter(move |(track, item)| {
+                can_split_at(item, at)
+                    && if selected {
+                        selection.contains(&item.id)
+                    } else {
+                        track.kind == TrackKind::Main
+                    }
+            })
+    };
+    under(under(true).next().is_some())
+}
+
+/// The ops for `cut` at `at`; none when there is nothing to cut. Trimming the main clip closes
+/// the gap on every track, so when it is one of the targets nothing else is trimmed.
+pub(crate) fn cut_ops(
+    project: &Project,
+    selection: &HashSet<String>,
+    at: f64,
+    cut: Cut,
+) -> Vec<Op> {
+    let targets: Vec<_> = cut_targets(project, selection, at).collect();
+    if cut == Cut::Split {
+        let mut tracks: Vec<&str> = targets.iter().map(|(track, _)| track.id.as_str()).collect();
+        tracks.dedup();
+        return tracks
+            .into_iter()
+            .map(|track| Op::Split {
+                at,
+                track: Some(track.into()),
+            })
+            .collect();
+    }
+    let main = targets
+        .iter()
+        .position(|(track, _)| track.kind == TrackKind::Main);
+    let targets = main.map_or(&targets[..], |main| &targets[main..=main]);
+    targets
+        .iter()
+        .map(|(_, item)| {
+            // A caption keeps the words whose middle is on the kept side. With none left it goes.
+            if let ItemBody::Caption(caption) = &item.body
+                && !caption.words.iter().any(|word| {
+                    let after = item.start + (word.start + word.end) / 2.0 >= at;
+                    after == (cut == Cut::Before)
+                })
+            {
+                return Op::Delete {
+                    item: item.id.clone(),
+                };
+            }
+            Op::Trim {
+                item: item.id.clone(),
+                start: (cut == Cut::Before).then_some(at),
+                end: (cut == Cut::After).then_some(at),
+            }
+        })
+        .collect()
+}
+
+/// The selected items, main track last: deleting a main clip takes its time out of every other
+/// track, and with it items that are themselves to be deleted.
+fn selected<'a>(
+    project: &'a Project,
+    selection: &'a HashSet<String>,
+) -> impl Iterator<Item = &'a String> {
+    [false, true]
+        .into_iter()
+        .flat_map(|main| {
+            project
+                .tracks
+                .iter()
+                .filter(move |track| (track.kind == TrackKind::Main) == main)
+        })
+        .flat_map(|track| &track.items)
+        .map(|item| &item.id)
+        .filter(|id| selection.contains(*id))
+}
+
+pub(crate) fn delete_ops(project: &Project, selection: &HashSet<String>) -> Vec<Op> {
+    selected(project, selection)
+        .map(|item| Op::Delete { item: item.clone() })
+        .collect()
+}
+
+pub(crate) fn duplicate_ops(project: &Project, selection: &HashSet<String>) -> Vec<Op> {
+    selected(project, selection)
+        .map(|item| Op::Duplicate { item: item.clone() })
+        .collect()
 }
 
 /// Paired asterisks are accent marks. An unmatched asterisk stays literal.
@@ -1190,12 +1722,15 @@ fn caption_words_under(project: &Project, start: f64, end: f64) -> Option<String
 pub(crate) fn item_label(item: &Item, project: &Project, kind: TrackKind) -> String {
     match &item.body {
         ItemBody::Text(text) => strip_emphasis(&text.text),
-        ItemBody::Caption(caption) => caption
-            .words
-            .first()
-            .map(|word| strip_emphasis(&word.text))
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| "Caption".into()),
+        ItemBody::Caption(caption) => {
+            let words: Vec<&str> = caption.words.iter().map(|word| word.text.trim()).collect();
+            let label = strip_emphasis(&words.join(" "));
+            if label.is_empty() {
+                "Caption".into()
+            } else {
+                label
+            }
+        }
         ItemBody::Shape(_) => "Shape".into(),
         ItemBody::Adjust(_) => "Adjustment".into(),
         ItemBody::Clip(clip) => {
@@ -1289,8 +1824,11 @@ fn paint_item(
     project: &Project,
     kind: TrackKind,
     selected: bool,
+    // Where the pointer is on it: near an edge, which a drag would trim, or between them.
+    hovered: Option<EditMode>,
     pps: f32,
     waveforms: &HashMap<String, Vec<f32>>,
+    pictures: &HashMap<String, Pictures>,
 ) {
     let asset = item.clip().and_then(|c| project.asset(&c.asset));
     let color = match (&item.body, kind) {
@@ -1301,10 +1839,30 @@ fn paint_item(
         (_, TrackKind::Audio) => TRACK_AUDIO,
         (_, TrackKind::Main | TrackKind::Overlay) => TRACK_CLIP,
     };
-    painter.rect(
+    painter.rect_filled(rect, 4.0, color);
+    // What the clip shows, once it is read and the clip is wide enough to see any of it. The
+    // name and the sound sit on dark bands over it.
+    let shown = item
+        .clip()
+        .filter(|_| matches!(kind, TrackKind::Main | TrackKind::Overlay))
+        .filter(|_| rect.width() >= PICTURE_FROM)
+        .and_then(|clip| Some((clip, pictures.get(&clip.asset)?)));
+    if let Some((clip, pictures)) = shown {
+        let body = rect.shrink(1.0);
+        pictures.paint(painter, body, clip.src_in, clip.speed / f64::from(pps));
+        let band = |top: f32, bottom: f32, dark: f32| {
+            let band =
+                Rect::from_min_max(Pos2::new(body.left(), top), Pos2::new(body.right(), bottom));
+            painter.rect_filled(band, 0.0, BG_APP.gamma_multiply(dark));
+        };
+        band(body.top(), body.top() + BAND, 0.78);
+        if asset.is_some_and(|asset| asset.has_audio) {
+            band(body.bottom() - BAND, body.bottom(), 0.55);
+        }
+    }
+    painter.rect_stroke(
         rect,
         4.0,
-        color,
         Stroke::new(
             if selected { 2.0 } else { 1.0 },
             if selected {
@@ -1327,19 +1885,39 @@ fn paint_item(
             TEXT,
         );
     }
-    for x in [rect.left() + 3.0, rect.right() - 3.0] {
+    for (x, edge) in [
+        (rect.left() + 3.0, EditMode::Left),
+        (rect.right() - 3.0, EditMode::Right),
+    ] {
+        // The handle a press would take is the brightest and largest.
+        let (reach, width) = if hovered == Some(edge) {
+            (rect.height() * 0.5 - 4.0, 3.0)
+        } else {
+            (6.0, 1.0)
+        };
+        let color = match hovered {
+            Some(_) => TEXT,
+            None if selected => ACCENT,
+            None => TEXT_MUTED,
+        };
+        let middle = rect.center().y;
         painter.vline(
             x,
-            rect.center().y - 6.0..=rect.center().y + 6.0,
-            Stroke::new(1.0, if selected { ACCENT } else { TEXT_MUTED }),
+            middle - reach..=middle + reach,
+            Stroke::new(width, color),
         );
     }
     if let (Some(clip), Some(asset)) = (item.clip(), asset) {
         if asset.kind == AssetKind::Audio || (asset.kind == AssetKind::Video && asset.has_audio) {
             if let Some(peaks) = waveforms.get(&clip.asset) {
+                let (top, bottom) = if shown.is_some() {
+                    (rect.bottom() - BAND, rect.bottom() - 2.0)
+                } else {
+                    (rect.top() + 18.0, rect.bottom() - 4.0)
+                };
                 let wave = Rect::from_min_max(
-                    Pos2::new(rect.left() + 4.0, rect.top() + 18.0),
-                    Pos2::new(rect.right() - 4.0, rect.bottom() - 4.0),
+                    Pos2::new(rect.left() + 4.0, top),
+                    Pos2::new(rect.right() - 4.0, bottom),
                 );
                 let visible = wave.intersect(clipped.clip_rect());
                 let mut x = visible.left();
@@ -1373,6 +1951,38 @@ fn paint_item(
     }
 }
 
+/// A tick where time was taken out, with how much when there is room for it.
+fn paint_seams(
+    painter: &egui::Painter,
+    seams: &[Seam],
+    row: std::ops::RangeInclusive<f32>,
+    origin: f32,
+    pps: f32,
+) {
+    let mut free = f32::NEG_INFINITY;
+    let view = painter.clip_rect().x_range();
+    for seam in seams {
+        let x = time_to_x(seam.at, origin, pps);
+        if !view.contains(x) {
+            continue;
+        }
+        painter.vline(x, row.clone(), Stroke::new(3.0, OK));
+        let label = painter.layout_no_wrap(
+            format!("-{:.1} s", seam.removed),
+            FontId::monospace(11.0),
+            OK,
+        );
+        let size = label.size() + Vec2::new(8.0, 2.0);
+        let left = (x - size.x * 0.5).clamp(view.min, (view.max - size.x).max(view.min));
+        if left >= free {
+            let pill = Rect::from_min_size(Pos2::new(left, *row.end() - size.y), size);
+            painter.rect_filled(pill, 3.0, BG_APP);
+            painter.galley(pill.min + Vec2::new(4.0, 1.0), label, OK);
+            free = pill.right() + 4.0;
+        }
+    }
+}
+
 fn paint_ruler(
     painter: &egui::Painter,
     canvas: Rect,
@@ -1385,12 +1995,8 @@ fn paint_ruler(
     painter.rect_filled(ruler, 0.0, BG_HOVER);
     let desired = 90.0 / f64::from(pps);
     let fps = project.canvas.fps;
-    let frames = desired < 1.0;
-    let step = if frames {
-        ruler_step(desired * fps) / fps
-    } else {
-        ruler_step(desired)
-    };
+    let step = ruler_step(desired, fps);
+    let frames = step < 1.0;
     let first = (x_to_time(painter.clip_rect().left(), origin, pps) / step).floor() as u64;
     let last = (x_to_time(painter.clip_rect().right(), origin, pps) / step).ceil() as u64;
     for tick in first..=last {
@@ -1640,14 +2246,19 @@ fn track_toggle(
     response.clicked()
 }
 
-fn ruler_step(desired: f64) -> f64 {
-    let desired = desired.max(1.0);
-    let power = 10.0_f64.powf(desired.log10().floor());
-    [1.0, 2.0, 5.0, 10.0]
-        .into_iter()
-        .map(|step| step * power)
+/// The smallest step of at least `desired` seconds that lands on whole seconds and minutes: a
+/// number of frames that divides the frame rate, else a step a clock face has.
+fn ruler_step(desired: f64, fps: f64) -> f64 {
+    const SECONDS: [f64; 13] = [
+        1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0,
+    ];
+    let rate = fps.round().max(1.0) as u32;
+    (1..=rate / 2)
+        .filter(|frames| rate.is_multiple_of(*frames))
+        .map(|frames| f64::from(frames) / fps)
+        .chain(SECONDS)
         .find(|step| *step >= desired)
-        .unwrap_or(power * 10.0)
+        .unwrap_or_else(|| (desired / 3600.0).ceil() * 3600.0)
 }
 
 fn ruler_minutes(time: f64) -> String {
@@ -1706,12 +2317,12 @@ mod tests {
         rows.update(&track, false);
         let span = rows.look.unwrap();
         assert_eq!((span.start, span.end, span.count), (0.5, 3.0, 3));
-        assert_eq!(rows.height(), 40.0 + LOOK_LANE);
+        assert_eq!(rows.height(), row_height(&track) + LOOK_LANE);
         assert!(rows.look_items.is_empty());
 
         rows.update(&track, true);
         assert_eq!(rows.look_items, [(1, 0), (2, 1), (3, 0)]);
-        assert_eq!(rows.height(), 120.0 + LOOK_LANE);
+        assert_eq!(rows.height(), 3.0 * row_height(&track) + LOOK_LANE);
 
         let mut track = track;
         track.items.remove(0);
@@ -1733,6 +2344,8 @@ mod tests {
     #[test]
     fn fit_tracks_window_resizes_but_preserves_a_manual_zoom() {
         let ctx = egui::Context::default();
+        ctx.set_theme(egui::Theme::Dark);
+        theme::set_motion(&ctx, true);
         let mut project = Project::new("Resize", VideoKind::Podcast, Canvas::landscape());
         project.main_mut().items.push(Item::new(
             "clip",
@@ -1772,13 +2385,284 @@ mod tests {
         assert!((870.0..960.0).contains(&frame(&mut timeline, 960.0)));
     }
 
+    /// A timeline drawn frame by frame, without the rest of the editor.
+    struct Rig {
+        ctx: egui::Context,
+        project: Project,
+        timeline: Timeline,
+        playhead: f64,
+        selection: HashSet<String>,
+        time: f64,
+    }
+
+    impl Rig {
+        fn new(project: Project) -> Self {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut rig = Self {
+                ctx,
+                project,
+                timeline: Timeline::default(),
+                playhead: 0.0,
+                selection: HashSet::new(),
+                time: 0.0,
+            };
+            rig.frame(vec![]);
+            rig
+        }
+
+        /// One frame at 60 Hz.
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<Op> {
+            self.frame_after(1.0 / 60.0, events)
+        }
+
+        fn frame_after(&mut self, dt: f64, events: Vec<egui::Event>) -> Vec<Op> {
+            self.time += dt;
+            let mut ops = Vec::new();
+            let output = self.ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 400.0))),
+                    time: Some(self.time),
+                    predicted_dt: dt as f32,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ops = self.timeline.show(
+                        ui,
+                        &self.project,
+                        &mut self.selection,
+                        &mut self.playhead,
+                        &HashMap::new(),
+                        &Notes::default(),
+                    );
+                },
+            );
+            output.drop_without_applying_deltas();
+            ops
+        }
+
+        /// The x of `at`, from the left of the visible tracks.
+        fn x(&self, at: f64) -> f32 {
+            self.timeline.x_at(at).unwrap() - self.timeline.tracks().unwrap().left()
+        }
+
+        fn width(&self) -> f32 {
+            self.timeline.tracks().unwrap().width()
+        }
+
+        /// Frames at 60 Hz until nothing moves.
+        fn settle(&mut self) {
+            for _ in 0..120 {
+                self.frame(vec![]);
+                if self.timeline.panning.is_some() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            assert!(self.timeline.zooming.is_none() && self.timeline.panning.is_none());
+        }
+    }
+
+    /// Two minutes in four main clips.
+    fn long_project() -> Project {
+        let mut project = Project::new("Long", VideoKind::Podcast, Canvas::landscape());
+        for n in 0..4 {
+            project.main_mut().items.push(Item::new(
+                format!("clip-{n}"),
+                f64::from(n) * 30.0,
+                30.0,
+                ItemBody::Clip(Clip::new("asset-1", f64::from(n) * 30.0)),
+            ));
+        }
+        project
+    }
+
+    #[test]
+    fn pinch_and_both_kinds_of_wheel_zoom_around_the_pointer() {
+        use egui::{Event, Modifiers, MouseWheelUnit, TouchPhase};
+        let wheel = |unit, y| Event::MouseWheel {
+            unit,
+            delta: Vec2::new(0.0, y),
+            phase: TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::COMMAND,
+        };
+        // One notch of a mouse that counts lines, the same distance in points, and a pinch.
+        for (event, want) in [
+            (wheel(MouseWheelUnit::Line, 1.0), 1.2214),
+            (wheel(MouseWheelUnit::Point, 40.0), 1.2214),
+            (Event::Zoom(1.5), 1.5),
+        ] {
+            let mut rig = Rig::new(long_project());
+            let pointer = Pos2::new(700.0, 200.0);
+            rig.frame(vec![Event::PointerMoved(pointer)]);
+            let g = rig.timeline.geometry.unwrap();
+            let at = x_to_time(pointer.x, g.origin, g.pps);
+            rig.frame(vec![event]);
+            for _ in 0..30 {
+                rig.frame(vec![]);
+            }
+            let zoomed = rig.timeline.geometry.unwrap().pps / g.pps;
+            assert!((zoomed - want).abs() < 0.01, "{zoomed} is not {want}");
+            let moved = rig.timeline.x_at(at).unwrap() - pointer.x;
+            assert!(
+                moved.abs() < 1.0,
+                "the time under the pointer moved {moved}"
+            );
+        }
+    }
+
+    #[test]
+    fn zoom_keys_ease_around_the_playhead_the_same_at_every_frame_rate() {
+        // The zoom and the playhead's place 0.1 s after the second of two presses.
+        let run = |hz: f64| {
+            let mut rig = Rig::new(long_project());
+            rig.playhead = 40.0;
+            rig.frame(vec![]);
+            let (x, zoom) = (rig.x(40.0), rig.timeline.zoom);
+            rig.timeline.zoom_in();
+            rig.timeline.zoom_in();
+            for _ in 0..(hz * 0.1).round() as usize {
+                rig.frame_after(1.0 / hz, vec![]);
+                assert!((rig.x(40.0) - x).abs() < 0.5, "the playhead moved");
+            }
+            let part = rig.timeline.zoom / zoom;
+            assert!(part > 1.5 && part < 2.8, "{part}");
+            rig.settle();
+            let whole = rig.timeline.zoom / zoom;
+            assert!((whole - ZOOM_STEP * ZOOM_STEP).abs() < 1e-3, "{whole}");
+            assert!((rig.x(40.0) - x).abs() < 0.5);
+            // Fit eases back and then follows the window again.
+            rig.timeline.fit_zoom();
+            rig.frame(vec![]);
+            assert!(!rig.timeline.fitted);
+            rig.settle();
+            assert!(rig.timeline.fitted && (rig.timeline.zoom - zoom).abs() < 1e-6);
+            part
+        };
+        let (slow, middle, fast) = (run(30.0), run(60.0), run(120.0));
+        assert!((slow - fast).abs() < 1e-3, "{slow} {middle} {fast}");
+        assert!((middle - fast).abs() < 1e-3, "{slow} {middle} {fast}");
+    }
+
+    #[test]
+    fn a_zoom_with_the_playhead_out_of_view_holds_the_middle() {
+        let mut rig = Rig::new(long_project());
+        theme::set_motion(&rig.ctx, true);
+        rig.timeline.zoom_in();
+        rig.timeline.zoom_in();
+        rig.frame(vec![]);
+        rig.timeline.scroll_x = 1500.0;
+        rig.frame(vec![]);
+        assert!(rig.x(0.0) < 0.0);
+        let g = rig.timeline.geometry.unwrap();
+        let middle = x_to_time(g.tracks.center().x, g.origin, g.pps);
+        rig.timeline.zoom_out();
+        rig.frame(vec![]);
+        assert!((rig.x(middle) - rig.width() * 0.5).abs() < 1.0);
+        assert!(rig.timeline.zooming.is_none(), "with less motion it jumps");
+    }
+
+    #[test]
+    fn the_view_follows_seeks_and_playback_until_someone_scrolls_away() {
+        let mut rig = Rig::new(long_project());
+        for _ in 0..3 {
+            rig.timeline.zoom_in();
+        }
+        rig.settle();
+        // A seek out of the view pans; one inside it does not.
+        rig.timeline.reveal(90.0);
+        rig.settle();
+        assert!((rig.x(90.0) - rig.width() * REVEAL_AT).abs() < 1.0);
+        let scroll = rig.timeline.scroll_x;
+        rig.timeline.reveal(91.0);
+        rig.settle();
+        assert_eq!(rig.timeline.scroll_x, scroll);
+        // The end shows at the right, with no empty timeline behind it.
+        rig.timeline.reveal(120.0);
+        rig.settle();
+        assert!((rig.width() - rig.x(120.0) - FIT_PADDING).abs() < 1.0);
+        // Playback turns the page as the playhead leaves the view.
+        rig.timeline.reveal(30.0);
+        rig.settle();
+        let g = rig.timeline.geometry.unwrap();
+        let edge = x_to_time(g.tracks.right(), g.origin, g.pps);
+        rig.timeline.follow(edge - 0.01, edge + 0.01);
+        rig.frame(vec![]);
+        assert!((rig.x(edge) - rig.width() * REVEAL_AT).abs() < 2.0);
+        // Scrolled away from, it leaves the view alone.
+        rig.timeline.scroll_x = 0.0;
+        rig.frame(vec![]);
+        rig.timeline.follow(edge, edge + 0.02);
+        assert_eq!(rig.timeline.scroll_x, 0.0);
+    }
+
+    #[test]
+    fn a_drag_at_the_edge_scrolls_as_far_at_every_frame_rate() {
+        assert_eq!(edge_speed(500.0, egui::Rangef::new(100.0, 900.0)), 0.0);
+        assert_eq!(
+            edge_speed(884.0, egui::Rangef::new(100.0, 900.0)),
+            EDGE_SPEED * 0.5
+        );
+        assert_eq!(
+            edge_speed(990.0, egui::Rangef::new(100.0, 900.0)),
+            EDGE_SPEED
+        );
+        assert_eq!(
+            edge_speed(20.0, egui::Rangef::new(100.0, 900.0)),
+            -EDGE_SPEED
+        );
+        let run = |hz: f64| {
+            let mut rig = Rig::new(long_project());
+            rig.timeline.zoom_in();
+            rig.timeline.zoom_in();
+            rig.settle();
+            let tracks = rig.timeline.tracks().unwrap();
+            let ruler = Pos2::new(tracks.right() + 5.0, tracks.top() - 8.0);
+            let press = |pos| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let start = Pos2::new(tracks.center().x, ruler.y);
+            rig.frame(vec![egui::Event::PointerMoved(start), press(start)]);
+            let before = rig.timeline.scroll_x;
+            rig.frame_after(1.0 / hz, vec![egui::Event::PointerMoved(ruler)]);
+            for _ in 1..(hz * 0.5) as usize {
+                rig.frame_after(1.0 / hz, vec![]);
+            }
+            assert!(rig.timeline.scrubbing());
+            // The playhead stays under the pointer.
+            assert!((rig.timeline.x_at(rig.playhead).unwrap() - ruler.x).abs() < 1.0);
+            rig.timeline.scroll_x - before
+        };
+        let (slow, fast) = (run(30.0), run(120.0));
+        assert!((slow - EDGE_SPEED * 0.5).abs() < 30.0, "{slow}");
+        assert!((slow - fast).abs() < 30.0, "{slow} {fast}");
+    }
+
     #[test]
     fn ruler_stays_on_whole_seconds_until_it_can_use_frames() {
         assert_eq!(ruler_minutes(126.0), "2:06");
         assert_eq!(fine_clock(61.5), "1:01.50");
         assert_eq!(fine_clock(10.0 / 30.0), "0:00.33");
-        assert_eq!(ruler_step(2.2), 5.0);
-        assert_eq!(ruler_step(0.4), 1.0);
+        for (desired, step) in [
+            (0.6, 1.0),
+            (2.2, 5.0),
+            (12.0, 15.0),
+            (61.0, 120.0),
+            (4e3, 7200.0),
+        ] {
+            assert_eq!(ruler_step(desired, 30.0), step);
+        }
+        // Below a second the marks still meet every whole second.
+        for fps in [24.0, 25.0, 30.0, 60.0] {
+            for desired in [0.01, 0.1, 0.3] {
+                let marks = 1.0 / ruler_step(desired, fps);
+                assert!((marks - marks.round()).abs() < 1e-9, "{desired} at {fps}");
+            }
+        }
     }
 
     #[test]
@@ -1797,20 +2681,19 @@ mod tests {
 
     #[test]
     fn snapping_uses_nearest_edge_within_ten_pixels_at_every_zoom() {
-        assert_eq!(snap_time(4.12, [4.0, 4.15].into_iter(), 50.0), 4.15);
-        assert_eq!(snap_time(4.0, [4.2].into_iter(), 50.0), 4.2);
-        assert_eq!(snap_time(4.0, [4.21].into_iter(), 50.0), 4.0);
-        assert_eq!(snap_time(4.12, [4.0].into_iter(), 5000.0), 4.12);
-        assert_eq!(snap_time(4.12, [4.0].into_iter(), 5.0), 4.0);
-        assert_eq!(snap_time(0.05, [-0.05].into_iter(), 50.0), 0.05);
-        assert_eq!(snap_time(3.0, [].into_iter(), 50.0), 3.0);
+        assert_eq!(snap_time(4.12, [4.0, 4.15].into_iter(), 50.0), Some(4.15));
+        assert_eq!(snap_time(4.0, [4.2].into_iter(), 50.0), Some(4.2));
+        assert_eq!(snap_time(4.0, [4.21].into_iter(), 50.0), None);
+        assert_eq!(snap_time(4.12, [4.0].into_iter(), 5000.0), None);
+        assert_eq!(snap_time(4.12, [4.0].into_iter(), 5.0), Some(4.0));
+        assert_eq!(snap_time(0.05, [-0.05].into_iter(), 50.0), None);
+        assert_eq!(snap_time(3.0, [].into_iter(), 50.0), None);
     }
 
     #[test]
     fn a_dropped_file_lands_on_the_row_and_time_under_the_pointer() {
         let mut project = Project::new("drop", VideoKind::default(), Canvas::vertical());
-        // The main track draws first wherever it sits in the list; with a clip its row is 56 px,
-        // an empty row 24 px.
+        // The main track draws first wherever it sits in the list. An empty row is 24 px.
         project.tracks.swap(0, 1);
         project.tracks[1].items.push(Item::new(
             "clip-1",
@@ -1830,14 +2713,15 @@ mod tests {
         let (top, origin, pps) = (100.0, 300.0, 50.0);
         let under = |x, y| track_at(&project, &rows, top, origin, pps, Pos2::new(x, y));
         let first = top + RULER;
+        let main = row_height(&project.tracks[1]);
         assert_eq!(under(400.0, first + 1.0), Some((1, 2.0)));
-        assert_eq!(under(400.0, first + 55.0), Some((1, 2.0)));
-        assert_eq!(under(425.0, first + 57.0), Some((0, 2.5)));
-        assert_eq!(under(400.0, first + 56.0 + 24.0 + 1.0), Some((2, 2.0)));
+        assert_eq!(under(400.0, first + main - 1.0), Some((1, 2.0)));
+        assert_eq!(under(425.0, first + main + 1.0), Some((0, 2.5)));
+        assert_eq!(under(400.0, first + main + 24.0 + 1.0), Some((2, 2.0)));
         // Left of time zero is time zero; the ruler and the space under the rows take nothing.
         assert_eq!(under(250.0, first + 1.0), Some((1, 0.0)));
         assert_eq!(under(400.0, top + 10.0), None);
-        assert_eq!(under(400.0, first + 56.0 + 5.0 * 24.0 + 1.0), None);
+        assert_eq!(under(400.0, first + main + 5.0 * 24.0 + 1.0), None);
     }
 
     #[test]
@@ -2209,6 +3093,417 @@ mod tests {
             "Shift+Z"
         );
         assert!(!shortcut_name(egui::Modifiers::COMMAND, egui::Key::S, false).contains("Cmd"));
+    }
+
+    /// Two main clips with a title over both and two captions over the first.
+    fn cut_project() -> Project {
+        let mut project = Project::new("Cut", VideoKind::default(), Canvas::vertical());
+        project.assets.push(veecut_engine::project::Asset {
+            id: "asset-1".into(),
+            path: "a.mp4".into(),
+            kind: veecut_engine::project::AssetKind::Video,
+            role: veecut_engine::project::AssetRole::Source,
+            duration: 20.0,
+            width: 1080,
+            height: 1920,
+            fps: 30.0,
+            has_audio: true,
+        });
+        for (id, start) in [("clip-1", 0.0), ("clip-2", 4.0)] {
+            project.main_mut().items.push(Item::new(
+                id,
+                start,
+                4.0,
+                ItemBody::Clip(Clip::new("asset-1", start)),
+            ));
+        }
+        let track = |project: &Project, kind| {
+            let mut tracks = project.tracks.iter();
+            tracks.position(|track| track.kind == kind).unwrap()
+        };
+        let text = track(&project, TrackKind::Text);
+        let title = Text {
+            text: "Title".into(),
+            preset: TextPreset::Card,
+            style: TextStyle::default(),
+            position: None,
+            anim_in: Anim::None,
+            anim_out: Anim::None,
+        };
+        let title = Item::new("title", 1.0, 6.0, ItemBody::Text(title));
+        project.tracks[text].items.push(title);
+        let captions = track(&project, TrackKind::Captions);
+        for (id, start) in [("cap-1", 0.5), ("cap-2", 2.0)] {
+            let word = |text: &str, start| Word {
+                text: text.into(),
+                start,
+                end: start + 0.6,
+                emphasis: false,
+            };
+            project.tracks[captions].items.push(Item::new(
+                id,
+                start,
+                1.4,
+                ItemBody::Caption(Caption {
+                    words: vec![word("one", 0.0), word("two", 0.7)],
+                }),
+            ));
+        }
+        project
+    }
+
+    /// Item ids by track, and the project after `ops`.
+    fn cut_result(project: &Project, ops: &[Op]) -> (Vec<Vec<String>>, Project) {
+        let mut edited = project.clone();
+        veecut_engine::ops::apply_all(&mut edited, ops).unwrap();
+        let ids = edited
+            .tracks
+            .iter()
+            .filter(|track| !track.items.is_empty())
+            .map(|track| track.items.iter().map(|item| item.id.clone()).collect())
+            .collect();
+        (ids, edited)
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    impl Rig {
+        /// Presses `id` at `at` seconds and drags it by `by` points, without letting go.
+        fn drag(&mut self, id: &str, at: f64, by: f32) -> Pos2 {
+            let (track, _) = self.project.find(id).unwrap();
+            let row = self.timeline.row_span(&self.project, track).unwrap();
+            let from = Pos2::new(self.timeline.x_at(at).unwrap(), row.center());
+            let to = from + Vec2::new(by, 0.0);
+            self.frame(vec![egui::Event::PointerMoved(from), button(from, true)]);
+            assert!(self.frame(vec![egui::Event::PointerMoved(to)]).is_empty());
+            to
+        }
+    }
+
+    impl Rig {
+        /// Applies `ops` the way `Studio::apply` does, or as an edit from outside.
+        fn edit(&mut self, ops: &[Op], by_agent: bool) {
+            let old = self.project.clone();
+            veecut_engine::ops::apply_all(&mut self.project, ops).unwrap();
+            self.timeline.landed(&old, &self.project, by_agent);
+        }
+
+        fn placed(&self, id: &str) -> (f64, f64) {
+            let landing = self.timeline.landing.as_ref().unwrap();
+            landing.place(self.project.item(id).unwrap(), 0.0)
+        }
+    }
+
+    #[test]
+    fn an_agents_changes_stay_marked_until_an_edit_made_here() {
+        let mut rig = Rig::new(cut_project());
+        let cut = Op::CutRange { from: 4.5, to: 5.5 };
+        rig.edit(&[cut], true);
+        assert!(rig.timeline.landing.is_some());
+        let seam = Seam {
+            at: 4.5,
+            removed: 1.0,
+        };
+        assert_eq!(rig.timeline.seams, [seam]);
+        // The next edit of the same run moves the first seam along with the footage.
+        let text = Op::Set {
+            path: format!(
+                "/tracks/{}/items/0/text",
+                rig.project.find("title").unwrap().0
+            ),
+            value: "New".into(),
+        };
+        rig.edit(&[Op::CutRange { from: 0.0, to: 0.5 }, text], true);
+        let at: Vec<_> = rig.timeline.seams.iter().map(|seam| seam.at).collect();
+        assert_eq!(at, [0.0, 4.0]);
+        assert_eq!(rig.timeline.marks, ["title".to_string()].into());
+        assert_eq!(rig.timeline.first_change(&rig.project), Some(0.0));
+        rig.frame(vec![]);
+        std::thread::sleep(std::time::Duration::from_secs_f32(theme::LARGE + 0.02));
+        rig.frame(vec![]);
+        assert!(rig.timeline.landing.is_none(), "it ends");
+        assert_eq!(rig.timeline.marks.len(), 1, "the marks do not");
+        let trim = Op::Trim {
+            item: rig.project.main().items[0].id.clone(),
+            start: None,
+            end: Some(2.0),
+        };
+        rig.edit(&[trim], false);
+        assert!(rig.timeline.marks.is_empty() && rig.timeline.seams.is_empty());
+    }
+
+    #[test]
+    fn with_reduced_motion_an_edit_is_drawn_where_it_ends_at_once() {
+        let mut rig = Rig::new(cut_project());
+        theme::set_motion(&rig.ctx, true);
+        rig.edit(
+            &[Op::Delete {
+                item: "clip-1".into(),
+            }],
+            true,
+        );
+        rig.frame(vec![]);
+        assert!(rig.timeline.landing.is_none());
+        let g = rig.timeline.geometry.unwrap();
+        // Fitted to the new length, not to one on its way there.
+        assert_eq!(g.duration, 4.0);
+        assert!((rig.width() - rig.x(4.0) - FIT_PADDING).abs() < 0.1);
+        assert_eq!(rig.timeline.seams.len(), 1, "and still says what was cut");
+    }
+
+    #[test]
+    fn a_dragged_item_lands_from_where_it_was_let_go() {
+        let mut rig = Rig::new(cut_project());
+        rig.timeline.snapping = false;
+        let pps = f64::from(rig.timeline.geometry.unwrap().pps);
+        // The first clip goes behind the second, from under the pointer.
+        let pos = rig.drag("clip-1", 1.0, (6.0 * pps) as f32);
+        let ops = rig.frame(vec![button(pos, false)]);
+        rig.edit(&ops, false);
+        assert_eq!(rig.project.main().items[0].id, "clip-2");
+        assert!(
+            (rig.placed("clip-1").0 - 6.0).abs() < 0.01,
+            "{:?}",
+            rig.placed("clip-1")
+        );
+        assert_eq!(rig.placed("clip-2").0, 4.0);
+        // A trimmed start: the clip closes up from the edge that was dragged.
+        let mut rig = Rig::new(cut_project());
+        rig.timeline.snapping = false;
+        let pos = rig.drag("clip-2", 4.01, pps as f32);
+        let ops = rig.frame(vec![button(pos, false)]);
+        rig.edit(&ops, false);
+        let (start, duration) = rig.placed("clip-2");
+        assert!(
+            (start - 5.0).abs() < 0.01 && (duration - 3.0).abs() < 0.01,
+            "{start}"
+        );
+        assert_eq!(rig.project.item("clip-2").unwrap().start, 4.0);
+    }
+
+    #[test]
+    fn pressing_a_selected_item_keeps_the_group_until_it_is_let_go() {
+        let mut rig = Rig::new(cut_project());
+        let group: HashSet<_> = ["clip-1", "title"].map(String::from).into();
+        rig.selection = group.clone();
+        // A drag cancelled half way leaves the group; one let go keeps the item it moved.
+        let pos = rig.drag("title", 3.0, 30.0);
+        assert_eq!(rig.selection, group);
+        rig.timeline.cancel_drag();
+        rig.frame(vec![button(pos, false)]);
+        assert_eq!(rig.selection, group);
+        let pos = rig.drag("title", 3.0, 30.0);
+        rig.frame(vec![button(pos, false)]);
+        assert_eq!(rig.selection, ["title".to_string()].into());
+        // A plain click on one of them selects that one; Shift takes it out of the group.
+        rig.selection = group.clone();
+        let pos = rig.drag("title", 3.0, 0.0);
+        rig.frame(vec![button(pos, false)]);
+        assert_eq!(rig.selection, ["title".to_string()].into());
+        rig.selection = group;
+        let shift = egui::Modifiers::SHIFT;
+        rig.frame(vec![egui::Event::ModifiersChanged(shift)]);
+        let pos = rig.drag("title", 3.0, 0.0);
+        rig.frame(vec![button(pos, false)]);
+        assert_eq!(rig.selection, ["clip-1".to_string()].into());
+    }
+
+    #[test]
+    fn a_dragged_selection_moves_together_and_leaves_main_clips_in_place() {
+        let mut rig = Rig::new(cut_project());
+        let group: HashSet<_> = ["clip-2", "title", "cap-1", "cap-2"]
+            .map(String::from)
+            .into();
+        rig.selection = group.clone();
+        let starts = |rig: &Rig| {
+            ["clip-2", "title", "cap-1", "cap-2"]
+                .map(|id| (rig.project.item(id).unwrap().start * 100.0).round() / 100.0)
+        };
+        assert_eq!(starts(&rig), [4.0, 1.0, 0.5, 2.0]);
+        rig.timeline.snapping = false;
+        let pps = rig.timeline.geometry.unwrap().pps;
+        let pos = rig.drag("title", 3.0, pps);
+        let ops = rig.frame(vec![button(pos, false)]);
+        assert_eq!((ops.len(), &rig.selection), (3, &group));
+        rig.edit(&ops, false);
+        assert_eq!(starts(&rig), [4.0, 2.0, 1.5, 3.0]);
+        // Each lands from where it was let go, so nothing jumps back first.
+        assert!((rig.placed("cap-1").0 - 1.5).abs() < 0.01);
+        // The earliest one stops at the start of the edit and keeps its distance to the others.
+        let pos = rig.drag("title", 3.0, -9.0 * pps);
+        let ops = rig.frame(vec![button(pos, false)]);
+        rig.edit(&ops, false);
+        assert_eq!(starts(&rig), [4.0, 0.5, 0.0, 1.5]);
+        // With snapping on, the group does not stick to its own edges: this puts the end of the
+        // first caption near the old start of the second.
+        rig.timeline.snapping = true;
+        rig.playhead = 7.0;
+        rig.drag("cap-1", 0.7, 0.1 * pps + 6.0);
+        assert!(rig.timeline.gesture.as_ref().unwrap().snapped.is_none());
+    }
+
+    #[test]
+    fn escape_ends_a_drag_without_an_edit() {
+        let mut rig = Rig::new(cut_project());
+        rig.timeline.snapping = false;
+        let pps = f64::from(rig.timeline.geometry.unwrap().pps);
+        // An edge, and the whole item.
+        for (id, at) in [("clip-1", 3.99), ("title", 3.0)] {
+            let pos = rig.drag(id, at, -40.0);
+            assert_eq!(rig.timeline.trim.is_some(), id == "clip-1");
+            assert!(rig.timeline.cancel_drag(), "{id}");
+            assert!(rig.frame(vec![]).is_empty() && rig.timeline.trim.is_none());
+            assert!(rig.frame(vec![button(pos, false)]).is_empty(), "{id}");
+            assert!(!rig.timeline.cancel_drag(), "nothing left to cancel");
+            // Without Escape the same drag edits.
+            let pos = rig.drag(id, at, -40.0);
+            let ops = rig.frame(vec![button(pos, false)]);
+            let moved = 40.0 / pps;
+            match ops.as_slice() {
+                [Op::Trim { end: Some(end), .. }] => assert!((4.0 - moved - end).abs() < 1e-3),
+                [
+                    Op::Move {
+                        start: Some(start), ..
+                    },
+                ] => {
+                    assert!((1.0 - moved - start).abs() < 1e-3);
+                }
+                other => panic!("{id}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_says_what_it_does_and_draws_what_it_snapped_to() {
+        assert_eq!(trim_label(2.84, 3.36), "0:02.84 (-0.52 s)");
+        assert_eq!(trim_label(1.0 / 3.0 + 1.0, 1.0), "0:01.33 (+0.33 s)");
+        let mut project = cut_project();
+        let captions = project.find("cap-1").unwrap().0;
+        project.tracks[captions].items.clear();
+        let title = project.item("title").unwrap();
+        let any = |_: &Item| true;
+        let bounds = |mode, delta| edit_bounds(&project, title, mode, delta, 5.5, 50.0, Some(&any));
+        // Ten points are 0.2 s here. The end of the title reaches 8 s, the end of the edit.
+        assert_eq!(bounds(EditMode::Move, 0.9), (2.0, 8.0, Some(8.0)));
+        assert_eq!(bounds(EditMode::Move, -0.9), (0.0, 6.0, Some(0.0)));
+        assert_eq!(bounds(EditMode::Right, -1.6), (1.0, 5.5, Some(5.5)));
+        let (start, _, target) = bounds(EditMode::Left, 1.35);
+        assert!((start - 2.35).abs() < 1e-9 && target.is_none());
+        // Stopping at the first frame of the recording is a limit, not a snap.
+        let clip = project.item("clip-1").unwrap();
+        let (start, _, target) =
+            edit_bounds(&project, clip, EditMode::Left, -1.0, 0.0, 50.0, Some(&any));
+        assert_eq!((start, target), (0.0, None));
+        // The line appears with the snap, and stays put while the edge does.
+        let mut rig = Rig::new(project);
+        let pps = rig.timeline.geometry.unwrap().pps;
+        let pos = rig.drag("title", 3.0, pps * 0.97);
+        let held = rig.timeline.gesture.as_ref().unwrap().snapped.unwrap();
+        assert_eq!(held.0, 8.0);
+        rig.frame(vec![egui::Event::PointerMoved(pos + Vec2::new(1.0, 0.0))]);
+        let gesture = rig.timeline.gesture.as_ref().unwrap();
+        assert_eq!(gesture.snapped.unwrap().1, held.1);
+    }
+
+    #[test]
+    fn cutting_under_a_title_and_a_caption_leaves_them_whole() {
+        let project = cut_project();
+        let none = HashSet::new();
+        // S at 1.3 s lies inside clip-1, the title and cap-1. Only the clip is cut.
+        let split = cut_ops(&project, &none, 1.3, Cut::Split);
+        let (ids, _) = cut_result(&project, &split);
+        assert_eq!(ids[0].len(), 3);
+        assert_eq!(ids[1], ["title"]);
+        assert_eq!(ids[2], ["cap-1", "cap-2"]);
+        // Q takes the time before the playhead off the clip and every track, W the time after it.
+        // What a cut crosses goes on under a new id, in one piece.
+        let (ids, before) = cut_result(&project, &cut_ops(&project, &none, 1.3, Cut::Before));
+        assert_eq!(ids[0], ["clip-1", "clip-2"]);
+        assert_eq!((ids[1].len(), ids[2].len()), (1, 2));
+        assert!((before.duration() - 6.7).abs() < 1e-6);
+        assert_eq!(before.item("clip-1").unwrap().clip().unwrap().src_in, 1.3);
+        let (_, after) = cut_result(&project, &cut_ops(&project, &none, 1.3, Cut::After));
+        assert!((after.duration() - 5.3).abs() < 1e-6);
+        assert!(
+            after.item("cap-2").is_none(),
+            "its words were cut with the clip"
+        );
+    }
+
+    #[test]
+    fn cutting_keys_take_the_selected_items_under_the_playhead_or_else_the_main_clip() {
+        let project = cut_project();
+        let ops = |ids: &[&str], at, cut| {
+            let selection = ids.iter().map(|id| id.to_string()).collect();
+            cut_ops(&project, &selection, at, cut)
+        };
+        let trim = |item: &str, start, end| Op::Trim {
+            item: item.into(),
+            start,
+            end,
+        };
+        assert_eq!(
+            ops(&["title"], 2.5, Cut::Before),
+            [trim("title", Some(2.5), None)]
+        );
+        assert_eq!(
+            ops(&["title"], 2.5, Cut::After),
+            [trim("title", None, Some(2.5))]
+        );
+        // With the main clip among them, its trim already moves the rest.
+        assert_eq!(
+            ops(&["title", "clip-1"], 2.5, Cut::After),
+            [trim("clip-1", None, Some(2.5))]
+        );
+        // Selected but elsewhere: the clip under the playhead.
+        assert_eq!(
+            ops(&["cap-1"], 5.0, Cut::After),
+            [trim("clip-2", None, Some(5.0))]
+        );
+        // A caption with no word left on the kept side goes instead of failing the edit.
+        let gone = Op::Delete {
+            item: "cap-2".into(),
+        };
+        assert_eq!(
+            ops(&["cap-2"], 2.2, Cut::After),
+            std::slice::from_ref(&gone)
+        );
+        assert_eq!(ops(&["cap-2"], 3.3, Cut::Before), [gone]);
+        for cut in [Cut::Before, Cut::After] {
+            for at in [2.2, 2.6, 3.3] {
+                cut_result(&project, &ops(&["cap-2"], at, cut));
+            }
+        }
+        // On a cut or past the end there is nothing to cut.
+        assert!(ops(&[], 4.0, Cut::Split).is_empty());
+        assert!(ops(&[], 9.0, Cut::Before).is_empty());
+    }
+
+    #[test]
+    fn deleting_a_clip_with_its_caption_takes_the_main_track_last() {
+        let project = cut_project();
+        let selection = ["clip-1", "cap-1", "cap-2"].map(String::from).into();
+        let ops = delete_ops(&project, &selection);
+        assert_eq!(
+            ops.last(),
+            Some(&Op::Delete {
+                item: "clip-1".into()
+            })
+        );
+        let (ids, edited) = cut_result(&project, &ops);
+        assert_eq!((&ids[0][..], ids.len()), (&["clip-2".to_string()][..], 2));
+        assert_eq!(edited.duration(), 4.0);
+        // The project lists the main track first, which is what failed.
+        let mut wrong = ops.clone();
+        wrong.rotate_right(1);
+        assert!(veecut_engine::ops::apply_all(&mut project.clone(), &wrong).is_err());
     }
 
     #[test]

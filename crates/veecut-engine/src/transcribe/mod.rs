@@ -1,16 +1,25 @@
 //! Word-level transcription: Groq's free Whisper API or local whisper.cpp.
 
 mod groq;
+#[cfg(feature = "whisper")]
+mod isolated;
 mod local;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::generate::Stop;
 use crate::media;
 use crate::transcript::Transcript;
+
+#[cfg(feature = "whisper")]
+pub use isolated::serve_speech_model;
+/// Without whisper.cpp there is no speech model to run.
+#[cfg(not(feature = "whisper"))]
+pub fn serve_speech_model() {}
 
 /// Who turns speech into words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -21,6 +30,18 @@ pub enum Provider {
     /// whisper.cpp on this computer; the model downloads to `~/.veecut/models` on first use.
     Local,
 }
+
+/// The error when a recording has sound but nobody speaks in it.
+#[derive(Debug)]
+pub struct NoSpeech(PathBuf);
+
+impl std::fmt::Display for NoSpeech {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no speech was found in {}", self.0.display())
+    }
+}
+
+impl std::error::Error for NoSpeech {}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TranscribeOptions {
@@ -41,11 +62,13 @@ pub struct TranscribeOptions {
 
 /// Transcribes the speech in `media` with word times in source seconds.
 /// Auto provider: Groq when GROQ_API_KEY is set, else local whisper.cpp (model downloaded to ~/.veecut/models on first use).
+/// `cancel` ends that download, and is checked once more before the local model starts.
 pub fn transcribe(
     media: &Path,
     asset_id: &str,
     opts: &TranscribeOptions,
     progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
 ) -> Result<Transcript> {
     let info = media::probe(media)?;
     if !info.has_audio {
@@ -76,12 +99,13 @@ pub fn transcribe(
             language,
             cpu_only,
             progress,
+            cancel,
         )?,
     };
     transcript.asset = asset_id.to_string();
     transcript.duration = transcript.duration.max(info.duration);
     if transcript.words.is_empty() {
-        bail!("no speech was found in {}", media.display());
+        return Err(NoSpeech(media.to_owned()).into());
     }
     Ok(transcript)
 }
@@ -107,12 +131,22 @@ fn execution_mode(opts: &TranscribeOptions, force_local_cpu: bool) -> (Provider,
     }
 }
 
+/// Groq only for a key the person gave VeeCut. A `GROQ_API_KEY` that is just in the environment
+/// belongs to some other program, and Groq gets the recording's sound.
 fn auto_provider() -> Provider {
-    if groq::api_key().is_some() {
+    if crate::config::given_key(groq::KEY).is_some() {
         Provider::Groq
     } else {
         Provider::Local
     }
+}
+
+/// The name of the key that lets VeeCut transcribe with Groq, for [`crate::config::save_key`].
+pub const GROQ_KEY: &str = groq::KEY;
+
+/// Whether Groq accepts `key`; an error when Groq cannot be reached. Sends no audio.
+pub fn check_groq_key(key: &str) -> Result<bool> {
+    groq::check_key(key.trim())
 }
 
 /// One line per provider: ready, or what is missing.
@@ -121,6 +155,7 @@ pub fn status() -> Vec<String> {
     let mark = |p: Provider| if p == auto { " (used by default)" } else { "" };
     let ffmpeg = media::ffmpeg().err().map(|e| format!(" but {e}"));
     let groq = match groq::api_key() {
+        Some(_) if auto == Provider::Local => "groq: not used (GROQ_API_KEY is in your environment; put it in the workspace .env if VeeCut may send recordings' sound to Groq)".to_string(),
         Some(_) => format!("groq: ready (GROQ_API_KEY is set; uploads audio to Groq){}", ffmpeg.as_deref().unwrap_or("")),
         None => "groq: GROQ_API_KEY is not set; get a free key at https://console.groq.com/keys and put GROQ_API_KEY=... in the workspace .env".to_string(),
     };

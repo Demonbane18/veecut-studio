@@ -73,11 +73,13 @@ impl<T: Send + 'static> Job<T> {
             let result = work(
                 &mut |line: &str| {
                     let _ = lines.send(Message::Line(line.to_owned()));
+                    crate::wake();
                 },
                 &flag,
             )
             .map_err(|error| format!("{error:#}"));
             let _ = tx.send(Message::Done(result));
+            crate::wake();
         });
         Job {
             rx,
@@ -111,8 +113,30 @@ impl<T: Send + 'static> Job<T> {
         self.cancel.stop();
     }
 
-    fn cancelling(&self) -> bool {
+    pub(super) fn cancelling(&self) -> bool {
         self.cancel.is_stopped()
+    }
+
+    /// How far the work is, from its own words, with Cancel.
+    pub(super) fn show(&self, ui: &mut egui::Ui, doing: &str) {
+        let cancelling = self.cancelling();
+        ui.label(format!(
+            "{}, {} so far",
+            if cancelling { "Cancelling" } else { doing },
+            short_duration(self.started.elapsed().as_secs_f64())
+        ));
+        let latest = self.lines.back().map_or("Starting", String::as_str);
+        ui.add(
+            egui::ProgressBar::new(self.fraction)
+                .show_percentage()
+                .text(latest),
+        );
+        if ui
+            .add_enabled(!cancelling, egui::Button::new("Cancel"))
+            .clicked()
+        {
+            self.cancel();
+        }
     }
 
     /// Collects new progress lines and, once the work has ended, its result.
@@ -141,7 +165,7 @@ impl<T: Send + 'static> Job<T> {
     }
 
     /// [`Job::poll`], then hands over the result once there is one. Drop the job after.
-    fn finished(&mut self) -> Option<Result<T, String>> {
+    pub(super) fn finished(&mut self) -> Option<Result<T, String>> {
         self.poll();
         self.result.take()
     }
@@ -167,9 +191,9 @@ pub(super) struct Readiness {
     /// Missing programs, each as the engine's fix.
     tools: Vec<String>,
     /// Why speech to text cannot run, when it cannot.
-    speech: Option<String>,
+    pub(super) speech: Option<String>,
     /// Said before starting when the first transcription downloads a speech model.
-    download: Option<String>,
+    pub(super) download: Option<String>,
 }
 
 /// How `transcribe::status()` marks the provider used when config.toml names none.
@@ -225,7 +249,7 @@ impl Readiness {
                     .and_then(|(_, rest)| rest.split_once(')'))
                     .map_or(String::new(), |(size, _)| format!(" (about {size})"));
                 ready.download = Some(format!(
-                    "The first auto-edit downloads a speech model{size}, so it takes longer."
+                    "The first time, VeeCut downloads a speech model{size}, so it takes longer."
                 ));
             }
         }
@@ -499,9 +523,7 @@ impl Studio {
                                 ui.separator();
                                 ui.horizontal_wrapped(|ui| {
                                     self.open_other_project(ui);
-                                    if ui.button("Manage skills").clicked() {
-                                        self.services.open_manage_skills();
-                                    }
+                                    self.windows_ui(ui);
                                 });
                             });
                         });
@@ -511,9 +533,7 @@ impl Studio {
                                 egui::RichText::new("Your editing workspace")
                                     .text_style(theme::title()),
                             );
-                            if ui.button("Manage skills").clicked() {
-                                self.services.open_manage_skills();
-                            }
+                            self.windows_ui(ui);
                         });
                         ui.separator();
                         let gap = ui.spacing().item_spacing.x;
@@ -543,6 +563,15 @@ impl Studio {
                     }
                 });
             });
+    }
+
+    fn windows_ui(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Manage skills").clicked() {
+            self.services.open_manage_skills();
+        }
+        if ui.button("Connections").clicked() {
+            self.services.open_connections(None);
+        }
     }
 
     fn open_other_project(&mut self, ui: &mut egui::Ui) {
@@ -824,21 +853,26 @@ impl Studio {
         self.start_ui(ui);
     }
 
-    /// One green line when this computer has what the chosen edit needs; otherwise one row per
-    /// missing thing, with the engine's own fix and a Copy button.
+    /// One row per missing thing, with the engine's own fix and a Copy button. Once a file is
+    /// chosen, one green line when this computer has what the edit needs.
     fn readiness_ui(&self, ui: &mut egui::Ui) {
+        let chosen = self.new_source.is_some();
         let Some(result) = &self.readiness.result else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.weak("Checking what this computer has...");
-            });
+            if chosen {
+                ui.horizontal(|ui| {
+                    theme::busy(ui);
+                    ui.weak("Checking what this computer has...");
+                });
+            }
             return;
         };
         // A check that crashed says nothing; the edit reports what is missing when it runs.
         let Ok(ready) = result else { return };
         let mut missing = ready.rows(self.needs_speech()).peekable();
         if missing.peek().is_none() {
-            ui.colored_label(theme::OK, "Ready to edit");
+            if chosen {
+                ui.colored_label(theme::OK, "Ready to edit");
+            }
         } else {
             for row in missing {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -851,12 +885,15 @@ impl Studio {
             }
             ui.weak("Restart VeeCut after you fix this.");
         }
+    }
+
+    /// Said under Auto-edit when it will first download a speech model.
+    fn download_note(&self) -> Option<&str> {
         // A music video listens for lyrics too, but goes on without them.
         let listens = (cuts_on_speech(self.new_kind) || self.new_kind == VideoKind::MusicVideo)
             && !self.chose_sample();
-        if listens && let Some(download) = &ready.download {
-            ui.weak(download);
-        }
+        let ready = self.readiness.result.as_ref()?.as_ref().ok()?;
+        ready.download.as_deref().filter(|_| listens)
     }
 
     /// The one place to add a recording: drop it anywhere on the window, or choose it. Once
@@ -882,7 +919,9 @@ impl Studio {
                 ui.vertical_centered(|ui| match &self.new_source {
                     None => {
                         ui.strong(drop_title(self.new_kind));
-                        choose = ui.button(choose_label(self.new_kind)).clicked();
+                        choose = ui
+                            .add(theme::primary(choose_label(self.new_kind)))
+                            .clicked();
                         ui.weak("VeeCut never changes your original file.");
                     }
                     Some(path) => {
@@ -922,7 +961,7 @@ impl Studio {
     fn sample_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(job) = &self.sample {
             ui.horizontal_wrapped(|ui| {
-                ui.spinner();
+                theme::busy(ui);
                 ui.label(
                     job.lines
                         .back()
@@ -948,9 +987,13 @@ impl Studio {
     }
 
     /// Auto-edit and Edit by hand, with what keeps them from starting, the running edit's
-    /// progress, or its failure right under the primary button.
+    /// progress, or its failure right under the primary button. Until there is a file, choosing
+    /// one is the only thing to do.
     fn start_ui(&mut self, ui: &mut egui::Ui) {
         self.show_capture_wait();
+        if self.new_source.is_none() && self.auto.is_none() {
+            return;
+        }
         let auto_blocked = self.blocked(true);
         // Disabled accent text on the accent fill is unreadable, so a blocked button is unfilled.
         let button = match auto_blocked {
@@ -985,7 +1028,7 @@ impl Studio {
                 .unwrap_or(0.0);
             ui.horizontal(|ui| {
                 if !cancelling {
-                    ui.spinner();
+                    theme::busy(ui);
                 }
                 ui.label(format!(
                     "{}, {} so far",
@@ -1030,6 +1073,9 @@ impl Studio {
                     ));
                 }
                 None => {}
+            }
+            if let Some(download) = self.download_note() {
+                ui.weak(download);
             }
         }
         let by_hand = ui
@@ -1212,6 +1258,27 @@ impl Studio {
                 name: self.new_name.clone(),
             }));
         }
+        // Closed, it still says when pictures will be paid for.
+        let title = if self.new_pictures.selected {
+            "Make missing pictures (paid, Higgsfield): on"
+        } else {
+            "Make missing pictures (paid, Higgsfield)"
+        };
+        egui::CollapsingHeader::new(title)
+            .id_salt("missing_pictures")
+            .show(ui, |ui| self.missing_pictures_ui(ui));
+    }
+
+    /// What making the missing pictures costs. Higgsfield is asked only while this is open.
+    fn missing_pictures_ui(&mut self, ui: &mut egui::Ui) {
+        if !self.services.higgsfield_connected() {
+            ui.label("Higgsfield can make a picture for each part that has none.");
+            ui.label("Every picture uses credits from your plan; you see the price first.");
+            if ui.button("Connect Higgsfield").clicked() {
+                self.services.open_connections(Some(Card::Higgsfield));
+            }
+            return;
+        }
         if self.new_pictures.job.is_none() && self.new_pictures.result.is_none() {
             let inputs = self.new_pictures.inputs.as_ref().expect("supported kind");
             let canvas = inputs.canvas.clone();
@@ -1223,11 +1290,12 @@ impl Studio {
         }
         let Some(result) = &self.new_pictures.result else {
             ui.horizontal(|ui| {
-                ui.spinner();
+                theme::busy(ui);
                 ui.weak("Checking Higgsfield and the picture estimate...");
             });
             return;
         };
+        let mut problem = None;
         match result {
             Ok(check) => match &check.readiness {
                 generate::Readiness::Ready { .. } => {
@@ -1273,21 +1341,11 @@ impl Studio {
                     }
                 }
                 generate::Readiness::NotInstalled => {
-                    ui.weak("Higgsfield pictures are unavailable: install its official CLI first.");
-                    ui.hyperlink_to("Higgsfield CLI setup", "https://higgsfield.ai/cli");
+                    problem = Some("Its command line tool is not on this computer.");
                 }
-                generate::Readiness::SignedOut => {
-                    ui.weak(
-                        "Higgsfield pictures are unavailable while signed out. Open a project \
-                         and connect in Media > Generate, or run `veecut connect higgsfield` \
-                         in a terminal. Then check again.",
-                    );
-                }
+                generate::Readiness::SignedOut => problem = Some("Higgsfield is signed out."),
                 generate::Readiness::NoWorkspace => {
-                    ui.weak(
-                        "Higgsfield needs a billing workspace. Open a project and choose one \
-                         in Media > Generate, then check again.",
-                    );
+                    problem = Some("Higgsfield needs a billing workspace.");
                 }
                 generate::Readiness::CheckFailed(error) => {
                     ui.colored_label(theme::WARN, format!("Higgsfield is unavailable: {error}"));
@@ -1297,9 +1355,17 @@ impl Studio {
                 ui.colored_label(theme::WARN, format!("Could not check Higgsfield: {error}"));
             }
         }
-        if ui.small_button("Check Higgsfield again").clicked() {
-            self.new_pictures.invalidate();
+        if let Some(problem) = problem {
+            ui.label(problem);
         }
+        ui.horizontal_wrapped(|ui| {
+            if problem.is_some() && ui.button("Open Connections").clicked() {
+                self.services.open_connections(Some(Card::Higgsfield));
+            }
+            if ui.button("Check again").clicked() {
+                self.new_pictures.invalidate();
+            }
+        });
     }
 
     fn more_options(&mut self, ui: &mut egui::Ui) {
@@ -1328,6 +1394,9 @@ impl Studio {
                 self.new_style_kinds = self.style_kinds();
             }
         });
+        if cuts_on_speech(self.new_kind) || self.new_kind == VideoKind::MusicVideo {
+            self.language_ui(ui);
+        }
         // A style never changes the kind by itself; it offers the kind it was made for.
         if let Some(kind) = style_offer(self.new_kind, &self.new_style_kinds) {
             ui.horizontal_wrapped(|ui| {
@@ -1798,18 +1867,24 @@ pub(super) fn project_cards(workspace: &Workspace) -> Result<Vec<ProjectCard>> {
 }
 
 fn edited_label(elapsed: Option<Duration>) -> String {
-    let Some(minutes) = elapsed.map(|elapsed| elapsed.as_secs() / 60) else {
-        return "Last edit unknown".into();
-    };
+    elapsed.map_or_else(
+        || "Last edit unknown".into(),
+        |elapsed| format!("Edited {}", ago(elapsed)),
+    )
+}
+
+/// Such as "5 min ago" or "yesterday".
+pub(super) fn ago(elapsed: Duration) -> String {
+    let minutes = elapsed.as_secs() / 60;
     let hours = minutes / 60;
     let days = hours / 24;
     match (minutes, hours, days) {
-        (0, _, _) => "Edited just now".into(),
-        (_, 0, _) => format!("Edited {minutes} min ago"),
-        (_, _, 0) => format!("Edited {hours} h ago"),
-        (_, _, 1) => "Edited yesterday".into(),
-        (_, _, 2..=13) => format!("Edited {days} days ago"),
-        _ => format!("Edited {} weeks ago", days / 7),
+        (0, _, _) => "just now".into(),
+        (_, 0, _) => format!("{minutes} min ago"),
+        (_, _, 0) => format!("{hours} h ago"),
+        (_, _, 1) => "yesterday".into(),
+        (_, _, 2..=13) => format!("{days} days ago"),
+        _ => format!("{} weeks ago", days / 7),
     }
 }
 
@@ -2025,7 +2100,8 @@ fn error_box(ui: &mut egui::Ui, error: &str) {
 
 pub(super) fn canvas_combo(ui: &mut egui::Ui, id: &str, canvas: &mut Canvas) -> bool {
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id)
+    let shape = canvas.aspect_name();
+    let response = egui::ComboBox::from_id_salt(id)
         .width(52.0)
         .selected_text(canvas.aspect_name())
         .show_ui(ui, |ui| {
@@ -2042,7 +2118,14 @@ pub(super) fn canvas_combo(ui: &mut egui::Ui, id: &str, canvas: &mut Canvas) -> 
                     changed = true;
                 }
             }
-        });
+        })
+        .response
+        .on_hover_text("Shape of the video");
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Shape");
+        info.current_text_value = Some(shape.to_string());
+        info
+    });
     changed
 }
 
@@ -2478,11 +2561,13 @@ mod tests {
             has_audio: false,
             audio_channels: 0,
             audio_rate: 0,
+            audio_tracks: 0,
         };
         let voiced = media::MediaInfo {
             has_audio: true,
             audio_channels: 1,
             audio_rate: 48_000,
+            audio_tracks: 1,
             ..silent.clone()
         };
         let refused = [
@@ -2520,6 +2605,7 @@ mod tests {
             has_audio: true,
             audio_channels: 1,
             audio_rate: 48_000,
+            audio_tracks: 1,
         };
         for kind in [
             VideoKind::TalkingHeadShort,

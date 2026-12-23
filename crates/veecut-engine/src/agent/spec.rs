@@ -19,6 +19,8 @@ pub(super) struct Spec {
     /// Short name used in config.toml, in serialized notes and on the command line.
     pub(super) name: &'static str,
     pub(super) label: &'static str,
+    /// What a person learns before they connect it.
+    pub(super) about: About,
     /// The CLI VeeCut looks up and starts.
     pub(super) program: &'static str,
     /// How to install the agent. A function, so the text can differ on Windows.
@@ -38,8 +40,9 @@ pub(super) struct Spec {
     pub(super) lean_args: &'static [&'static str],
     /// Environment that goes with `lean_args` for a run in the given workspace root.
     pub(super) env: fn(&Path) -> Vec<(&'static str, String)>,
-    /// Last additions to a default command, once the prompt is in place.
-    pub(super) prepare: fn(&mut Vec<String>),
+    /// Last additions to a default command for a run in the given workspace root, once the prompt
+    /// is in place.
+    pub(super) prepare: fn(&mut Vec<String>, &Path),
     /// How readiness is checked once the CLI is found.
     pub(super) probe: Probe,
     /// Built-in models, best starting point first: an id and the text `model_choice` makes the
@@ -62,6 +65,18 @@ pub(super) struct Spec {
     pub(super) streams_answer: bool,
 }
 
+/// What a person learns about an agent before they connect it, in plain words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct About {
+    /// Whose account or plan it runs on, as a full sentence.
+    pub account: &'static str,
+    /// Who gets the note and what the agent reads, to follow "goes to".
+    pub sends_to: &'static str,
+    /// It also has tools of its own that VeeCut cannot switch off, with the rules set in the
+    /// agent. Without them it can change nothing but the project, and only through VeeCut.
+    pub own_tools: bool,
+}
+
 /// How readiness is checked for an installed CLI. No check signs in or edits settings.
 pub(super) enum Probe {
     /// No supported sign-in check.
@@ -76,7 +91,7 @@ pub(super) enum Probe {
 }
 
 /// `prepare` for a command that needs nothing more.
-pub(super) fn unchanged(_: &mut Vec<String>) {}
+pub(super) fn unchanged(_: &mut Vec<String>, _: &Path) {}
 
 /// `env` for an agent that needs no variables.
 pub(super) fn no_env(_: &Path) -> Vec<(&'static str, String)> {

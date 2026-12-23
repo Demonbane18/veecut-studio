@@ -406,6 +406,27 @@ pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
     .collect()
 }
 
+/// [`build`] for every recording in `transcripts`, as one caption track in timeline order.
+pub fn build_all(project: &Project, transcripts: &[Transcript]) -> Vec<Item> {
+    if let [transcript] = transcripts {
+        return build(project, transcript);
+    }
+    let mut pages: Vec<Item> = transcripts
+        .iter()
+        .flat_map(|transcript| build(project, transcript))
+        .collect();
+    pages.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let starts: Vec<f64> = pages.iter().skip(1).map(|page| page.start).collect();
+    for (i, page) in pages.iter_mut().enumerate() {
+        page.id = format!("cap-{}", i + 1);
+        // A short last word may run past its clip, into the next person's.
+        if let Some(next) = starts.get(i) {
+            page.duration = page.duration.min(next - page.start).max(f64::EPSILON);
+        }
+    }
+    pages
+}
+
 /// Replaces the items on the first captions track with `build`, adding a captions track when
 /// the project has none. Returns the number of pages.
 pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize> {

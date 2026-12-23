@@ -2,15 +2,19 @@
 
 mod app;
 mod capture;
+mod diagnostics;
 mod generate_panel;
 mod inspector;
+mod landing;
+mod motion;
 mod notes;
 mod playback;
 mod services;
+mod strips;
 mod theme;
 mod timeline;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::OnceLock};
 
 /// Workspace and optional project to open in the editor.
 pub struct StudioOptions {
@@ -18,32 +22,51 @@ pub struct StudioOptions {
     pub project: Option<PathBuf>,
 }
 
+static WINDOW: OnceLock<eframe::egui::Context> = OnceLock::new();
+
+/// Draws the window again soon. Workers call it after sending the editor something, so that it
+/// can rest while nothing happens.
+pub(crate) fn wake() {
+    if let Some(window) = WINDOW.get() {
+        window.request_repaint();
+    }
+}
+
 /// Opens the native editor and runs until its window closes.
 ///
 /// For documentation, set `VEECUT_STUDIO_SHOTS` to an empty directory and open a project
 /// at least three seconds long. The app saves `00-paused.png`, `01-playback.png` and
 /// `02-playback.png` from its own framebuffer, then opens the Agent tab and saves
-/// `03-agent.png` (agent, model and effort pickers), then closes. Playback captures are one
-/// second apart. The hook is inactive when the variable is unset and never captures other windows.
+/// `03-agent.png` (agent, model and effort pickers, or the offer to choose an agent), then closes.
+/// Playback captures are one second apart. The hook is inactive when the variable is unset and
+/// never captures other windows.
 /// Set `VEECUT_STUDIO_TAB=media|footage|generate|sources|text|captions|speech|styles|mixes|audio|agent|guide|inspector`
 /// to capture only the selected tab and close.
 /// `VEECUT_STUDIO_TAB=preview` captures the expanded viewer. With `media`, `VEECUT_STUDIO_QUERY`
 /// filters local files and generation prompts instead of starting a network search.
 /// `VEECUT_STUDIO_SELECT` selects an item id; `VEECUT_STUDIO_QUERY` supplies the real Footage
 /// search (default `moon`). Footage captures wait for the search and thumbnails to finish.
-/// `VEECUT_STUDIO_SOURCES=1` opens Footage's Sources list (where Pexels is connected) instead
-/// of searching.
-/// Generate reads `VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`: real readiness, a
-/// prompt-only price check, or resuming an existing job (use a fake CLI for fixtures). It never
-/// creates a job or signs in. `VEECUT_STUDIO_QUERY` fills its prompt.
+/// `VEECUT_STUDIO_SOURCES=1` opens Footage's Sources list instead of searching.
+/// Generate offers to connect Higgsfield until `[higgsfield] connected = true` is in
+/// `config.toml`. Then it reads `VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`: real
+/// readiness, a prompt-only price check, or resuming an existing job (use a fake CLI for fixtures).
+/// It never creates a job or signs in. `VEECUT_STUDIO_QUERY` fills its prompt.
+/// `VEECUT_STUDIO_PICTURE=drag` holds that item halfway through a drag on the picture; `point` turns
+/// Point on.
 /// `VEECUT_STUDIO_AT` seeks to a nonnegative time in seconds before the first capture.
 /// With `speech`, `VEECUT_STUDIO_QUERY` searches kept speech and `VEECUT_STUDIO_AT` selects the match at that time.
 /// Use `VEECUT_STUDIO_SIZE=960x640` to set the window size in logical points (minimum 960×640).
+/// `VEECUT_STUDIO_DIALOG=connections` opens Connections, over a project or, with
+/// `VEECUT_STUDIO_NEW_KIND`, the welcome screen. `VEECUT_STUDIO_CONNECT=<name>` opens the terms on one
+/// card, by the name `veecut connect` takes, or `pexels` or `groq`. Neither connects anything.
 /// `VEECUT_STUDIO_DIALOG=export` opens the Export dialog without exporting.
 /// `VEECUT_STUDIO_DIALOG=section` opens the section picker without exporting.
 /// `VEECUT_STUDIO_DIALOG=section-note` opens an unsent draft for those frames.
 /// `VEECUT_STUDIO_DIALOG=rebuild` reviews caption pages without applying them.
 /// `VEECUT_STUDIO_DIALOG=exports` opens Previous exports without launching a player.
+/// `VEECUT_STUDIO_DIALOG=handoff` saves `outbox/handoff.fcpxml` for another editor and says so.
+/// `VEECUT_STUDIO_DIALOG=versions|shortcuts` opens that window, `quit` the question Studio asks
+/// before it closes on a running export.
 /// `VEECUT_STUDIO_DIALOG=review|failed` shows open draft notes or unfinished agent edits.
 /// `VEECUT_STUDIO_DIALOG=mix` opens Save style mix without writing a skill.
 /// `VEECUT_STUDIO_DIALOG=compare` compares the most recent note with saved snapshots.
@@ -66,6 +89,8 @@ pub struct StudioOptions {
 /// opening it again on the result. Each step saves a screenshot (`10-ready.png` to
 /// `16-found.png`), and `run` returns an error when a step fails.
 pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
+    diagnostics::log_crashes();
+    veecut_engine::media::raise_open_file_limit();
     let size = capture::window_size()?;
     let app = app::Studio::new(opts)?;
     // Capture geometry is explicit; AppKit can constrain the initial window to its work area.
@@ -87,6 +112,13 @@ pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
         native,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
+            let _ = WINDOW.set(cc.egui_ctx.clone());
+            // Screenshots show where things end up, whatever this computer prefers.
+            if automated {
+                theme::set_motion(&cc.egui_ctx, true);
+            } else {
+                motion::follow_system(&cc.egui_ctx);
+            }
             let text_size = veecut_engine::config::Config::load()
                 .map(|config| config.studio.text_size)
                 .unwrap_or_default();

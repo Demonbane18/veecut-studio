@@ -14,6 +14,7 @@ use crate::media;
 use crate::transcript::{Transcript, TranscriptWord};
 
 const URL: &str = "https://api.groq.com/openai/v1/audio/transcriptions";
+const MODELS_URL: &str = "https://api.groq.com/openai/v1/models";
 const DEFAULT_MODEL: &str = "whisper-large-v3";
 /// Longer audio goes up in parts split at pauses. At 64 kbps a part is about 9.6 MB, well under
 /// Groq's 25 MB free-tier limit, so this also keeps every upload under 20 MB.
@@ -21,12 +22,28 @@ const PART_SECONDS: f64 = 20.0 * 60.0;
 const MAX_UPLOAD: u64 = 20 * 1024 * 1024;
 const ATTEMPTS: u32 = 6;
 
+pub(super) const KEY: &str = "GROQ_API_KEY";
+
 /// The user's Groq key, if set. Never printed.
 pub(super) fn api_key() -> Option<String> {
-    std::env::var("GROQ_API_KEY")
-        .ok()
-        .map(|k| k.trim().to_string())
-        .filter(|k| !k.is_empty())
+    crate::config::provider_key(KEY)
+}
+
+/// Whether Groq accepts `key`, asked with its model list. Sends no audio.
+pub(super) fn check_key(key: &str) -> Result<bool> {
+    let reply = ureq::get(MODELS_URL)
+        .header("Authorization", &format!("Bearer {key}"))
+        .config()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(20)))
+        .build()
+        .call()
+        .context("could not reach Groq")?;
+    match reply.status().as_u16() {
+        200 => Ok(true),
+        401 | 403 => Ok(false),
+        status => bail!("Groq answered with HTTP {status}"),
+    }
 }
 
 pub(super) fn transcribe(
@@ -58,6 +75,7 @@ pub(super) fn transcribe(
         cmd.arg("-i")
             .arg(media)
             .args(["-map", &format!("0:{}", media::SOUND)])
+            .args(["-af", media::IN_TIME])
             .args(["-ac", "1", "-ar", "16000", "-b:a", "64k", "-f", "mp3", "-y"])
             .arg(&mp3);
         media::run(&mut cmd).context("preparing audio for Groq")?;

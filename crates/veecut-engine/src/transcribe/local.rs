@@ -3,10 +3,17 @@
 //! fixed size and SHA-256, and live in `~/.veecut/models`.
 
 use std::path::{Path, PathBuf};
+#[cfg(feature = "whisper")]
+use std::time::Duration;
 
+#[cfg(feature = "whisper")]
+use anyhow::{Context, ensure};
 use anyhow::{Result, bail};
 
+#[cfg(feature = "whisper")]
+use super::isolated::{self, Heard, Job};
 use crate::config;
+use crate::generate::Stop;
 use crate::transcript::Transcript;
 
 /// A ggml model VeeCut knows how to fetch.
@@ -19,6 +26,10 @@ struct Model {
     /// Lowercase hex SHA-256 of `file` at [`REVISION`].
     sha256: &'static str,
 }
+
+/// How long a server may say nothing before a download counts as broken off.
+#[cfg(feature = "whisper")]
+const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
 /// ggerganov/whisper.cpp commit (2024-10-29) the models are fetched from and checked against.
 /// Update it together with every size and digest below.
@@ -92,6 +103,7 @@ pub(super) fn transcribe(
     _: Option<&str>,
     _: bool,
     _: &mut dyn FnMut(&str),
+    _: &Stop,
 ) -> Result<Transcript> {
     self::model(model.unwrap_or(DEFAULT_MODEL))?;
     bail!(
@@ -106,9 +118,11 @@ pub(super) fn transcribe(
     language: Option<&str>,
     cpu_only: bool,
     progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
 ) -> Result<Transcript> {
     let m = self::model(model.unwrap_or(DEFAULT_MODEL))?;
     let path = model_path(m);
+    drop_old_parts(m, &path);
     if !cached_model_ok(&path, m.bytes, m.sha256)? {
         if path.exists() {
             progress(&format!(
@@ -117,16 +131,27 @@ pub(super) fn transcribe(
                 m.name
             ));
         }
-        download(m, &path, progress)?;
+        let url = format!(
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/{REVISION}/{}",
+            m.file
+        );
+        download(m, &url, &path, progress, cancel)?;
     }
-    let pcm = crate::media::pcm_mono(media, whisper::SAMPLE_RATE, None)?;
-    let (words, detected) = whisper::run(&path, m.name, &pcm, language, cpu_only, progress)?;
+    let job = Job {
+        media: media.into(),
+        model: path,
+        model_name: m.name.into(),
+        language: language.map(str::to_string),
+        cpu_only,
+        align: true,
+    };
+    let heard = isolated::listen(job, cancel, progress)?;
     Ok(Transcript {
         asset: String::new(),
         provider: format!("local:{}", m.name),
-        language: language.map(str::to_string).or(detected),
-        duration: pcm.len() as f64 / whisper::SAMPLE_RATE as f64,
-        words,
+        language: language.map(str::to_string).or(heard.language),
+        duration: heard.duration,
+        words: heard.words,
     })
 }
 
@@ -178,89 +203,187 @@ fn sha256_hex(mut reader: impl std::io::Read) -> Result<String> {
     }
 }
 
-/// Fetches a model into `path` through a temp file next to it, checked against the pinned size
-/// and SHA-256 before it is renamed into place, so an interrupted or tampered download never
-/// looks complete.
+/// Where a download of `m` collects. The digest is in the name, so a new pinned revision never
+/// goes on from an old one's bytes.
 #[cfg(feature = "whisper")]
-fn download(m: &Model, path: &Path, progress: &mut dyn FnMut(&str)) -> Result<()> {
-    use std::io::{Read, Write};
+fn part_path(m: &Model, path: &Path) -> PathBuf {
+    path.with_extension(format!("{}.part", &m.sha256[..8]))
+}
 
-    use anyhow::{Context, ensure};
-    use sha2::{Digest, Sha256};
+/// Removes parts of downloads that were given up: 0.2.0 left one of a random name each time it
+/// was stopped. `m`'s own part stays to be finished.
+#[cfg(feature = "whisper")]
+fn drop_old_parts(m: &Model, path: &Path) {
+    let own = part_path(m, path);
+    let dir = path.parent().unwrap_or(Path::new("."));
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let part = entry.path();
+        if part.extension().is_some_and(|e| e == "part")
+            && part != own
+            && crate::fsutil::untouched(&part)
+        {
+            let _ = std::fs::remove_file(part);
+        }
+    }
+}
 
+/// Fetches a model into `path`. The bytes collect in a `.part` file beside it, which is checked
+/// against the pinned size and SHA-256 before it is renamed into place, so an interrupted or
+/// tampered download never looks complete. An interrupted one goes on where it stopped the next
+/// time. `cancel` ends it within a moment, whatever the network does.
+#[cfg(feature = "whisper")]
+fn download(
+    m: &Model,
+    url: &str,
+    path: &Path,
+    progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
+) -> Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+
+    const MOMENT: Duration = Duration::from_millis(100);
+    let cancelled = || -> Result<()> {
+        ensure!(!cancel.is_stopped(), "the model download was cancelled");
+        Ok(())
+    };
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let url = format!(
-        "https://huggingface.co/ggerganov/whisper.cpp/resolve/{REVISION}/{}",
-        m.file
-    );
+    // One VeeCut at a time writes the part. A drive without locks does without.
+    let lock = std::fs::File::create(dir.join("download.lock"))?;
+    let mut waited = false;
+    while let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
+        cancelled()?;
+        if !waited {
+            progress("Waiting for another VeeCut that is downloading a whisper model");
+            waited = true;
+        }
+        std::thread::sleep(MOMENT);
+    }
+    if waited && cached_model_ok(path, m.bytes, m.sha256)? {
+        return Ok(());
+    }
     progress(&format!(
         "Downloading the {} whisper model (about {} MB, first use only) to {}",
         m.name,
         m.bytes / 1_000_000,
         dir.display()
     ));
-    let reply = ureq::get(&url)
-        .call()
-        .with_context(|| format!("downloading {url}; check your internet connection"))?;
-    let mut body = reply.into_body().into_reader();
-    let mut part = tempfile::Builder::new()
-        .prefix("whisper-")
-        .suffix(".part")
-        .tempfile_in(dir)
-        .with_context(|| format!("creating a temp file in {}", dir.display()))?;
-    let mut hash = Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
-    let (mut done, mut next_report) = (0u64, 0.1f64);
-    loop {
-        let n = body
-            .read(&mut buf)
-            .context("the model download was interrupted; run again to retry")?;
-        if n == 0 {
-            break;
+    let part = part_path(m, path);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&part)
+        .with_context(|| format!("creating {}", part.display()))?;
+    let mut done = file.metadata()?.len();
+    let mut tenth = 0;
+    let (send, chunks) = sync_channel(16);
+    if done < m.bytes {
+        // Reads block, so they have a thread of their own: Cancel does not wait for them.
+        let (url, from) = (url.to_string(), done);
+        std::thread::spawn(move || {
+            let sent = fetch(&url, from, &mut |chunk| send.send(Ok(chunk)).is_ok());
+            if let Err(e) = sent {
+                let _ = send.send(Err(e));
+            }
+        });
+    }
+    while done < m.bytes {
+        cancelled()?;
+        let percent = done * 100 / m.bytes;
+        let stopped = || {
+            format!(
+                "the {} model download stopped at {percent}%; check your internet connection and run again to go on from there",
+                m.name
+            )
+        };
+        let (at, bytes): (u64, Vec<u8>) = match chunks.recv_timeout(MOMENT) {
+            Ok(chunk) => chunk.with_context(stopped)?,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => bail!(stopped()),
+        };
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(&bytes)?;
+        done = at + bytes.len() as u64;
+        if done * 10 / m.bytes > tenth {
+            tenth = done * 10 / m.bytes;
+            progress(&format!("Model download {}%", tenth * 10));
         }
-        done += n as u64;
-        ensure!(
-            done <= m.bytes,
-            "the {} model download is larger than its pinned size ({} bytes); refusing it",
+    }
+    file.sync_all()?;
+    drop(file);
+    if done != m.bytes || sha256_hex(std::fs::File::open(&part)?)? != m.sha256 {
+        let _ = std::fs::remove_file(&part);
+        bail!(
+            "the {} model download failed size/SHA-256 verification ({done} of {} bytes); run again to retry",
             m.name,
             m.bytes
         );
-        hash.update(&buf[..n]);
-        part.write_all(&buf[..n])?;
-        if done as f64 / m.bytes as f64 >= next_report {
-            progress(&format!("Model download {:.0}%", next_report * 100.0));
-            next_report += 0.1;
-        }
     }
-    ensure!(
-        done == m.bytes && format!("{:x}", hash.finalize()) == m.sha256,
-        "the {} model download failed size/SHA-256 verification ({done} of {} bytes); run again to retry",
-        m.name,
-        m.bytes
-    );
-    part.as_file().sync_all()?;
-    part.persist(path)
-        .with_context(|| format!("saving {}", path.display()))?;
-    Ok(())
+    std::fs::rename(&part, path).with_context(|| format!("saving {}", path.display()))
+}
+
+/// Reads `url` from byte `from` on and hands over each chunk with its place in the file, until
+/// `take` returns false. A server that cannot start there sends the file from its beginning.
+#[cfg(feature = "whisper")]
+fn fetch(url: &str, from: u64, take: &mut dyn FnMut((u64, Vec<u8>)) -> bool) -> Result<()> {
+    use std::io::Read;
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_resolve(Some(SILENCE))
+        .timeout_connect(Some(SILENCE))
+        .timeout_per_read(Some(SILENCE))
+        .build()
+        .into();
+    let mut request = agent.get(url);
+    if from > 0 {
+        request = request.header("Range", format!("bytes={from}-"));
+    }
+    let reply = request.call()?;
+    let mut at = if reply.status() == 206 { from } else { 0 };
+    let mut body = reply.into_body().into_reader();
+    loop {
+        let mut bytes = vec![0; 1 << 16];
+        let n = body.read(&mut bytes)?;
+        bytes.truncate(n);
+        if n == 0 || !take((at, bytes)) {
+            return Ok(());
+        }
+        at += n as u64;
+    }
+}
+
+/// Runs the speech model over one recording, in this process.
+#[cfg(feature = "whisper")]
+pub(super) fn hear(job: &Job, progress: &mut dyn FnMut(&str)) -> Result<Heard> {
+    let pcm = crate::media::pcm_mono(&job.media, whisper::SAMPLE_RATE, None)?;
+    let (words, language) = whisper::run(job, &pcm, progress)?;
+    Ok(Heard {
+        words,
+        language,
+        duration: pcm.len() as f64 / f64::from(whisper::SAMPLE_RATE),
+    })
 }
 
 #[cfg(feature = "whisper")]
 mod whisper {
-    use std::path::Path;
     use std::sync::mpsc;
     use std::time::Duration;
 
     use anyhow::{Result, anyhow};
     use whisper_rs::{
         DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext,
-        WhisperContextParameters,
+        WhisperContextParameters, WhisperState, get_lang_id, get_lang_str,
     };
 
+    use super::Job;
     use crate::analyze;
     use crate::transcript::TranscriptWord;
 
     pub(super) const SAMPLE_RATE: u32 = 16_000;
+    /// How far into a word its DTW time usually lies.
+    const LAG: f64 = 0.1;
 
     /// A word as whisper.cpp hands it over: UTF-8 bytes and the DTW time of its first token.
     struct Piece {
@@ -272,16 +395,14 @@ mod whisper {
 
     /// Runs whisper.cpp over 16 kHz mono audio. Returns words and the detected language.
     pub(super) fn run(
-        model: &Path,
-        name: &str,
+        job: &Job,
         pcm: &[f32],
-        language: Option<&str>,
-        cpu_only: bool,
         progress: &mut dyn FnMut(&str),
     ) -> Result<(Vec<TranscriptWord>, Option<String>)> {
         if pcm.is_empty() {
             return Ok((Vec::new(), None));
         }
+        let (model, name) = (&job.model, job.model_name.as_str());
         whisper_rs::install_logging_hooks();
         progress(&format!("Loading the {name} whisper model"));
         let preset = match name {
@@ -291,13 +412,15 @@ mod whisper {
             _ => DtwModelPreset::LargeV3Turbo,
         };
         let mut params = WhisperContextParameters::default();
-        params.use_gpu(!cpu_only);
-        params.dtw_parameters(DtwParameters {
-            mode: DtwMode::ModelPreset {
-                model_preset: preset,
-            },
-            ..Default::default()
-        });
+        params.use_gpu(!job.cpu_only);
+        if job.align {
+            params.dtw_parameters(DtwParameters {
+                mode: DtwMode::ModelPreset {
+                    model_preset: preset,
+                },
+                ..Default::default()
+            });
+        }
         let ctx = WhisperContext::new_with_params(model, params).map_err(|e| {
             anyhow!(
                 "could not load {} ({e}); delete it to download it again",
@@ -308,20 +431,30 @@ mod whisper {
             .create_state()
             .map_err(|e| anyhow!("whisper.cpp could not start: {e}"))?;
 
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+        let language = match &job.language {
+            Some(language) => language.clone(),
+            None => {
+                progress("Finding the spoken language");
+                spoken_language(&mut state, pcm, threads)?.into()
+            }
+        };
+
         let mut full = FullParams::new(SamplingStrategy::BeamSearch {
             beam_size: 5,
             patience: -1.0,
         });
-        full.set_language(Some(language.unwrap_or("auto")));
+        full.set_language(Some(&language));
+        // Each half minute is heard on its own. Given its earlier text, the model can get stuck
+        // repeating one phrase until the end of the recording.
+        full.set_n_max_text_ctx(0);
         full.set_token_timestamps(true);
         full.set_print_progress(false);
         full.set_print_realtime(false);
         full.set_print_special(false);
         full.set_print_timestamps(false);
         full.set_suppress_nst(true);
-        full.set_n_threads(
-            std::thread::available_parallelism().map_or(4, |n| n.get().min(8)) as i32,
-        );
+        full.set_n_threads(threads as i32);
         let (tx, rx) = mpsc::channel::<i32>();
         full.set_progress_callback_safe(move |p: i32| {
             let _ = tx.send(p);
@@ -360,7 +493,11 @@ mod whisper {
                     continue;
                 };
                 let data = token.token_data();
-                let at = if data.t_dtw >= 0 { data.t_dtw } else { data.t0 } as f64 / 100.0;
+                let at = if data.t_dtw >= 0 {
+                    data.t_dtw as f64 / 100.0
+                } else {
+                    data.t0 as f64 / 100.0 + LAG
+                };
                 match pieces.last_mut() {
                     Some(p) if !first && !bytes.starts_with(b" ") => {
                         p.bytes.extend_from_slice(bytes);
@@ -377,9 +514,55 @@ mod whisper {
                 first = false;
             }
         }
-        let detected =
-            whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_string);
-        Ok((settle(pieces, pcm), detected))
+        Ok((settle(pieces, pcm), Some(language)))
+    }
+
+    /// The language to listen for. Left to itself whisper.cpp goes by the first half minute alone;
+    /// this asks in up to five places along the recording.
+    fn spoken_language(
+        state: &mut WhisperState,
+        pcm: &[f32],
+        threads: usize,
+    ) -> Result<&'static str> {
+        const WINDOW: usize = 30 * SAMPLE_RATE as usize;
+        let places = pcm.len().div_ceil(WINDOW).clamp(1, 5);
+        let last = pcm.len().saturating_sub(WINDOW);
+        let mut sums = Vec::new();
+        for place in 0..places {
+            let from = last * place / (places - 1).max(1);
+            let part = &pcm[from..(from + WINDOW).min(pcm.len())];
+            let (_, likely) = state
+                .pcm_to_mel(part, threads)
+                .and_then(|()| state.lang_detect(0, threads))
+                .map_err(|e| anyhow!("whisper.cpp could not tell the language: {e}"))?;
+            sums.resize(likely.len(), 0.0);
+            for (sum, p) in sums.iter_mut().zip(likely) {
+                *sum += p / places as f32;
+            }
+        }
+        Ok(most_likely(&sums))
+    }
+
+    /// The language with the highest mean probability; `mean` is indexed by whisper.cpp's ids.
+    ///
+    /// Taglish usually counts as English, and then the model translates its Tagalog. Told Tagalog
+    /// it writes both languages as spoken. So a trace of Tagalog decides: it was 0.05 or more on
+    /// Taglish videos and 0.00 on an American interview, which came out 97% the same either way.
+    fn most_likely(mean: &[f32]) -> &'static str {
+        const TRACE: f32 = 0.03;
+        let of = |code| {
+            let id = get_lang_id(code).and_then(|id| usize::try_from(id).ok());
+            id.and_then(|id| mean.get(id)).copied().unwrap_or(0.0)
+        };
+        let top = (0..mean.len())
+            .max_by(|&a, &b| mean[a].total_cmp(&mean[b]))
+            .and_then(|id| get_lang_str(id as i32))
+            .unwrap_or("en");
+        if top == "en" && of("tl") >= TRACE {
+            "tl"
+        } else {
+            top
+        }
     }
 
     /// Gives each word times that match the audio. whisper.cpp's DTW time marks a point inside a
@@ -390,7 +573,6 @@ mod whisper {
     /// last word's DTW time often lands near its end). A DTW time in a pause belongs to the sound
     /// just before it (DTW runs late); a word far from any sound is a hallucination and goes.
     fn settle(pieces: Vec<Piece>, pcm: &[f32]) -> Vec<TranscriptWord> {
-        const LAG: f64 = 0.1;
         const REACH: f64 = 0.5;
         // Shortest a word can be, per letter, between these bounds.
         const PER_LETTER: f64 = 0.05;
@@ -479,6 +661,23 @@ mod whisper {
         use super::*;
 
         #[test]
+        fn a_trace_of_tagalog_in_english_means_taglish() {
+            let mean = |likely: &[(&str, f32)]| {
+                let mut mean = vec![0.0; 100];
+                for &(code, p) in likely {
+                    mean[get_lang_id(code).unwrap() as usize] = p;
+                }
+                most_likely(&mean)
+            };
+            assert_eq!(mean(&[("en", 0.93), ("tl", 0.05)]), "tl");
+            assert_eq!(mean(&[("en", 0.99), ("tl", 0.004)]), "en");
+            assert_eq!(mean(&[("tl", 0.6), ("en", 0.4)]), "tl");
+            // Only English hides Tagalog.
+            assert_eq!(mean(&[("es", 0.8), ("tl", 0.1)]), "es");
+            assert_eq!(most_likely(&[]), "en");
+        }
+
+        #[test]
         fn words_snap_to_the_sound_they_belong_to() {
             let mut pcm = vec![0f32; SAMPLE_RATE as usize * 4];
             for (a, b) in [(0.0, 0.5), (1.0, 1.6)] {
@@ -563,6 +762,119 @@ mod verify_tests {
             .unwrap();
         assert!(!cached_model_ok(&path, 5, HELLO_SHA).unwrap());
         assert!(!cached_model_ok(&dir.path().join("missing.bin"), 5, HELLO_SHA).unwrap());
+    }
+
+    const HELLO: Model = Model {
+        name: "test",
+        file: "ggml-test.bin",
+        bytes: 5,
+        sha256: HELLO_SHA,
+    };
+
+    /// Answers one request with each of `answers` in turn, and says nothing to one with an empty
+    /// answer. Returns its address and the requests it gets.
+    fn server(answers: Vec<&'static str>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model", listener.local_addr().unwrap());
+        let (tell, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut silent = Vec::new();
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 2048];
+                let n = stream.read(&mut request).unwrap();
+                let _ = tell.send(String::from_utf8_lossy(&request[..n]).to_lowercase());
+                stream.write_all(answer.as_bytes()).unwrap();
+                if answer.is_empty() {
+                    silent.push(stream);
+                }
+            }
+            // Its connection stays open until nobody asks any more.
+            let _ = listener.accept();
+        });
+        (url, requests)
+    }
+
+    #[test]
+    fn an_interrupted_model_download_goes_on_where_it_stopped() {
+        const CUT_OFF: &str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhe";
+        const REST: &str = "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-4/5\r\nContent-Length: 3\r\n\r\nllo";
+        const WHOLE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
+        const WRONG: &str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\njello";
+        let go = Stop::default();
+        // The last server cannot start in the middle and sends everything again.
+        for rest in [REST, WHOLE] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(HELLO.file);
+            let (url, requests) = server(vec![CUT_OFF, rest]);
+            let mut lines = Vec::new();
+            let mut get = || download(&HELLO, &url, &path, &mut |l| lines.push(l.to_string()), &go);
+            let error = get().unwrap_err().to_string();
+            assert!(
+                error.contains("stopped at 40%") && !path.exists(),
+                "{error}"
+            );
+            get().unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+            assert!(!requests.recv().unwrap().contains("range:"));
+            assert!(requests.recv().unwrap().contains("range: bytes=2-"));
+            assert!(!part_path(&HELLO, &path).exists());
+            assert_eq!(lines.last().unwrap(), "Model download 100%");
+        }
+        // A file that is not the pinned one is thrown away, so the next try starts over.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(HELLO.file);
+        let (url, _requests) = server(vec![WRONG]);
+        let error = download(&HELLO, &url, &path, &mut |_| {}, &go).unwrap_err();
+        assert!(error.to_string().contains("SHA-256"), "{error}");
+        assert!(!path.exists() && !part_path(&HELLO, &path).exists());
+    }
+
+    #[test]
+    fn a_silent_server_fails_the_model_download_and_cancel_does_not_wait_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(HELLO.file);
+        let (url, requests) = server(vec!["", ""]);
+        let mut get = |cancel: &Stop| download(&HELLO, &url, &path, &mut |_| {}, cancel);
+        let error = format!("{:#}", get(&Stop::default()).unwrap_err());
+        assert!(
+            error.contains("stopped at 0%") && error.contains("timeout"),
+            "{error}"
+        );
+        requests.recv().unwrap();
+        let cancel = Stop::default();
+        let button = cancel.clone();
+        let click = std::thread::spawn(move || {
+            requests.recv().unwrap();
+            button.stop();
+            std::time::Instant::now()
+        });
+        let error = get(&cancel).unwrap_err().to_string();
+        let waited = click.join().unwrap().elapsed();
+        assert!(error.contains("cancelled"), "{error}");
+        assert!(waited < SILENCE / 2, "Cancel took {waited:?}");
+    }
+
+    #[test]
+    fn parts_nobody_goes_on_with_are_removed_after_a_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(HELLO.file);
+        let day = Duration::from_secs(24 * 3600);
+        let part = |name: &str, age: u32| {
+            let part = dir.path().join(name);
+            let file = std::fs::File::create(&part).unwrap();
+            let at = std::time::SystemTime::now() - day * age;
+            file.set_modified(at).unwrap();
+            part
+        };
+        let (old, young) = (part("whisper-Ab12.part", 9), part("whisper-Cd34.part", 0));
+        let own = part("ggml-test.2cf24dba.part", 9);
+        let model = part("ggml-base.bin", 9);
+        drop_old_parts(&HELLO, &path);
+        assert!(!old.exists());
+        assert!(young.exists() && own.exists() && model.exists());
     }
 
     #[test]

@@ -1,0 +1,81 @@
+name: Auto-edit made a poor draft
+description: The edit worked, but the first draft was not good. These reports improve the editing rules.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything here is public. Please do not paste API keys or attach private recordings.
+        You can fill in this form without sharing your video.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of video
+      description: The kind you picked under New edit.
+      options:
+        - Talking head, short
+        - Talking head, long
+        - Screen recording tutorial
+        - Podcast or interview
+        - Long video to short clips
+        - Vlog or B-roll montage
+        - Faceless explainer
+        - Product promo
+        - Music or lyric video
+        - Documentary edit
+    validations:
+      required: true
+  - type: input
+    id: language
+    attributes:
+      label: Language spoken
+      description: Name every language if people mix them.
+      placeholder: English and Tagalog
+    validations:
+      required: true
+  - type: checkboxes
+    id: wrong
+    attributes:
+      label: What was wrong
+      options:
+        - label: It cut off a word
+        - label: It kept a mistake, a repeat or a long pause
+        - label: It removed something good
+        - label: Captions had the wrong words or broke in a bad place
+        - label: Captions covered the face
+        - label: Bad framing or zoom
+        - label: Music too loud
+        - label: Something else
+  - type: textarea
+    id: where
+    attributes:
+      label: Where it went wrong
+      description: Give the time in the draft and say what you wanted. For captions, write the words on that page.
+      placeholder: At 0:12 it cut the end of "tomorrow".
+    validations:
+      required: true
+  - type: textarea
+    id: receipt
+    attributes:
+      label: What VeeCut did
+      description: >-
+        Copy the lines under "What VeeCut did to your recording". They are in the Inspector when
+        nothing is selected, and in the Guide tab.
+      render: text
+  - type: dropdown
+    id: share
+    attributes:
+      label: May we use the recording to test VeeCut?
+      description: Say yes only if the recording is yours and the people in it agree.
+      options:
+        - "No, it stays private"
+        - "Yes, under CC0 (anyone may use it for anything)"
+        - "Yes, under CC BY 4.0 (anyone may use it and must credit you)"
+        - "Yes, under another licence that I name below"
+    validations:
+      required: true
+  - type: input
+    id: recording
+    attributes:
+      label: Link to the recording and its licence (optional)
+      description: Only if you answered yes.

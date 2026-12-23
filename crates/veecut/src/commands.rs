@@ -29,7 +29,7 @@ use veecut_engine::skills;
 use veecut_engine::style::{self, Format, Style};
 use veecut_engine::transcript::Transcript;
 use veecut_engine::workspace::{Conflict, ExportName, ReadOnly, Workspace};
-use veecut_engine::{captions, fsutil, generate, look, media, qa, transcribe};
+use veecut_engine::{captions, fsutil, generate, handoff, look, media, qa, transcribe};
 
 /// A command's result.
 pub struct Out {
@@ -108,7 +108,7 @@ pub struct EditArgs {
     #[arg(long, value_name = "MOTION")]
     pub motion: Option<ExplainerMotion>,
     /// Text the edit shows (promo lines, list items, LRC lyrics), or a path to a text file
-    /// (inside the workspace over MCP).
+    /// (inside the workspace for agents).
     #[arg(long)]
     pub copy: Option<String>,
     #[arg(long)]
@@ -213,6 +213,15 @@ pub struct TranscriptArgs {
     pub project: ProjectArg,
 }
 
+#[derive(Args, Default)]
+pub struct HandoffArgs {
+    /// Where to write it, ending in .fcpxml. Default: a new file in outbox/.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    #[command(flatten)]
+    pub project: ProjectArg,
+}
+
 #[derive(Args, Deserialize, JsonSchema, Default)]
 pub struct TranscriptSearchArgs {
     /// Exact spoken phrase; ignores case and punctuation, never uses fuzzy matching.
@@ -234,17 +243,15 @@ pub struct CutPhraseArgs {
     pub project: ProjectArg,
 }
 
-#[derive(Args, Deserialize, JsonSchema, Default)]
-#[serde(default)]
+// Command line only: MCP takes the ops as JSON (`mcp::OpsCallArgs`), never from a file.
+#[derive(Args, Default)]
 pub struct OpsArgs {
-    /// One op, a JSON array of ops, or JSON lines. On the command line `-` reads standard input.
+    /// One op, a JSON array of ops, or JSON lines. `-` reads standard input.
     pub ops: Option<String>,
-    /// Read the ops from a file. Not offered over MCP: tools send the ops as JSON.
+    /// Read the ops from a file.
     #[arg(long)]
-    #[serde(skip)]
     pub file: Option<PathBuf>,
     #[command(flatten)]
-    #[serde(flatten)]
     pub project: ProjectArg,
 }
 
@@ -278,8 +285,8 @@ pub struct FrameArgs {
     /// Preferred width in pixels (default 540); previews fit within 3840 pixels on either side.
     #[arg(long)]
     pub width: Option<u32>,
-    /// Check PNG destination; default project .cache. inbox/ and outbox/ are protected; MCP keeps
-    /// it inside the workspace.
+    /// Check frame, a .png file; default project .cache. inbox/ and outbox/ are protected; agents
+    /// stay inside the workspace.
     #[arg(long)]
     pub out: Option<PathBuf>,
     #[command(flatten)]
@@ -293,8 +300,8 @@ pub struct FramesArgs {
     /// Seconds between frames. Default: about 12 frames across the edit.
     #[arg(long, allow_hyphen_values = true)]
     pub every: Option<f64>,
-    /// Check PNG destination; default project .cache. inbox/ and outbox/ are protected; MCP keeps
-    /// it inside the workspace.
+    /// Check sheet, a .png file; default project .cache. inbox/ and outbox/ are protected; agents
+    /// stay inside the workspace.
     #[arg(long)]
     pub out: Option<PathBuf>,
     #[command(flatten)]
@@ -305,7 +312,8 @@ pub struct FramesArgs {
 #[derive(Args, Deserialize, JsonSchema, Default)]
 #[serde(default)]
 pub struct CaptionsArgs {
-    /// Rebuild captions from the transcript.
+    /// Rebuild captions from the words in the edit. Listens to it first when it has no
+    /// transcript yet, which can take minutes.
     #[arg(long)]
     pub rebuild: bool,
     /// With --rebuild: pages whose start and end match a rebuilt page keep their current
@@ -448,14 +456,6 @@ pub struct SkillsInstalledArgs {
 pub struct SkillsSearchArgs {
     pub query: String,
     pub category: Option<String>,
-}
-
-#[derive(Args, Deserialize, JsonSchema, Default)]
-pub struct SkillsInstallArgs {
-    /// owner/name of a repo in the catalog.
-    pub repo: String,
-    #[serde(default)]
-    pub force: bool,
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
@@ -630,6 +630,16 @@ fn frame_output_path(ws: &Workspace, path: &Path) -> Result<PathBuf> {
     if out.starts_with(resolved(&ws.outbox())?) {
         bail!(
             "check frames cannot be saved in outbox/ ({}); omit --out to use the project's .cache",
+            path.display()
+        );
+    }
+    // The command writes a PNG, so it has no business replacing any other kind of file.
+    if !out
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+    {
+        bail!(
+            "check frames are PNG pictures; {} must end in .png",
             path.display()
         );
     }
@@ -911,16 +921,25 @@ impl Ctx {
         Ok((dir, loaded.project))
     }
 
-    /// MCP files must resolve inside the workspace, including symlink targets.
+    /// An agent's files must resolve inside the workspace, including symlink targets.
     pub(crate) fn workspace_path(&self, path: &Path) -> Result<PathBuf> {
         let file = resolved(path)?;
         if !file.starts_with(resolved(&self.ws.root)?) {
             bail!(
-                "{} is outside this workspace; MCP tools only use files inside it",
+                "{} is outside this workspace; agents can only use files inside it",
                 path.display()
             );
         }
         Ok(file)
+    }
+
+    /// Checks a text file to read or an output to write that the caller named. A person may name
+    /// any; an agent's command is held to what MCP allows.
+    fn check_named(&self, path: &Path) -> Result<()> {
+        if in_agent_run() {
+            self.workspace_path(path)?;
+        }
+        Ok(())
     }
 
     /// An input file: a path as given, or a name inside inbox/ or the workspace.
@@ -938,6 +957,9 @@ impl Ctx {
     }
 
     pub fn edit(&self, args: EditArgs, progress: &mut dyn FnMut(&str)) -> Result<Out> {
+        if args.generate_pictures && in_agent_run() {
+            crate::generate_cmd::check_agent_may_spend(&Config::load()?)?;
+        }
         let style = Style::load(&self.ws.style_path())?;
         let kind = match &args.kind {
             Some(k) => kind_of(k)?,
@@ -960,6 +982,7 @@ impl Ctx {
         req.motion = args.motion;
         req.copy = match args.copy {
             Some(c) if Path::new(&c).is_file() => {
+                self.check_named(Path::new(&c))?;
                 Some(std::fs::read_to_string(&c).with_context(|| {
                     format!("reading copy text {c}; it must be a UTF-8 text file")
                 })?)
@@ -1316,6 +1339,49 @@ impl Ctx {
             "base_style": p.style.as_ref().map(|s| &s.name), "style_parts": style_parts,
         });
         Ok(Out::new(text, json))
+    }
+
+    /// The edit for another editor. A default name never replaces an earlier hand-off.
+    pub fn handoff(&self, args: HandoffArgs) -> Result<Out> {
+        let (dir, project) = self.project(&args.project)?;
+        let out = match args.out {
+            Some(out) => {
+                if out.extension().is_none_or(|end| end != "fcpxml") {
+                    bail!("--out must end in .fcpxml, for example outbox/my-edit.fcpxml");
+                }
+                self.check_named(&out)?;
+                out
+            }
+            None => {
+                let name = dir.file_name().unwrap_or_default().to_string_lossy();
+                (1..)
+                    .map(|n| match n {
+                        1 => self.ws.outbox().join(format!("{name}.fcpxml")),
+                        n => self.ws.outbox().join(format!("{name}-{n}.fcpxml")),
+                    })
+                    .find(|out| !out.exists() && !out.with_extension("srt").exists())
+                    .expect("a free name")
+            }
+        };
+        let saved = handoff::save(&project, &dir, &out)?;
+        let mut text = format!(
+            "Saved {}. Import it in Final Cut Pro or DaVinci Resolve.",
+            rel(&self.ws, &saved.fcpxml)
+        );
+        if let Some(srt) = &saved.srt {
+            let _ = write!(text, "\nCaptions: {}", rel(&self.ws, srt));
+        }
+        if !saved.left_out.is_empty() {
+            let _ = write!(text, "\nStays in VeeCut: {}", saved.left_out.join(", "));
+        }
+        Ok(Out::new(
+            text,
+            json!({
+                "path": rel(&self.ws, &saved.fcpxml),
+                "captions": saved.srt.as_deref().map(|srt| rel(&self.ws, srt)),
+                "left_out": saved.left_out,
+            }),
+        ))
     }
 
     pub fn transcript(&self, args: TranscriptArgs) -> Result<Out> {
@@ -1772,7 +1838,10 @@ impl Ctx {
         }
         let custom = args.out.is_some();
         let out = match args.out {
-            Some(path) => path,
+            Some(path) => {
+                self.check_named(&path)?;
+                path
+            }
             None if args.final_ && opts.range.is_none() => {
                 self.ws.outbox().join(format!("{slug}-final{suffix}.mp4"))
             }
@@ -1856,6 +1925,9 @@ impl Ctx {
         let (dir, p) = self.project(&args.project)?;
         timeline_time(args.at, p.duration())?;
         let (width, height) = preview_size(&p.canvas, args.width.unwrap_or(540))?;
+        if let Some(out) = &args.out {
+            self.check_named(out)?;
+        }
         let out = frame_output_path(
             &self.ws,
             &args
@@ -1908,6 +1980,9 @@ impl Ctx {
 
     pub fn frames(&self, args: FramesArgs) -> Result<Out> {
         let (dir, p) = self.project(&args.project)?;
+        if let Some(out) = &args.out {
+            self.check_named(out)?;
+        }
         let out = frame_output_path(
             &self.ws,
             &args
@@ -1989,6 +2064,14 @@ impl Ctx {
             bail!("--keep-matching only works with --rebuild");
         }
         let dir = self.ws.resolve_project(args.project.project.as_deref())?;
+        if args.rebuild && Transcript::paths(&dir)?.is_empty() {
+            // An edit made by hand has no words yet. Listening can take minutes, so it is done
+            // before the project is locked.
+            let (_, project) = self.writable_project(&args.project)?;
+            recipes::listen(&self.ws, &dir, &project, &Default::default(), &mut |line| {
+                eprintln!("{line}")
+            })?;
+        }
         self.ws.edit_project(&dir, |p| {
             let before = p.captions.mode;
             if let Some(m) = &args.mode {
@@ -2008,15 +2091,17 @@ impl Ctx {
             if args.rebuild
                 || (!has_pages && before == CaptionMode::Off && p.captions.mode != CaptionMode::Off)
             {
-                let t = Transcript::load(&dir.join("transcript.json"))
-                    .context("no transcript to build captions from")?;
-                if p.asset(&t.asset).is_none() {
+                let transcripts = recipes::heard(&dir, p)?;
+                if transcripts.is_empty() {
+                    let t = Transcript::load(&dir.join("transcript.json")).context(
+                        "no transcript to build captions from; with --rebuild, VeeCut listens to the edit and makes one",
+                    )?;
                     bail!(
                         "transcript.json belongs to asset {:?}, which this project does not use; the captions are unchanged",
                         t.asset
                     );
                 }
-                let mut pages = captions::build(p, &t);
+                let mut pages = captions::build_all(p, &transcripts);
                 let current = captions::current(p);
                 if pages.is_empty() && !current.is_empty() {
                     bail!("no transcribed words play in this edit; the captions are unchanged");
@@ -2170,7 +2255,12 @@ impl Ctx {
         let config = Config::load()?;
         let kind = match agent_named(&args)? {
             Some(kind) => kind,
-            None => config.default_agent(),
+            None => config.default_agent().ok_or_else(|| {
+                let names = AgentKind::ALL.map(AgentKind::name).join(", ");
+                anyhow!(
+                    "no agent is connected yet. Connect one with `veecut connect <agent>`, or name one for this run with --with. Choices: {names}"
+                )
+            })?,
         };
         let Some(prompt) = args.prompt.as_deref() else {
             bail!("say what the agent should do, or use --models");
@@ -2375,25 +2465,15 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
                 .and_then(|o| String::from_utf8_lossy(&o).lines().next().map(String::from))
                 .unwrap_or_default();
             check("ffmpeg", true, version);
-            let encoders =
-                media::run(std::process::Command::new(&path).args(["-hide_banner", "-encoders"]))
-                    .map(|o| String::from_utf8_lossy(&o).to_string())
-                    .unwrap_or_default();
-            let h264 = [
-                "libx264",
-                "h264_videotoolbox",
-                "h264_nvenc",
-                "h264_qsv",
-                "h264_mf",
-            ]
-            .into_iter()
-            .find(|e| encoders.contains(e));
-            check(
-                "H.264 encoder",
-                h264.is_some(),
-                h264.unwrap_or("none found; renders fall back to MPEG-4")
-                    .to_string(),
-            );
+            let (h264, encoder) = match render::encoder() {
+                Ok("mpeg4") => (
+                    false,
+                    "no libx264 or h264_videotoolbox; exports use MPEG-4".into(),
+                ),
+                Ok(name) => (true, name.into()),
+                Err(e) => (false, format!("{e:#}")),
+            };
+            check("H.264 encoder", h264, encoder);
         }
         Err(e) => check("ffmpeg", false, format!("{e:#}")),
     }
@@ -2449,7 +2529,7 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
         ),
         Err(e) => check("skills catalog", false, format!("{e:#}")),
     }
-    for status in agent::detect() {
+    for status in agent::detect(&Config::load().unwrap_or_default().agent.connected()) {
         lines.push(agent_line(&status));
         checks.push(json!({
             "name": status.kind.name(), "ok": status.can_run(), "detail": status.detail,
@@ -2473,6 +2553,7 @@ pub(crate) fn agent_line(status: &agent::AgentStatus) -> String {
         agent::Readiness::Ready => "ready",
         agent::Readiness::NotInstalled => "missing",
         agent::Readiness::SignedOut => "signed out",
+        agent::Readiness::NeedsModel => "needs a model",
         agent::Readiness::CheckFailed => "check failed",
         agent::Readiness::Unverified => "unchecked",
     };
@@ -2487,12 +2568,6 @@ pub(crate) fn agent_line(status: &agent::AgentStatus) -> String {
 /// without a full stop.
 fn full_stop(text: &str) -> &'static str {
     if text.ends_with('.') { "" } else { "." }
-}
-
-pub fn schema() -> Result<Out> {
-    let schema = schemars::schema_for!(Op);
-    let text = serde_json::to_string_pretty(&schema)?;
-    Ok(Out::new(text, serde_json::to_value(&schema)?))
 }
 
 pub fn qa(file: &Path) -> Result<Out> {
@@ -2559,12 +2634,51 @@ fn entry_line(e: &skills::Entry, installed: bool) -> String {
     )
 }
 
+/// "Catalog refreshed: 732 skills; updates available for owner/a, owner/b ..."
+fn refreshed(report: &skills::SyncReport, updates: &[skills::UpdateReport]) -> String {
+    let mut text = format!("Catalog refreshed: {} skills", report.entries);
+    let updated = updates.iter().filter(|u| u.updated).count();
+    if updated > 0 {
+        let _ = write!(text, "; {updated} installed skills updated");
+    }
+    let skipped = updates.iter().filter(|u| u.skipped.is_some()).count();
+    if skipped > 0 {
+        let _ = write!(
+            text,
+            "; {skipped} skipped (`veecut skills update` says why)"
+        );
+    }
+    let available: Vec<_> = updates
+        .iter()
+        .filter(|u| u.available())
+        .map(|u| u.repo.as_str())
+        .collect();
+    if !available.is_empty() {
+        let _ = write!(
+            text,
+            "; updates available for {} (`veecut skills update` installs them)",
+            available.join(", ")
+        );
+    }
+    text
+}
+
 /// Skills commands. Listing and searching work outside a workspace; installing needs one.
 pub fn skills(
     workspace: Option<&Path>,
     command: Option<SkillsCommand>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Out> {
+    let person_only = match &command {
+        Some(SkillsCommand::Install { .. }) => Some("skills install"),
+        Some(SkillsCommand::Add { .. }) => Some("skills add"),
+        Some(SkillsCommand::Update { .. }) => Some("skills update"),
+        Some(SkillsCommand::Remove { .. }) => Some("skills remove"),
+        _ => None,
+    };
+    if let Some(name) = person_only {
+        refuse_in_agent_run(name, std::env::var_os(agent::AGENT_RUN_ENV).as_deref())?;
+    }
     // Local commands never touch the network, so no catalog refresh runs before them.
     let local = matches!(
         &command,
@@ -2588,29 +2702,18 @@ pub fn skills(
     };
     let ctx = Ctx::open_project(workspace, selector).ok();
     if !local && !matches!(command, Some(SkillsCommand::Sync)) {
-        let config = Config::load()?;
+        let mut config = Config::load()?;
+        // An agent's search may refresh the catalog, never the skills already installed.
+        config.skills.auto_update &= !in_agent_run();
         let auto = match &ctx {
-            Some(c) => skills::auto_sync_and_update(&c.ws, &config).map(|r| {
-                r.map(|(s, u)| {
-                    (
-                        s,
-                        u.iter().filter(|u| u.updated).count(),
-                        u.iter().filter(|u| u.skipped.is_some()).count(),
-                    )
-                })
-            }),
-            None => skills::auto_sync_if_stale(&config).map(|r| r.map(|s| (s, 0, 0))),
+            // `update` itself looks for newer versions next.
+            Some(c) if !matches!(command, Some(SkillsCommand::Update { .. })) => {
+                skills::auto_sync_and_update(&c.ws, &config)
+            }
+            _ => skills::auto_sync_if_stale(&config).map(|r| r.map(|s| (s, Vec::new()))),
         };
         match auto {
-            Some(Ok((s, updated, skipped))) => progress(&format!(
-                "Catalog refreshed: {} skills; {updated} installed skills updated{}",
-                s.entries,
-                if skipped > 0 {
-                    format!(", {skipped} skipped (`veecut skills update` says why)")
-                } else {
-                    String::new()
-                }
-            )),
+            Some(Ok((report, updates))) => progress(&refreshed(&report, &updates)),
             Some(Err(e)) => progress(&format!("Could not refresh the catalog: {e:#}")),
             None => {}
         }
@@ -3124,9 +3227,15 @@ fn agent_json(
     document
 }
 
+/// Whether an agent runs this command: VeeCut started that agent, or this process is the MCP
+/// server, which only agents call.
+pub(crate) fn in_agent_run() -> bool {
+    std::env::var_os(agent::AGENT_RUN_ENV).is_some_and(|value| !value.is_empty())
+}
+
 /// An agent may run `veecut` commands, but one VeeCut started must not start another agent or a
-/// sign-in nobody can answer, so `veecut agent` and `veecut connect` refuse while `marker` (the
-/// value of [`agent::AGENT_RUN_ENV`]) is set.
+/// sign-in nobody can answer, or change the installed skills, whose instructions steer every later
+/// run. Those commands refuse while `marker` (the value of [`agent::AGENT_RUN_ENV`]) is set.
 pub(crate) fn refuse_in_agent_run(command: &str, marker: Option<&OsStr>) -> Result<()> {
     if marker.is_some_and(|value| !value.is_empty()) {
         bail!(
@@ -4086,6 +4195,38 @@ pub(crate) mod tests {
         );
         let stopped = agent_json(AgentKind::Codex, "", &[], json!({ "seconds": 1.0 }), true);
         assert_eq!(stopped["stopped"], true);
+    }
+
+    #[test]
+    fn a_catalog_refresh_names_the_updates_a_person_can_install() {
+        let report = skills::SyncReport {
+            commit: "c".into(),
+            entries: 732,
+            categories: 9,
+        };
+        let update = |repo: &str, to: &str, updated| skills::UpdateReport {
+            repo: repo.into(),
+            from: "1".into(),
+            to: to.into(),
+            updated,
+            error: None,
+            skipped: None,
+        };
+        assert_eq!(
+            refreshed(
+                &report,
+                &[
+                    update("a/same", "1", false),
+                    update("a/moved", "2", false),
+                    update("b/moved", "2", false)
+                ]
+            ),
+            "Catalog refreshed: 732 skills; updates available for a/moved, b/moved (`veecut skills update` installs them)"
+        );
+        assert_eq!(
+            refreshed(&report, &[update("a/moved", "2", true)]),
+            "Catalog refreshed: 732 skills; 1 installed skills updated"
+        );
     }
 
     #[test]

@@ -1,0 +1,36 @@
+# Privacy
+
+VeeCut works on your computer and has no account. This page lists what leaves it, and when.
+
+## What stays on your computer
+
+- Your recordings stay where you put them. VeeCut never modifies `inbox/`; drafts and finals go to `outbox/`.
+- Video, pictures and sound are processed on your computer.
+- Speech is turned into text on your computer, unless you connect Groq.
+- Crash logs stay in `~/.veecut/logs`. VeeCut sends nothing by itself. **Copy details for a bug report** only copies text for you to paste.
+- `veecut init` keeps `.env`, `inbox/`, `outbox/`, `my-sounds/`, `footage/` and `.veecut/find/` out of git with a `.gitignore`.
+
+## What leaves it, and when
+
+| When | What is sent | To |
+| --- | --- | --- |
+| You connect Groq in **Connections**, or put its key in the workspace `.env` | The sound of your recordings, each time VeeCut turns speech into text | Groq |
+| You connect a coding agent and send it a note | Your note and what the agent reads: the project's text and timing, such as the transcript, command output, and any frame it looks at or you share | The company behind the agent's model |
+| You check a price or generate with Higgsfield | Your prompt, and a start picture or video if you add one, **even when you only check the price** | Higgsfield |
+| You use `--generate-pictures` or **Make missing pictures** | Script text, not your narration or local pictures | Higgsfield |
+| You search for footage (`veecut find`, `veecut fetch`, `veecut edit --find`, Studio's **Find footage**) | Your search words. VeeCut downloads the files you choose and uploads nothing | The providers searched |
+
+Studio starts no agent and asks Higgsfield, Pexels or Groq nothing until you connect it. A `GROQ_API_KEY` that you set for another program does not count.
+
+## What VeeCut downloads
+
+- the speech model (574 MB) and the cut-out model (about 26 MB), the first time each is needed
+- the skills catalog from GitHub, once a day; `auto_sync_hours = 0` under `[skills]` in `~/.veecut/config.toml` turns that off
+- the skills and styles you install or add from a link
+- found footage and generated media, when you ask for them
+
+## Keys
+
+Keys you enter in Connections go into the workspace's `.env` file. VeeCut does not pass them to agents. [Keys and settings](install.md#keys-and-settings) lists the ones it reads.
+
+**An agent with file tools of its own may still be able to read files in the workspace, including `.env`.** Its own permission settings decide. See [what an agent gets and may do](agents.md#what-an-agent-gets-and-may-do).

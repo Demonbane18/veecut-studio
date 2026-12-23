@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use veecut_engine::agent::AGENT_RUN_ENV;
 use veecut_engine::config::Config;
 use veecut_engine::generate::{
     self, ConfinedUpload, Higgsfield, Job, Media, Outcome, Readiness, Stop,
@@ -21,6 +22,8 @@ use veecut_engine::project::{PROJECT_FILE, Project};
 use veecut_engine::workspace::Conflict;
 
 use crate::commands::*;
+use crate::generate_cmd::{check_agent_may_spend, check_agent_may_use};
+use crate::schema_cmd::{SchemaArgs, schema};
 
 const SUPPORTED: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const LATEST: &str = "2025-06-18";
@@ -94,6 +97,29 @@ struct GenerateQuoteArgs {
     project: ProjectArg,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct OpsCallArgs {
+    /// Operations to apply together, all or none, for example
+    /// [{"op":"cut_range","from":2.0,"to":3.5}]. Each one's fields go beside `op`.
+    #[schemars(schema_with = "ops_input")]
+    ops: Value,
+    #[serde(flatten)]
+    project: ProjectArg,
+}
+
+/// OpenCode checks arguments against this and refuses what it does not declare, and other clients
+/// read only simple schemas. The engine checks each operation's own fields and names a wrong one.
+fn ops_input(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": { "op": { "type": "string" } },
+            "required": ["op"]
+        }
+    })
+}
+
 fn default_generation_wait() -> u64 {
     120
 }
@@ -152,8 +178,8 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "ops",
-                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. `ops` is one op, an array or JSON lines. Times are timeline seconds. Call `schema` for every op.",
-                schema: input_schema::<OpsArgs>(),
+                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. Times are timeline seconds. `schema` lists the operations and their fields.",
+                schema: input_schema::<OpsCallArgs>(),
             },
             Tool {
                 name: "add",
@@ -172,8 +198,8 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "schema",
-                description: "JSON schema of every Editor API operation.",
-                schema: json!({ "type": "object", "properties": {} }),
+                description: "Every Editor API operation with its fields and types, one line each. Pass op only when you need the full JSON schema of that one.",
+                schema: input_schema::<SchemaArgs>(),
             },
             Tool {
                 name: "render",
@@ -212,7 +238,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "captions",
-                description: "Change caption mode or rebuild caption pages from transcript.json. With rebuild, keep_matching keeps the current words on pages whose start and end still match, so hand corrections survive. Reports added, removed, retimed and reworded pages. Saves an undo step.",
+                description: "Change caption mode, or rebuild caption pages from the words in the edit. An edit without a transcript is listened to first, which can take minutes. With rebuild, keep_matching keeps the current words on pages whose start and end still match, so hand corrections survive. Reports added, removed, retimed and reworded pages. Saves an undo step.",
                 schema: input_schema::<CaptionsArgs>(),
             },
             Tool {
@@ -232,13 +258,8 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "skills_search",
-                description: "Search the skills catalog synced from awesome-claude-video-skills (refreshes itself when stale).",
+                description: "Search the skills catalog synced from awesome-claude-video-skills (refreshes itself when stale). Installing one is the user's step: Manage skills in Studio, or `veecut skills install REPO` in their terminal.",
                 schema: input_schema::<SkillsSearchArgs>(),
-            },
-            Tool {
-                name: "skills_install",
-                description: "Install a catalog repo's agent skills into this workspace. Ask the user first.",
-                schema: input_schema::<SkillsInstallArgs>(),
             },
             Tool {
                 name: "skills_installed",
@@ -296,7 +317,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "higgsfield_status",
-                description: "Higgsfield readiness, plan and credits only; never account identity or tokens. The user connects through Studio or `veecut connect higgsfield`; agents never sign in or handle credentials.",
+                description: "Higgsfield readiness, plan, credits and whether agents may spend them; never account identity or tokens. not_connected means the other Higgsfield tools refuse. The user connects through Studio or `veecut connect higgsfield`; agents never sign in or handle credentials.",
                 schema: json!({ "type": "object", "properties": {} }),
             },
             Tool {
@@ -311,7 +332,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "generate",
-                description: "Create AI-generated media with Higgsfield after the human approves generate_quote's price; credits is required and checked against a fresh quote and spending limits. start_image is uploaded to Higgsfield: obtain upload permission first. Returns status=done with path/credits/media, or running with job_id. add_to_project imports into Files; at also places on B-roll. Integer wait_seconds defaults to 120, range 1..600.",
+                description: "Create AI-generated media with Higgsfield after the human approves generate_quote's price. Refused unless the user lets agents spend (agents_may_spend in higgsfield_status). credits is required and checked against a fresh quote and spending limits. start_image is uploaded to Higgsfield: obtain upload permission first. Returns status=done with path/credits/media, or running with job_id. add_to_project imports into Files; at also places on B-roll. Integer wait_seconds defaults to 120, range 1..600.",
                 schema: {
                     let mut schema = input_schema::<GenerateArgs>();
                     schema["properties"]["at"]["exclusiveMaximum"] = json!(86_400);
@@ -401,8 +422,10 @@ fn validate_args(name: &str, args: &Value) -> Result<()> {
     if let Some(required) = tool.schema["required"].as_array() {
         for key in required.iter().filter_map(Value::as_str) {
             if !object.is_some_and(|object| object.contains_key(key)) {
+                let help = tool.schema["properties"][key]["description"].as_str();
                 bail!(
-                    "missing argument {key:?} for {name}; call tools/list for its schema, for example transcript_search takes {{\"phrase\":\"hello there\",\"project\":\"my-edit\"}}"
+                    "missing argument {key:?} for {name}. {}",
+                    help.unwrap_or("Call tools/list for its schema")
                 );
             }
         }
@@ -411,6 +434,7 @@ fn validate_args(name: &str, args: &Value) -> Result<()> {
 }
 
 fn higgsfield() -> Result<Higgsfield> {
+    check_agent_may_use(&Config::load()?)?;
     Higgsfield::find().context(
         "Higgsfield CLI is not installed. Ask the user to install it from https://higgsfield.ai/cli and connect through Studio or `veecut connect higgsfield`.",
     )
@@ -581,22 +605,22 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             ctx.edit(args, &mut progress)
         }),
         "cutout" => project_call(ws, args, |ctx, args| ctx.cutout(args, &mut progress)),
-        "ops" => {
-            let mut args = args.clone();
-            if let Some(ops) = args.get_mut("ops") {
-                if !ops.is_string() {
-                    *ops = Value::String(ops.to_string());
-                }
-            }
-            // JSON only: never a file or standard input, which carries this protocol.
-            project_call(ws, &args, |ctx, args: OpsArgs| {
-                let ops = args.ops.context(
-                    "give the ops as JSON, for example {\"ops\":{\"op\":\"cut_range\",\"from\":2.0,\"to\":3.5}}; call schema for every op",
-                )?;
-                ctx.apply_ops(&ops, &args.project)
-            })
+        // JSON only: never a file or standard input, which carries this protocol. One op outside an
+        // array, or any of them as a JSON string, works as well.
+        "ops" => project_call(ws, args, |ctx, args: OpsCallArgs| {
+            let ops = match args.ops {
+                Value::String(text) => text,
+                ops => ops.to_string(),
+            };
+            ctx.apply_ops(&ops, &args.project)
+        }),
+        "schema" => {
+            let mut out = schema(parse(args)?)?;
+            // The text is the whole answer. Clients that show structured content as well would
+            // pay for it twice.
+            out.json = Value::Null;
+            Ok(out)
         }
-        "schema" => schema(),
         "render" => project_call(ws, args, |ctx, mut args: RenderArgs| {
             args.out = args.out.map(|o| mcp_write_path(ctx, &o)).transpose()?;
             ctx.render(args, &mut progress)
@@ -623,17 +647,6 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
                 Some(SkillsCommand::Search {
                     query: a.query,
                     category: a.category,
-                }),
-                &mut progress,
-            )
-        }
-        "skills_install" => {
-            let a: SkillsInstallArgs = parse(args)?;
-            skills(
-                ws,
-                Some(SkillsCommand::Install {
-                    repo: a.repo,
-                    force: a.force,
                 }),
                 &mut progress,
             )
@@ -677,13 +690,18 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         "find_footage" => project_call(ws, args, Ctx::find),
         "fetch_footage" => project_call(ws, args, |ctx, args| ctx.fetch(args, &mut progress)),
         "higgsfield_status" => {
-            let status = Higgsfield::find()
-                .map(|hf| hf.status())
-                .unwrap_or(Readiness::NotInstalled);
-            Ok(Out::new(
-                serde_json::to_string_pretty(&status)?,
-                json!(status),
-            ))
+            let config = Config::load()?.higgsfield;
+            let mut status = if config.connected {
+                json!(
+                    Higgsfield::find()
+                        .map(|hf| hf.status())
+                        .unwrap_or(Readiness::NotInstalled)
+                )
+            } else {
+                json!({ "status": "not_connected" })
+            };
+            status["agents_may_spend"] = config.agents_may_spend.into();
+            Ok(Out::new(serde_json::to_string_pretty(&status)?, status))
         }
         "generate_models" => {
             let args: GenerateModelsArgs = parse(args)?;
@@ -716,9 +734,14 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
                 project.as_ref(),
             )?;
             let credits = hf.quote(&job)?;
+            let next = if Config::load()?.higgsfield.agents_may_spend {
+                "Tell the human the price and get approval before calling generate with these credits and the same inputs."
+            } else {
+                "Agents may not spend credits here: tell the human the price and ask them to generate it in Studio's Generate tab or with `veecut generate`."
+            };
             Ok(Out::new(
                 format!(
-                    "{credits} credits. Tell the human the price and get approval before calling generate with these credits and the same inputs. A start image is uploaded to Higgsfield even for a quote; get permission before supplying one."
+                    "{credits} credits. {next} A start image is uploaded to Higgsfield even for a quote; get permission before supplying one."
                 ),
                 json!({
                     "credits": credits, "media": media, "model": job.model,
@@ -739,6 +762,9 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             }
             let start = generation_start(ctx, args.job.start_image.as_deref())?;
             let project = generation_project(ctx, &args.job.project, args.add_to_project)?;
+            // Repeating a quoted price proves nothing: an agent can fetch the quote itself.
+            let config = Config::load()?;
+            check_agent_may_spend(&config)?;
             let hf = higgsfield()?;
             let media = args.job.media.into();
             let job = generation_job(
@@ -750,7 +776,7 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             if let Some(at) = args.at {
                 generate::validate_placement(&job, media, at)?;
             }
-            let limits = Config::load()?.higgsfield_limits();
+            let limits = config.higgsfield_limits();
             // Engine progress and errors are already sanitized; never relay raw CLI stderr.
             let outcome = generate::generate(
                 &ctx.ws,
@@ -820,12 +846,13 @@ fn tool_result(out: Result<Out>) -> Value {
             if let Some(png) = out.png {
                 content.push(json!({ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(png), "mimeType": "image/png" }));
             }
-            let structured = if out.json.is_object() {
-                out.json
-            } else {
-                json!({ "result": out.json })
-            };
-            json!({ "content": content, "structuredContent": structured, "isError": false })
+            let mut result = json!({ "content": content, "isError": false });
+            match out.json {
+                Value::Null => {}
+                object @ Value::Object(_) => result["structuredContent"] = object,
+                other => result["structuredContent"] = json!({ "result": other }),
+            }
+            result
         }
         Err(e) => {
             json!({ "content": [{ "type": "text", "text": format!("{e:#}") }], "isError": true })
@@ -950,6 +977,10 @@ fn reply(workspace: &Option<PathBuf>, line: &[u8]) -> Option<Value> {
 }
 
 pub fn serve(workspace: Option<PathBuf>) -> Result<()> {
+    // Whoever calls these tools is an agent, also when VeeCut did not start it (and some agents
+    // pass their MCP servers no environment), so what an agent run may not do is refused here too.
+    // SAFETY: `veecut mcp` has started no threads yet.
+    unsafe { std::env::set_var(AGENT_RUN_ENV, "1") };
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().split(b'\n') {
         if let Some(message) = reply(&workspace, &line?) {
@@ -1432,6 +1463,72 @@ mod tests {
     }
 
     #[test]
+    fn schema_replies_are_short_and_sent_once() {
+        let reply = |arguments: Value| {
+            handle(
+                &None,
+                "tools/call",
+                &json!({"name": "schema", "arguments": arguments}),
+            )
+            .unwrap()
+        };
+        let list = reply(json!({}));
+        let size = list.to_string().len();
+        assert!(size < 7_000, "{size} bytes");
+        assert!(list.get("structuredContent").is_none(), "{list}");
+        let one = reply(json!({"op": "trim"}));
+        let text = one["content"][0]["text"].as_str().unwrap();
+        let op: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(op["properties"]["op"]["const"], "trim");
+        assert!(one.get("structuredContent").is_none(), "{one}");
+        assert_eq!(reply(json!({"op": "nope"}))["isError"], true);
+    }
+
+    #[test]
+    fn ops_declares_a_required_array_and_also_takes_one_op_or_text() {
+        let tool = tools().iter().find(|tool| tool.name == "ops").unwrap();
+        assert_eq!(tool.schema["required"], json!(["ops"]));
+        let mut declared = tool.schema["properties"]["ops"].clone();
+        declared.as_object_mut().unwrap().remove("description");
+        // The plain form every client's own check accepts: no reference and no choice of types.
+        assert_eq!(
+            declared,
+            json!({"type": "array", "items": {
+                "type": "object", "properties": {"op": {"type": "string"}}, "required": ["op"]
+            }})
+        );
+        let (_temp, ctx, dir) = crate::commands::tests::speech_project();
+        let workspace = Some(ctx.ws.root.clone());
+        let marker = |note: &str| json!({"op": "add_marker", "at": 1.0, "note": note});
+        for ops in [
+            json!([marker("array 1"), marker("array 2")]),
+            marker("object"),
+            json!(marker("text").to_string()),
+            json!(format!("{}\n{}", marker("line 1"), marker("line 2"))),
+        ] {
+            let result = handle(
+                &workspace,
+                "tools/call",
+                &json!({"name": "ops", "arguments": {"project": "my-edit", "ops": ops}}),
+            )
+            .unwrap();
+            assert_eq!(result["isError"], false, "{result}");
+        }
+        let project = ctx.ws.load_project(&dir).unwrap().project;
+        let notes: Vec<_> = project.markers.iter().map(|m| m.note.as_str()).collect();
+        assert_eq!(
+            notes,
+            ["array 1", "array 2", "object", "text", "line 1", "line 2"]
+        );
+        let missing = call(&workspace, "ops", &json!({"project": "my-edit"}));
+        let missing = missing.err().unwrap().to_string();
+        assert!(
+            missing.contains("\"ops\"") && missing.contains("cut_range"),
+            "{missing}"
+        );
+    }
+
+    #[test]
     fn mcp_ops_take_json_only_and_errors_never_echo_input() {
         let (_temp, ctx, dir) = crate::commands::tests::speech_project();
         let outside = tempfile::tempdir().unwrap();
@@ -1583,7 +1680,7 @@ mod tests {
     }
 
     #[test]
-    fn skills_tools_are_listed_without_add_and_apply_rejects_unknown_names() {
+    fn skills_tools_never_install_and_apply_rejects_unknown_names() {
         let list = handle(&None, "tools/list", &Value::Null).unwrap();
         let names: Vec<&str> = list["tools"]
             .as_array()
@@ -1599,10 +1696,17 @@ mod tests {
         ] {
             assert!(names.contains(&name), "{name} missing from {names:?}");
         }
-        assert!(
-            !names.contains(&"skills_add"),
-            "installing outside content stays a human action: {names:?}"
-        );
+        for name in [
+            "skills_add",
+            "skills_install",
+            "skills_update",
+            "skills_remove",
+        ] {
+            assert!(
+                !names.contains(&name),
+                "installing outside content stays a human action: {names:?}"
+            );
+        }
         let apply = list["tools"]
             .as_array()
             .unwrap()

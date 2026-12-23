@@ -159,7 +159,7 @@ impl Comparison {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Compare saved edits").text_style(theme::title()));
                 if self.loading {
-                    ui.spinner();
+                    theme::busy(ui);
                 }
             });
             ui.add(egui::Label::new(&self.note).truncate())

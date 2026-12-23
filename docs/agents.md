@@ -1,0 +1,193 @@
+# Work with a coding agent
+
+VeeCut makes the first cut and lets you edit by hand without any agent. Connect one if you want to ask for changes in plain words, such as "bigger captions" or "cut the part where I cough".
+
+## Connect an agent
+
+Nothing is connected until you choose it. Until then VeeCut starts no agent, not even to check it.
+
+In Studio, open **Connections** in the status bar or on the welcome screen. Press **Connect** on a card, read what the agent gets, what it may do and what it costs, then agree. If something is missing or signed out, the card says what to do.
+
+In a terminal:
+
+```sh
+veecut connect claude      # or opencode, codex, antigravity, gemini, hermes, omp
+veecut connect             # what is connected, and who else could be
+veecut disconnect claude   # stop using one; its own sign-in stays
+```
+
+`veecut connect NAME` checks that agent and runs its own sign-in in your terminal when it is signed out. `--login` runs the sign-in again. VeeCut never runs an installer.
+
+Your notes go to the first agent you connected, until you choose another in the Agent tab or on its card.
+
+## What an agent gets and may do
+
+It gets your note, the project's text and timing, and any frame it looks at. These go to the company that runs its model. Your video files stay on your computer.
+
+It may change the project through VeeCut, and you can undo that. What else it can do depends on the agent:
+
+- Claude Code, Codex and OpenCode, when VeeCut starts them, can change nothing else. They can read files in your workspace, and Codex can read others too.
+- Antigravity, Gemini CLI, Hermes, oh-my-pi and any other agent have tools of their own and follow the rules you set in them.
+
+An agent that VeeCut starts, or that works through VeeCut's MCP tools, also cannot:
+
+- spend Higgsfield credits, until you turn on **Agents may spend credits** on the Higgsfield card (or set `agents_may_spend = true`)
+- install, add, update or remove skills
+- write files outside the workspace through VeeCut
+- approve the rights of found footage
+
+**These limits stop a mistaken or misled agent, not a hostile one.** If you start an agent yourself and it runs `veecut` in its own shell, VeeCut cannot tell its commands from yours, and that agent's own permission settings decide.
+
+## Use VeeCut from your own agent
+
+`veecut init` prepares a workspace so that agents find VeeCut there. It copies the VeeCut skill into `.agents/skills/veecut/` and `.claude/skills/veecut/` and writes `AGENTS.md`, `CLAUDE.md` and `GEMINI.md`. It also registers `veecut mcp` as an MCP server where each agent looks for one: `.mcp.json` (Claude Code, Qwen Code), `.codex/config.toml` (Codex), `.gemini/settings.json` (Gemini CLI), `opencode.json` (OpenCode), `.grok/config.toml` (Grok) and `.pi/mcp.json` (pi).
+
+VeeCut owns one block or one entry in each of these files and keeps everything else you wrote. Your agent still asks you to trust the folder or approve the server; VeeCut never answers that for you. `veecut connect` shows the state of these files, and [Coding agents in a VeeCut workspace](harnesses.md) lists which agent reads which file and what was checked against the real program. Workflow and reference paths are relative to the loaded `SKILL.md` directory, never the workspace root.
+
+To use VeeCut from an agent in **any folder**, connect it in Studio, open **Use VeeCut in any folder** on its card. Studio shows the entry first, then adds or removes it with the agent's own command, or lets you copy it. This works for Claude Code, Codex, OpenCode, Antigravity and Hermes.
+
+## Edit for $0
+
+OpenCode with a free model needs no account:
+
+1. Run `veecut init` in your videos folder and put a recording in `inbox/`.
+2. Run `opencode` in that folder.
+3. Type `/models`, type `free` and pick Hy4 flash Free (or another free model).
+4. Say "edit this" (or "edit mo to"). Then give notes: "bigger captions", "cut the part where I cough", "ok na".
+
+You can write notes in English, Tagalog or Taglish. VeeCut suits free models because the recipes do the heavy work: a small model only has to run a command, read the result and pass on your notes. Notes you repeat become rules in `my-rules.md`, so you do not have to say them twice.
+
+If a run ends with "OpenCode is not signed in, or its saved sign-in was rejected" and OpenCode said "Invalid credential", OpenCode has an old OpenCode Console key stored. Run `opencode auth list`, then `opencode auth logout` for that provider, or sign in again with `veecut connect opencode --login`.
+
+Antigravity CLI works with a free Google account. [Install Antigravity CLI](https://antigravity.google/download) and run `veecut connect antigravity` (or `agy` once) to sign in. Then use it in Studio, or run `veecut agent "edit this" --with antigravity` in the workspace. VeeCut allows `veecut` commands for its own Antigravity runs and leaves `~/.gemini/antigravity-cli/settings.json` alone; your saved rules still apply. If the agent tries another shell command that no rule allows, Antigravity ends the run and VeeCut reports the command. VeeCut defaults to Gemini 4 Hydrogen (Medium), which has a [weekly quota on the free plan](https://antigravity.google/pricing).
+
+<details>
+<summary>Which OpenCode models were free on 2026-11-24, and who keeps your prompts</summary>
+
+OpenCode's free models change. On 2026-11-24 the free list had Hy4 flash Free, DeepSeek V4.1 Flash Free, MiMo-V2.6-Flash Free, Nemotron 3.5 Super VL and Lightning Free, Beam Free, Flint 40B Free, Tidepool Alpha Free, Iceman Free and Big Pickle; GLM 5.3 Flash Free had been removed.
+
+Big Pickle, Flint 40B, Tidepool Alpha, Iceman and the NVIDIA Nemotron models may keep your prompts or use them for training ([OpenCode's privacy notes](https://opencode.ai/docs/console/models#privacy)). Hy4 flash Free and DeepSeek V4.1 Flash Free are zero-retention, also when we read OpenCode's notes again on 2026-12-23. VeeCut picks only these two by itself.
+
+Free models have a usage limit that OpenCode doesn't publish. When it runs out, VeeCut stops the run and says so. `veecut doctor` reports when your OpenCode model is no longer in `opencode models`.
+
+</details>
+
+## Other agents
+
+**Claude Code.** Run `claude` in the workspace and say "edit this". It reads `CLAUDE.md` and the skill in `.claude/skills/veecut/`.
+
+**Codex.** Run `codex` in the workspace and say "edit this". It reads `AGENTS.md`, which points at the skill in `.agents/skills/veecut/`. Codex runs commands in a macOS sandbox that blocks the GPU, so inside Codex VeeCut transcribes on the CPU (slower, same result).
+
+**OpenCode** 1.x and 2.x both work. VeeCut talks to them over the [Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/overview.md) (ACP).
+
+**Hermes Agent.** Pick its provider with `hermes model`, then connect it in Studio or run `veecut connect hermes`. VeeCut talks to it over ACP (`hermes acp`). ACP support is a separate part of Hermes; when it is missing, the check shows the command that adds it. Hermes keeps its own tools and rules, and VeeCut cannot check its provider before a run starts.
+
+**oh-my-pi.** Install it with `bun install -g @oh-my-pi/pi-coding-agent` and sign in with `omp login`. Then connect it in Studio or run `veecut connect omp`. VeeCut talks to it over ACP (`omp acp`) and gives it VeeCut's tools for that session. omp keeps its own settings, skills and providers, and `--model` takes any model ID omp knows. VeeCut cannot check omp's sign-in; the first run shows it.
+
+**Gemini CLI** is the older route. Google [announced the move to Antigravity in May 2026](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) and ended Gemini CLI access for AI Pro and Ultra subscribers and free individual Code Assist users on June 18. If you still have access, run `gemini` in the workspace. It reads `GEMINI.md`, which imports `AGENTS.md`. A run that VeeCut starts trusts the folder for that run only, and only when `.gemini/` and `.env` hold nothing but what VeeCut writes. With settings of your own there, run `gemini` in the folder once and answer its trust question.
+
+**Any other agent that speaks ACP** over stdio can run the same way. Put its command in `~/.veecut/config.toml` and use `--with acp`:
+
+```toml
+[agent]
+acp = ["opencode", "acp"]
+```
+
+## Ask from the terminal
+
+`veecut agent "edit this"` hands a request to an agent without opening it. It uses the agent your notes go to. If none is connected, it names the choices and stops. Use `--with claude`, `--with codex`, `--with opencode`, `--with antigravity`, `--with gemini`, `--with hermes`, `--with omp` or `--with acp` to pick one for this run.
+
+The reply prints as it arrives, and each step the agent takes (reading the project, running `veecut ops`, rendering) prints as one line on stderr. Add `--log` to see everything the agent prints. When an agent cannot work, the error says why and what to do: not installed, not signed in, at a usage limit, or without its model.
+
+Ctrl+C stops the agent and its inherited helpers. No project change is rolled back; saved edits remain undoable.
+
+### A second agent when the first can't run
+
+List fallback agents in `~/.veecut/config.toml`, or tick connected ones under "If it can't run" in Studio's Agent tab:
+
+```toml
+[agent]
+fallback = ["codex", "opencode"]
+```
+
+The next agent starts only when the one before could not work and the project is unchanged, so no edit is made twice. It runs with its own saved model, which may cost money, and receives the same request, including a frame you shared. `--no-fallback` runs only the chosen agent. Fallback is off until you set it.
+
+### Model and effort
+
+```sh
+veecut agent "bigger captions" --with opencode --model opencode/hy4-flash-free --effort high
+veecut agent "bigger captions" --with claude --model haiku --effort low
+veecut agent "bigger captions" --with codex --model gpt-5.6-luna --effort low
+veecut agent "bigger captions" --with antigravity --effort high
+veecut agent "bigger captions" --with gemini --model gemini-2.5-flash
+veecut agent --models --with opencode
+```
+
+`--models` without `--with` lists every agent. Studio saves your choice per agent in `~/.veecut/config.toml`:
+
+```toml
+[agent.selection.opencode]
+model = "opencode/hy4-flash-free"
+effort = "high"
+
+[agent.selection.claude]
+model = "haiku"
+effort = "low"
+```
+
+Omit `effort` to use the agent's default. If OpenCode retires your saved model, VeeCut asks you to pick another and never switches by itself. Custom command overrides take precedence and run as written.
+
+**Claude's `ultracode` effort is the most expensive choice, roughly five times the tokens of a normal run.** It enables Claude's workflow planner, uses `max` effort, allows `Workflow` in headless mode and requires a model that supports `xhigh`.
+
+<details>
+<summary>Model lists, defaults and token counts</summary>
+
+- Codex, OpenCode and Antigravity query their installed CLIs for models. For Codex, `veecut agent --models --with codex` uses the visible IDs in `codex debug models`. An external chat's model list can differ. In Studio, **Advanced** accepts an exact custom ID. Studio warns if Codex didn't list it and never substitutes a different version. If discovery fails, VeeCut shows built-in suggestions.
+- `--model default` uses a free model that keeps no prompts for OpenCode (Hy4 flash Free, else DeepSeek V4.1 Flash Free), Gemini 4 Hydrogen (Medium) for Antigravity, and the CLI's choice for other agents.
+- `--effort default` uses the CLI's effort for that model; Gemini CLI has no effort flag.
+- Antigravity reports tokens, not account plan or actual charges.
+- Reported first-request input counts the first model request's input, including cache reads and writes once. It is separate from cumulative run tokens and stays unknown when unreported.
+
+</details>
+
+<details>
+<summary>What a run started by VeeCut can see of your own agent setup</summary>
+
+These runs keep the workspace's instructions and skills and leave out unrelated user context where each CLI supports it. Existing OAuth sign-ins stay intact; VeeCut does not rewrite global agent settings.
+
+- Claude and Codex skip user settings and config and get VeeCut's MCP server explicitly; Codex omits the global skill catalog.
+- OpenCode uses a config location inside the workspace with the workspace skills and VeeCut's MCP server, and its sign-in data is untouched.
+- Model and provider defaults you set in those agents may not apply.
+- Antigravity keeps global settings and gets `command(veecut)` allowed for that run only.
+- VeeCut does not pass the API keys saved in the workspace to agents.
+
+See [per-run context limits](architecture.md#per-run-agent-context) for details. These restrictions do not change an agent you start yourself.
+
+When OpenCode reports an exhausted free allowance or an unavailable model, VeeCut stops the run and shows the provider problem. Free access can take a day or more to return. Errors that OpenCode writes only to its private log cannot trigger this early stop; the [evaluation harness](evaluation.md) still enforces its deadline.
+
+</details>
+
+## Cutting a phrase
+
+In Studio, open **Captions > Find speech** (Cmd+Shift+F on a Mac, Ctrl+Shift+F elsewhere). Browse the lines left in the edit, or search for whole words. For multiple recordings, pick one above the search field. Select a line or press Enter to go through matches; Shift+Enter goes back. The blue band on the timeline shows the exact part you chose.
+
+- **Play line** includes a little sound on either side and stops automatically.
+- **Cut** shows the time you'll remove from every track. Confirm with **Cut this part**. Undo brings it back. To change only the lettering, use **Caption settings** instead.
+- **Ask agent** pins the recording and quotes that line at its timeline time. Type your request and check it before sending. Nothing is sent when you select the line.
+
+From the terminal, search the project's first transcript:
+
+```sh
+veecut transcript-search "the words to remove" -p SLUG --json
+veecut cut-phrase "the words to remove" -p SLUG
+```
+
+Search matches whole spoken words, ignoring case and punctuation. It reports source and timeline start and end times to millisecond precision; `veecut transcript` also reports sentence ranges. If the wording occurs more than once, choose the 1-based `--occurrence N`. Without it, an ambiguous cut refuses to change the project. Cuts use the transcript's word timings and can be undone with `veecut undo`.
+
+If the edit has no transcript yet, press **Add captions** first, or run `veecut captions --rebuild`.
+
+## Choose a project
+
+CLI `-p` and MCP `project` accept a slug, project folder or `project.json` path. The name alone (`-p my-edit` for `my-edit-2026-12-11`) works when only one project carries it. Leave it out to use the most recently changed project.
+
+CLI `-p` works before or after the subcommand, and an existing project path can find its workspace from outside it. An explicit `--workspace` takes precedence, and MCP stays in its server workspace. Paths cannot escape the selected workspace. MCP exposes `transcript_search` and `cut_phrase` with `phrase`, plus optional `occurrence` for the cut. The [command line reference](architecture.md#command-line-veecut) lists every command and MCP tool.

@@ -3,11 +3,14 @@ use cosmic_text::{
 };
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
-use super::contrast::ContrastGuard;
+use super::contrast::{ContrastGuard, stands_out};
 use crate::project::{Align, Color, Rect, TextPreset};
 
 pub(super) const DARK: Color = Color::rgba(13, 18, 25, 238);
 pub(super) const ACCENT: Color = Color::rgb(104, 240, 202);
+/// The outline around letters, and from what share of their size it separates them from anything.
+const OUTLINE: Color = Color::rgba(7, 10, 14, 245);
+const CLEAR_OUTLINE: f32 = 0.08;
 
 pub(super) struct Span {
     pub text: String,
@@ -458,7 +461,7 @@ pub(super) fn render_layout(
         if spec.stroke > 0.0 {
             image.stroke_path(
                 &path,
-                &paint(Color::rgba(7, 10, 14, 245)),
+                &paint(OUTLINE),
                 &Stroke {
                     width: size * spec.stroke.clamp(0.0, 0.5) * 2.0,
                     line_join: tiny_skia::LineJoin::Round,
@@ -533,15 +536,18 @@ pub(super) fn render_layout(
         )
         && spec.background.is_none_or(|color| color.a == 0)
     {
-        rounded_path(outer, radius).and_then(|path| {
-            ContrastGuard::new(
-                path,
-                spec.spans
-                    .iter()
-                    .filter(|span| !span.pill && !span.text.trim().is_empty())
-                    .map(|span| span.color),
-            )
-        })
+        let fills = spec
+            .spans
+            .iter()
+            .filter(|span| !span.pill && !span.text.trim().is_empty())
+            .map(|span| span.color);
+        let outlined = spec.stroke >= CLEAR_OUTLINE
+            && fills
+                .clone()
+                .all(|fill| fill.a == 0 || stands_out(fill, OUTLINE));
+        rounded_path(outer, radius)
+            .filter(|_| !outlined)
+            .and_then(|path| ContrastGuard::new(path, fills))
     } else {
         None
     };

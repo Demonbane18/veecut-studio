@@ -189,7 +189,7 @@ fn make_mask(
     let mut hash = Sha256::new();
     hash.update(source.as_os_str().as_encoded_bytes());
     hash.update(format!(
-        "|{}|{:?}|{from:.9}|{to:.9}|{}|guided-v2",
+        "|{}|{:?}|{from:.9}|{to:.9}|{}|guided-v3",
         meta.len(),
         meta.modified()?,
         model::SHA
@@ -215,24 +215,17 @@ fn make_mask(
         .suffix(".part")
         .tempfile_in(&cache)?;
     let duration = to - from;
+    let mut cmd = media::ffmpeg_command()?;
+    // The same frame for the same source time as the clip the mask will cover.
+    let frames = media::Frames::From {
+        speed: 1.0,
+        fps: info.fps,
+        len: duration,
+    };
+    media::picture_args(&mut cmd, &source, from, frames, "null");
     let mut decoder = Process(
-        media::ffmpeg_command()?
-            .args(["-ss", &from.to_string(), "-i"])
-            .arg(&source)
-            .args([
-                "-t",
-                &duration.to_string(),
-                "-map",
-                &format!("0:{}", media::PICTURE),
-                "-an",
-                "-r",
-                &info.fps.to_string(),
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgb24",
-                "pipe:1",
-            ])
+        cmd.args(["-t", &duration.to_string(), "-f", "rawvideo"])
+            .args(["-pix_fmt", "rgb24", "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()?,

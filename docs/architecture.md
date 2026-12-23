@@ -9,7 +9,8 @@ small decisions.
 
 - **Rust does the picture work.** ffmpeg only decodes, encodes and filters audio. Cutting,
   zooms, reframing, color, text, captions and transitions are drawn in Rust, so any stock ffmpeg
-  works, including builds without libass or drawtext (Homebrew's current build has neither).
+  from 5.1 on works, including builds without libass or drawtext (Homebrew's current build has
+  neither).
 - **Preview equals export.** The desktop preview and the final render use the same compositor
   and the same graphics code.
 - **One project file, one Editor API.** `project.json` plus the ops in `ops.rs`. The CLI, the
@@ -62,15 +63,18 @@ Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
 `catalog.json`, `higgsfield-spend.jsonl` (quoted spend across workspaces, rolling 24 hours)
 and `models/` (whisper models and the MODNet cut-out model).
 
-Workspace `.env` loads only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`,
-`PIXABAY_API_KEY` and `FREESOUND_API_KEY`. The last two are retained for compatibility
-and have no consumer in this build. Existing process values, including empty ones, win.
-`config::save_key` writes one of those keys into `.env` (replacing its first live or
-commented-out line, owner-only on Unix) and `config::provider_key` returns it for the rest of
-the run ahead of the environment; Studio's Pexels connect is the only caller.
-Every other parsed key is ignored with a warning naming only the key. `VEECUT_*`,
-`PATH`, loader and interpreter controls come only from the inherited process environment;
-a workspace cannot choose the Higgsfield executable, configuration home or spend ledger.
+Workspace `.env` loads only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY` and
+`FREESOUND_API_KEY`. The last two are retained for compatibility and have no consumer in this build.
+The values stay inside VeeCut and never enter its environment, so no agent or other program it
+starts inherits them. A value the process already has, even an empty one, wins. `config::save_key`
+writes one of those keys into `.env` (replacing its first live or commented-out line, owner-only on
+Unix), `config::remove_key` takes its live lines out again, and `config::provider_key` returns a
+saved one for the rest of the run ahead of the environment. Only Studio's Connections window saves
+and removes keys. `config::given_key` leaves out a key that is just in the environment: it was set
+for some other program, so it is no permission to send Groq the sound of a recording. Every other
+parsed key is ignored with a warning naming only the key. `VEECUT_*`, `PATH`, loader and interpreter
+controls come only from the inherited process environment; a workspace cannot choose the Higgsfield
+executable, configuration home or spend ledger.
 
 ## Project model (`project.rs`, done)
 
@@ -176,7 +180,10 @@ for JSON examples, parameter ranges and enum values.
 `patch` (JSON merge patch on an item), `set` (JSON pointer on the project), `add_marker`,
 `add_track`. `add_item` accepts a complete item and requires a new ID. `apply` and `apply_all`
 are atomic and validate after each op. The JSON schema comes
-from `schemars::schema_for!(Op)`.
+from `schemars::schema_for!(Op)`. `crates/veecut/src/schema_cmd.rs` prints it for agents: one line
+per op (fields, types, what is required, its meaning) and one per type, under 7 KB, or the full
+JSON schema of one op with only the `$defs` it uses. Both are read from that schema. MCP returns
+them as text without `structuredContent`, which some clients would add a second time.
 
 Phrase edits use `Transcript::find_phrase(&Project, &str) -> Result<Vec<PhraseMatch>>` and
 `Transcript::cut_phrase(&mut Project, &str, Option<usize>) -> Result<PhraseCut>`.
@@ -207,17 +214,31 @@ updating every caller.
 `ffmpeg()`, `ffprobe()`, `ffmpeg_command()`, `run(&mut Command) -> Result<Vec<u8>>`,
 `probe(&Path) -> Result<MediaInfo>`, `probe_export(&Path) -> Result<MediaInfo>` (local MP4 only),
 `pcm_mono(&Path, sample_rate, Option<(start, end)>) -> Result<Vec<f32>>`,
-`frame_rgba(&Path, t, max_width) -> Result<image::RgbaImage>`.
+`frame_rgba(&Path, t, max_width) -> Result<image::RgbaImage>`, `raise_open_file_limit()`.
+
+The CLI and Studio call `raise_open_file_limit` first. macOS starts an app with 256 open files,
+and every ffmpeg run inherits the limit; it goes up to 10,240 or the system's own maximum.
+
+`ffmpeg()` refuses a version older than 5.1, the first whose limiter has `latency`, with an error
+that names it, so `doctor`, Studio's readiness check and every command say the same.
 
 One rule says which streams of a file are read. The picture is the first video stream that is
 not an attached picture (ffmpeg `V:0`), and the sound is the first audio stream (`a:0`). `probe`
 describes those two, and every ffmpeg and ffprobe run that reads a picture or a sound names them
 (`media::PICTURE`, `media::SOUND`, `media::picture_args`), so a file with a second video stream
 or several audio tracks is decoded as the stream it was probed as. Cover art is not a picture.
-Only the first sound stream is read. Past its last frame a video shows that frame: when sound
-outlasts the picture, `frame_rgba` and the decoders hold the last frame instead of failing, and
-`probe`'s duration stays the container's. A killed `veecut` can still leave an ffmpeg child
-running; nothing ties the children to their parent yet.
+Only the first sound stream is read. A killed `veecut` can still leave an ffmpeg child running;
+nothing ties the children to their parent yet.
+
+Pictures and sound keep the times the file gives them. `picture_args` decodes from the keyframe
+before the time asked for, and each output frame takes the source frame on screen at its time. A
+screen recorder stores no frame while nothing moves, so a cut inside such a stretch shows the
+still, and the picture changes when the recording does. A picture that begins after the sound
+shows its first frame until then. Past its last frame a video shows that one: `frame_rgba` and the
+decoders hold it instead of failing, and `probe`'s duration stays the container's. No frame from
+a clip's out point on is shown. `media::IN_TIME` fills a sound that begins late, and any gap in
+it, with silence, in the mix and in `pcm_mono`. A clip whose source has no sound there at all is
+silent in the mix.
 
 ### `render`
 
@@ -230,14 +251,18 @@ pub struct ExportReport { pub path: PathBuf, pub duration: f64, pub width: u32, 
                           pub loudness: Option<qa::Loudness> /* the finished file's, measured on its audio alone */ }
 
 /// Renders the project to an MP4 (H.264 + AAC). Returning false from `progress` cancels.
-/// Refuses an `out` that is any project asset (same canonical path or file identity). Encodes to a
-/// temp sibling and renames onto `out` only after success; failure or cancel removes only the temp.
+/// Refuses an `out` that is any project asset (same canonical path or file identity). Encodes in a
+/// hidden folder beside `out` and renames onto `out` only after success; failure or cancel removes
+/// only that folder.
 /// `for_canvas` permits replacement. Studio, recipe drafts, automatic CLI/MCP drafts and
 /// every CLI/MCP range set `replace_existing` to false, including a race at publication.
 pub fn export(project: &Project, project_dir: &Path, out: &Path, opts: &RenderOptions,
               progress: &mut dyn FnMut(&Progress) -> bool) -> Result<ExportReport>;
 /// One fully composited frame (video, color, graphics, captions) at timeline time `t`.
 pub fn render_frame(project: &Project, project_dir: &Path, t: f64, width: u32, height: u32) -> Result<tiny_skia::Pixmap>;
+/// The same frame and the box of each item on it, in canvas fractions, back to front.
+pub fn render_review_frame(/* the same */) -> Result<(tiny_skia::Pixmap, ItemBoxes)>;
+pub fn render_draft_frame(/* the same */) -> Result<(tiny_skia::Pixmap, ItemBoxes)>; // clips start at the keyframe before t; for dragging
 /// Composited frames from `from` onward at the canvas frame rate, for playback.
 pub struct FrameStream;
 impl FrameStream { pub fn new(project: &Project, project_dir: &Path, from: f64, width: u32, height: u32) -> Result<Self>; }
@@ -245,6 +270,8 @@ impl Iterator for FrameStream { type Item = Result<(f64, tiny_skia::Pixmap)>; }
 /// The project's mixed audio as 48 kHz stereo 16-bit WAV.
 pub fn mix_audio(project: &Project, project_dir: &Path, out_wav: &Path, range: Option<(f64, f64)>, normalize: bool) -> Result<()>;
 pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f64)>) -> Result<PreviewMix>;
+/// The ffmpeg runs, in order, that leave the preview mix in `dir/mix.wav`.
+impl PreviewMix { pub fn commands(self, dir: &Path) -> Result<Vec<Command>>; }
 // Export and preview share one filter graph. Clips that never overlap share a lane: each is cut or
 // padded with silence to the exact sample where the next one starts and the lane is concatenated,
 // so a mix sums a few lanes instead of one silence-padded stream per clip (mixing time used to grow
@@ -252,6 +279,11 @@ pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f6
 // only up to the edit's length, because an endless `apad` after amix over concat can spin in ffmpeg 9.
 // The voice and the ducked music reach the side-chain compressor in fixed 1,024-sample frames
 // (`asetnsamples`); fed whatever frames the threads delivered, ducked mixes differed run to run.
+// One run opens at most 100 files and its clips take at most 28,000 characters, so hundreds of clips
+// mix under macOS's 256 open files and Windows' 32,767-character commands. Longer edits first sum the
+// most crowded of voice, ducked and dry in batches, each into a float file that the last run mixes
+// like any clip. Clips start and end on whole samples, and a test holds a batched mix to within one
+// 16-bit step of a single run.
 /// Maps a normalized source rectangle through the compositor's crop, focus and zoom.
 pub fn canvas_rect(clip: &Clip, src: (u32, u32), canvas: (u32, u32), local: f64, duration: f64, rect: Rect) -> Rect;
 ```
@@ -270,7 +302,13 @@ section takes 12.3 s (14.4 s before the read-ahead and `ebur128`, 19.1 s with th
 encode before that) with the same picture, frame for frame. There the export is bound by the
 processor, mostly x264 and its RGBA-to-YUV conversion. Progress reports the `video` stage first,
 then `audio` while the sound finishes. A final `publish` callback checks for cancellation
-after encoder flush, muxing and peak checks, immediately before renaming the temporary file.
+after encoder flush, muxing and peak checks, immediately before renaming the finished file.
+An export works in a `.veecut-export-*` folder and holds the lock in it. A killed one leaves the
+folder behind; the next export to the same place removes every such folder whose lock is free.
+Without a lock to ask (files 0.2.0 left, drives without locks) only what nobody wrote to for a
+day goes.
+Where macOS cannot rename without replacing (exFAT and FAT drives), a draft first takes its name
+with a new empty file, which only one writer can create, and then replaces that.
 Studio labels these stages "Making the picture", "Finishing the sound" and "Saving video".
 After a click on Cancel export, Studio shows "Cancelling export…" until the worker returns.
 Export measures the finished file's loudness once, without decoding the picture, and
@@ -282,6 +320,19 @@ and waiting for the encoder; post, which includes joining the sound). The
 ignored test `render::smoke::compose_bench` prints milliseconds per composed frame and a hash of
 the frames for one feature at a time (`cargo test -p veecut-engine --release -- --ignored
 compose_bench --nocapture`).
+
+Frames are drawn in RGB. Every export converts them to BT.709 in TV range and tags the file as
+that (`media::BT709`); left to choose, ffmpeg writes BT.601 pixels without a tag, and players show
+other greens and skin tones than the preview. Sources are read by their own tag. An untagged one
+is BT.709 when it is at least 1280 wide or over 576 high and BT.601 below, as players take it.
+`media::picture` asks ffprobe what a file's picture needs (its alpha plane, its colours), once per
+process for each file, and `media::picture_args` puts the answer in the decode.
+
+HDR video (HLG and PQ, as phones record it) is decoded to 16-bit RGBA and becomes SDR in Rust
+(`render/hdr.rs`), so preview, export and thumbnails agree and every ffmpeg gives the same
+picture; ffmpeg's own `scale` converts HDR only from version 8. A white page in HDR, 203 cd/m²,
+becomes SDR white, BT.2020 colours become BT.709, and light above 90% of white bends towards
+white instead of clipping. Letterbox bars get their colour after the conversion.
 
 Crop/zoom resizing uses `fast_image_resize`'s Rayon feature. Its horizontal and vertical
 convolution passes share a reusable worker pool; filtering, crop coordinates and alpha
@@ -359,6 +410,8 @@ impl Graphics {
     pub fn draw_text_item(&mut self, canvas: &mut image::RgbaImage, project: &Project,
                           item: &Item, text: &Text, t: f64, pose: Option<Pose>);
     pub fn font_families(&self) -> Vec<String>;
+    /// The `position` that keeps a text item where it is drawn at rest, for a drag to start from.
+    pub fn text_position(&mut self, canvas: &Canvas, item: &Item, size: (u32, u32)) -> Option<Point>;
     /// Caption page bounds and placement decisions, shared with draw. Word-pop bounds include
     /// its maximum animated size. Hidden pages report the box that could not be placed.
     pub fn caption_placement_at(&mut self, project: &Project, t: f64) -> Option<CaptionPlacement>;
@@ -391,16 +444,40 @@ in its final position.
 ```rust
 pub enum Provider { Groq, Local }
 pub struct TranscribeOptions { pub provider: Option<Provider>, pub language: Option<String>, pub model: Option<String>, pub cpu_only: bool }
-/// Auto provider: Groq when GROQ_API_KEY is set, else local whisper.cpp. Models download on first
+/// Auto provider: Groq when the person gave VeeCut its key (given_key), else local whisper.cpp. Models download on first
 /// use to ~/.veecut/models from whisper.cpp's Hugging Face repo at a pinned commit, with size and
 /// SHA-256 checked; a `<model>.sha256` marker records the verified file so later runs check size only.
-pub fn transcribe(media: &Path, asset_id: &str, opts: &TranscribeOptions, progress: &mut dyn FnMut(&str)) -> Result<Transcript>;
+pub fn transcribe(media: &Path, asset_id: &str, opts: &TranscribeOptions, progress: &mut dyn FnMut(&str), cancel: &Stop) -> Result<Transcript>; // error NoSpeech when nobody speaks
 pub fn status() -> Vec<String>; // one line per provider: ready or what is missing
+pub fn check_groq_key(key: &str) -> Result<bool>; // asks Groq with its model list; sends no audio
 ```
+
+A model collects in `<model>.<digest>.part` and gets its name after the check. A download that was
+stopped, killed or cut off goes on from that file the next time. A server that says nothing for
+30 s ends it with an error, and `cancel` ends it at once: the network has a thread of its own.
+`models/download.lock` lets one VeeCut download at a time, and other `.part` files nobody wrote to
+for a day are removed.
 
 Local transcription runs on the CPU when `cpu_only` is set, when `VEECUT_LOCAL_CPU_ONLY=1`, or when
 `CODEX_SANDBOX` is set: Codex's macOS seatbelt denies the Metal device, and whisper.cpp would
 otherwise crash the process while loading the model.
+
+The model runs in a child process (`transcribe/isolated.rs`): VeeCut starts itself again with
+`__speech-model`, which `serve_speech_model`, the first call in every `main`, answers. whisper.cpp
+calls `abort` when one of its own checks fails, and that would close an open editor. The check known
+to fail is in its word timing, for a window that moves on by less than 0.16 s; upstream fixed it in
+[#4096](https://github.com/ggml-org/whisper.cpp/pull/4096), after the version whisper-rs 0.16 ships.
+A child that dies is started again without that step, then on the CPU. A program that never calls
+`serve_speech_model`, such as a test, runs the model itself.
+
+Settings that differ from whisper.cpp's own, measured on six recordings of 2 to 9 minutes, five in
+Taglish:
+
+- No text carries over from one half minute to the next. With it, one recording became the same
+  phrase 58 times over its last minute, another lost 60% of its words, and it took about 30% longer.
+- The language comes from up to five places along the recording, not from its first half minute. A
+  trace of Tagalog in English means Taglish: told English, the model translates the Tagalog parts,
+  and told Tagalog it writes both as spoken.
 
 ### `analyze`
 
@@ -409,6 +486,8 @@ pub struct CutSettings { pub min_silence: f64, pub pad: f64, pub remove_fillers:
 pub enum CutReason { Silence, Filler, Retake }
 pub struct Removal { pub start: f64, pub end: f64, pub reason: CutReason, pub text: String }
 pub struct CutPlan { pub keep: Vec<(f64, f64)>, pub removed: Vec<Removal> } // source seconds
+/// A line of five or more words said again straight after it, with at most fillers in between, is an earlier take and
+/// is cut. It needs a pause between the takes and a human pace, which a speech model stuck on one phrase does not have.
 pub fn plan_cuts(transcript: &Transcript, pcm: &[f32], sample_rate: u32, settings: &CutSettings) -> CutPlan;
 pub fn silences(pcm: &[f32], sample_rate: u32, threshold_db: f32, min_len: f64) -> Vec<(f64, f64)>;
 pub struct Beats { pub tempo: f64, pub beats: Vec<f64>, pub downbeats: Vec<f64>, pub onsets: Vec<f64> }
@@ -434,6 +513,8 @@ pub fn emphasis(words: &[TranscriptWord]) -> Vec<bool>;
 /// and pages hold for 0.6 s where the available timeline permits. Rendering omits trailing
 /// commas and periods in uppercase.
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item>;
+/// `build` for every recording, merged in timeline order with new IDs and no overlaps.
+pub fn build_all(project: &Project, transcripts: &[Transcript]) -> Vec<Item>;
 /// Plan a single undoable batch from the reviewed `build` result, avoiding ID collisions.
 pub fn replacement_ops(project: &Project, items: Vec<Item>) -> Result<Vec<Op>>;
 /// Replaces the items on the first captions track with `build`.
@@ -450,11 +531,32 @@ pub fn to_srt(project: &Project) -> String;
 pub fn to_vtt(project: &Project) -> String;
 ```
 
+### `handoff`
+
+```rust
+pub struct Handoff { pub fcpxml: String, pub left_out: Vec<String> }
+pub fn fcpxml(project: &Project, project_dir: &Path) -> Result<Handoff>;
+pub struct Saved { pub fcpxml: PathBuf, pub srt: Option<PathBuf>, pub left_out: Vec<String> }
+pub fn save(project: &Project, project_dir: &Path, out: &Path) -> Result<Saved>; // captions beside it as .srt
+```
+
+FCPXML 1.10 for Final Cut Pro and DaVinci Resolve. The main track is the storyline; overlay
+tracks are lanes 1 and up, audio tracks lanes -1 and down, and a gap carries what plays past the
+last clip. Times are fractions: timeline times on the canvas frame grid, source times on the
+asset's, whose rate is the nearest one editors know. A connected clip's offset is on its host's
+clock, which starts at the host's `start`. Speed becomes a linear `timeMap`; `Fit::Cover` with a
+focus becomes `fill` plus the shift that keeps the subject in frame; volume becomes dB. A missing
+media file is an error. Titles, zooms, transitions, colour, effects, fades and ducking do not
+travel: `left_out` counts them for the person. Checked against Apple's 1.10 DTD, with
+OpenTimelineIO's reader and by placing every clip with the DTD's own rules, all within one frame.
+Not yet opened in either editor.
+
 ### `generate` (Higgsfield)
 
-`Higgsfield::find` resolves `VEECUT_HIGGSFIELD` or `higgsfield` on PATH, including PATHEXT on
-Windows. It runs the npm package's native `vendor/hf` (`hf.exe`) instead of Node or a `.cmd`
-shim and sets `HIGGSFIELD_INSTALL_METHOD=npm`. A shim without its native executable is refused.
+`Higgsfield::find` resolves `VEECUT_HIGGSFIELD`, or `higgsfield` with the same lookup as the agents,
+which also searches the usual install folders that an app opened from Finder has no PATH for. It
+runs the npm package's native `vendor/hf` (`hf.exe`) instead of Node or a `.cmd` shim and sets
+`HIGGSFIELD_INSTALL_METHOD=npm`. A shim without its native executable is refused.
 Every call uses an argv, never a shell. VeeCut never reads, stores or prints the Higgsfield token.
 The official CLI owns browser sign-in and its credentials. VeeCut inherits the child environment
 but removes names ending in `_API_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`, except `HIGGSFIELD_*`.
@@ -471,7 +573,7 @@ pub enum Outcome { Done(Generated), Running { job_id: String } }
 pub struct Stop; // Clone + Default; stop() cancels local waiting, is_stopped() reads the flag
 impl Higgsfield {
     pub fn find() -> Option<Self>;
-    pub fn status(&self) -> Readiness; // bounded to 15 seconds; only plan and credits leave the account response
+    pub fn status(&self) -> Readiness; // up to 40 seconds, so never on the UI thread; only plan and credits leave the account response
     pub fn login(&self) -> std::process::Command; // caller chooses terminal or piped stdio
     pub fn logout(&self) -> Result<()>;
     pub fn workspaces(&self) -> Result<Vec<(String, String)>>;
@@ -523,9 +625,15 @@ model lookups cannot redirect the upload. A document or a symlink outside is ref
 
 Every creation obtains a fresh quote. The accepted price must match within 0.01 credits.
 `[higgsfield] max_credits_per_job = 40` and `max_credits_per_day = 200` are the defaults;
-`Config::higgsfield_limits()` supplies them. A home-level file lock serializes quote/check/create
-and the append-only spend ledger, preventing two workspaces from spending the same allowance.
-Malformed ledgers fail closed. Each job is saved atomically in the workspace before waiting.
+`Config::higgsfield_limits()` supplies them. Until `connected` is true, no Higgsfield MCP tool and
+no `veecut generate` in an agent run starts its CLI, not even for a price; `doctor` and `connect`
+do not either. `veecut connect higgsfield` or Studio's Connections window sets it, `disconnect`
+clears it. `agents_may_spend` (default false) is separate: MCP
+`generate`, and `veecut generate` and `edit --generate-pictures` in an agent run, refuse without it
+before anything is quoted or uploaded, because an agent can fetch and repeat a price itself.
+A home-level file lock serializes quote/check/create and the append-only spend ledger, preventing
+two workspaces from spending the same allowance. Malformed ledgers fail closed. Each job is saved
+atomically in the workspace before waiting.
 `JobRecord` keeps `job_id`, `model`, `display_name`, `media`, `prompt`, `params`, `credits`,
 `created_at`, `project`, `status` and optional downloaded `path`. Cancel and timeout leave server
 jobs running; `resume` never creates a replacement or charges again.
@@ -637,18 +745,34 @@ pub fn rules(path: &Path) -> Result<Vec<String>>;
 pub fn home() -> PathBuf;   // ~/.veecut or VEECUT_HOME
 pub struct Config { .. }    // Config::load(), save(); skills, agent commands and selections, transcription defaults
 // Config::agent_selection(kind) resolves per-agent defaults; set_agent_selection(kind, selection) changes the saved choice.
+// [agent] connected = ["claude", "codex"]: the agents the person connected, in that order. VeeCut checks, starts and offers only these.
+// Config.agent.connected() reads it; connect_agent(kind) and disconnect_agent(kind) keep default and fallback in step with it;
+// default_agent() is None until there is one.
 // [agent] fallback = ["codex", "opencode"]; Config.agent.fallback_for(first) is the chain: known names in order, without `first`, no repeats.
+// [higgsfield] connected = true lets Studio start the Higgsfield CLI.
 // [studio] guide = false hides Studio's guide (Config.studio.guide, default true).
 // [studio] text_size = "small" | "medium" | "large" (TextSize::zoom: 1.0, 1.15, 1.3); the status bar's Text size choice saves it.
 pub fn load_dotenv(root: &Path); // provider-key allowlist only; inherited values win; other keys warn by name
-pub fn provider_key(name: &str) -> Option<String>; // a key saved this run, else the environment's
+pub fn provider_key(name: &str) -> Option<String>; // a key saved this run, else the environment's, else .env's
+pub fn given_key(name: &str) -> Option<String>; // the same, but None for a key that is only in the environment
 pub fn valid_key(value: &str) -> bool; // printable ASCII without spaces, quotes, `#` or `\`
 pub fn save_key(root: &Path, name: &str, value: &str) -> Result<()>; // allowlisted names only
+pub fn remove_key(root: &Path, name: &str) -> Result<()>;
 // agent/
-pub enum AgentKind { OpenCode, Claude, Codex, Antigravity, Gemini, OhMyPi, Acp }
-pub enum Readiness { Ready, NotInstalled, SignedOut, CheckFailed, Unverified }
+pub enum AgentKind { OpenCode, Claude, Codex, Antigravity, Gemini, Hermes, OhMyPi, Acp }
+pub enum Readiness { Ready, NotInstalled, SignedOut, NeedsModel, CheckFailed, Unverified }
 pub struct AgentStatus { pub kind: AgentKind, pub readiness: Readiness, pub detail: String, pub fix: Option<String>, pub command_override: bool }
-pub fn detect() -> Vec<AgentStatus>; // bounded, read-only sign-in/config probes
+pub fn detect(kinds: &[AgentKind]) -> Vec<AgentStatus>; // bounded, read-only sign-in/config probes; starts only these programs
+pub fn installed(kind: AgentKind, config: &Config) -> bool; // looks for the program and starts nothing
+pub struct About { pub account: &'static str, pub sends_to: &'static str, pub own_tools: bool } // told before connecting
+pub struct Everywhere { pub kind: AgentKind, pub file: PathBuf, pub entry: String, pub commands: Option<Commands>, pub state: EntryState }
+pub enum EntryState { Absent, Ours { workspace: Option<PathBuf> }, Different, Unreadable }
+impl Everywhere { // "Use VeeCut in any folder": `veecut mcp` in the agent's own user settings
+    pub fn offers(kind: AgentKind) -> bool; // false for Gemini CLI, oh-my-pi and a configured ACP agent
+    pub fn plan(kind: AgentKind, root: &Path) -> Result<Option<Self>>; // reads the settings file
+    pub fn add(&self) -> Result<()>;    // the agent's own command, then the file is read again
+    pub fn remove(&self) -> Result<()>; // only an entry that is VeeCut's
+}
 pub struct Stop; // Clone + Default; one per run or run_with_fallback call. stop() ends the running agent's process group/job and keeps later agents of the call from starting.
 pub enum Outcome { Finished(std::process::ExitStatus), Stopped }
 pub enum FailureKind { NotInstalled, SignedOut, Limit, ModelUnavailable }
@@ -692,6 +816,7 @@ pub fn models(kind: AgentKind) -> Result<Vec<ModelChoice>>; // bounded `opencode
 pub fn efforts(kind: AgentKind, model: Option<&str>) -> Vec<EffortChoice>;
 pub fn streams_answer(kind: AgentKind, custom_command: bool) -> bool; // the reply arrives in fragments that join without line breaks
 impl AgentKind {
+    pub fn about(self) -> About;
     pub fn cost_note(self) -> Option<&'static str>; // what a reported cost means, e.g. "API equivalent"
     pub fn check_covers(self) -> &'static str;      // what the readiness check proves, so a pass is not read as a working run
 }
@@ -721,36 +846,46 @@ Input tokens exclude cached tokens; `Usage::total_tokens` adds input, output and
 `first_request_input_tokens` is the first model request's input, including cache reads and
 writes once, not the run's cumulative input or total. It is `None` when unreported and
 omitted from serialized output. Claude uses the first main-thread assistant usage event;
-OpenCode uses the first `step_finish`; Codex reads the first `token_count` event's
+Codex reads the first `token_count` event's
 `last_token_usage.input_tokens` from the native rollout identified by `thread.started`.
-Codex's value already includes cached input. Gemini CLI and Antigravity do not report first-request
-input through these integrations. Missing usage or cost stays unknown. For Antigravity Hydrogen,
+Codex's value already includes cached input. ACP agents, Gemini CLI and Antigravity do not report
+first-request input through these integrations. OpenCode 1.x counts only its last model request, so
+its tokens stay unknown too. Missing usage or cost stays unknown. For Antigravity Hydrogen,
 the usage line notes that a free plan quota is available without claiming the user's run was free.
 Studio keeps the latest note, reply, usage and result outside the folded log.
 Claude, Codex and Antigravity readiness includes read-only sign-in checks. Antigravity uses
-`agy models` with a 15-second timeout. Refresh reruns the checks without changing settings.
-Model and effort choices live in `[agent.selection.<agent>]` in `config.toml`. Callers resolve
-the config selection and apply per-run overrides before calling `run`; an absent effort in
-`Selection` means the agent's default. OpenCode defaults to `opencode/hy4-flash-free`; a saved
-OpenCode model listed in `OPENCODE_RETIRED_MODELS` (`opencode/glm-5.3-flash-free`) resolves to the
-default, dropping a saved effort the default does not offer. OpenCode readiness runs
-`opencode models` (5 s bound) and reports `check failed` when the configured model is not listed;
-a slow, failing or empty list keeps the unverified ready text. Antigravity defaults to
-`gemini-4-hydrogen-medium`; other agents use their CLI defaults. A custom command vector takes
-precedence and runs unchanged, without added context, model, effort or output flags.
-A failure the CLI itself reports is the run's error: the next step first, then the CLI's own
-words, 600 characters at most. VeeCut reads Claude's `result` with `is_error` and its
-assistant-level `error` code, Codex's `turn.failed`, OpenCode's `error` events when it then
-exits non-zero, and Antigravity's final `result`. Assistant text, tool output, plain-output
-drivers and custom commands are never read for this, so a reply that quotes "rate limit"
-cannot fail a run. When the kind is certain the error is `Unavailable`: `NotInstalled`,
-`SignedOut` (also a rejected saved sign-in or key), `Limit` or `ModelUnavailable`. Anything
-else stays an ordinary error, and an exit with no reported failure stays `Finished(status)`.
-The default OpenCode driver also ends the attempt at once on a used-up free allowance or an
-unavailable model and keeps the usage received so far. Only emitted stdout/stderr errors are
-observable; private OpenCode log entries are not read. An Antigravity run whose final result
-lists `denied_actions` fails even when `agy` exits zero, and names the command lines its
-permission check refused.
+`agy models` with a 15-second timeout. Hermes runs `hermes acp --check` (20 seconds), which proves
+that it can talk to VeeCut and nothing about its provider.
+
+Nothing picks an agent for the person. Until `[agent] connected` lists one, `veecut agent` without
+`--with` names the choices and stops, and `doctor`, a bare `connect` and Studio start none.
+`veecut connect NAME` and Studio's Connections window add an agent once its check passes; the first
+becomes the default. `veecut disconnect NAME` and Disconnect also take it out of the default and the
+fallbacks and leave its own sign-in alone. A file from before the list counts a custom command, a
+saved model, a fallback, or a default other than the `opencode` that VeeCut used to write by itself.
+`Config::load` writes that list down, so changing one of those settings later disconnects nobody.
+
+Model and effort choices live in `[agent.selection.<agent>]` in `config.toml`. Callers resolve the
+config selection and apply per-run overrides before calling `run`; an absent effort in `Selection`
+means the agent's default. Without a chosen model, OpenCode runs on the first of
+`opencode/hy4-flash-free` and `opencode/deepseek-v4.1-flash-free` that its session offers: free
+models whose providers keep no prompts. When it offers neither, or not the chosen one, the run fails
+before the prompt goes out, never on a model nobody chose. OpenCode readiness runs `opencode models`
+(5 s bound) and reports `needs a model` when the one a run would use is not listed; a slow, failing
+or empty list stays `unverified`, which can run. Antigravity defaults to `gemini-4-hydrogen-medium`;
+other agents use their CLI defaults. A custom command vector takes precedence and runs unchanged,
+without added context, model, effort or output flags. A failure the CLI itself reports is the run's
+error: the next step first, then the CLI's own words, 600 characters at most. VeeCut reads Claude's
+`result` with `is_error` and its assistant-level `error` code, Codex's `turn.failed`, an ACP agent's
+JSON-RPC errors, and Antigravity's final `result`. Assistant text, tool output, plain-output drivers
+and custom commands are never read for this, so a reply that quotes "rate limit" cannot fail a run.
+When the kind is certain the error is `Unavailable`: `NotInstalled`, `SignedOut` (also a rejected
+saved sign-in or key), `Limit` or `ModelUnavailable`. Anything else stays an ordinary error, and an
+exit with no reported failure stays `Finished(status)`. The default OpenCode driver also ends the
+attempt at once on a used-up free allowance or an unavailable model and keeps the usage received so
+far. Only emitted stdout/stderr errors are observable; private OpenCode log entries are not read. An
+Antigravity run whose final result lists `denied_actions` fails even when `agy` exits zero, and
+names the command lines its permission check refused.
 
 `run_with_fallback` is `run`, then each agent in `fallback`, each with its own saved selection.
 The next agent starts only when the last attempt ended `Unavailable`, the caller's Stop was not
@@ -764,19 +899,34 @@ the call with "could not start".
 nothing, and when two attempts both used tokens the summed cost is unknown. When the chain
 runs out, the error is the last started agent's. Fallback is off until `[agent] fallback`
 lists agents; unknown names in it are ignored. `veecut-eval` calls `run`, so an evaluation
-always measures the named agent. Every agent `run` starts has `VEECUT_AGENT_RUN=1`, and
-`veecut agent` and `veecut connect` refuse to run inside one.
+always measures the named agent.
 
-Studio's Agent tab shows the selected agent's readiness and its fix, with Copy for the command
-and Connect for an agent that is signed out or has no sign-in check. Connect replaces
-`connect.command` (macOS) or `connect.cmd` (Windows) in `~/.veecut/` with a new file and
-opens it, which runs `veecut connect <agent>` in a terminal; on Linux it copies the command.
-Readiness starts after the first editor frame and is checked again when the window regains
-focus after Connect, one check at a time. Model discovery starts only for the selected agent
-when its Agent tab or model picker is shown, once until the next readiness refresh. Built-in
-choices remain available while discovery runs. Readiness and discovery wait for each other
+Every agent `run` starts has `VEECUT_AGENT_RUN=1`. `veecut mcp` sets it for itself, since only
+agents call it and some pass their MCP servers no environment. With it set:
+
+- `veecut agent` and `veecut connect` refuse to run.
+- `veecut skills install`, `add`, `update` and `remove` refuse, and a catalog refresh never
+  installs updates, whatever `auto_update` says. A skill's instructions steer every later run, so
+  only a person changes them.
+- Higgsfield needs `[higgsfield] connected = true`, and paid jobs `agents_may_spend = true` too.
+  Once connected, price checks and `veecut generate wait`, which costs nothing, stay open. A
+  `--image` must be inside the workspace, as over MCP.
+- The `--out` of `frame`, `frames` and `render` and an `edit --copy` text file must be inside the
+  workspace after following links, as over MCP.
+
+This stops a mistaken or misled agent, not a hostile one: a command line can unset the variable.
+
+Studio checks each connected agent after its first frame, and again on that agent's Check again,
+after its Sign in, or when a run found that it cannot work (`AgentChecks` in `services.rs`). Every
+check has a ticket, so an answer that comes after Cancel, Disconnect or a newer request changes
+nothing. Sign in replaces `connect.command` (macOS) or `connect.cmd` (Windows) in `~/.veecut/` with
+a new file and opens it, which runs `veecut connect <agent>` in a terminal; on Linux it copies the
+command. The agent is checked when the window regains focus after that. Model discovery starts only
+for the agent whose Agent tab or model picker is shown, once until its next check. Built-in choices
+remain available while discovery runs. An agent's check and its discovery wait for each other
 because both may run `opencode models` or `agy models`; duplicate discovery requests share the
-pending result. "Use by default" saves `[agent] default`; the fallback row saves `[agent] fallback`.
+pending result. Picking an agent in the Agent tab and "Send notes to it" on its card both save
+`[agent] default`; the fallback row, which lists connected agents, saves `[agent] fallback`.
 
 Codex discovery reads `codex debug models` through the bounded command runner. Only
 `visibility: list` entries are offered. Their exact slugs become `-m` arguments, and
@@ -792,14 +942,17 @@ Custom model IDs remain accepted.
 
 #### ACP agents (`protocol/acp.rs`)
 
-oh-my-pi (`omp acp`) and one agent named in `[agent] acp = [...]` speak the
-[Agent Client Protocol](https://agentclientprotocol.com/protocol/v1/overview.md) version 1 over
-stdio. VeeCut sends `initialize` with no client capabilities (no file system or terminal, so the
-agent uses its own tools), then `session/new` with the workspace as `cwd` and VeeCut's MCP
-server (`veecut mcp`), then the prompt as `session/prompt`. Only ACP drivers keep the agent's
-stdin open; a bounded writer sends VeeCut's requests and replies, and Stop sends
-`session/cancel` before it closes stdin and ends the process group. `authenticate` is sent
-only for a method that uses credentials already saved (omp's `agent`, or `cached_token`); an
+OpenCode 1.x and 2.x (`opencode acp`), Hermes Agent (`hermes acp`), oh-my-pi (`omp acp`) and one
+agent named in `[agent] acp = [...]` speak the [Agent Client
+Protocol](https://agentclientprotocol.com/protocol/v1/overview.md) version 1 over stdio. VeeCut
+sends `initialize` with no client capabilities (no file system or terminal, so the agent uses its
+own tools), then `session/new` with the workspace as `cwd` and VeeCut's MCP server (`veecut mcp
+--workspace <dir>`, since an agent may start it in another folder), then `session/set_config_option`
+for a model or effort OpenCode's session does not have yet, then the prompt as `session/prompt`.
+Only ACP drivers keep the agent's stdin open; a bounded writer sends VeeCut's requests and replies,
+and Stop sends `session/cancel` before it closes stdin and ends the process group. Hermes works in a
+background service of its own, so its process gets a moment to pass the cancel on. `authenticate` is
+sent only for a method that uses credentials already saved (omp's `agent`, or `cached_token`); an
 interactive sign-in is never started.
 
 Permission requests are answered by one rule that mirrors Claude's allowed tools: `allow_once`
@@ -825,26 +978,28 @@ credentials are not changed. Custom command overrides bypass these restrictions.
 
 | Agent | Per-run settings | Limits |
 | --- | --- | --- |
-| Claude | `--setting-sources project,local --strict-mcp-config`, explicit VeeCut-only `--mcp-config`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | VeeCut MCP tools are allowed in headless runs. User settings, plugins, hooks, skills and `CLAUDE.md` are excluded. User-level `apiKeyHelper`, environment and provider settings are also excluded. OAuth login stays available; VeeCut does not use API-key-only `--bare`. |
-| OpenCode | `--pure --print-logs --log-level ERROR`, `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, workspace `.agents/skills` through `OPENCODE_CONFIG_CONTENT`, `XDG_CONFIG_HOME=<workspace>/.veecut/agent-config` | The per-run config location excludes inherited global config, plugins and MCP servers. Workspace `opencode.json` supplies VeeCut MCP. Sign-in data stays in its original data directory; credentials are not copied. Providers defined only in global config are unavailable. |
-| Codex | `--ignore-user-config`, `-c skills.include_instructions=false`, `-c 'mcp_servers.veecut={command="veecut",args=["mcp"],default_tools_approval_mode="approve"}'` | Authentication remains available. The global skill catalog is omitted; workspace `AGENTS.md` points to the VeeCut skill by path. User config defaults, including model, network access and service tier, do not apply; `~/.codex/AGENTS.md` still loads. |
+| Claude | `--permission-mode dontAsk` with an allow list, `--setting-sources project,local --strict-mcp-config`, explicit VeeCut-only `--mcp-config`, `--settings` with hooks and skill shell lines off, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` | May use VeeCut's MCP tools and the `veecut` command and read files, `.env` aside; anything else is refused. User settings, plugins, hooks, skills and `CLAUDE.md` are excluded. User-level `apiKeyHelper`, environment and provider settings are also excluded. OAuth login stays available; VeeCut does not use API-key-only `--bare`. |
+| OpenCode | Deny rules for all but VeeCut's tools, the `veecut` command and reading, and workspace `.agents/skills`, through `OPENCODE_CONFIG_CONTENT`; `OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`, `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_PURE=1`; `XDG_CONFIG_HOME=<workspace>/.veecut/agent-config` | Global and workspace config, plugins and MCP servers are excluded; VeeCut's MCP comes in `session/new`. Sign-in data stays in its original data directory; credentials are not copied. Providers defined only in global config are unavailable. |
+| Codex | `--sandbox read-only`, `--ignore-user-config`, `-c skills.include_instructions=false`, `-c 'mcp_servers.veecut={command="veecut",args=["mcp"],default_tools_approval_mode="approve"}'`, developer instructions, and web search, apps, plugins and other features off | VeeCut's MCP tools make every change. Authentication remains available. The global skill catalog is omitted; workspace `AGENTS.md` points to the VeeCut skill by path. User config defaults, including model, network access and service tier, do not apply; `~/.codex/AGENTS.md` still loads. |
 | Antigravity | `--mode accept-edits`, `--settings '{"permissions": ...}'` | Keeps global settings. A headless shell command without an allow rule ends the run. A per-run `permissions.allow` replaces the saved list, so VeeCut passes the saved `permissions` object with `command(veecut)` added, for that run only. `~/.gemini/antigravity-cli/settings.json` is read, never written. If it cannot be parsed, VeeCut passes no settings and readiness asks for the rule. No helper commands are added. |
+| Hermes Agent | `hermes acp` as it is | VeeCut MCP comes in `session/new`. Hermes keeps its own provider, model and tools, which `~/.hermes/config.yaml` decides, so its card says it has tools of its own. ACP support is a separate part of its installation; readiness gives the command that adds it. |
 | oh-my-pi | `omp acp`, with `--model` and `--thinking` for a chosen model and effort | VeeCut MCP comes in `session/new`. omp keeps its own settings, skills, sign-in and tools, and VeeCut's permission rule covers only the calls omp asks about. Readiness checks only that `omp` is installed. |
 | Other ACP agent | The `[agent] acp` command as written | Nothing is added but VeeCut MCP in `session/new`. Its sign-in is the agent's own business. |
-| Gemini | `-e none --allowed-mcp-server-names veecut` | No equivalent flag disables user skills, `GEMINI.md` or settings hooks. Signed-in execution has not been verified. |
+| Gemini | `-e none --allowed-mcp-server-names veecut`, and `--skip-trust` only when `.gemini/` holds nothing but VeeCut's own server and `.env` nothing but VeeCut's keys | Trust lets Gemini load a folder's settings, hooks, commands and `.env`. With anything else there, the person's own answer in Gemini decides, and an untrusted folder ends the run with Gemini's message. No flag disables user skills, `GEMINI.md` or user hooks. Signed-in execution has not been verified. |
 
 #### Agent modules (`agent/`)
 
 `mod.rs` holds `AgentKind`, `run`, the fallback loop and sign-in. Each agent is one file
-(`opencode.rs`, `claude.rs`, `codex.rs`, `antigravity.rs`, `gemini.rs`, `oh_my_pi.rs`, `acp.rs`)
-with one `const SPEC: Spec`
-(`spec.rs`): its names, program, install hint, sign-in command, default command with its lean
+(`opencode.rs`, `claude.rs`, `codex.rs`, `antigravity.rs`, `gemini.rs`, `hermes.rs`, `oh_my_pi.rs`,
+`acp.rs`) with one `const SPEC: Spec` (`spec.rs`): its names, what a person is told before
+connecting it (`About`), program, install hint, sign-in command, default command with its lean
 arguments and environment, readiness probe, models, efforts and per-run preparation, as data and
 `fn` pointers. `AgentKind::spec()` is the only `match` on the agent inside `agent/`. Each wire
-format is one module in `protocol/` (`plain`, `claude`, `codex`, `opencode`, `antigravity`,
-`acp`) that owns its decoding, activity, usage, failure reading and end-of-run rules;
-`process.rs` starts, stops and drains the process without knowing the format. `readiness.rs`,
-`models.rs`, `prompt.rs` and `decode.rs` hold what the drivers share.
+format is one module in `protocol/` (`plain`, `claude`, `codex`, `antigravity`, `acp`) that owns its
+decoding, activity, usage, failure reading and end-of-run rules; `process.rs` starts, stops and
+drains the process without knowing the format. `readiness.rs`, `models.rs`, `prompt.rs` and
+`decode.rs` hold what the drivers share. `everywhere.rs` puts `veecut mcp` in an agent's own user
+settings, with that agent's own command.
 
 Adding an agent that speaks an existing format takes its file with a `SPEC` and tests, the
 module line, the enum variant, its entry in `ALL` and its arm in `spec()`. Outside `agent/`,
@@ -911,7 +1066,10 @@ Callers: short CLI and MCP edits (`ops`, `cut-phrase`, `captions`, `note`, `sour
 `edit_project` with a check that what they read is unchanged; otherwise they fail with "The
 project changed while this command ran" and save nothing. Studio saves with the revision it
 loaded. On a conflict it takes the version on disk and keeps the unsaved edit as
-`.history/studio-unsaved-<time>.json`, as it does when it notices an outside change first. A
+`.history/studio-unsaved-<time>.json`, as it does when it notices an outside change first, or when
+the last save before quitting fails. When that project is opened again and the kept edit is newer
+than `project.json`, Studio offers it ("Bring it back" is one undo step); once answered the file is
+renamed `studio-seen-<time>.json`. A
 project that loads `ReadOnly` opens in Studio for playing and exporting and refuses edits. Two
 Studio windows on one project can still overwrite each other's notes index.
 
@@ -924,6 +1082,9 @@ pub struct Entry { pub repo: String, pub url: String, pub stars: u32, pub descri
 pub fn sync() -> Result<SyncReport>;                       // fetch the awesome list, write ~/.veecut/catalog.json
 pub fn load_catalog() -> Result<Option<Catalog>>;
 pub fn auto_sync_if_stale(config: &Config) -> Option<Result<SyncReport>>;
+pub fn auto_sync_and_update(ws: &Workspace, config: &Config) -> Option<Result<(SyncReport, Vec<UpdateReport>)>>;
+// After that daily sync the CLI names installed SAFE GitHub skills with a newer commit (UpdateReport::available)
+// and writes nothing. It installs them only with [skills] auto_update = true (default false).
 pub fn search<'a>(catalog: &'a Catalog, query: &str, category: Option<&str>) -> Vec<&'a Entry>;
 pub fn install(ws: &Workspace, repo: &str, force: bool) -> Result<InstallReport>; // non-SAFE entries need force or safe_only off
 pub fn update(ws: &Workspace, repo: Option<&str>) -> Result<Vec<UpdateReport>>;  // UpdateReport { .., skipped: Option<String> }
@@ -965,11 +1126,23 @@ pub fn check(path: &Path) -> Result<QaReport>; // qa.rs: duration, size, fps, lo
 pub struct Loudness { pub integrated_lufs: Option<f32>, pub true_peak_db: Option<f32> }
 pub fn loudness(path: &Path) -> Result<Loudness>;                               // the audio alone, without decoding the picture
 pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport>; // check, reusing a measurement of this file
+// recipes::listen, for an edit made by hand
+pub fn listen(ws: &Workspace, dir: &Path, project: &Project, cancel: &generate::Stop, progress: &mut dyn FnMut(&str)) -> Result<Vec<Transcript>>;
+pub fn heard(dir: &Path, project: &Project) -> Result<Vec<Transcript>>; // the saved words captions come from
+// Music under the whole edit the way recipes lay it: repeated, faded, ducked when someone speaks.
+pub fn music(project: &Project) -> Option<&Asset>;
+pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path) -> Result<()>;
+pub fn remove_music(project: &mut Project) -> Result<()>;
 // recipes::sample
 pub const SAMPLE_NAME: &str = "veecut-sample.mp4";
 pub fn install(ws: &Workspace, progress: &mut dyn FnMut(&str)) -> Result<PathBuf>; // draws inbox/veecut-sample.mp4
 pub fn is_sample(path: &Path) -> bool; // the tag install writes plus the voice's length (runs ffprobe)
 ```
+
+`listen` transcribes every recording heard in an edit: clips with sound on the main track or, when
+none is heard there, voices on audio tracks. Music, ducked beds and sound effects do not count.
+Recordings without speech are left out. The first transcript of a project is `transcript.json`,
+others are `transcript-<asset>.json`; a saved one is used again.
 
 An explicit recipe transcription override bypasses global provider settings. Evaluation
 baselines use local transcription with `cpu_only = true`, so configured Groq credentials
@@ -1035,12 +1208,13 @@ MusicVideo without footage uses timed LRC, evenly spaced plain lyrics, transcrib
 musical sections. Documentary searches first and generates only for lines whose picture runs
 have no supplied or found material; those lines are labelled AI-generated in review and credits.
 
-Studio's New edit checks Higgsfield and a free image quote on a worker only for these kinds.
-The connected option shows an approximate picture count and price before starting. Its
-accepted cap is the estimate times 1.5, bounded by the current balance and daily allowance;
-each picture must also fit the per-job limit. Changed form inputs invalidate the estimate.
-The actual recipe batch must fit the cap, or no pictures are created. Promo accepts copy
-and music audio; MusicVideo accepts optional lyrics and a song without supplied footage.
+Studio's New edit has a closed row "Make missing pictures (paid, Higgsfield)" for these kinds.
+Opened, with Higgsfield connected, it checks the account and a free image quote on a worker, then
+shows an approximate picture count and price before starting. Closed, it asks nothing. Its accepted
+cap is the estimate times 1.5, bounded by the current balance and daily allowance; each picture must
+also fit the per-job limit. Changed form inputs invalidate the estimate. The actual recipe batch
+must fit the cap, or no pictures are created. Promo accepts copy and music audio; MusicVideo accepts
+optional lyrics and a song without supplied footage.
 
 
 #### Recipe safeguards (from real-footage QA, 2026-11-04)
@@ -1234,34 +1408,32 @@ and pulls it 8 dB under black cards.
 #### Studio additions
 
 Footage tab (`footage_panel.rs`): one `footage::search` worker and at most 3 thumbnail downloads,
-answers tagged by search generation. The query, an All/Videos/Pictures selector and Search share
-one row; provider checkboxes sit under a closed "Sources" header (or "Sources · Pexels not
-connected") so the results stay in view. Without a key, Sources holds a masked Pexels key field
-and Connect: `footage::check_pexels_key` asks Pexels with one tiny search on a worker thread
-(refused, unreachable and saved each get their own plain message), then `config::save_key`
-stores it and Pexels turns on without a restart. A
-provider that fails says "Openverse did not answer. Other sources are shown." when other results
-are on screen; the raw error is under Details. When every asked source fails, the empty result
-says "No source answered. Check your internet connection" instead of suggesting other words.
-Add and Add at playhead fetch on a background thread and merge
-only `assets`, `sources` and `tracks` through the undo path, refusing if those changed meanwhile.
-Sources tab: rights table, Approve and Flag through `set` ops on `/sources/<asset>/...`, credits with
-Copy. Final-quality export lists `blocking_sources` with Approve buttons and calls `check_final`.
-Inspector: Grade (look, halftone, vignette, recolor), Mask (outline, remove), all transition kinds with
-per-kind default lengths (crossfade and dip 0.5 s, flash 1 frame, negative, glitch and whip 4, tiles
-and focus 9, capped at the clip), "Cut out the speaker" on a selected main-track video clip, the
-documentary text presets, the Reveal caption mode and Ink on light. New edit with the Documentary kind
-takes B-roll files and a find switch. Capture hook: `VEECUT_STUDIO_TAB=media|sources|footage` saves
-only `00-paused.png` of that tab and quits; `VEECUT_STUDIO_SELECT` selects an item id,
+answers tagged by search generation. The query, an All/Videos/Pictures selector and Search share one
+row; provider checkboxes sit under a closed "Sources" header so the results stay in view. Without a
+key, its Pexels row has Connect Pexels, which opens that card in Connections; Pexels turns on
+without a restart. A provider that fails says "Openverse did not answer. Other sources are shown."
+when other results are on screen; the raw error is under Details. When every asked source fails, the
+empty result says "No source answered. Check your internet connection" instead of suggesting other
+words. Add and Add at playhead fetch on a background thread and merge only `assets`, `sources` and
+`tracks` through the undo path, refusing if those changed meanwhile. Sources tab: rights table,
+Approve and Flag through `set` ops on `/sources/<asset>/...`, credits with Copy. Final-quality
+export lists `blocking_sources` with Approve buttons and calls `check_final`. Inspector: Grade
+(look, halftone, vignette, recolor), Mask (outline, remove), all transition kinds with per-kind
+default lengths (crossfade and dip 0.5 s, flash 1 frame, negative, glitch and whip 4, tiles and
+focus 9, capped at the clip), "Cut out the speaker" on a selected main-track video clip, the
+documentary text presets, the Reveal caption mode and Ink on light. New edit with the Documentary
+kind takes B-roll files and a find switch. Capture hook: `VEECUT_STUDIO_TAB=media|sources|footage`
+saves only `00-paused.png` of that tab and quits; `VEECUT_STUDIO_SELECT` selects an item id,
 `VEECUT_STUDIO_AT` seeks (seconds), `VEECUT_STUDIO_QUERY` is the Footage search (default `moon`) and
 the capture waits for its thumbnails.
 
-Generate (`generate_panel.rs`, workers in `services.rs`) uses the engine's Higgsfield CLI
-adapter. Readiness runs only when its Media sub-tab opens or regains focus. Missing CLI,
-signed out, missing billing workspace, connected and failed checks each have a visible next
-step. Browser sign-in runs with piped output, retaining only a local HTML fallback and redacted
-errors; Cancel kills the child. VeeCut never reads Higgsfield's password, token or credentials
-file. Sign out requires confirmation.
+Generate (`generate_panel.rs`, workers in `services.rs`) uses the engine's Higgsfield CLI adapter.
+Until `[higgsfield] connected` is true it shows two lines and Connect Higgsfield, and starts
+nothing. After that, readiness runs only when its Media sub-tab or Connections opens or regains
+focus. Missing CLI, signed out, missing billing workspace, connected and failed checks each have a
+visible next step, on the tab and on the card. Browser sign-in runs with piped output, retaining
+only a local HTML fallback and redacted errors; Cancel kills the child. VeeCut never reads
+Higgsfield's password, token or credentials file. Sign out requires confirmation.
 
 The form uses `prepare_job` for shared model defaults and canvas shape. Each input edit clears
 the quote and advances its revision, so a late price reply cannot authorize different inputs.
@@ -1273,41 +1445,83 @@ existing import worker and ops/undo path, never replacing edits made during gene
 for another project stays in workspace history. Files shows its provenance badge and prompt,
 and Export counts generated timeline clips with a platform-label reminder.
 
-`VEECUT_STUDIO_TAB=generate` captures this tab. `VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`
-selects a readiness check, a prompt-only quote, or resuming the newest recorded job. The quote
-prompt comes from `VEECUT_STUDIO_QUERY`. These hooks never create a job or start sign-in; fixture
-states and finished jobs use `VEECUT_HIGGSFIELD` with a fake CLI. Captures wait for the check,
-quote or import before saving. The form scrolls above a pinned price-and-confirmation footer,
-with room reserved for the price and confirmation. The left panel resizes from 280 to 420
-points; tabs stay on one row. Imported Higgsfield results switch to Files, select and reveal
-their card, and name the added file and provider in the status bar.
+`VEECUT_STUDIO_TAB=generate` captures this tab.
+`VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`, which needs `[higgsfield] connected = true` in
+the capture's `config.toml`, selects a readiness check, a prompt-only quote, or resuming the newest
+recorded job. The quote prompt comes from `VEECUT_STUDIO_QUERY`. These hooks never create a job or
+start sign-in; fixture states and finished jobs use `VEECUT_HIGGSFIELD` with a fake CLI. Captures
+wait for the check, quote or import before saving. The form scrolls above a pinned
+price-and-confirmation footer, with room reserved for the price and confirmation. The left panel
+resizes from 280 to 420 points; tabs stay on one row. Imported Higgsfield results switch to Files,
+select and reveal their card, and name the added file and provider in the status bar.
 
 ### Studio shell and the first edit
 
-`app.rs` holds the `Studio` struct, `new`, `poll`, the clipboard and the frame loop. Each cluster
-of `impl Studio` is a child module declared with `#[path]`: `welcome.rs` (welcome screen, new
-edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, save and reload),
-`export.rs`, `note_flow.rs`, `library.rs` (left panel), `speech.rs` (spoken lines), `side_panel.rs` (right panel), `bars.rs`
-(top bar, status bar, error banner), `preview.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`,
-`footage_panel.rs` and `flow.rs`.
+`app.rs` holds the `Studio` struct, `new`, `poll`, the clipboard and the frame loop. Each cluster of
+`impl Studio` is a child module declared with `#[path]`: `welcome.rs` (welcome screen, new edit,
+readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, save and reload),
+`export.rs`, `note_flow.rs`, `library.rs` (left panel), `speech.rs` (spoken lines), `side_panel.rs`
+(right panel), `bars.rs` (top bar, status bar, error banner), `preview.rs`, `picture.rs` (clicks
+and drags on the picture), `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`, `closing.rs` (quitting and unsaved edits),
+`versions.rs`, `listening.rs` (Add captions), `sounds.rs` (music and the sound kit), `handoff.rs`
+and `flow.rs`. `services.rs` holds what runs outside the edit (`Services`: agents, skills,
+Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its own children.
 
+- **Quitting.** Every way out saves, including Quit in the menu or the Dock, which reach only
+  `on_exit`, and an inspector field still being typed. Closing the window asks first while an
+  export, an Auto-edit, Add captions or an agent runs. Captures and the scripted first edit are
+  never asked.
+- **Versions.** The save state in the top bar opens it. Lists the project's `.history` snapshots, newest first, with their age and
+  contents; going back is one undo step. Undo itself stops at this session's edits, because an
+  Auto-edit's first snapshots are an empty project and a half-built one.
+- **When it breaks.** `diagnostics.rs` writes each panic to `~/.veecut/logs`: `crash-` for the
+  window, `worker-` for a thread. The next start mentions a crash once. Shortcuts has Copy details
+  for a bug report: version, system, ffmpeg path, connected agents by name, last error and newest
+  log, with the home folder shortened to `~`. Nothing is sent. The newest five logs of each kind stay.
+
+- **Connections** (`connections.rs`). A modal with one card for each agent and service, opened from
+  the status bar, the Agent tab, the guide, Generate, Footage's Sources, New edit's picture row and
+  the welcome screen. Nothing is chosen, checked or started for the person, and no warning colour
+  shows, until they connect something. A card says whose account it uses. Connect opens its terms:
+  what it gets, what it may do, what it costs. Only the button under them checks an agent
+  (`agent::detect` for that one), asks Higgsfield, or asks a key's service
+  (`footage::check_pexels_key`, `transcribe::check_groq_key`). `config.toml` or `.env` is written
+  once that passes. Otherwise the card names the problem and its way out: the install command to
+  copy (VeeCut never runs installers), Sign in, a model picker, or the engine's own fix, each with
+  Check again for that card alone. Cancel and Disconnect forget what was asked and leave the agent's
+  own sign-in alone. "Use VeeCut in any folder" is a closed row on a connected agent's card: it reads
+  the agent's user settings when opened, shows the file and the exact entry, and adds or removes it
+  with the agent's own command (`agent::Everywhere`) on a worker. It offers Copy where the agent has
+  no such command and leaves an entry that is not VeeCut's alone. Connecting or disconnecting Groq
+  sets `[transcribe] provider` back to `auto`, so speech follows the key again.
+  `VEECUT_STUDIO_DIALOG=connections` captures the window, over a project or, with
+  `VEECUT_STUDIO_NEW_KIND`, the welcome screen, and `VEECUT_STUDIO_CONNECT=<name>` the terms on one
+  card; neither connects anything.
+- **Top bar.** One 48-point row whose controls are all 26 points tall: Projects, the name (it gives
+  way first), the save state in a slot of fixed width, Shape, Undo and Redo as icons, then Ask agent
+  and Export at the right. It fits a 960-point window at Large text. Ask agent, Cmd/Ctrl+K and the
+  guide's example all call `open_agent`: the Agent tab with the cursor in its note field. The button
+  also names the moment a note is pinned to, the agent that is working and for how long, or that the
+  agent stopped. Whether an agent is connected or ready never shows there.
 - **Project cards** open on click; right-click offers Open, Make a copy (`copy_project`, the
   copy is marked New), Copy for older editors when `style_parts` has entries,
   Show in folder, and a name field with Rename (a `/name` set through
   `edit_project`, so it is one undo step in that project).
-- **Welcome.** With no projects yet, one centred column: what will happen, what this computer
-  lacks for the chosen kind (ffmpeg and ffprobe from `media`, speech to text from
-  `transcribe::status`, each with the engine's fix and Copy), a drop target, "Try the 28-second
-  sample · no speech download", the kind, Auto-edit, "Edit by hand instead" and closed "More
-  options" (Shape, not Size). Returning welcome draws the two columns left-aligned so only
-  Auto-edit is wide. Each kind uses one noun for its source file (recording, narration, or
-  music). The chosen file is probed off the UI thread. A file missing the stream that kind
-  needs is refused beside the button, before it is pressed; a sound-only file offers Use as
-  narration when another kind can take that audio. After a drop, the status line names the
-  chosen file and says to press Auto-edit. Choosing a recording by any route (drop, picker,
-  sample or Your files) scrolls Auto-edit, its hint and Edit by hand into view at once, one time
-  per file, so a small window never hides the next step. Choosing a style never changes the kind. The first-run
-  skills button is Manage skills.
+- **Welcome.** With no projects yet, one centred column: what will happen, what this computer lacks
+  for the chosen kind (ffmpeg and ffprobe from `media`, speech to text from `transcribe::status`,
+  each with the engine's fix and Copy), a drop target, "Try the 28-second sample · no speech
+  download", the kind and closed "More options" (Shape, not Size). Choosing the file is the one
+  filled button until there is one. Then "Ready to edit" shows when nothing is missing, with
+  Auto-edit as the filled button, "Edit by hand instead" and, under Auto-edit, the size of a speech
+  model it would download first. Returning welcome draws the two columns left-aligned so only
+  Auto-edit is wide. Each kind uses one noun for its source file (recording, narration, or music).
+  The chosen file is probed off the UI thread. A file missing the stream that kind needs is refused
+  beside the button, before it is pressed; a sound-only file offers Use as narration when another
+  kind can take that audio. After a drop, the status line names the chosen file and says to press
+  Auto-edit. Choosing a recording by any route (drop, picker, sample or Your files) scrolls
+  Auto-edit, its hint and Edit by hand into view at once, one time per file, so a small window never
+  hides the next step. Choosing a style never changes the kind. Manage skills and Connections sit
+  together in both layouts.
 - **Auto-edit.** Shows a progress bar from the latest `NN%` line, the last six lines, elapsed
   time, and Cancel. Cancel sets the `generate::Stop` that `edit_until` reads; the chosen file stays so Auto-edit can
   be pressed again. A stopped run deletes project folders it created and did not finish.
@@ -1321,20 +1535,21 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   draft, review, ask for a change, export). `guide::done` derives each from what Studio already
   knows; Review counts only after the draft has played three seconds. The current step and its
   button come first ("Step 3 of 6: Play the draft"), every step with its check box sits under a
-  closed All steps fold. The guide and status bar share the live step heading. During playback
-  the button says Pause. Reaching the end of a short audition does not count as watching the
-  whole edit. Progress belongs to the open project, not the previous one. "Hide the guide" sits
-  beside the heading and saves `[studio] guide = false`; the status bar then offers "Show guide".
-  The Ask step also offers Pick a look (opens Styles), so a person without an agent can finish
-  it by applying a style or editing a block by hand; any undoable change completes the step.
-- **Agent tab.** The note field and Send are pinned to the bottom of the panel and the rest
-  scrolls above. Agent, model, effort and fallback fold under one header that names the current
-  choice. One line above Send says which agent takes the next note (`next_route`), and the
-  reason Send is off is visible text with Set up; a disabled Send is unfilled. With no notes yet,
-  three example prompts fill the field when clicked. A finished note lists what its ops changed
-  (from the before and after snapshots) with Compare. Finished run details fold away. The
-  top bar names the agent or backup while idle and opens the Agent tab. On compact layouts
-  and for pinned drafts, the Agent tab owns the prompt, including keyboard and guide focus.
+  closed All steps fold. The guide and status bar share the live step heading. During playback the
+  button says Pause. Reaching the end of a short audition does not count as watching the whole edit.
+  Progress belongs to the open project, not the previous one. "Hide the guide" sits beside the
+  heading and saves `[studio] guide = false`; the status bar then offers "Show guide". The Ask step
+  is called optional. Without an agent it offers Choose an agent (opens Connections), and always
+  Pick a look (opens Styles) and Skip, so a person without an agent can finish it by applying a
+  style or editing a block by hand; any undoable change completes the step.
+- **Agent tab.** With no agent connected it says what one does and offers Choose an agent, marked
+  Optional; earlier notes stay below. Otherwise the note field and Send are pinned to the bottom of
+  the panel and the rest scrolls above. Agent, model, effort and fallback fold under one header that
+  names the current choice, and list only connected agents. One line above Send says which agent
+  takes the next note (`next_route`), and the reason Send is off is visible text with Open
+  Connections, at that agent's card; a disabled Send is unfilled. With no notes yet, three example
+  prompts fill the field when clicked. A finished note lists what its ops changed (from the before
+  and after snapshots) with Compare. Finished run details fold away.
 - **Errors** stay in a banner above the status bar, in full, until dismissed.
 - **Missing media.** When an asset's file is gone, a banner above the status bar names it and
   offers Look in a folder (and Choose the file when only one is missing); matches found are
@@ -1347,14 +1562,55 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   the file name is in the tooltip, and `*emphasis*` marks are stripped from labels. The preview
   clock is `m:ss.hh`; leaving it without typing does not move the playhead. Narrow previews
   put the clock on its own line. Fit follows the window and text size until a manual zoom.
-  Expand preview (F) hides the panels and timeline and raises the paused preview limit to
+  Pinch and Cmd/Ctrl+wheel (egui's `zoom_delta`, so lines and pixels count alike) zoom around the
+  pointer; the zoom keys, buttons and Fit ease around the playhead, or the middle of the view
+  when it is out of sight. A seek that lands out of view pans there, playback turns the page
+  until someone scrolls away, and a drag within 32 points of a side edge scrolls. Ruler marks
+  always meet whole seconds: a frame step divides the frame rate. A dragged item names what
+  letting go does ("0:02.84 (-0.52 s)", "Starts at 0:04.25", "Clip 3 of 5") and draws a line
+  across every track where an edge snapped. Escape cancels the drag before it does anything else.
+- **Widgets.** `theme::Widgets` is egui's style provider for buttons (eframe's `experimental`
+  feature makes that API public): hover, press and keyboard focus look different on ordinary and
+  `theme::primary` buttons, and small buttons are at least 24 points tall. A `.fill()` on a button
+  would override those states.
+- **How an edit lands.** `landing.rs` compares the edit before and after a change. Items glide
+  by timeline time from where they were drawn to where they are, so a cut closes from where the
+  footage was; clicks always go by where they are. An edit made here takes `STANDARD`; one from
+  an agent or another program (`reload_external`) takes `LARGE` and leaves marks: a green bar on
+  what it changed and a tick with the seconds where it took time out of the main track. Items
+  that only moved along with a cut are not marked. The status bar says what changed, with Show
+  (seek to the first change) and, for a finished note, the agent's name and Undo. Marks and
+  message stay until the next edit made here, an undo or a new note. The playhead keeps the
+  moment of the footage it was on, and playback goes on from there.
+- **Motion.** `theme.rs` holds the durations (`MICRO` 80 ms, `STANDARD` 160 ms, `LARGE` 320 ms)
+  and one curve.
+  `motion.rs` reads the system's reduce-motion setting at launch and when the window comes back
+  to the front: `NSWorkspace` on macOS, `SPI_GETCLIENTAREAANIMATION` on Windows, and on Linux the
+  desktop portal's `reduced-motion` or GNOME's `enable-animations`. `theme::set_motion` turns it
+  into `animation_time = 0`, which egui's own fades follow, and every move then jumps to where it
+  ends. Captures always run that way. There is no setting in Studio.
+- **Redraws.** Idle, the window draws twice a second, the rate at which it looks for edits made
+  outside Studio; a worker calls `crate::wake` after sending it something. Jobs without that
+  (`Studio::working`) are polled ten times a second, which is also how fast `theme::busy` steps.
+  Use it instead of egui's spinner, which redraws the window at the display's rate.
+- **Viewer and items.** Expand preview (F) hides the panels and timeline and raises the paused preview limit to
   1280 pixels. Paused frames use physical display pixels up to that limit (640 in the editor);
-  playback and speech auditions keep the logical size. Timeline edit shortcuts stay off until
+  playback and speech auditions keep the logical size. While the playhead moves (`move_preview`:
+  scrubs, seeks, held arrow keys) one still is drawn at a time and the next one waits for it
+  with the newest time (`Playback::still_due`); an edit (`invalidate_preview`) cancels the
+  picture being drawn. When the first exact still of a drag takes over 120 ms, the rest of the
+  drag shows `render_draft_frame` pictures and the exact frame follows on release. Trimming an
+  edge shows the first frame it would keep on the left, or the last on the right, from a
+  trimmed copy of the edit. The tests that need `VEECUT_PLAY_PROJECT` share that one project, so
+  run them with `--test-threads=1`, a temporary `VEECUT_HOME` and a fresh copy of the project
+  (`preview_first_play_benchmark` wants an empty sound cache). `scrub_picture_rate` counts
+  the pictures a three-second drag shows: 47 per second on the 720p sample and 9 on 45 Mbit/s
+  4K HEVC on an M6 MacBook, against none before. Timeline edit shortcuts stay off until
   the user returns (F or Escape).
   Safe area (G) is a session-only overlay. Both viewers map `graphics::safe_area` to the
   fitted picture, outside the renderer and note hit testing. `VEECUT_STUDIO_SAFE_AREA=1`
   turns it on for captures.
-  Circling a frame returns to the editor with the Agent tab open. `VEECUT_STUDIO_TAB=preview`
+  Circling a spot returns to the editor with the Agent tab open. `VEECUT_STUDIO_TAB=preview`
   captures the expanded view. The timeline toolbar
   does not repeat it. Clicking a caption block (without dragging) moves the playhead into it. A
   caption is one text line, with word timings under a closed Word timing fold. Caption size is
@@ -1363,13 +1619,51 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   inspector. Review rows offer Play this part for a time inside the edit and Play from start
   otherwise. Source times are never treated as timeline positions. Dismiss is undoable.
   Zoom buttons are named, and shortcut names follow the platform. Right-click a clip for
-  Split, Duplicate and Delete. Split is off unless the playhead is inside a clip. D selects the
+  Split, Duplicate and Delete. Split is off unless the playhead is inside a clip. S, Q, W and the
+  Split button share `timeline::cut_ops`: they cut the selected items under the playhead, or with
+  none of those, the main clip there, and never the titles, captions and music over it. Q and W
+  are one `trim` each; on the main track the engine moves every other track, and Q seeks to the
+  cut. Delete takes other tracks before the main track, whose ripple can remove them. D selects the
   clip under the playhead. Track mute and hide buttons are at least 28 by 24 points. With an
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
-  selected the receipt is open above the project settings.
+  selected the receipt is open above the project settings. With several items selected it shows
+  only their number and Delete, Duplicate and Ask agent. Pressing one of them keeps the group;
+  letting go leaves that one selected. Dragging one moves all of them by the same time in one undo
+  step, except main clips, which sit back to back, and the earliest stops at the start of the edit.
+- **Pictures on the timeline.** `strips.rs` reads each video and still once with
+  `veecut_engine::strip` on a worker of its own: at most 240 pictures, 72 px tall, at least half a
+  second apart, in one texture. A video over 4 gigapixels (about a minute of 1080p) is read at its
+  keyframes only, so a picture can be a few seconds early. Clips under 24 px wide and files not
+  read yet keep a plain fill. The name and the sound sit on dark bands over the pictures, and only
+  the pictures in view are drawn.
+- **Spoken language.** A choice under More options on the welcome screen and beside Add captions. It is
+  `language` in `my-style.toml`, so every later edit in the workspace uses it.
+- **On the picture.** A click pauses a playing picture. Paused, it selects the smallest item under
+  the pointer and opens the Inspector, or selects the main clip under the playhead when nothing
+  smaller is there. It never opens the Agent tab or takes the typing focus. Every still comes with
+  the box of each item on it (`render_review_frame`, and `render_draft_frame` during a slow drag);
+  `Picture::boxes` is replaced with the picture, and a playing picture has none, so a click cannot
+  land on an older frame's boxes. Hovering outlines the item, and the selected one stays outlined.
+  An adjustment of the whole picture is left out: it has nothing of its own to click. A press
+  that moves 4 points or more on a title, or on an overlay clip with a `frame`, drags it. The box
+  follows the pointer and the stills are drawn from a copy with the move in it, so captions that
+  dodge the title already do. Letting go sends one `patch` of `position`, or of `frame.x` and
+  `frame.y`: the old centre plus the movement, kept within 0 to 1 and put on a centre line within
+  6 points of it. A title without a position of its own, or held back by the picture's edge, starts
+  from where it is drawn (`Graphics::text_position`). Shift keeps to one axis and Escape cancels.
+  Captions share one position and full-frame footage has nowhere to go, so those only select, as
+  does everything while a style is tried or in a project from a newer VeeCut. Double-clicking a title
+  puts the cursor in its words (`inspector::edit_words`). Playback's "Starting playback" and
+  "Preparing sound" show over the bottom of the picture. `VEECUT_STUDIO_PICTURE=drag|point`
+  captures the selected item mid-drag, or Point turned on.
+- **Add captions.** The Captions tab of an edit without captions. A worker runs `recipes::listen`
+  on a copy of the project while editing goes on; the pages are then built for the edit as it is
+  and applied in one undo step, turning captions on if they were off.
+- **Audio.** Add music lays a file under the whole edit; Change and Remove follow. Built-in sounds
+  play on their own output and go in at the playhead through `sfx::place`.
 - **Rebuild from transcript.** Caption settings indexes page positions once per document
   revision. Word and line length targets affect future rebuilds. A worker builds pages
-  from `transcript.json` for the first captions track. Review lists the current and
+  from the words `recipes::heard` returns for the first captions track. Review lists the current and
   proposed words and times side by side, aligned by start time. Only visible rows are
   laid out. When both page edges match, Keep retains the current page's words, emphasis
   and word timing at that occurrence only. Nothing is written if all changes are kept.
@@ -1410,14 +1704,16 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   what follows. If the queue runs dry, the next sound joins at the clock again with the
   fade-in. "Preparing sound…" shows only while no sound plays. Preview keeps the project's mixing, fades and ducking, limits sample peaks to
   -6 dBFS without boosting quiet sound, and skips export's measured loudness passes. Export
-  audio is unchanged. `PreviewMix::command` takes the output path after Studio checks the
-  cache. The key hashes the mix arguments and each audible source's size and modification time.
+  audio is unchanged. `PreviewMix::commands` takes the job's folder after Studio checks the
+  cache; a mix of hundreds of clips is several ffmpeg runs, and `AudioMix` starts each one when
+  the last is done. The key hashes the mix arguments and each audible source's size and modification time.
   A picture-only edit that keeps the same audio and duration reuses the WAV. A replacement
   that preserves both size and timestamp requires a cache clear. Ranges and sources without
   timestamps never populate the full cache. Completed mixes use `preview-fast-<hash>.wav` in `.cache`; a mix in
   progress works in a `.preview-<pid>-<n>.part` folder whose lock file, `.preview-<pid>-<n>.lock`,
   sits beside it and is taken before the folder exists (Windows refuses to rename or remove a
-  folder holding an open file). The finished WAV is renamed out of the folder.
+  folder holding an open file). The finished WAV is renamed out of the folder, and only the
+  newest three stay: each holds the whole edit, 11.5 MB a minute.
   Close kills and reaps the mixer, then removes the folder and the lock.
   Opening a project removes abandoned preview folders and lock files and old PID-named preview
   WAVs; work whose lock another running Studio holds is left alone. `VEECUT_TIMINGS=1` reports
@@ -1455,7 +1751,7 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   with any open edit review notes named beside it). After a successful export the dialog leads
   with Open video, Show in folder and Done; the form for another export is folded under Export
   another version. The result stays until the next export or another project; "Video exported.
-  Show" in the status bar reopens it. The form follows the project dimensions unless the user
+  Show" in the status bar reopens it. While it runs, the status bar names the stage and its percent. The form follows the project dimensions unless the user
   picks a destination. As in `render --aspect`, both preview and export change the logical
   canvas of a private snapshot, preserving fps and background. Match project clears the override.
   The preview starts at the playhead and scrubs independently. Only one frame is requested
@@ -1479,6 +1775,8 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   Escape or Back to export restores the form and updates only an untouched automatic
   filename. A project switch drops the list and its pending scan. `VEECUT_STUDIO_DIALOG=exports`
   waits for the listing and the selected file’s details without launching a player.
+  For Resolve or Final Cut saves the hand-off where the person chooses and says what stays in
+  VeeCut. `VEECUT_STUDIO_DIALOG=handoff` saves it to `outbox/handoff.fcpxml`.
   After 180 ms on one selection, a worker probes only that local MP4. Multiple selections
   cannot queue probes. Refresh and selection changes retire any earlier answer. The file
   must still match before and after inspection. Studio compares container duration with
@@ -1495,11 +1793,11 @@ edit, readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, 
   Sign out and Check again folded under Account.
 - **Text size.** Small, Medium or Large in the status bar sets egui's zoom factor at once and
   saves `[studio] text_size`; controls at rest have a 3.4:1 outline (`theme::FIELD_LINE`).
-- **Startup** loads the skills catalog independently of agent checks, so the welcome screen,
-  editor and styles do not wait for agent sign-in probes. Readiness rows say checking until
-  their results arrive. The catalog refresh runs in the background and stays silent when it
-  fails, so an offline first run does not open on an error; Refresh on the Styles screen
-  reports in full.
+- **Startup** loads the skills catalog independently of agent checks, so the welcome screen, editor
+  and styles do not wait for agent sign-in probes. `config.toml` is read before the first frame, so
+  no choice the person has not made ever shows. The catalog refresh runs in the background and stays
+  silent when it fails, so an offline first run does not open on an error; Refresh on the Styles
+  screen reports in full.
 
 `VEECUT_STUDIO_FLOW=<empty folder>` in a workspace without projects walks that first edit with
 the same calls the buttons make (`flow.rs`): sample clip, Auto-edit, three seconds of silent
@@ -1511,6 +1809,10 @@ screenshot, and `veecut studio` then exits non-zero. It needs no desktop automat
 speech model or agent account.
 
 ### Notes and circles
+
+Point, right of the clock, turns circling on: the next drag on the paused picture circles a spot
+and opens the note, and Point turns itself off, as it does on Escape. It pauses playback, and is off
+while a style is tried or a section is pinned.
 
 Studio stores note text, time and optional region and target IDs in project markers. The project's
 self-ignoring `.veecut/notes/` folder holds the original annotated PNG, queue state, reported cost,
@@ -1783,11 +2085,12 @@ with `-2`, `-3` and so on after a clash.
 
 Content is staged and validated before anything installed changes. Links and special files are
 refused, as are absolute, `..` and drive-letter paths; `.git` and `node_modules` are skipped. An
-archive may be at most 200 MB and so may its expanded content; files over 25 MB are skipped and
-reported, and zips inside the archive unpack at most four levels deep. A symlinked skill root is
-refused. Nothing is executed. Notes list the scripts found (`*.sh`, `*.py`, `*.js`, `*.mjs`,
-`*.ps1`, `package.json`) with "VeeCut never runs these", and the licence files or "No licence file:
-personal use only; do not redistribute". When a skill folder holds scripts, `mark_scripts` inserts
+archive may be at most 200 MB and so may its expanded content, for catalog installs too; files over
+25 MB are skipped and reported, and zips inside the archive unpack at most four levels deep. A
+redirect to plain HTTP and a symlinked skill root are refused. Nothing is executed. Notes list the
+scripts found (`*.sh`, `*.py`, `*.js`, `*.mjs`, `*.ps1`, `package.json`) with "VeeCut never runs
+these", and the licence files or "No licence file: personal use only; do not redistribute". When a
+skill folder holds scripts, `mark_scripts` inserts
 `SCRIPT_NOTE` after the frontmatter of both installed `SKILL.md` copies (once; catalog installs
 too), telling agents not to run its scripts or install its tools; the lock digest is taken from the
 source before that. The workspace `AGENTS.md` block and the core skill carry the same rule. Adding
@@ -1850,11 +2153,13 @@ owning workspace, even from outside a workspace. An explicit `--workspace DIR` i
 authoritative; MCP stays rooted in its server workspace. Both reject project paths outside
 the selected workspace, including symlink escapes. Rooted MCP also confines what it writes
 (`frame`/`frames`/`render` `out`) and text files it reads (`edit` `copy`) to the workspace; MCP
-`ops` takes JSON only. Every output path of `frame`, `frames` and `render` passes
+`ops` takes JSON only. It is declared as a required array of objects with a string `op`, a form every
+client's argument check accepts (OpenCode refuses what a tool does not declare); one object or a
+JSON string works too. Every output path of `frame`, `frames` and `render` passes
 `Workspace::check_output`, so no command replaces a project file, the style, an agent file or a
-source recording; frames also stay out of `outbox/`, and `render` refuses a file name that does
-not end in `.mp4`, `.mov` or `.mkv` before it renders. Times must be finite and inside the
-project (`frame --at`, `note --at`, `render --range`); a frame or sheet tile is at most 3840
+source recording; frames also stay out of `outbox/` and must end in `.png`, and `render` refuses a
+file name that does not end in `.mp4`, `.mov` or `.mkv` before it renders. Times must be finite and
+inside the project (`frame --at`, `note --at`, `render --range`); a frame or sheet tile is at most 3840
 pixels a side whatever the canvas. Parse errors give the line number and reason without echoing
 input. An op with an unknown field, an empty list of ops, or a `cut_range` that removes
 nothing is an error; ops that leave the project as it was print "Nothing changed." and add no
@@ -1873,10 +2178,12 @@ veecut init [DIR]                     set up a workspace (folders, built-in skil
                                       --workspace folder, else the current folder
 veecut doctor                         check ffmpeg, transcription, the cut-out model, agents, the skills catalog and,
                                       inside a workspace, the files that connect coding agents to it
-veecut connect [AGENT] [--login]      each agent's readiness and next step, then the workspace's agent files; with
-                                      AGENT, run its own sign-in in this terminal when it is signed out (or always
-                                      with --login) and check again. Never runs an installer; --json only reports
-                                      (agent files under `wiring`, null outside a workspace); needs no workspace
+veecut connect [AGENT] [--login]      the connected agents' readiness and next step, who else could be connected, then
+                                      the workspace's agent files; with AGENT, run its own sign-in in this terminal
+                                      when it is signed out (or always with --login), check again and let VeeCut use
+                                      it. Never runs an installer; --json only reports (agent files under `wiring`,
+                                      null outside a workspace); needs no workspace
+veecut disconnect AGENT               VeeCut stops using it; its own sign-in stays
 veecut connect higgsfield             sign in through Higgsfield's own browser consent; never installs or handles tokens
 veecut sample                         put the sample recording in inbox/ (drawn here; no network, no speech model)
 veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE]
@@ -1904,7 +2211,8 @@ veecut transcript-search "PHRASE"     exact spoken-word matches with word timing
 veecut cut-phrase "PHRASE" [--occurrence N]
                                       remove one selected match; refuses ambiguous cuts
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds
-veecut schema                         JSON schema of the ops
+veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
+                                      schema; --json without OP is the full JSON schema
 veecut undo / veecut redo
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       draft to outbox/<slug>-v<n>.mp4, final to outbox/<slug>-final.mp4
@@ -1918,13 +2226,16 @@ veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       Render JSON range is {from, to} in seconds or null for full renders.
 veecut frame [--at T] [--width W] [--out FILE]    composited PNG plus caption placement; defaults T=0, W=540
 veecut frames [--every S] [--out FILE]            contact sheet; default interval max(length/12, 0.5) seconds
-                                      check PNGs default to project .cache; inbox/outbox destinations are refused,
-                                      including symlink aliases, before rendering
+                                      check PNGs default to project .cache; inbox/outbox destinations, including
+                                      symlink aliases, and names not ending in .png are refused before rendering
 veecut captions [--rebuild [--keep-matching]] [--mode word_pop|highlight|pills|subtitle|off]   (the parser also takes reveal)
                                       --keep-matching keeps the words of pages whose start and end match; a
                                       rebuild refuses another recording's transcript and never replaces pages
-                                      with none. JSON `rebuilt` counts pages, added, removed, retimed,
-                                      different_words and kept
+                                      with none. An edit without a transcript is listened to first, before
+                                      the project is locked. JSON `rebuilt` counts pages, added, removed,
+                                      retimed, different_words and kept
+veecut handoff [--out FILE.fcpxml]    FCPXML for Final Cut Pro or DaVinci Resolve plus the captions as SRT;
+                                      defaults to a new name in outbox/. JSON: path, captions, left_out
 veecut note "NOTE" [--at T] [--rule]             pin a note; --rule also saves it to my-rules.md
 veecut rules [add "RULE" --words "USER WORDS"]   list or add lasting rules
 veecut style [show|set KEY VALUE]
@@ -1983,13 +2294,14 @@ veecut fonts                          list caption and text fonts
 
 MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the workspace only), `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
 `transcript_search`, `cut_phrase`, `captions`, `note`, `undo`, `redo`, `skills_search`,
-`skills_install`, `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
+`skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
 `fetch_footage`, `sources`, `cutout`, `verify_words`, `higgsfield_status`, `generate_models`,
-`generate_quote`, `generate`, `generate_wait`. Generation requires the quoted `credits` the
-person accepted; `wait_seconds` defaults to 120 and must be 1 through 600. `add_to_project`
+`generate_quote`, `generate`, `generate_wait`. Generation requires `[higgsfield] agents_may_spend`
+and the quoted `credits` the person accepted; `wait_seconds` defaults to 120 and must be 1
+through 600. `add_to_project`
 imports the result and optional `at` places it on B-roll. All generation tools confine start
-media to the workspace. There is no MCP `skills add`: installing outside
-content stays a human action. `skills_new` with `from_project: true` accepts `only` as a
+media to the workspace. No MCP tool installs, adds, updates or removes a skill: outside content
+stays a human action. `skills_new` with `from_project: true` accepts `only` as a
 nonempty array of unique section names. Creation reports `parts_only` and `sections`.
 `skills_installed` and `skills list --installed --json` also show `parts_only` and `sections`
 for readable packs. A broken or incompatible look has `needs_check: true` instead.
@@ -2112,10 +2424,24 @@ Archive Cutout and Eyeshine are first-party add-ons in `looks/`, installed separ
 relative to the loaded `SKILL.md` directory
 (`.agents/skills/veecut/` or `.claude/skills/veecut/`), never the workspace root.
 
+## Packages
+
+`Package macOS` and `Package Windows` build a ZIP and its `.sha256` file on each push to `main`
+and each `v*` tag. Every action in `.github/workflows/` is pinned to a commit. On a tag,
+`publish.yml` checks the checksum, attests which commit and workflow built the ZIP, and adds both
+files to the release. It is the only job that may write or sign, and it never replaces a published
+file.
+
+Each ZIP holds `LICENSE` and `THIRD_PARTY_NOTICES`. `scripts/third-party-notices.py` writes the
+notices while packaging, so they match the locked dependencies: CREDITS.md, the licence files
+beside the built-in fonts, model, sounds and looks, and the licence texts of every crate linked on
+macOS or Windows. It fails when one of those has no licence text or a crate has a licence outside
+its list; CI runs it on every pull request. `scripts/licenses/` holds the texts of crates that are
+published without one.
+
 ## Windows
 
-CI runs every test on Windows (x64) as well as macOS and Ubuntu; `Package Windows` builds
-`veecut-windows-x64.zip` on each push to `main`. Where Windows differs:
+CI runs every test on Windows (x64) as well as macOS and Ubuntu. Where Windows differs:
 
 - Agents run in a Job Object that kills every process in it when Stop terminates the job or its
   last handle closes. `launch` starts the agent suspended and resumes it only after it joins the

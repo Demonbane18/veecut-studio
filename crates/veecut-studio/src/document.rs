@@ -51,7 +51,7 @@ impl Document {
         if self.project == before {
             return Ok(false);
         }
-        // ponytail: 100 in-memory undo steps; older saves remain in the workspace history.
+        // ponytail: 100 in-memory undo steps; older saves are in Earlier versions.
         if self.undo.len() == 100 {
             self.undo.remove(0);
         }
@@ -95,20 +95,29 @@ impl Document {
 }
 
 impl Studio {
-    pub(super) fn apply(&mut self, changes: Vec<Op>) {
+    /// Applies `changes` as one undo step. False when nothing changed.
+    pub(super) fn apply(&mut self, changes: Vec<Op>) -> bool {
         let Some(doc) = &mut self.document else {
-            return;
+            return false;
         };
         match doc.apply(&changes) {
             Ok(true) => {
+                if let Some(old) = doc.undo.last() {
+                    self.timeline.landed(old, &doc.project, false);
+                }
+                self.notices.clear_change();
                 self.selection.retain(|id| doc.project.find(id).is_some());
                 self.playhead = self.playhead.min(doc.project.duration());
                 self.autosave_failed = false;
                 self.invalidate_preview();
                 self.queue_waveforms();
+                true
             }
-            Ok(false) => {}
-            Err(error) => self.notice(format!("{error:#}")),
+            Ok(false) => false,
+            Err(error) => {
+                self.notice(format!("{error:#}"));
+                false
+            }
         }
     }
 
@@ -117,6 +126,11 @@ impl Studio {
             return;
         };
         if doc.undo(redo) {
+            let old = if redo { &doc.undo } else { &doc.redo };
+            if let Some(old) = old.last() {
+                self.timeline.landed(old, &doc.project, false);
+            }
+            self.notices.clear_change();
             self.selection.retain(|id| doc.project.find(id).is_some());
             self.playhead = self.playhead.min(doc.project.duration());
             self.autosave_failed = false;
@@ -168,16 +182,18 @@ impl Studio {
             return Ok(());
         }
         let unsaved = doc.dirty.is_some();
-        let mut message = "Project updated outside Studio.".to_owned();
+        // While a note runs, the changes are the agent's. `finish_note` names it at the end.
+        let who = if self.services.agent_busy {
+            "The agent"
+        } else {
+            "Outside Studio"
+        };
+        let mut message = format!(
+            "{who}: {}",
+            notes::change_lines(&doc.project, &next).join(". ")
+        );
         if doc.dirty.is_some() {
-            let stamp = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)?
-                .as_nanos();
-            let recovery = doc
-                .dir()
-                .join(".history")
-                .join(format!("studio-unsaved-{stamp}.json"));
-            doc.project.save(&recovery)?;
+            let recovery = doc.keep_unsaved()?;
             message = format!(
                 "Project updated outside Studio. Your unsaved edit is in {}",
                 recovery.display()
@@ -190,35 +206,41 @@ impl Studio {
         doc.redo.clear();
         doc.dirty = None;
         doc.revision += 1;
+        let moments = doc
+            .undo
+            .last()
+            .map(|old| self.timeline.landed(old, &doc.project, true));
         self.selection.retain(|id| doc.project.find(id).is_some());
-        self.playhead = self.playhead.min(doc.project.duration());
+        // The playhead stays on the same moment of the footage, and playback goes on from there.
+        let at = self.playback.position().unwrap_or(self.playhead);
+        self.playhead = moments
+            .map_or(at, |moments| moments.follow(at))
+            .min(doc.project.duration());
+        self.resume =
+            self.playback.playing && self.playback.whole && self.playhead < doc.project.duration();
         self.invalidate_preview();
         self.queue_waveforms();
-        self.post_status(
-            if unsaved {
-                StatusKind::Warning
-            } else {
-                StatusKind::Status
-            },
-            message,
-        );
+        if unsaved {
+            self.post_status(StatusKind::Warning, message);
+        } else {
+            self.post_change(message, None);
+        }
         Ok(())
     }
 
     /// Saves 800 ms after the last edit. After a failure it waits for the next edit instead of
     /// retrying every frame.
-    pub(super) fn autosave(&mut self) {
-        if !self.autosave_failed
-            && self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.dirty)
-                .is_some_and(|dirty| dirty.elapsed() >= Duration::from_millis(800))
-        {
-            if let Err(error) = self.save() {
-                self.autosave_failed = true;
-                self.notice(format!("Could not save the project: {error:#}"));
-            }
+    pub(super) fn autosave(&mut self, ctx: &egui::Context) {
+        let dirty = self.document.as_ref().and_then(|doc| doc.dirty);
+        let Some(dirty) = dirty.filter(|_| !self.autosave_failed) else {
+            return;
+        };
+        let wait = Duration::from_millis(800).saturating_sub(dirty.elapsed());
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
+        } else if let Err(error) = self.save() {
+            self.autosave_failed = true;
+            self.notice(format!("Could not save the project: {error:#}"));
         }
     }
 }
@@ -533,8 +555,8 @@ mod tests {
             locked: None,
             dirty: None,
             revision: 0,
-            undo: vec![],
-            redo: vec![],
+            undo: Vec::new(),
+            redo: Vec::new(),
         };
         let audition = |doc: &Document, name: &str| {
             StyleTrial::new(

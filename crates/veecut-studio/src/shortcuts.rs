@@ -194,7 +194,7 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         &[(PLAIN, Key::Questionmark), (CMD, Key::Slash)],
     ),
     (
-        "Close a dialog or leave the prompt; otherwise clear selection",
+        "Cancel a drag, close a dialog or leave the prompt; otherwise clear selection",
         Command::Escape,
         &[(PLAIN, Key::Escape)],
     ),
@@ -241,6 +241,7 @@ impl Studio {
         // The active subview owns Escape and the arrow keys.
         if self.caption_review.is_some()
             || self.comparison.is_some()
+            || self.services.window_open()
             || (self.export.open && self.export.history.is_some())
         {
             return;
@@ -252,7 +253,8 @@ impl Studio {
                 focused.is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
             let in_dialog = self.shortcuts_open
                 || self.export.open
-                || self.close_error.is_some()
+                || self.closing.is_some()
+                || self.versions.is_some()
                 || self.services.style_dialog_open();
             let open = self.document.is_some();
             let command = ctx.input_mut(|input| {
@@ -391,22 +393,18 @@ impl Studio {
                 }
                 Command::AddNote => self.begin_note(None, ctx),
                 Command::SendNote => self.run_agent(ctx),
-                Command::Split => self.split(None),
-                Command::DeleteBefore => self.split(Some(true)),
-                Command::DeleteAfter => self.split(Some(false)),
+                Command::Split => self.cut(Cut::Split),
+                Command::DeleteBefore => self.cut(Cut::Before),
+                Command::DeleteAfter => self.cut(Cut::After),
                 Command::Delete | Command::Duplicate => {
-                    let changes = self
-                        .selection
-                        .iter()
-                        .map(|item| {
-                            if command == Command::Duplicate {
-                                Op::Duplicate { item: item.clone() }
-                            } else {
-                                Op::Delete { item: item.clone() }
-                            }
-                        })
-                        .collect();
-                    self.apply(changes);
+                    if let Some(doc) = &self.document {
+                        let changes = if command == Command::Delete {
+                            crate::timeline::delete_ops(&doc.project, &self.selection)
+                        } else {
+                            crate::timeline::duplicate_ops(&doc.project, &self.selection)
+                        };
+                        self.apply(changes);
+                    }
                 }
                 Command::Snap => self.timeline.snapping = !self.timeline.snapping,
                 Command::Undo | Command::Redo => {
@@ -467,17 +465,9 @@ impl Studio {
                     };
                     ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(field)));
                 }
-                Command::FocusAgent => {
-                    self.expanded_preview = false;
-                    if !self.inline_prompt(ctx) {
-                        self.right_tab = RightTab::Agent;
-                    }
-                    let prompt = self.right_tab.prompt_id();
-                    if focused != Some(prompt) {
-                        self.focus_before_prompt = Some(focused);
-                        ctx.memory_mut(|memory| memory.request_focus(prompt));
-                    }
-                }
+                Command::FocusAgent => self.open_agent(ctx),
+                // A drag in progress is the first thing to leave.
+                Command::Escape if self.timeline.cancel_drag() || self.cancel_move() => {}
                 Command::Escape => {
                     // egui may clear focus in begin_pass before we see the Escape event.
                     let left = |id| {
@@ -492,10 +482,13 @@ impl Studio {
                         if !self.export.close_section() {
                             self.export.open = false;
                         }
-                    } else if self.close_error.is_some() {
-                        self.close_error = None;
-                    } else if self.note_draft.drag.take().is_some() {
-                        // Escape cancels the active gesture without discarding the previous note.
+                    } else if self.closing.is_some() {
+                        self.closing = None;
+                    } else if self.versions.take().is_some() {
+                        // Closed; the project is as it was.
+                    } else if std::mem::take(&mut self.picture.point) {
+                        // Also in the middle of a circle, without discarding the previous note.
+                        self.note_draft.drag = None;
                     } else if self.speech.confirming {
                         self.speech.confirming = false;
                     } else if left(egui::Id::unique(speech::SEARCH)) {
@@ -538,10 +531,16 @@ impl Studio {
         if !self.shortcuts_open {
             return;
         }
+        let last_error = self.notices.first_error();
         egui::Window::new(egui::RichText::new("Keyboard shortcuts").text_style(theme::title()))
             .open(&mut self.shortcuts_open)
             .collapsible(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
+                egui::Panel::bottom("about_studio")
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| crate::diagnostics::footer(ui, last_error));
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     egui::Grid::new("shortcut_list")
                         .striped(true)

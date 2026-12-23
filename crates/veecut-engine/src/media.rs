@@ -1,17 +1,30 @@
 //! ffmpeg and ffprobe, the only programs VeeCut runs besides itself. They decode and encode;
 //! everything else (cutting, zooms, color, text, captions) happens in Rust, so any stock ffmpeg
-//! build works, including ones without libass or drawtext.
+//! build from 5.1 on works, including ones without libass or drawtext.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::project::AssetKind;
+use crate::render::hdr::{self, Hdr};
 
-static FFMPEG: LazyLock<Option<PathBuf>> = LazyLock::new(|| find_tool("VEECUT_FFMPEG", "ffmpeg"));
+static FFMPEG: LazyLock<Result<PathBuf, String>> = LazyLock::new(|| {
+    let path = find_tool("VEECUT_FFMPEG", "ffmpeg").ok_or("ffmpeg is not installed. Install it (macOS: brew install ffmpeg, Windows: winget install Gyan.FFmpeg, Linux: your package manager), or set VEECUT_FFMPEG to its path.")?;
+    let version = run(Command::new(&path).arg("-version")).unwrap_or_default();
+    match too_old(&String::from_utf8_lossy(&version)) {
+        Some(version) => Err(format!(
+            "{} is version {version}, and VeeCut needs ffmpeg 5.1 or newer. Update it (macOS: brew upgrade ffmpeg, Windows: winget upgrade Gyan.FFmpeg, Linux: your package manager or a build from ffmpeg.org), or set VEECUT_FFMPEG to a newer one.",
+            path.display()
+        )),
+        None => Ok(path),
+    }
+});
 
 static FFPROBE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     find_tool("VEECUT_FFPROBE", "ffprobe").or_else(|| {
@@ -21,9 +34,23 @@ static FFPROBE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
     })
 });
 
-/// `ffmpeg` from `VEECUT_FFMPEG`, the PATH or the usual install folders.
+/// `ffmpeg` from `VEECUT_FFMPEG`, the PATH or the usual install folders. One that is too old for
+/// VeeCut is an error that says so.
 pub fn ffmpeg() -> Result<PathBuf> {
-    FFMPEG.clone().ok_or_else(|| anyhow!("ffmpeg is not installed. Install it (macOS: brew install ffmpeg, Windows: winget install Gyan.FFmpeg, Linux: your package manager), or set VEECUT_FFMPEG to its path."))
+    FFMPEG.clone().map_err(anyhow::Error::msg)
+}
+
+/// The version in `ffmpeg -version`'s answer when it is older than 5.1, which brought the
+/// limiter's `latency`. The filter library tells, because a build from git names itself after a
+/// date or a commit; one that does not say is taken for new enough.
+fn too_old(answer: &str) -> Option<&str> {
+    // "libavfilter     8. 44.100 /  8. 44.100"
+    let filters = answer
+        .lines()
+        .find_map(|line| line.strip_prefix("libavfilter"))?;
+    let mut numbers = filters.split('.').map(|n| n.trim().parse::<u32>().ok());
+    let filters = (numbers.next()??, numbers.next()??);
+    (filters < (8, 44)).then(|| answer.split_whitespace().nth(2).unwrap_or("unknown"))
 }
 
 /// `ffprobe` from `VEECUT_FFPROBE`, next to ffmpeg, the PATH or the usual install folders.
@@ -40,6 +67,24 @@ fn find_tool(env: &str, name: &str) -> Option<PathBuf> {
         return p.is_file().then_some(p);
     }
     crate::agent::find_program(name)
+}
+
+/// Lets this process, and the ffmpeg runs that inherit its limit, open more files at once. macOS
+/// starts an app with 256. Each program calls this once, first; it changes nothing on Windows.
+pub fn raise_open_file_limit() {
+    #[cfg(unix)]
+    // SAFETY: both calls only read or write `limit`, which outlives them.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 {
+            // macOS refuses more than 10,240 (OPEN_MAX), whatever its hard limit says.
+            let most = limit.rlim_max.min(10_240);
+            if limit.rlim_cur < most {
+                limit.rlim_cur = most;
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
+    }
 }
 
 /// A quiet ffmpeg command: no banner, errors only, never waits for keyboard input.
@@ -63,29 +108,160 @@ pub(crate) const PICTURE: &str = "V:0";
 // only its first track. Mix the tracks (amix) here and in `probe` if such files turn up.
 pub(crate) const SOUND: &str = "a:0";
 
-/// Opens `path`'s picture at source time `t` and filters it with `filter`. Input options such
-/// as `-t` go on `cmd` before this call, output options after it.
-///
-/// Past its last frame a video shows that last frame, as players do. The sound can outlast the
-/// picture (by 20 ms in ordinary files, by seconds in some recordings), `probe` keeps the
-/// container's longer duration, which callers rely on, and a variable-frame-rate recording can
-/// have gaps; a decode from `t` returns nothing there. A reader that gets no frame decodes again
-/// with `hold`: from the keyframe before `t` up to `t`, so the last frame read is the one that
-/// shows at `t`. A file with no frame there either is an error that names it.
-pub(crate) fn picture_args(cmd: &mut Command, path: &Path, t: f64, hold: bool, filter: &str) {
-    if hold {
-        cmd.arg("-noaccurate_seek");
+/// Audio filter that keeps a sound at its own time when it begins after the file does or has
+/// gaps: silence fills those. Left alone, ffmpeg hands over the samples there are, and
+/// everything after a gap comes early.
+pub(crate) const IN_TIME: &str = "aresample=async=1:first_pts=0";
+
+/// `flags` for a `scale` that turns video into RGB. ffmpeg's short cut for resized pictures is up
+/// to 7 of 255 levels dark on Intel processors, and turns grey green; `full_chroma_int` is exact.
+/// On Apple's the short cut is 2 levels off, which nobody sees, and exact would make exports 13%
+/// slower.
+pub(crate) const TO_RGB: &str = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+    "bicubic+full_chroma_int"
+} else {
+    "bicubic"
+};
+
+/// Output options for video drawn in RGB: BT.709 pixels in TV range, tagged as that. Left to
+/// choose, ffmpeg writes BT.601 pixels without a tag, and players, which take HD video for
+/// BT.709, show other greens and skin tones than the preview did.
+pub(crate) const BT709: [&str; 10] = [
+    "-vf",
+    "scale=flags=bicubic:out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+    "-color_range",
+    "tv",
+    "-color_primaries",
+    "bt709",
+    "-color_trc",
+    "bt709",
+    "-colorspace",
+    "bt709",
+];
+
+/// What decoding a file's picture depends on.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Picture {
+    /// The picture has an alpha plane.
+    pub alpha: bool,
+    /// It is VP9, whose alpha plane only the libvpx decoder keeps.
+    pub libvpx: bool,
+    /// How it codes light, for a picture that is not SDR. Read it as 16-bit pixels and
+    /// convert them with [`hdr::to_sdr`].
+    pub hdr: Option<Hdr>,
+    /// The colour matrix to read it with when it does not name one and it is not the BT.601
+    /// ffmpeg assumes: players take HD for BT.709, and HDR is BT.2020.
+    pub matrix: Option<&'static str>,
+}
+
+/// Pictures this process knows, each with its file's size and modification time then.
+type Seen = HashMap<PathBuf, (Option<(u64, SystemTime)>, Picture)>;
+
+fn seen() -> MutexGuard<'static, Seen> {
+    static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(Mutex::default);
+    SEEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let meta = path.metadata().ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+/// The [`Picture`] of `path`, asked of ffprobe once per process while the file stays the same.
+/// A file ffprobe cannot read gets the defaults; decoding it then says what is wrong.
+pub(crate) fn picture(path: &Path) -> Picture {
+    let now = stamp(path);
+    if let Some((then, picture)) = seen().get(path)
+        && *then == now
+    {
+        return *picture;
     }
-    cmd.arg("-ss").arg(format!("{:.6}", t.max(0.0)));
+    let picture = probe_json(path, &["-select_streams", PICTURE])
+        .ok()
+        .and_then(|json| Some(picture_of(json.streams.first()?)))
+        .unwrap_or_default();
+    seen().insert(path.to_owned(), (now, picture));
+    picture
+}
+
+fn picture_of(stream: &ProbeStream) -> Picture {
+    let format = stream.pix_fmt.as_deref().unwrap_or_default();
+    let has = |names: &[&str]| names.iter().any(|name| format.contains(name));
+    let libvpx = stream.codec_name.as_deref() == Some("vp9")
+        && stream.tags.get("alpha_mode").and_then(|v| v.as_str()) == Some("1");
+    let alpha = has(&["yuva", "gbrap", "rgba", "bgra", "argb", "abgr"])
+        || ["ya", "pal8"].iter().any(|name| format.starts_with(name));
+    let hdr = match stream.color_transfer.as_deref() {
+        Some("arib-std-b67") => Some(Hdr::Hlg),
+        Some("smpte2084") => Some(Hdr::Pq),
+        _ => None,
+    };
+    let tagged = !matches!(stream.color_space.as_deref(), None | Some("unknown"));
+    let matrix = if tagged || has(&["rgb", "bgr", "gbr", "gray"]) {
+        None
+    } else if hdr.is_some() {
+        Some("bt2020nc")
+    } else {
+        let hd = stream.width >= Some(1280) || stream.height > Some(576);
+        hd.then_some("bt709")
+    };
+    Picture {
+        alpha: libvpx || alpha,
+        libvpx,
+        hdr,
+        matrix,
+    }
+}
+
+/// Which frames [`picture_args`] decodes for a time `t`.
+pub(crate) enum Frames {
+    /// `fps` a second from `t` on, of the source played at `speed`, each the one on screen then.
+    /// A frame `len` source seconds after `t` or later belongs to what was cut off and never
+    /// shows in that stretch. The stream goes on past it: stop reading, or give an output `-t`.
+    From { speed: f64, fps: f64, len: f64 },
+    /// All from the keyframe before `t` up to `t`; the last one is on screen at `t`.
+    UpTo,
+    /// `fps` a second from the keyframe before `t` on, without decoding up to `t` first: a picture
+    /// near the time, at once.
+    Near { speed: f64, fps: f64 },
+}
+
+/// Opens `path`'s picture at source time `t` and filters its `frames` with `filter`. Input
+/// options go on `cmd` before this call, output options after it.
+///
+/// Decoding starts at the keyframe before `t`, because the frame on screen at `t` can be older
+/// than `t`: a screen recorder stores none while nothing moves, for seconds or minutes. Past its
+/// last frame a video shows that one, as players do. The sound can outlast the picture (by 20 ms
+/// in ordinary files, by seconds in some recordings), and `probe` keeps the container's longer
+/// duration, which callers rely on. [`Frames::From`] returns nothing there; a reader that gets no
+/// frame decodes again with [`Frames::UpTo`]. A file with none there either is an error that
+/// names it.
+pub(crate) fn picture_args(cmd: &mut Command, path: &Path, t: f64, frames: Frames, filter: &str) {
+    cmd.args(["-noaccurate_seek", "-ss", &format!("{:.6}", t.max(0.0))]);
     cmd.arg("-i")
         .arg(path)
         .args(["-map", &format!("0:{PICTURE}"), "-vf"]);
-    if hold {
-        // Times count from `t`: stop there, and start the frames at 0 so raw output keeps them.
-        cmd.arg(format!("trim=end=0,setpts=PTS-STARTPTS,{filter}"));
-    } else {
-        cmd.arg(filter);
-    }
+    let colour = match picture(path).matrix {
+        Some(matrix) => format!("setparams=colorspace={matrix},"),
+        None => String::new(),
+    };
+    // Times count from `t` here, and frames before it are negative.
+    let timing = match frames {
+        // `fps` starts with the last frame that is not after 0. Frames from `len` on, to the
+        // millisecond files time them by, are put off by two output frames: dropped instead,
+        // they would end the stream a frame early.
+        Frames::From { speed, fps, len } => format!(
+            "setpts=(PTS+gte(T\\,{:.6})*{:.6}/TB)/{speed:.6},fps={fps:.6}:round=near:start_time=0",
+            len - 0.001,
+            2.0 * speed / fps
+        ),
+        // From 0 on, or raw output would drop them.
+        Frames::UpTo => "trim=end=0,setpts=PTS-STARTPTS".into(),
+        Frames::Near { speed, fps } => {
+            format!("setpts=(PTS-STARTPTS)/{speed:.6},fps={fps:.6}:round=near:start_time=0")
+        }
+    };
+    cmd.arg(format!("{colour}{timing},{filter}"));
 }
 
 /// Runs a command to completion and returns stdout. Failures carry the last lines of stderr.
@@ -123,6 +299,9 @@ pub struct MediaInfo {
     pub has_audio: bool,
     pub audio_channels: u32,
     pub audio_rate: u32,
+    /// How many sound tracks could hold speech. VeeCut plays and hears the first.
+    #[serde(default)]
+    pub audio_tracks: u32,
 }
 
 #[derive(Deserialize)]
@@ -135,6 +314,10 @@ struct ProbeJson {
 #[derive(Deserialize)]
 struct ProbeStream {
     codec_type: Option<String>,
+    codec_name: Option<String>,
+    pix_fmt: Option<String>,
+    color_space: Option<String>,
+    color_transfer: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
     avg_frame_rate: Option<String>,
@@ -184,23 +367,21 @@ pub fn probe_export(path: &Path) -> Result<MediaInfo> {
     Ok(info)
 }
 
+fn probe_json(path: &Path, input_options: &[&str]) -> Result<ProbeJson> {
+    let out = run(Command::new(ffprobe()?)
+        .args(["-v", "error", "-of", "json", "-show_format"])
+        .arg("-show_streams")
+        .args(input_options)
+        .arg(path))?;
+    serde_json::from_slice(&out).context("unexpected ffprobe output")
+}
+
 fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
     if !path.is_file() {
         bail!("{} does not exist", path.display());
     }
-    let out = run(Command::new(ffprobe()?)
-        .args([
-            "-v",
-            "error",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-        ])
-        .args(input_options)
-        .arg(path))
-    .with_context(|| format!("{} is not a media file ffmpeg can read", path.display()))?;
-    let json: ProbeJson = serde_json::from_slice(&out).context("unexpected ffprobe output")?;
+    let json = probe_json(path, input_options)
+        .with_context(|| format!("{} is not a media file ffmpeg can read", path.display()))?;
     let is_cover =
         |s: &ProbeStream| s.disposition.get("attached_pic").and_then(|v| v.as_i64()) == Some(1);
     // The streams `PICTURE` and `SOUND` name.
@@ -208,6 +389,10 @@ fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
         .streams
         .iter()
         .find(|s| s.codec_type.as_deref() == Some("video") && !is_cover(s));
+    if let Some(video) = video {
+        // Known before anyone decodes it.
+        seen().insert(path.to_owned(), (stamp(path), picture_of(video)));
+    }
     let audio = json
         .streams
         .iter()
@@ -275,6 +460,13 @@ fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
         audio_rate: audio
             .and_then(|a| a.sample_rate.as_deref()?.parse().ok())
             .unwrap_or(0),
+        // An iPhone's spatial sound (APAC) is the first track again, for headphones.
+        audio_tracks: json
+            .streams
+            .iter()
+            .filter(|s| s.codec_type.as_deref() == Some("audio"))
+            .filter(|s| !matches!(s.codec_name.as_deref(), None | Some("unknown" | "apac")))
+            .count() as u32,
     })
 }
 
@@ -291,6 +483,8 @@ pub fn pcm_mono(path: &Path, sample_rate: u32, range: Option<(f64, f64)>) -> Res
     cmd.args([
         "-map",
         &format!("0:{SOUND}"),
+        "-af",
+        IN_TIME,
         "-ac",
         "1",
         "-ar",
@@ -318,29 +512,48 @@ pub fn frame_rgba(path: &Path, t: f64, max_width: u32) -> Result<image::RgbaImag
     let width = info.width.min(max_width.max(2)) & !1;
     let height =
         ((info.height as f64 * width as f64 / info.width as f64).round() as u32).max(2) & !1;
-    let scale = format!("scale={width}:{height}:flags=bicubic");
+    let scale = format!("scale={width}:{height}:flags={TO_RGB}");
     let t = if info.kind == AssetKind::Video {
         t
     } else {
         0.0
     };
-    let decode = |hold: bool| -> Result<Vec<u8>> {
+    let hdr = picture(path).hdr;
+    let (pixels, depth) = if hdr.is_some() {
+        ("rgba64le", 8)
+    } else {
+        ("rgba", 4)
+    };
+    let decode = |frames: Frames| -> Result<Vec<u8>> {
         let mut cmd = ffmpeg_command()?;
-        picture_args(&mut cmd, path, t, hold, &scale);
-        if !hold {
+        let one = matches!(frames, Frames::From { .. });
+        picture_args(&mut cmd, path, t, frames, &scale);
+        if one {
             cmd.args(["-frames:v", "1"]);
         }
-        run(cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"]))
+        run(cmd.args(["-f", "rawvideo", "-pix_fmt", pixels, "-"]))
     };
-    let frame = width as usize * height as usize * 4;
-    let mut bytes = decode(false)?;
+    let frame = width as usize * height as usize * depth;
+    // Fast enough that rounding to a frame moves `t` by 5 ms at most.
+    let mut bytes = decode(Frames::From {
+        speed: 1.0,
+        fps: 100.0,
+        len: 1.0,
+    })?;
     if bytes.len() < frame {
         // ponytail: keeps every frame since the keyframe before `t` in memory, small at
         // thumbnail sizes; read them one at a time if a caller wants full-size frames.
-        bytes = decode(true)?;
+        bytes = decode(Frames::UpTo)?;
         bytes.drain(..(bytes.len() / frame).saturating_sub(1) * frame);
     }
     bytes.truncate(frame);
+    if let Some(hdr) = hdr
+        && bytes.len() == frame
+    {
+        let mut sdr = vec![0; frame / 2];
+        hdr::to_sdr(hdr, &bytes, &mut sdr, width as usize, None);
+        bytes = sdr;
+    }
     image::RgbaImage::from_raw(width, height, bytes).ok_or_else(|| {
         anyhow!(
             "ffmpeg decoded no frame from {} at or before {t:.3}s; check that the file plays, or replace it",
@@ -410,6 +623,32 @@ mod tests {
     }
 
     #[test]
+    fn an_ffmpeg_from_before_5_1_is_too_old() {
+        let answer = |version: &str, filters: &str| {
+            format!("ffmpeg version {version} Copyright (c) 2000\nlibavutil 9.  1.100\n{filters}\n")
+        };
+        for (version, filters, old) in [
+            ("4.4.6", "libavfilter     7.110.100 /  7.110.100", true),
+            ("5.0.3", "libavfilter     8. 24.100 /  8. 24.100", true),
+            (
+                "5.1.7-0+deb12u1",
+                "libavfilter     8. 44.100 /  8. 44.100",
+                false,
+            ),
+            ("9.0.2", "libavfilter    12.  1.102 / 12.  1.102", false),
+            (
+                "N-118193-g5f38c82536",
+                "libavfilter    11.  0.100 / 11.  0.100",
+                false,
+            ),
+            ("custom", "", false),
+        ] {
+            let answer = answer(version, filters);
+            assert_eq!(too_old(&answer), old.then_some(version));
+        }
+    }
+
+    #[test]
     fn export_inspection_reads_silent_mp4_but_never_follows_a_playlist() {
         if ffmpeg().is_err() || ffprobe().is_err() {
             return;
@@ -430,6 +669,32 @@ mod tests {
         )
         .unwrap();
         assert!(probe_export(&list).is_err());
+    }
+
+    /// Players take an untagged HD picture for BT.709 and an untagged small one for BT.601; this
+    /// green would come out 25 levels brighter, or 24 darker, the other way round.
+    #[test]
+    fn a_picture_without_a_colour_tag_is_read_as_players_read_it() {
+        if ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (size, matrix) in [("1280x720", "bt709"), ("640x360", "bt601")] {
+            let green = dir.path().join(format!("{matrix}.mp4"));
+            make(
+                &green,
+                &format!(
+                    "-f lavfi -i color=c=0x32C832:s={size}:r=10:d=0.5,format=gbrp -vf \
+                     scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p,setparams=colorspace=unknown"
+                ),
+            );
+            let px = frame_rgba(&green, 0.0, 64).unwrap().get_pixel(32, 18).0;
+            let off = [50, 200, 50]
+                .iter()
+                .zip(px)
+                .map(|(want, got)| got.abs_diff(*want));
+            assert!(off.max() <= Some(5), "{size}: {px:?}");
+        }
     }
 
     /// The sound runs 2 s past the picture's last frame (green after red), and the probed

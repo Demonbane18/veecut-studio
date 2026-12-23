@@ -6,12 +6,17 @@ use std::path::Path;
 use super::models::{EffortChoice, ModelChoice, ModelCost, levels, model_name};
 use super::protocol::Protocol;
 use super::readiness::CheckOutput;
-use super::spec::{self, Probe, Spec};
+use super::spec::{self, About, Probe, Spec};
 use super::{PROMPT, Selection, ULTRACODE, VEECUT_MCP_JSON};
 
 pub(super) const SPEC: Spec = Spec {
     name: "claude",
     label: "Claude Code",
+    about: About {
+        account: "Uses your Claude plan or Anthropic API key.",
+        sends_to: "Anthropic",
+        own_tools: false,
+    },
     program: "claude",
     install_hint,
     sign_in: "claude auth login",
@@ -63,12 +68,23 @@ fn install_hint() -> &'static str {
     }
 }
 
-/// Edits are accepted; the only shell command allowed without asking is veecut. stream-json
+/// What a run may do without asking, and it can ask nobody.
+const ALLOWED: &str = "Bash(veecut),Bash(veecut *),mcp__veecut,Read,Glob,Grep,Skill,TodoWrite";
+const SAFE_SETTINGS: &str = r#"{"disableAllHooks":true,"disableSkillShellExecution":true}"#;
+
+/// Claude may use VeeCut's tools and the veecut command and read files, and nothing else:
+/// `dontAsk` refuses whatever is not allowed, where `acceptEdits` also let file edits, moves and
+/// deletions through in the workspace. Hooks and a skill's own shell lines stay off. stream-json
 /// with --verbose reports usage; ultracode also needs Workflow allowed, because a -p run never
 /// prompts for the workflow launch.
 fn argv(selection: &Selection) -> Vec<String> {
     let (model, effort) = spec::chosen(selection);
     let ultracode = effort == Some(ULTRACODE);
+    let allowed = if ultracode {
+        format!("{ALLOWED},Workflow")
+    } else {
+        ALLOWED.to_owned()
+    };
     let mut argv: Vec<String> = Vec::new();
     let mut add = |args: &[&str]| argv.extend(args.iter().map(|arg| arg.to_string()));
     add(&[
@@ -78,22 +94,28 @@ fn argv(selection: &Selection) -> Vec<String> {
         "stream-json",
         "--verbose",
         "--permission-mode",
-        "acceptEdits",
+        "dontAsk",
         "--allowedTools",
-        if ultracode {
-            "Bash(veecut),Bash(veecut *),mcp__veecut,Workflow"
-        } else {
-            "Bash(veecut),Bash(veecut *),mcp__veecut"
-        },
+        &allowed,
+        "--disallowedTools",
+        "Read(./.env),Read(./.env.*)",
     ]);
     add(SPEC.lean_args);
     if let Some(model) = model {
         add(&["--model", model]);
     }
     if ultracode {
-        add(&["--effort", "max", "--settings", r#"{"ultracode":true}"#]);
-    } else if let Some(effort) = effort {
-        add(&["--effort", effort]);
+        add(&[
+            "--effort",
+            "max",
+            "--settings",
+            r#"{"disableAllHooks":true,"disableSkillShellExecution":true,"ultracode":true}"#,
+        ]);
+    } else {
+        add(&["--settings", SAFE_SETTINGS]);
+        if let Some(effort) = effort {
+            add(&["--effort", effort]);
+        }
     }
     add(&["--", PROMPT]);
     argv
@@ -149,14 +171,18 @@ mod tests {
                 "stream-json",
                 "--verbose",
                 "--permission-mode",
-                "acceptEdits",
+                "dontAsk",
                 "--allowedTools",
-                "Bash(veecut),Bash(veecut *),mcp__veecut",
+                ALLOWED,
+                "--disallowedTools",
+                "Read(./.env),Read(./.env.*)",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",
                 "--mcp-config",
                 VEECUT_MCP_JSON,
+                "--settings",
+                SAFE_SETTINGS,
                 "--",
                 "go"
             ]
@@ -170,9 +196,11 @@ mod tests {
                 "stream-json",
                 "--verbose",
                 "--permission-mode",
-                "acceptEdits",
+                "dontAsk",
                 "--allowedTools",
-                "Bash(veecut),Bash(veecut *),mcp__veecut",
+                ALLOWED,
+                "--disallowedTools",
+                "Read(./.env),Read(./.env.*)",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",
@@ -180,6 +208,8 @@ mod tests {
                 VEECUT_MCP_JSON,
                 "--model",
                 "sonnet",
+                "--settings",
+                SAFE_SETTINGS,
                 "--effort",
                 "high",
                 "--",
@@ -199,9 +229,11 @@ mod tests {
                 "stream-json",
                 "--verbose",
                 "--permission-mode",
-                "acceptEdits",
+                "dontAsk",
                 "--allowedTools",
-                "Bash(veecut),Bash(veecut *),mcp__veecut,Workflow",
+                &format!("{ALLOWED},Workflow"),
+                "--disallowedTools",
+                "Read(./.env),Read(./.env.*)",
                 "--setting-sources",
                 "project,local",
                 "--strict-mcp-config",
@@ -212,7 +244,7 @@ mod tests {
                 "--effort",
                 "max",
                 "--settings",
-                r#"{"ultracode":true}"#,
+                r#"{"disableAllHooks":true,"disableSkillShellExecution":true,"ultracode":true}"#,
                 "--",
                 "go"
             ]

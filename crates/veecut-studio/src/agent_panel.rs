@@ -1,19 +1,19 @@
-use std::{borrow::Cow, fs, path::Path, time::Duration};
+use std::{borrow::Cow, fs, path::Path};
 
 use anyhow::Context as _;
 use veecut_engine::{
     agent::{ModelCost, Readiness},
-    config::{self, Config},
+    config,
     project::ItemBody,
 };
 
 use super::{
-    AgentKind, AgentStatus, HashSet, Instant, ModelChoice, Project, Services, agent,
-    custom_model_id, egui, usage_line,
+    AgentKind, AgentStatus, Card, HashSet, Instant, ModelChoice, Project, Selection, Services,
+    agent, custom_model_id, egui, usage_line,
 };
 use crate::{
-    app::{AGENT_PROMPT_ID, NOTE_PROMPT_ID},
-    theme::{BAD, BG_RAISED, CARD_RADIUS, LINE, OK, TEXT_MUTED, WARN, primary},
+    app::note_field,
+    theme::{BAD, BG_RAISED, CARD_RADIUS, LINE, OK, TEXT, TEXT_MUTED, WARN, primary},
 };
 
 pub(super) struct StepRow {
@@ -127,35 +127,22 @@ fn model_tooltip(choice: &ModelChoice) -> String {
     tip
 }
 
-/// The first words of the status line for a readiness check.
-fn readiness_word(readiness: Readiness) -> &'static str {
+/// A readiness check in a word or two.
+pub(super) fn readiness_word(readiness: Readiness) -> &'static str {
     match readiness {
         Readiness::Ready => "Ready",
         Readiness::SignedOut => "Signed out",
         Readiness::NotInstalled => "Not installed",
+        Readiness::NeedsModel => "Needs a model",
         Readiness::CheckFailed => "Check failed",
         Readiness::Unverified => "Not checked",
     }
 }
 
-/// What Copy puts on the clipboard: the agent CLI's install or sign-in command. None for a
-/// custom command, which is fixed in config.toml.
-fn fix_command(status: &AgentStatus, signed_out: bool) -> Option<&'static str> {
-    if status.command_override {
-        None
-    } else if status.readiness == Readiness::NotInstalled {
-        Some(status.kind.install_hint())
-    } else if status.readiness == Readiness::SignedOut || signed_out {
-        Some(status.kind.sign_in_command())
-    } else {
-        None
-    }
-}
-
-/// Whether Connect is offered for `status`, and with `--login`: for a built-in agent that is
+/// Whether Sign in is offered for `status`, and with `--login`: for a built-in agent that is
 /// signed out, has no sign-in check ("Not checked", which sign-in alone can settle), or whose last
 /// run was not signed in.
-fn connect_login(status: &AgentStatus, signed_out: bool) -> Option<bool> {
+pub(super) fn sign_in_flag(status: &AgentStatus, signed_out: bool) -> Option<bool> {
     if status.command_override {
         return None;
     }
@@ -163,7 +150,9 @@ fn connect_login(status: &AgentStatus, signed_out: bool) -> Option<bool> {
         Readiness::SignedOut => Some(signed_out),
         Readiness::Unverified => Some(true),
         Readiness::NotInstalled => None,
-        Readiness::Ready | Readiness::CheckFailed => signed_out.then_some(true),
+        Readiness::Ready | Readiness::NeedsModel | Readiness::CheckFailed => {
+            signed_out.then_some(true)
+        }
     }
 }
 
@@ -173,13 +162,15 @@ const FALLBACK_HOVER: &str = "Off until you tick an agent. The next one starts o
     with its own saved model, which may cost money, and gets the note and any shared frame.";
 
 /// The "If it can't run, try:" toggles for a run that starts with `first`: the saved chain in
-/// order, then the other agents, each with whether it is in the chain.
+/// order, then the other connected agents, each with whether it is in the chain.
 fn fallback_toggles(
     chain: &[AgentKind],
     first: AgentKind,
+    connected: &[AgentKind],
 ) -> impl Iterator<Item = (AgentKind, bool)> {
-    let rest = AgentKind::ALL
-        .into_iter()
+    let rest = connected
+        .iter()
+        .copied()
         .filter(move |kind| *kind != first && !chain.contains(kind));
     chain
         .iter()
@@ -190,7 +181,7 @@ fn fallback_toggles(
 /// Who takes the next note.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    /// A readiness check is running; notes wait for its answer.
+    /// The answer depends on a check that is still running; notes wait for it.
     Checking,
     /// The chosen agent can run.
     Chosen(AgentKind),
@@ -200,29 +191,31 @@ enum Route {
     Nobody(AgentKind),
 }
 
-/// Who takes a note for `chosen` now, by the last readiness check: `chosen` when it can run,
+/// Who takes a note for `chosen` now, by the last readiness checks: `chosen` when it can run,
 /// else the first agent in `fallback` that can. A run can still switch later, for a limit the
 /// check cannot see.
 fn next_route(
     agents: &[AgentStatus],
     chosen: AgentKind,
     fallback: &[AgentKind],
-    checking: bool,
+    checking: impl Fn(AgentKind) -> bool,
 ) -> Route {
-    let can_run = |kind: AgentKind| {
-        agents
+    for &kind in std::iter::once(&chosen).chain(fallback) {
+        if checking(kind) {
+            return Route::Checking;
+        }
+        if agents
             .iter()
             .any(|status| status.kind == kind && status.can_run())
-    };
-    if checking {
-        Route::Checking
-    } else if can_run(chosen) {
-        Route::Chosen(chosen)
-    } else if let Some(&backup) = fallback.iter().find(|&&kind| can_run(kind)) {
-        Route::Backup(chosen, backup)
-    } else {
-        Route::Nobody(chosen)
+        {
+            return if kind == chosen {
+                Route::Chosen(kind)
+            } else {
+                Route::Backup(chosen, kind)
+            };
+        }
     }
+    Route::Nobody(chosen)
 }
 
 /// What the readiness check found about an agent that cannot run, to follow its name.
@@ -230,6 +223,7 @@ fn cannot_run(status: Option<&AgentStatus>) -> &'static str {
     match status.map(|status| status.readiness) {
         Some(Readiness::NotInstalled) => "is not installed",
         Some(Readiness::SignedOut) => "is signed out",
+        Some(Readiness::NeedsModel) => "needs a model",
         Some(Readiness::CheckFailed) => "cannot run",
         // Ready and unchecked agents can run; no status means no check reported the agent.
         Some(Readiness::Ready | Readiness::Unverified) | None => "was not found",
@@ -247,34 +241,13 @@ fn cost_word(cost: ModelCost) -> &'static str {
     }
 }
 
-/// Said wherever setting up an agent comes up: OpenCode's default model is free.
-const FREE_AGENT: &str = "OpenCode is free and needs no account.";
-
-/// The plain sentence that leads the fix for an agent that is missing or signed out, before any
-/// command. None for a custom command, which config.toml fixes, and for any other state.
-fn setup_sentence(status: &AgentStatus, signed_out: bool) -> Option<String> {
-    let label = status.kind.label();
-    let mut sentence = match status.readiness {
-        _ if status.command_override => return None,
-        Readiness::NotInstalled if status.kind == AgentKind::OpenCode => {
-            return Some(format!("{FREE_AGENT} Install it, then press Check again."));
-        }
-        Readiness::NotInstalled => {
-            format!("{label} is not installed. Install it, then press Check again.")
-        }
-        Readiness::SignedOut => {
-            format!("{label} is signed out. Press Connect to sign in from a terminal.")
-        }
-        _ if signed_out => format!(
-            "{label} was signed out on its last run. Press Connect to sign in from a terminal."
-        ),
-        _ => return None,
-    };
-    if status.kind != AgentKind::OpenCode {
-        sentence.push(' ');
-        sentence.push_str(FREE_AGENT);
+/// The picker entry for a run without a chosen model.
+fn no_model_label(kind: AgentKind) -> &'static str {
+    match kind {
+        // The engine then picks one of OpenCode's free models that keep text private.
+        AgentKind::OpenCode => "Picked for you · FREE",
+        _ => "Agent default · COST UNKNOWN",
     }
-    Some(sentence)
 }
 
 /// "At 00:00:03:12 · intro.mp4 +1" for a note about this moment, and the time with every
@@ -340,7 +313,7 @@ fn write_script(path: &Path, text: &str) -> std::io::Result<()> {
     options.open(path)?.write_all(text.as_bytes())
 }
 
-/// Writes the Connect script into VeeCut's folder and opens it, which runs it in a terminal.
+/// Writes the sign-in script into VeeCut's folder and opens it, which runs it in a terminal.
 /// Not `/tmp`: a predictable name there invites a symlink race.
 fn open_connect(kind: AgentKind, login: bool) -> anyhow::Result<()> {
     // ponytail: assumes Studio runs inside the veecut binary (`veecut studio`); the development
@@ -364,46 +337,42 @@ fn open_connect(kind: AgentKind, login: bool) -> anyhow::Result<()> {
 }
 
 impl Services {
-    fn readiness(&self, kind: AgentKind) -> Option<&AgentStatus> {
+    pub(super) fn readiness(&self, kind: AgentKind) -> Option<&AgentStatus> {
         self.agents.iter().find(|status| status.kind == kind)
     }
 
     /// Who takes a note sent to `kind` now.
     fn route(&self, kind: AgentKind) -> Route {
-        next_route(
-            &self.agents,
-            kind,
-            &self.fallback(kind),
-            self.agent_checks.running,
-        )
-    }
-
-    /// None when `kind` or an agent in its fallback chain can run.
-    pub(crate) fn note_disabled_reason(&self, kind: AgentKind) -> Option<&str> {
-        match self.route(kind) {
-            Route::Checking => Some("Checking which agents are ready."),
-            Route::Chosen(_) | Route::Backup(..) => None,
-            Route::Nobody(_) => Some(match self.readiness(kind) {
-                Some(status) => status.fix.as_deref().unwrap_or(&status.detail),
-                None => "No agent is ready. Open Agent to check again.",
-            }),
-        }
-    }
-
-    pub(super) fn send_disabled_reason(&self) -> Option<&str> {
-        self.note_disabled_reason(self.agent).or_else(|| {
-            self.prompt
-                .trim()
-                .is_empty()
-                .then_some("Tell the agent what to change first.")
+        next_route(&self.agents, kind, &self.fallback(kind), |kind| {
+            self.agent_checks.checking(kind)
         })
+    }
+
+    /// Why a note for `kind` cannot run now. None when `kind` or an agent in its fallback chain can
+    /// take it.
+    pub(crate) fn note_disabled_reason(&self, kind: AgentKind) -> Option<String> {
+        if !self.connected.contains(&kind) {
+            return Some(format!("{} is not connected.", kind.label()));
+        }
+        match self.route(kind) {
+            Route::Checking => Some("Checking which agents are ready.".into()),
+            Route::Chosen(_) | Route::Backup(..) => None,
+            Route::Nobody(_) => {
+                let state = cannot_run(self.readiness(kind));
+                let backups = if self.fallback(kind).is_empty() {
+                    ""
+                } else {
+                    ", and no backup can run"
+                };
+                Some(format!("{} {state}{backups}.", kind.label()))
+            }
+        }
     }
 
     /// Don't mistake an offline suggestion, a pending lookup or a command override
     /// for a successful Codex catalog lookup.
-    fn unlisted_codex_id(&self) -> Option<&str> {
-        let kind = AgentKind::Codex;
-        if self.agent != kind
+    fn unlisted_codex_id(&self, kind: AgentKind) -> Option<&str> {
+        if kind != AgentKind::Codex
             || self.readiness(kind).is_some_and(|s| s.command_override)
             || !self.model_requests.requested.contains(&kind)
             || self.model_requests.running.contains(&kind)
@@ -420,10 +389,10 @@ impl Services {
     }
 
     /// The line above Send naming the agent that takes the next note, while one can.
-    fn route_line(&self) -> Option<(String, egui::Color32)> {
-        match self.route(self.agent) {
+    fn route_line(&self, kind: AgentKind) -> Option<(String, egui::Color32)> {
+        match self.route(kind) {
             Route::Chosen(kind) => {
-                if let Some(id) = self.unlisted_codex_id() {
+                if let Some(id) = self.unlisted_codex_id(kind) {
                     return Some((
                         format!("Codex didn’t list {id}. Sending with this ID may fail."),
                         WARN,
@@ -455,37 +424,21 @@ impl Services {
         }
     }
 
-    /// Why no agent can take a note now, and whether setting one up is the fix.
-    fn blocked(&self) -> Option<(String, bool)> {
-        match self.route(self.agent) {
-            Route::Checking => Some(("Checking which agents are ready.".into(), false)),
-            Route::Nobody(kind) => {
-                let backups = if self.fallback(kind).is_empty() {
-                    ""
-                } else {
-                    ", and no backup can run"
-                };
-                let state = cannot_run(self.readiness(kind));
-                Some((format!("{} {state}{backups}.", kind.label()), true))
-            }
-            Route::Chosen(_) | Route::Backup(..) => None,
-        }
-    }
-
-    /// The reason Send is off, as text beside it, with Set up when an agent needs setting up.
-    /// True when Set up was pressed; the Agent tab then opens its settings at the status row.
-    fn blocked_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some((reason, set_up)) = self.blocked() else {
-            return false;
+    /// The reason Send is off, as text beside it. The agent's card in Connections has the way to
+    /// fix it.
+    fn blocked_ui(&mut self, ui: &mut egui::Ui, kind: AgentKind) {
+        let Some(reason) = self.note_disabled_reason(kind) else {
+            return;
         };
-        if !set_up {
-            ui.spinner();
+        let checking = self.route(kind) == Route::Checking;
+        if checking {
+            crate::theme::busy(ui);
         }
-        let color = if set_up { WARN } else { TEXT_MUTED };
+        let color = if checking { TEXT_MUTED } else { WARN };
         ui.label(egui::RichText::new(reason).small().color(color));
-        let pressed = set_up && ui.button("Set up").clicked();
-        self.reveal_settings |= pressed;
-        pressed
+        if !checking && ui.button("Open Connections").clicked() {
+            self.open_connections(Some(Card::Agent(kind)));
+        }
     }
 
     fn quiet(&self, now: Instant, rendering: bool) -> Option<u64> {
@@ -508,7 +461,11 @@ impl Services {
     }
 
     fn activity_label(&self, now: Instant) -> String {
-        let kind = self.transcript.kind.unwrap_or(self.agent).label();
+        let kind = self
+            .transcript
+            .kind
+            .or(self.agent)
+            .map_or("Agent", AgentKind::label);
         if let Some(start) = self.agent_started {
             let elapsed = clock(now.saturating_duration_since(start).as_secs());
             if self.last_agent_output.is_none() {
@@ -527,48 +484,28 @@ impl Services {
         }
     }
 
-    /// Show the destination before a send and the run status afterwards.
-    pub fn agent_pill(&self, ui: &mut egui::Ui, rendering: bool) -> bool {
-        let now = Instant::now();
-        let quiet = self.quiet(now, rendering);
-        let (label, color) = if self.idle() {
-            match self.route(self.agent) {
-                Route::Chosen(agent) => (format!("Agent: {}", agent.label()), TEXT_MUTED),
-                Route::Backup(_, agent) => (format!("Backup: {}", agent.label()), WARN),
-                Route::Checking => ("Agents".into(), TEXT_MUTED),
-                Route::Nobody(_) => ("Set up agent".into(), WARN),
-            }
-        } else {
-            let color = if quiet.is_some() {
-                WARN
-            } else if self.transcript.failed {
-                BAD
-            } else {
-                TEXT_MUTED
-            };
-            (self.activity_label(now), color)
-        };
+    /// What the top bar's agent button says: the running agent, that the last run stopped, or just
+    /// "Ask agent". Whether an agent is connected or ready never shows here. Also its hover text,
+    /// when there is more to say than its shortcut.
+    pub fn agent_button(
+        &self,
+        rendering: bool,
+    ) -> (Cow<'static, str>, egui::Color32, Option<String>) {
         if self.agent_busy {
-            ui.ctx().request_repaint_after(Duration::from_secs(1));
+            let now = Instant::now();
+            let quiet = self.quiet(now, rendering);
+            return (
+                self.activity_label(now).into(),
+                if quiet.is_some() { WARN } else { TEXT },
+                quiet.map(|seconds| {
+                    format!("No news for {}. Open Agent to stop it.", clock(seconds))
+                }),
+            );
         }
-        let response =
-            ui.add(egui::Button::new(egui::RichText::new(label).small().color(color)).truncate());
-        if let Some(seconds) = quiet {
-            response.on_hover_text(format!(
-                "No news for {}. Open Agent to stop it.",
-                clock(seconds)
-            ))
-        } else if let Some(error) = self
-            .transcript
-            .result
-            .as_deref()
-            .filter(|_| self.transcript.failed)
-        {
-            response.on_hover_text(error)
-        } else {
-            response.on_hover_text("Open agent notes and settings")
+        if self.transcript.failed || self.transcript.stopped {
+            return ("Agent stopped".into(), BAD, self.transcript.result.clone());
         }
-        .clicked()
+        ("Ask agent".into(), TEXT, None)
     }
 
     fn now_card(&self, ui: &mut egui::Ui, rendering: bool) {
@@ -589,7 +526,7 @@ impl Services {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if self.agent_busy {
-                        ui.spinner();
+                        crate::theme::busy(ui);
                     }
                     ui.strong(self.activity_label(now));
                     if self.agent_busy
@@ -706,63 +643,18 @@ impl Services {
         });
     }
 
-    /// The top bar's prompt and Send. Under them, the reason Send is off with Set up, or the
-    /// moment checkbox. Returns whether to send, and whether Set up asks for the Agent tab.
-    pub fn agent_composer(
-        &mut self,
-        ui: &mut egui::Ui,
-        width: f32,
-        project: &Project,
-        playhead: f64,
-        selected: &HashSet<String>,
-    ) -> (bool, bool) {
-        ui.vertical(|ui| {
-            ui.set_max_width(width);
-            let send = ui
-                .horizontal(|ui| {
-                    let field_width = (width - 57.0 - ui.spacing().item_spacing.x).max(24.0);
-                    let edit = ui
-                        .add_sized(
-                            [field_width, ui.spacing().interact_size.y],
-                            egui::TextEdit::singleline(&mut self.prompt)
-                                .id(egui::Id::new(AGENT_PROMPT_ID))
-                                .hint_text("Tell the agent what to change..."),
-                        )
-                        .on_hover_ui(|ui| {
-                            let shortcut =
-                                egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::K);
-                            ui.label(format!(
-                                "Focus the agent prompt ({})",
-                                ui.ctx().format_shortcut(&shortcut)
-                            ));
-                        });
-                    let enter =
-                        edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    self.send_button(ui, false) || (enter && self.send_disabled_reason().is_none())
-                })
-                .inner;
-            let set_up = if self.blocked().is_some() {
-                ui.horizontal_wrapped(|ui| self.blocked_ui(ui)).inner
-            } else {
-                self.scope_ui(ui, project, playhead, selected);
-                false
-            };
-            (send, set_up)
-        })
-        .inner
-    }
-
     /// The Agent tab's pinned part: who takes the note, the circled frame, the note field, the
     /// moment checkbox, and Send with the reason it is off.
     fn note_composer(
         &mut self,
         ui: &mut egui::Ui,
+        kind: AgentKind,
         project: &Project,
         playhead: f64,
         selected: &HashSet<String>,
         draft: &mut crate::notes::Draft,
     ) -> bool {
-        if let Some((line, color)) = self.route_line() {
+        if let Some((line, color)) = self.route_line(kind) {
             ui.label(egui::RichText::new(line).small().color(color));
         }
         if draft.section.is_none() {
@@ -770,7 +662,7 @@ impl Services {
         }
         ui.add(
             egui::TextEdit::multiline(&mut self.prompt)
-                .id(egui::Id::new(NOTE_PROMPT_ID))
+                .id(note_field())
                 .desired_rows(if draft.section.is_some() { 2 } else { 3 })
                 .desired_width(f32::INFINITY)
                 .hint_text("Tell the agent what to change..."),
@@ -779,18 +671,23 @@ impl Services {
             self.scope_ui(ui, project, playhead, selected);
         }
         ui.horizontal_wrapped(|ui| {
-            let send = self.send_button(ui, true);
-            self.blocked_ui(ui);
+            let send = self.send_button(ui, kind);
+            self.blocked_ui(ui, kind);
             send
         })
         .inner
     }
 
-    fn send_button(&self, ui: &mut egui::Ui, filled: bool) -> bool {
-        let reason = self.send_disabled_reason();
+    fn send_button(&self, ui: &mut egui::Ui, kind: AgentKind) -> bool {
+        let reason = self.note_disabled_reason(kind).or_else(|| {
+            self.prompt
+                .trim()
+                .is_empty()
+                .then(|| "Tell the agent what to change first.".into())
+        });
         let label = if self.agent_busy { "Queue" } else { "Send" };
         // Disabled Send stays unfilled, the same way a blocked Auto-edit does.
-        let button = if filled && reason.is_none() {
+        let button = if reason.is_none() {
             primary(label)
         } else {
             egui::Button::new(label)
@@ -800,6 +697,47 @@ impl Services {
             Some(reason) => response.on_disabled_hover_text(reason).clicked(),
             None => response.clicked(),
         }
+    }
+
+    /// The Agent tab before an agent is connected: what one does, and that the editor works without
+    /// it. A note that was pinned first waits here, and earlier notes stay readable.
+    fn choose_agent_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        edit: u64,
+        notes: &mut crate::notes::Notes,
+        draft: &mut crate::notes::Draft,
+    ) -> Option<crate::notes::Action> {
+        egui::ScrollArea::vertical()
+            .id_salt("agent_choose")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                draft.section_header(ui, true);
+                if draft.section.is_none() {
+                    draft.ui(ui);
+                }
+                ui.label(
+                    "An agent can make changes for you. Say what you want, compare the result, \
+                     then keep it or undo it.",
+                );
+                let choose = ui
+                    .horizontal_wrapped(|ui| {
+                        let choose = ui.add(primary("Choose an agent"));
+                        ui.weak("Optional");
+                        choose
+                    })
+                    .inner;
+                // Whatever asked for the note field gets the button that leads to it.
+                if ui.memory(|memory| memory.has_focus(note_field())) {
+                    choose.request_focus();
+                }
+                if choose.clicked() {
+                    self.open_connections(None);
+                }
+                crate::notes::ui(ui, notes, project, edit, &self.agents, self.agent_busy)
+            })
+            .inner
     }
 
     /// The Agent tab. The caller gives it the panel's whole remaining height, outside any
@@ -816,7 +754,10 @@ impl Services {
         notes: &mut crate::notes::Notes,
         draft: &mut crate::notes::Draft,
     ) -> (bool, Option<crate::notes::Action>) {
-        self.request_models(self.agent);
+        let Some(kind) = self.agent else {
+            return (false, self.choose_agent_ui(ui, project, edit, notes, draft));
+        };
+        self.request_models(kind);
         // The composer takes the height it needed last pass, but leaves the part above a strip
         // to scroll in; past that it scrolls itself, held at its end so Send stays in view.
         let full = ui.available_height();
@@ -839,7 +780,7 @@ impl Services {
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        send = self.note_composer(ui, project, playhead, selected, draft);
+                        send = self.note_composer(ui, kind, project, playhead, selected, draft);
                     })
             });
         let scroll = &composer.inner;
@@ -868,9 +809,7 @@ impl Services {
                     for prompt in crate::notes::EXAMPLE_PROMPTS {
                         if ui.small_button(prompt).clicked() {
                             self.prompt = prompt.to_owned();
-                            ui.memory_mut(|memory| {
-                                memory.request_focus(egui::Id::new(NOTE_PROMPT_ID))
-                            });
+                            ui.memory_mut(|memory| memory.request_focus(note_field()));
                         }
                     }
                 }
@@ -896,7 +835,7 @@ impl Services {
                         });
                 }
                 ui.separator();
-                self.settings_ui(ui);
+                self.settings_ui(ui, kind);
                 action
             })
             .inner;
@@ -904,66 +843,57 @@ impl Services {
     }
 
     /// Agent, readiness, model, effort and fallback, folded under one header that names the
-    /// current choice. Set up opens it and scrolls to the readiness row.
-    fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        let reveal = std::mem::take(&mut self.reveal_settings);
-        egui::CollapsingHeader::new(self.settings_summary())
+    /// current choice.
+    fn settings_ui(&mut self, ui: &mut egui::Ui, kind: AgentKind) {
+        egui::CollapsingHeader::new(self.settings_summary(kind))
             // The salt keeps it open while a new choice changes its title.
             .id_salt("agent_settings")
-            .open(reveal.then_some(true))
             .show(ui, |ui| {
+                let mut chosen = kind;
                 ui.horizontal_wrapped(|ui| {
                     ui.add_enabled_ui(!self.agent_busy, |ui| {
                         egui::ComboBox::from_id_salt("agent_kind")
-                            .selected_text(self.agent.label())
+                            .selected_text(kind.label())
                             .show_ui(ui, |ui| {
-                                for status in &self.agents {
-                                    let word = readiness_word(status.readiness).to_lowercase();
-                                    let label = format!("{} · {word}", status.kind.label());
-                                    ui.selectable_value(&mut self.agent, status.kind, label);
+                                for &other in &self.connected {
+                                    let label = match self.readiness(other) {
+                                        Some(status) if !status.can_run() => format!(
+                                            "{} · {}",
+                                            other.label(),
+                                            readiness_word(status.readiness).to_lowercase()
+                                        ),
+                                        _ => other.label().into(),
+                                    };
+                                    ui.selectable_value(&mut chosen, other, label);
                                 }
                             });
-                        let kind = self.agent;
-                        if kind != self.config.default_agent()
-                            && ui
-                                .button("Use by default")
-                                .on_hover_text("Studio and veecut agent start with this agent.")
-                                .clicked()
-                        {
-                            self.update_config("the default agent", |config| {
-                                config.agent.default = kind.name().into();
-                            });
-                        }
-                        if ui
-                            .add_enabled(
-                                !self.agent_checks.running,
-                                egui::Button::new("Check again"),
-                            )
-                            .on_disabled_hover_text("Checking which agents are ready.")
-                            .clicked()
-                        {
-                            self.refresh_agents();
-                        }
                     });
-                    if self.agent_checks.running {
-                        ui.spinner();
+                    if ui
+                        .button("Connections")
+                        .on_hover_text("Connect, check or disconnect an agent.")
+                        .clicked()
+                    {
+                        self.open_connections(None);
                     }
                 });
-                let status = ui.scope(|ui| self.status_ui(ui)).response;
-                if reveal {
-                    status.scroll_to_me(Some(egui::Align::Center));
+                if chosen != kind {
+                    self.send_notes_to(chosen);
                 }
-                let custom_command = self
-                    .readiness(self.agent)
-                    .is_some_and(|status| status.command_override);
-                self.pick_ui(ui, custom_command);
-                self.fallback_ui(ui);
+                self.status_ui(ui, kind);
+                self.pick_ui(ui, kind);
+                self.fallback_ui(ui, kind);
             });
     }
 
-    /// "OpenCode · Hy4 Flash · free": the agent and the model, cost and effort it runs with.
-    fn settings_summary(&self) -> String {
-        let kind = self.agent;
+    /// Makes `kind` the agent that gets the notes, here and in `veecut agent`.
+    pub(super) fn send_notes_to(&mut self, kind: AgentKind) {
+        self.update_config("the agent that gets your notes", |config| {
+            config.agent.default = Some(kind.name().into());
+        });
+    }
+
+    /// "Claude Code · Opus · paid": the agent and the model, cost and effort it runs with.
+    fn settings_summary(&self, kind: AgentKind) -> String {
         if self
             .readiness(kind)
             .is_some_and(|status| status.command_override)
@@ -984,6 +914,7 @@ impl Services {
                 }
                 None => parts.push(Cow::Borrowed(id)),
             },
+            None if kind == AgentKind::OpenCode => parts.push(Cow::Borrowed("free model")),
             None => parts.push(Cow::Borrowed("default model")),
         }
         if let Some(effort) = &selection.effort {
@@ -992,75 +923,101 @@ impl Services {
         parts.join(" · ")
     }
 
-    fn pick_ui(&mut self, ui: &mut egui::Ui, custom_command: bool) {
-        let kind = self.agent;
-        if !custom_command {
-            self.request_models(kind);
-        }
-        let before = self.picks.get(kind);
+    /// The models `kind` offers, as last listed. The caller saves what is picked.
+    pub(super) fn model_combo(
+        &self,
+        ui: &mut egui::Ui,
+        kind: AgentKind,
+        selection: &mut Selection,
+    ) {
         let default_model = kind.default_model();
-        let mut selection = before.clone();
         let models = self.models.get(&kind).map_or(&[][..], Vec::as_slice);
-        let selected_id = before.model.as_deref().or(default_model);
-        let unlisted = selected_id.filter(|_| self.unlisted_codex_id().is_some());
+        let selected_id = selection.model.clone().or(default_model.map(str::to_owned));
+        let selected_id = selected_id.as_deref();
+        let unlisted = selected_id.filter(|_| self.unlisted_codex_id(kind).is_some());
         let selected = selected_id.and_then(|id| models.iter().find(|choice| choice.id == id));
-        let selected_label = selected.map_or_else(
-            || {
-                if let Some(id) = selected_id {
-                    format!("{id} · COST UNKNOWN")
-                } else {
-                    "Agent default · COST UNKNOWN".into()
-                }
-            },
-            model_label,
-        );
+        let needs_model = self
+            .readiness(kind)
+            .is_some_and(|status| status.readiness == Readiness::NeedsModel);
+        let selected_label = match (selected, selected_id) {
+            (Some(choice), _) => model_label(choice),
+            (None, Some(id)) => format!("{id} · COST UNKNOWN"),
+            (None, None) if needs_model => "Choose a model".into(),
+            (None, None) => no_model_label(kind).into(),
+        };
         let tip = selected.map_or_else(
             || selected_id.unwrap_or("Set by the agent").into(),
             model_tooltip,
         );
-        if custom_command {
+        egui::ComboBox::from_id_salt("agent_model")
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(selected_label)
+            .show_ui(ui, |ui| {
+                if default_model.is_none() {
+                    ui.selectable_value(&mut selection.model, None, no_model_label(kind));
+                }
+                if let Some(id) = unlisted {
+                    ui.selectable_value(
+                        &mut selection.model,
+                        Some(id.to_owned()),
+                        format!("{id} · Not listed"),
+                    );
+                }
+                for choice in models {
+                    let mut label = model_label(choice);
+                    if choice.sees_pictures {
+                        label.push_str(" · Sees pictures");
+                    }
+                    let current = selection.model.as_deref().or(default_model);
+                    if ui
+                        .selectable_label(current == Some(choice.id.as_str()), label)
+                        .on_hover_text(model_tooltip(choice))
+                        .clicked()
+                    {
+                        selection.model = Some(choice.id.clone());
+                    }
+                }
+            })
+            .response
+            .on_hover_text(tip);
+    }
+
+    /// Remembers a changed model or effort for `kind`. An agent that needs a model is checked
+    /// again, since the choice decides that check.
+    pub(super) fn pick(&mut self, kind: AgentKind, selection: Selection) {
+        if selection == self.picks.get(kind) {
+            return;
+        }
+        self.picks.set(kind, selection);
+        if let Err(error) = self.picks.save(kind) {
+            self.notice = Some((
+                format!("Could not save {} choice: {error:#}", kind.label()),
+                true,
+            ));
+        }
+        if self
+            .readiness(kind)
+            .is_some_and(|status| status.readiness == Readiness::NeedsModel)
+        {
+            self.agent_checks.request(kind);
+        }
+    }
+
+    fn pick_ui(&mut self, ui: &mut egui::Ui, kind: AgentKind) {
+        if self
+            .readiness(kind)
+            .is_some_and(|status| status.command_override)
+        {
             ui.small("The custom command chooses its own model and effort.");
             return;
         }
+        self.request_models(kind);
+        let mut selection = self.picks.get(kind);
         ui.add_enabled_ui(!self.agent_busy, |ui| {
             let width = ui.available_width();
             ui.label("Model");
-            egui::ComboBox::from_id_salt("agent_model")
-                .width(width)
-                .truncate()
-                .selected_text(selected_label)
-                .show_ui(ui, |ui| {
-                    if default_model.is_none() {
-                        ui.selectable_value(
-                            &mut selection.model,
-                            None,
-                            "Agent default · COST UNKNOWN",
-                        );
-                    }
-                    if let Some(id) = unlisted {
-                        ui.selectable_value(
-                            &mut selection.model,
-                            Some(id.to_owned()),
-                            format!("{id} · Not listed"),
-                        );
-                    }
-                    for choice in models {
-                        let mut label = model_label(choice);
-                        if choice.sees_pictures {
-                            label.push_str(" · Sees pictures");
-                        }
-                        let current = selection.model.as_deref().or(default_model);
-                        if ui
-                            .selectable_label(current == Some(choice.id.as_str()), label)
-                            .on_hover_text(model_tooltip(choice))
-                            .clicked()
-                        {
-                            selection.model = Some(choice.id.clone());
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(tip);
+            self.model_combo(ui, kind, &mut selection);
             if kind == AgentKind::Codex {
                 if self.model_errors.contains_key(&kind) {
                     ui.small("Codex couldn't list models. These are built-in suggestions.");
@@ -1127,34 +1084,20 @@ impl Services {
                 }
             }
         });
-        if selection != before {
-            self.picks.set(kind, selection);
-            if let Err(error) = self.picks.save(kind) {
-                self.notice = Some((
-                    format!("Could not save {} choice: {error:#}", kind.label()),
-                    true,
-                ));
-            }
-        }
+        self.pick(kind, selection);
     }
 
-    /// The selected agent's readiness, led by one plain sentence when it is missing or signed
-    /// out, then its fix, with Copy and Connect when they help.
-    fn status_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(status) = self.readiness(self.agent) else {
-            ui.weak("Checking agent readiness...");
+    /// What the last check found. The agent's card in Connections has the way to fix it.
+    fn status_ui(&self, ui: &mut egui::Ui, kind: AgentKind) {
+        let Some(status) = self
+            .readiness(kind)
+            .filter(|_| !self.agent_checks.checking(kind))
+        else {
+            ui.weak("Checking...");
             return;
         };
-        let kind = status.kind;
-        let signed_out = self.signed_out.contains(&kind);
-        match setup_sentence(status, signed_out) {
-            Some(sentence) => {
-                ui.label(sentence);
-            }
-            None if signed_out => {
-                ui.colored_label(WARN, "Its last run was not signed in.");
-            }
-            None => {}
+        if self.signed_out.contains(&kind) {
+            ui.colored_label(WARN, "Its last run was not signed in.");
         }
         let word = readiness_word(status.readiness);
         let color = match status.readiness {
@@ -1169,36 +1112,16 @@ impl Services {
                 ui.label(&status.detail);
             }
         });
-        if let Some(fix) = &status.fix {
-            ui.label(fix);
-        }
-        let command = fix_command(status, signed_out);
-        let login = connect_login(status, signed_out);
-        if command.is_none() && login.is_none() {
-            return;
-        }
-        ui.horizontal(|ui| {
-            if let Some(command) = command
-                && ui.button("Copy").on_hover_text(command).clicked()
-            {
-                ui.ctx().copy_text(command.into());
-                self.notice = Some((format!("Copied: {command}"), false));
-            }
-            if let Some(login) = login
-                && ui
-                    .button("Connect")
-                    .on_hover_text("Sign in from a terminal.")
-                    .clicked()
-            {
-                self.connect(kind, login, ui.ctx());
-            }
-        });
     }
 
     /// The fallback agents on one row, "If it can't run: stop" until one is ticked; opened, a
-    /// toggle for each other agent, saved to `[agent] fallback`. A project the replay guard does
-    /// not watch runs with one agent, so it gets a line saying so instead.
-    fn fallback_ui(&mut self, ui: &mut egui::Ui) {
+    /// toggle for each other connected agent, saved to `[agent] fallback`. With no other agent, or
+    /// in a project the replay guard does not watch, a line says so instead.
+    fn fallback_ui(&mut self, ui: &mut egui::Ui, kind: AgentKind) {
+        if self.connected.len() < 2 {
+            ui.small("If it can't run: stop. Connect another agent to have a backup.");
+            return;
+        }
         if !self.project_guarded {
             ui.small(
                 "If it can't run: stop. Only projects in this workspace's projects folder can \
@@ -1206,7 +1129,7 @@ impl Services {
             );
             return;
         }
-        let chain = self.fallback(self.agent);
+        let chain = self.fallback(kind);
         let summary = if chain.is_empty() {
             "If it can't run: stop".to_owned()
         } else {
@@ -1219,7 +1142,7 @@ impl Services {
             egui::CollapsingHeader::new(summary)
                 .id_salt("agent_fallback")
                 .show(ui, |ui| {
-                    for (kind, mut on) in fallback_toggles(&chain, self.agent) {
+                    for (kind, mut on) in fallback_toggles(&chain, kind, &self.connected) {
                         if ui.checkbox(&mut on, kind.label()).changed() {
                             toggled = Some((kind, on));
                         }
@@ -1239,10 +1162,10 @@ impl Services {
     }
 
     /// Runs `veecut connect` for `kind` in a terminal, with `--login` when `login`. On Linux, or
-    /// when no terminal opens, copies the command instead. Either way readiness is checked again
-    /// when the window regains focus.
-    fn connect(&mut self, kind: AgentKind, login: bool, ctx: &egui::Context) {
-        self.connect_pending = true;
+    /// when no terminal opens, copies the command instead. Either way `kind` is checked again when
+    /// the window regains focus.
+    pub(super) fn sign_in(&mut self, kind: AgentKind, login: bool, ctx: &egui::Context) {
+        self.signing_in.insert(kind);
         let failure = if cfg!(any(target_os = "macos", windows)) {
             match open_connect(kind, login) {
                 Ok(()) => {
@@ -1264,18 +1187,6 @@ impl Services {
         ctx.copy_text(command.clone());
         let message = format!("Copied `{command}`. Run it in a terminal, then come back.{failure}");
         self.notice = Some((message, !failure.is_empty()));
-    }
-
-    /// Changes `config.toml` as `Picks::save` does: read it fresh, change it, write it back.
-    fn update_config(&mut self, what: &str, change: impl FnOnce(&mut Config)) {
-        let saved = Config::load().and_then(|mut config| {
-            change(&mut config);
-            config.save().map(|()| config)
-        });
-        match saved {
-            Ok(config) => self.config = config,
-            Err(error) => self.notice = Some((format!("Could not save {what}: {error:#}"), true)),
-        }
     }
 }
 
@@ -1362,28 +1273,16 @@ mod tests {
     }
 
     #[test]
-    fn fallback_toggles_list_the_chain_in_order_then_the_rest() {
+    fn fallback_toggles_list_the_chain_in_order_then_the_other_connected_agents() {
         use AgentKind::*;
-        let toggles: Vec<_> = fallback_toggles(&[Codex, OpenCode], Claude).collect();
-        let expected = [
-            (Codex, true),
-            (OpenCode, true),
-            (Antigravity, false),
-            (Gemini, false),
-            (OhMyPi, false),
-            (Acp, false),
-        ];
-        assert_eq!(toggles, expected);
-        let toggles: Vec<_> = fallback_toggles(&[], Codex).collect();
-        let expected = [
-            (OpenCode, false),
-            (Claude, false),
-            (Antigravity, false),
-            (Gemini, false),
-            (OhMyPi, false),
-            (Acp, false),
-        ];
-        assert_eq!(toggles, expected);
+        let connected = [Claude, Hermes, OpenCode, Codex];
+        let toggles: Vec<_> = fallback_toggles(&[Codex, OpenCode], Claude, &connected).collect();
+        assert_eq!(toggles, [(Codex, true), (OpenCode, true), (Hermes, false)]);
+        let toggles: Vec<_> = fallback_toggles(&[], Codex, &connected).collect();
+        assert_eq!(
+            toggles,
+            [(Claude, false), (Hermes, false), (OpenCode, false)]
+        );
     }
 
     #[test]
@@ -1401,31 +1300,26 @@ mod tests {
             status(Claude, Readiness::SignedOut),
             status(Codex, Readiness::NotInstalled),
             status(Gemini, Readiness::Unverified),
+            status(Hermes, Readiness::NeedsModel),
         ];
+        let route = |chosen, fallback: &[AgentKind], checking: &[AgentKind]| {
+            next_route(&agents, chosen, fallback, |kind| checking.contains(&kind))
+        };
+        assert_eq!(route(OpenCode, &[], &[]), Route::Chosen(OpenCode));
+        assert_eq!(route(Gemini, &[], &[]), Route::Chosen(Gemini));
         assert_eq!(
-            next_route(&agents, OpenCode, &[], false),
-            Route::Chosen(OpenCode)
-        );
-        assert_eq!(
-            next_route(&agents, Gemini, &[], false),
-            Route::Chosen(Gemini)
-        );
-        assert_eq!(
-            next_route(&agents, Claude, &[Codex, OpenCode, Gemini], false),
+            route(Claude, &[Codex, OpenCode, Gemini], &[]),
             Route::Backup(Claude, OpenCode)
         );
+        assert_eq!(route(Claude, &[Codex, Hermes], &[]), Route::Nobody(Claude));
+        assert_eq!(route(Claude, &[], &[]), Route::Nobody(Claude));
+        assert_eq!(route(OhMyPi, &[Claude], &[]), Route::Nobody(OhMyPi));
+        // Only a check the answer depends on is worth waiting for.
+        assert_eq!(route(OpenCode, &[], &[OpenCode]), Route::Checking);
+        assert_eq!(route(Claude, &[OpenCode], &[OpenCode]), Route::Checking);
         assert_eq!(
-            next_route(&agents, Claude, &[Codex], false),
-            Route::Nobody(Claude)
-        );
-        assert_eq!(
-            next_route(&agents, Claude, &[], false),
-            Route::Nobody(Claude)
-        );
-        assert_eq!(next_route(&agents, OpenCode, &[], true), Route::Checking);
-        assert_eq!(
-            next_route(&[], OpenCode, &[Claude], false),
-            Route::Nobody(OpenCode)
+            route(OpenCode, &[Codex], &[Codex, Claude]),
+            Route::Chosen(OpenCode)
         );
     }
 
@@ -1450,7 +1344,7 @@ mod tests {
     }
 
     #[test]
-    fn connect_signs_in_agents_without_a_sign_in_check() {
+    fn sign_in_is_offered_to_agents_without_a_sign_in_check() {
         let status = |kind, readiness, command_override| AgentStatus {
             kind,
             readiness,
@@ -1459,16 +1353,16 @@ mod tests {
             command_override,
         };
         let gemini = status(AgentKind::Gemini, Readiness::Unverified, false);
-        assert_eq!(connect_login(&gemini, false), Some(true));
+        assert_eq!(sign_in_flag(&gemini, false), Some(true));
         let custom = status(AgentKind::Gemini, Readiness::Unverified, true);
-        assert_eq!(connect_login(&custom, true), None);
+        assert_eq!(sign_in_flag(&custom, true), None);
         let claude = status(AgentKind::Claude, Readiness::SignedOut, false);
-        assert_eq!(connect_login(&claude, false), Some(false));
+        assert_eq!(sign_in_flag(&claude, false), Some(false));
         let codex = status(AgentKind::Codex, Readiness::Ready, false);
-        assert_eq!(connect_login(&codex, false), None);
-        assert_eq!(connect_login(&codex, true), Some(true));
+        assert_eq!(sign_in_flag(&codex, false), None);
+        assert_eq!(sign_in_flag(&codex, true), Some(true));
         let missing = status(AgentKind::Codex, Readiness::NotInstalled, false);
-        assert_eq!(connect_login(&missing, true), None);
+        assert_eq!(sign_in_flag(&missing, true), None);
     }
 
     #[cfg(unix)]

@@ -1,0 +1,123 @@
+# Kinds of video
+
+A recipe makes the first draft. It decides by rule where to cut, when to punch in, where captions go and how loud the music sits. The rules read the transcript, the sound and where your face is. No agent or language model takes part.
+
+## Ten kinds of video
+
+Start with the first three. They are the dependable ones. The other seven are experimental, so check their drafts more closely.
+
+| Kind | For | What the recipe does |
+| --- | --- | --- |
+| `talking-head-short` | Reels, TikTok, Shorts | 9:16, cuts pauses and retakes, face crop, 1.15x punch-ins so no shot runs past 2.8 s, hook text, captions off the face, B-roll from `--broll`, music and sound effects from your style |
+| `talking-head-long` | YouTube, Facebook feed | 16:9, natural cuts, 1.10x punch-ins about every 7 s, captions off the face, B-roll from `--broll` |
+| `tutorial` | Screen recordings | 16:9, natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
+| `podcast` (experimental) | Podcasts, interviews | One camera: gentle punch-ins. Two to four cameras: synced by sound, cuts to whoever speaks |
+| `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment. Optional `--broll` cutaways follow each clip's own sentences. |
+| `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed |
+| `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; big centered captions without visuals |
+| `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action |
+| `music-video` (experimental) | Songs, lyric videos | Footage cut on the beat, lyrics from LRC or transcribed from the song |
+| `documentary` (experimental) | A talking head as a fast documentary | 16:9, found pictures on most lines, re-coloured, with your face between runs, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
+
+Most rules come from Herk Edit Kit's editing playbook. The documentary edit follows NextPhase Editor V1's published measurements. [CREDITS.md](../CREDITS.md) says what came from whom.
+
+## Edit from the terminal
+
+Studio runs the same recipes. In a terminal:
+
+```sh
+mkdir my-videos && cd my-videos
+veecut init                 # inbox/, outbox/, your style and rules, the agent skill
+cp ~/Movies/take1.mp4 inbox/
+veecut edit                 # edits the newest video in inbox/ and renders outbox/<slug>-v1.mp4
+veecut studio               # opens the desktop editor on the same projects
+```
+
+`veecut edit --kind tutorial` (or any kind above) picks another recipe. Without `--kind` it is `talking-head-short`, or `talking-head-long` when your style is horizontal.
+
+To review before exporting, use `veecut edit --no-render`. It saves the timeline and prints a preview command for each project. For a numbered draft, run `veecut render -p SLUG`. All shapes and section tests share one version sequence. `veecut status -p SLUG` lists drafts, sections and named finals separately.
+
+Use `veecut render -p SLUG --range 2-5` to test three seconds. Add `--final` to check final quality without replacing your delivery. The test gets its own `-section.mp4`. If you use `--out`, choose a new file, not an outbox draft or final name. **For a full video, `--out` and `--final` can still replace an earlier file.**
+
+To look at an edit without rendering it, `veecut frame --at T` saves one finished frame and reports where the caption sits, and `veecut frames` saves a contact sheet. These check frames stay in the project's `.cache/` by default. Both commands refuse destinations in `inbox/` or `outbox/`, including symlink aliases. `veecut ops` reports safe-area clamps and actual caption boxes for layout changes.
+
+The [command line reference](architecture.md#command-line-veecut) has every command.
+
+## The faceless explainer
+
+Record your own short narration and arrange owned or licensed visuals in story order:
+
+```sh
+veecut edit --kind explainer --voice inbox/narration.m4a --broll inbox/chart.png inbox/demo.mp4 --motion glide --music my-sounds/music/bed.mp3
+veecut edit inbox/narration.mp4 --kind explainer --broll inbox/chart.png inbox/demo.mp4 --motion hold --no-render
+```
+
+Without `--voice`, an audio source supplies narration, or the first video supplies its sound when no audio source is given. `--voice` always takes precedence. Visuals repeat to cover narration; short B-roll repeats within its sentence without shifting later shots. Visual video audio stays muted. Music follows the style's sound setting.
+
+`--motion hold` leaves framing still, `push` adds a smooth 1.0x to 1.12x zoom, and `glide` adds restrained zoom and alternating focus movement. These options apply to images and videos and are valid only for `explainer`. Without one, the recipe chooses the motion. In Studio's New edit, choose Faceless explainer, your narration (audio or video), the pictures and footage in playback order, optional music, and a picture movement: Automatic, Hold, Push or Glide.
+
+Write an original factual script and plan its visual beats before recording. Inspect each beat with `veecut frames -p SLUG` and `veecut frame -p SLUG --at T`, then render with `veecut render -p SLUG` and watch the whole draft. After approval, use `veecut render -p SLUG --final`. Original media stays unchanged.
+
+This workflow uses VeeCut's shared Rust preview and export compositor; it installs no external renderer or generation model. Own recordings and local transcription need no paid generation API, though transcription setup may download a model and a connected Groq uploads audio. Generated characters and depth or parallax remain external: import finished, rights-cleared clips normally. See [CREDITS.md](../CREDITS.md#faceless-and-animated-shorts-source-review) for the reviewed packs' licences and limits.
+
+## The documentary edit
+
+`veecut edit --kind documentary` turns a talk to camera into a fast documentary in the style of NextPhase Editor V1.
+
+- Found pictures cover most lines, each re-coloured (teal, mono, warm, cold or natural) and slowly pushed in, while your own camera stays as it is.
+- Your face comes back between runs of pictures, about 30 percent of the time.
+- Between pictures sit cut effects: a one-frame white box, a negative, a datamosh, a 3x3 tile reveal, a rack focus or a whip.
+- Small captions appear word by word; stressed words, numbers and words like "nothing" get display words.
+- Every picture change gets a click, and the music bed runs under your voice and cuts out under the punchline.
+
+The pacing, levels and type sizes are Editor V1's published measurements; VeeCut copies none of its code, text or sounds (see [CREDITS.md](../CREDITS.md)).
+
+```sh
+veecut edit inbox/take.mp4 --kind documentary --find --music my-sounds/music/bed.mp3
+veecut edit inbox/take.mp4 --kind documentary --broll inbox/office.mp4 inbox/chart.png
+```
+
+`--broll` brings your own pictures, which go first. `--find` searches free footage for the rest of the lines. In Studio's New edit these are **Choose videos or pictures** and **Find free footage online**.
+
+Each search pairs a line's own name or concrete word with the video's subject (the things you say more than once), so "the test" becomes "sls test" in a video about the SLS. Results only go in when their title matches the search, and titles about abuse, violence or sex are left out. **Found footage is still matched by words, so look at every picture before you publish.**
+
+## Found footage and rights
+
+`veecut find "IDEA"` searches the NASA Image and Video Library, Wikimedia Commons, the Internet Archive and Openverse, plus Pexels when you have connected it or `PEXELS_API_KEY` is set. It numbers the results and saves a contact sheet to `.veecut/find/last.png`. Studio has the same search in **Media > Find footage**.
+
+`veecut fetch N` downloads number N into `footage/` (at most 150 MB for a video, 40 MB for a picture, preferring medium-size renditions), checks that it really is a picture or a video, and adds it to the project with its source, licence and credit line. `--find` does the same for each run of pictures, up to 12 files per edit, and skips anything flagged. A fetched file keeps its licence record (`<file>.source.json`) wherever you use it later, for example as `--broll` in another edit.
+
+Each file keeps its own licence, recorded in the project. `veecut sources` shows the rights table; `veecut sources --credits` prints credit lines for the video description.
+
+| Licence | VeeCut |
+| --- | --- |
+| Public domain, public domain mark, CC0 | Allowed |
+| CC BY, CC BY-SA | Allowed; the credit line says the work was re-coloured, cropped and cut |
+| Pexels License | Allowed; credited as "Photo by NAME on Pexels" |
+| Non-commercial (NC) | Flagged: no commercial use |
+| No derivatives (ND) | Flagged: VeeCut always re-colours, crops and cuts |
+| GFDL only | Flagged: it needs the whole licence text shipped with the video |
+| Fair use, non-free, unknown or missing | Flagged: a person must decide |
+| NASA files whose credit names someone else or that mention copyright | Flagged: only NASA's own media is public domain |
+
+A final render refuses flagged files you have not approved; drafts still render. Check the file's page and licence, then press **Approve rights** in Studio's **Media > Rights**, or run `veecut sources --approve ASSET` yourself in a terminal. Approval is yours alone: `--approve` needs an interactive terminal, agent `ops` cannot approve or unflag a source, and the MCP `sources` tool has no approve option.
+
+To make missing pictures instead of finding them, see [Pictures and video with Higgsfield](generate.md).
+
+## Cut-out and the mega word
+
+`veecut cutout --at T --dur D --mega WORD` cuts you out of your own camera inside one main-track clip and puts a huge red word behind your head, between the picture and your cut-out. `--world FILE` places a picture behind you; `--outline W` sets the white sticker edge (default 0.006 of the frame height).
+
+The cut-out runs MODNet (Apache-2.0) in Rust with tract. The first cut-out downloads the model once, about 26 MB, to `~/.veecut/models`, and checks it against a pinned SHA-256; masks are cached in the project. Once the model is there, the documentary recipe adds mega words by itself. `veecut doctor` says whether it is downloaded.
+
+## The sound kit
+
+VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veecut sfx` lists the files, including clicks, film cues, a chiptune loop, Graphite's `tonal_pop` and `shimmer`, and Eyeshine's `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap`. In Studio, the Audio tab plays them and adds them at the playhead.
+
+The documentary edit places each hit 8 ms after its picture change at a fixed level under your voice (clicks 4.5 dB under). Other recipes use your files from `my-sounds/sfx/` when text lands, or the kit's tick when that folder is empty.
+
+## The words check
+
+`veecut qa outbox/<slug>-v1.mp4 --words` transcribes the render again and compares it with your transcript. It lists words that went missing or came back different, and says whether a cut sits within 0.25 s or a sound or music clip starts within 0.15 s of each. Run it before a final: a click or the bed can mask a short word. It runs locally unless your config picked Groq.
+
+Without `--words`, `veecut qa` checks the file's size, length, loudness, true peak and black frames.

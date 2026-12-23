@@ -72,7 +72,9 @@ pub(super) struct Export {
     pub(super) result: Option<Result<PathBuf, String>>,
     check: Option<Check>,
     /// Why Export did not start, or why the finished video would not open.
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
+    /// The files last saved for another editor, with what to say about them.
+    pub(super) handed_off: Option<(PathBuf, String)>,
     shape: Option<ShapePreview>,
 }
 
@@ -98,12 +100,27 @@ impl Default for Export {
             result: None,
             check: None,
             problem: None,
+            handed_off: None,
             shape: None,
         }
     }
 }
 
 impl Export {
+    /// The running export in a few words: its stage, and how far that is.
+    pub(super) fn status(&self) -> String {
+        if self.cancel.load(Ordering::Relaxed) {
+            return "Cancelling export…".into();
+        }
+        match self.progress.lock() {
+            Ok(progress) if !progress.0.is_empty() => {
+                format!("{}: {:.0}%", progress.0, progress.1 * 100.0)
+            }
+            _ if self.test_range.is_some() => "Exporting section…".into(),
+            _ => "Exporting video...".into(),
+        }
+    }
+
     pub(super) fn belongs_to(&self, doc: &Document) -> bool {
         self.project == doc.path
     }
@@ -117,6 +134,7 @@ impl Export {
         if self.running {
             return;
         }
+        self.handed_off = None;
         if self.project != project {
             self.project = project.to_owned();
             self.result = None;
@@ -168,7 +186,7 @@ impl Export {
     }
 
     /// A render started: it replaces the last result and its check.
-    fn started(
+    pub(super) fn started(
         &mut self,
         rx: mpsc::Receiver<Result<PathBuf, String>>,
         check: mpsc::Receiver<Checked>,
@@ -337,6 +355,7 @@ impl Studio {
         let (mut close, mut start, mut settle) = (false, false, None);
         let mut browse = false;
         let mut test = false;
+        let mut hand_off = false;
         let modal = egui::Modal::new(egui::Id::new("export_dialog")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 680.0));
             ui.label(egui::RichText::new("Export video").text_style(theme::title()));
@@ -384,6 +403,7 @@ impl Studio {
                         });
                     }
                 });
+            self.handed_off_ui(ui);
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 if saved {
@@ -405,11 +425,17 @@ impl Studio {
                     browse = ui.button("Previous exports")
                         .on_hover_text("Find this project's videos in outbox, including drafts made by an agent.")
                         .clicked();
+                    hand_off = ui.button("For Resolve or Final Cut…")
+                        .on_hover_text("Go on in another editor. Saves the cuts, layers and sound as FCPXML and the captions as SRT.")
+                        .clicked();
                 }
             });
         });
         if close || modal.should_close() {
             self.export.open = false;
+        } else if hand_off {
+            self.apply(inspector::take_draft(ctx));
+            self.hand_off();
         } else if browse {
             self.open_export_history();
         } else if test {
@@ -450,7 +476,7 @@ impl Studio {
                 match &self.export.check {
                     Some(Check::Running(_)) => {
                         ui.horizontal(|ui| {
-                            ui.spinner();
+                            theme::busy(ui);
                             ui.label("Checking the file...");
                         });
                     }
@@ -508,7 +534,7 @@ impl Studio {
             return;
         }
         ui.horizontal(|ui| {
-            ui.spinner();
+            theme::busy(ui);
             ui.label(if self.export.test_range.is_some() {
                 "Exporting section…"
             } else {
@@ -828,7 +854,7 @@ impl Studio {
                 preview::draw_safe_area(ui, picture, canvas);
             }
         } else {
-            ui.put(rect, egui::Spinner::new());
+            ui.put(rect, theme::busy);
         }
     }
 
@@ -905,7 +931,8 @@ impl Studio {
                         },
                     );
                 }
-                ctx.request_repaint();
+                // The window reads this ten times a second; a redraw for every encoded frame
+                // would take that time from the export.
                 !cancel.load(Ordering::Relaxed)
             })
             .map_err(|error| format!("{error:#}"));
@@ -928,9 +955,15 @@ impl Studio {
 
     /// Collects the export worker's result, then its check of the file.
     pub(super) fn poll_export(&mut self) {
-        if let Some(rx) = &self.export.rx
-            && let Ok(result) = rx.try_recv()
-        {
+        let result = self.export.rx.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            // The worker died without an answer, so it never comes.
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(
+                "The export stopped unexpectedly. Your project is safe. Try again, and if it happens again, Shortcuts has the details for a bug report.".into(),
+            )),
+        });
+        if let Some(result) = result {
             let current = self
                 .document
                 .as_ref()

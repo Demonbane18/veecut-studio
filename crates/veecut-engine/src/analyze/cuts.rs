@@ -40,6 +40,12 @@ const RETAKE_GAP: f64 = 12.0;
 const RETAKE_LOOK: f64 = 75.0;
 /// A review or cut covers one repeated sentence or one near segment, not the speech between takes.
 const RETAKE_SPAN: f64 = 16.0;
+/// Shorter lines said twice in a row can be meant ("You can do this. You can do this.").
+const AGAIN_WORDS: usize = 5;
+/// Nobody starts a line over without a breath, or speaks faster than this per word. A speech model
+/// stuck on one phrase writes it again and again with neither.
+const AGAIN_PAUSE: f64 = 0.2;
+const FASTEST_WORD: f64 = 0.12;
 
 const FILLERS: &[&str] = &[
     "um", "umm", "uhm", "uh", "uhh", "erm", "er", "err", "ah", "ahh", "hmm", "hm", "mm", "mmm",
@@ -512,6 +518,12 @@ fn mistakes(w: &[&TranscriptWord], tokens: &[String]) -> Vec<Mistake> {
             });
         }
     }
+    for take in sentence_ranges(w, &(0..w.len())) {
+        if let Some(again) = said_again(w, tokens, &take) {
+            let gap = w[again].start - w[take.end - 1].end;
+            push_retake(&mut out, w, take, gap, 1.0, true, false);
+        }
+    }
     let segments = segments(w);
     let sigs: Vec<Vec<String>> = segments.iter().map(|s| signature(&w[s.clone()])).collect();
     for i in 0..segments.len() {
@@ -596,6 +608,32 @@ fn push_retake(
             phrase.join(" "),
         ),
     });
+}
+
+/// Where the words of `take` start again, when they are said again straight after it with nothing
+/// but fillers in between. The segments below can hide that: they compare everything said between
+/// two long pauses, and a retake is often only part of it.
+fn said_again(w: &[&TranscriptWord], tokens: &[String], take: &Range<usize>) -> Option<usize> {
+    let spoken = |range: Range<usize>| {
+        range.filter(|&i| !tokens[i].is_empty() && !FILLERS.contains(&tokens[i].as_str()))
+    };
+    let first: Vec<usize> = spoken(take.clone()).collect();
+    let again: Vec<usize> = spoken(take.end..w.len()).take(first.len()).collect();
+    let same = first.len() >= AGAIN_WORDS
+        && again.len() == first.len()
+        && first
+            .iter()
+            .zip(&again)
+            .all(|(&a, &b)| tokens[a] == tokens[b]);
+    let spoken_at_speaking_pace = |words: &[usize]| {
+        let (from, to) = (w[words[0]].start, w[words[words.len() - 1]].end);
+        to - from >= FASTEST_WORD * words.len() as f64
+    };
+    (same
+        && w[again[0]].start - w[take.end - 1].end >= AGAIN_PAUSE
+        && spoken_at_speaking_pace(&first)
+        && spoken_at_speaking_pace(&again))
+    .then(|| again[0])
 }
 
 /// Sentences inside `earlier` whose words occur, in order, inside `later`.
@@ -912,6 +950,53 @@ mod tests {
                 "last take stays: {:?}",
                 plan.keep
             );
+        }
+    }
+
+    #[test]
+    fn a_line_said_again_straight_away_is_cut_whatever_is_around_it() {
+        // No pause here reaches 0.85 s, so both takes sit in blocks with other speech.
+        let mut words = sentence("Hi everyone welcome back.", 0.5);
+        words.extend(sentence("First I record myself talking.", 3.6));
+        words.push(("Um.", 7.3, 7.5));
+        words.extend(sentence("First, I record myself talking.", 7.9));
+        words.extend(sentence("Then I drop the file in.", 11.7));
+        let (t, pcm) = take(&words, 17.0);
+        let plan = plan_cuts(&t, &pcm, SR, &CutSettings::natural());
+        assert!(cut(&plan, 3.6, 7.5), "first take and um: {:?}", plan.keep);
+        assert!(kept(&plan, 0.5, 3.1) && kept(&plan, 7.9, 11.2) && kept(&plan, 11.7, 15.7));
+        assert!(plan.removed.iter().all(|r| !r.review), "{:?}", plan.removed);
+
+        // A short line said twice may be meant.
+        let mut words = sentence("You can do this.", 0.5);
+        words.extend(sentence("You can do this.", 3.6));
+        let (t, pcm) = take(&words, 7.0);
+        let plan = plan_cuts(&t, &pcm, SR, &CutSettings::natural());
+        assert!(kept(&plan, 0.5, 3.1), "{:?}", plan.removed);
+    }
+
+    #[test]
+    fn a_speech_model_stuck_on_one_phrase_does_not_cut_what_was_really_said() {
+        // whisper.cpp wrote "Pwede mo siya i-close." 58 times over a minute of other speech.
+        let phrase = ["Pwede", "mo", "naman", "siya", "i-close."];
+        for (word, gap) in [(0.05, 0.3), (0.2, 0.0)] {
+            let mut words = Vec::new();
+            let mut at = 0.5;
+            for _ in 0..12 {
+                for text in phrase {
+                    words.push((text, at, at + word));
+                    at += word;
+                }
+                at += gap;
+            }
+            let (t, pcm) = take(&words, at + 1.0);
+            let plan = plan_cuts(&t, &pcm, SR, &CutSettings::natural());
+            let cuts: Vec<_> = plan
+                .removed
+                .iter()
+                .filter(|r| !r.review && r.reason == CutReason::Retake)
+                .collect();
+            assert!(cuts.is_empty(), "{word} {gap}: {cuts:?}");
         }
     }
 

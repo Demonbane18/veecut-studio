@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeMap;
 
-use crate::agent::{AgentKind, OPENCODE_RETIRED_MODELS, Selection, efforts};
+use crate::agent::{AgentKind, Selection};
 
 /// VeeCut's global folder: `VEECUT_HOME`, else `~/.veecut`.
 pub fn home() -> PathBuf {
@@ -30,19 +30,28 @@ pub struct Config {
     pub higgsfield: HiggsfieldConfig,
 }
 
-/// Credit ceilings for jobs created by VeeCut, across all workspaces.
+/// Whether VeeCut may use Higgsfield, who may spend its credits, and how many, across all
+/// workspaces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HiggsfieldConfig {
+    /// The person connected it. Until then Studio neither starts its CLI nor asks it for a plan or
+    /// credits.
+    pub connected: bool,
     pub max_credits_per_job: f64,
     pub max_credits_per_day: f64,
+    /// Lets an agent create paid jobs within these limits. Off, it can only quote a price: nothing
+    /// proves to VeeCut that a person approved it.
+    pub agents_may_spend: bool,
 }
 
 impl Default for HiggsfieldConfig {
     fn default() -> Self {
         Self {
+            connected: false,
             max_credits_per_job: 40.0,
             max_credits_per_day: 200.0,
+            agents_may_spend: false,
         }
     }
 }
@@ -53,7 +62,8 @@ impl Default for HiggsfieldConfig {
 pub struct SkillsConfig {
     /// Re-sync the catalog when it is older than this. 0 turns automatic syncing off.
     pub auto_sync_hours: u32,
-    /// After an automatic sync, update installed SAFE skills whose upstream moved.
+    /// After an automatic sync, install the newest commit of installed SAFE skills. Off, VeeCut
+    /// only names them: a skill's instructions steer every later agent run.
     pub auto_update: bool,
     /// Refuse to install skills not graded SAFE unless forced.
     pub safe_only: bool,
@@ -63,7 +73,7 @@ impl Default for SkillsConfig {
     fn default() -> Self {
         SkillsConfig {
             auto_sync_hours: 24,
-            auto_update: true,
+            auto_update: false,
             safe_only: true,
         }
     }
@@ -74,10 +84,17 @@ impl Default for SkillsConfig {
 /// the prompt, which is appended when absent. An override is used as written: it ignores
 /// the selection. `acp` is the only way to run another ACP agent: its executable and literal
 /// arguments, which get the prompt over ACP instead of on the command line.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentConfig {
-    pub default: String,
+    /// The agent that gets a note when none is named; one of the connected ones. VeeCut never
+    /// picks it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// The agents the person connected, by [`AgentKind::name`]; read it through
+    /// [`AgentConfig::connected`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connected: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opencode: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,6 +105,8 @@ pub struct AgentConfig {
     pub gemini: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antigravity: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hermes: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omp: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,23 +121,6 @@ pub struct AgentConfig {
     pub selection: BTreeMap<String, Selection>,
 }
 
-impl Default for AgentConfig {
-    fn default() -> Self {
-        AgentConfig {
-            default: "opencode".into(),
-            opencode: None,
-            claude: None,
-            codex: None,
-            gemini: None,
-            antigravity: None,
-            omp: None,
-            acp: None,
-            fallback: Vec::new(),
-            selection: BTreeMap::new(),
-        }
-    }
-}
-
 impl AgentConfig {
     /// The user's command override for an agent, if any.
     pub fn command(&self, kind: AgentKind) -> Option<&[String]> {
@@ -128,26 +130,44 @@ impl AgentConfig {
             AgentKind::Codex => self.codex.as_deref(),
             AgentKind::Gemini => self.gemini.as_deref(),
             AgentKind::Antigravity => self.antigravity.as_deref(),
+            AgentKind::Hermes => self.hermes.as_deref(),
             AgentKind::OhMyPi => self.omp.as_deref(),
             AgentKind::Acp => self.acp.as_deref(),
         }
     }
 
-    /// The saved model and effort, falling back to VeeCut's default when it pins a model.
-    /// A retired OpenCode model falls back to the default and drops unsupported effort.
+    /// The agents the person connected, in the order they did it. VeeCut checks, starts and shows
+    /// only these. A file from before `connected` was saved counts what its owner had set up: a
+    /// custom command, a saved model, a fallback, or a default other than the `opencode` that
+    /// VeeCut used to write by itself.
+    pub fn connected(&self) -> Vec<AgentKind> {
+        let mut kinds = Vec::new();
+        let mut add = |kind: AgentKind| {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        };
+        let named = |name: &String| AgentKind::from_name(name);
+        if let Some(names) = &self.connected {
+            names.iter().filter_map(named).for_each(add);
+            return kinds;
+        }
+        let set_up = |kind: &AgentKind| {
+            self.command(*kind).is_some() || self.selection.contains_key(kind.name())
+        };
+        if let Some(kind) = self.default.as_ref().and_then(named)
+            && (kind != AgentKind::OpenCode || !self.fallback.is_empty())
+        {
+            add(kind);
+        }
+        AgentKind::ALL.into_iter().filter(set_up).for_each(&mut add);
+        self.fallback.iter().filter_map(named).for_each(add);
+        kinds
+    }
+
+    /// The saved model and effort, falling back to the model VeeCut pins for the agent.
     pub fn selection(&self, kind: AgentKind) -> Selection {
         let mut selection = self.selection.get(kind.name()).cloned().unwrap_or_default();
-        if kind == AgentKind::OpenCode
-            && selection
-                .model
-                .as_deref()
-                .is_some_and(|model| OPENCODE_RETIRED_MODELS.contains(&model))
-        {
-            selection.model = None;
-            selection.effort = selection
-                .effort
-                .filter(|effort| efforts(kind, None).iter().any(|choice| choice.id == effort));
-        }
         if selection.model.is_none() {
             selection.model = kind.default_model().map(str::to_owned);
         }
@@ -248,7 +268,7 @@ impl Config {
     pub fn load() -> Result<Config> {
         let path = Self::path();
         match std::fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text).with_context(|| {
+            Ok(text) => Self::parse(&text).with_context(|| {
                 format!(
                     "{} is not valid; fix the line named above or delete the file to reset it",
                     path.display()
@@ -257,6 +277,17 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
+    }
+
+    /// An older file shows who is connected only through its other settings. The list stands on
+    /// its own from here on, so changing one of those does not disconnect an agent.
+    fn parse(text: &str) -> Result<Config, toml::de::Error> {
+        let mut config: Config = toml::from_str(text)?;
+        let connected = config.agent.connected();
+        if !connected.is_empty() {
+            config.set_connected(&connected);
+        }
+        Ok(config)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -273,13 +304,46 @@ impl Config {
         }
     }
 
-    /// The default agent, OpenCode when the name is not one VeeCut knows.
-    pub fn default_agent(&self) -> AgentKind {
-        AgentKind::from_name(&self.agent.default).unwrap_or(AgentKind::OpenCode)
+    /// The agent that gets a note when none is named: the saved default while it is connected,
+    /// else the first connected one. `None` until the person connects an agent.
+    pub fn default_agent(&self) -> Option<AgentKind> {
+        let connected = self.agent.connected();
+        self.agent
+            .default
+            .as_deref()
+            .and_then(AgentKind::from_name)
+            .filter(|kind| connected.contains(kind))
+            .or(connected.first().copied())
     }
 
-    /// The model and effort `kind` runs with: the saved choice, else OpenCode's free default
-    /// model, else (for the other agents) whatever their CLI picks.
+    /// Remembers in memory that the person connected `kind`; call [`Config::save`] to persist
+    /// it. The first agent connected becomes the default.
+    pub fn connect_agent(&mut self, kind: AgentKind) {
+        let mut connected = self.agent.connected();
+        if !connected.contains(&kind) {
+            connected.push(kind);
+        }
+        self.set_connected(&connected);
+    }
+
+    /// Forgets `kind` as default, fallback and connected agent. Its sign-in, its command
+    /// override and the model saved for it stay.
+    pub fn disconnect_agent(&mut self, kind: AgentKind) {
+        let mut connected = self.agent.connected();
+        connected.retain(|other| *other != kind);
+        self.agent
+            .fallback
+            .retain(|name| AgentKind::from_name(name) != Some(kind));
+        self.set_connected(&connected);
+    }
+
+    fn set_connected(&mut self, kinds: &[AgentKind]) {
+        self.agent.connected = Some(kinds.iter().map(|kind| kind.name().into()).collect());
+        self.agent.default = self.default_agent().map(|kind| kind.name().into());
+    }
+
+    /// The model and effort `kind` runs with: the saved choice, else the model VeeCut pins, else
+    /// whatever the agent's CLI picks.
     pub fn agent_selection(&self, kind: AgentKind) -> Selection {
         self.agent.selection(kind)
     }
@@ -295,22 +359,41 @@ impl Config {
     }
 }
 
-/// Loads supported provider keys from `<root>/.env` without replacing existing process values.
-/// Other parsed keys warn by name only. Missing files and malformed lines are skipped.
+/// Reads supported provider keys from `<root>/.env`. They stay inside VeeCut (see [`KEYS`]) and
+/// give way to a value the process already has in its environment. Other parsed keys warn by
+/// name only. Missing files and malformed lines are skipped.
 pub fn load_dotenv(root: &Path) {
     let Ok(text) = std::fs::read_to_string(root.join(".env")) else {
         return;
     };
-    for (key, value) in parse_dotenv(&text) {
-        if !DOTENV_KEYS.contains(&key.as_str()) {
-            eprintln!("warning: ignoring unsupported workspace .env key: {key}");
-            continue;
-        }
-        if std::env::var_os(&key).is_none() {
-            // SAFETY: called at startup before VeeCut starts threads that read the environment.
-            unsafe { std::env::set_var(key, value) };
+    for (name, value) in parse_dotenv(&text) {
+        if !DOTENV_KEYS.contains(&name.as_str()) {
+            eprintln!("warning: ignoring unsupported workspace .env key: {name}");
+        } else if !value.trim().is_empty() {
+            set_key(Key {
+                name,
+                value,
+                saved: false,
+            });
         }
     }
+}
+
+/// True when the workspace `.env` is missing or sets nothing but VeeCut's provider keys, so another
+/// program that loads it takes no settings from it. Stricter than [`load_dotenv`]: a line in any
+/// other form counts as a setting.
+pub(crate) fn dotenv_is_ours(root: &Path) -> bool {
+    let text = match std::fs::read_to_string(root.join(".env")) {
+        Ok(text) => text,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    text.split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .all(|line| {
+            line.split_once('=')
+                .is_some_and(|(name, _)| DOTENV_KEYS.contains(&name.trim_end()))
+        })
 }
 
 /// The provider keys `load_dotenv` reads and `save_key` writes.
@@ -322,21 +405,50 @@ const DOTENV_KEYS: [&str; 5] = [
     "GITHUB_TOKEN",
 ];
 
-/// Keys saved with `save_key` during this run. They win over the environment.
-static SAVED_KEYS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+struct Key {
+    name: String,
+    value: String,
+    /// Saved with [`save_key`] in this run, so it wins over the environment.
+    saved: bool,
+}
 
-/// A provider key: one saved in this run, else the environment's (which includes `.env`).
+/// The keys the person gave VeeCut, from the workspace `.env` or saved in this run. They never
+/// become environment variables, so no agent or other program VeeCut starts inherits them; a
+/// `veecut` command inside an agent run reads the workspace `.env` again.
+static KEYS: std::sync::Mutex<Vec<Key>> = std::sync::Mutex::new(Vec::new());
+
+fn set_key(key: Key) {
+    let mut keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
+    keys.retain(|other| other.name != key.name);
+    keys.push(key);
+}
+
+/// A provider key: one saved in this run, else the environment's, else the workspace `.env`'s.
 pub fn provider_key(name: &str) -> Option<String> {
-    let saved = SAVED_KEYS
+    let given = {
+        let keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
+        keys.iter()
+            .find(|key| key.name == name)
+            .map(|key| (key.value.clone(), key.saved))
+    };
+    match given {
+        Some((value, true)) => Some(value),
+        given => std::env::var(name).ok().or(given.map(|(value, _)| value)),
+    }
+    .map(|key| key.trim().to_string())
+    .filter(|key| !key.is_empty())
+}
+
+/// [`provider_key`], but only for a key the person gave VeeCut. One that is just in the
+/// environment was set for some other program, so it is no permission to send anything.
+pub fn given_key(name: &str) -> Option<String> {
+    // Its own statement, so the lock is free again for `provider_key`.
+    let given = KEYS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value.clone());
-    saved
-        .or_else(|| std::env::var(name).ok())
-        .map(|key| key.trim().to_string())
-        .filter(|key| !key.is_empty())
+        .any(|key| key.name == name);
+    if given { provider_key(name) } else { None }
 }
 
 /// Text that can be a provider key: printable ASCII without spaces, quotes, `#` or `\`.
@@ -364,25 +476,18 @@ pub fn save_key(root: &Path, name: &str, value: &str) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
     };
-    let assigns = |line: &str, commented: bool| {
-        let mut line = line.trim();
-        if commented {
-            let Some(rest) = line.strip_prefix('#') else {
-                return false;
-            };
-            line = rest.trim_start();
-        }
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        line.split_once('=')
-            .is_some_and(|(key, _)| key.trim() == name)
-    };
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     let entry = format!("{name}={value}");
     match lines
         .iter()
-        .position(|line| assigns(line, false))
-        .or_else(|| lines.iter().position(|line| assigns(line, true)))
-    {
+        .position(|line| assigns(line, name))
+        .or_else(|| {
+            lines.iter().position(|line| {
+                line.trim()
+                    .strip_prefix('#')
+                    .is_some_and(|line| assigns(line, name))
+            })
+        }) {
         Some(i) => lines[i] = entry,
         None => lines.push(entry),
     }
@@ -401,10 +506,44 @@ pub fn save_key(root: &Path, name: &str, value: &str) -> Result<()> {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     }
     crate::fsutil::write_atomic(&path, text.as_bytes())?;
-    let mut saved = SAVED_KEYS.lock().unwrap_or_else(|e| e.into_inner());
-    saved.retain(|(key, _)| key != name);
-    saved.push((name.to_owned(), value.to_owned()));
+    set_key(Key {
+        name: name.to_owned(),
+        value: value.to_owned(),
+        saved: true,
+    });
     Ok(())
+}
+
+/// Removes every live `NAME=` line from `<root>/.env` and forgets the key for this run. A key in
+/// the environment is not VeeCut's to remove.
+pub fn remove_key(root: &Path, name: &str) -> Result<()> {
+    let path = root.join(".env");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let kept: String = text
+                .split_inclusive('\n')
+                .filter(|line| !assigns(line, name))
+                .collect();
+            if kept != text {
+                crate::fsutil::write_atomic(&path, kept.as_bytes())?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
+    }
+    KEYS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|key| key.name != name);
+    Ok(())
+}
+
+/// Whether a dotenv line sets `name`.
+fn assigns(line: &str, name: &str) -> bool {
+    let line = line.trim();
+    line.strip_prefix("export ")
+        .unwrap_or(line)
+        .split_once('=')
+        .is_some_and(|(key, _)| key.trim() == name)
 }
 
 /// `KEY=value` pairs from dotenv text: `#` comments, blank lines, an optional `export ` prefix,
@@ -462,19 +601,114 @@ fn parse_dotenv(text: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::OPENCODE_DEFAULT_MODEL;
+
+    #[test]
+    fn no_agent_is_used_until_the_person_connects_one() {
+        let mut config = Config::default();
+        assert!(config.agent.connected().is_empty());
+        assert_eq!(config.default_agent(), None);
+        assert!(!toml::to_string_pretty(&config).unwrap().contains("default"));
+
+        // The first one gets the notes; connecting it again changes nothing.
+        config.connect_agent(AgentKind::Codex);
+        config.connect_agent(AgentKind::Hermes);
+        config.connect_agent(AgentKind::Codex);
+        config.agent.fallback = vec!["hermes".into(), "codex".into()];
+        let text = toml::to_string_pretty(&config).unwrap();
+        let mut config: Config = toml::from_str(&text).unwrap();
+        assert_eq!(
+            config.agent.connected(),
+            [AgentKind::Codex, AgentKind::Hermes]
+        );
+        assert_eq!(config.default_agent(), Some(AgentKind::Codex));
+
+        // Disconnecting hands the notes to the next one and leaves no fallback behind.
+        config.set_agent_selection(
+            AgentKind::Codex,
+            Selection {
+                model: Some("gpt-6-astra".into()),
+                effort: None,
+            },
+        );
+        config.disconnect_agent(AgentKind::Codex);
+        assert_eq!(config.default_agent(), Some(AgentKind::Hermes));
+        assert_eq!(config.agent.default.as_deref(), Some("hermes"));
+        assert_eq!(config.agent.fallback, ["hermes"]);
+        config.disconnect_agent(AgentKind::Hermes);
+        let text = toml::to_string_pretty(&config).unwrap();
+        let none: Config = toml::from_str(&text).unwrap();
+        // The model saved for Codex stays and does not count as a connection.
+        assert_eq!(none.default_agent(), None);
+        assert!(none.agent.connected().is_empty());
+        assert!(none.agent.selection.contains_key("codex"));
+    }
+
+    #[test]
+    fn older_configs_keep_only_agents_their_owner_set_up() {
+        let connected = |text: &str| {
+            let config: Config = toml::from_str(text).unwrap();
+            (config.agent.connected(), config.default_agent())
+        };
+        // VeeCut wrote this line by itself.
+        assert_eq!(
+            connected("[agent]\ndefault = \"opencode\"\n"),
+            (vec![], None)
+        );
+        assert_eq!(connected(""), (vec![], None));
+        // Any of these was the person's doing.
+        assert_eq!(
+            connected("[agent]\ndefault = \"claude\"\n"),
+            (vec![AgentKind::Claude], Some(AgentKind::Claude))
+        );
+        assert_eq!(
+            connected(
+                "[agent]\ndefault = \"opencode\"\n[agent.selection.opencode]\neffort = \"high\"\n"
+            ),
+            (vec![AgentKind::OpenCode], Some(AgentKind::OpenCode))
+        );
+        assert_eq!(
+            connected("[agent]\ndefault = \"opencode\"\nfallback = [\"codex\"]\n"),
+            (
+                vec![AgentKind::OpenCode, AgentKind::Codex],
+                Some(AgentKind::OpenCode)
+            )
+        );
+        // A default that is not connected, or not known, gives way to one that is.
+        assert_eq!(
+            connected("[agent]\ndefault = \"nope\"\ncodex = [\"my-codex\"]\n"),
+            (vec![AgentKind::Codex], Some(AgentKind::Codex))
+        );
+        assert_eq!(
+            connected("[agent]\ndefault = \"claude\"\nconnected = [\"omp\"]\n"),
+            (vec![AgentKind::OhMyPi], Some(AgentKind::OhMyPi))
+        );
+    }
+
+    #[test]
+    fn changing_an_older_config_disconnects_nobody() {
+        let mut config = Config::parse(
+            "[agent]\ndefault = \"claude\"\nfallback = [\"opencode\"]\n[agent.selection.codex]\nmodel = \"gpt-6-astra\"\n",
+        )
+        .unwrap();
+        let connected = [AgentKind::Claude, AgentKind::Codex, AgentKind::OpenCode];
+        assert_eq!(config.agent.connected(), connected);
+        // Each of these was the only sign of one of them.
+        config.agent.default = Some("codex".into());
+        config.agent.fallback.clear();
+        config.set_agent_selection(AgentKind::Codex, Selection::default());
+        let saved = Config::parse(&toml::to_string_pretty(&config).unwrap()).unwrap();
+        assert_eq!(saved.agent.connected(), connected);
+        assert_eq!(saved.default_agent(), Some(AgentKind::Codex));
+        // The line VeeCut wrote by itself still connects nothing.
+        let mine = Config::parse("[agent]\ndefault = \"opencode\"\n").unwrap();
+        assert_eq!(mine.agent.connected, None);
+    }
 
     #[test]
     fn selections_default_by_agent_and_persist_in_agent_tables() {
         let mut config = Config::default();
-        assert_eq!(
-            config.agent_selection(AgentKind::OpenCode),
-            Selection {
-                model: Some(OPENCODE_DEFAULT_MODEL.into()),
-                effort: None
-            }
-        );
         for kind in [
+            AgentKind::OpenCode,
             AgentKind::Claude,
             AgentKind::Codex,
             AgentKind::Gemini,
@@ -508,11 +742,11 @@ mod tests {
         let loaded: Config = toml::from_str(&text).unwrap();
         assert_eq!(loaded, config);
         assert_eq!(loaded.agent_selection(AgentKind::Claude), claude);
-        // A saved effort keeps OpenCode on its free model.
+        // A saved effort leaves OpenCode's model to be picked when a run starts.
         assert_eq!(
             loaded.agent_selection(AgentKind::OpenCode),
             Selection {
-                model: Some(OPENCODE_DEFAULT_MODEL.into()),
+                model: None,
                 effort: Some("high".into())
             }
         );
@@ -544,41 +778,18 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_retired_opencode_model_resolves_to_the_default() {
-        let saved = |effort: &str| -> Config {
-            toml::from_str(&format!(
-                "[agent.selection.opencode]\nmodel = \"{}\"\neffort = \"{effort}\"\n",
-                OPENCODE_RETIRED_MODELS[0]
-            ))
-            .unwrap()
-        };
-        // An effort the default offers survives; one only the retired model had is dropped.
-        assert_eq!(
-            saved("high").agent_selection(AgentKind::OpenCode),
-            Selection {
-                model: Some(OPENCODE_DEFAULT_MODEL.into()),
-                effort: Some("high".into())
-            }
-        );
-        assert_eq!(
-            saved("max").agent_selection(AgentKind::OpenCode),
-            Selection {
-                model: Some(OPENCODE_DEFAULT_MODEL.into()),
-                effort: None
-            }
-        );
-        // Any other saved model is left alone.
-        let other: Config = toml::from_str(
-            "[agent.selection.opencode]\nmodel = \"opencode/beam-free\"\neffort = \"max\"\n",
+    fn skill_updates_and_agent_spending_are_off_unless_the_config_turns_them_on() {
+        let fresh = Config::default();
+        assert!(!fresh.skills.auto_update && !fresh.higgsfield.agents_may_spend);
+        // Saved before the spending switch existed.
+        let saved: Config = toml::from_str(
+            "[skills]\nauto_update = true\n[higgsfield]\nmax_credits_per_job = 5.0\n",
         )
         .unwrap();
-        assert_eq!(
-            other.agent_selection(AgentKind::OpenCode),
-            Selection {
-                model: Some("opencode/beam-free".into()),
-                effort: Some("max".into())
-            }
-        );
+        assert!(saved.skills.auto_update && !saved.higgsfield.agents_may_spend);
+        assert_eq!(saved.higgsfield.max_credits_per_job, 5.0);
+        let allowed: Config = toml::from_str("[higgsfield]\nagents_may_spend = true\n").unwrap();
+        assert!(allowed.higgsfield.agents_may_spend && !allowed.skills.auto_update);
     }
 
     #[test]
@@ -624,7 +835,7 @@ mod tests {
             "[agent]\ndefault = \"omp\"\nacp = [\"grok\", \"agent\", \"stdio\"]\nfallback = [\"oh-my-pi\", \"acp\", \"claude\"]\n",
         )
         .unwrap();
-        assert_eq!(config.default_agent(), AgentKind::OhMyPi);
+        assert_eq!(config.default_agent(), Some(AgentKind::OhMyPi));
         assert_eq!(config.agent.command(AgentKind::OhMyPi), None);
         assert_eq!(
             config.agent.command(AgentKind::Acp),
@@ -635,12 +846,12 @@ mod tests {
             [AgentKind::OhMyPi, AgentKind::Acp]
         );
         config.agent.omp = Some(vec!["my-omp".into()]);
-        config.agent.default = AgentKind::Acp.name().into();
+        config.agent.default = Some(AgentKind::Acp.name().into());
         let text = toml::to_string_pretty(&config).unwrap();
         assert!(text.contains("omp = [\"my-omp\"]") && text.contains("default = \"acp\""));
         let loaded: Config = toml::from_str(&text).unwrap();
         assert_eq!(loaded, config);
-        assert_eq!(loaded.default_agent(), AgentKind::Acp);
+        assert_eq!(loaded.default_agent(), Some(AgentKind::Acp));
         // Both names serialize the way config.toml spells them; the label also reads back.
         assert_eq!(
             serde_json::to_string(&AgentKind::OhMyPi).unwrap(),
@@ -721,6 +932,16 @@ UNCLOSED="oops
             );
         }
         assert!(save_key(dir.path(), "VEECUT_HOME", "x").is_err());
+        assert!(given_key("FREESOUND_API_KEY").is_some());
+        remove_key(dir.path(), "FREESOUND_API_KEY").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&env).unwrap(),
+            "# Keys\nGROQ_API_KEY=gsk_keep # note\n"
+        );
+        assert_eq!(given_key("FREESOUND_API_KEY"), None);
+        // Nothing to remove, or no file at all, is fine.
+        remove_key(dir.path(), "FREESOUND_API_KEY").unwrap();
+        remove_key(&dir.path().join("missing"), "FREESOUND_API_KEY").unwrap();
         let fresh = tempfile::tempdir().unwrap();
         save_key(fresh.path(), "FREESOUND_API_KEY", "fs_new").unwrap();
         assert_eq!(
@@ -854,19 +1075,31 @@ UNCLOSED="oops
         );
         assert_eq!(home(), original_home, "workspace changed global spend home");
         for key in DOTENV_PROVIDER_KEYS {
-            let expected = if case == "inherited" {
-                if *key == "GITHUB_TOKEN" {
-                    ""
-                } else {
-                    "inherited-provider-value"
-                }
-            } else {
-                "workspace-value-must-stay-private"
+            let expected = match (case.as_str(), *key) {
+                // Set but empty: the person switched this key off.
+                ("inherited", "GITHUB_TOKEN") => None,
+                ("inherited", _) => Some("inherited-provider-value"),
+                _ => Some("workspace-value-must-stay-private"),
             };
             assert!(
-                std::env::var(key).is_ok_and(|value| value == expected),
+                provider_key(key).as_deref() == expected,
                 "provider key missing or inherited value replaced: {key}"
             );
+            assert!(
+                given_key(key).as_deref() == expected,
+                "the workspace gave VeeCut this key: {key}"
+            );
+            // An agent or tool VeeCut starts inherits the environment, so no key may enter it.
+            assert!(
+                std::env::var(key).ok().as_deref() != Some("workspace-value-must-stay-private"),
+                "workspace key reached the environment: {key}"
+            );
+        }
+        // A key that is only in the environment is usable by name, but nobody gave it.
+        if case == "inherited" {
+            remove_key(&std::env::current_dir().unwrap(), "GROQ_API_KEY").unwrap();
+            assert!(provider_key("GROQ_API_KEY").is_some());
+            assert!(given_key("GROQ_API_KEY").is_none());
         }
         if case == "inherited" {
             let hf = crate::generate::Higgsfield::find().expect("inherited executable kept");
@@ -874,8 +1107,6 @@ UNCLOSED="oops
                 hf.login().get_program(),
                 std::env::current_exe().unwrap().canonicalize().unwrap()
             );
-        } else {
-            assert!(crate::generate::Higgsfield::find().is_none());
         }
     }
 }

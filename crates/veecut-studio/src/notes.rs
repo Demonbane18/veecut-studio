@@ -24,6 +24,7 @@ use crate::{playback, theme};
 
 const DIR: &str = ".veecut/notes";
 const LIMIT: usize = 64;
+const NO_CHANGE: &str = "No timeline change saved.";
 
 pub(crate) const EXAMPLE_PROMPTS: [&str; 3] = [
     "Make the captions bigger",
@@ -113,6 +114,11 @@ impl Note {
                                 || (item.end() - end).abs() > 1e-7))
                 })
             })
+    }
+
+    /// What the run changed, in one line. None when it changed nothing.
+    pub fn changes(&self) -> Option<String> {
+        (self.changes.iter().any(|line| line != NO_CHANGE)).then(|| self.changes.join(". "))
     }
 
     fn path(&self, suffix: &str) -> PathBuf {
@@ -717,7 +723,7 @@ pub(crate) fn change_lines(before: &Project, after: &Project) -> Vec<String> {
         }
     }
     if lines.is_empty() {
-        lines.push("No timeline change saved.".into());
+        lines.push(NO_CHANGE.into());
     }
     lines
 }

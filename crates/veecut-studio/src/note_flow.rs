@@ -4,16 +4,16 @@ use super::*;
 use crate::notes::State as NoteState;
 
 impl Studio {
-    pub(super) fn preview_note(&mut self, ui: &egui::Ui, picture: egui::Rect) {
-        if self.texture_generation != Some(self.playback.generation()) || !picture.is_positive() {
+    /// Point is on: a drag circles a spot on the paused picture, and letting go starts the note
+    /// about it and turns Point off.
+    pub(super) fn circle(&mut self, ui: &egui::Ui, response: &egui::Response, picture: egui::Rect) {
+        if !self.preview_current() || !picture.is_positive() {
             self.note_draft.drag = None;
             return;
         }
-        let response = ui.interact(
-            picture,
-            ui.id().with("mark_preview"),
-            egui::Sense::click_and_drag(),
-        );
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
         let (pointer, press, release) = ui.input(|input| {
             (
                 input.pointer.interact_pos(),
@@ -35,7 +35,14 @@ impl Studio {
             }
             if release {
                 self.note_draft.drag = None;
+                self.picture.point = false;
             }
+        }
+    }
+
+    /// The circle of the note being written or looked at, on the frame it belongs to.
+    pub(super) fn draw_circle(&self, ui: &egui::Ui, picture: egui::Rect) {
+        if !self.preview_current() || self.note_draft.drag.is_some() {
             return;
         }
         let Some(doc) = &self.document else { return };
@@ -100,13 +107,7 @@ impl Studio {
         }
         self.note_draft.revision = notes::revision(&doc.project);
         self.shown_note = None;
-        self.right_tab = RightTab::Agent;
-        let focused = ctx.memory(|memory| memory.focused());
-        if !focused.is_some_and(prompt_widget) {
-            self.focus_before_prompt = Some(focused);
-        }
-        self.focus_note = true;
-        ctx.request_repaint();
+        self.open_agent(ctx);
     }
 
     pub(super) fn run_agent(&mut self, ctx: &egui::Context) {
@@ -124,7 +125,8 @@ impl Studio {
         if text.is_empty() {
             anyhow::bail!("Tell the agent what to change first.");
         }
-        if let Some(reason) = self.services.note_disabled_reason(self.services.agent) {
+        let agent = self.services.agent.context("Choose an agent first.")?;
+        if let Some(reason) = self.services.note_disabled_reason(agent) {
             anyhow::bail!("{reason}");
         }
         let Some(doc) = &self.document else {
@@ -173,8 +175,8 @@ impl Studio {
             marker,
             self.note_draft.revision.or(revision),
             anchored,
-            self.services.agent,
-            self.services.note_settings(self.services.agent),
+            agent,
+            self.services.note_settings(agent),
             &self.note_draft,
         )?;
         self.services.prompt.clear();
@@ -247,6 +249,8 @@ impl Studio {
         note.check_section(&doc.project)?;
         self.notes
             .transition(doc.dir(), note.id, NoteState::Working, None, None)?;
+        self.timeline.clear_marks();
+        self.notices.clear_change();
         self.services
             .start_note(&self.workspace, &doc.path, &doc.project, note);
         Ok(())
@@ -272,9 +276,10 @@ impl Studio {
             state = NoteState::Unknown;
             message = Some(format!("Could not record the result: {error:#}"));
         }
+        let (id, agent) = (note.id, outcome.agent.label());
         if let Err(error) = self.notes.finish(
             doc.dir(),
-            note.id,
+            id,
             state,
             outcome.cost,
             message,
@@ -282,6 +287,10 @@ impl Studio {
         ) {
             self.notes.paused = true;
             self.notice(format!("Could not save the note result: {error:#}"));
+        } else if state == NoteState::Done
+            && let Some(changes) = self.notes.get(id).and_then(notes::Note::changes)
+        {
+            self.post_change(format!("{agent}: {changes}"), Some(id));
         }
     }
 
@@ -305,7 +314,9 @@ impl Studio {
                             .is_some_and(|current| current != captured)
                     });
                     self.note_draft = Draft::default();
-                    self.style_trial = None;
+                    if self.style_trial.take().is_some() {
+                        self.invalidate_preview();
+                    }
                     self.seek(at);
                     self.shown_note = Some(id);
                     self.right_tab = RightTab::Agent;
@@ -383,6 +394,8 @@ impl Studio {
         let before = Project::load(&note.before(doc.dir()))?;
         let cost = note.cost;
         doc.restore_note(&before, &after)?;
+        self.timeline.landed(&after, &doc.project, false);
+        self.notices.clear_change();
         self.save()?;
         let doc = self.document.as_ref().context("no project is open")?;
         self.notes

@@ -6,9 +6,11 @@
 
 mod beat;
 mod documentary;
+mod listen;
 mod receipt;
 pub mod sample;
 mod speech;
+pub use listen::{heard, listen};
 pub use receipt::save_edit_receipt;
 
 use std::path::{Path, PathBuf};
@@ -21,7 +23,7 @@ use crate::generate::{self, PictureLine, PictureQuote};
 use crate::graphics::{self, FaceFit, Graphics, Slot};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, ItemBody, KenBurns, Point,
+    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, ItemBody, KenBurns, Point,
     Project, TextPreset, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
@@ -266,11 +268,15 @@ pub(crate) struct Job<'a> {
 impl Job<'_> {
     /// Fails with [`CANCELLED`] once the edit was cancelled.
     fn gate(&self) -> Result<()> {
-        if self.cancel.is_stopped() {
-            bail!(CANCELLED);
-        }
-        Ok(())
+        gate(&self.cancel)
     }
+}
+
+fn gate(cancel: &generate::Stop) -> Result<()> {
+    if cancel.is_stopped() {
+        bail!(CANCELLED);
+    }
+    Ok(())
 }
 
 impl Job<'_> {
@@ -398,10 +404,10 @@ impl Job<'_> {
     }
 
     fn language(&self) -> Option<String> {
-        self.req.language.clone().or_else(|| {
-            let l = self.style.language.trim();
-            (!l.is_empty() && l != "auto").then(|| l.to_string())
-        })
+        self.req
+            .language
+            .clone()
+            .or_else(|| style_language(&self.style))
     }
 
     /// The transcript of an asset, cached in the project folder.
@@ -433,17 +439,7 @@ impl Job<'_> {
             }
             opts
         } else {
-            let config = Config::load()?;
-            TranscribeOptions {
-                provider: match config.transcribe.provider.as_str() {
-                    "groq" => Some(Provider::Groq),
-                    "local" => Some(Provider::Local),
-                    _ => None,
-                },
-                language: self.language(),
-                model: Some(config.transcribe.local_model).filter(|m| !m.is_empty()),
-                ..Default::default()
-            }
+            transcribe_options(self.language())?
         };
         Ok(opts)
     }
@@ -456,25 +452,7 @@ impl Job<'_> {
         opts: &TranscribeOptions,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Transcript> {
-        if let Ok(t) = Transcript::load(path)
-            && t.asset == asset_id
-        {
-            return Ok(t);
-        }
-        // The sample recording carries its own words: no transcriber, speech model or network.
-        if let Some(words) = sample::transcript(file, asset_id) {
-            words.save(path)?;
-            return Ok(words);
-        }
-        progress(&format!(
-            "Transcribing {}",
-            file.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        self.gate()?;
-        let transcript = transcribe::transcribe(file, asset_id, opts, progress)?;
-        self.gate()?;
-        transcript.save(path)?;
-        Ok(transcript)
+        words_of(file, asset_id, path, opts, &self.cancel, progress)
     }
 
     /// Saves, renders a draft when asked, checks it, and records the result.
@@ -665,6 +643,57 @@ fn face_between(track: &[FaceSample], a: f64, b: f64) -> Option<Point> {
     analyze::focus(&picked)
 }
 
+/// The language `my-style.toml` names, or None to detect it.
+fn style_language(style: &Style) -> Option<String> {
+    let language = style.language.trim();
+    (!language.is_empty() && language != "auto").then(|| language.to_string())
+}
+
+/// How config.toml says to transcribe.
+fn transcribe_options(language: Option<String>) -> Result<TranscribeOptions> {
+    let config = Config::load()?;
+    Ok(TranscribeOptions {
+        provider: match config.transcribe.provider.as_str() {
+            "groq" => Some(Provider::Groq),
+            "local" => Some(Provider::Local),
+            _ => None,
+        },
+        language,
+        model: Some(config.transcribe.local_model).filter(|m| !m.is_empty()),
+        ..Default::default()
+    })
+}
+
+/// The transcript of `file`, read from `path` when it is already there, else made and saved there.
+fn words_of(
+    file: &Path,
+    asset_id: &str,
+    path: &Path,
+    opts: &TranscribeOptions,
+    cancel: &generate::Stop,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Transcript> {
+    if let Ok(t) = Transcript::load(path)
+        && t.asset == asset_id
+    {
+        return Ok(t);
+    }
+    // The sample recording carries its own words: no transcriber, speech model or network.
+    if let Some(words) = sample::transcript(file, asset_id) {
+        words.save(path)?;
+        return Ok(words);
+    }
+    progress(&format!(
+        "Transcribing {}",
+        file.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    gate(cancel)?;
+    let transcript = transcribe::transcribe(file, asset_id, opts, progress, cancel)?;
+    gate(cancel)?;
+    transcript.save(path)?;
+    Ok(transcript)
+}
+
 /// The first asset transcribed in a project owns `transcript.json` (what `veecut transcript` and
 /// caption rebuilds read); any other asset gets `transcript-<asset>.json`.
 pub(crate) fn transcript_path(dir: &Path, asset_id: &str) -> PathBuf {
@@ -763,11 +792,74 @@ pub(crate) fn music_bed(
         None => None,
     };
     let Some(file) = file else { return Ok(()) };
-    let id = job.ws.add_asset(project, dir, &file, AssetRole::Music)?;
+    if lay_music(job.ws, project, dir, &file, ducked)? {
+        job.report.summary.push(format!(
+            "Music: {}",
+            file.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    Ok(())
+}
+
+/// The music of an edit: the first music file that plays on an audio track.
+pub fn music(project: &Project) -> Option<&Asset> {
+    project
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackKind::Audio)
+        .flat_map(|track| &track.items)
+        .filter_map(|item| project.asset(&item.clip()?.asset))
+        .find(|asset| asset.role == AssetRole::Music)
+}
+
+/// Takes the music off the timeline. Its file stays in the project.
+pub fn remove_music(project: &mut Project) -> Result<()> {
+    let ops: Vec<Op> = project
+        .tracks
+        .iter()
+        .filter(|track| track.kind == TrackKind::Audio)
+        .flat_map(|track| &track.items)
+        .filter(|item| {
+            item.clip()
+                .and_then(|clip| project.asset(&clip.asset))
+                .is_some_and(|asset| asset.role == AssetRole::Music)
+        })
+        .map(|item| Op::Delete {
+            item: item.id.clone(),
+        })
+        .collect();
+    ops::apply_all(project, &ops)?;
+    Ok(())
+}
+
+/// Puts `file` under the whole edit as its music, the way recipes do, in place of the music
+/// there. It ducks when someone speaks in the edit. Does not save.
+pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path) -> Result<()> {
+    remove_music(project)?;
+    if project.duration() <= 0.0 {
+        bail!("Add a clip first. Music follows the length of the edit.");
+    }
+    let ducked = !listen::speakers(project).is_empty();
+    if !lay_music(ws, project, dir, file, ducked)? {
+        bail!("{} is shorter than a second.", file.display());
+    }
+    Ok(())
+}
+
+/// Repeats `file` on the music track to the end of the edit, faded in and out. False when either
+/// is too short.
+fn lay_music(
+    ws: &Workspace,
+    project: &mut Project,
+    dir: &Path,
+    file: &Path,
+    ducked: bool,
+) -> Result<bool> {
+    let id = ws.add_asset(project, dir, file, AssetRole::Music)?;
     let asset_len = project.asset(&id).map(|a| a.duration).unwrap_or(0.0);
     let total = project.duration();
     if asset_len < 1.0 || total <= 0.0 {
-        return Ok(());
+        return Ok(false);
     }
     let volume = if ducked {
         10f32.powf(-11.0 / 20.0)
@@ -800,11 +892,7 @@ pub(crate) fn music_bed(
             },
         )?;
     }
-    job.report.summary.push(format!(
-        "Music: {}",
-        file.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    Ok(())
+    Ok(true)
 }
 
 /// Sound effects on visible actions (text landing), never on every cut, cycling through the
@@ -840,11 +928,10 @@ pub(crate) fn text_sfx(job: &mut Job, dir: &Path, project: &mut Project) -> Resu
             .iter()
             .find(|a| matches!(a.role, AssetRole::Source | AssetRole::Voice) && a.has_audio)
             .and_then(|a| sfx::loudness(&project.asset_path(dir, a), None).ok());
-        let placed = sfx::place(job.ws, project, dir, &cues, voice)?;
-        job.report.summary.push(format!(
-            "Sound effects on {} (a soft tick from the built-in kit)",
-            count(placed, "text moment")
-        ));
+        sfx::place(job.ws, project, dir, &cues, voice)?;
+        job.report
+            .summary
+            .push("Put a soft tick where text appears".into());
         return Ok(());
     }
     let mut ids = Vec::new();
@@ -927,23 +1014,57 @@ const HOOK_BAD_OPENERS: &[&str] = &[
     "those", "they", "he", "she",
 ];
 
+/// Openings of a hello (lowercase, letters only). It is no reason to keep watching.
+const GREETINGS: &[&str] = &[
+    "hey",
+    "yo",
+    "welcome",
+    "greetings",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "what's up",
+    "kamusta",
+    "kumusta",
+    "magandang",
+    "hola",
+    "hallo",
+    "bonjour",
+    "salut",
+    "ciao",
+    "namaste",
+    "salam",
+];
+
 /// A complete sentence that can stand alone as the opener: it ends with punctuation, does not
-/// start lowercase (a fragment cut from the middle of a sentence) and does not start with a
-/// conjunction or a pronoun pointing back at something unsaid.
+/// start lowercase (a fragment cut from the middle of a sentence), does not start with a
+/// conjunction or a pronoun pointing back at something unsaid, and is not just a hello.
 fn can_open(text: &str) -> bool {
     let text = text.trim();
     let first = text.split_whitespace().next().unwrap_or("");
-    let word: String = first
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '\'')
-        .flat_map(char::to_lowercase)
+    let said: Vec<String> = text
+        .split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '\'')
+                .flat_map(char::to_lowercase)
+                .collect()
+        })
         .collect();
-    text.ends_with(['.', '?', '!'])
+    let word = said.first().map_or("", String::as_str);
+    // "Hey, stop wasting money on ads." says something after its hello. What follows a hi is the
+    // speaker's name or what the video is about.
+    let hello = ["hi", "hello"].contains(&word)
+        || said.len() <= 6
+            && (GREETINGS.contains(&word)
+                || GREETINGS.contains(&said[..said.len().min(2)].join(" ").as_str()));
+    !hello
+        && text.ends_with(['.', '?', '!'])
         && !first
             .chars()
             .find(|c| c.is_alphabetic())
             .is_some_and(char::is_lowercase)
-        && !HOOK_BAD_OPENERS.contains(&word.as_str())
+        && !HOOK_BAD_OPENERS.contains(&word)
 }
 
 /// A complete sentence of at most ten words that can open the video, preferring the opener, then
@@ -1030,7 +1151,6 @@ pub(crate) fn track_face(
         }
     };
     let focus = analyze::focus(&track);
-    let found = track.len();
     let mut faces = project.faces.clone();
     faces.insert(asset.to_string(), track);
     match ops::apply(
@@ -1040,10 +1160,10 @@ pub(crate) fn track_face(
             value: serde_json::json!(faces),
         },
     ) {
-        Ok(_) => job.report.summary.push(format!(
-            "Face found at {found} checks over {:.0} s; captions are checked against the full detected boxes",
-            range.1 - range.0
-        )),
+        Ok(_) => job
+            .report
+            .summary
+            .push("Found your face, to keep captions off it".into()),
         Err(e) => job.report.review.push(format!(
             "Could not keep the face boxes ({e:#}), so captions were not checked against the face."
         )),
@@ -1079,10 +1199,9 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
             .map(|p| p.start)
     };
     if report.moved > 0 {
-        job.report.summary.push(format!(
-            "One caption slot chosen for the whole edit to stay clear of faces and text ({} pages)",
-            report.moved
-        ));
+        job.report
+            .summary
+            .push("Kept captions in one place, clear of faces and text".into());
     }
     if report.hidden > 0 {
         let review: Vec<_> = graphics.caption_placements(project).into_iter()
@@ -1130,10 +1249,9 @@ pub(crate) fn add_captions(
         return Ok(());
     }
     let pages = captions::apply(project, transcript)?;
-    job.report.summary.push(format!(
-        "{pages} caption pages ({:?})",
-        project.captions.mode
-    ));
+    job.report
+        .summary
+        .push(format!("Added {}", count(pages, "caption")));
     Ok(())
 }
 
@@ -1338,6 +1456,26 @@ mod tests {
     }
 
     #[test]
+    fn a_hello_is_not_a_hook() {
+        for hello in [
+            "Hi everyone.",
+            "Hi, this is Karl and today we fix a sink.",
+            "Hello guys, welcome back!",
+            "Welcome back to my channel.",
+            "Good morning po sa lahat.",
+            "What's up guys?",
+            "Magandang umaga sa inyong lahat!",
+        ] {
+            assert!(!can_open(hello), "{hello}");
+            let (text, _) = hook_from(&words(&format!("{hello} Why do you always quit?"))).unwrap();
+            assert_eq!(text.replace('*', ""), "Why do you always quit", "{hello}");
+        }
+        assert!(can_open("Hey, stop wasting your money on ads."));
+        assert!(can_open("Good ideas start small."));
+        assert!(!can_open(""));
+    }
+
+    #[test]
     fn failed_edit_removes_the_project_it_started_but_keeps_finished_ones() {
         let dir = tempfile::tempdir().unwrap();
         let ws = Workspace {
@@ -1359,6 +1497,66 @@ mod tests {
         discard_unfinished(&ws, &job.report);
         assert!(!half.exists());
         assert!(done.exists());
+    }
+
+    #[test]
+    fn new_music_replaces_the_old_and_follows_the_edit() {
+        if crate::media::ffprobe().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        let (edit, mut project) = ws
+            .create_project("Music", VideoKind::default(), Canvas::square())
+            .unwrap();
+        let kit = sfx::kit(&ws).unwrap();
+        let file = |sound| kit.iter().find(|k| k.sound == sound).unwrap().path.clone();
+        let (outro, tick) = (file(sfx::Sound::Outro), file(sfx::Sound::Tick));
+        let error = set_music(&ws, &mut project, &edit, &outro).unwrap_err();
+        assert!(error.to_string().contains("Add a clip first"));
+
+        let main_clip = |project: &mut Project, id: &str, kind, has_audio| {
+            project.assets.push(Asset {
+                id: id.into(),
+                path: id.into(),
+                kind,
+                role: AssetRole::Source,
+                duration: 9.0,
+                width: 100,
+                height: 100,
+                fps: 30.0,
+                has_audio,
+            });
+            lay_main(project, id, &[(0.0, 3.0)]).unwrap();
+        };
+        let bed = |project: &Project| -> Vec<(f64, f64, bool)> {
+            let track = project.track_of_kind(TrackKind::Audio).unwrap();
+            project.tracks[track]
+                .items
+                .iter()
+                .map(|item| (item.start, item.end(), item.clip().unwrap().duck))
+                .collect()
+        };
+        main_clip(&mut project, "picture", AssetKind::Video, false);
+        // 2.5 s of music under 3 s of silent picture: twice, cut at the end, never ducked.
+        set_music(&ws, &mut project, &edit, &outro).unwrap();
+        let [first, second] = bed(&project)[..] else {
+            panic!("{:?}", bed(&project));
+        };
+        assert!(first.0 == 0.0 && (second.1 - 3.0).abs() < 1e-6 && !first.2 && !second.2);
+
+        main_clip(&mut project, "speaker", AssetKind::Video, true);
+        set_music(&ws, &mut project, &edit, &outro).unwrap();
+        let bed_now = bed(&project);
+        assert!((bed_now.last().unwrap().1 - 6.0).abs() < 1e-6);
+        assert!(bed_now.iter().all(|&(_, _, ducked)| ducked));
+        assert_eq!(bed_now.len(), 3, "the old music is gone");
+        project.validate().unwrap();
+
+        assert!(music(&project).is_some());
+        assert!(set_music(&ws, &mut project.clone(), &edit, &tick).is_err());
+        remove_music(&mut project).unwrap();
+        assert!(bed(&project).is_empty() && music(&project).is_none());
     }
 
     #[test]

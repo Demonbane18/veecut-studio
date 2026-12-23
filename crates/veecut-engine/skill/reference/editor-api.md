@@ -9,7 +9,9 @@ veecut ops --file ops.json                           ops from a file (best on Wi
 veecut ops -                                         ops from standard input
 ```
 
-`veecut schema` prints the JSON schema of every op. `veecut undo` restores the project as it was before the last change, and `veecut redo` brings it back.
+`veecut schema` lists every op with its fields and types on one short page, and `veecut schema OP` prints the full JSON schema of one. `veecut undo` restores the project as it was before the last change, and `veecut redo` brings it back.
+
+This file is long. For one change, search it for the op's name, or for the user's words in [Notes and the ops that fix them](#notes-and-the-ops-that-fix-them).
 
 ## Times, places and ids
 
@@ -293,7 +295,7 @@ Captions (`/captions/...`, one style for every caption page):
 | `/captions/max_words` | most words on screen at once (default 3) |
 | `/captions/max_chars` | most characters per line (default 20) |
 
-After changing `max_words` or `max_chars`, run `veecut captions --rebuild` so the pages are grouped again. `veecut captions --mode pills` changes the mode in one step. When the footage behind text or captions would make them hard to read, VeeCut draws a dark (or light) scrim behind them on its own; it never changes the colors the user picked.
+After changing `max_words` or `max_chars`, run `veecut captions --rebuild` so the pages are grouped again. `veecut captions --mode pills` changes the mode in one step. Captions and hook text are readable on any footage through their outline. Text whose `stroke` is under 0.08, or whose color is close to the dark outline, gets a dark or light box behind it only where the footage would make it hard to read. VeeCut never changes the colors the user picked.
 
 Look (`/look/...`): `preset` is `natural`, `warm`, `cool`, `black_white`, `teal_orange`, `vivid` or `matte`. The adjustments `brightness`, `contrast`, `saturation` and `temperature` run from -1 to 1, and `vignette` from 0 to 1. They add to what the preset does.
 
@@ -364,6 +366,8 @@ Look up ids with `veecut status --json` and times with `veecut transcript --json
 | "Put back the part you cut" | `add_clip` with the source time from `veecut transcript` (see the add_clip example) |
 | "Vertical version" | `veecut render --aspect 9:16` |
 | "Horizontal version" | `veecut render --aspect 16:9` |
+| "I want to finish it in Resolve / Final Cut" | `veecut handoff`. Tell the user which file to import and what stays in VeeCut (`left_out`). |
+| "Caption this edit" (made by hand, no transcript yet) | `veecut captions --rebuild`. It listens to the edit first, which can take minutes. |
 | "Undo that", "ibalik mo" | `veecut undo` |
 | "Wrong picture here" (documentary) | `veecut find "IDEA"`, look at the contact sheet, `veecut fetch N`, then patch the B-roll clip at that time: `{"op":"patch","item":"clip-12","patch":{"asset":"asset-15","src_in":0}}`. Keep the clip; delete it only when they want their face there. |
 | "Black and white on this picture" | `{"op":"patch","item":"clip-12","patch":{"grade":{"look":"mono"}}}`; `{"grade":null}` for no grade |

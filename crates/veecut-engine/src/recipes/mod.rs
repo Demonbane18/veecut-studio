@@ -928,11 +928,10 @@ pub(crate) fn text_sfx(job: &mut Job, dir: &Path, project: &mut Project) -> Resu
             .iter()
             .find(|a| matches!(a.role, AssetRole::Source | AssetRole::Voice) && a.has_audio)
             .and_then(|a| sfx::loudness(&project.asset_path(dir, a), None).ok());
-        let placed = sfx::place(job.ws, project, dir, &cues, voice)?;
-        job.report.summary.push(format!(
-            "Put a soft tick where text appears ({})",
-            count(placed, "time")
-        ));
+        sfx::place(job.ws, project, dir, &cues, voice)?;
+        job.report
+            .summary
+            .push("Put a soft tick where text appears".into());
         return Ok(());
     }
     let mut ids = Vec::new();

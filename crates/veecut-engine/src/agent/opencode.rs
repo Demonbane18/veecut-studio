@@ -397,7 +397,8 @@ mod tests {
 
     #[test]
     fn an_opencode_run_may_only_use_veecut_and_read_the_workspace() {
-        let env = env(Path::new("/work/space"));
+        let root = Path::new("/work/space");
+        let env = env(root);
         let get = |name: &str| {
             let (_, value) = env.iter().find(|(key, _)| *key == name).unwrap();
             value.as_str()
@@ -415,8 +416,9 @@ mod tests {
         for tool in ["edit", "write", "webfetch", "task", "execute", "shell"] {
             assert!(rules[tool].is_null(), "{tool} falls under the refusal");
         }
-        assert_eq!(config["skills"]["paths"][0], "/work/space/.agents/skills");
-        assert_eq!(get("XDG_CONFIG_HOME"), "/work/space/.veecut/agent-config");
+        let inside = |path| root.join(path).display().to_string();
+        assert_eq!(config["skills"]["paths"][0], inside(".agents/skills"));
+        assert_eq!(get("XDG_CONFIG_HOME"), inside(".veecut/agent-config"));
         // 1.x says that a free allowance is used up only in this log.
         assert_eq!(
             (get("OPENCODE_PRINT_LOGS"), get("OPENCODE_LOG_LEVEL")),

@@ -42,6 +42,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Long edits with hundreds of clips export and play.
 - Exports carry the correct colours, and HDR phone video looks right.
 - Exports to exFAT drives work.
+- VeeCut says when a recording has a second sound track, such as a separate microphone, because it uses the first.
 - Captions appear on every copy of a clip you repeat.
 
 ### Security

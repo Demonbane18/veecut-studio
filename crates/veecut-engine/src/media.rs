@@ -299,6 +299,9 @@ pub struct MediaInfo {
     pub has_audio: bool,
     pub audio_channels: u32,
     pub audio_rate: u32,
+    /// How many sound tracks could hold speech. VeeCut plays and hears the first.
+    #[serde(default)]
+    pub audio_tracks: u32,
 }
 
 #[derive(Deserialize)]
@@ -457,6 +460,13 @@ fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
         audio_rate: audio
             .and_then(|a| a.sample_rate.as_deref()?.parse().ok())
             .unwrap_or(0),
+        // An iPhone's spatial sound (APAC) is the first track again, for headphones.
+        audio_tracks: json
+            .streams
+            .iter()
+            .filter(|s| s.codec_type.as_deref() == Some("audio"))
+            .filter(|s| !matches!(s.codec_name.as_deref(), None | Some("unknown" | "apac")))
+            .count() as u32,
     })
 }
 

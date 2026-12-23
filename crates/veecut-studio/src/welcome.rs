@@ -2561,11 +2561,13 @@ mod tests {
             has_audio: false,
             audio_channels: 0,
             audio_rate: 0,
+            audio_tracks: 0,
         };
         let voiced = media::MediaInfo {
             has_audio: true,
             audio_channels: 1,
             audio_rate: 48_000,
+            audio_tracks: 1,
             ..silent.clone()
         };
         let refused = [
@@ -2603,6 +2605,7 @@ mod tests {
             has_audio: true,
             audio_channels: 1,
             audio_rate: 48_000,
+            audio_tracks: 1,
         };
         for kind in [
             VideoKind::TalkingHeadShort,

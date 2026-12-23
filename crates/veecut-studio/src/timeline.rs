@@ -54,8 +54,8 @@ pub(crate) struct Timeline {
     pub(crate) highlight_range: Option<(f64, f64)>,
     geometry: Option<Geometry>,
     landing: Option<Landing>,
-    /// Where a drag let its item go, which is where the edit it made should start from.
-    dropped: Option<(String, f64, f64)>,
+    /// Where a drag let its items go, which is where the edit it made should start from.
+    dropped: Vec<(String, f64, f64)>,
     /// What agents changed since the last edit made here, and where they took time out.
     marks: HashSet<String>,
     seams: Vec<Seam>,
@@ -84,7 +84,7 @@ impl Default for Timeline {
             highlight_range: None,
             geometry: None,
             landing: None,
-            dropped: None,
+            dropped: Vec::new(),
             marks: HashSet::new(),
             seams: Vec::new(),
             pictures: HashMap::new(),
@@ -342,10 +342,10 @@ impl Timeline {
             None => (item.start, item.duration),
         });
         self.landing = diff.landing.take();
-        if let Some(landing) = &mut self.landing
-            && let Some((id, start, duration)) = self.dropped.take()
-        {
-            landing.begin_at(id, start, duration);
+        if let Some(landing) = &mut self.landing {
+            for (id, start, duration) in self.dropped.drain(..) {
+                landing.begin_at(id, start, duration);
+            }
         }
         if by_agent {
             self.marks.retain(|id| new.find(id).is_some());
@@ -459,7 +459,7 @@ impl Timeline {
         self.clicked_note = None;
         self.ask_selection = false;
         self.trim = None;
-        self.dropped = None;
+        self.dropped.clear();
         let panel = ui.max_rect();
         ui.horizontal_wrapped(|ui| {
             ui.strong("Timeline");
@@ -596,6 +596,9 @@ impl Timeline {
                 let mut hovered_item = None;
                 let mut hovered_track = None;
                 let mut over_group = false;
+                // What a dragged item takes along: the rest of the selection, except main clips,
+                // which sit back to back.
+                let mut group = Vec::new();
                 let dragging = self.scrubbing || self.gesture.is_some() || payload.is_some();
 
                 let mut top = canvas.top() + RULER;
@@ -697,6 +700,12 @@ impl Timeline {
                         let hovered = pointer.filter(|p| inside && rect.contains(*p));
                         if hovered.is_some() {
                             hovered_item = Some((track, item, rect, row_offset));
+                        }
+                        if self.gesture.is_some()
+                            && track.kind != TrackKind::Main
+                            && selection.contains(&item.id)
+                        {
+                            group.push((item, rect));
                         }
                         // Clicks go by where the item is, not by where it is drawn on the way.
                         let drawn = settle.as_ref().map_or(rect, |(landing, t)| {
@@ -839,17 +848,36 @@ impl Timeline {
                             let delta = x_to_time(pos.x, origin, pps) - gesture.press_time;
                             let reorder =
                                 gesture.mode == EditMode::Move && track.kind == TrackKind::Main;
+                            let together = gesture.mode == EditMode::Move
+                                && group.len() > 1
+                                && group.iter().any(|(other, _)| other.id == item.id);
                             // A main clip lands on a cut wherever it is let go.
                             let snap = self.snapping && !shift && !reorder;
-                            let (start, end, target) = edit_bounds(
+                            let still = |other: &Item| !(together && selection.contains(&other.id));
+                            let (mut start, mut end, mut target) = edit_bounds(
                                 project,
                                 item,
                                 gesture.mode,
                                 delta,
                                 *playhead,
                                 pps,
-                                snap,
+                                snap.then_some(&still),
                             );
+                            if together {
+                                // Letting go keeps the group selected.
+                                gesture.alone = false;
+                                let first = group
+                                    .iter()
+                                    .map(|(other, _)| other.start)
+                                    .fold(item.start, f64::min);
+                                // The first one stops at the start of the edit, and all with it.
+                                if start < item.start - first {
+                                    start = item.start - first;
+                                    end = start + item.duration;
+                                    target = None;
+                                }
+                            }
+                            let shift = start - item.start;
                             gesture.snapped = target.map(|at| match gesture.snapped {
                                 Some(held) if held.0 == at => held,
                                 _ => (at, Instant::now()),
@@ -871,13 +899,21 @@ impl Timeline {
                                 + gesture.row_offset;
                             let height = row_height(track);
                             let ghost = item_rect(start, end, top, height, origin, pps);
-                            painter.rect(
-                                ghost,
-                                4.0,
-                                ACCENT.gamma_multiply(0.25),
-                                Stroke::new(2.0, ACCENT),
-                                StrokeKind::Inside,
-                            );
+                            let others = group
+                                .iter()
+                                .filter(|(other, _)| together && other.id != item.id)
+                                .map(|(_, rect)| {
+                                    rect.translate(Vec2::new(shift as f32 * pps, 0.0))
+                                });
+                            for ghost in others.chain([ghost]) {
+                                painter.rect(
+                                    ghost,
+                                    4.0,
+                                    ACCENT.gamma_multiply(0.25),
+                                    Stroke::new(2.0, ACCENT),
+                                    StrokeKind::Inside,
+                                );
+                            }
                             let mut index = None;
                             if reorder {
                                 let midpoint = x_to_time(pos.x, origin, pps);
@@ -912,6 +948,9 @@ impl Timeline {
                             }
                             let label = match index {
                                 Some(at) => format!("Clip {} of {}", at + 1, track.items.len()),
+                                None if together => {
+                                    format!("{} items ({shift:+.2} s)", group.len())
+                                }
                                 None if gesture.mode == EditMode::Move => {
                                     format!("Starts at {}", fine_clock(start))
                                 }
@@ -940,9 +979,26 @@ impl Timeline {
                                 _ => None,
                             };
                             if released {
-                                self.dropped = Some((item.id.clone(), start, end - start));
+                                self.dropped = vec![(item.id.clone(), start, end - start)];
                                 ops.extend(self.trim.take());
                                 match gesture.mode {
+                                    EditMode::Move if together => {
+                                        if shift.abs() > 1e-6 {
+                                            self.dropped.clear();
+                                            for (other, _) in &group {
+                                                let start = other.start + shift;
+                                                let drop =
+                                                    (other.id.clone(), start, other.duration);
+                                                self.dropped.push(drop);
+                                                ops.push(Op::Move {
+                                                    item: other.id.clone(),
+                                                    start: Some(start),
+                                                    track: None,
+                                                    index: None,
+                                                });
+                                            }
+                                        }
+                                    }
                                     EditMode::Move if index.is_some_and(|at| at != ii) => {
                                         ops.push(Op::Move {
                                             item: item.id.clone(),
@@ -1350,21 +1406,18 @@ fn edit_bounds(
     delta: f64,
     playhead: f64,
     pps: f32,
-    snapping: bool,
+    snap_to: Option<&dyn Fn(&Item) -> bool>,
 ) -> (f64, f64, Option<f64>) {
     let snap = |time| {
-        snapping
-            .then(|| {
-                let targets = project
-                    .tracks
-                    .iter()
-                    .flat_map(|t| &t.items)
-                    .filter(|i| i.id != item.id)
-                    .flat_map(|i| [i.start, i.end()])
-                    .chain([0.0, playhead]);
-                snap_time(time, targets, pps)
-            })
-            .flatten()
+        let still = snap_to?;
+        let targets = project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter(|i| i.id != item.id && still(i))
+            .flat_map(|i| [i.start, i.end()])
+            .chain([0.0, playhead]);
+        snap_time(time, targets, pps)
     };
     // Clamping can move an edge off what it snapped to.
     let edge = |raw: f64, min: f64, max: f64| {
@@ -3263,6 +3316,40 @@ mod tests {
     }
 
     #[test]
+    fn a_dragged_selection_moves_together_and_leaves_main_clips_in_place() {
+        let mut rig = Rig::new(cut_project());
+        let group: HashSet<_> = ["clip-2", "title", "cap-1", "cap-2"]
+            .map(String::from)
+            .into();
+        rig.selection = group.clone();
+        let starts = |rig: &Rig| {
+            ["clip-2", "title", "cap-1", "cap-2"]
+                .map(|id| (rig.project.item(id).unwrap().start * 100.0).round() / 100.0)
+        };
+        assert_eq!(starts(&rig), [4.0, 1.0, 0.5, 2.0]);
+        rig.timeline.snapping = false;
+        let pps = rig.timeline.geometry.unwrap().pps;
+        let pos = rig.drag("title", 3.0, pps);
+        let ops = rig.frame(vec![button(pos, false)]);
+        assert_eq!((ops.len(), &rig.selection), (3, &group));
+        rig.edit(&ops, false);
+        assert_eq!(starts(&rig), [4.0, 2.0, 1.5, 3.0]);
+        // Each lands from where it was let go, so nothing jumps back first.
+        assert!((rig.placed("cap-1").0 - 1.5).abs() < 0.01);
+        // The earliest one stops at the start of the edit and keeps its distance to the others.
+        let pos = rig.drag("title", 3.0, -9.0 * pps);
+        let ops = rig.frame(vec![button(pos, false)]);
+        rig.edit(&ops, false);
+        assert_eq!(starts(&rig), [4.0, 0.5, 0.0, 1.5]);
+        // With snapping on, the group does not stick to its own edges: this puts the end of the
+        // first caption near the old start of the second.
+        rig.timeline.snapping = true;
+        rig.playhead = 7.0;
+        rig.drag("cap-1", 0.7, 0.1 * pps + 6.0);
+        assert!(rig.timeline.gesture.as_ref().unwrap().snapped.is_none());
+    }
+
+    #[test]
     fn escape_ends_a_drag_without_an_edit() {
         let mut rig = Rig::new(cut_project());
         rig.timeline.snapping = false;
@@ -3301,7 +3388,8 @@ mod tests {
         let captions = project.find("cap-1").unwrap().0;
         project.tracks[captions].items.clear();
         let title = project.item("title").unwrap();
-        let bounds = |mode, delta| edit_bounds(&project, title, mode, delta, 5.5, 50.0, true);
+        let any = |_: &Item| true;
+        let bounds = |mode, delta| edit_bounds(&project, title, mode, delta, 5.5, 50.0, Some(&any));
         // Ten points are 0.2 s here. The end of the title reaches 8 s, the end of the edit.
         assert_eq!(bounds(EditMode::Move, 0.9), (2.0, 8.0, Some(8.0)));
         assert_eq!(bounds(EditMode::Move, -0.9), (0.0, 6.0, Some(0.0)));
@@ -3310,7 +3398,8 @@ mod tests {
         assert!((start - 2.35).abs() < 1e-9 && target.is_none());
         // Stopping at the first frame of the recording is a limit, not a snap.
         let clip = project.item("clip-1").unwrap();
-        let (start, _, target) = edit_bounds(&project, clip, EditMode::Left, -1.0, 0.0, 50.0, true);
+        let (start, _, target) =
+            edit_bounds(&project, clip, EditMode::Left, -1.0, 0.0, 50.0, Some(&any));
         assert_eq!((start, target), (0.0, None));
         // The line appears with the snap, and stays put while the edge does.
         let mut rig = Rig::new(project);

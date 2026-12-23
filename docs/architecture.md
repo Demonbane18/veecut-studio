@@ -1555,7 +1555,8 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   item selected, its controls come first and the auto-edit receipt follows folded; with nothing
   selected the receipt is open above the project settings. With several items selected it shows
   only their number and Delete, Duplicate and Ask agent. Pressing one of them keeps the group;
-  letting go leaves that one selected.
+  letting go leaves that one selected. Dragging one moves all of them by the same time in one undo
+  step, except main clips, which sit back to back, and the earliest stops at the start of the edit.
 - **Pictures on the timeline.** `strips.rs` reads each video and still once with
   `veecut_engine::strip` on a worker of its own: at most 240 pictures, 72 px tall, at least half a
   second apart, in one texture. A video over 4 gigapixels (about a minute of 1080p) is read at its

@@ -50,6 +50,8 @@ pub(crate) fn wake() {
 /// `config.toml`. Then it reads `VEECUT_STUDIO_HIGGSFIELD=connection|quote|finished`: real
 /// readiness, a prompt-only price check, or resuming an existing job (use a fake CLI for fixtures).
 /// It never creates a job or signs in. `VEECUT_STUDIO_QUERY` fills its prompt.
+/// `VEECUT_STUDIO_PICTURE=drag` holds that item halfway through a drag on the picture; `point` turns
+/// Point on.
 /// `VEECUT_STUDIO_AT` seeks to a nonnegative time in seconds before the first capture.
 /// With `speech`, `VEECUT_STUDIO_QUERY` searches kept speech and `VEECUT_STUDIO_AT` selects the match at that time.
 /// Use `VEECUT_STUDIO_SIZE=960x640` to set the window size in logical points (minimum 960×640).

@@ -4,16 +4,16 @@ use super::*;
 use crate::notes::State as NoteState;
 
 impl Studio {
-    pub(super) fn preview_note(&mut self, ui: &egui::Ui, picture: egui::Rect) {
+    /// Point is on: a drag circles a spot on the paused picture, and letting go starts the note
+    /// about it and turns Point off.
+    pub(super) fn circle(&mut self, ui: &egui::Ui, response: &egui::Response, picture: egui::Rect) {
         if !self.preview_current() || !picture.is_positive() {
             self.note_draft.drag = None;
             return;
         }
-        let response = ui.interact(
-            picture,
-            ui.id().with("mark_preview"),
-            egui::Sense::click_and_drag(),
-        );
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
         let (pointer, press, release) = ui.input(|input| {
             (
                 input.pointer.interact_pos(),
@@ -35,7 +35,14 @@ impl Studio {
             }
             if release {
                 self.note_draft.drag = None;
+                self.picture.point = false;
             }
+        }
+    }
+
+    /// The circle of the note being written or looked at, on the frame it belongs to.
+    pub(super) fn draw_circle(&self, ui: &egui::Ui, picture: egui::Rect) {
+        if !self.preview_current() || self.note_draft.drag.is_some() {
             return;
         }
         let Some(doc) = &self.document else { return };

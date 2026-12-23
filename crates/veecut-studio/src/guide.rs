@@ -213,7 +213,7 @@ fn next_ui(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
             let act = if facts.has_agent {
                 ui.label(
                     "Type what you want in plain words, for example: Make the captions bigger. \
-                     To point at something, pause and drag a circle on the picture first. You \
+                     To show where, press Point under the picture and circle the spot first. You \
                      can undo any change the agent makes.",
                 );
                 ui.button(format!("Try: {TRY_PROMPT}"))

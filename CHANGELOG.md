@@ -12,6 +12,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Versions: go back to an earlier save of your project.
 - Hand an edit to DaVinci Resolve or Final Cut Pro as FCPXML, with the captions as an SRT file. Titles and zooms that VeeCut draws stay behind, and it tells you which.
 - Try one part of a style before you apply it, compare that part across styles, and save your own mix.
+- Click anything on the paused picture to select it, drag a title or a picture-in-picture where you want it, and double-click a title to change its words.
 - Reframe a shot by clicking the subject, and set the length of transitions in frames.
 - Export a short section as a test, preview other shapes before you export, and find earlier exports.
 - Compare your edit before and after an agent changed it.
@@ -23,6 +24,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - No agent is chosen for you. Agents you had already set up stay connected.
 - Skills no longer update by themselves unless your settings turn that on. VeeCut tells you when a newer version is there.
 - Agents cannot spend Higgsfield credits until you allow it. Through VeeCut they also cannot install skills or write files outside the workspace.
+- Clicking the picture pauses the video or selects, and no longer starts a note to the agent. Press Point under the picture to circle a spot for the agent.
 - The picture follows while you scrub and trim. Zoom follows the pinch, the wheel and the playhead.
 - Preview sound starts sooner on long edits, and exports take less time.
 

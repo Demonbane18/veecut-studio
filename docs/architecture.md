@@ -410,6 +410,23 @@ Local transcription runs on the CPU when `cpu_only` is set, when `VEECUT_LOCAL_C
 `CODEX_SANDBOX` is set: Codex's macOS seatbelt denies the Metal device, and whisper.cpp would
 otherwise crash the process while loading the model.
 
+The model runs in a child process (`transcribe/isolated.rs`): VeeCut starts itself again with
+`__speech-model`, which `serve_speech_model`, the first call in every `main`, answers. whisper.cpp
+calls `abort` when one of its own checks fails, and that would close an open editor. The check known
+to fail is in its word timing, for a window that moves on by less than 0.16 s; upstream fixed it in
+[#4096](https://github.com/ggml-org/whisper.cpp/pull/4096), after the version whisper-rs 0.16 ships.
+A child that dies is started again without that step, then on the CPU. A program that never calls
+`serve_speech_model`, such as a test, runs the model itself.
+
+Settings that differ from whisper.cpp's own, measured on six recordings of 2 to 9 minutes, five in
+Taglish:
+
+- No text carries over from one half minute to the next. With it, one recording became the same
+  phrase 58 times over its last minute, another lost 60% of its words, and it took about 30% longer.
+- The language comes from up to five places along the recording, not from its first half minute. A
+  trace of Tagalog in English means Taglish: told English, the model translates the Tagalog parts,
+  and told Tagalog it writes both as spoken.
+
 ### `analyze`
 
 ```rust
@@ -417,6 +434,8 @@ pub struct CutSettings { pub min_silence: f64, pub pad: f64, pub remove_fillers:
 pub enum CutReason { Silence, Filler, Retake }
 pub struct Removal { pub start: f64, pub end: f64, pub reason: CutReason, pub text: String }
 pub struct CutPlan { pub keep: Vec<(f64, f64)>, pub removed: Vec<Removal> } // source seconds
+/// A line of five or more words said again straight after it, with at most fillers in between, is an earlier take and
+/// is cut. It needs a pause between the takes and a human pace, which a speech model stuck on one phrase does not have.
 pub fn plan_cuts(transcript: &Transcript, pcm: &[f32], sample_rate: u32, settings: &CutSettings) -> CutPlan;
 pub fn silences(pcm: &[f32], sample_rate: u32, threshold_db: f32, min_len: f64) -> Vec<(f64, f64)>;
 pub struct Beats { pub tempo: f64, pub beats: Vec<f64>, pub downbeats: Vec<f64>, pub onsets: Vec<f64> }
@@ -1563,6 +1582,8 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   keyframes only, so a picture can be a few seconds early. Clips under 24 px wide and files not
   read yet keep a plain fill. The name and the sound sit on dark bands over the pictures, and only
   the pictures in view are drawn.
+- **Spoken language.** A choice under More options on the welcome screen and beside Add captions. It is
+  `language` in `my-style.toml`, so every later edit in the workspace uses it.
 - **Add captions.** The Captions tab of an edit without captions. A worker runs `recipes::listen`
   on a copy of the project while editing goes on; the pages are then built for the edit as it is
   and applied in one undo step, turning captions on if they were off.

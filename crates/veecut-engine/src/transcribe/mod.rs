@@ -1,6 +1,8 @@
 //! Word-level transcription: Groq's free Whisper API or local whisper.cpp.
 
 mod groq;
+#[cfg(feature = "whisper")]
+mod isolated;
 mod local;
 
 use std::path::{Path, PathBuf};
@@ -11,6 +13,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::media;
 use crate::transcript::Transcript;
+
+#[cfg(feature = "whisper")]
+pub use isolated::serve_speech_model;
+/// Without whisper.cpp there is no speech model to run.
+#[cfg(not(feature = "whisper"))]
+pub fn serve_speech_model() {}
 
 /// Who turns speech into words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

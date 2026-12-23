@@ -231,6 +231,8 @@ pub(crate) struct Studio {
     listening: Option<listening::Listening>,
     /// Why Add captions did not work the last time, for the open project.
     listening_error: Option<String>,
+    /// The spoken language in the style file at this path, once shown.
+    language: Option<(PathBuf, String)>,
     sounds: sounds::Sounds,
     /// The last auto-edit failure, shown under its button until the next try.
     auto_error: Option<String>,
@@ -372,6 +374,7 @@ impl Studio {
             auto: None,
             listening: None,
             listening_error: None,
+            language: None,
             sounds: sounds::Sounds::default(),
             auto_error: None,
             name_auto: true,

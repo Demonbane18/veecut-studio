@@ -3,7 +3,51 @@
 //! the words are in.
 
 use super::*;
-use veecut_engine::{captions, recipes, transcript::Transcript};
+use veecut_engine::{captions, recipes, style::Style, transcript::Transcript};
+
+/// Languages to choose from, by code. The speech model knows about 75 more; `my-style.toml` takes
+/// any of their codes.
+const LANGUAGES: [(&str, &str); 25] = [
+    ("auto", "Detect it"),
+    ("en", "English"),
+    ("tl", "Tagalog or Taglish"),
+    ("ar", "Arabic"),
+    ("bn", "Bengali"),
+    ("zh", "Chinese"),
+    ("nl", "Dutch"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("hi", "Hindi"),
+    ("id", "Indonesian"),
+    ("it", "Italian"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("ms", "Malay"),
+    ("fa", "Persian"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("ru", "Russian"),
+    ("es", "Spanish"),
+    ("th", "Thai"),
+    ("tr", "Turkish"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("vi", "Vietnamese"),
+];
+
+fn language_name(code: &str) -> &str {
+    let code = if code.is_empty() { "auto" } else { code };
+    LANGUAGES
+        .iter()
+        .find(|(known, _)| *known == code)
+        .map_or(code, |(_, name)| name)
+}
+
+fn save_language(style: &Path, code: &str) -> Result<()> {
+    let mut saved = Style::load(style)?;
+    saved.language = code.into();
+    saved.save(style)
+}
 
 pub(super) struct Listening {
     /// The project file it listens for.
@@ -16,6 +60,40 @@ impl Studio {
         self.document
             .as_ref()
             .is_some_and(|doc| !captions::current(&doc.project).is_empty())
+    }
+
+    /// The language VeeCut listens for. It is part of the workspace's style, so every later edit
+    /// there uses it.
+    pub(super) fn language_ui(&mut self, ui: &mut egui::Ui) {
+        let style = self.workspace.style_path();
+        let mut language = match self.language.take() {
+            Some((of, language)) if of == style => language,
+            _ => Style::load(&style).map_or_else(|_| "auto".into(), |style| style.language),
+        };
+        let before = language.clone();
+        ui.horizontal(|ui| {
+            let label = ui.label("Spoken language");
+            egui::ComboBox::from_id_salt("spoken_language")
+                .selected_text(language_name(&language))
+                .show_ui(ui, |ui| {
+                    for (code, name) in LANGUAGES {
+                        ui.selectable_value(&mut language, code.into(), name);
+                    }
+                })
+                .response
+                .labelled_by(label.id)
+                .on_hover_text("VeeCut remembers it for this workspace.");
+        });
+        if language != before
+            && let Err(error) = save_language(&style, &language)
+        {
+            self.post_status(
+                StatusKind::Warning,
+                format!("Could not save the language: {error:#}"),
+            );
+            language = before;
+        }
+        self.language = Some((style, language));
     }
 
     /// What the Captions tab shows for an edit without captions.
@@ -65,6 +143,7 @@ impl Studio {
         {
             ui.weak(download);
         }
+        self.language_ui(ui);
         if let Some(error) = &self.listening_error {
             ui.colored_label(theme::BAD, error);
         }
@@ -146,6 +225,30 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_spoken_language_is_saved_in_the_style_and_nothing_else_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my-style.toml");
+        let mut style = Style::default();
+        assert_eq!(language_name(&style.language), "Detect it");
+        style.pace = veecut_engine::style::Pace::Tight;
+        style.save(&path).unwrap();
+        save_language(&path, "tl").unwrap();
+        let saved = Style::load(&path).unwrap();
+        assert_eq!(language_name(&saved.language), "Tagalog or Taglish");
+        style.language = "tl".into();
+        assert_eq!(saved, style);
+        // A code from my-style.toml that is not in the list still shows.
+        assert_eq!(
+            (language_name("sw"), language_name("")),
+            ("sw", "Detect it")
+        );
+        // A style file VeeCut cannot read is left alone.
+        std::fs::write(&path, "captions = 3").unwrap();
+        assert!(save_language(&path, "en").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "captions = 3");
+    }
 
     /// The built-in sample recording on the main track, cut by hand. It brings its own words, so
     /// nothing is downloaded or transcribed.

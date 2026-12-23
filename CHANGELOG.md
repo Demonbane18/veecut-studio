@@ -8,6 +8,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - Connect only the agents you want: Claude Code, Codex, Antigravity, OpenCode 1 and 2, Hermes, Gemini, oh-my-pi or any other agent that speaks ACP. You can also use VeeCut from an agent in any folder.
 - Captions for an edit you made by hand, and a search that finds spoken words so you can play or cut that line.
+- Choose the spoken language in Studio. Detection now listens along the whole recording and recognises Taglish, which used to come back translated into English.
 - Music and built-in sounds from the Audio tab.
 - Small pictures of your footage on the timeline, and the whole phrase on each caption block.
 - Select several items at once to move, duplicate or delete them, or to ask an agent about them.
@@ -33,6 +34,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - Split, trim to the playhead and Delete no longer fail, or cut the titles and music over a clip.
 - Quitting saves your last edit, and VeeCut asks before it stops an export.
+- Speech to text no longer gets stuck repeating one phrase, and a crash in the speech model no longer closes the editor.
+- A line you say again straight away is cut, also when there is other speech around it.
 - Long edits with hundreds of clips export and play.
 - Exports carry the correct colours, and HDR phone video looks right.
 - Exports to exFAT drives work.

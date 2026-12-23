@@ -1394,6 +1394,9 @@ impl Studio {
                 self.new_style_kinds = self.style_kinds();
             }
         });
+        if cuts_on_speech(self.new_kind) || self.new_kind == VideoKind::MusicVideo {
+            self.language_ui(ui);
+        }
         // A style never changes the kind by itself; it offers the kind it was made for.
         if let Some(kind) = style_offer(self.new_kind, &self.new_style_kinds) {
             ui.horizontal_wrapped(|ui| {

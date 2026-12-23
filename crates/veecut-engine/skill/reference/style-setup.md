@@ -23,7 +23,7 @@ Round 3, the finish:
 7. Graphics: A) minimal, B) some motion cards (default), C) heavy motion graphics.
 8. Color look: A) natural (default), B) warm, C) cool, D) black and white, E) teal and orange. The style also knows `vivid` and `matte` if they ask for something else.
 9. Sound: A) voice only, B) light sound effects (default), C) sound effects plus a quiet music bed.
-10. Language they speak in their videos: English, Tagalog, Taglish or another one. Taglish or unsure means `auto`.
+10. Language they speak in their videos: English, Tagalog, Taglish or another one. Taglish means `tl`; unsure means `auto`.
 
 ## Saving the answers
 

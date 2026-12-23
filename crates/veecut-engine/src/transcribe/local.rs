@@ -6,7 +6,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
+#[cfg(feature = "whisper")]
+use super::isolated::{self, Heard, Job};
 use crate::config;
+#[cfg(feature = "whisper")]
+use crate::generate::Stop;
 use crate::transcript::Transcript;
 
 /// A ggml model VeeCut knows how to fetch.
@@ -119,14 +123,21 @@ pub(super) fn transcribe(
         }
         download(m, &path, progress)?;
     }
-    let pcm = crate::media::pcm_mono(media, whisper::SAMPLE_RATE, None)?;
-    let (words, detected) = whisper::run(&path, m.name, &pcm, language, cpu_only, progress)?;
+    let job = Job {
+        media: media.into(),
+        model: path,
+        model_name: m.name.into(),
+        language: language.map(str::to_string),
+        cpu_only,
+        align: true,
+    };
+    let heard = isolated::listen(job, &Stop::default(), progress)?;
     Ok(Transcript {
         asset: String::new(),
         provider: format!("local:{}", m.name),
-        language: language.map(str::to_string).or(detected),
-        duration: pcm.len() as f64 / whisper::SAMPLE_RATE as f64,
-        words,
+        language: language.map(str::to_string).or(heard.language),
+        duration: heard.duration,
+        words: heard.words,
     })
 }
 
@@ -245,22 +256,36 @@ fn download(m: &Model, path: &Path, progress: &mut dyn FnMut(&str)) -> Result<()
     Ok(())
 }
 
+/// Runs the speech model over one recording, in this process.
+#[cfg(feature = "whisper")]
+pub(super) fn hear(job: &Job, progress: &mut dyn FnMut(&str)) -> Result<Heard> {
+    let pcm = crate::media::pcm_mono(&job.media, whisper::SAMPLE_RATE, None)?;
+    let (words, language) = whisper::run(job, &pcm, progress)?;
+    Ok(Heard {
+        words,
+        language,
+        duration: pcm.len() as f64 / f64::from(whisper::SAMPLE_RATE),
+    })
+}
+
 #[cfg(feature = "whisper")]
 mod whisper {
-    use std::path::Path;
     use std::sync::mpsc;
     use std::time::Duration;
 
     use anyhow::{Result, anyhow};
     use whisper_rs::{
         DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext,
-        WhisperContextParameters,
+        WhisperContextParameters, WhisperState, get_lang_id, get_lang_str,
     };
 
+    use super::Job;
     use crate::analyze;
     use crate::transcript::TranscriptWord;
 
     pub(super) const SAMPLE_RATE: u32 = 16_000;
+    /// How far into a word its DTW time usually lies.
+    const LAG: f64 = 0.1;
 
     /// A word as whisper.cpp hands it over: UTF-8 bytes and the DTW time of its first token.
     struct Piece {
@@ -272,16 +297,14 @@ mod whisper {
 
     /// Runs whisper.cpp over 16 kHz mono audio. Returns words and the detected language.
     pub(super) fn run(
-        model: &Path,
-        name: &str,
+        job: &Job,
         pcm: &[f32],
-        language: Option<&str>,
-        cpu_only: bool,
         progress: &mut dyn FnMut(&str),
     ) -> Result<(Vec<TranscriptWord>, Option<String>)> {
         if pcm.is_empty() {
             return Ok((Vec::new(), None));
         }
+        let (model, name) = (&job.model, job.model_name.as_str());
         whisper_rs::install_logging_hooks();
         progress(&format!("Loading the {name} whisper model"));
         let preset = match name {
@@ -291,13 +314,15 @@ mod whisper {
             _ => DtwModelPreset::LargeV3Turbo,
         };
         let mut params = WhisperContextParameters::default();
-        params.use_gpu(!cpu_only);
-        params.dtw_parameters(DtwParameters {
-            mode: DtwMode::ModelPreset {
-                model_preset: preset,
-            },
-            ..Default::default()
-        });
+        params.use_gpu(!job.cpu_only);
+        if job.align {
+            params.dtw_parameters(DtwParameters {
+                mode: DtwMode::ModelPreset {
+                    model_preset: preset,
+                },
+                ..Default::default()
+            });
+        }
         let ctx = WhisperContext::new_with_params(model, params).map_err(|e| {
             anyhow!(
                 "could not load {} ({e}); delete it to download it again",
@@ -308,20 +333,30 @@ mod whisper {
             .create_state()
             .map_err(|e| anyhow!("whisper.cpp could not start: {e}"))?;
 
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+        let language = match &job.language {
+            Some(language) => language.clone(),
+            None => {
+                progress("Finding the spoken language");
+                spoken_language(&mut state, pcm, threads)?.into()
+            }
+        };
+
         let mut full = FullParams::new(SamplingStrategy::BeamSearch {
             beam_size: 5,
             patience: -1.0,
         });
-        full.set_language(Some(language.unwrap_or("auto")));
+        full.set_language(Some(&language));
+        // Each half minute is heard on its own. Given its earlier text, the model can get stuck
+        // repeating one phrase until the end of the recording.
+        full.set_n_max_text_ctx(0);
         full.set_token_timestamps(true);
         full.set_print_progress(false);
         full.set_print_realtime(false);
         full.set_print_special(false);
         full.set_print_timestamps(false);
         full.set_suppress_nst(true);
-        full.set_n_threads(
-            std::thread::available_parallelism().map_or(4, |n| n.get().min(8)) as i32,
-        );
+        full.set_n_threads(threads as i32);
         let (tx, rx) = mpsc::channel::<i32>();
         full.set_progress_callback_safe(move |p: i32| {
             let _ = tx.send(p);
@@ -360,7 +395,11 @@ mod whisper {
                     continue;
                 };
                 let data = token.token_data();
-                let at = if data.t_dtw >= 0 { data.t_dtw } else { data.t0 } as f64 / 100.0;
+                let at = if data.t_dtw >= 0 {
+                    data.t_dtw as f64 / 100.0
+                } else {
+                    data.t0 as f64 / 100.0 + LAG
+                };
                 match pieces.last_mut() {
                     Some(p) if !first && !bytes.starts_with(b" ") => {
                         p.bytes.extend_from_slice(bytes);
@@ -377,9 +416,55 @@ mod whisper {
                 first = false;
             }
         }
-        let detected =
-            whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_string);
-        Ok((settle(pieces, pcm), detected))
+        Ok((settle(pieces, pcm), Some(language)))
+    }
+
+    /// The language to listen for. Left to itself whisper.cpp goes by the first half minute alone;
+    /// this asks in up to five places along the recording.
+    fn spoken_language(
+        state: &mut WhisperState,
+        pcm: &[f32],
+        threads: usize,
+    ) -> Result<&'static str> {
+        const WINDOW: usize = 30 * SAMPLE_RATE as usize;
+        let places = pcm.len().div_ceil(WINDOW).clamp(1, 5);
+        let last = pcm.len().saturating_sub(WINDOW);
+        let mut sums = Vec::new();
+        for place in 0..places {
+            let from = last * place / (places - 1).max(1);
+            let part = &pcm[from..(from + WINDOW).min(pcm.len())];
+            let (_, likely) = state
+                .pcm_to_mel(part, threads)
+                .and_then(|()| state.lang_detect(0, threads))
+                .map_err(|e| anyhow!("whisper.cpp could not tell the language: {e}"))?;
+            sums.resize(likely.len(), 0.0);
+            for (sum, p) in sums.iter_mut().zip(likely) {
+                *sum += p / places as f32;
+            }
+        }
+        Ok(most_likely(&sums))
+    }
+
+    /// The language with the highest mean probability; `mean` is indexed by whisper.cpp's ids.
+    ///
+    /// Taglish usually counts as English, and then the model translates its Tagalog. Told Tagalog
+    /// it writes both languages as spoken. So a trace of Tagalog decides: it was 0.05 or more on
+    /// Taglish videos and 0.00 on an American interview, which came out 97% the same either way.
+    fn most_likely(mean: &[f32]) -> &'static str {
+        const TRACE: f32 = 0.03;
+        let of = |code| {
+            let id = get_lang_id(code).and_then(|id| usize::try_from(id).ok());
+            id.and_then(|id| mean.get(id)).copied().unwrap_or(0.0)
+        };
+        let top = (0..mean.len())
+            .max_by(|&a, &b| mean[a].total_cmp(&mean[b]))
+            .and_then(|id| get_lang_str(id as i32))
+            .unwrap_or("en");
+        if top == "en" && of("tl") >= TRACE {
+            "tl"
+        } else {
+            top
+        }
     }
 
     /// Gives each word times that match the audio. whisper.cpp's DTW time marks a point inside a
@@ -390,7 +475,6 @@ mod whisper {
     /// last word's DTW time often lands near its end). A DTW time in a pause belongs to the sound
     /// just before it (DTW runs late); a word far from any sound is a hallucination and goes.
     fn settle(pieces: Vec<Piece>, pcm: &[f32]) -> Vec<TranscriptWord> {
-        const LAG: f64 = 0.1;
         const REACH: f64 = 0.5;
         // Shortest a word can be, per letter, between these bounds.
         const PER_LETTER: f64 = 0.05;
@@ -477,6 +561,23 @@ mod whisper {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_trace_of_tagalog_in_english_means_taglish() {
+            let mean = |likely: &[(&str, f32)]| {
+                let mut mean = vec![0.0; 100];
+                for &(code, p) in likely {
+                    mean[get_lang_id(code).unwrap() as usize] = p;
+                }
+                most_likely(&mean)
+            };
+            assert_eq!(mean(&[("en", 0.93), ("tl", 0.05)]), "tl");
+            assert_eq!(mean(&[("en", 0.99), ("tl", 0.004)]), "en");
+            assert_eq!(mean(&[("tl", 0.6), ("en", 0.4)]), "tl");
+            // Only English hides Tagalog.
+            assert_eq!(mean(&[("es", 0.8), ("tl", 0.1)]), "es");
+            assert_eq!(most_likely(&[]), "en");
+        }
 
         #[test]
         fn words_snap_to_the_sound_they_belong_to() {

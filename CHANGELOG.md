@@ -10,7 +10,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Captions for an edit you made by hand, and a search that finds spoken words so you can play or cut that line.
 - Music and built-in sounds from the Audio tab.
 - Small pictures of your footage on the timeline, and the whole phrase on each caption block.
-- Select several clips at once to move, copy or delete them, or to ask an agent about them.
+- Select several clips at once to duplicate or delete them, or to ask an agent about them.
 - Versions: go back to an earlier save of your project.
 - Hand an edit to DaVinci Resolve or Final Cut Pro as FCPXML, with the captions as an SRT file. Titles and zooms that VeeCut draws stay behind, and it tells you which.
 - Try one part of a style before you apply it, compare that part across styles, and save your own mix.

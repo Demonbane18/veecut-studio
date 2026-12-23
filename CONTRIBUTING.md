@@ -54,7 +54,7 @@ cargo fmt --all
 
 On every pull request, CI checks the formatting, runs the tests of the whole workspace on macOS, Ubuntu and Windows, and runs clippy. It also checks that the code still compiles with Rust 1.95 and that every dependency has a licence.
 
-Changes reach `main` only through a pull request. Yours can merge once the `CI gate` check passes and every review conversation is resolved.
+Changes reach `main` only through a pull request. Yours can merge once the `CI gate` check passes and every review conversation is resolved. When GitHub has no Mac free, it drops the Mac tests and the gate fails. CI then tries again by itself, up to three times.
 
 ## House rules
 

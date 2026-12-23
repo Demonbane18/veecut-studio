@@ -1859,8 +1859,6 @@ mod tests {
     #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample, and sound"]
     fn an_outside_edit_lands_marked_and_playback_goes_on() {
         let mut rig = Rig::open();
-        // SAFETY: a silent run; nothing reads the environment at the same time.
-        unsafe { std::env::set_var("VEECUT_STUDIO_FLOW", "1") };
         let original = rig.project().clone();
         let path = rig.studio.document.as_ref().unwrap().path.clone();
         rig.studio.seek(6.0);
@@ -1902,8 +1900,6 @@ mod tests {
         assert_eq!(*rig.project(), original);
         assert!(!status(&mut rig) && rig.studio.timeline.first_change(&original).is_none());
         original.save(&path).unwrap();
-        // SAFETY: as above; another test in this process opens a project.
-        unsafe { std::env::remove_var("VEECUT_STUDIO_FLOW") };
     }
 
     /// A note ends as `poll` ends it, without an agent running: the file changed and the run is

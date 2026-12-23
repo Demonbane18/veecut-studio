@@ -1601,7 +1601,9 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   picture being drawn. When the first exact still of a drag takes over 120 ms, the rest of the
   drag shows `render_draft_frame` pictures and the exact frame follows on release. Trimming an
   edge shows the first frame it would keep on the left, or the last on the right, from a
-  trimmed copy of the edit. `scrub_picture_rate` (ignored; needs `VEECUT_PLAY_PROJECT`) counts
+  trimmed copy of the edit. The tests that need `VEECUT_PLAY_PROJECT` share that one project, so
+  run them with `--test-threads=1`, a temporary `VEECUT_HOME` and a fresh copy of the project
+  (`preview_first_play_benchmark` wants an empty sound cache). `scrub_picture_rate` counts
   the pictures a three-second drag shows: 47 per second on the 720p sample and 9 on 45 Mbit/s
   4K HEVC on an M6 MacBook, against none before. Timeline edit shortcuts stay off until
   the user returns (F or Escape).

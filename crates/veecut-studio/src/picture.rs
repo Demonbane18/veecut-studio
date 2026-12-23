@@ -627,6 +627,8 @@ mod tests {
         assert_eq!(desk.selected(), ["base"]);
         // Resting on a caption says why it will not move.
         let caption = desk.spot("caption");
+        // egui shows no tip where the pointer rests within 0.1 s of a click.
+        std::thread::sleep(Duration::from_millis(150));
         desk.rig.pointer(caption, None);
         let start = Instant::now();
         while !desk.rig.frame(vec![]).iter().any(

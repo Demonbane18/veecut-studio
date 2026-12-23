@@ -88,6 +88,7 @@ jobs:
   gate:
     # The one check the rule on `main` asks for, so the jobs above can be renamed freely.
     # `always()` matters: without it a failed job skips this one, and GitHub lets a skipped check pass.
+    # Ask for `success`, never for the absence of `failure`: a job that got no machine ends as `abandoned`.
     name: CI gate
     if: always()
     needs: [test, clippy, msrv]

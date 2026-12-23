@@ -9,6 +9,7 @@ use anyhow::{Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::generate::Stop;
 use crate::media;
 use crate::transcript::Transcript;
 
@@ -41,11 +42,13 @@ pub struct TranscribeOptions {
 
 /// Transcribes the speech in `media` with word times in source seconds.
 /// Auto provider: Groq when GROQ_API_KEY is set, else local whisper.cpp (model downloaded to ~/.veecut/models on first use).
+/// `cancel` ends that download, and is checked once more before the local model starts.
 pub fn transcribe(
     media: &Path,
     asset_id: &str,
     opts: &TranscribeOptions,
     progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
 ) -> Result<Transcript> {
     let info = media::probe(media)?;
     if !info.has_audio {
@@ -76,6 +79,7 @@ pub fn transcribe(
             language,
             cpu_only,
             progress,
+            cancel,
         )?,
     };
     transcript.asset = asset_id.to_string();

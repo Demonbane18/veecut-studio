@@ -8,6 +8,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::generate::Stop;
 use crate::project::{Project, TrackKind};
 use crate::transcribe::{self, TranscribeOptions};
 use crate::transcript::Transcript;
@@ -108,7 +109,7 @@ pub fn check_words(
         opts.language = transcripts[0].language.clone();
     }
     progress("Transcribing the render to check its words");
-    let heard = transcribe::transcribe(render, "render", &opts, progress)
+    let heard = transcribe::transcribe(render, "render", &opts, progress, &Stop::default())
         .with_context(|| format!("transcribing {}", render.display()))?;
     let heard_words: Vec<Spoken> = heard
         .words

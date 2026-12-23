@@ -471,7 +471,7 @@ impl Job<'_> {
             file.file_name().unwrap_or_default().to_string_lossy()
         ));
         self.gate()?;
-        let transcript = transcribe::transcribe(file, asset_id, opts, progress)?;
+        let transcript = transcribe::transcribe(file, asset_id, opts, progress, &self.cancel)?;
         self.gate()?;
         transcript.save(path)?;
         Ok(transcript)

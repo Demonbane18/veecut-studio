@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use tempfile::{PathPersistError, TempPath};
 
+use crate::fsutil::{self, untouched};
 use crate::graphics::Graphics;
 use crate::media::{self, ffmpeg};
 use crate::project::{Canvas, Project};
@@ -472,7 +473,7 @@ impl Unfinished {
                 .tempdir_in(parent)
                 .with_context(|| format!("creating a temp folder beside {}", out.display()))?;
             let path = dir.path().join("lock");
-            let lock = crate::fsutil::lock(&path)?;
+            let lock = fsutil::lock(&path)?;
             // Another export can take a folder for a killed one's between these two lines.
             if path.exists() {
                 return Ok(Self { _lock: lock, dir });
@@ -491,11 +492,6 @@ impl Unfinished {
 /// lock to ask (files 0.2.0 left, drives without locks), only what nobody wrote to for a day
 /// goes.
 fn sweep(dir: &Path) {
-    let untouched = |path: &Path| {
-        std::fs::symlink_metadata(path)
-            .and_then(|m| m.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() > 24 * 3600))
-    };
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if !entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
             continue;

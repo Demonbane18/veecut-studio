@@ -436,9 +436,15 @@ pub struct TranscribeOptions { pub provider: Option<Provider>, pub language: Opt
 /// Auto provider: Groq when GROQ_API_KEY is set, else local whisper.cpp. Models download on first
 /// use to ~/.veecut/models from whisper.cpp's Hugging Face repo at a pinned commit, with size and
 /// SHA-256 checked; a `<model>.sha256` marker records the verified file so later runs check size only.
-pub fn transcribe(media: &Path, asset_id: &str, opts: &TranscribeOptions, progress: &mut dyn FnMut(&str)) -> Result<Transcript>;
+pub fn transcribe(media: &Path, asset_id: &str, opts: &TranscribeOptions, progress: &mut dyn FnMut(&str), cancel: &Stop) -> Result<Transcript>;
 pub fn status() -> Vec<String>; // one line per provider: ready or what is missing
 ```
+
+A model collects in `<model>.<digest>.part` and gets its name after the check. A download that was
+stopped, killed or cut off goes on from that file the next time. A server that says nothing for
+30 s ends it with an error, and `cancel` ends it at once: the network has a thread of its own.
+`models/download.lock` lets one VeeCut download at a time, and other `.part` files nobody wrote to
+for a day are removed.
 
 Local transcription runs on the CPU when `cpu_only` is set, when `VEECUT_LOCAL_CPU_ONLY=1`, or when
 `CODEX_SANDBOX` is set: Codex's macOS seatbelt denies the Metal device, and whisper.cpp would

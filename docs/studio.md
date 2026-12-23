@@ -59,7 +59,7 @@ An edit you made by hand has no captions at first. Open **Captions** and press *
 - **Previous** and **Next** find a page. **Edit words** opens the caption at the playhead.
 - **Find speech** searches spoken words, so you can play or cut that line. See [Cutting a phrase](agents.md#cutting-a-phrase).
 - **Words per page** and **Line length** under **Advanced** take effect when you rebuild.
-- Text and captions stay readable: when the footage behind them would make them hard to read, VeeCut puts a dark or light scrim behind them. Your colors are never changed.
+- Captions and hook text have an outline, so they read on any picture without a box. Text without a clear outline gets a dark or light box only where the footage would make it hard to read. Your colors are never changed.
 
 After duplicating or reordering spoken clips, choose **Captions > Caption settings > Rebuild from transcript**. Compare the current pages with the proposed words and times. When a page starts and ends at the same time in both lists, **Keep** preserves its current words, word timing and emphasis. **Keep all matching** does this for every such page. **Rebuild captions** replaces the rest of the first caption track, including manual edits. **Cancel** leaves everything alone. Undo restores the previous pages.
 

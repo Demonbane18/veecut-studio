@@ -29,6 +29,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Higgsfield stays off until you connect it, for agents too, and they cannot spend credits until you allow it. Through VeeCut they also cannot install skills or write files outside the workspace.
 - Clicking the picture pauses the video or selects, and no longer starts a note to the agent. Press Point under the picture to circle a spot for the agent.
 - The picture follows while you scrub and trim. Zoom follows the pinch, the wheel and the playhead.
+- Captions and hook text rely on their outline, without a dark box behind them. A hello, such as "Hi everyone", is no longer picked as the hook.
 - Movement in the app follows your system's reduced motion setting.
 - Preview sound starts sooner on long edits, and exports take less time.
 

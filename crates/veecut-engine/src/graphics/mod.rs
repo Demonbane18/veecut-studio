@@ -1,7 +1,8 @@
 //! Shared Rust text renderer for preview and export. Layouts and finished layers are cached.
 //!
 //! Caption lead, phone-safe region and edged caption boxes follow Herk Edit Kit (MIT).
-//! Unboxed copy samples the underlying footage and gets a neutral scrim below 3:1 contrast.
+//! Unboxed copy samples the underlying footage and gets a neutral scrim below 3:1 contrast, unless
+//! an outline it stands out from already keeps it readable on any picture, as captions have.
 //! Caption choices follow free247editor (MIT). Font files are OFL; licenses sit beside them.
 //! Montserrat comes from JulietaUla/Montserrat/fonts/ttf; other families from google/fonts/ofl.
 //! Inter is a static instance of that upstream font at wght=600, opsz=14 (fontTools 4.68).
@@ -1130,6 +1131,8 @@ impl Preset {
                 p.font = "Anton";
                 p.size = 0.085;
                 p.uppercase = true;
+                // Enough to stand on any picture without a box, like the captions.
+                p.stroke = 0.09;
                 p.position.y = safe.y + safe.h * 0.25;
             }
             TextPreset::Title => {

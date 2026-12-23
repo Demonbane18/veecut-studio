@@ -1597,6 +1597,37 @@ fn light_footage_preserves_reveal_timing_and_guards_colored_captions() {
 }
 
 #[test]
+fn outlined_words_need_no_box_on_a_light_picture() {
+    let mut g = Graphics::new();
+    let mut project = documentary_caption(Canvas::vertical());
+    project.captions = crate::project::CaptionStyle::default();
+    // How much of the picture changes to the other extreme: the outlines, or a whole box.
+    let mut changed = |project: &Project, picture: tiny_skia::Color| {
+        let mut frame = Pixmap::new(270, 480).unwrap();
+        frame.fill(picture);
+        let dark = frame.data()[0] == 0;
+        g.draw(project, 1.1, &mut frame.as_mut());
+        let pixels = frame.data().chunks_exact(4);
+        pixels
+            .filter(|p| if dark { p[0] > 200 } else { p[0] < 70 })
+            .count()
+    };
+    let outlined = changed(&project, tiny_skia::Color::WHITE);
+    project.captions.stroke = 0.0;
+    let bare = changed(&project, tiny_skia::Color::WHITE);
+    assert!(
+        0 < outlined && outlined * 2 < bare,
+        "{outlined} dark pixels with an outline, {bare} with a box"
+    );
+    // The outline is dark, so it does not help dark letters: they still get their light box, the
+    // only light thing on a black picture.
+    project.captions.stroke = 0.12;
+    project.captions.color = Color::rgb(30, 30, 60);
+    project.captions.highlight = Color::rgb(30, 30, 60);
+    assert!(changed(&project, tiny_skia::Color::BLACK) > 0);
+}
+
+#[test]
 fn ink_switches_only_white_on_light_pictures() {
     let mut g = Graphics::new();
     let mut p = documentary_caption(Canvas::vertical());

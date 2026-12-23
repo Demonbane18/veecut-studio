@@ -247,6 +247,7 @@ pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
         ch |= ui.checkbox(&mut s.uppercase, "Uppercase").changed();
         ch |= ui
             .checkbox(&mut s.ink_on_light, "Dark text on light pictures")
+            .on_hover_text("For white words with a white highlight. Other colors stay as they are.")
             .changed();
         ch |= section(ui, "Advanced", false, |ui| {
             let mut ch = slider(ui, "Custom position", &mut s.position, 0.0..=1.0);

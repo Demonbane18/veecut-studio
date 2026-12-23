@@ -1014,23 +1014,57 @@ const HOOK_BAD_OPENERS: &[&str] = &[
     "those", "they", "he", "she",
 ];
 
+/// Openings of a hello (lowercase, letters only). It is no reason to keep watching.
+const GREETINGS: &[&str] = &[
+    "hi",
+    "hey",
+    "hello",
+    "yo",
+    "welcome",
+    "greetings",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "what's up",
+    "kamusta",
+    "kumusta",
+    "magandang",
+    "hola",
+    "hallo",
+    "bonjour",
+    "salut",
+    "ciao",
+    "namaste",
+    "salam",
+];
+
 /// A complete sentence that can stand alone as the opener: it ends with punctuation, does not
-/// start lowercase (a fragment cut from the middle of a sentence) and does not start with a
-/// conjunction or a pronoun pointing back at something unsaid.
+/// start lowercase (a fragment cut from the middle of a sentence), does not start with a
+/// conjunction or a pronoun pointing back at something unsaid, and is not just a hello.
 fn can_open(text: &str) -> bool {
     let text = text.trim();
     let first = text.split_whitespace().next().unwrap_or("");
-    let word: String = first
-        .chars()
-        .filter(|c| c.is_alphanumeric() || *c == '\'')
-        .flat_map(char::to_lowercase)
+    let said: Vec<String> = text
+        .split_whitespace()
+        .map(|word| {
+            word.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '\'')
+                .flat_map(char::to_lowercase)
+                .collect()
+        })
         .collect();
-    text.ends_with(['.', '?', '!'])
+    let word = said.first().map_or("", String::as_str);
+    // "Hey, stop wasting money on ads." says something after its hello.
+    let hello = said.len() <= 6
+        && (GREETINGS.contains(&word)
+            || GREETINGS.contains(&said[..said.len().min(2)].join(" ").as_str()));
+    !hello
+        && text.ends_with(['.', '?', '!'])
         && !first
             .chars()
             .find(|c| c.is_alphabetic())
             .is_some_and(char::is_lowercase)
-        && !HOOK_BAD_OPENERS.contains(&word.as_str())
+        && !HOOK_BAD_OPENERS.contains(&word)
 }
 
 /// A complete sentence of at most ten words that can open the video, preferring the opener, then
@@ -1419,6 +1453,25 @@ mod tests {
         // Unaffected: a plain sentence and a non-English opener.
         assert!(hook_from(&words("We walked home. Why do you quit?")).is_some());
         assert!(hook_from(&words("Kumusta. Ako si Karl.")).is_some());
+    }
+
+    #[test]
+    fn a_hello_is_not_a_hook() {
+        for hello in [
+            "Hi everyone.",
+            "Hello guys, welcome back!",
+            "Welcome back to my channel.",
+            "Good morning po sa lahat.",
+            "What's up guys?",
+            "Magandang umaga sa inyong lahat!",
+        ] {
+            assert!(!can_open(hello), "{hello}");
+            let (text, _) = hook_from(&words(&format!("{hello} Why do you always quit?"))).unwrap();
+            assert_eq!(text.replace('*', ""), "Why do you always quit", "{hello}");
+        }
+        assert!(can_open("Hey, stop wasting your money on ads."));
+        assert!(can_open("Good ideas start small."));
+        assert!(!can_open(""));
     }
 
     #[test]

@@ -1766,7 +1766,7 @@ mod tests {
             cancel: Default::default(),
         };
         let mut p = speech_project();
-        add_hook(&mut job, &mut p, &transcript("Kumusta ka."), None).unwrap();
+        add_hook(&mut job, &mut p, &transcript("Umalis na ako."), None).unwrap();
         let hook = p
             .tracks
             .iter()

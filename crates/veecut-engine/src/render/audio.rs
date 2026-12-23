@@ -680,8 +680,9 @@ fn linear_fits(measured_i: f64, measured_tp: f64, target_i: f32, safe_tp: f32) -
 
 fn limiter_chain(limit_db: f32) -> String {
     let limit = 10f64.powf(limit_db as f64 / 20.0).clamp(0.0625, 1.0);
+    // Stereo by name: after `loudnorm`, ffmpeg 5.1 cannot tell what layout the limiter gets.
     format!(
-        "aresample=192000,alimiter=limit={limit:.6}:attack=1:release=50:level=disabled:latency=true,aresample=48000"
+        "aformat=channel_layouts=stereo,aresample=192000,alimiter=limit={limit:.6}:attack=1:release=50:level=disabled:latency=true,aresample=48000"
     )
 }
 

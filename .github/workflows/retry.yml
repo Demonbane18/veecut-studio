@@ -1,0 +1,46 @@
+name: Retry missing machines
+
+# GitHub is short of Mac machines. It drops a job that waited 15 minutes for one, and `CI gate` then
+# fails. This starts such a run again, up to three times. It leaves alone a run where a job really
+# failed, a run somebody cancelled and a run that a newer push replaced.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    # The loop below waits for its own tries, because GitHub may not report a run that a workflow
+    # started. If it does report one, this skips it.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.triggering_actor.login != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      actions: write # starts the run again
+    steps:
+      - name: Start the jobs that never got a machine again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          # A stranger can choose this name, so it is only ever passed as a quoted value.
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          for try in 1 2 3; do
+            # A job that never got a machine has no steps. The gate only fails along with it.
+            missing=$(gh run view "$RUN" --json conclusion,jobs --jq '
+              .conclusion == "failure" and (
+                [.jobs[] | select(.name != "CI gate" and .conclusion != "success" and .conclusion != "skipped")]
+                | length > 0 and all(.steps | length == 0))')
+            if [ "$missing" != true ]; then echo "No job is missing a machine."; exit; fi
+            # Starting an older run again would cancel the newer one of the same pull request.
+            newest=$(gh run list --workflow CI --branch "$BRANCH" --event "$EVENT" --limit 1 --json databaseId --jq '.[0].databaseId')
+            if [ "$newest" != "$RUN" ]; then echo "Run $newest replaced this one."; exit; fi
+            echo "GitHub had no machine. Try $try of 3."
+            gh run rerun "$RUN" --failed
+            sleep 60
+            until [ "$(gh run view "$RUN" --json status --jq .status)" = completed ]; do sleep 60; done
+          done

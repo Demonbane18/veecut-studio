@@ -6,6 +6,7 @@ use anyhow::{Context, Result, ensure};
 
 use crate::media;
 use crate::project::AssetKind;
+use crate::render::hdr;
 
 /// Frames a second apart at least, so a short clip is not read more finely than anyone can see.
 const CLOSEST: f64 = 0.5;
@@ -65,6 +66,16 @@ pub fn strip(path: &Path, height: u32, most: u32) -> Result<Strip> {
     };
     let (columns, rows) = (frames.min(COLUMNS), frames.div_ceil(COLUMNS));
 
+    let picture = media::picture(path);
+    // `tile` knows no 16-bit RGBA.
+    let (tiled, read) = match picture.hdr {
+        Some(_) => ("gbrap12le", "rgba64le"),
+        None => ("rgba", "rgba"),
+    };
+    let matrix = match picture.matrix {
+        Some(matrix) => format!("setparams=colorspace={matrix},"),
+        None => String::new(),
+    };
     let mut cmd = media::ffmpeg_command()?;
     let work = f64::from(info.width) * f64::from(info.height) * info.fps * info.duration;
     if work > HEAVY {
@@ -79,21 +90,29 @@ pub fn strip(path: &Path, height: u32, most: u32) -> Result<Strip> {
     cmd.args(["-an", "-sn", "-i"]).arg(path).args([
         "-vf",
         &format!(
-            "{even}scale={width}:{height}:flags=fast_bilinear,format=rgba,tile={columns}x{rows}:nb_frames={frames}"
+            "{matrix}{even}scale={width}:{height}:flags=fast_bilinear,format={tiled},tile={columns}x{rows}:nb_frames={frames}"
         ),
         "-frames:v",
         "1",
         "-f",
         "rawvideo",
         "-pix_fmt",
-        "rgba",
+        read,
         "-",
     ]);
-    let pixels = media::run(&mut cmd)
+    let mut pixels = media::run(&mut cmd)
         .with_context(|| format!("reading pictures from {}", path.display()))?;
     let size = [columns * width, rows * height];
+    let bytes = size[0] as usize * size[1] as usize * 4;
+    if let Some(hdr) = picture.hdr
+        && pixels.len() == bytes * 2
+    {
+        let mut sdr = vec![0; bytes];
+        hdr::to_sdr(hdr, &pixels, &mut sdr, size[0] as usize, None);
+        pixels = sdr;
+    }
     ensure!(
-        pixels.len() == size[0] as usize * size[1] as usize * 4,
+        pixels.len() == bytes,
         "{} gave no complete picture",
         path.display()
     );
@@ -169,5 +188,33 @@ mod tests {
         cmd.args(["-f", "lavfi", "-i", "sine=d=1"]).arg(&sound);
         media::run(&mut cmd).unwrap();
         assert!(strip(&sound, 36, 10).is_err());
+    }
+
+    /// The same skin tone as an HLG and a PQ camera code it (see `render::decode`'s test).
+    #[test]
+    fn hdr_footage_shows_its_real_colours() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (transfer, skin) in [("arib-std-b67", "0xAD9A7E"), ("smpte2084", "0x887E72")] {
+            let file = dir.path().join(format!("{transfer}.mkv"));
+            let mut cmd = media::ffmpeg_command().unwrap();
+            cmd.args(["-f", "lavfi", "-i"])
+                .arg(format!("color=c={skin}:s=128x72:r=10:d=1,format=gbrp"))
+                .arg("-vf")
+                .arg(format!(
+                    "scale=out_color_matrix=bt2020:out_range=tv,format=yuv444p10le,setparams=color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc"
+                ))
+                .args(["-c:v", "ffv1"])
+                .arg(&file);
+            media::run(&mut cmd).unwrap();
+            let made = strip(&file, 36, 10).unwrap();
+            let off = colour(&made, 0.6)
+                .into_iter()
+                .zip([224u8, 172, 136])
+                .map(|(got, want)| got.abs_diff(want));
+            assert!(off.max() <= Some(8), "{transfer}: {:?}", colour(&made, 0.6));
+        }
     }
 }

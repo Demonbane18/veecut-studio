@@ -58,14 +58,17 @@ fn framing_filter(req: &FrameReq, crop: Option<(u32, u32, u32, u32)>, info: Pict
         Fit::Cover => {
             let (x, y, w, h) = crop.unwrap_or((0, 0, req.src_w.max(2), req.src_h.max(2)));
             format!(
-                "{stretch}crop={w}:{h}:{x}:{y},scale={}:{}:flags=bicubic,setsar=1",
-                req.dec_w, req.dec_h
+                "{stretch}crop={w}:{h}:{x}:{y},scale={}:{}:flags={},setsar=1",
+                req.dec_w,
+                req.dec_h,
+                media::TO_RGB
             )
         }
         Fit::Contain => format!(
-            "{stretch}scale={}:{}:force_original_aspect_ratio=decrease:flags=bicubic,{}pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=0x{:02X}{:02X}{:02X}{},setsar=1",
+            "{stretch}scale={}:{}:force_original_aspect_ratio=decrease:flags={},{}pad={}:{}:(ow-iw)/2:(oh-ih)/2:color=0x{:02X}{:02X}{:02X}{},setsar=1",
             req.dec_w,
             req.dec_h,
+            media::TO_RGB,
             // `pad` knows no 16-bit RGBA; left to choose, ffmpeg takes a format without alpha.
             if info.hdr.is_some() {
                 "format=gbrap12le,"

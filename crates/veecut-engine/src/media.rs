@@ -113,6 +113,16 @@ pub(crate) const SOUND: &str = "a:0";
 /// everything after a gap comes early.
 pub(crate) const IN_TIME: &str = "aresample=async=1:first_pts=0";
 
+/// `flags` for a `scale` that turns video into RGB. ffmpeg's short cut for resized pictures is up
+/// to 7 of 255 levels dark on Intel processors, and turns grey green; `full_chroma_int` is exact.
+/// On Apple's the short cut is 2 levels off, which nobody sees, and exact would make exports 13%
+/// slower.
+pub(crate) const TO_RGB: &str = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+    "bicubic+full_chroma_int"
+} else {
+    "bicubic"
+};
+
 /// Output options for video drawn in RGB: BT.709 pixels in TV range, tagged as that. Left to
 /// choose, ffmpeg writes BT.601 pixels without a tag, and players, which take HD video for
 /// BT.709, show other greens and skin tones than the preview did.
@@ -492,7 +502,7 @@ pub fn frame_rgba(path: &Path, t: f64, max_width: u32) -> Result<image::RgbaImag
     let width = info.width.min(max_width.max(2)) & !1;
     let height =
         ((info.height as f64 * width as f64 / info.width as f64).round() as u32).max(2) & !1;
-    let scale = format!("scale={width}:{height}:flags=bicubic");
+    let scale = format!("scale={width}:{height}:flags={TO_RGB}");
     let t = if info.kind == AssetKind::Video {
         t
     } else {

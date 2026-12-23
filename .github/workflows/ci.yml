@@ -84,3 +84,20 @@ jobs:
           toolchain: "1.95"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --workspace --all-targets --locked
+
+  gate:
+    # The one check the rule on `main` asks for, so the jobs above can be renamed freely.
+    # `always()` matters: without it a failed job skips this one, and GitHub lets a skipped check pass.
+    # Ask for `success`, never for the absence of `failure`: a job that got no machine ends as `abandoned`.
+    name: CI gate
+    if: always()
+    needs: [test, clippy, msrv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass
+        run: |
+          jq --raw-output 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq --exit-status 'all(.[]; .result == "success")' <<< "$NEEDS"
+        env:
+          NEEDS: ${{ toJSON(needs) }}

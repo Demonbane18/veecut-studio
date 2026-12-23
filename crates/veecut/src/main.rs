@@ -52,9 +52,9 @@ enum Command {
     /// Let VeeCut use an agent or Higgsfield, signing in from this terminal when needed. Without a
     /// name, the status of what is connected.
     Connect(connect_cmd::ConnectArgs),
-    /// Stop using an agent. Its own sign-in stays.
+    /// Stop using an agent or Higgsfield. Its own sign-in stays.
     Disconnect {
-        /// The agent, as in `veecut connect`.
+        /// The name, as in `veecut connect`.
         agent: String,
     },
     /// Put a short sample recording in inbox/, for a first edit without footage of your own.
@@ -120,7 +120,7 @@ enum Command {
         #[arg(long)]
         words: bool,
     },
-    /// Hand a request to a coding agent (OpenCode with a free model by default).
+    /// Hand a request to the coding agent you connected.
     Agent(AgentArgs),
     /// Run the MCP server on stdio for agents.
     Mcp,

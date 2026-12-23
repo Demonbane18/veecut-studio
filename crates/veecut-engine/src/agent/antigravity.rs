@@ -94,7 +94,7 @@ fn argv(selection: &Selection) -> Vec<String> {
 }
 
 /// Adds `--settings` with the saved permissions plus `command(veecut)` (see [`run_settings`]).
-fn prepare(argv: &mut Vec<String>) {
+fn prepare(argv: &mut Vec<String>, _: &Path) {
     let saved = dirs::home_dir().map(|home| home.join(ANTIGRAVITY_SETTINGS));
     if let Some(settings) = run_settings(saved.as_deref()) {
         argv.extend(["--settings".into(), settings]);

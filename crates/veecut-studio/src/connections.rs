@@ -631,6 +631,9 @@ impl Services {
                 this.account_action(action, ui.ctx());
             }
             this.generate.progress_ui(ui);
+            if !asked {
+                this.agents_spend_ui(ui);
+            }
             if leave && asked {
                 this.connections.higgsfield_asked = false;
             } else if leave {
@@ -638,6 +641,28 @@ impl Services {
                 this.update_config("the change", |config| config.higgsfield.connected = false);
             }
         });
+    }
+
+    /// Whether agents may spend Higgsfield credits by themselves, and what that comes to.
+    fn agents_spend_ui(&mut self, ui: &mut egui::Ui) {
+        let mut spend = self.config.higgsfield.agents_may_spend;
+        let switched = ui
+            .checkbox(&mut spend, "Agents may spend credits")
+            .changed();
+        let limits = self.config.higgsfield_limits();
+        ui.weak(if spend {
+            format!(
+                "Up to {} credits a job and {} a day, without asking you. Generate has the limits.",
+                limits.per_job, limits.per_day
+            )
+        } else {
+            "Off: an agent can tell you a price, and you generate it yourself.".into()
+        });
+        if switched {
+            self.update_config("the change", |config| {
+                config.higgsfield.agents_may_spend = spend
+            });
+        }
     }
 
     /// Higgsfield answered. The first time it is ready after the person agreed to the terms, it is

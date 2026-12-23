@@ -22,7 +22,7 @@ use veecut_engine::project::{PROJECT_FILE, Project};
 use veecut_engine::workspace::Conflict;
 
 use crate::commands::*;
-use crate::generate_cmd::check_agent_may_spend;
+use crate::generate_cmd::{check_agent_may_spend, check_agent_may_use};
 use crate::schema_cmd::{SchemaArgs, schema};
 
 const SUPPORTED: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -317,7 +317,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "higgsfield_status",
-                description: "Higgsfield readiness, plan, credits and whether agents may spend them; never account identity or tokens. The user connects through Studio or `veecut connect higgsfield`; agents never sign in or handle credentials.",
+                description: "Higgsfield readiness, plan, credits and whether agents may spend them; never account identity or tokens. not_connected means the other Higgsfield tools refuse. The user connects through Studio or `veecut connect higgsfield`; agents never sign in or handle credentials.",
                 schema: json!({ "type": "object", "properties": {} }),
             },
             Tool {
@@ -434,6 +434,7 @@ fn validate_args(name: &str, args: &Value) -> Result<()> {
 }
 
 fn higgsfield() -> Result<Higgsfield> {
+    check_agent_may_use(&Config::load()?)?;
     Higgsfield::find().context(
         "Higgsfield CLI is not installed. Ask the user to install it from https://higgsfield.ai/cli and connect through Studio or `veecut connect higgsfield`.",
     )
@@ -689,11 +690,17 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         "find_footage" => project_call(ws, args, Ctx::find),
         "fetch_footage" => project_call(ws, args, |ctx, args| ctx.fetch(args, &mut progress)),
         "higgsfield_status" => {
-            let status = Higgsfield::find()
-                .map(|hf| hf.status())
-                .unwrap_or(Readiness::NotInstalled);
-            let mut status = json!(status);
-            status["agents_may_spend"] = Config::load()?.higgsfield.agents_may_spend.into();
+            let config = Config::load()?.higgsfield;
+            let mut status = if config.connected {
+                json!(
+                    Higgsfield::find()
+                        .map(|hf| hf.status())
+                        .unwrap_or(Readiness::NotInstalled)
+                )
+            } else {
+                json!({ "status": "not_connected" })
+            };
+            status["agents_may_spend"] = config.agents_may_spend.into();
             Ok(Out::new(serde_json::to_string_pretty(&status)?, status))
         }
         "generate_models" => {

@@ -40,7 +40,7 @@ pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Resul
         let config = Config::load()?;
         let mut out = report(&agent::detect(&config.agent.connected()), &wiring);
         append_available(&mut out, &config);
-        append_higgsfield(&mut out, &higgsfield_status());
+        append_higgsfield(&mut out, higgsfield_status(&config).as_ref());
         return Ok(out);
     };
     if name.eq_ignore_ascii_case("higgsfield") {
@@ -104,14 +104,27 @@ pub fn connect(args: ConnectArgs, json: bool, workspace: Option<&Path>) -> Resul
     done(&after, text, &wiring)
 }
 
-/// `veecut disconnect AGENT`: VeeCut stops using it. Its sign-in stays its own.
+/// `veecut disconnect NAME`: VeeCut stops using the agent, or Higgsfield. Its sign-in stays its own.
 pub fn disconnect(name: &str) -> Result<Out> {
     refuse_in_agent_run(
         "disconnect",
         std::env::var_os(agent::AGENT_RUN_ENV).as_deref(),
     )?;
-    let kind = agent_kind(name)?;
     let mut config = Config::load()?;
+    if name.eq_ignore_ascii_case("higgsfield") {
+        let text = if config.higgsfield.connected {
+            config.higgsfield.connected = false;
+            config.save()?;
+            "Disconnected Higgsfield. VeeCut no longer starts it. You stay signed in to Higgsfield itself."
+        } else {
+            "Higgsfield is not connected."
+        };
+        return Ok(Out::new(
+            text,
+            json!({ "service": "higgsfield", "connected": false }),
+        ));
+    }
+    let kind = agent_kind(name)?;
     if !config.agent.connected().contains(&kind) {
         return Ok(Out::new(
             format!("{} is not connected.", kind.label()),
@@ -235,9 +248,10 @@ fn append_available(out: &mut Out, config: &Config) {
 /// Adds Higgsfield to the existing doctor report without changing its other checks.
 pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
     let mut out = crate::commands::doctor(workspace)?;
-    let status = higgsfield_status();
-    append_higgsfield(&mut out, &status);
-    if let Some(checks) = out.json["checks"].as_array_mut() {
+    let status = higgsfield_status(&Config::load().unwrap_or_default());
+    append_higgsfield(&mut out, status.as_ref());
+    // Not connected is a choice, not a fault, so it gets no check.
+    if let (Some(status), Some(checks)) = (status, out.json["checks"].as_array_mut()) {
         checks.push(json!({
             "name": "higgsfield",
             "ok": matches!(status, HiggsfieldReadiness::Ready { .. }),
@@ -248,10 +262,14 @@ pub fn doctor(workspace: Option<&Path>) -> Result<Out> {
     Ok(out)
 }
 
-fn higgsfield_status() -> HiggsfieldReadiness {
-    Higgsfield::find()
-        .map(|hf| hf.status())
-        .unwrap_or(HiggsfieldReadiness::NotInstalled)
+/// Higgsfield's readiness once the person connected it; `None` before that, when nothing may start
+/// its CLI.
+fn higgsfield_status(config: &Config) -> Option<HiggsfieldReadiness> {
+    config.higgsfield.connected.then(|| {
+        Higgsfield::find()
+            .map(|hf| hf.status())
+            .unwrap_or(HiggsfieldReadiness::NotInstalled)
+    })
 }
 
 fn higgsfield_line(status: &HiggsfieldReadiness) -> String {
@@ -274,12 +292,40 @@ fn higgsfield_line(status: &HiggsfieldReadiness) -> String {
     }
 }
 
-fn append_higgsfield(out: &mut Out, status: &HiggsfieldReadiness) {
+fn append_higgsfield(out: &mut Out, status: Option<&HiggsfieldReadiness>) {
     if !out.text.is_empty() {
         out.text.push('\n');
     }
-    out.text.push_str(&higgsfield_line(status));
-    out.json["higgsfield"] = json!(status);
+    match status {
+        Some(status) => {
+            out.text.push_str(&higgsfield_line(status));
+            out.json["higgsfield"] = json!(status);
+        }
+        None => {
+            out.text.push_str(
+                "Not connected: Higgsfield, for AI pictures and video (`veecut connect higgsfield`)",
+            );
+            out.json["higgsfield"] = json!({ "status": "not_connected" });
+        }
+    }
+}
+
+/// Naming Higgsfield is how a person opts in to it; says what that allows.
+fn use_higgsfield(mut out: Out) -> Result<Out> {
+    let mut config = Config::load()?;
+    if !config.higgsfield.connected {
+        config.higgsfield.connected = true;
+        config.save()?;
+    }
+    out.text.push_str(
+        "\nConnected Higgsfield. It gets your prompt, and a start image if you add one, even to check a price. You see the price in credits before anything is made.",
+    );
+    out.text.push_str(if config.higgsfield.agents_may_spend {
+        " Agents may spend credits within your limits."
+    } else {
+        " Agents can ask for a price but not spend credits."
+    });
+    Ok(out)
 }
 
 fn connect_higgsfield(login: bool, json: bool) -> Result<Out> {
@@ -289,7 +335,7 @@ fn connect_higgsfield(login: bool, json: bool) -> Result<Out> {
         .map(|hf| hf.status())
         .unwrap_or(HiggsfieldReadiness::NotInstalled);
     let mut out = Out::new("", json!({}));
-    append_higgsfield(&mut out, &before);
+    append_higgsfield(&mut out, Some(&before));
     // Machine-readable status must never launch OAuth or inherit account-status output.
     if json {
         return Ok(out);
@@ -300,7 +346,7 @@ fn connect_higgsfield(login: bool, json: bool) -> Result<Out> {
     if !login && !matches!(before, HiggsfieldReadiness::SignedOut) {
         if matches!(before, HiggsfieldReadiness::Ready { .. }) {
             out.text.push_str("\nVeeCut never sees your Higgsfield password or token. The Higgsfield CLI keeps your sign-in.\nTo sign in again: veecut connect higgsfield --login");
-            return Ok(out);
+            return use_higgsfield(out);
         }
         bail!("{}", out.text);
     }
@@ -331,11 +377,11 @@ fn connect_higgsfield(login: bool, json: bool) -> Result<Out> {
     }
     let after = hf.status();
     let mut out = Out::new("", json!({}));
-    append_higgsfield(&mut out, &after);
+    append_higgsfield(&mut out, Some(&after));
     if !matches!(after, HiggsfieldReadiness::Ready { .. }) {
         bail!("{}", out.text);
     }
-    Ok(out)
+    use_higgsfield(out)
 }
 
 #[cfg(test)]
@@ -375,7 +421,7 @@ mod tests {
             ),
         ] {
             let mut out = report(&[], &[]);
-            append_higgsfield(&mut out, &status);
+            append_higgsfield(&mut out, Some(&status));
             assert_eq!(out.json["higgsfield"]["status"], name);
             assert!(out.text.contains(hint), "{}", out.text);
             assert!(out.json["agents"].as_array().unwrap().is_empty());

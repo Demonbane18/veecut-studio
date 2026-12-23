@@ -379,6 +379,23 @@ pub fn load_dotenv(root: &Path) {
     }
 }
 
+/// True when the workspace `.env` is missing or sets nothing but VeeCut's provider keys, so another
+/// program that loads it takes no settings from it. Stricter than [`load_dotenv`]: a line in any
+/// other form counts as a setting.
+pub(crate) fn dotenv_is_ours(root: &Path) -> bool {
+    let text = match std::fs::read_to_string(root.join(".env")) {
+        Ok(text) => text,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+    };
+    text.split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .all(|line| {
+            line.split_once('=')
+                .is_some_and(|(name, _)| DOTENV_KEYS.contains(&name.trim_end()))
+        })
+}
+
 /// The provider keys `load_dotenv` reads and `save_key` writes.
 const DOTENV_KEYS: [&str; 5] = [
     "GROQ_API_KEY",

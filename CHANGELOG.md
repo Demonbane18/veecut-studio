@@ -9,6 +9,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Connect only the agents you want: Claude Code, Codex, Antigravity, OpenCode 1 and 2, Hermes, Gemini, oh-my-pi or any other agent that speaks ACP. You can also use VeeCut from an agent in any folder.
 - Captions for an edit you made by hand, and a search that finds spoken words so you can play or cut that line.
 - Music and built-in sounds from the Audio tab.
+- Small pictures of your footage on the timeline, and the whole phrase on each caption block.
+- Select several clips at once to move, copy or delete them, or to ask an agent about them.
 - Versions: go back to an earlier save of your project.
 - Hand an edit to DaVinci Resolve or Final Cut Pro as FCPXML, with the captions as an SRT file. Titles and zooms that VeeCut draws stay behind, and it tells you which.
 - Try one part of a style before you apply it, compare that part across styles, and save your own mix.
@@ -22,8 +24,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - No agent is chosen for you. Agents you had already set up stay connected.
 - Skills no longer update by themselves unless your settings turn that on. VeeCut tells you when a newer version is there.
-- Agents cannot spend Higgsfield credits until you allow it. Through VeeCut they also cannot install skills or write files outside the workspace.
+- Higgsfield stays off until you connect it, for agents too, and they cannot spend credits until you allow it. Through VeeCut they also cannot install skills or write files outside the workspace.
 - The picture follows while you scrub and trim. Zoom follows the pinch, the wheel and the playhead.
+- Movement in the app follows your system's reduced motion setting.
 - Preview sound starts sooner on long edits, and exports take less time.
 
 ### Fixed
@@ -39,6 +42,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - VeeCut no longer passes the API keys saved in a workspace to agents.
 - OpenCode agents no longer have an unrestricted shell.
+- VeeCut tells Gemini to trust a workspace only when it holds nothing but VeeCut's own settings.
 - VeeCut no longer uses a `GROQ_API_KEY` that you set for another program.
 - Skill downloads use HTTPS only and stop at a size limit when they unpack.
 

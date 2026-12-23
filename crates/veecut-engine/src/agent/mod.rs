@@ -502,7 +502,7 @@ pub fn run(
     let name = agent_program(&config, kind);
     let program = find_program(name).ok_or_else(|| Unavailable::not_installed(kind, name))?;
     if custom.is_none() {
-        (kind.spec().prepare)(&mut argv);
+        (kind.spec().prepare)(&mut argv, &ws.root);
     }
     // The model a default command runs with, named in failure messages.
     let model = match custom {

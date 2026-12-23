@@ -4,7 +4,7 @@ Use Higgsfield when an edit needs missing visuals, B-roll or an explainer's pict
 
 ## Permission and sign-in
 
-The user connects through Studio's Generate tab or runs `veecut connect higgsfield` in their own terminal. `higgsfield_status` reports readiness, plan and credits. Do not sign in, sign out, change the billing workspace or install the CLI for them. VeeCut calls the official Higgsfield CLI and never reads its sign-in token. Never ask for passwords or tokens, read credential files, or run `higgsfield auth token`.
+The user connects it in Studio's Connections window or runs `veecut connect higgsfield` in their own terminal. Until then every Higgsfield tool refuses, prices included, and nothing is sent. `higgsfield_status` reports readiness, plan and credits, or `not_connected`. Do not sign in, sign out, change the billing workspace or install the CLI for them. VeeCut calls the official Higgsfield CLI and never reads its sign-in token. Never ask for passwords or tokens, read credential files, or run `higgsfield auth token`.
 
 **A start image is uploaded to Higgsfield even when checking the price.** Tell the human which file will be sent and get permission before calling either `generate_quote` or `generate` with `start_image`. MCP accepts only a picture or video inside this workspace after following symlinks. Never copy a private file into the workspace to bypass that rule. `params` cannot carry media paths, reference lists, upload IDs or `@file` inputs; use only `start_image` for uploaded media. No other uploads or publishing are permitted.
 MCP holds a private snapshot of the approved file during each request, so changing the original while the CLI runs cannot redirect that upload.
@@ -34,6 +34,6 @@ For command-line use, `veecut generate picture --prompt "..." --cost` checks a p
 
 ## Limits and labels
 
-The default limits are 40 credits per job and 200 credits over a rolling 24 hours, across workspaces. The human can change them in Studio's Generate settings or `[higgsfield]` in `~/.veecut/config.toml` (`max_credits_per_job`, `max_credits_per_day`), and lets agents spend within them with `agents_may_spend = true` there. Never edit that file yourself, split a job or switch workspaces to evade a limit.
+The default limits are 40 credits per job and 200 credits over a rolling 24 hours, across workspaces. The human can change them in Studio's Generate settings or `[higgsfield]` in `~/.veecut/config.toml` (`max_credits_per_job`, `max_credits_per_day`), and lets agents spend within them with "Agents may spend credits" in Studio's Connections window or `agents_may_spend = true` there. Never edit that file yourself, split a job or switch workspaces to evade a limit.
 
 Keep the generated file's `.source.json` sidecar. Import through VeeCut so Sources and credits retain the Higgsfield model, prompt, job and licence. Call the result AI-generated; never present it as documentary evidence or a real recording. Tell the human to use the platform's AI disclosure for realistic generated content when publishing. No automatic publishing.

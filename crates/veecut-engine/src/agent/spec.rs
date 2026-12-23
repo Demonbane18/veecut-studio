@@ -40,8 +40,9 @@ pub(super) struct Spec {
     pub(super) lean_args: &'static [&'static str],
     /// Environment that goes with `lean_args` for a run in the given workspace root.
     pub(super) env: fn(&Path) -> Vec<(&'static str, String)>,
-    /// Last additions to a default command, once the prompt is in place.
-    pub(super) prepare: fn(&mut Vec<String>),
+    /// Last additions to a default command for a run in the given workspace root, once the prompt
+    /// is in place.
+    pub(super) prepare: fn(&mut Vec<String>, &Path),
     /// How readiness is checked once the CLI is found.
     pub(super) probe: Probe,
     /// Built-in models, best starting point first: an id and the text `model_choice` makes the
@@ -90,7 +91,7 @@ pub(super) enum Probe {
 }
 
 /// `prepare` for a command that needs nothing more.
-pub(super) fn unchanged(_: &mut Vec<String>) {}
+pub(super) fn unchanged(_: &mut Vec<String>, _: &Path) {}
 
 /// `env` for an agent that needs no variables.
 pub(super) fn no_env(_: &Path) -> Vec<(&'static str, String)> {

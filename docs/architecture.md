@@ -554,7 +554,10 @@ model lookups cannot redirect the upload. A document or a symlink outside is ref
 
 Every creation obtains a fresh quote. The accepted price must match within 0.01 credits.
 `[higgsfield] max_credits_per_job = 40` and `max_credits_per_day = 200` are the defaults;
-`Config::higgsfield_limits()` supplies them. `agents_may_spend` (default false) is separate: MCP
+`Config::higgsfield_limits()` supplies them. Until `connected` is true, no Higgsfield MCP tool and
+no `veecut generate` in an agent run starts its CLI, not even for a price; `doctor` and `connect`
+do not either. `veecut connect higgsfield` or Studio's Connections window sets it, `disconnect`
+clears it. `agents_may_spend` (default false) is separate: MCP
 `generate`, and `veecut generate` and `edit --generate-pictures` in an agent run, refuse without it
 before anything is quoted or uploaded, because an agent can fetch and repeat a price itself.
 A home-level file lock serializes quote/check/create and the append-only spend ledger, preventing
@@ -834,8 +837,9 @@ agents call it and some pass their MCP servers no environment. With it set:
 - `veecut skills install`, `add`, `update` and `remove` refuse, and a catalog refresh never
   installs updates, whatever `auto_update` says. A skill's instructions steer every later run, so
   only a person changes them.
-- Paid Higgsfield jobs need `[higgsfield] agents_may_spend = true`. Price checks and
-  `veecut generate wait`, which costs nothing, stay open.
+- Higgsfield needs `[higgsfield] connected = true`, and paid jobs `agents_may_spend = true` too.
+  Once connected, price checks and `veecut generate wait`, which costs nothing, stay open. A
+  `--image` must be inside the workspace, as over MCP.
 - The `--out` of `frame`, `frames` and `render` and an `edit --copy` text file must be inside the
   workspace after following links, as over MCP.
 
@@ -910,7 +914,7 @@ credentials are not changed. Custom command overrides bypass these restrictions.
 | Hermes Agent | `hermes acp` as it is | VeeCut MCP comes in `session/new`. Hermes keeps its own provider, model and tools, which `~/.hermes/config.yaml` decides, so its card says it has tools of its own. ACP support is a separate part of its installation; readiness gives the command that adds it. |
 | oh-my-pi | `omp acp`, with `--model` and `--thinking` for a chosen model and effort | VeeCut MCP comes in `session/new`. omp keeps its own settings, skills, sign-in and tools, and VeeCut's permission rule covers only the calls omp asks about. Readiness checks only that `omp` is installed. |
 | Other ACP agent | The `[agent] acp` command as written | Nothing is added but VeeCut MCP in `session/new`. Its sign-in is the agent's own business. |
-| Gemini | `-e none --allowed-mcp-server-names veecut` | No equivalent flag disables user skills, `GEMINI.md` or settings hooks. Signed-in execution has not been verified. |
+| Gemini | `-e none --allowed-mcp-server-names veecut`, and `--skip-trust` only when `.gemini/` holds nothing but VeeCut's own server and `.env` nothing but VeeCut's keys | Trust lets Gemini load a folder's settings, hooks, commands and `.env`. With anything else there, the person's own answer in Gemini decides, and an untrusted folder ends the run with Gemini's message. No flag disables user skills, `GEMINI.md` or user hooks. Signed-in execution has not been verified. |
 
 #### Agent modules (`agent/`)
 

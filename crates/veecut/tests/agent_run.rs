@@ -72,7 +72,7 @@ fn refused(out: &Output, why: &str) {
 
 #[cfg(unix)]
 #[test]
-fn an_agent_spends_credits_only_when_the_user_lets_agents() {
+fn an_agent_uses_higgsfield_once_connected_and_spends_only_when_the_user_lets_it() {
     use std::os::unix::fs::PermissionsExt;
     let (temp, root) = setup();
     let fake = temp.path().join("higgsfield");
@@ -82,6 +82,7 @@ fn an_agent_spends_credits_only_when_the_user_lets_agents() {
 printf '%s %s agent=%s\n' "$1" "$2" "${VEECUT_AGENT_RUN:-}" >> "${0%/*}/calls"
 case "$1 $2" in
   'model list') printf '%s\n' '[{"job_set_type":"gpt_image_2_6","name":"GPT Image"}]' ;;
+  'account status') printf '%s\n' '{"subscription_plan_type":"plus","credits":12}' ;;
   'model get') printf '%s\n' '{"job_type":"gpt_image_2_6","display_name":"GPT Image","type":"image","params":[{"name":"prompt","type":"string","required":true}]}' ;;
   'generate cost') printf '%s\n' '{"credits":0.75}' ;;
   'generate create') printf '%s\n' '["job-1"]' ;;
@@ -98,6 +99,23 @@ esac
     let mut paid_job = job.clone();
     paid_job["credits"] = 0.75.into();
     let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_string();
+    let price = ["generate", "picture", "--prompt", "a paper boat", "--cost"];
+
+    // Until the person connects it, an agent sends it nothing, not even a prompt to price.
+    let why = "Higgsfield is not connected";
+    refused(&veecut(&root, true, &price), why);
+    refused(&veecut(&root, true, &paid), why);
+    refused(&veecut(&root, true, &["connect", "higgsfield"]), "connect");
+    let result = mcp(&root, "generate_quote", &job);
+    assert!(text(&result).contains(why), "{result}");
+    let status = mcp(&root, "higgsfield_status", &json!({}));
+    assert_eq!(status["structuredContent"]["status"], "not_connected");
+    assert!(veecut(&root, false, &["doctor"]).status.success());
+    assert_eq!(calls(), "");
+
+    let connected = veecut(&root, false, &["connect", "higgsfield"]);
+    assert!(connected.status.success(), "{connected:?}");
+    std::fs::remove_file(temp.path().join("calls")).unwrap();
 
     let why = "Agents may not spend Higgsfield credits";
     refused(&veecut(&root, true, &paid), why);
@@ -114,16 +132,28 @@ esac
     let quote = mcp(&root, "generate_quote", &job);
     assert!(text(&quote).starts_with("0.75 credits. Agents may not spend"));
     assert!(calls().ends_with("generate cost agent=1\n"), "{}", calls());
+    let mut elsewhere = price.to_vec();
+    let private = temp.path().join("private.png");
+    std::fs::write(&private, b"\x89PNG\r\n\x1a\n0000000000").unwrap();
+    elsewhere.extend(["--image", private.to_str().unwrap()]);
+    refused(&veecut(&root, true, &elsewhere), "inside the workspace");
 
     std::fs::write(
         temp.path().join("home/config.toml"),
-        "[skills]\nauto_sync_hours = 0\n[higgsfield]\nagents_may_spend = true\n",
+        "[skills]\nauto_sync_hours = 0\n[higgsfield]\nconnected = true\nagents_may_spend = true\n",
     )
     .unwrap();
     let result = mcp(&root, "generate", &paid_job);
     assert_eq!(result["structuredContent"]["job_id"], "job-1", "{result}");
     assert!(veecut(&root, true, &paid).status.success());
     assert_eq!(calls().matches("generate create").count(), 2);
+
+    assert!(
+        veecut(&root, false, &["disconnect", "higgsfield"])
+            .status
+            .success()
+    );
+    refused(&veecut(&root, true, &price), "Higgsfield is not connected");
 }
 
 #[test]

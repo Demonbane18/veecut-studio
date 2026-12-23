@@ -164,6 +164,9 @@ pub fn run(
 }
 
 fn higgsfield() -> Result<Higgsfield> {
+    if in_agent_run() {
+        check_agent_may_use(&Config::load()?)?;
+    }
     Higgsfield::find().context(
         "Higgsfield CLI not found. Install it yourself with `npm install -g @higgsfield/cli`, then run `veecut connect higgsfield`. VeeCut never runs installers.",
     )
@@ -359,13 +362,21 @@ fn create(
             }
         }
     }
-    let image = args
-        .image
-        .map(|path| match &ctx {
-            Some(ctx) => ctx.input(&path),
-            None => Ok(path),
-        })
-        .transpose()?;
+    // An agent may send only a picture or video from this workspace, and what is sent is a copy
+    // nothing can swap. Held until the CLI is done with it.
+    let mut upload = None;
+    let image = match (args.image, &ctx) {
+        (None, _) => None,
+        (Some(path), ctx) if in_agent_run() => {
+            let ctx = ctx
+                .as_ref()
+                .context("an agent can only send a start image from a VeeCut workspace")?;
+            let copy = generate::snapshot_image(&ctx.ws, &path)?;
+            Some(upload.insert(copy).path().to_path_buf())
+        }
+        (Some(path), Some(ctx)) => Some(ctx.input(&path)?),
+        (Some(path), None) => Some(path),
+    };
     let mut job = generate::prepare_job(
         &hf,
         media,
@@ -435,9 +446,21 @@ fn create(
     )
 }
 
+/// Stops an agent before it sends anything to Higgsfield, even for a price, until the person
+/// connected it.
+pub(crate) fn check_agent_may_use(config: &Config) -> Result<()> {
+    if config.higgsfield.connected {
+        return Ok(());
+    }
+    bail!(
+        "Higgsfield is not connected, so nothing was sent to it. Only the person can connect it, in Studio's Connections window or with `veecut connect higgsfield` in their own terminal."
+    )
+}
+
 /// Stops an agent's paid job before anything is quoted, uploaded or created, unless the user lets
 /// agents spend. A price an agent repeats, or `--yes`, does not show that a person agreed.
 pub(crate) fn check_agent_may_spend(config: &Config) -> Result<()> {
+    check_agent_may_use(config)?;
     if config.higgsfield.agents_may_spend {
         return Ok(());
     }

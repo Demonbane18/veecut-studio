@@ -54,6 +54,8 @@ cargo fmt --all
 
 On every pull request, CI checks the formatting, runs the tests of the whole workspace on macOS, Ubuntu and Windows, and runs clippy. It also checks that the code still compiles with Rust 1.95 and that every dependency has a licence.
 
+Changes reach `main` only through a pull request. Yours can merge once the `CI gate` check passes and every review conversation is resolved.
+
 ## House rules
 
 - Read [docs/architecture.md](docs/architecture.md) before you change code. If your change makes a part of it wrong, fix that part in the same pull request.

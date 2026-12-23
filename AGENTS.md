@@ -26,7 +26,8 @@ Contributors without these folders and tools skip this section.
 
 ## Version control
 
-- Commit finished work in focused commits and push it. Never force-push or rewrite pushed history.
+- `main` is protected. Commit finished work in focused commits on a branch, push it and open a pull request. It can merge once `CI gate` passes and every review conversation is resolved.
+- Never force-push or rewrite pushed history.
 
 ## graphify
 

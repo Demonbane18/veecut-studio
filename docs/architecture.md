@@ -244,7 +244,9 @@ pub fn export(project: &Project, project_dir: &Path, out: &Path, opts: &RenderOp
               progress: &mut dyn FnMut(&Progress) -> bool) -> Result<ExportReport>;
 /// One fully composited frame (video, color, graphics, captions) at timeline time `t`.
 pub fn render_frame(project: &Project, project_dir: &Path, t: f64, width: u32, height: u32) -> Result<tiny_skia::Pixmap>;
-pub fn render_draft_frame(/* the same */) -> Result<tiny_skia::Pixmap>; // clips start at the keyframe before t; for dragging
+/// The same frame and the box of each item on it, in canvas fractions, back to front.
+pub fn render_review_frame(/* the same */) -> Result<(tiny_skia::Pixmap, ItemBoxes)>;
+pub fn render_draft_frame(/* the same */) -> Result<(tiny_skia::Pixmap, ItemBoxes)>; // clips start at the keyframe before t; for dragging
 /// Composited frames from `from` onward at the canvas frame rate, for playback.
 pub struct FrameStream;
 impl FrameStream { pub fn new(project: &Project, project_dir: &Path, from: f64, width: u32, height: u32) -> Result<Self>; }
@@ -366,6 +368,8 @@ impl Graphics {
     pub fn draw_text_item(&mut self, canvas: &mut image::RgbaImage, project: &Project,
                           item: &Item, text: &Text, t: f64, pose: Option<Pose>);
     pub fn font_families(&self) -> Vec<String>;
+    /// The `position` that keeps a text item where it is drawn at rest, for a drag to start from.
+    pub fn text_position(&mut self, canvas: &Canvas, item: &Item, size: (u32, u32)) -> Option<Point>;
     /// Caption page bounds and placement decisions, shared with draw. Word-pop bounds include
     /// its maximum animated size. Hidden pages report the box that could not be placed.
     pub fn caption_placement_at(&mut self, project: &Project, t: f64) -> Option<CaptionPlacement>;

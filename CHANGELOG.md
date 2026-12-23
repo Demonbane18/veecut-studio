@@ -4,6 +4,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ## Unreleased
 
+Nothing yet.
+
+## [0.3.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.0) - 2026-12-23
+
 ### Added
 
 - Connect only the agents you want: Claude Code, Codex, Antigravity, OpenCode 1 and 2, Hermes, Gemini, oh-my-pi or any other agent that speaks ACP. You can also use VeeCut from an agent in any folder.
@@ -66,6 +70,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 ### Changed
 
 - Studio starts playing sooner on long projects, and export is about 25% faster.
+
+### Security
+
+- A workspace's `.env` file can only hold provider keys. In 0.1.0 it could also choose which programs VeeCut runs, so a workspace from someone else could run code on your computer.
 
 ## [0.1.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0) - 2026-12-04
 

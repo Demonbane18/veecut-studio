@@ -9,7 +9,7 @@ These pages describe the newest code. The [changelog](../CHANGELOG.md) lists wha
 ## Download for Apple Silicon
 
 1. Install FFmpeg and ffprobe: `brew install ffmpeg`.
-2. Download `veecut-macos-arm64.zip` from the [releases page](https://github.com/Demonbane18/veecut-studio/releases). Take the newest release. The 28-second sample needs v0.2.0 or later.
+2. Download [`veecut-macos-arm64.zip`](https://github.com/Demonbane18/veecut-studio/releases/latest/download/veecut-macos-arm64.zip) from the [newest release](https://github.com/Demonbane18/veecut-studio/releases/latest).
 3. Unzip it, move `VeeCut Studio.app` to Applications and open it. The app makes its workspace in `~/Movies/VeeCut`.
 4. To use the `veecut` command too, run `./veecut --help` from the unzipped folder, or put `veecut` on your `PATH`. You don't need Rust.
 
@@ -22,8 +22,9 @@ xattr -dr com.apple.quarantine "VeeCut Studio.app" veecut
 <details>
 <summary>Which release has what, and how each one was tested</summary>
 
-- The [v0.2.0 pre-release](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.2.0) adds the guided first edit, styles you can mix part by part, drag and drop, Higgsfield and faster export. It passes CI on macOS, Ubuntu and Windows and was tried by hand on a Mac.
-- [v0.1.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0) is the first release ([macOS ZIP](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-macos-arm64.zip)). Its arm64 command exported a synthetic 1080p MP4 on an Apple Silicon Mac mini, and the video decoded to 120 frames. Opening that ZIP's app and live agent edits with it remain unverified.
+- [v0.3.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.0) is the release to use. Agents and services are opt-in, you edit on the picture itself, and long, HDR and Taglish recordings work. Before the release, the whole first edit (sample, Auto-edit, play, export) ran in the app on an Apple Silicon Mac mini. Dragging on the picture with a real mouse is not tried yet.
+- The [v0.2.0 pre-release](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.2.0) added the guided first edit, styles you can mix part by part, drag and drop, Higgsfield and faster export.
+- [v0.1.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0) is the first release. Please don't use it: a workspace from someone else could run programs on your computer. v0.2.0 fixed that.
 - For a development build, sign in to GitHub and download the `veecut-macos-arm64` artifact from a successful [Package macOS run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-macos.yml?query=branch%3Amain) on `main`.
 
 CI builds VeeCut and runs every test on macOS, Ubuntu and Windows (x64).
@@ -43,12 +44,12 @@ CI builds VeeCut and runs every test on macOS, Ubuntu and Windows (x64).
 
 `veecut.exe` is not signed, so SmartScreen may warn the first time you run it. `.\veecut.exe doctor` shows what is ready and what is missing.
 
-On Windows 10 x64, the v0.1.0 package passed playback in Studio, a trim with Undo and Redo from the command line, and a 720p MP4 export. The v0.2.0 ZIP passes CI on Windows but has not been tried by hand on a Windows PC yet. Live edits by a coding agent and local speech to text are unverified on Windows.
+v0.3.0 passes every test on Windows in CI, but nobody has tried its ZIP by hand on a Windows PC yet. The last one tried by hand was v0.1.0 on Windows 10 x64: playback, a trim with Undo and Redo, and a 720p export worked. Live edits by a coding agent and local speech to text are unverified on Windows.
 
 <details>
 <summary>Direct links, development builds and building on Windows</summary>
 
-- v0.1.0: [ZIP](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-windows-x64.zip), [SHA-256 checksum](https://github.com/Demonbane18/veecut-studio/releases/download/v0.1.0/veecut-windows-x64.zip.sha256) and [release notes](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0). The [v0.2.0 pre-release](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.2.0) has a newer ZIP with its checksum.
+- The newest release: [ZIP](https://github.com/Demonbane18/veecut-studio/releases/latest/download/veecut-windows-x64.zip), [SHA-256 checksum](https://github.com/Demonbane18/veecut-studio/releases/latest/download/veecut-windows-x64.zip.sha256) and [release notes](https://github.com/Demonbane18/veecut-studio/releases/latest).
 - For a development build, sign in to GitHub and download the `veecut-windows-x64` artifact from a successful [Package Windows run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-windows.yml?query=branch%3Amain) on `main`.
 - To build from source, install Rust 1.95 or newer, Visual Studio Build Tools with the C++ workload, CMake, and LLVM (bindgen uses its clang to build local transcription). Then follow [Install from source](#install-from-source). If the build can't find clang, set `LIBCLANG_PATH` to LLVM's `bin` folder.
 - For coding agents installed with npm, VeeCut follows the Windows `.cmd` file to the program behind it.
@@ -124,7 +125,7 @@ Crop and zoom resizing uses parallel workers without changing the filter. The [r
 
 ## Check a download
 
-Releases after v0.2.0 have a SHA-256 file for each ZIP and a signed record of the commit and workflow that built it. Download the ZIP and its `.sha256` file into one folder, then run these there. The second needs the [GitHub CLI](https://cli.github.com).
+From v0.3.0 on, each ZIP has a SHA-256 file and a signed record of the commit and workflow that built it. Download the ZIP and its `.sha256` file into one folder, then run these there. The second needs the [GitHub CLI](https://cli.github.com).
 
 ```sh
 shasum -a 256 -c veecut-macos-arm64.zip.sha256   # Windows: compare it with Get-FileHash veecut-windows-x64.zip

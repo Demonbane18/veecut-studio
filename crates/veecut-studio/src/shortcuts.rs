@@ -467,7 +467,7 @@ impl Studio {
                 }
                 Command::FocusAgent => self.open_agent(ctx),
                 // A drag in progress is the first thing to leave.
-                Command::Escape if self.timeline.cancel_drag() => {}
+                Command::Escape if self.timeline.cancel_drag() || self.cancel_move() => {}
                 Command::Escape => {
                     // egui may clear focus in begin_pass before we see the Escape event.
                     let left = |id| {
@@ -486,8 +486,9 @@ impl Studio {
                         self.closing = None;
                     } else if self.versions.take().is_some() {
                         // Closed; the project is as it was.
-                    } else if self.note_draft.drag.take().is_some() {
-                        // Escape cancels the active gesture without discarding the previous note.
+                    } else if std::mem::take(&mut self.picture.point) {
+                        // Also in the middle of a circle, without discarding the previous note.
+                        self.note_draft.drag = None;
                     } else if self.speech.confirming {
                         self.speech.confirming = false;
                     } else if left(egui::Id::unique(speech::SEARCH)) {

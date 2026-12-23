@@ -160,6 +160,8 @@ struct Request {
 pub(crate) struct Frame {
     pub generation: u64,
     pub pixels: tiny_skia::Pixmap,
+    /// Where each item is on a still. None while playing.
+    pub boxes: Option<render::ItemBoxes>,
 }
 
 pub(crate) enum Event {
@@ -651,12 +653,13 @@ fn render_request(
     audio: &Mutex<PreviewAudio>,
 ) -> Result<Option<f64>> {
     let active = || generation.load(Ordering::Relaxed) == request.generation;
-    let publish = |pixels| {
+    let publish = |pixels, boxes| {
         if active() {
             if let Ok(mut slot) = frame.lock() {
                 *slot = Some(Frame {
                     generation: request.generation,
                     pixels,
+                    boxes,
                 });
             }
             request.context.request_repaint();
@@ -670,9 +673,10 @@ fn render_request(
         let render = if draft {
             render::render_draft_frame
         } else {
-            render::render_frame
+            render::render_review_frame
         };
-        publish(render(&request.project, &request.dir, at, width, height)?);
+        let (pixels, boxes) = render(&request.project, &request.dir, at, width, height)?;
+        publish(pixels, Some(boxes));
         return Ok(None);
     }
     let audition = matches!(request.mode, Mode::Audition { .. });
@@ -684,7 +688,7 @@ fn render_request(
         render::FrameStream::new(&request.project, &request.dir, request.at, width, height)?;
     // Decode the first frame before starting the clock, so playback starts with a picture.
     if let Some(first) = stream.next() {
-        publish(first?.1);
+        publish(first?.1, None);
     }
     if !active() {
         return Ok(None);
@@ -897,7 +901,7 @@ fn render_request(
         let clock = request.at + player.get_pos().as_secs_f64();
         // Keep only the newest frame; decoding never builds an unbounded image queue.
         if at + 0.15 >= clock {
-            publish(pixels);
+            publish(pixels, None);
             video_after.get_or_insert_with(|| request.started.elapsed().as_secs_f64());
         }
         if !reported && let (Some(video), Some(sound)) = (video_after, sound_after) {

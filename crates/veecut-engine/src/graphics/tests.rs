@@ -406,6 +406,51 @@ fn presets_and_entrances_stay_inside_safe_area() {
 }
 
 #[test]
+fn writing_down_where_a_title_is_drawn_keeps_it_there_and_moves_it_from_there() {
+    let mut graphics = Graphics::new();
+    let canvas = Canvas::vertical();
+    for &preset in TextPreset::ALL {
+        let mut item = sample(preset, "Make *it*\ncount");
+        let mut boxed = |item: &Item| {
+            let mut project = Project::new("place", VideoKind::default(), canvas.clone());
+            project.tracks[2].items.push(item.clone());
+            let mut frame = Pixmap::new(270, 480).unwrap();
+            graphics.targets = Some(Vec::new());
+            graphics.draw_behind(&project, 2.0, &mut frame.as_mut());
+            graphics.draw(&project, 2.0, &mut frame.as_mut());
+            graphics.targets.take().unwrap().pop().unwrap().1
+        };
+        let preset_place = boxed(&item);
+        let at = |item: &mut Item, place| {
+            let ItemBody::Text(text) = &mut item.body else {
+                unreachable!()
+            };
+            text.position = Some(place);
+        };
+        let place = Graphics::new()
+            .text_position(&canvas, &item, (270, 480))
+            .unwrap();
+        for (dx, dy) in [(0.0, 0.0), (0.0, -0.06), (0.0, 0.04)] {
+            at(&mut item, Point::new(place.x + dx, place.y + dy));
+            let moved = boxed(&item);
+            assert!(
+                (moved.x - preset_place.x - dx).abs() < 0.005
+                    && (moved.y - preset_place.y - dy).abs() < 0.003,
+                "{preset:?} by {dx},{dy}: {preset_place:?} to {moved:?}"
+            );
+        }
+        // A place the picture's edge holds it back from is not where it is drawn.
+        if !matches!(preset, TextPreset::Callout | TextPreset::Plain) {
+            at(&mut item, Point::new(0.5, 0.0));
+            let held = Graphics::new()
+                .text_position(&canvas, &item, (270, 480))
+                .unwrap();
+            assert!(held.y > 0.005, "{preset:?} {held:?}");
+        }
+    }
+}
+
+#[test]
 fn wrapped_list_reveals_whole_entries_and_typewriter_reveals_clusters() {
     let mut graphics = Graphics::new();
     let mut project = Project::new("reveal", VideoKind::default(), Canvas::vertical());

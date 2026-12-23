@@ -43,8 +43,9 @@ impl Studio {
                 let canvas = &project.canvas;
                 let fps = canvas.fps;
                 let duration = project.duration();
-                let compact = ui.available_width() < 360.0;
-                let controls = if compact { 68.0 } else { 57.0 };
+                // Narrow, the clock and Point go under the buttons.
+                let compact = ui.available_width() < 380.0;
+                let controls = if compact { 66.0 } else { 34.0 };
                 let available = egui::vec2(
                     ui.available_width(),
                     (ui.available_height() - controls).max(1.0),
@@ -78,11 +79,29 @@ impl Studio {
                     if self.safe_guide {
                         draw_safe_area(ui, picture, canvas);
                     }
+                    // Clicks and drags without a tab stop: the timeline does the same by keyboard.
+                    let response = ui.interact(
+                        picture,
+                        ui.scope_id().with("picture"),
+                        egui::Sense::CLICK | egui::Sense::DRAG,
+                    );
+                    if self.picture.point && !self.playback.playing {
+                        self.circle(ui, &response, picture);
+                    } else {
+                        self.pick(ui, response, picture);
+                    }
                     if !self.playback.playing
                         && self.style_trial.is_none()
                         && self.note_draft.section.is_none()
                     {
-                        self.preview_note(ui, picture);
+                        self.draw_circle(ui, picture);
+                    }
+                    if self.playback.playing {
+                        if self.playback.player.is_none() {
+                            message(ui, picture, "Starting playback…");
+                        } else if self.playback.preparing_audio() {
+                            message(ui, picture, "Preparing sound…");
+                        }
                     }
                 } else {
                     let mut placeholder =
@@ -145,10 +164,14 @@ impl Studio {
                     }
                 }
                 ui.horizontal(|ui| {
-                    if compact {
+                    let mut spare = ui.available_width() - CONTROLS;
+                    if spare < 0.0 {
+                        // Four points less at each of the six gaps.
                         ui.spacing_mut().item_spacing.x = 4.0;
-                    } else {
-                        ui.add_space(((ui.available_width() - 340.0) * 0.5).max(0.0));
+                        spare += 24.0;
+                    }
+                    if !compact {
+                        ui.add_space((spare * 0.5).max(0.0));
                     }
                     if transport_button(ui, Transport::Start) {
                         self.seek(0.0);
@@ -163,31 +186,47 @@ impl Studio {
                         self.seek(self.playhead + 1.0 / fps);
                     }
                     if !compact {
-                        self.preview_clock(ui, duration, fps);
+                        let end = crate::timeline::fine_clock(duration);
+                        self.preview_clock(ui, &end, fps);
+                        self.point_button(ui);
                     }
                 });
                 if compact {
-                    ui.horizontal(|ui| self.preview_clock(ui, duration, fps));
-                } else {
-                    ui.vertical_centered(|ui| {
-                        if self.playback.playing && self.playback.player.is_none() {
-                            ui.weak("Starting playback…");
-                        } else if self.playback.preparing_audio() {
-                            ui.weak("Preparing sound…");
-                        } else if self.note_draft.section.is_some() {
-                            ui.weak("Your note is pinned to the marked frames.");
-                        } else if !self.playback.playing && self.style_trial.is_none() {
-                            ui.weak("Circle an area to ask the agent about it.")
-                                .on_hover_ui(|ui| {
-                                    ui.label(shortcut_tip(ui.ctx(), Command::AddNote));
-                                });
-                        }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let end = crate::timeline::format_clock(duration);
+                        self.preview_clock(ui, &end, fps);
+                        self.point_button(ui);
                     });
                 }
             });
     }
 
-    fn preview_clock(&mut self, ui: &mut egui::Ui, duration: f64, fps: f64) {
+    /// Turns circling a spot for the agent on and off. It goes off by itself after one circle.
+    fn point_button(&mut self, ui: &mut egui::Ui) {
+        let blocked = if self.style_trial.is_some() {
+            Some("Apply or cancel the style first.")
+        } else if self.note_draft.section.is_some() {
+            Some("Send or clear the marked section first.")
+        } else {
+            None
+        };
+        self.picture.point &= blocked.is_none();
+        let button = egui::Button::new("Point").selected(self.picture.point);
+        if ui
+            .add_enabled(blocked.is_none(), button)
+            .on_hover_text("Circle part of the picture, then type your note.")
+            .on_disabled_hover_text(blocked.unwrap_or_default())
+            .clicked()
+        {
+            self.picture.point = !self.picture.point;
+            if self.picture.point && self.playback.playing {
+                self.toggle_play(ui.ctx());
+            }
+        }
+    }
+
+    fn preview_clock(&mut self, ui: &mut egui::Ui, end: &str, fps: f64) {
         let id = egui::Id::unique("preview_timecode");
         if !ui.memory(|memory| memory.has_focus(id)) {
             self.timecode = crate::timeline::fine_clock(self.playhead);
@@ -210,8 +249,25 @@ impl Studio {
                 Some(None) => self.post_status(StatusKind::Warning, "Enter a time like 0:04.25."),
             }
         }
-        ui.monospace(format!("/ {}", crate::timeline::fine_clock(duration)));
+        ui.monospace(format!("/ {end}"));
     }
+}
+
+/// The width of the transport buttons, the clock and Point in one row.
+const CONTROLS: f32 = 390.0;
+
+/// What playback is waiting for, over the bottom of the picture.
+fn message(ui: &mut egui::Ui, picture: egui::Rect, text: &str) {
+    let strip = egui::UiBuilder::new()
+        .max_rect(picture.shrink(8.0))
+        .layout(egui::Layout::bottom_up(egui::Align::Center));
+    egui::Frame::NONE
+        .fill(theme::IMAGE_BADGE)
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(&mut ui.new_child(strip), |ui| {
+            ui.add(egui::Label::new(text).selectable(false));
+        });
 }
 
 /// A still can use the physical screen pixels. Keep the moving picture at the
@@ -241,11 +297,7 @@ pub(super) fn safe_area_toggle(ui: &mut egui::Ui, show: &mut bool) {
 }
 
 fn safe_rect(picture: egui::Rect, canvas: &Canvas) -> egui::Rect {
-    let safe = veecut_engine::graphics::safe_area(canvas);
-    egui::Rect::from_min_size(
-        picture.min + picture.size() * egui::vec2(safe.x, safe.y),
-        picture.size() * egui::vec2(safe.w, safe.h),
-    )
+    picture::on_screen(picture, veecut_engine::graphics::safe_area(canvas))
 }
 
 /// Paint on the fitted picture, never on the rendered pixels or the note hit target.

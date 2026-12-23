@@ -63,6 +63,8 @@ mod library;
 mod listening;
 #[path = "note_flow.rs"]
 mod note_flow;
+#[path = "picture.rs"]
+mod picture;
 #[path = "preview.rs"]
 mod preview;
 #[path = "shortcuts.rs"]
@@ -168,6 +170,7 @@ pub(crate) struct Studio {
     /// An agent's edit interrupted playback; go on from the playhead.
     resume: bool,
     texture: Option<egui::TextureHandle>,
+    picture: picture::Picture,
     style_trial: Option<StyleTrial>,
     texture_generation: Option<u64>,
     preview_due: Option<Instant>,
@@ -320,6 +323,7 @@ impl Studio {
             playback: Playback::new(),
             resume: false,
             texture: None,
+            picture: picture::Picture::default(),
             style_trial: None,
             texture_generation: None,
             preview_due: None,
@@ -466,6 +470,11 @@ impl Studio {
             }
             if let Ok(item) = std::env::var("VEECUT_STUDIO_SELECT") {
                 studio.selection.insert(item);
+            }
+            match std::env::var("VEECUT_STUDIO_PICTURE").as_deref() {
+                Ok("point") => studio.picture.point = true,
+                Ok("drag") => studio.picture.demo = true,
+                _ => {}
             }
             if let Ok(at) = std::env::var("VEECUT_STUDIO_AT") {
                 let at: f64 = at.parse().context("VEECUT_STUDIO_AT must be seconds")?;
@@ -627,6 +636,7 @@ impl Studio {
         self.wave_pending.clear();
         self.epoch += 1;
         self.texture = None;
+        self.picture = picture::Picture::default();
         self.preview_size = playback::preview_size(&project.canvas, 480);
         self.still_size = self.preview_size;
         let snapping = self.timeline.snapping;
@@ -708,11 +718,13 @@ impl Studio {
         self.preview_due.get_or_insert_with(Instant::now);
     }
 
-    /// Requests the paused picture when it is due: the edit at the playhead, or while an edge is
-    /// being trimmed, the frame that edge would leave.
+    /// Requests the paused picture when it is due: the edit at the playhead, or while something is
+    /// being dragged, what letting go would make of it: the frame a trimmed edge would leave, or
+    /// an item in its new place on the picture.
     fn draw_still(&mut self, ctx: &egui::Context) {
         let Some(doc) = &self.document else { return };
-        let dragging = self.timeline.scrubbing() || self.timeline.trim.is_some();
+        let dragging =
+            self.timeline.scrubbing() || self.timeline.trim.is_some() || self.picture.dragging();
         let Some(mode) = self
             .playback
             .still_due(&mut self.preview_due, dragging, ctx)
@@ -720,12 +732,16 @@ impl Studio {
             return;
         };
         let project = doc.preview_project(self.style_trial.as_ref());
-        let trimmed = self
-            .timeline
-            .trim
-            .as_ref()
-            .and_then(|trim| trim_picture(project, trim));
-        let (project, at) = trimmed
+        let changed = if let Some(trim) = &self.timeline.trim {
+            trim_picture(project, trim)
+        } else {
+            self.picture.moving().and_then(|change| {
+                let mut project = project.clone();
+                ops::apply(&mut project, &change).ok()?;
+                Some((project, self.playhead))
+            })
+        };
+        let (project, at) = changed
             .as_ref()
             .map_or((project, self.playhead), |(project, at)| (project, *at));
         self.playback
@@ -866,6 +882,7 @@ impl Studio {
             self.invalidate_preview();
         } else if let Some(doc) = &self.document {
             self.note_draft.drag = None;
+            self.picture.forget_press();
             let project = doc.preview_project(self.style_trial.as_ref());
             let duration = project.duration();
             if duration <= 0.0 {
@@ -1040,6 +1057,7 @@ impl Studio {
                 })
             {
                 self.texture_generation = Some(frame.generation);
+                self.picture.boxes = frame.boxes;
                 let image = pixmap_image(&frame.pixels);
                 if let Some(texture) = &mut self.texture {
                     texture.set(image, egui::TextureOptions::LINEAR);
@@ -1591,17 +1609,22 @@ mod tests {
 
     /// The whole editor without a window, on the copied project in `VEECUT_PLAY_PROJECT`, whose
     /// workspace needs its own `VEECUT_HOME`. Frames take real time, like a 60 Hz display.
-    struct Rig {
-        studio: Studio,
-        ctx: egui::Context,
+    pub(super) struct Rig {
+        pub(super) studio: Studio,
+        pub(super) ctx: egui::Context,
         native: eframe::Frame,
         began: Instant,
     }
 
     impl Rig {
         fn open() -> Self {
-            let path =
-                PathBuf::from(std::env::var_os("VEECUT_PLAY_PROJECT").expect("project path"));
+            Self::on(PathBuf::from(
+                std::env::var_os("VEECUT_PLAY_PROJECT").expect("project path"),
+            ))
+        }
+
+        /// On the project file `path`, in its workspace's `projects/<name>/`.
+        pub(super) fn on(path: PathBuf) -> Self {
             let studio = Studio::new(StudioOptions {
                 workspace: path.ancestors().nth(3).unwrap().to_owned(),
                 project: Some(path),
@@ -1619,7 +1642,10 @@ mod tests {
             rig
         }
 
-        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+        pub(super) fn frame(
+            &mut self,
+            events: Vec<egui::Event>,
+        ) -> Vec<egui::epaint::ClippedShape> {
             let output = self.ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -1639,7 +1665,7 @@ mod tests {
         }
 
         /// Runs until the picture on screen is the edit at the playhead.
-        fn settle(&mut self) {
+        pub(super) fn settle(&mut self) {
             let start = Instant::now();
             loop {
                 self.frame(vec![]);
@@ -1650,7 +1676,7 @@ mod tests {
             }
         }
 
-        fn key(&mut self, key: egui::Key) {
+        pub(super) fn key(&mut self, key: egui::Key) {
             let event = |pressed| egui::Event::Key {
                 key,
                 physical_key: None,
@@ -1661,7 +1687,7 @@ mod tests {
             self.frame(vec![event(true), event(false)]);
         }
 
-        fn pointer(&mut self, pos: egui::Pos2, pressed: Option<bool>) {
+        pub(super) fn pointer(&mut self, pos: egui::Pos2, pressed: Option<bool>) {
             let mut events = vec![egui::Event::PointerMoved(pos)];
             events.extend(pressed.map(|pressed| egui::Event::PointerButton {
                 pos,
@@ -1673,7 +1699,7 @@ mod tests {
         }
 
         /// Clicks the text `label`, in the timeline's panel or above it.
-        fn click(&mut self, label: &str, timeline: bool) {
+        pub(super) fn click(&mut self, label: &str, timeline: bool) {
             let shapes = self.frame(vec![]);
             let panel = self.studio.timeline.panel().unwrap();
             let pos = shapes
@@ -1691,7 +1717,7 @@ mod tests {
             self.pointer(pos, Some(false));
         }
 
-        fn project(&self) -> &Project {
+        pub(super) fn project(&self) -> &Project {
             &self.studio.document.as_ref().unwrap().project
         }
     }

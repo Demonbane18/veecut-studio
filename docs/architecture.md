@@ -260,7 +260,9 @@ pub fn export(project: &Project, project_dir: &Path, out: &Path, opts: &RenderOp
               progress: &mut dyn FnMut(&Progress) -> bool) -> Result<ExportReport>;
 /// One fully composited frame (video, color, graphics, captions) at timeline time `t`.
 pub fn render_frame(project: &Project, project_dir: &Path, t: f64, width: u32, height: u32) -> Result<tiny_skia::Pixmap>;
-pub fn render_draft_frame(/* the same */) -> Result<tiny_skia::Pixmap>; // clips start at the keyframe before t; for dragging
+/// The same frame and the box of each item on it, in canvas fractions, back to front.
+pub fn render_review_frame(/* the same */) -> Result<(tiny_skia::Pixmap, ItemBoxes)>;
+pub fn render_draft_frame(/* the same */) -> Result<(tiny_skia::Pixmap, ItemBoxes)>; // clips start at the keyframe before t; for dragging
 /// Composited frames from `from` onward at the canvas frame rate, for playback.
 pub struct FrameStream;
 impl FrameStream { pub fn new(project: &Project, project_dir: &Path, from: f64, width: u32, height: u32) -> Result<Self>; }
@@ -408,6 +410,8 @@ impl Graphics {
     pub fn draw_text_item(&mut self, canvas: &mut image::RgbaImage, project: &Project,
                           item: &Item, text: &Text, t: f64, pose: Option<Pose>);
     pub fn font_families(&self) -> Vec<String>;
+    /// The `position` that keeps a text item where it is drawn at rest, for a drag to start from.
+    pub fn text_position(&mut self, canvas: &Canvas, item: &Item, size: (u32, u32)) -> Option<Point>;
     /// Caption page bounds and placement decisions, shared with draw. Word-pop bounds include
     /// its maximum animated size. Hidden pages report the box that could not be placed.
     pub fn caption_placement_at(&mut self, project: &Project, t: f64) -> Option<CaptionPlacement>;
@@ -1457,8 +1461,8 @@ select and reveal their card, and name the added file and provider in the status
 `impl Studio` is a child module declared with `#[path]`: `welcome.rs` (welcome screen, new edit,
 readiness, Auto-edit), `guide.rs`, `document.rs` (the open project, undo, save and reload),
 `export.rs`, `note_flow.rs`, `library.rs` (left panel), `speech.rs` (spoken lines), `side_panel.rs`
-(right panel), `bars.rs` (top bar, status bar, error banner), `preview.rs`, `drops.rs`,
-`shortcuts.rs`, `documentary.rs`, `footage_panel.rs`, `closing.rs` (quitting and unsaved edits),
+(right panel), `bars.rs` (top bar, status bar, error banner), `preview.rs`, `picture.rs` (clicks
+and drags on the picture), `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`, `closing.rs` (quitting and unsaved edits),
 `versions.rs`, `listening.rs` (Add captions), `sounds.rs` (music and the sound kit), `handoff.rs`
 and `flow.rs`. `services.rs` holds what runs outside the edit (`Services`: agents, skills,
 Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its own children.
@@ -1604,7 +1608,7 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   Safe area (G) is a session-only overlay. Both viewers map `graphics::safe_area` to the
   fitted picture, outside the renderer and note hit testing. `VEECUT_STUDIO_SAFE_AREA=1`
   turns it on for captures.
-  Circling a frame returns to the editor with the Agent tab open. `VEECUT_STUDIO_TAB=preview`
+  Circling a spot returns to the editor with the Agent tab open. `VEECUT_STUDIO_TAB=preview`
   captures the expanded view. The timeline toolbar
   does not repeat it. Clicking a caption block (without dragging) moves the playhead into it. A
   caption is one text line, with word timings under a closed Word timing fold. Caption size is
@@ -1632,6 +1636,24 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   the pictures in view are drawn.
 - **Spoken language.** A choice under More options on the welcome screen and beside Add captions. It is
   `language` in `my-style.toml`, so every later edit in the workspace uses it.
+- **On the picture.** A click pauses a playing picture. Paused, it selects the smallest item under
+  the pointer and opens the Inspector, or selects the main clip under the playhead when nothing
+  smaller is there. It never opens the Agent tab or takes the typing focus. Every still comes with
+  the box of each item on it (`render_review_frame`, and `render_draft_frame` during a slow drag);
+  `Picture::boxes` is replaced with the picture, and a playing picture has none, so a click cannot
+  land on an older frame's boxes. Hovering outlines the item, and the selected one stays outlined.
+  An adjustment of the whole picture is left out: it has nothing of its own to click. A press
+  that moves 4 points or more on a title, or on an overlay clip with a `frame`, drags it. The box
+  follows the pointer and the stills are drawn from a copy with the move in it, so captions that
+  dodge the title already do. Letting go sends one `patch` of `position`, or of `frame.x` and
+  `frame.y`: the old centre plus the movement, kept within 0 to 1 and put on a centre line within
+  6 points of it. A title without a position of its own, or held back by the picture's edge, starts
+  from where it is drawn (`Graphics::text_position`). Shift keeps to one axis and Escape cancels.
+  Captions share one position and full-frame footage has nowhere to go, so those only select, as
+  does everything while a style is tried or in a project from a newer VeeCut. Double-clicking a title
+  puts the cursor in its words (`inspector::edit_words`). Playback's "Starting playback" and
+  "Preparing sound" show over the bottom of the picture. `VEECUT_STUDIO_PICTURE=drag|point`
+  captures the selected item mid-drag, or Point turned on.
 - **Add captions.** The Captions tab of an edit without captions. A worker runs `recipes::listen`
   on a copy of the project while editing goes on; the pages are then built for the edit as it is
   and applied in one undo step, turning captions on if they were off.
@@ -1785,6 +1807,10 @@ screenshot, and `veecut studio` then exits non-zero. It needs no desktop automat
 speech model or agent account.
 
 ### Notes and circles
+
+Point, right of the clock, turns circling on: the next drag on the paused picture circles a spot
+and opens the note, and Point turns itself off, as it does on Escape. It pauses playback, and is off
+while a style is tried or a section is pinned.
 
 Studio stores note text, time and optional region and target IDs in project markers. The project's
 self-ignoring `.veecut/notes/` folder holds the original annotated PNG, queue state, reported cost,

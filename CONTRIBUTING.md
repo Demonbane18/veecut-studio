@@ -24,7 +24,7 @@ brew install ffmpeg cmake
 sudo apt-get install ffmpeg cmake clang libclang-dev pkg-config libasound2-dev
 ```
 
-On Windows, follow the [Windows section of the README](README.md#windows). [ci.yml](.github/workflows/ci.yml) lists what our own test machines install.
+On Windows, follow the [Windows section of the install guide](docs/install.md#windows). [ci.yml](.github/workflows/ci.yml) lists what our own test machines install.
 
 Then get the code and open the editor. The last argument is a workspace folder, and the editor makes it if it does not exist.
 

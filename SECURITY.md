@@ -18,7 +18,7 @@ Anything that lets a video, a file name, a downloaded skill, a workspace someone
 - read your API keys or other secrets
 - read or change files outside the workspace
 
-Anything that spends credits or uploads media without a person agreeing to it counts too. The README's [privacy notes](README.md#privacy) list what VeeCut sends over the network and when.
+Anything that spends credits or uploads media without a person agreeing to it counts too. The [privacy page](docs/privacy.md) lists what VeeCut sends over the network and when.
 
 Other bugs can go in a [normal issue](https://github.com/Demonbane18/veecut-studio/issues/new/choose).
 

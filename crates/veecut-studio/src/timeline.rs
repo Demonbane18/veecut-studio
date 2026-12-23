@@ -10,6 +10,7 @@ use veecut_engine::{ops::Op, project::*};
 
 use crate::landing::{Diff, Landing, Moments, Seam};
 use crate::notes::{Notes, State};
+use crate::strips::Pictures;
 use crate::theme::{self, *};
 
 const GUTTER: f32 = 176.0;
@@ -19,6 +20,10 @@ const EDGE: f32 = 7.0;
 const FIT_PADDING: f32 = 32.0;
 const MAX_ZOOM: f32 = 100.0;
 const LOOK_LANE: f32 = 30.0;
+/// A clip narrower than this keeps a plain fill.
+const PICTURE_FROM: f32 = 24.0;
+/// The dark bands behind a clip's name and its sound.
+const BAND: f32 = 17.0;
 const ZOOM_STEP: f32 = 1.7;
 /// Zoom keys and buttons cover nine tenths of the way in this many seconds.
 const ZOOM_EASE: f32 = 0.12;
@@ -54,6 +59,8 @@ pub(crate) struct Timeline {
     /// What agents changed since the last edit made here, and where they took time out.
     marks: HashSet<String>,
     seams: Vec<Seam>,
+    /// What the project's files look like, by asset.
+    pub(crate) pictures: HashMap<String, Pictures>,
 }
 
 impl Default for Timeline {
@@ -80,6 +87,7 @@ impl Default for Timeline {
             dropped: None,
             marks: HashSet::new(),
             seams: Vec::new(),
+            pictures: HashMap::new(),
         }
     }
 }
@@ -725,6 +733,7 @@ impl Timeline {
                                 handle,
                                 pps,
                                 waveforms,
+                                &self.pictures,
                             );
                             if self.marks.contains(&item.id) {
                                 let bar = drawn.shrink2(Vec2::new(2.0, 0.0));
@@ -1220,8 +1229,9 @@ fn row_height(track: &Track) -> f32 {
         return 24.0;
     }
     match track.kind {
-        TrackKind::Main => 56.0,
-        TrackKind::Overlay | TrackKind::Audio => 40.0,
+        TrackKind::Main => 64.0,
+        TrackKind::Overlay => 48.0,
+        TrackKind::Audio => 40.0,
         TrackKind::Text | TrackKind::Captions => 32.0,
     }
 }
@@ -1659,12 +1669,15 @@ fn caption_words_under(project: &Project, start: f64, end: f64) -> Option<String
 pub(crate) fn item_label(item: &Item, project: &Project, kind: TrackKind) -> String {
     match &item.body {
         ItemBody::Text(text) => strip_emphasis(&text.text),
-        ItemBody::Caption(caption) => caption
-            .words
-            .first()
-            .map(|word| strip_emphasis(&word.text))
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| "Caption".into()),
+        ItemBody::Caption(caption) => {
+            let words: Vec<&str> = caption.words.iter().map(|word| word.text.trim()).collect();
+            let label = strip_emphasis(&words.join(" "));
+            if label.is_empty() {
+                "Caption".into()
+            } else {
+                label
+            }
+        }
         ItemBody::Shape(_) => "Shape".into(),
         ItemBody::Adjust(_) => "Adjustment".into(),
         ItemBody::Clip(clip) => {
@@ -1762,6 +1775,7 @@ fn paint_item(
     hovered: Option<EditMode>,
     pps: f32,
     waveforms: &HashMap<String, Vec<f32>>,
+    pictures: &HashMap<String, Pictures>,
 ) {
     let asset = item.clip().and_then(|c| project.asset(&c.asset));
     let color = match (&item.body, kind) {
@@ -1772,10 +1786,30 @@ fn paint_item(
         (_, TrackKind::Audio) => TRACK_AUDIO,
         (_, TrackKind::Main | TrackKind::Overlay) => TRACK_CLIP,
     };
-    painter.rect(
+    painter.rect_filled(rect, 4.0, color);
+    // What the clip shows, once it is read and the clip is wide enough to see any of it. The
+    // name and the sound sit on dark bands over it.
+    let shown = item
+        .clip()
+        .filter(|_| matches!(kind, TrackKind::Main | TrackKind::Overlay))
+        .filter(|_| rect.width() >= PICTURE_FROM)
+        .and_then(|clip| Some((clip, pictures.get(&clip.asset)?)));
+    if let Some((clip, pictures)) = shown {
+        let body = rect.shrink(1.0);
+        pictures.paint(painter, body, clip.src_in, clip.speed / f64::from(pps));
+        let band = |top: f32, bottom: f32, dark: f32| {
+            let band =
+                Rect::from_min_max(Pos2::new(body.left(), top), Pos2::new(body.right(), bottom));
+            painter.rect_filled(band, 0.0, BG_APP.gamma_multiply(dark));
+        };
+        band(body.top(), body.top() + BAND, 0.78);
+        if asset.is_some_and(|asset| asset.has_audio) {
+            band(body.bottom() - BAND, body.bottom(), 0.55);
+        }
+    }
+    painter.rect_stroke(
         rect,
         4.0,
-        color,
         Stroke::new(
             if selected { 2.0 } else { 1.0 },
             if selected {
@@ -1823,9 +1857,14 @@ fn paint_item(
     if let (Some(clip), Some(asset)) = (item.clip(), asset) {
         if asset.kind == AssetKind::Audio || (asset.kind == AssetKind::Video && asset.has_audio) {
             if let Some(peaks) = waveforms.get(&clip.asset) {
+                let (top, bottom) = if shown.is_some() {
+                    (rect.bottom() - BAND, rect.bottom() - 2.0)
+                } else {
+                    (rect.top() + 18.0, rect.bottom() - 4.0)
+                };
                 let wave = Rect::from_min_max(
-                    Pos2::new(rect.left() + 4.0, rect.top() + 18.0),
-                    Pos2::new(rect.right() - 4.0, rect.bottom() - 4.0),
+                    Pos2::new(rect.left() + 4.0, top),
+                    Pos2::new(rect.right() - 4.0, bottom),
                 );
                 let visible = wave.intersect(clipped.clip_rect());
                 let mut x = visible.left();
@@ -2225,12 +2264,12 @@ mod tests {
         rows.update(&track, false);
         let span = rows.look.unwrap();
         assert_eq!((span.start, span.end, span.count), (0.5, 3.0, 3));
-        assert_eq!(rows.height(), 40.0 + LOOK_LANE);
+        assert_eq!(rows.height(), row_height(&track) + LOOK_LANE);
         assert!(rows.look_items.is_empty());
 
         rows.update(&track, true);
         assert_eq!(rows.look_items, [(1, 0), (2, 1), (3, 0)]);
-        assert_eq!(rows.height(), 120.0 + LOOK_LANE);
+        assert_eq!(rows.height(), 3.0 * row_height(&track) + LOOK_LANE);
 
         let mut track = track;
         track.items.remove(0);
@@ -2601,8 +2640,7 @@ mod tests {
     #[test]
     fn a_dropped_file_lands_on_the_row_and_time_under_the_pointer() {
         let mut project = Project::new("drop", VideoKind::default(), Canvas::vertical());
-        // The main track draws first wherever it sits in the list; with a clip its row is 56 px,
-        // an empty row 24 px.
+        // The main track draws first wherever it sits in the list. An empty row is 24 px.
         project.tracks.swap(0, 1);
         project.tracks[1].items.push(Item::new(
             "clip-1",
@@ -2622,14 +2660,15 @@ mod tests {
         let (top, origin, pps) = (100.0, 300.0, 50.0);
         let under = |x, y| track_at(&project, &rows, top, origin, pps, Pos2::new(x, y));
         let first = top + RULER;
+        let main = row_height(&project.tracks[1]);
         assert_eq!(under(400.0, first + 1.0), Some((1, 2.0)));
-        assert_eq!(under(400.0, first + 55.0), Some((1, 2.0)));
-        assert_eq!(under(425.0, first + 57.0), Some((0, 2.5)));
-        assert_eq!(under(400.0, first + 56.0 + 24.0 + 1.0), Some((2, 2.0)));
+        assert_eq!(under(400.0, first + main - 1.0), Some((1, 2.0)));
+        assert_eq!(under(425.0, first + main + 1.0), Some((0, 2.5)));
+        assert_eq!(under(400.0, first + main + 24.0 + 1.0), Some((2, 2.0)));
         // Left of time zero is time zero; the ruler and the space under the rows take nothing.
         assert_eq!(under(250.0, first + 1.0), Some((1, 0.0)));
         assert_eq!(under(400.0, top + 10.0), None);
-        assert_eq!(under(400.0, first + 56.0 + 5.0 * 24.0 + 1.0), None);
+        assert_eq!(under(400.0, first + main + 5.0 * 24.0 + 1.0), None);
     }
 
     #[test]

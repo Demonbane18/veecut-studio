@@ -26,7 +26,7 @@ use crate::{
     notes::{self, Draft, Notes},
     playback::{self, Playback},
     services::{Card, Services, StyleTrial},
-    theme,
+    strips, theme,
     timeline::{Cut, Timeline},
 };
 
@@ -185,6 +185,7 @@ pub(crate) struct Studio {
     focus_note: bool,
     export: Export,
     waveforms: HashMap<String, Vec<f32>>,
+    strips: strips::Reader,
     wave_pending: HashSet<String>,
     wave_tx: mpsc::Sender<WaveJob>,
     wave_rx: mpsc::Receiver<WaveResult>,
@@ -334,6 +335,7 @@ impl Studio {
             focus_note: false,
             export: Export::default(),
             waveforms: HashMap::new(),
+            strips: strips::Reader::start(),
             wave_pending: HashSet::new(),
             wave_tx,
             wave_rx,
@@ -732,13 +734,19 @@ impl Studio {
         self.preview_due.is_none() && self.texture_generation == Some(self.playback.generation())
     }
 
+    /// Reads the sound and the pictures the timeline shows for files not read yet.
     fn queue_waveforms(&mut self) {
         if let Some(doc) = &self.document {
             for asset in &doc.project.assets {
                 let path = doc.project.asset_path(doc.dir(), asset);
                 // A missing file is named once by the missing-media banner, not by each reader.
+                if !path.is_file() {
+                    continue;
+                }
+                if asset.kind != AssetKind::Audio {
+                    self.strips.read(self.epoch, &asset.id, path.clone());
+                }
                 if (asset.has_audio || asset.kind == AssetKind::Audio)
-                    && path.is_file()
                     && self.wave_pending.insert(asset.id.clone())
                 {
                     let _ = self.wave_tx.send((self.epoch, asset.id.clone(), path));
@@ -956,6 +964,9 @@ impl Studio {
                     Err(error) => self.notice(error),
                 }
             }
+        }
+        while let Some((id, pictures)) = self.strips.next(self.epoch, ctx) {
+            self.timeline.pictures.insert(id, pictures);
         }
         while let Ok((path, modified, image)) = self.card_rx.try_recv() {
             if let Some(card) = self
@@ -1379,7 +1390,8 @@ impl eframe::App for Studio {
                     && self
                         .wave_pending
                         .iter()
-                        .all(|id| self.waveforms.contains_key(id)));
+                        .all(|id| self.waveforms.contains_key(id))
+                    && self.strips.idle());
             let agent_ready = self.services.agent_panel_ready();
             let assets_ready = self.comparison.as_ref().is_none_or(compare::Comparison::ready)
                 && self.caption_review.as_ref().is_none_or(caption_review::Review::ready)

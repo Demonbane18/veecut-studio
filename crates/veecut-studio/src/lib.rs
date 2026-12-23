@@ -10,6 +10,7 @@ mod motion;
 mod notes;
 mod playback;
 mod services;
+mod strips;
 mod theme;
 mod timeline;
 

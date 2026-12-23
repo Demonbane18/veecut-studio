@@ -1552,6 +1552,12 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   selected the receipt is open above the project settings. With several items selected it shows
   only their number and Delete, Duplicate and Ask agent. Pressing one of them keeps the group;
   letting go leaves that one selected.
+- **Pictures on the timeline.** `strips.rs` reads each video and still once with
+  `veecut_engine::strip` on a worker of its own: at most 240 pictures, 72 px tall, at least half a
+  second apart, in one texture. A video over 4 gigapixels (about a minute of 1080p) is read at its
+  keyframes only, so a picture can be a few seconds early. Clips under 24 px wide and files not
+  read yet keep a plain fill. The name and the sound sit on dark bands over the pictures, and only
+  the pictures in view are drawn.
 - **Add captions.** The Captions tab of an edit without captions. A worker runs `recipes::listen`
   on a copy of the project while editing goes on; the pages are then built for the edit as it is
   and applied in one undo step, turning captions on if they were off.

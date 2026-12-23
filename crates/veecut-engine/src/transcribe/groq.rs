@@ -75,6 +75,7 @@ pub(super) fn transcribe(
         cmd.arg("-i")
             .arg(media)
             .args(["-map", &format!("0:{}", media::SOUND)])
+            .args(["-af", media::IN_TIME])
             .args(["-ac", "1", "-ar", "16000", "-b:a", "64k", "-f", "mp3", "-y"])
             .arg(&mp3);
         media::run(&mut cmd).context("preparing audio for Groq")?;

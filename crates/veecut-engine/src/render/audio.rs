@@ -1,13 +1,14 @@
-//! One ffmpeg `filter_complex`: trim, speed, fades, ducking, optional loudness.
+//! ffmpeg `filter_complex` runs: trim, speed, fades, ducking, optional loudness. Edits with
+//! hundreds of clips mix in batches first (see [`runs`]).
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
 use crate::media::{self, ffmpeg};
-use crate::project::{AssetKind, AssetRole, Clip, Item, Project, TrackKind};
+use crate::project::{AssetKind, AssetRole, AudioMix, Clip, Item, Project, TrackKind};
 use crate::qa::Loudness;
 
 use super::math::atempo_chain;
@@ -33,7 +34,7 @@ pub fn mix_audio(
     }
     if normalize {
         let tmp = tempfile::NamedTempFile::new().context("creating a temp wav for loudness")?;
-        run_mix(&clips, tmp.path(), dur, project)?;
+        run_mix(clips, tmp.path(), dur, &project.audio)?;
         let measured = measure(tmp.path())?;
         apply_loudnorm(
             tmp.path(),
@@ -48,23 +49,43 @@ pub fn mix_audio(
             project.audio.true_peak_db,
         )?;
     } else {
-        run_mix(&clips, out_wav, dur, project)?;
+        run_mix(clips, out_wav, dur, &project.audio)?;
     }
     Ok(())
 }
 
-/// A single-pass, peak-limited mix. Only a full mix with dated inputs is reusable.
-/// The temporary output name is chosen after looking up the cache.
+/// A peak-limited mix without the loudness passes. Only a full mix with dated inputs is
+/// reusable. The folder it is made in is chosen after looking up the cache.
 pub struct PreviewMix {
     pub key: Option<u64>,
-    command: Command,
+    clips: Vec<Aud>,
+    seconds: f64,
+    audio: AudioMix,
 }
 
 impl PreviewMix {
-    pub fn command(mut self, out_wav: &Path) -> Command {
-        self.command.arg(out_wav);
-        self.command
+    /// The ffmpeg runs, in order, that leave the mix in `dir/mix.wav`: one, or for hundreds of
+    /// clips also the batches before it, whose files stay in `dir`.
+    pub fn commands(self, dir: &Path) -> Result<Vec<Command>> {
+        let out = dir.join("mix.wav");
+        if self.clips.is_empty() {
+            let mut cmd = media::ffmpeg_command()?;
+            cmd.args(["-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+                .args(["-t", &format!("{:.6}", self.seconds)])
+                .args(WAV)
+                .arg(out);
+            return Ok(vec![cmd]);
+        }
+        let graph = |clips: &[Aud]| preview_graph(clips, self.seconds, &self.audio);
+        runs(self.clips, MOST_CLIPS, dir, &out, graph)
     }
+}
+
+fn preview_graph(clips: &[Aud], seconds: f64, audio: &AudioMix) -> String {
+    format!(
+        "{};[mix]alimiter=limit=0.5:level=0:latency=1[out]",
+        graph(clips, seconds, audio, "[mix]")
+    )
 }
 
 pub fn preview_mix(
@@ -74,39 +95,15 @@ pub fn preview_mix(
 ) -> Result<PreviewMix> {
     let (start, end) = range_of(project, range)?;
     let clips = collect(project, project_dir, start, end)?;
-    let mut cmd = media::ffmpeg_command()?;
-    cmd.arg("-y");
-    if clips.is_empty() {
-        cmd.args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
-            .args(["-t", &format!("{:.6}", end - start)]);
-    } else {
-        for clip in &clips {
-            cmd.arg("-ss")
-                .arg(format!("{:.6}", clip.src_in.max(0.0)))
-                .arg("-t")
-                .arg(format!("{:.6}", clip.src_len))
-                .arg("-i")
-                .arg(&clip.path);
-        }
-        let graph = format!(
-            "{};[out]alimiter=limit=0.5:level=0:latency=1[preview]",
-            graph(
-                &clips,
-                end - start,
-                project.audio.voice_cleanup,
-                project.audio.duck_db
-            )
-        );
-        cmd.args(["-filter_complex", &graph, "-map", "[preview]"]);
-    }
-    cmd.args(["-f", "wav", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le"]);
+    let (seconds, audio) = (end - start, project.audio.clone());
     // Hash the actual inputs and filter graph, not a second list of project fields
     // that could drift from the mixer. Path arguments retain non-UTF-8 bytes.
     let key = if range.is_none() {
         let mut hash = DefaultHasher::new();
-        for arg in cmd.get_args() {
+        for arg in read(&clips)?.get_args() {
             arg.hash(&mut hash);
         }
+        preview_graph(&clips, seconds, &audio).hash(&mut hash);
         clips
             .iter()
             .try_for_each(|clip| {
@@ -117,18 +114,31 @@ pub fn preview_mix(
     } else {
         None
     };
-    Ok(PreviewMix { key, command: cmd })
+    Ok(PreviewMix {
+        key,
+        clips,
+        seconds,
+        audio,
+    })
 }
 
+/// Samples per second of every mix.
+const RATE: f64 = 48_000.0;
+
+/// How a finished mix is written.
+const WAV: [&str; 8] = ["-f", "wav", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le"];
+
 struct Aud {
-    path: std::path::PathBuf,
+    path: PathBuf,
     // ponytail: same-size replacements that also preserve mtime need a cache clear.
     stamp: Option<(u64, std::time::SystemTime)>,
     src_in: f64,
     src_len: f64,
     speed: f64,
     volume: f32,
-    delay: f64,
+    /// The mix's sample it starts on and how many it plays for.
+    at: i64,
+    samples: i64,
     fade_in: f64,
     fade_out_st: f64,
     fade_out: f64,
@@ -146,6 +156,7 @@ fn range_of(project: &Project, range: Option<(f64, f64)>) -> Result<(f64, f64)> 
 }
 
 fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Aud>> {
+    let sample = |t: f64| ((t - start) * RATE).round() as i64;
     let mut out = Vec::new();
     for track in &project.tracks {
         if track.hidden || track.muted {
@@ -204,7 +215,8 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
                 src_len: (hear_dur * clip.speed).max(0.01),
                 speed: clip.speed.max(0.01),
                 volume: clip.volume,
-                delay: hear_start - start,
+                at: sample(hear_start),
+                samples: sample(hear_end) - sample(hear_start),
                 fade_in,
                 fade_out_st,
                 fade_out,
@@ -254,13 +266,94 @@ fn window_fades(
     }
 }
 
-fn run_mix(clips: &[Aud], out: &Path, dur: f64, project: &Project) -> Result<()> {
-    let graph = graph(
-        clips,
-        dur,
-        project.audio.voice_cleanup,
-        project.audio.duck_db,
-    );
+fn run_mix(clips: Vec<Aud>, out: &Path, dur: f64, audio: &AudioMix) -> Result<()> {
+    let batches = tempfile::tempdir().context("creating a temp folder for the mix")?;
+    let whole = |clips: &[Aud]| graph(clips, dur, audio, "[out]");
+    for mut cmd in runs(clips, MOST_CLIPS, batches.path(), out, whole)? {
+        media::run(&mut cmd).with_context(|| format!("mixing audio to {}", out.display()))?;
+    }
+    Ok(())
+}
+
+/// The most files one ffmpeg run opens, and the most characters its clips take of the command:
+/// macOS gives an app 256 open files, and Windows ends a command at 32,767 characters.
+const MOST_CLIPS: usize = 100;
+const MOST_CHARS: usize = 28_000;
+
+/// The ffmpeg runs, in order, that mix `clips` into the WAV `out`. As long as there are more than
+/// one run takes, the most crowded of voice, ducked and dry is first summed in batches, each into
+/// a file in `dir`, which is one more clip to the last run and its whole `graph`. The files hold
+/// floats, and every clip starts and ends on its own sample, so batches do not change the sound.
+fn runs(
+    mut clips: Vec<Aud>,
+    most: usize,
+    dir: &Path,
+    out: &Path,
+    graph: impl Fn(&[Aud]) -> String,
+) -> Result<Vec<Command>> {
+    let bus = |c: &Aud| (c.voice, c.duck);
+    let mut runs = Vec::new();
+    while clips.len() > most || clips.iter().map(chars).sum::<usize>() > MOST_CHARS {
+        let crowded = [(true, false), (false, true), (false, false)]
+            .into_iter()
+            .max_by_key(|b| clips.iter().filter(|c| bus(c) == *b).count())
+            .expect("there are three");
+        let (mut crowd, rest): (Vec<_>, Vec<_>) =
+            clips.into_iter().partition(|c| bus(c) == crowded);
+        crowd.sort_by_key(|c| c.at);
+        clips = rest;
+        while !crowd.is_empty() {
+            let mut size = 0;
+            let fit = crowd.iter().take(most).take_while(|c| {
+                size += chars(c);
+                size <= MOST_CHARS
+            });
+            let batch: Vec<Aud> = crowd.drain(..fit.count().max(1)).collect();
+            let file = dir.join(format!("batch-{}.w64", runs.len()));
+            let from = batch[0].at;
+            let until = batch.iter().fold(0, |t, c| t.max(c.at + c.samples));
+            let mut parts = Vec::new();
+            let lanes = lane_streams(&mut parts, &batch, (0..batch.len()).collect(), "l", from);
+            let sum = mix_into(&mut parts, &lanes, "sum").expect("a batch has a clip");
+            let mut cmd = read(&batch)?;
+            cmd.args(["-filter_complex", &parts.join(";"), "-map", &sum])
+                .args(["-f", "w64", "-c:a", "pcm_f32le"])
+                .arg(&file);
+            runs.push(cmd);
+            clips.push(Aud {
+                path: file,
+                stamp: None,
+                src_in: 0.0,
+                // A little past its end: `-t` counts in microseconds, not samples.
+                src_len: (until - from) as f64 / RATE + 1.0,
+                speed: 1.0,
+                volume: 1.0,
+                at: from,
+                samples: until - from,
+                fade_in: 0.0,
+                fade_out_st: 0.0,
+                fade_out: 0.0,
+                duck: crowded.1,
+                voice: crowded.0,
+            });
+        }
+    }
+    let mut last = read(&clips)?;
+    last.args(["-filter_complex", &graph(&clips), "-map", "[out]"])
+        .args(WAV)
+        .arg(out);
+    runs.push(last);
+    Ok(runs)
+}
+
+/// What a clip takes of a command: its filters, its path and the options around them.
+fn chars(c: &Aud) -> usize {
+    let filters = clip_chain(999, c, "[c999]", c.at, c.at + c.samples);
+    filters.len() + c.path.as_os_str().len() + 60
+}
+
+/// An ffmpeg command that reads each clip's stretch of its file.
+fn read(clips: &[Aud]) -> Result<Command> {
     let mut cmd = media::ffmpeg_command()?;
     cmd.arg("-y");
     for c in clips {
@@ -268,24 +361,20 @@ fn run_mix(clips: &[Aud], out: &Path, dur: f64, project: &Project) -> Result<()>
         cmd.arg("-t").arg(format!("{:.6}", c.src_len));
         cmd.arg("-i").arg(&c.path);
     }
-    cmd.args(["-filter_complex", &graph, "-map", "[out]"]);
-    cmd.args(["-f", "wav", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le"]);
-    cmd.arg(out);
-    media::run(&mut cmd).with_context(|| format!("mixing audio to {}", out.display()))?;
-    Ok(())
+    Ok(cmd)
 }
 
-fn graph(clips: &[Aud], dur: f64, cleanup: bool, duck_db: f32) -> String {
+fn graph(clips: &[Aud], dur: f64, audio: &AudioMix, out: &str) -> String {
     let mut parts = Vec::new();
     let group = |pick: fn(&Aud) -> bool| -> Vec<usize> {
         (0..clips.len()).filter(|&i| pick(&clips[i])).collect()
     };
-    let voice = lane_streams(&mut parts, clips, group(|c| c.voice), "v");
-    let ducked = lane_streams(&mut parts, clips, group(|c| !c.voice && c.duck), "d");
-    let dry = lane_streams(&mut parts, clips, group(|c| !c.voice && !c.duck), "y");
+    let voice = lane_streams(&mut parts, clips, group(|c| c.voice), "v", 0);
+    let ducked = lane_streams(&mut parts, clips, group(|c| !c.voice && c.duck), "d", 0);
+    let dry = lane_streams(&mut parts, clips, group(|c| !c.voice && !c.duck), "y", 0);
     let voice_l = mix_into(&mut parts, &voice, "voice");
     let voice_l = match voice_l {
-        Some(v) if cleanup => {
+        Some(v) if audio.voice_cleanup => {
             parts.push(format!("{v}highpass=f=80,afftdn=nr=8:nf=-45[vclean]"));
             Some("[vclean]".into())
         }
@@ -295,11 +384,11 @@ fn graph(clips: &[Aud], dur: f64, cleanup: bool, duck_db: f32) -> String {
     let dry_l = mix_into(&mut parts, &dry, "dry");
     let mut tails = Vec::new();
     if let (Some(d), Some(v)) = (&duck_l, &voice_l) {
-        if duck_db > 0.1 {
+        if audio.duck_db > 0.1 {
             // Fixed 1,024-sample frames into the side-chain compressor: fed whatever frames
             // the threads delivered, it differed by up to 0.07 from one run to the next.
             parts.push(format!("{v}asetnsamples=n=1024:p=0,asplit=2[vout][sc]"));
-            let ratio = (duck_db as f64 / 2.0).clamp(1.5, 20.0);
+            let ratio = (audio.duck_db as f64 / 2.0).clamp(1.5, 20.0);
             parts.push(format!(
                 "{d}asetnsamples=n=1024:p=0[dbed];[dbed][sc]sidechaincompress=threshold=0.02:ratio={ratio:.2}:attack=15:release=280:makeup=1[dout]"
             ));
@@ -324,7 +413,7 @@ fn graph(clips: &[Aud], dur: f64, cleanup: bool, duck_db: f32) -> String {
     // A bounded pad: in ffmpeg 9 an endless `apad` after amix over a concat stream can spin
     // at full CPU and never finish.
     parts.push(format!(
-        "{mixed}apad=whole_dur={dur:.6},atrim=start=0:end={dur:.6},asetpts=PTS-STARTPTS[out]"
+        "{mixed}apad=whole_dur={dur:.6},atrim=start=0:end={dur:.6},asetpts=PTS-STARTPTS{out}"
     ));
     parts.join(";")
 }
@@ -346,12 +435,13 @@ fn mix_into(parts: &mut Vec<String>, labels: &[String], name: &str) -> Option<St
 
 /// Clips in start order, split into lanes whose clips never overlap in time.
 fn lanes(clips: &[Aud], mut members: Vec<usize>) -> Vec<Vec<usize>> {
-    members.sort_by(|&a, &b| clips[a].delay.total_cmp(&clips[b].delay));
+    members.sort_by_key(|&i| clips[i].at);
     let mut lanes: Vec<Vec<usize>> = Vec::new();
     for i in members {
         let free = lanes.iter_mut().find(|lane| {
             let last = &clips[lane[lane.len() - 1]];
-            last.delay + last.src_len / last.speed <= clips[i].delay + 1e-6
+            // Clips that meet can round to one shared sample.
+            last.at + last.samples <= clips[i].at + 1
         });
         match free {
             Some(lane) => lane.push(i),
@@ -361,36 +451,33 @@ fn lanes(clips: &[Aud], mut members: Vec<usize>) -> Vec<Vec<usize>> {
     lanes
 }
 
-/// One stream per lane: its clips joined end to end, each cut or padded with silence to the
-/// sample where the next one starts. A long edit then mixes a few streams instead of one
-/// silence-padded stream per clip, which made mixing time grow with clips × length.
+/// One stream per lane, beginning at the mix's sample `from`: its clips joined end to end, each
+/// cut or padded with silence to the sample where the next one starts. A long edit then mixes a
+/// few streams instead of one silence-padded stream per clip, which made mixing time grow with
+/// clips × length.
 fn lane_streams(
     parts: &mut Vec<String>,
     clips: &[Aud],
     members: Vec<usize>,
     name: &str,
+    from: i64,
 ) -> Vec<String> {
-    let sample = |seconds: f64| (seconds * 48_000.0).round().max(0.0) as i64;
     lanes(clips, members)
         .into_iter()
         .enumerate()
         .map(|(l, lane)| {
             let mut segments = String::new();
+            // The first segment also holds the silence before its clip.
+            let mut start = from;
             for (k, &i) in lane.iter().enumerate() {
-                let start = sample(clips[i].delay);
-                // The first segment also holds the silence before its clip.
-                let length = lane
+                let c = &clips[i];
+                let end = lane
                     .get(k + 1)
-                    .map(|&next| sample(clips[next].delay) - if k == 0 { 0 } else { start });
+                    .map_or(c.at + c.samples, |&next| clips[next].at);
                 let label = format!("[c{i}]");
-                parts.push(clip_chain(
-                    i,
-                    &clips[i],
-                    &label,
-                    (k == 0).then_some(start),
-                    length,
-                ));
+                parts.push(clip_chain(i, c, &label, start, end));
                 segments.push_str(&label);
+                start = end;
             }
             if lane.len() == 1 {
                 return segments;
@@ -402,11 +489,12 @@ fn lane_streams(
         .collect()
 }
 
-/// One clip's sound, delayed by `lead` samples and then cut or padded to `length` samples.
-fn clip_chain(i: usize, c: &Aud, label: &str, lead: Option<i64>, length: Option<i64>) -> String {
+/// The mix from sample `start` to `end` with one clip's sound in it and silence around that.
+fn clip_chain(i: usize, c: &Aud, label: &str, start: i64, end: i64) -> String {
     let mut chain = vec![format!(
-        "[{i}:{}]aformat=sample_rates=48000:channel_layouts=stereo",
-        media::SOUND
+        "[{i}:{}]{},aformat=sample_rates=48000:channel_layouts=stereo",
+        media::SOUND,
+        media::IN_TIME
     )];
     for t in atempo_chain(c.speed) {
         chain.push(format!("atempo={t:.6}"));
@@ -422,16 +510,17 @@ fn clip_chain(i: usize, c: &Aud, label: &str, lead: Option<i64>, length: Option<
             c.fade_out
         ));
     }
-    if let Some(samples) = lead.filter(|&samples| samples > 0) {
-        chain.push(format!("adelay=delays={samples}S:all=1"));
+    if c.at > start {
+        chain.push(format!("adelay=delays={}S:all=1", c.at - start));
     }
-    chain.push("asetpts=PTS-STARTPTS".into());
-    if let Some(samples) = length {
-        chain.push(format!(
-            "atrim=end_sample={samples},apad=whole_len={samples}"
-        ));
-    }
-    format!("{}{label}", chain.join(","))
+    // Timed by counting samples: where the source has no sound at all, `apad` makes the whole
+    // segment without a timestamp, and the mix ended there.
+    chain.push(format!(
+        "atrim=end_sample={},apad=whole_len={},asetpts=N/SR/TB{label}",
+        (c.at + c.samples).min(end) - start,
+        end - start
+    ));
+    chain.join(",")
 }
 
 struct Measured {
@@ -457,7 +546,15 @@ fn measure(path: &Path) -> Result<Measured> {
     let mut cmd = Command::new(ffmpeg()?);
     cmd.args(["-hide_banner", "-nostdin", "-f", "wav", "-i"])
         .arg(path);
-    cmd.args(["-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-"]);
+    // `verbose` keeps the running readings out of the log, only the summary is wanted; `quiet`
+    // would too, but ffmpeg 5.1 does not know it.
+    cmd.args([
+        "-af",
+        "ebur128=peak=true:framelog=verbose",
+        "-f",
+        "null",
+        "-",
+    ]);
     let out = cmd
         .output()
         .with_context(|| format!("measuring loudness of {}", path.display()))?;
@@ -583,8 +680,9 @@ fn linear_fits(measured_i: f64, measured_tp: f64, target_i: f32, safe_tp: f32) -
 
 fn limiter_chain(limit_db: f32) -> String {
     let limit = 10f64.powf(limit_db as f64 / 20.0).clamp(0.0625, 1.0);
+    // Stereo by name: after `loudnorm`, ffmpeg 5.1 cannot tell what layout the limiter gets.
     format!(
-        "aresample=192000,alimiter=limit={limit:.6}:attack=1:release=50:level=disabled:latency=true,aresample=48000"
+        "aformat=channel_layouts=stereo,aresample=192000,alimiter=limit={limit:.6}:attack=1:release=50:level=disabled:latency=true,aresample=48000"
     )
 }
 
@@ -937,17 +1035,41 @@ mod preview_tests {
         ));
     }
 
+    /// Runs `runs` with no more open files than macOS gives an app.
+    fn run_all(runs: Vec<Command>) {
+        for mut cmd in runs {
+            #[cfg(unix)]
+            // SAFETY: setrlimit is safe between fork and exec, and only reads `limit`.
+            unsafe {
+                use std::os::unix::process::CommandExt;
+                cmd.pre_exec(|| {
+                    let limit = libc::rlimit {
+                        rlim_cur: 256,
+                        rlim_max: 256,
+                    };
+                    match libc::setrlimit(libc::RLIMIT_NOFILE, &limit) {
+                        0 => Ok(()),
+                        _ => Err(std::io::Error::last_os_error()),
+                    }
+                });
+            }
+            media::run(&mut cmd).unwrap();
+        }
+    }
+
+    fn samples(wav: &Path) -> Vec<i16> {
+        let mut wav = hound::WavReader::open(wav).unwrap();
+        wav.samples::<i16>().map(Result::unwrap).collect()
+    }
+
     /// Left-channel samples of the preview mix for `range`.
     fn left(project: &Project, dir: &Path, range: Option<(f64, f64)>) -> Vec<f32> {
-        let out = dir.join("left.wav");
-        let mut cmd = preview_mix(project, dir, range).unwrap().command(&out);
-        media::run(&mut cmd).unwrap();
-        let samples: Vec<f32> = hound::WavReader::open(&out)
-            .unwrap()
-            .samples::<i16>()
-            .map(|s| f32::from(s.unwrap()) / 32768.0)
-            .collect();
-        samples.chunks(2).map(|frame| frame[0]).collect()
+        let mix = preview_mix(project, dir, range).unwrap();
+        run_all(mix.commands(dir).unwrap());
+        samples(&dir.join("mix.wav"))
+            .chunks(2)
+            .map(|frame| f32::from(frame[0]) / 32768.0)
+            .collect()
     }
 
     #[test]
@@ -956,19 +1078,16 @@ mod preview_tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        let deep = dir
+            .path()
+            .join("a folder name of forty-two characters here");
+        std::fs::create_dir(&deep).unwrap();
         let mut project = Project::new("lanes", VideoKind::Vlog, Canvas::vertical());
         // One click 0.25 s into the sound.
         let click = "if(eq(n\\,12000)\\,0.3\\,0)";
-        sound(
-            &mut project,
-            dir.path(),
-            "click",
-            click,
-            1.0,
-            AssetRole::Music,
-        );
+        sound(&mut project, &deep, "click", click, 1.0, AssetRole::Music);
         // Uneven, non-millisecond times; every tenth clip overlaps the one before it.
-        let starts: Vec<f64> = (0..60)
+        let starts: Vec<f64> = (0..300)
             .map(|k| k as f64 * 0.7311 + if k % 10 == 9 { -0.4 } else { 0.0 })
             .collect();
         for (k, &at) in starts.iter().enumerate() {
@@ -981,6 +1100,13 @@ mod preview_tests {
                 0.0,
                 0.6,
             );
+        }
+        let mix = preview_mix(&project, dir.path(), None).unwrap();
+        for run in mix.commands(dir.path()).unwrap() {
+            let files = run.get_args().filter(|arg| *arg == "-i").count();
+            let chars: usize = run.get_args().map(|arg| arg.len() + 3).sum();
+            assert!(files <= 100, "one run opens {files} files");
+            assert!(chars < 32_000, "one command has {chars} characters");
         }
         let mix = left(&project, dir.path(), None);
         let heard: Vec<i64> = (0..mix.len())
@@ -999,6 +1125,119 @@ mod preview_tests {
                 "click at {heard}, wanted {wanted}"
             );
         }
+    }
+
+    /// A recorder that opens its microphone late: the click 1 s into the recording is there in
+    /// the mix and in what transcribers and waveforms read, and a cut before the sound begins
+    /// is silent without moving what follows.
+    #[test]
+    fn a_sound_that_starts_late_stays_in_time() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new("late", VideoKind::Vlog, Canvas::vertical());
+        // 0.7 s after a sound that starts 0.3 s late.
+        let click = "if(eq(n\\,33600)\\,0.9\\,0)";
+        sound(
+            &mut project,
+            dir.path(),
+            "click",
+            click,
+            2.0,
+            AssetRole::Voice,
+        );
+        let late = dir.path().join("late.mkv");
+        let mut cmd = media::ffmpeg_command().unwrap();
+        cmd.args(["-f", "lavfi", "-i", "color=s=32x32:r=10:d=2.3"])
+            .args(["-itsoffset", "0.3", "-i"])
+            .arg(dir.path().join("click.wav"))
+            .args(["-map", "0:v", "-map", "1:a", "-c:a", "copy"]);
+        media::run(cmd.arg(&late)).unwrap();
+        project.assets[0].path = late.clone();
+        project.audio.voice_cleanup = false;
+        for (id, at, src_in, len) in [
+            ("a", 0.0, 0.0, 0.2),
+            ("b", 0.2, 0.0, 1.5),
+            ("c", 2.0, 0.6, 1.0),
+        ] {
+            place(&mut project, "sfx", id, "click", at, src_in, len);
+        }
+        let loud = |samples: &[f32]| -> Vec<usize> {
+            (0..samples.len())
+                .filter(|&i| samples[i].abs() > 0.3)
+                .collect()
+        };
+        let heard = loud(&left(&project, dir.path(), None));
+        let near = |i: usize, t: f64| (i as f64 - t * 48_000.0).abs() <= 48.0;
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert!(near(heard[0], 1.2) && near(heard[1], 2.4), "{heard:?}");
+        let pcm = media::pcm_mono(&late, 48_000, None).unwrap();
+        assert!(loud(&pcm).iter().all(|&i| near(i, 1.0)), "{:?}", loud(&pcm));
+        assert!((pcm.len() as f64 / 48_000.0 - 2.3).abs() < 0.01);
+    }
+
+    /// Speech cut with crossfades, cleaned up and ducking the music, with sounds on top: mixed
+    /// four clips at a time it is, to the rounding of the last bit, what one run makes of it.
+    #[test]
+    fn a_mix_in_batches_is_the_mix_of_one_run() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new("batches", VideoKind::Vlog, Canvas::vertical());
+        let voice = "0.3*sin(2*PI*(200+40*t)*t)*(0.6+0.4*sin(2*PI*3*t))+0.02*(random(0)-0.5)";
+        let sources = [
+            ("voice", voice, AssetRole::Source),
+            ("bed", "0.3*sin(2*PI*330*t)", AssetRole::Music),
+            ("hit", "0.8*sin(2*PI*900*t)*exp(-9*t)", AssetRole::Music),
+        ];
+        for (id, expr, role) in sources {
+            sound(&mut project, dir.path(), id, expr, 12.0, role);
+        }
+        // Lossy speech at another rate, as a camera records it.
+        let aac = dir.path().join("voice.m4a");
+        let mut cmd = media::ffmpeg_command().unwrap();
+        cmd.arg("-i").arg(dir.path().join("voice.wav"));
+        media::run(cmd.args(["-ar", "44100", "-ac", "1"]).arg(&aac)).unwrap();
+        project.assets[0].path = aac;
+        for k in 0..11 {
+            let (id, at) = (format!("v{k}"), f64::from(k) * 0.9137);
+            place(&mut project, "main", &id, "voice", at, at * 1.07, 1.0);
+        }
+        for k in 0..3 {
+            let (id, at) = (format!("m{k}"), f64::from(k) * 3.31);
+            place(&mut project, "music", &id, "bed", at, 0.5, 3.5);
+        }
+        for k in 0..9 {
+            let (id, at) = (format!("h{k}"), 0.2 + f64::from(k) * 0.53);
+            place(&mut project, "sfx", &id, "hit", at, 0.0, 1.4);
+        }
+        for track in &mut project.tracks {
+            for (k, item) in track.items.iter_mut().enumerate() {
+                let clip = item.clip_mut().unwrap();
+                clip.duck = clip.asset == "bed";
+                clip.volume = 0.6 + 0.1 * (k % 4) as f32;
+                clip.speed = [1.0, 1.25, 0.8][k % 3];
+                clip.fade_in = 0.05 * (k % 2) as f64;
+                clip.fade_out = 0.07;
+            }
+        }
+        let mixed = |most: usize| {
+            let (out, seconds) = (dir.path().join("mix.wav"), project.duration());
+            let clips = collect(&project, dir.path(), 0.0, seconds).unwrap();
+            let whole = |clips: &[Aud]| graph(clips, seconds, &project.audio, "[out]");
+            let runs = runs(clips, most, dir.path(), &out, whole).unwrap();
+            let count = runs.len();
+            run_all(runs);
+            (samples(&out), count)
+        };
+        let ((one, single), (batched, many)) = (mixed(100), mixed(4));
+        assert!(single == 1 && many > 5, "{single} and {many} runs");
+        assert_eq!(one.len(), batched.len());
+        let worst = one.iter().zip(&batched).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(worst <= Some(1), "off by {worst:?}");
+        assert!(one.iter().any(|s| s.unsigned_abs() > 3_000), "a silent mix");
     }
 
     #[test]
@@ -1144,32 +1383,25 @@ mod preview_tests {
             .unwrap()
             .items
             .push(Item::new("music", 0.0, 1.0, ItemBody::Clip(clip)));
-        let output = dir.path().join("preview.wav");
-        media::run(
-            &mut preview_mix(&project, dir.path(), None)
-                .unwrap()
-                .command(&output),
-        )
-        .unwrap();
-        let samples: Vec<f32> = hound::WavReader::open(&output)
-            .unwrap()
-            .samples::<i16>()
-            .map(|sample| f32::from(sample.unwrap()) / 32768.0)
-            .collect();
+        let mix = |range| {
+            let mix = preview_mix(&project, dir.path(), range).unwrap();
+            let key = mix.key;
+            run_all(mix.commands(dir.path()).unwrap());
+            let samples: Vec<f32> = samples(&dir.path().join("mix.wav"))
+                .iter()
+                .map(|&sample| f32::from(sample) / 32768.0)
+                .collect();
+            (samples, key)
+        };
+        let (samples, _) = mix(None);
         assert_eq!(samples.len(), 96_000);
         let peak = |s: &[f32]| s.iter().copied().map(f32::abs).fold(0.0, f32::max);
         assert!(peak(&samples) <= 0.501, "preview must stay below -6 dBFS");
         assert!((peak(&samples[86_400..]) - 0.1).abs() < 0.001);
 
         // An audition late in the clip must start on the quiet half and stop at its out point.
-        let line = preview_mix(&project, dir.path(), Some((0.6, 0.85))).unwrap();
-        assert!(line.key.is_none());
-        media::run(&mut line.command(&output)).unwrap();
-        let window: Vec<_> = hound::WavReader::open(&output)
-            .unwrap()
-            .samples::<i16>()
-            .map(|s| f32::from(s.unwrap()) / 32768.0)
-            .collect();
+        let (window, key) = mix(Some((0.6, 0.85)));
+        assert!(key.is_none());
         assert_eq!(window.len(), 24_000);
         assert!((peak(&window) - 0.1).abs() < 0.001);
     }

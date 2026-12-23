@@ -9,7 +9,8 @@ small decisions.
 
 - **Rust does the picture work.** ffmpeg only decodes, encodes and filters audio. Cutting,
   zooms, reframing, color, text, captions and transitions are drawn in Rust, so any stock ffmpeg
-  works, including builds without libass or drawtext (Homebrew's current build has neither).
+  from 5.1 on works, including builds without libass or drawtext (Homebrew's current build has
+  neither).
 - **Preview equals export.** The desktop preview and the final render use the same compositor
   and the same graphics code.
 - **One project file, one Editor API.** `project.json` plus the ops in `ops.rs`. The CLI, the
@@ -213,17 +214,31 @@ updating every caller.
 `ffmpeg()`, `ffprobe()`, `ffmpeg_command()`, `run(&mut Command) -> Result<Vec<u8>>`,
 `probe(&Path) -> Result<MediaInfo>`, `probe_export(&Path) -> Result<MediaInfo>` (local MP4 only),
 `pcm_mono(&Path, sample_rate, Option<(start, end)>) -> Result<Vec<f32>>`,
-`frame_rgba(&Path, t, max_width) -> Result<image::RgbaImage>`.
+`frame_rgba(&Path, t, max_width) -> Result<image::RgbaImage>`, `raise_open_file_limit()`.
+
+The CLI and Studio call `raise_open_file_limit` first. macOS starts an app with 256 open files,
+and every ffmpeg run inherits the limit; it goes up to 10,240 or the system's own maximum.
+
+`ffmpeg()` refuses a version older than 5.1, the first whose limiter has `latency`, with an error
+that names it, so `doctor`, Studio's readiness check and every command say the same.
 
 One rule says which streams of a file are read. The picture is the first video stream that is
 not an attached picture (ffmpeg `V:0`), and the sound is the first audio stream (`a:0`). `probe`
 describes those two, and every ffmpeg and ffprobe run that reads a picture or a sound names them
 (`media::PICTURE`, `media::SOUND`, `media::picture_args`), so a file with a second video stream
 or several audio tracks is decoded as the stream it was probed as. Cover art is not a picture.
-Only the first sound stream is read. Past its last frame a video shows that frame: when sound
-outlasts the picture, `frame_rgba` and the decoders hold the last frame instead of failing, and
-`probe`'s duration stays the container's. A killed `veecut` can still leave an ffmpeg child
-running; nothing ties the children to their parent yet.
+Only the first sound stream is read. A killed `veecut` can still leave an ffmpeg child running;
+nothing ties the children to their parent yet.
+
+Pictures and sound keep the times the file gives them. `picture_args` decodes from the keyframe
+before the time asked for, and each output frame takes the source frame on screen at its time. A
+screen recorder stores no frame while nothing moves, so a cut inside such a stretch shows the
+still, and the picture changes when the recording does. A picture that begins after the sound
+shows its first frame until then. Past its last frame a video shows that one: `frame_rgba` and the
+decoders hold it instead of failing, and `probe`'s duration stays the container's. No frame from
+a clip's out point on is shown. `media::IN_TIME` fills a sound that begins late, and any gap in
+it, with silence, in the mix and in `pcm_mono`. A clip whose source has no sound there at all is
+silent in the mix.
 
 ### `render`
 
@@ -236,8 +251,9 @@ pub struct ExportReport { pub path: PathBuf, pub duration: f64, pub width: u32, 
                           pub loudness: Option<qa::Loudness> /* the finished file's, measured on its audio alone */ }
 
 /// Renders the project to an MP4 (H.264 + AAC). Returning false from `progress` cancels.
-/// Refuses an `out` that is any project asset (same canonical path or file identity). Encodes to a
-/// temp sibling and renames onto `out` only after success; failure or cancel removes only the temp.
+/// Refuses an `out` that is any project asset (same canonical path or file identity). Encodes in a
+/// hidden folder beside `out` and renames onto `out` only after success; failure or cancel removes
+/// only that folder.
 /// `for_canvas` permits replacement. Studio, recipe drafts, automatic CLI/MCP drafts and
 /// every CLI/MCP range set `replace_existing` to false, including a race at publication.
 pub fn export(project: &Project, project_dir: &Path, out: &Path, opts: &RenderOptions,
@@ -252,6 +268,8 @@ impl Iterator for FrameStream { type Item = Result<(f64, tiny_skia::Pixmap)>; }
 /// The project's mixed audio as 48 kHz stereo 16-bit WAV.
 pub fn mix_audio(project: &Project, project_dir: &Path, out_wav: &Path, range: Option<(f64, f64)>, normalize: bool) -> Result<()>;
 pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f64)>) -> Result<PreviewMix>;
+/// The ffmpeg runs, in order, that leave the preview mix in `dir/mix.wav`.
+impl PreviewMix { pub fn commands(self, dir: &Path) -> Result<Vec<Command>>; }
 // Export and preview share one filter graph. Clips that never overlap share a lane: each is cut or
 // padded with silence to the exact sample where the next one starts and the lane is concatenated,
 // so a mix sums a few lanes instead of one silence-padded stream per clip (mixing time used to grow
@@ -259,6 +277,11 @@ pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f6
 // only up to the edit's length, because an endless `apad` after amix over concat can spin in ffmpeg 9.
 // The voice and the ducked music reach the side-chain compressor in fixed 1,024-sample frames
 // (`asetnsamples`); fed whatever frames the threads delivered, ducked mixes differed run to run.
+// One run opens at most 100 files and its clips take at most 28,000 characters, so hundreds of clips
+// mix under macOS's 256 open files and Windows' 32,767-character commands. Longer edits first sum the
+// most crowded of voice, ducked and dry in batches, each into a float file that the last run mixes
+// like any clip. Clips start and end on whole samples, and a test holds a batched mix to within one
+// 16-bit step of a single run.
 /// Maps a normalized source rectangle through the compositor's crop, focus and zoom.
 pub fn canvas_rect(clip: &Clip, src: (u32, u32), canvas: (u32, u32), local: f64, duration: f64, rect: Rect) -> Rect;
 ```
@@ -277,7 +300,13 @@ section takes 12.3 s (14.4 s before the read-ahead and `ebur128`, 19.1 s with th
 encode before that) with the same picture, frame for frame. There the export is bound by the
 processor, mostly x264 and its RGBA-to-YUV conversion. Progress reports the `video` stage first,
 then `audio` while the sound finishes. A final `publish` callback checks for cancellation
-after encoder flush, muxing and peak checks, immediately before renaming the temporary file.
+after encoder flush, muxing and peak checks, immediately before renaming the finished file.
+An export works in a `.veecut-export-*` folder and holds the lock in it. A killed one leaves the
+folder behind; the next export to the same place removes every such folder whose lock is free.
+Without a lock to ask (files 0.2.0 left, drives without locks) only what nobody wrote to for a
+day goes.
+Where macOS cannot rename without replacing (exFAT and FAT drives), a draft first takes its name
+with a new empty file, which only one writer can create, and then replaces that.
 Studio labels these stages "Making the picture", "Finishing the sound" and "Saving video".
 After a click on Cancel export, Studio shows "Cancelling export…" until the worker returns.
 Export measures the finished file's loudness once, without decoding the picture, and
@@ -289,6 +318,19 @@ and waiting for the encoder; post, which includes joining the sound). The
 ignored test `render::smoke::compose_bench` prints milliseconds per composed frame and a hash of
 the frames for one feature at a time (`cargo test -p veecut-engine --release -- --ignored
 compose_bench --nocapture`).
+
+Frames are drawn in RGB. Every export converts them to BT.709 in TV range and tags the file as
+that (`media::BT709`); left to choose, ffmpeg writes BT.601 pixels without a tag, and players show
+other greens and skin tones than the preview. Sources are read by their own tag. An untagged one
+is BT.709 when it is at least 1280 wide or over 576 high and BT.601 below, as players take it.
+`media::picture` asks ffprobe what a file's picture needs (its alpha plane, its colours), once per
+process for each file, and `media::picture_args` puts the answer in the decode.
+
+HDR video (HLG and PQ, as phones record it) is decoded to 16-bit RGBA and becomes SDR in Rust
+(`render/hdr.rs`), so preview, export and thumbnails agree and every ffmpeg gives the same
+picture; ffmpeg's own `scale` converts HDR only from version 8. A white page in HDR, 203 cd/m²,
+becomes SDR white, BT.2020 colours become BT.709, and light above 90% of white bends towards
+white instead of clipping. Letterbox bars get their colour after the conversion.
 
 Crop/zoom resizing uses `fast_image_resize`'s Rayon feature. Its horizontal and vertical
 convolution passes share a reusable worker pool; filtering, crop coordinates and alpha
@@ -401,10 +443,16 @@ pub struct TranscribeOptions { pub provider: Option<Provider>, pub language: Opt
 /// Auto provider: Groq when the person gave VeeCut its key (given_key), else local whisper.cpp. Models download on first
 /// use to ~/.veecut/models from whisper.cpp's Hugging Face repo at a pinned commit, with size and
 /// SHA-256 checked; a `<model>.sha256` marker records the verified file so later runs check size only.
-pub fn transcribe(media: &Path, asset_id: &str, opts: &TranscribeOptions, progress: &mut dyn FnMut(&str)) -> Result<Transcript>; // error NoSpeech when nobody speaks
+pub fn transcribe(media: &Path, asset_id: &str, opts: &TranscribeOptions, progress: &mut dyn FnMut(&str), cancel: &Stop) -> Result<Transcript>; // error NoSpeech when nobody speaks
 pub fn status() -> Vec<String>; // one line per provider: ready or what is missing
 pub fn check_groq_key(key: &str) -> Result<bool>; // asks Groq with its model list; sends no audio
 ```
+
+A model collects in `<model>.<digest>.part` and gets its name after the check. A download that was
+stopped, killed or cut off goes on from that file the next time. A server that says nothing for
+30 s ends it with an error, and `cancel` ends it at once: the network has a thread of its own.
+`models/download.lock` lets one VeeCut download at a time, and other `.part` files nobody wrote to
+for a day are removed.
 
 Local transcription runs on the CPU when `cpu_only` is set, when `VEECUT_LOCAL_CPU_ONLY=1`, or when
 `CODEX_SANDBOX` is set: Codex's macOS seatbelt denies the Metal device, and whisper.cpp would
@@ -1632,14 +1680,16 @@ Generate) with `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its o
   what follows. If the queue runs dry, the next sound joins at the clock again with the
   fade-in. "Preparing sound…" shows only while no sound plays. Preview keeps the project's mixing, fades and ducking, limits sample peaks to
   -6 dBFS without boosting quiet sound, and skips export's measured loudness passes. Export
-  audio is unchanged. `PreviewMix::command` takes the output path after Studio checks the
-  cache. The key hashes the mix arguments and each audible source's size and modification time.
+  audio is unchanged. `PreviewMix::commands` takes the job's folder after Studio checks the
+  cache; a mix of hundreds of clips is several ffmpeg runs, and `AudioMix` starts each one when
+  the last is done. The key hashes the mix arguments and each audible source's size and modification time.
   A picture-only edit that keeps the same audio and duration reuses the WAV. A replacement
   that preserves both size and timestamp requires a cache clear. Ranges and sources without
   timestamps never populate the full cache. Completed mixes use `preview-fast-<hash>.wav` in `.cache`; a mix in
   progress works in a `.preview-<pid>-<n>.part` folder whose lock file, `.preview-<pid>-<n>.lock`,
   sits beside it and is taken before the folder exists (Windows refuses to rename or remove a
-  folder holding an open file). The finished WAV is renamed out of the folder.
+  folder holding an open file). The finished WAV is renamed out of the folder, and only the
+  newest three stay: each holds the whole edit, 11.5 MB a minute.
   Close kills and reaps the mixer, then removes the folder and the lock.
   Opening a project removes abandoned preview folders and lock files and old PID-named preview
   WAVs; work whose lock another running Studio holds is left alone. `VEECUT_TIMINGS=1` reports

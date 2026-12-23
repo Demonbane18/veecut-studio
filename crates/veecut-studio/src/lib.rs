@@ -88,6 +88,7 @@ pub(crate) fn wake() {
 /// `16-found.png`), and `run` returns an error when a step fails.
 pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
     diagnostics::log_crashes();
+    veecut_engine::media::raise_open_file_limit();
     let size = capture::window_size()?;
     let app = app::Studio::new(opts)?;
     // Capture geometry is explicit; AppKit can constrain the initial window to its work area.

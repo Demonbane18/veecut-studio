@@ -152,7 +152,7 @@ fn attempt(
             },
             Err(RecvTimeoutError::Timeout) if cancel.is_stopped() => {
                 let _ = child.kill();
-                answer = Err(anyhow!("Transcription cancelled."));
+                answer = Err(anyhow!("transcription cancelled"));
                 break;
             }
             Err(RecvTimeoutError::Timeout) => {}

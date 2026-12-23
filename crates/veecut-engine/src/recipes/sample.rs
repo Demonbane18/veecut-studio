@@ -86,7 +86,8 @@ pub fn install(ws: &Workspace, progress: &mut dyn FnMut(&str)) -> Result<PathBuf
         .arg(voice.path())
         // The build's default MP4 video encoder (H.264 when it has one), the voice as it is.
         .args(["-map", "0:v:0", "-map", "1:a:0"])
-        .args(["-pix_fmt", "yuv420p", "-c:a", "copy"])
+        .args(media::BT709)
+        .args(["-c:a", "copy"])
         .args(["-movflags", "+faststart", "-metadata"])
         .arg(format!("comment={TAG}"))
         .arg(&*tmp)

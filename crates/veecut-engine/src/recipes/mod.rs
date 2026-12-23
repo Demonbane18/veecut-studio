@@ -688,7 +688,7 @@ fn words_of(
         file.file_name().unwrap_or_default().to_string_lossy()
     ));
     gate(cancel)?;
-    let transcript = transcribe::transcribe(file, asset_id, opts, progress)?;
+    let transcript = transcribe::transcribe(file, asset_id, opts, progress, cancel)?;
     gate(cancel)?;
     transcript.save(path)?;
     Ok(transcript)

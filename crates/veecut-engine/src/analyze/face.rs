@@ -50,10 +50,16 @@ pub fn face_track(path: &Path, range: (f64, f64)) -> Result<Vec<FaceSample>> {
     detector.set_slide_window_step(4, 4);
 
     let mut cmd = media::ffmpeg_command()?;
-    cmd.arg("-t").arg(format!("{:.6}", end - start));
-    let filter = format!("fps={:.6},scale={width}:{height}:flags=bicubic", 1.0 / step);
-    media::picture_args(&mut cmd, path, start, false, &filter);
-    cmd.args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+    let len = end - start;
+    let frames = media::Frames::From {
+        speed: 1.0,
+        fps: 1.0 / step,
+        len,
+    };
+    let scale = format!("scale={width}:{height}:flags=bicubic");
+    media::picture_args(&mut cmd, path, start, frames, &scale);
+    cmd.args(["-t", &format!("{len:.6}")])
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

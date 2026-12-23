@@ -182,6 +182,14 @@ pub(crate) fn lock(path: &Path) -> Result<Option<fs::File>> {
     }
 }
 
+/// Whether nobody wrote to `path` for a day: what a program that was killed left behind, not a
+/// file somebody is still making.
+pub(crate) fn untouched(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() > 24 * 3600))
+}
+
 /// OS error codes for a flush or lock the file system cannot do at all: ENOTSUP and EOPNOTSUPP
 /// (SMB, some FUSE mounts), ENOTTY, and ENOLCK (NFS without its lock service).
 #[cfg(unix)]

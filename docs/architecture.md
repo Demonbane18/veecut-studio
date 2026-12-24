@@ -415,6 +415,30 @@ done
 
 Synthetic media and benchmark outputs stay under `/tmp`, outside git and backups.
 
+#### Clip tools (project format 5)
+
+`render_at` draws them, so the preview, playback and export agree. A project that uses none of
+them composes the same bytes as before.
+
+- One clip's layer, in order: crop (before the fit, in `render/decode.rs`; `focus`, zooms and
+  `ken_burns` still count in the whole source), green screen (`grade_key.rs`), colour, the cut-out
+  mask, mirroring, the shape (`layer.rs`, drawn once and kept).
+- Colour is one 33-point table per tune and filter (`grade_lut.rs`), read with tetrahedral
+  interpolation; a `.cube` file is copied point for point when nothing else is mixed in. Only the
+  picture is coloured, not the bars beside it. Sharpening is a pass of its own. The project's
+  filter goes over the whole frame after its look, before the vignette.
+- A main clip with a backdrop, motion, effects, an animation, a key or a shape is composed as a
+  whole frame (`draw_composed`): backdrop, then the picture. A crossfade mixes two such frames, and
+  a fade takes the whole one to black. A picture that covers the canvas skips all of it. Motion
+  keys that scale above 1 decode the clip larger, up to twice.
+- The blurred backdrop is the same decoded picture, shrunk to half to an eighth of the canvas,
+  blurred and enlarged again around the picture (`backdrop.rs`).
+- Animations are one function of how far something has come in (`graphics/timing.rs`); leaving
+  runs it backwards. Loops fit a whole number of rounds into the time between, so they start and
+  end at rest. Plain text and meters still ignore the old animations unless `anim_secs` is set.
+- The ignored test `render::compose::tests::tool_bench` times each tool on real footage
+  (`VEECUT_BENCH_VIDEO=clip.mp4`).
+
 ### `graphics`
 
 ```rust

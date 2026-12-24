@@ -2487,7 +2487,7 @@ mod tests {
 
     /// Milliseconds per 1080 x 1920 frame of real footage, one clip tool at a time, decoding
     /// included: `VEECUT_BENCH_VIDEO=clip.mp4 cargo test -p veecut-engine tool_bench -- --ignored
-    /// --nocapture`.
+    /// --nocapture`. A still picture in place of the clip times composing alone.
     #[test]
     #[ignore = "benchmark"]
     fn tool_bench() {
@@ -2635,7 +2635,7 @@ mod tests {
             p.assets.push(Asset {
                 id: "v".into(),
                 path: video.clone(),
-                kind: AssetKind::Video,
+                kind: info.kind,
                 role: AssetRole::Source,
                 duration: info.duration,
                 width: info.width,

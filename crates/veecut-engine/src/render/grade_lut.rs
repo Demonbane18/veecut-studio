@@ -18,26 +18,34 @@ const GRID: usize = 33;
 const FINE_GRID: usize = 65;
 const MAX_CUBE_BYTES: u64 = 32 * 1024 * 1024;
 
+/// Bits from one channel to the next in a table entry: room for a colour times 16, times the
+/// 256 the four weights add up to.
+const LANE: u32 = 21;
+
 /// A colour table ready for lookups on 8-bit pixels.
 pub(crate) struct ColorLut {
-    n: usize,
-    /// `n³` colours times 256, red changing fastest.
-    table: Vec<[u16; 3]>,
+    /// `n³` colours, red changing fastest, the three channels times 16 side by side so one
+    /// multiplication weighs all of them.
+    table: Vec<u64>,
     /// Per input value: the cell it falls in and how far into it, 0 to 256.
     axis: [(u16, u16); 256],
+    /// Table steps along green and blue.
+    green: usize,
+    blue: usize,
 }
 
 impl ColorLut {
     fn bake(n: usize, f: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> Self {
-        let mut table = vec![[0u16; 3]; n * n * n];
+        let mut table = vec![0u64; n * n * n];
         let step = 1.0 / (n - 1) as f32;
         par_rows(&mut table, n, |first, band| {
             for (k, row) in band.chunks_exact_mut(n).enumerate() {
                 let line = first + k;
                 let (g, b) = ((line % n) as f32 * step, (line / n) as f32 * step);
                 for (r, out) in row.iter_mut().enumerate() {
-                    *out = f([r as f32 * step, g, b])
-                        .map(|c| (c.clamp(0.0, 1.0) * 65280.0).round() as u16);
+                    let [r, g, b] = f([r as f32 * step, g, b])
+                        .map(|c| (c.clamp(0.0, 1.0) * 4080.0).round() as u64);
+                    *out = r | (g << LANE) | (b << (2 * LANE));
                 }
             }
         });
@@ -47,43 +55,57 @@ impl ColorLut {
             let cell = (pos >> 8).min(n - 2);
             *at = (cell as u16, (pos - (cell << 8)) as u16);
         }
-        ColorLut { n, table, axis }
+        ColorLut {
+            table,
+            axis,
+            green: n,
+            blue: n * n,
+        }
     }
 
     /// Tetrahedral interpolation between the grid points around `rgb`.
     #[inline]
     pub fn map(&self, rgb: [u8; 3]) -> [u8; 3] {
-        let [(r, fr), (g, fg), (b, fb)] = rgb.map(|v| self.axis[v as usize]);
-        let (dg, db) = (self.n, self.n * self.n);
-        let base = r as usize + g as usize * dg + b as usize * db;
-        let (fr, fg, fb) = (fr as u32, fg as u32, fb as u32);
-        // The two corners between the near and the far one, along the axes in order of weight.
-        let (one, two, hi, mid, lo) = if fr >= fg {
-            if fg >= fb {
-                (1, 1 + dg, fr, fg, fb)
-            } else if fr >= fb {
-                (1, 1 + db, fr, fb, fg)
-            } else {
-                (db, 1 + db, fb, fr, fg)
-            }
-        } else if fb >= fg {
-            (db, dg + db, fb, fg, fr)
-        } else if fb >= fr {
-            (dg, dg + db, fg, fb, fr)
+        let (r, g, b) = (
+            self.axis[rgb[0] as usize],
+            self.axis[rgb[1] as usize],
+            self.axis[rgb[2] as usize],
+        );
+        let (dg, db) = (self.green, self.blue);
+        let base = r.0 as usize + g.0 as usize * dg + b.0 as usize * db;
+        let (fr, fg, fb) = (r.1 as u64, g.1 as u64, b.1 as u64);
+        let hi = fr.max(fg).max(fb);
+        let lo = fr.min(fg).min(fb);
+        let mid = fr + fg + fb - hi - lo;
+        // The two corners between the near and the far one: first along the axis that is
+        // furthest in, then along all but the one least in. Ties have no weight either way.
+        let far = 1 + dg + db;
+        let one = if fr == hi {
+            1
+        } else if fg == hi {
+            dg
         } else {
-            (dg, 1 + dg, fg, fr, fb)
+            db
         };
-        let corners = [
-            &self.table[base],
-            &self.table[base + one],
-            &self.table[base + two],
-            &self.table[base + 1 + dg + db],
-        ];
-        let weights = [256 - hi, hi - mid, mid - lo, lo];
-        std::array::from_fn(|c| {
-            let sum: u32 = (0..4).map(|i| weights[i] * corners[i][c] as u32).sum();
-            ((sum + (1 << 15)) >> 16) as u8
-        })
+        let two = far
+            - if fb == lo {
+                db
+            } else if fg == lo {
+                dg
+            } else {
+                1
+            };
+        let half = (1 << 11) | (1 << (11 + LANE)) | (1 << (11 + 2 * LANE));
+        let sum = self.table[base] * (256 - hi)
+            + self.table[base + one] * (hi - mid)
+            + self.table[base + two] * (mid - lo)
+            + self.table[base + far] * lo
+            + half;
+        [
+            (sum >> 12) as u8,
+            (sum >> (12 + LANE)) as u8,
+            (sum >> (12 + 2 * LANE)) as u8,
+        ]
     }
 
     /// Maps the colours of part of an RGBA buffer `w` pixels wide: `cols` of every row in

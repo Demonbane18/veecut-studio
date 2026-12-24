@@ -207,17 +207,23 @@ fn enlarge(small: &[u8], sw: usize, sh: usize, target: &mut Pixmap, hole: Option
         let near = (at >> 8).min(from - 1);
         (near, (near + 1).min(from - 1), (at & 255) as u32)
     };
+    // Red and blue, and green and alpha, are weighed two at a time.
+    let lerp = |a: u32, b: u32, f: u32| {
+        const PAIR: u32 = 0x00ff_00ff;
+        let rb = (a & PAIR) * (256 - f) + (b & PAIR) * f + 0x0080_0080;
+        let ga = ((a >> 8) & PAIR) * (256 - f) + ((b >> 8) & PAIR) * f + 0x0080_0080;
+        ((rb >> 8) & PAIR) | (ga & !PAIR)
+    };
+    let small = small.as_chunks::<4>().0;
     around(target, hole, |y, cols, out| {
         let (y0, y1, fy) = tap(y, sh, h);
-        let (top, bottom) = (&small[y0 * sw * 4..], &small[y1 * sw * 4..]);
+        let (top, bottom) = (&small[y0 * sw..], &small[y1 * sw..]);
         for (x, p) in cols.zip(out.as_chunks_mut::<4>().0) {
             let (x0, x1, fx) = tap(x, sw, w);
-            for c in 0..3 {
-                let a = top[x0 * 4 + c] as u32 * (256 - fx) + top[x1 * 4 + c] as u32 * fx;
-                let b = bottom[x0 * 4 + c] as u32 * (256 - fx) + bottom[x1 * 4 + c] as u32 * fx;
-                p[c] = ((a * (256 - fy) + b * fy + (1 << 15)) >> 16) as u8;
-            }
-            p[3] = 255;
+            let at = |row: &[[u8; 4]], x: usize| u32::from_le_bytes(row[x]);
+            let a = lerp(at(top, x0), at(top, x1), fx);
+            let b = lerp(at(bottom, x0), at(bottom, x1), fx);
+            *p = lerp(a, b, fy).to_le_bytes();
         }
     });
 }

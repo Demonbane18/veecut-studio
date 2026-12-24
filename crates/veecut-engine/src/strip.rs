@@ -31,7 +31,25 @@ pub struct Strip {
 impl Strip {
     /// Where the picture for source time `t` is in the sheet: left, top, right and bottom, 0 to 1.
     pub fn at(&self, t: f64) -> [f32; 4] {
-        let frame = ((t / self.step).max(0.0) as u32).min(self.frames - 1);
+        self.place((t / self.step).floor())
+    }
+
+    /// [`Strip::at`] for a clip that plays `from` to `to` of the source: a picture from inside it,
+    /// never of what was cut away beside it. A clip between two pictures gets the nearer one.
+    pub fn within(&self, t: f64, (from, to): (f64, f64)) -> [f32; 4] {
+        /// Less than a frame, for times that were added up.
+        const HAIR: f64 = 0.004;
+        let first = ((from - HAIR) / self.step).ceil();
+        let last = ((to - HAIR) / self.step).floor();
+        self.place(if first <= last {
+            (t / self.step).floor().clamp(first, last)
+        } else {
+            ((from + to) / 2.0 / self.step).round()
+        })
+    }
+
+    fn place(&self, frame: f64) -> [f32; 4] {
+        let frame = (frame.max(0.0) as u32).min(self.frames - 1);
         let (x, y) = (frame % COLUMNS * self.width, frame / COLUMNS * self.height);
         let [w, h] = self.size.map(|side| side as f32);
         [
@@ -188,6 +206,29 @@ mod tests {
         cmd.args(["-f", "lavfi", "-i", "sine=d=1"]).arg(&sound);
         media::run(&mut cmd).unwrap();
         assert!(strip(&sound, 36, 10).is_err());
+    }
+
+    /// Eight pictures, one every two seconds; the first number `at` gives is the column.
+    #[test]
+    fn a_clip_shows_no_picture_from_beside_it() {
+        let made = Strip {
+            size: [8, 1],
+            pixels: Vec::new(),
+            width: 1,
+            height: 1,
+            frames: 8,
+            step: 2.0,
+        };
+        let picture = |t, clip| (made.within(t, clip)[0] * 8.0) as u32;
+        // 3 s to 9 s: the pictures of seconds 4, 6 and 8, also under a tile that reaches past it.
+        let clip = (3.0, 9.0);
+        let shown = [3.1, 5.0, 7.0, 8.9, 10.5, 12.0].map(|t| picture(t, clip));
+        assert_eq!(shown, [2, 2, 3, 4, 4, 4]);
+        // Ending where the next picture was taken, it does not show it.
+        assert_eq!(picture(9.0, (4.0, 8.0)), 3);
+        // Between two pictures there is only the nearer one.
+        assert_eq!(picture(4.6, (4.4, 4.8)), 2);
+        assert_eq!(picture(5.6, (5.4, 5.8)), 3);
     }
 
     /// The same skin tone as an HLG and a PQ camera code it (see `render::decode`'s test).

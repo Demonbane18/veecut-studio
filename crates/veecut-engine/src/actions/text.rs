@@ -45,7 +45,8 @@ fn texts<'e>(edit: &'e Edit, preset: TextPreset) -> impl Iterator<Item = &'e Ite
     edit.p
         .tracks
         .iter()
-        .filter(|track| track.kind == TrackKind::Text)
+        // One with an effect stands on an overlay track.
+        .filter(|track| matches!(track.kind, TrackKind::Text | TrackKind::Overlay))
         .flat_map(|track| &track.items)
         .filter(move |item| matches!(&item.body, ItemBody::Text(text) if text.preset == preset))
 }

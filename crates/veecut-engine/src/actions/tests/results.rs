@@ -1038,6 +1038,83 @@ fn suggestions_follow_the_edit() {
     );
 }
 
+/// With a title, a sticker, an effect or a clip selected, every chip is about that one thing.
+#[test]
+fn suggestions_are_about_what_is_selected() {
+    let mut desk = desk();
+    let added = |desk: &mut Desk, ask: &str| desk.keep(ask).changed[0].clone();
+    let title = added(&mut desk, "add_title text=Hello at=9 seconds=3");
+    let sticker = added(&mut desk, "add_sticker sticker=apoy at=5 seconds=2");
+    let effect = added(&mut desk, "effect effect=glow from=2 to=4");
+    let clip = desk.p.main().items[0].id.clone();
+    for (id, wanted) in [
+        (&title, &["Bigger", "Make it wiggle", "Smaller"][..]),
+        (&sticker, &["Bigger", "Make it wiggle", "Smaller"]),
+        (&effect, &["Stronger", "Softer"]),
+        (
+            &clip,
+            &["Blur the background", "Smooth the skin", "Speed this up"],
+        ),
+    ] {
+        let selection = [id.clone()];
+        let scene = desk.scene(8.5, &selection);
+        let next = suggest(&scene, 50);
+        let first = next.iter().take(wanted.len());
+        let first: Vec<_> = first.map(|s| s.text.as_str()).collect();
+        assert_eq!(first, wanted, "{id}");
+        if id == &clip {
+            continue;
+        }
+        for s in next.iter().filter(|s| s.action != "add_sounds") {
+            let done = run(s.action, &s.inputs, &scene, &mut |_| {}, &Stop::default()).unwrap();
+            assert_ne!(done.project.item(id), desk.p.item(id), "{s:?}");
+            for old in desk.p.tracks.iter().flat_map(|track| &track.items) {
+                assert!(
+                    old.id == *id || done.project.item(&old.id) == Some(old),
+                    "{s:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bigger_and_softer_go_on_until_the_end_of_the_way() {
+    let mut desk = desk();
+    let title = desk.keep("add_title text=Hello at=9 seconds=3").changed[0].clone();
+    let sticker = desk.keep("add_sticker sticker=apoy at=5 seconds=2").changed[0].clone();
+    let effect = desk.keep("effect effect=shake from=2 to=4").changed[0].clone();
+    for (id, action, inputs) in [
+        (title, "resize", ["size=bigger", "size=smaller"]),
+        (sticker, "resize", ["size=bigger", "size=smaller"]),
+        (
+            effect,
+            "effect_strength",
+            ["change=stronger", "change=softer"],
+        ),
+    ] {
+        for way in inputs {
+            let way = way.split_once('=').unwrap();
+            let inputs = [(way.0.to_string(), way.1.to_string())].into();
+            let mut steps = 0;
+            loop {
+                let selection = [id.clone()];
+                let scene = desk.scene(0.0, &selection);
+                match run(action, &inputs, &scene, &mut |_| {}, &Stop::default()) {
+                    Ok(done) => desk.p = done.project,
+                    Err(end) => {
+                        assert!(end.is::<NothingToDo>(), "{id} {way:?}: {end:#}");
+                        break;
+                    }
+                }
+                steps += 1;
+                assert!(steps < 30, "{id} never ends {way:?}");
+            }
+            assert!(steps > 1, "{id} {way:?}");
+        }
+    }
+}
+
 /// Ten minutes of talk in 120 shots with captions.
 #[test]
 fn suggestions_are_instant_on_a_long_edit() {

@@ -1144,29 +1144,35 @@ pub(crate) fn tick(ui: &mut Ui, icon: Icon, word: &str, on: &mut bool) -> Respon
 
 /// Paints a picture over `rect`, cut to its shape, with the corners of a card.
 pub(crate) fn cover(ui: &Ui, rect: Rect, picture: &egui::TextureHandle) {
-    cover_at(ui, rect, picture, WHOLE, 0.5);
+    cover_at(ui, rect, picture, WHOLE, MIDDLE);
+}
+
+/// [`cover`] with the point `at` of the picture, in fractions of it, as near the middle as it goes.
+pub(crate) fn cover_around(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, at: Vec2) {
+    cover_at(ui, rect, picture, WHOLE, at);
 }
 
 /// [`cover`] with the part `from` of a picture, in fractions of it: one picture of a sheet.
 pub(crate) fn cover_part(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, from: Rect) {
-    cover_at(ui, rect, picture, from, 0.5);
+    cover_at(ui, rect, picture, from, MIDDLE);
 }
 
 /// [`cover`] for footage: of a tall one it shows the upper half, where faces are.
 pub(crate) fn cover_face(ui: &Ui, rect: Rect, picture: &egui::TextureHandle) {
     let size = picture.size_vec2();
     let middle = if size.y > size.x { 0.36 } else { 0.5 };
-    cover_at(ui, rect, picture, WHOLE, middle);
+    cover_at(ui, rect, picture, WHOLE, vec2(0.5, middle));
 }
 
+const MIDDLE: Vec2 = Vec2::splat(0.5);
 const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
-/// `middle` is the height in `from` that comes to the middle of `rect`.
-fn cover_at(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, from: Rect, middle: f32) {
+/// `middle` is the point in `from` that comes to the middle of `rect`, if the picture reaches.
+fn cover_at(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, from: Rect, middle: Vec2) {
     let size = picture.size_vec2() * from.size();
     let scale = (rect.width() / size.x).max(rect.height() / size.y);
     let seen = rect.size() / (size * scale);
-    let center = vec2(0.5, middle.max(seen.y / 2.0));
+    let center = middle.max(seen / 2.0).min(Vec2::splat(1.0) - seen / 2.0);
     let part = Rect::from_center_size(from.min + center * from.size(), seen * from.size());
     let shape = egui::epaint::RectShape::filled(rect, CARD_RADIUS, theme::IMAGE_TINT);
     ui.painter().add(shape.with_texture(picture.id(), part));
@@ -1357,6 +1363,11 @@ impl<'a> SoundRow<'a> {
 /// Paints how loud something is over time as bars across `rect`, the part that was heard
 /// brighter.
 pub(crate) fn wave(ui: &Ui, rect: Rect, levels: &[f32], heard: Option<f32>) {
+    wave_in(ui, rect, levels, heard, theme::RAIL);
+}
+
+/// [`wave`] with bars of another colour, for a picture of a sound.
+pub(crate) fn wave_in(ui: &Ui, rect: Rect, levels: &[f32], heard: Option<f32>, color: Color32) {
     const STEP: f32 = 4.0;
     let bars = (rect.width() / STEP) as usize;
     if bars == 0 || levels.is_empty() {
@@ -1376,7 +1387,7 @@ pub(crate) fn wave(ui: &Ui, rect: Rect, levels: &[f32], heard: Option<f32>) {
         let ink = if heard.is_some_and(|heard| (bar as f32) < heard * bars as f32) {
             theme::ACCENT
         } else {
-            theme::RAIL
+            color
         };
         let bar = Rect::from_center_size(center, vec2(2.0, height));
         ui.painter().rect_filled(bar, 1, ink);

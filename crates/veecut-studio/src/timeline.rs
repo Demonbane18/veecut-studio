@@ -1047,6 +1047,7 @@ pub(crate) fn shortcut_name(modifiers: egui::Modifiers, key: egui::Key, mac: boo
         Key::Equals => "+",
         Key::Minus => "-",
         Key::Slash => "/",
+        Key::Period => ".",
         Key::Questionmark => "?",
         Key::Backspace if mac => "⌫",
         Key::Delete if mac => "⌦",
@@ -1093,12 +1094,15 @@ pub(crate) fn strip_emphasis(text: &str) -> String {
 }
 
 fn file_name(project: &Project, clip: &Clip) -> String {
-    project
-        .asset(&clip.asset)
-        .and_then(|asset| asset.path.file_name())
-        .and_then(|name| name.to_str())
-        .unwrap_or(&clip.asset)
-        .to_string()
+    let asset = project.asset(&clip.asset);
+    // A song is called what it is called in Audio.
+    asset.map_or_else(
+        || clip.asset.clone(),
+        |asset| match asset.kind {
+            AssetKind::Audio => crate::app::sound_name(project, asset),
+            _ => crate::app::asset_name(asset),
+        },
+    )
 }
 
 fn caption_words_under(project: &Project, start: f64, end: f64) -> Option<String> {

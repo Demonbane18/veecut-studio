@@ -30,7 +30,7 @@ const NAMES: [(Sound, &str, &str); 19] = [
     (Sound::PaneClick, "Soft click", "tile small tap"),
 ];
 
-fn name(sound: Sound) -> &'static str {
+pub(super) fn name(sound: Sound) -> &'static str {
     let known = NAMES.iter().find(|(known, ..)| *known == sound);
     known.map_or("Sound", |(_, name, _)| name)
 }
@@ -96,6 +96,10 @@ impl Studio {
                 }
             } else if let Some(sound) = self.found_ui(ui, Part::Sounds) {
                 self.add_found_sound(sound);
+            } else if !shown && self.browse.audio.sounds.finder.empty_handed() {
+                // What needs no internet stays.
+                ui.add_space(8.0);
+                self.kit_ui(ui, "");
             }
         });
     }

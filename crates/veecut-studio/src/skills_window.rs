@@ -166,7 +166,7 @@ pub(super) fn check(ws: &Workspace, name: &str) -> Result<String, String> {
     if let Some(error) = report.compatibility_error {
         return Err(error);
     }
-    let mut lines = vec!["Nothing is wrong with it.".to_owned()];
+    let mut lines = vec!["Its files are in order.".to_owned()];
     if !report.fonts.is_empty() {
         lines.push(format!("Fonts: {}", report.fonts.join(", ")));
     }
@@ -265,8 +265,16 @@ fn plain(error: &str) -> String {
             "Something in there is not safe to unpack.",
         ),
     ];
-    let known = words.iter().find(|(part, _)| error.contains(part));
-    known.map_or_else(|| error.to_owned(), |(_, words)| (*words).to_owned())
+    if let Some((_, words)) = words.iter().find(|(part, _)| error.contains(part)) {
+        return (*words).to_owned();
+    }
+    // The parser draws the place of a mistake with bars and arrows, for a terminal.
+    if let Some((_, place)) = error.split_once("TOML parse error at line ") {
+        let line: String = place.chars().take_while(char::is_ascii_digit).collect();
+        let reason = place.trim_end().lines().last().unwrap_or_default();
+        return format!("Line {line} of veecut.toml: {reason}");
+    }
+    error.to_owned()
 }
 
 /// Where a skill is from.
@@ -290,7 +298,7 @@ fn origin(origin: &Origin) -> String {
 
 /// What the notes of a skill say about its licence and scripts.
 struct Facts<'a> {
-    licence: Option<&'a str>,
+    licence: Option<String>,
     scripts: Option<&'a str>,
 }
 
@@ -301,7 +309,9 @@ impl<'a> Facts<'a> {
             notes.find_map(|note| note.strip_prefix(start))
         };
         Self {
-            licence: note("Licence: ").or_else(|| note("Licence files: ")),
+            licence: note("Licence: ")
+                .map(str::to_owned)
+                .or_else(|| note("Licence files: ").map(|names| format!("In {names}"))),
             scripts: note("Scripts found: ")
                 .map(|names| names.trim_end_matches(". VeeCut never runs these")),
         }
@@ -773,10 +783,11 @@ impl Services {
             words.wrap.max_rows = 6;
             ui.label(words);
         }
-        if let Some(words) = warning(skill, card) {
+        let check = self.skills_window.checks.get(&skill.name);
+        // What a check found wrong says it better.
+        if let Some(words) = warning(skill, card).filter(|_| !matches!(check, Some(Err(_)))) {
             kit::finding(ui, Tone::Warn, words, |_| {});
         }
-        let check = self.skills_window.checks.get(&skill.name);
         match check {
             Some(Ok(words)) => {
                 let first = words.lines().next().unwrap_or_default();
@@ -805,7 +816,7 @@ impl Services {
             |_| {},
             |ui| {
                 let facts = Facts::of(skill);
-                fact(ui, "Licence", facts.licence.unwrap_or("None"));
+                fact(ui, "Licence", facts.licence.as_deref().unwrap_or("None"));
                 fact(ui, "From", &origin(&skill.origin));
                 match facts.scripts {
                     Some(names) => fact(ui, "Scripts, never run by VeeCut", names),
@@ -1186,13 +1197,18 @@ fn menu(ui: &mut egui::Ui, skill: &InstalledSkill, busy: bool, act: &mut Option<
 }
 
 fn fact(ui: &mut egui::Ui, name: &str, value: &str) {
-    ui.horizontal_wrapped(|ui| {
-        // Lines of small words, not a row of controls.
-        ui.spacing_mut().interact_size.y = 0.0;
-        ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
-        ui.small(RichText::new(name).color(theme::TEXT_MUTED));
-        ui.small(value);
-    });
+    let mut line = egui::text::LayoutJob::default();
+    let words = format!("{name}  ");
+    for (words, color) in [(words.as_str(), theme::TEXT_MUTED), (value, theme::TEXT)] {
+        let words = RichText::new(words).small().color(color);
+        words.append_to(
+            &mut line,
+            ui.style(),
+            egui::FontSelection::Default,
+            Align::Center,
+        );
+    }
+    ui.label(line);
 }
 
 /// The list's own titles start with a small picture.
@@ -1219,7 +1235,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::testing::{Stage, find, key};
+    use crate::testing::{Stage, find, focused, key};
 
     /// The window over an empty editor, in a workspace of its own.
     struct Skills {
@@ -1291,6 +1307,25 @@ mod tests {
 
         fn sees(&self, name: &str) -> bool {
             find(&self.stage.parts, name).is_some()
+        }
+
+        /// Goes to the control called `name` with Tab, and presses Enter there.
+        fn enter(&mut self, name: &str) {
+            let mut passed = Vec::new();
+            loop {
+                let at = focused(&self.stage.ctx, &self.stage.parts);
+                if at.as_deref() == Some(name) {
+                    break;
+                }
+                passed.push(at);
+                assert!(passed.len() < 60, "no Tab reaches {name}, only {passed:?}");
+                self.press(Key::Tab);
+                self.frame(vec![]);
+            }
+            self.press(Key::Enter);
+            for _ in 0..3 {
+                self.frame(vec![]);
+            }
         }
     }
 
@@ -1401,6 +1436,53 @@ mod tests {
         skills.click("Arcade");
         skills.click("More for Arcade");
         assert!(skills.sees("Check") && !skills.sees("Remove"));
+    }
+
+    #[test]
+    fn the_keyboard_alone_is_enough() {
+        if !super::super::isolated(module_path!(), "the_keyboard_alone_is_enough") {
+            return;
+        }
+        let mut skills = Skills::open();
+        let pack = look::capture(&Project::new("", VideoKind::Vlog, Canvas::vertical()));
+        let dir = skills::new_skill(&skills.ws, "mine", "Mine", Some(pack)).unwrap();
+        skills.enter("Look again");
+        skills.settle();
+        assert!(skills.sees("Mine"));
+        skills.enter("Arcade");
+        skills.enter("Details");
+        assert!(skills.sees("Folder  veecut-arcade"));
+        skills.enter("VeeCut");
+        assert!(skills.sees("More for VeeCut"));
+        skills.enter("Mine");
+        skills.enter("More for Mine");
+        skills.enter("Remove");
+        assert!(skills.sees("Remove Mine?"));
+        // Escape answers the question on top and leaves the window.
+        skills.press(Key::Escape);
+        skills.frame(vec![]);
+        assert!(!skills.sees("Remove Mine?") && dir.is_dir());
+        assert!(skills.services.skills_open());
+        skills.enter("Find more");
+        assert!(skills.sees("Get the list"));
+        skills.press(Key::Escape);
+        assert!(!skills.services.skills_open());
+    }
+
+    #[test]
+    fn reasons_and_places_are_said_in_words() {
+        let error = "TOML parse error at line 2, column 10\n  |\n2 | [captions\n  |          ^\n\
+                     unclosed table, expected `]`\n";
+        assert_eq!(
+            plain(error),
+            "Line 2 of veecut.toml: unclosed table, expected `]`"
+        );
+        for (source, words) in [
+            ("path:/Users/ana/Downloads/news-look.zip", "news-look.zip"),
+            ("url:https://example.com/a/news.zip?key=1", "example.com"),
+        ] {
+            assert_eq!(origin(&Origin::Added(source.into())), words);
+        }
     }
 
     #[test]

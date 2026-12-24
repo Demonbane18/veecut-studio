@@ -722,7 +722,27 @@ esac
         rig.click("See the price", false);
         wait_for(&mut rig, "Make it, 4 credits");
         assert_eq!(asked("generate create"), 0);
-        rig.click("Make it, 4 credits", false);
+        // The keyboard goes from the words to the button.
+        rig.click("What to make", false);
+        let mut passed = Vec::new();
+        while passed
+            .last()
+            .is_none_or(|name| name != "Make it, 4 credits")
+        {
+            assert!(passed.len() < 30, "no Tab reaches it, only {passed:?}");
+            rig.frame(vec![crate::testing::key(
+                egui::Key::Tab,
+                egui::Modifiers::NONE,
+            )]);
+            rig.frame(vec![]);
+            let at = crate::testing::focused(&rig.ctx, &rig.parts);
+            passed.push(at.unwrap_or_default());
+        }
+        assert!(passed.iter().any(|name| name == "Start picture"));
+        rig.frame(vec![crate::testing::key(
+            egui::Key::Enter,
+            egui::Modifiers::NONE,
+        )]);
         let start = Instant::now();
         while asked("generate create") == 0 {
             rig.frame(vec![]);

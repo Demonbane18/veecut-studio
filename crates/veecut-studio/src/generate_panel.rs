@@ -246,7 +246,7 @@ pub(crate) fn invitation(ui: &mut egui::Ui) -> bool {
     let words = "Pictures and video from your words";
     crate::kit::empty(ui, crate::icons::Icon::MAGIC_WAND, words, None);
     ui.vertical_centered(|ui| {
-        ui.weak("Uses your Higgsfield credits. You see the price first.");
+        ui.weak("Uses your Higgsfield credits.\nYou see the price first.");
         ui.add(crate::kit::filled("Connect Higgsfield")).clicked()
     })
     .inner

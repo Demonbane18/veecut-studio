@@ -494,6 +494,9 @@ impl Job<'_> {
                     .first()
                     .or(self.req.voice.as_ref())
                     .or(self.req.music.as_ref())?;
+                if first.ends_with(sample::SAMPLE_NAME) {
+                    return Some(sample::SAMPLE_TITLE.into());
+                }
                 Some(
                     first
                         .file_stem()?
@@ -598,16 +601,6 @@ impl Job<'_> {
         self.gate()?;
         self.ws.save_project(dir, project)?;
         self.report.projects.push(dir.to_path_buf());
-        let length = project.duration();
-        self.report.summary.push(format!(
-            "{}: {} at {}x{}, {:.1} s, {} clips on the main track",
-            project.name,
-            project.kind.label(),
-            project.canvas.width,
-            project.canvas.height,
-            length,
-            project.main().items.len()
-        ));
         if !self.req.render {
             return self.check_words(dir, project, None, progress);
         }

@@ -103,7 +103,7 @@ acp = ["opencode", "acp"]
 
 The reply prints as it arrives, and each step the agent takes (reading the project, running `veecut ops`, rendering) prints as one line on stderr. Add `--log` to see everything the agent prints. When an agent cannot work, the error says why and what to do: not installed, not signed in, at a usage limit, or without its model.
 
-Ctrl+C stops the agent and its inherited helpers. No project change is rolled back; saved edits remain undoable.
+Ctrl+C stops the agent, its inherited helpers and every `veecut` command it left running, such as a first cut in the background. No project change is rolled back; saved edits remain undoable.
 
 ### A second agent when the first can't run
 

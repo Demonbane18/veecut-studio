@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::json;
@@ -19,6 +20,11 @@ use crate::workspace::Workspace;
 
 /// At most this many searches for one video, so that a long one does not flood the free sites.
 const SEARCHES: usize = 24;
+/// A site with so many failures in a row is not asked any more.
+const OUT: u8 = 3;
+/// How often, and after how long a pause, to try again when the connection is gone for a moment.
+const TRIES: u32 = 3;
+const PAUSE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 2 });
 /// Answers asked of each site. The most Openverse gives without an account.
 const ANSWERS: usize = 20;
 
@@ -174,9 +180,9 @@ fn fits(c: &Candidate, query: &Query, upright: bool, film: bool) -> Option<i32> 
     if c.flag || !named || small {
         return None;
     }
-    // A title about much else is mostly a picture of much else.
+    // A title about much else is mostly a picture of much else. "On the table" is not much.
     let more = (words.iter())
-        .filter(|word| word.chars().any(char::is_alphabetic))
+        .filter(|word| word.chars().filter(|c| c.is_alphabetic()).count() > 3)
         .filter(|word| {
             let same = |known: &str| singular(known) == singular(word);
             !asked().any(same) && !query.names.iter().any(|name| same(name))
@@ -212,6 +218,8 @@ pub(crate) struct Finder<'a> {
     used: HashSet<String>,
     asked: usize,
     answered: bool,
+    /// How many searches in a row did not get out of this computer.
+    offline: u32,
     upright: bool,
     film: bool,
     /// Why there was less to choose from.
@@ -238,6 +246,7 @@ impl<'a> Finder<'a> {
             used: HashSet::new(),
             asked: 0,
             answered: false,
+            offline: 0,
             upright: p.canvas.height > p.canvas.width,
             film,
             warnings: Vec::new(),
@@ -255,10 +264,13 @@ impl<'a> Finder<'a> {
         let sites: Vec<Provider> = (self.sites.iter().copied())
             // Space and old films; nobody finds a wallet there.
             .filter(|site| !(query.everyday && matches!(site, Provider::Nasa | Provider::Archive)))
-            .filter(|&site| place(site).is_none_or(|at| self.misses[at] < 2))
+            .filter(|&site| place(site).is_none_or(|at| self.misses[at] < OUT))
             .collect();
         if self.answers.contains_key(&query.ask) || sites.is_empty() || self.asked >= SEARCHES {
             return;
+        }
+        if self.offline > 0 {
+            std::thread::sleep(PAUSE * self.offline);
         }
         progress(&format!("Searching footage for \"{}\"", query.ask));
         self.asked += 1;
@@ -267,13 +279,29 @@ impl<'a> Finder<'a> {
             per_provider: ANSWERS,
             ..SearchOptions::default()
         };
-        let result = match (self.search)(&query.ask, &options) {
+        let mut result = match (self.search)(&query.ask, &options) {
             Ok(result) => result,
             Err(error) => {
                 self.warnings.push(format!("{error:#}"));
                 return;
             }
         };
+        // That is this computer's own connection, not the sites.
+        if result.candidates.is_empty()
+            && result.warnings.len() >= sites.len()
+            && result
+                .warnings
+                .iter()
+                .all(|why| why.contains("could not reach"))
+        {
+            self.offline += 1;
+            if self.offline > TRIES {
+                self.sites.clear();
+                self.warnings.append(&mut result.warnings);
+            }
+            return;
+        }
+        self.offline = 0;
         let mut answered = false;
         for site in sites {
             let Some(at) = place(site) else { continue };
@@ -283,9 +311,15 @@ impl<'a> Finder<'a> {
                     if self.misses[at] == 0 && !self.warnings.contains(why) {
                         self.warnings.push(why.clone());
                     }
-                    // Asking again makes that one worse.
-                    let limited = why.contains("rate limiting");
-                    self.misses[at] += if limited { 2 } else { 1 };
+                    self.misses[at] += if why.contains("rate limiting") {
+                        // Asking again makes it worse.
+                        OUT
+                    } else if why.contains("in time") {
+                        // Each of these holds everybody up for 20 seconds.
+                        2
+                    } else {
+                        1
+                    };
                 }
                 None => {
                     self.misses[at] = 0;
@@ -309,6 +343,9 @@ impl<'a> Finder<'a> {
     fn next(&mut self, subject: &Subject, progress: &mut dyn FnMut(&str)) -> Option<Candidate> {
         for query in &subject.tries {
             self.ask(query, progress);
+            while self.offline > 0 && !self.sites.is_empty() && self.asked < SEARCHES {
+                self.ask(query, progress);
+            }
             let answers = self.answers.get(&query.ask).into_iter().flatten();
             if let Some(found) = answers.into_iter().find(|c| !self.used.contains(&c.id)) {
                 self.used.insert(found.id.clone());
@@ -544,7 +581,7 @@ mod tests {
             Ok(SearchResult {
                 candidates: answer,
                 warnings: (options.providers.contains(&Provider::Openverse))
-                    .then(|| "Openverse: did not answer in time".to_owned())
+                    .then(|| "Openverse: too many people are rate limiting".to_owned())
                     .into_iter()
                     .collect(),
             })
@@ -560,7 +597,7 @@ mod tests {
             found,
             [id("commons:2"), None, id("commons:3"), None, None, None]
         );
-        assert_eq!(finder.warnings, ["Openverse: did not answer in time"]);
+        assert_eq!(finder.warnings.len(), 1);
         assert!(!finder.unanswered());
         drop(finder);
         let queries: Vec<&str> = asked.iter().map(|(query, _)| query.as_str()).collect();
@@ -572,6 +609,35 @@ mod tests {
             (2, 1),
             "NASA has no money, Openverse is out"
         );
+    }
+
+    #[test]
+    fn a_connection_that_comes_back_costs_no_picture() {
+        let p = Project::new("Script", VideoKind::Explainer, Canvas::vertical());
+        let wallet = &subjects(&["my", "wallet"])[0];
+        let look = |gone: usize| {
+            let mut asked = 0;
+            let search = |_: &str, options: &SearchOptions| {
+                asked += 1;
+                let lost = asked <= gone;
+                let why = |site: &Provider| format!("{}: could not reach it", site.label());
+                Ok(SearchResult {
+                    candidates: (!lost)
+                        .then(|| candidate("commons:1", "Wallet"))
+                        .into_iter()
+                        .collect(),
+                    warnings: (options.providers.iter().filter(|_| lost))
+                        .map(why)
+                        .collect(),
+                })
+            };
+            let sites = vec![Provider::Commons, Provider::Openverse];
+            let mut finder = Finder::with(&p, false, sites, search);
+            let found = finder.next(wallet, &mut |_| {}).is_some();
+            (found, finder.unanswered())
+        };
+        assert_eq!(look(2), (true, false));
+        assert_eq!(look(99), (false, true), "and it ends");
     }
 
     #[test]

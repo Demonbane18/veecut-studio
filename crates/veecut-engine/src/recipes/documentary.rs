@@ -1110,7 +1110,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         .filter(|i| !by_run.values().any(|v| v.contains(i)))
         .collect::<Vec<_>>()
         .into_iter();
-    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut looks: BTreeMap<String, usize> = BTreeMap::new();
     let mut cues: Vec<Cue> = Vec::new();
     let (mut shot, mut index_in_run, mut last_whip, mut first_picture, mut reused) =
@@ -1486,19 +1486,15 @@ pub(super) fn black_at(path: &Path, t: f64) -> bool {
     dark * 100 >= (img.width() * img.height()).max(1) as usize * 95
 }
 
-fn transition_name(kind: TransitionKind) -> &'static str {
+/// What a transition is called in the report about the edit.
+fn transition_name(kind: TransitionKind) -> String {
     match kind {
-        TransitionKind::Crossfade => "crossfade",
-        TransitionKind::Dip => "dip",
-        TransitionKind::Flash => "white box",
-        TransitionKind::Negative => "negative",
-        TransitionKind::Glitch => "datamosh",
-        TransitionKind::Tiles => "tile reveal",
-        TransitionKind::Focus => "rack focus",
-        TransitionKind::Whip => "whip",
-        TransitionKind::Pixelate => "pixelate",
-        // This recipe picks from the kinds above only.
-        other => other.label(),
+        TransitionKind::Dip => "dip".into(),
+        TransitionKind::Flash => "white box".into(),
+        TransitionKind::Glitch => "datamosh".into(),
+        TransitionKind::Tiles => "tile reveal".into(),
+        TransitionKind::Focus => "rack focus".into(),
+        other => other.label().to_lowercase(),
     }
 }
 

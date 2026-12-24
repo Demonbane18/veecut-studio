@@ -55,7 +55,7 @@ Every TextPreset: `hook`, `title`, `card`, `lower_third`, `callout`, `counter`, 
 
 Every TreatLook: `natural`, `teal`, `mono`, `soft_mono`, `warm`, `cold`, `invert`. `soft_mono` lifts blacks with gentle contrast. These are per-clip treatments, distinct from the whole-frame `[look].preset` list.
 
-Every TransitionKind: `crossfade`, `dip`, `flash`, `negative`, `glitch`, `tiles`, `focus`, `whip`, `pixelate`. Pixelate resolves incoming blocks to sharp in six steps; start with 0.4 s. Whip and pixelate keep hard-cut timing.
+Every TransitionKind: `crossfade`, `dip`, `flash`, `negative`, `glitch`, `tiles`, `focus`, `whip`, `pixelate`, `fade_white`, `blur`, `slide_left`, `slide_right`, `slide_up`, `slide_down`, `wipe`, `circle`, `split`, `zoom_in`, `zoom_out`, `spin`, `shake`, `light_leak`. Pixelate resolves incoming blocks to sharp in six steps; start with 0.4 s. Whip and pixelate keep hard-cut timing.
 
 Every Anim: `none`, `fade`, `pop`, `slide_up`, `slide_down`, `slide_left`, `slide_right`, `typewriter`, `wipe`. Omitted animations use each preset's defaults: `none` for `shock`, `black_card`, `mega`, `marker`, `meter`; `fade` otherwise.
 

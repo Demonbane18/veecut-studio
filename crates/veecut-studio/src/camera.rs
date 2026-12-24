@@ -249,11 +249,9 @@ fn cut(ui: &mut Ui, track: &Track, item: &Item, clip: &mut Clip, fps: f64) -> bo
     if changed {
         clip.transition = choice.map(|kind| Transition {
             kind,
-            duration: transition_default(
-                kind,
-                fps,
-                transition_limit(kind, track, item).unwrap_or(item.duration),
-            ),
+            duration: kind
+                .usual_length(fps)
+                .min(transition_limit(kind, track, item).unwrap_or(item.duration)),
         });
     }
     if let Some(tr) = &mut clip.transition {

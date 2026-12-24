@@ -1119,31 +1119,6 @@ fn clip_fields(
     ch
 }
 
-fn transition_default(kind: TransitionKind, fps: f64, duration: f64) -> f64 {
-    let seconds = match kind {
-        TransitionKind::Crossfade | TransitionKind::Dip => 0.5,
-        TransitionKind::Flash => 1.0 / fps,
-        TransitionKind::Negative | TransitionKind::Glitch | TransitionKind::Whip => 4.0 / fps,
-        TransitionKind::Tiles | TransitionKind::Focus => 9.0 / fps,
-        TransitionKind::Pixelate => 0.4,
-        TransitionKind::FadeWhite
-        | TransitionKind::Blur
-        | TransitionKind::SlideLeft
-        | TransitionKind::SlideRight
-        | TransitionKind::SlideUp
-        | TransitionKind::SlideDown
-        | TransitionKind::Wipe
-        | TransitionKind::Circle
-        | TransitionKind::Split
-        | TransitionKind::ZoomIn
-        | TransitionKind::ZoomOut
-        | TransitionKind::Spin
-        | TransitionKind::Shake
-        | TransitionKind::LightLeak => 0.5,
-    };
-    seconds.min(duration)
-}
-
 /// `edit` puts the cursor in the words.
 fn text_fields(ui: &mut Ui, t: &mut Text, edit: bool, families: &[String], height: f32) -> bool {
     ui.label("Content");
@@ -2002,26 +1977,6 @@ mod tests {
         ops::apply_all(&mut project, &edits).unwrap();
         assert!(project.captions.size > 0.15);
         assert!(frame(&project, Vec::new()).0.is_empty());
-    }
-
-    #[test]
-    fn transition_defaults_use_project_frames_and_fit_clip() {
-        for fps in [24.0, 60.0] {
-            for &kind in TransitionKind::ALL {
-                let expected = match kind {
-                    TransitionKind::Crossfade | TransitionKind::Dip => 0.5,
-                    TransitionKind::Flash => 1.0 / fps,
-                    TransitionKind::Negative | TransitionKind::Glitch | TransitionKind::Whip => {
-                        4.0 / fps
-                    }
-                    TransitionKind::Tiles | TransitionKind::Focus => 9.0 / fps,
-                    TransitionKind::Pixelate => 0.4,
-                    _ => 0.5,
-                };
-                assert_eq!(transition_default(kind, fps, 2.0), expected);
-                assert_eq!(transition_default(kind, fps, 0.01), 0.01);
-            }
-        }
     }
 
     fn text_item() -> Item {

@@ -9,6 +9,7 @@ mod grade;
 pub(crate) mod hdr;
 pub(crate) mod layer;
 pub mod math;
+mod transitions;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

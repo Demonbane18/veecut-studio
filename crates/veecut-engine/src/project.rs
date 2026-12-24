@@ -813,6 +813,7 @@ impl Item {
                 ItemBody::Text(text) => {
                     text.anim_loop != LoopAnim::None
                         || text.anim_secs.is_some()
+                        || text.style.shadow.is_some()
                         || [text.anim_in, text.anim_out]
                             .iter()
                             .any(|&anim| anim as u8 > Anim::Wipe as u8)
@@ -2250,6 +2251,10 @@ pub struct TextStyle {
     /// Font weight, from 1 to 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<u16>,
+    /// A shadow under the letters. None is the preset's. `plain` text, which has only its letters,
+    /// also shows `stroke` and `background` once this is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<bool>,
 }
 
 /// On-screen text. Wrap words in `*asterisks*` to draw them in the accent color.

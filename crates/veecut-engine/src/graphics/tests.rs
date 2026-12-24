@@ -165,6 +165,63 @@ fn plain_text_draws_only_glyphs() {
 }
 
 #[test]
+fn a_shadow_can_be_taken_off_a_title_and_dresses_plain_text() {
+    let mut graphics = Graphics::new();
+    let project = Project::new("shadow", VideoKind::Explainer, Canvas::landscape());
+    let mut dark = |preset, style: TextStyle| {
+        let mut item = sample(preset, "Shade");
+        if let ItemBody::Text(text) = &mut item.body {
+            text.style = style;
+            text.anim_in = Anim::None;
+        }
+        let frame = draw_single_text(&mut graphics, &project, &item, 1.0);
+        let dark = |p: &&image::Rgba<u8>| p[3] > 60 && p[0] < p[3] / 3;
+        frame.pixels().filter(dark).count()
+    };
+    let style = |shadow, stroke| TextStyle {
+        shadow,
+        stroke: Some(stroke),
+        ..TextStyle::default()
+    };
+    let title = dark(TextPreset::Title, style(None, 0.0));
+    assert_eq!(title, dark(TextPreset::Title, style(Some(true), 0.0)));
+    assert!(dark(TextPreset::Title, style(Some(false), 0.0)) < title / 4);
+    assert_eq!(dark(TextPreset::Plain, style(None, 0.1)), 0);
+    assert!(dark(TextPreset::Plain, style(Some(false), 0.1)) > 100);
+    assert!(dark(TextPreset::Plain, style(Some(true), 0.0)) > 100);
+}
+
+#[test]
+fn turned_text_still_comes_in_when_it_says_how_long_that_takes() {
+    use crate::project::{Key, Motion};
+    let mut graphics = Graphics::new();
+    let project = Project::new("turned", VideoKind::Explainer, Canvas::landscape());
+    let mut item = sample(TextPreset::Plain, "Wide line of text");
+    item.motion = Some(Motion {
+        keys: vec![Key {
+            rotate: 90.0,
+            ..Key::default()
+        }],
+        ..Motion::default()
+    });
+    let set = |item: &mut Item, seconds| {
+        if let ItemBody::Text(text) = &mut item.body {
+            (text.anim_in, text.anim_secs) = (Anim::Fade, seconds);
+        }
+    };
+    let ink = |frame: &image::RgbaImage| frame.pixels().map(|p| u64::from(p[3])).sum::<u64>();
+    set(&mut item, None);
+    let whole = draw_single_text(&mut graphics, &project, &item, 0.1);
+    let (w, h) = ink_size(&whole);
+    assert!(h > w);
+    set(&mut item, Some(1.0));
+    let early = draw_single_text(&mut graphics, &project, &item, 0.1);
+    assert!(ink(&early) < ink(&whole) / 2);
+    let late = draw_single_text(&mut graphics, &project, &item, 1.2);
+    assert_eq!(late.as_raw(), whole.as_raw());
+}
+
+#[test]
 fn text_tracking_widens_rendered_ink() {
     let mut graphics = Graphics::new();
     let project = Project::new("tracking", VideoKind::Explainer, Canvas::landscape());

@@ -59,7 +59,7 @@ pub(crate) use placement::faces_between;
 pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_report};
 use raster::{ACCENT, DARK, Geometry, Layer, Span, Spec};
 use timing::{Motion, accents, active_caption, active_word, motion, repeat, spoken_word};
-pub(crate) use timing::{Motion as Animated, animation};
+pub use timing::{Motion as Animated, animation};
 
 const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Montserrat/Montserrat-ExtraBold.ttf"),
@@ -560,6 +560,7 @@ impl Graphics {
         text.style.align.map(|a| a as u8).hash(&mut hash);
         text.style.tracking.map(f32::to_bits).hash(&mut hash);
         text.style.weight.hash(&mut hash);
+        text.style.shadow.hash(&mut hash);
         w.hash(&mut hash);
         h.hash(&mut hash);
         layout_bounds.w.to_bits().hash(&mut hash);
@@ -614,6 +615,8 @@ impl Graphics {
                 .family(text.style.font.as_deref().unwrap_or(defaults.font))
                 .to_owned();
             let size = fraction(text.style.size.unwrap_or(defaults.size), defaults.size) * h as f32;
+            // Glyphs alone, whatever else the style says, unless it speaks of a shadow.
+            let bare = text.preset == TextPreset::Plain && text.style.shadow.is_none();
             let spec = Spec {
                 spans,
                 font,
@@ -622,19 +625,17 @@ impl Graphics {
                 height: layout_bounds.h * h as f32 / 1.08,
                 max_lines: defaults.lines.max(content.lines().count()),
                 align: text.style.align.unwrap_or(defaults.align),
-                stroke: if ink || text.preset == TextPreset::Plain {
+                stroke: if ink || bare {
                     0.0
                 } else {
                     text.style.stroke.unwrap_or(defaults.stroke)
                 },
-                shadow: !matches!(
+                shadow: text.style.shadow.unwrap_or(!matches!(
                     text.preset,
                     TextPreset::Marker | TextPreset::Meter | TextPreset::Plain
-                ),
-                background: if matches!(
-                    text.preset,
-                    TextPreset::Marker | TextPreset::Meter | TextPreset::Plain
-                ) {
+                )),
+                background: if bare || matches!(text.preset, TextPreset::Marker | TextPreset::Meter)
+                {
                     None
                 } else if text.preset == TextPreset::BlackCard {
                     Some(Color::rgba(0, 0, 0, 0))
@@ -684,7 +685,7 @@ impl Graphics {
 
     /// The box a text item fills once its entrance is over, in fractions of the canvas. None when
     /// it has no words to draw.
-    pub(crate) fn text_box(
+    pub fn text_box(
         &mut self,
         canvas: &Canvas,
         item: &Item,
@@ -715,7 +716,7 @@ impl Graphics {
     }
 
     /// The type size a text item is set in, as a fraction of the canvas height.
-    pub(crate) fn text_size(text: &Text, canvas: &Canvas) -> f32 {
+    pub fn text_size(text: &Text, canvas: &Canvas) -> f32 {
         let usual = Preset::for_kind(text.preset, safe_area(canvas)).size;
         text.style.size.unwrap_or(usual)
     }
@@ -883,7 +884,9 @@ impl Graphics {
                 key = blurred_key;
             }
         }
-        let visible_lines = if text.preset == TextPreset::List && pose.is_none() {
+        // Keys alone hold a list and a marker as they end up.
+        let held = pose.is_some() && text.anim_secs.is_none();
+        let visible_lines = if text.preset == TextPreset::List && !held {
             (((t - item.start) / item.duration.max(0.001) * text.text.lines().count() as f64)
                 .floor() as usize
                 + 1)
@@ -922,7 +925,7 @@ impl Graphics {
                 anim,
                 visible_lines,
                 (text.preset == TextPreset::Marker).then(|| {
-                    let p = if pose.is_some() {
+                    let p = if held {
                         1.0
                     } else {
                         ((t - item.start) / 0.35).clamp(0.0, 1.0) as f32
@@ -1330,7 +1333,10 @@ impl Preset {
 const TEXT_LOOP: f64 = 1.2;
 
 fn text_motion(item: &Item, text: &Text, t: f64, pose: Option<Pose>) -> (Motion, Anim, bool) {
-    if let Some(pose) = pose {
+    // Text with keys comes and goes by them alone, unless it says how long an animation takes.
+    if let Some(pose) = pose
+        && text.anim_secs.is_none()
+    {
         let mut m: Motion = pose.into();
         let window = item.duration;
         repeat(&mut m, text.anim_loop, t - item.start, window, TEXT_LOOP);
@@ -1381,6 +1387,11 @@ fn text_motion(item: &Item, text: &Text, t: f64, pose: Option<Pose>) -> (Motion,
     let to = item.duration - if plays(text.anim_out) { side } else { 0.0 };
     let into = t - item.start - from;
     repeat(&mut m, text.anim_loop, into, to - from, TEXT_LOOP);
+    if let Some(pose) = pose {
+        m.alpha *= pose.opacity;
+        m.reveal = m.reveal.min(pose.reveal);
+        m.pose = Some(pose);
+    }
     (m, anim, exit)
 }
 

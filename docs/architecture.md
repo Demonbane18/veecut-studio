@@ -90,7 +90,7 @@ executable, configuration home or spend ledger.
   position), `Caption` (words timed from item start), `Shape` and `Adjust`.
 - Project files load as versions 1 through 5. Version 5 is written only when something it added
   is used: `canvas.backdrop`, `look.filter`, a LUT asset, `Track.locked`, `Item.group`, motion or
-  effects on a main clip, one of the clip fields after `mask`, `Text.anim_loop` or `anim_secs`, or
+  effects on a main clip, one of the clip fields after `mask`, `Text.anim_loop` or `anim_secs`, `TextStyle.shadow`, or
   a later variant of `Fx`, `TransitionKind`, `Blend`, `Anim` or `ShapeKind`. Those variants follow
   the older ones in each enum, because `needs_v5` compares by order; append new ones. Otherwise
   version 4 is written when `style_parts` records installed pack sources, version 3 when a marker
@@ -439,7 +439,8 @@ them composes the same bytes as before.
   blurred and enlarged again around the picture (`backdrop.rs`).
 - Animations are one function of how far something has come in (`graphics/timing.rs`); leaving
   runs it backwards. Loops fit a whole number of rounds into the time between, so they start and
-  end at rest. Plain text and meters still ignore the old animations unless `anim_secs` is set.
+  end at rest. Plain text and meters still ignore the old animations unless `anim_secs` is set, and text with keys
+  ignores all of them unless it is.
 - The ignored test `render::compose::tests::tool_bench` times each tool on real footage
   (`VEECUT_BENCH_VIDEO=clip.mp4`).
 

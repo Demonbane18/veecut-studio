@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -254,7 +253,7 @@ const FRAME: f64 = 1.0 / 30.0;
 /// It grows by later sentences until kept time is at least `min_len`, and is
 /// dropped if that would pass `max_len`.
 ///
-/// `said` are the moments a clip has to have one of (see [`about`]); without any, every window may
+/// `said` are the moments a clip has to have one of (see [`Transcript::about`]); without any, every window may
 /// become a clip.
 pub fn highlights_with_cuts(
     transcript: &Transcript,
@@ -390,33 +389,6 @@ pub fn highlights_with_cuts(
     out
 }
 
-/// The moments of a recording at which somebody says what clips should be about: words or phrases
-/// with commas between them, "navigation, descent". An error when nobody says any of them.
-pub fn about(transcript: &Transcript, topic: &str) -> Result<Vec<(f64, f64)>> {
-    let listed = topic.replace([';', '\n', '&'], ",");
-    let listed = listed.replace(" and ", ",").replace(" or ", ",");
-    let phrases = listed.split(',').map(str::trim);
-    let phrases: Vec<&str> = phrases
-        .filter(|phrase| phrase.contains(char::is_alphanumeric))
-        .collect();
-    if phrases.is_empty() {
-        bail!("Say what the clips should be about, for example \"navigation, descent\".");
-    }
-    let mut said = Vec::new();
-    for phrase in phrases {
-        let mut found = transcript.find_in_recording(phrase)?;
-        if found.is_empty() {
-            found = transcript.near_in_recording(phrase);
-        }
-        said.extend(found.iter().map(|m| (m.source_start, m.source_end)));
-    }
-    if said.is_empty() {
-        bail!("Nobody says {topic:?} or anything like it in this recording.");
-    }
-    said.sort_by(|a, b| a.0.total_cmp(&b.0));
-    Ok(said)
-}
-
 fn kept_len(keep: &[(f64, f64)], start: f64, end: f64) -> f64 {
     keep.iter()
         .map(|(a, b)| {
@@ -542,7 +514,7 @@ mod tests {
         let t = words_of(talk);
         let keep = [(0.0, t.duration)];
         let titles = |topic: Option<&str>| -> Vec<String> {
-            let said = topic.map_or(Vec::new(), |topic| about(&t, topic).unwrap());
+            let said = topic.map_or(Vec::new(), |topic| t.about(topic).unwrap());
             let found = highlights_with_cuts(&t, &keep, 2.0, 5.0, 3, &said);
             found.into_iter().map(|clip| clip.title).collect()
         };
@@ -554,10 +526,10 @@ mod tests {
             "{clips:?}"
         );
         // A word that was cut out is in no clip.
-        let map = about(&t, "Navigation").unwrap();
+        let map = t.about("Navigation").unwrap();
         let without = [(0.0, map[0].0), (map[0].1, t.duration)];
         assert!(highlights_with_cuts(&t, &without, 2.0, 5.0, 3, &map).is_empty());
-        assert!(about(&t, "rockets").is_err() && about(&t, " , ").is_err());
+        assert!(t.about("rockets").is_err() && t.about(" , ").is_err());
     }
 
     #[test]

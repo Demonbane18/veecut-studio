@@ -714,7 +714,7 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
     let mut plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
     edges::settle(&source, &transcript, &mut plan.keep);
     let said = match &job.req.about {
-        Some(about) => analyze::about(&transcript, about)?,
+        Some(about) => transcript.about(about)?,
         None => Vec::new(),
     };
     let wanted = job.req.clips.max(1);

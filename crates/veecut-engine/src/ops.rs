@@ -144,8 +144,8 @@ pub enum Op {
     /// overlays and sounds over it stay with the picture. Speeds run from 0.05 to 16.
     SetSpeed { item: String, speed: f64 },
     /// JSON merge patch (RFC 7386) on one item, for example
-    /// `{"op":"patch","item":"clip-3","patch":{"volume":0.5}}`. The `words` of a caption can be
-    /// plain text, `{"words":"What it should say"}`; VeeCut gives each word its time.
+    /// `{"op":"patch","item":"clip-3","patch":{"volume":0.5}}`, or `{"words":"The new line"}` for
+    /// what a caption says; VeeCut gives each word its time.
     Patch { item: String, patch: Value },
     /// Set any project value by JSON pointer, for example
     /// `{"op":"set","path":"/captions/position","value":0.3}`.

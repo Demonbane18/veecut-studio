@@ -505,6 +505,34 @@ impl Transcript {
         found.into_iter().map(|m| m.0).collect()
     }
 
+    /// The moments of the recording at which somebody says what clips should be about: words or
+    /// phrases with commas between them, "navigation, descent". An error when nobody says any of
+    /// them.
+    pub fn about(&self, topic: &str) -> Result<Vec<(f64, f64)>> {
+        let listed = topic.replace([';', '\n', '&'], ",");
+        let listed = listed.replace(" and ", ",").replace(" or ", ",");
+        let phrases = listed.split(',').map(str::trim);
+        let phrases: Vec<&str> = phrases
+            .filter(|phrase| phrase.contains(char::is_alphanumeric))
+            .collect();
+        if phrases.is_empty() {
+            bail!("Say what the clips should be about, for example \"navigation, descent\".");
+        }
+        let mut said = Vec::new();
+        for phrase in phrases {
+            let mut found = self.find_in_recording(phrase)?;
+            if found.is_empty() {
+                found = self.near_in_recording(phrase);
+            }
+            said.extend(found.iter().map(|m| (m.source_start, m.source_end)));
+        }
+        if said.is_empty() {
+            bail!("Nobody says {topic:?} or anything like it in this recording.");
+        }
+        said.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Ok(said)
+    }
+
     fn describe<'a>(
         &self,
         matches: impl Iterator<Item = &'a [Token]>,

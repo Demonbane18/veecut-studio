@@ -1961,6 +1961,9 @@ mod tests {
         let size = list.to_string().len();
         assert!(size < 8_000, "{size} bytes");
         assert!(list.get("structuredContent").is_none(), "{list}");
+        // The short form of a caption's words, or an agent works out a time for each of them.
+        let text = list["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(r#"{"words":""#), "{text}");
         let one = reply(json!({"op": "trim"}));
         let text = one["content"][0]["text"].as_str().unwrap();
         let op: Value = serde_json::from_str(text).unwrap();

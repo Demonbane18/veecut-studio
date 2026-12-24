@@ -814,6 +814,7 @@ pub struct Scene<'a> { ws, project, file, at, selection }   // the edit and wher
 pub fn measure(scene: &Scene, stop: &Stop) -> Result<()>;   // decodes; loudness kept in the project's .cache/
 pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion>;      // pure; saved words and loudness only
 pub fn understand(text: &str, scene: &Scene) -> Vec<Match>;          // empty = not fully understood
+pub fn understand_with(text: &str, given: &Inputs, scene: &Scene) -> Result<Vec<Match>>; // and inputs beside it
 pub fn nearest(text: &str, scene: &Scene, limit: usize) -> Vec<&'static Action>;
 pub fn run(id: &str, inputs: &Inputs, scene: &Scene, progress, stop: &Stop) -> Result<Done>;
 pub fn run_all(steps: &[Match], scene: &Scene, progress, stop: &Stop) -> Result<Done>;
@@ -827,9 +828,17 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
 - `run` works on a copy, only through `ops`, and never writes `project.json`: the caller saves
   `Done::project` as one undo step with `save_project_if`. An edit that is already so returns the
   error `NothingToDo`. `check_video` returns the project unchanged.
-- `start_over` can bring new transcripts. They travel in `Done::transcripts`, where later steps of the
-  same request read them, and `Done::keep_words` writes them once the project is saved. A dry run, a
-  failed save or Stop leaves a person's corrected words alone.
+- `start_over` goes back to the first saved version with the recipe's notes. When the versions before
+  it are gone, or the edit is a copy, the recipe runs again. Its transcripts travel in
+  `Done::transcripts`, where later steps of the same request read them, and `Done::keep_words` writes
+  them once the project is saved. A recording that is heard differently this time gets a new asset id,
+  so the words of the edit before stay beside the new ones and Undo finds them
+  (`recipes::heard`, not `transcript.json`, says which are whose). A dry run, a failed save or Stop
+  leaves a person's corrected words alone. An edit that no recipe made has no first draft.
+- `download_first` says how much a request has to download before it can listen. Studio asks, and
+  `veecut do --dry-run` stops with the size unless `--download` is there.
+- `add_music` lays a file, the first of `my-sounds/music/` or an `sfx::Bed`, the same way as the Audio
+  tab, and names the music that made room for it. `punch_ins` replaces only zooms VeeCut made itself.
 - Inputs are text (`BTreeMap<String, String>`) checked against the action's `InputKind` first.
 - Cuts are planned on the words as they are on the timeline (`said.rs`), so they hold after changes
   by hand. `timemap.rs` applies them: picture and voice are cut or retimed together; captions keep
@@ -842,6 +851,14 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   spoken text) and needs a use for all of them. One word without a use and the request goes to an
   agent, so it does too little rather than the wrong thing. `actions/tests/*.txt` hold the requests
   it is measured on.
+- `mood` then looks at the small words: a question ("do we need music?") and a remark ("the music is
+  ok now", "gusto ko yung music", "tinanggal ko na") run nothing. What is wrong with an edit ("the
+  music is too loud") does ask for its repair.
+- "This clip" (`Slot::This`) is the selected clip, or the one at the playhead: `clips=this`, its part
+  of the video or its start, whichever the action takes. An action that only knows the whole video is
+  refused (`Reader::on_this`).
+- `understand_with` gives each input to the one step that takes it. It wins over the words, and stands
+  in for what they leave out: "slow down" with `from` and `to` is a whole request.
 - `suggest` must stay under 10 ms on a ten-minute edit. Call `measure` first, off the UI thread.
 - An action that can be about one clip has an input `clips`, `all` or `this`. Left out, it means the
   selected clips, and the whole video when nothing is selected; `Edit::chosen` in `clips.rs` is the
@@ -856,8 +873,9 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
 - In `understand`, `asks.rs` holds the rules of these actions, one arm each. A sentence that
   is not understood is read again without its reason ("so I can post it", "para", "kasi"), then
   without the parts that only tell about the video ("my room is noisy"): `Reader::asked`.
-- `actions/tests/requests.txt` must be read exactly. `others.txt` and `newer.txt` were written by
-  language models that did not see the words; only the share that is right counts there.
+- `actions/tests/requests.txt` must be read exactly, and `picked.txt` with a clip selected.
+  `others.txt` and `newer.txt` were written by language models that did not see the words; only the
+  share that is right counts there.
 
 A new action is one entry in `list.rs`, one arm in `run`, its words in `words.rs` with a rule in
 `asks.rs`, and requests in `actions/tests/requests.txt`.
@@ -2826,8 +2844,8 @@ veecut transcript-search "PHRASE"     exact spoken-word matches with word timing
                                       or the nearest words when nobody says exactly that
 veecut cut-phrase "PHRASE" [--occurrence N]
                                       remove one selected match; refuses ambiguous cuts
-veecut do ["REQUEST"] [--at TIME] [--item ID]... [--dry-run] [--download]
-veecut do ACTION [INPUT=VALUE]...     simple edits without an agent, one undo step; without a request, the best next
+veecut do ["REQUEST"|ACTION] [INPUT=VALUE]... [--at TIME] [--item ID]... [--dry-run] [--download]
+                                      simple edits without an agent, one undo step; without a request, the best next
                                       steps for this edit; --list shows every action (see `actions`)
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds
 veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
@@ -2951,8 +2969,8 @@ MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the 
 and the quoted `credits` the person accepted; `wait_seconds` defaults to 120 and must be 1
 through 600. `add_to_project`
 imports the result and optional `at` places it on B-roll. All generation tools confine start
-media to the workspace. `do` takes `request` (plain words) or `action` with `inputs`, plus `at`,
-`dry_run` and `download` (the person agreed to a voice's download); a request it does not fully understand is an error that names the three closest actions
+media to the workspace. `do` takes `request` (plain words) or `action`, either with `inputs`, plus `at`,
+`dry_run` and `download` (the person agreed to the download it named); a request it does not fully understand is an error that names the three closest actions
 and changes nothing. `actions` returns the suggestions with real numbers, then the actions for this
 kind of video. `prompts/list` and `prompts/get` offer ten starting requests. No MCP tool installs, adds, updates or removes a skill: outside content
 stays a human action. `skills_new` with `from_project: true` accepts `only` as a

@@ -292,6 +292,9 @@ pub(crate) fn segments<T: Copy + PartialEq>(
         .corner_radius(theme::RADIUS)
         .inner_margin(2)
         .show(ui, |ui| {
+            // As tall as its words also under one another, where the layout would take all the
+            // height that is left.
+            ui.set_max_height(ui.text_style_height(&TextStyle::Button) + 6.0);
             // Left to right also at the right end of a row.
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;

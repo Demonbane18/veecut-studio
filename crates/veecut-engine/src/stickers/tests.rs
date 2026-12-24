@@ -31,8 +31,9 @@ fn edit(canvas: Canvas) -> (tempfile::TempDir, Project) {
 fn drawn(project: &Project, dir: &Path, t: f64) -> usize {
     let (w, h) = (project.canvas.width / 8, project.canvas.height / 8);
     let frame = render_frame(project, dir, t, w, h).unwrap();
-    let grey = |p: &&[u8]| p[..3].iter().any(|v| v.abs_diff(90) > 12);
-    frame.data().chunks_exact(4).filter(grey).count()
+    let (pixels, _) = frame.data().as_chunks::<4>();
+    let grey = |p: &&[u8; 4]| p[..3].iter().any(|v| v.abs_diff(90) > 12);
+    pixels.iter().filter(grey).count()
 }
 
 #[test]

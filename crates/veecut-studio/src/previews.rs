@@ -615,8 +615,9 @@ fn text(gallery: &mut Gallery, item: &Item) -> Result<Vec<RgbaImage>> {
             let frame = graphics::text_frame(&trial, &project.canvas);
             frame.is_none_or(|frame| frame.w <= 0.86 && frame.h <= 0.74)
         };
-        let sizes = (0..14).map(|step| widest.min(0.34) * 0.88_f32.powi(step));
-        text.style.size = sizes.clone().find(|size| fits(*size)).or(sizes.last());
+        let size = |step| widest.min(0.34) * 0.88_f32.powi(step);
+        let fitting = (0..13).map(size).find(|size| fits(*size));
+        text.style.size = Some(fitting.unwrap_or(size(13)));
     }
     let track = project
         .track_of_kind(TrackKind::Text)

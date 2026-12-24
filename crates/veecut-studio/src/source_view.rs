@@ -489,7 +489,7 @@ impl SourceView {
         let word = Shape::ALL.iter().find(|(known, _)| known == shape);
         let word = word.map_or("Free", |(_, word)| word);
         let button = left.add(egui::Button::new((word, Icon::CARET_DOWN.size(12.0))));
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Crop shape"));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Crop ratio"));
         let size = self
             .picture
             .as_ref()

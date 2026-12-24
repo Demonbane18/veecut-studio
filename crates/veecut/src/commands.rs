@@ -104,6 +104,8 @@ pub struct EditArgs {
     /// Cutaway footage and images.
     #[arg(long, num_args = 1..)]
     pub broll: Vec<PathBuf>,
+    /// A song, or music VeeCut makes: calm, gentle, upbeat, arcade or "night forest". A vlog and a
+    /// promo without a song get some of it.
     #[arg(long)]
     pub music: Option<PathBuf>,
     /// Narration or a separate microphone recording. With --script, the name of the voice that
@@ -1140,7 +1142,16 @@ impl Ctx {
         req.broll = (args.broll.iter())
             .map(|file| self.input(file))
             .collect::<Result<_>>()?;
-        req.music = args.music.as_deref().map(|f| self.input(f)).transpose()?;
+        if let Some(music) = &args.music {
+            match (self.input(music), music.to_string_lossy().parse()) {
+                (Ok(file), _) => req.music = Some(file),
+                (Err(_), Ok(bed)) => req.bed = Some(bed),
+                (Err(no_file), Err(no_name)) => {
+                    let named = music.extension().is_none();
+                    return Err(if named { no_name } else { no_file });
+                }
+            }
+        }
         match &args.script {
             Some(script) => {
                 let voice = args.voice.as_ref();
@@ -4164,6 +4175,72 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_vlog_without_a_song_is_cut_to_music_that_veecut_makes() {
+        if media::ffprobe().is_err() {
+            return;
+        }
+        let (_temp, ctx, _dir) = speech_project();
+        std::fs::create_dir_all(ctx.ws.inbox()).unwrap();
+        for n in 0..12 {
+            image::RgbImage::from_pixel(64, 36, image::Rgb([20 * n, 90, 200]))
+                .save(ctx.ws.inbox().join(format!("{n:02}.png")))
+                .unwrap();
+        }
+        let edit = |kind: &str, music: Option<&str>, copy: Option<&str>| {
+            let made = ctx.edit(
+                EditArgs {
+                    files: (0..12).map(|n| format!("{n:02}.png").into()).collect(),
+                    kind: Some(kind.into()),
+                    music: music.map(Into::into),
+                    copy: copy.map(Into::into),
+                    no_render: true,
+                    ..Default::default()
+                },
+                &mut |_| {},
+            );
+            let made = made.unwrap_or_else(|error| panic!("{kind} {music:?}: {error:#}"));
+            let slug = made.json["project_slugs"][0].as_str().unwrap().to_owned();
+            let dir = ctx.ws.projects().join(slug);
+            (Project::load(&dir.join(PROJECT_FILE)).unwrap(), dir)
+        };
+        for (music, file) in [(None, "music-beat-"), (Some("calm"), "music-pads-")] {
+            let (project, dir) = edit("vlog", music, None);
+            let song = recipes::music(&project).unwrap();
+            assert!(
+                song.path.to_string_lossy().contains(file),
+                "{:?}",
+                song.path
+            );
+            // Every picture is seen, and the music fades out with the last one.
+            assert_eq!(project.main().items.len(), 12);
+            let playing = project.tracks.iter().flat_map(|track| &track.items);
+            let mut playing =
+                playing.filter(|item| item.clip().is_some_and(|c| c.asset == song.id));
+            let bed = playing.next().unwrap();
+            assert!((bed.end() - project.main().items[11].end()).abs() < 0.05);
+            assert!(bed.clip().unwrap().fade_out > 0.0);
+            let beats = derive::beats(&ctx.ws, &project.asset_path(&dir, song)).unwrap();
+            for cut in project
+                .main()
+                .items
+                .iter()
+                .skip(1)
+                .filter(|item| item.clip().is_some_and(|clip| clip.transition.is_none()))
+            {
+                let off = beats.beats.iter().map(|beat| (beat - cut.start).abs());
+                assert!(off.fold(1.0, f64::min) < 0.05, "a cut at {}", cut.start);
+            }
+        }
+        let (promo, _) = edit("promo", None, Some("Sun\\nSea\\nJoin us"));
+        assert!(recipes::music(&promo).is_some());
+        assert!(
+            (15.0..40.0).contains(&promo.duration()),
+            "{}",
+            promo.duration()
+        );
+    }
+
+    #[test]
     fn an_edit_that_misses_something_gives_the_command_that_works() {
         if media::ffprobe().is_err() {
             return;
@@ -4178,26 +4255,31 @@ pub(crate) mod tests {
             let error = ctx.edit(args, &mut |_| {}).err().unwrap();
             format!("{error:#}")
         };
-        let vlog = || EditArgs {
-            files: vec!["our trip".into()],
-            kind: Some("promo".into()),
+        let film = |files: &[&str]| EditArgs {
+            files: files.iter().map(PathBuf::from).collect(),
+            kind: Some("music-video".into()),
+            copy: Some("Sun\\nSea".into()),
             no_render: true,
             ..Default::default()
         };
-        let error = ask(vlog());
         // Both things at once, with made-up names while there is nothing to use.
+        std::fs::rename(&trip, ctx.ws.root.join("our trip")).unwrap();
+        for waiting in ctx.ws.waiting().unwrap() {
+            std::fs::remove_file(waiting).unwrap();
+        }
+        let error = ask(film(&[]));
         assert!(
-            error.contains("music") && error.contains("the lines it shows"),
+            error.contains("music, which it is cut to") && error.contains("videos or pictures"),
             "{error}"
         );
-        let [trip, lines, own] =
-            ["our trip", r"Line one\nLine two", r"Sun\nSea"].map(recipes::quoted);
+        let own = recipes::quoted(r"Sun\nSea");
         assert!(
             error.ends_with(&format!(
-                "For example: veecut edit {trip} --kind promo --no-render --music song.mp3 --copy {lines}"
+                "For example: veecut edit clip1.mp4 clip2.mp4 --kind music-video --copy {own} --no-render --music song.mp3"
             )),
             "{error}"
         );
+        let trip = recipes::quoted("our trip");
         // A song in the inbox makes it a command that runs as it is.
         let song = ctx.ws.inbox().join("song.wav");
         let made = std::process::Command::new(media::ffmpeg().unwrap())
@@ -4206,13 +4288,10 @@ pub(crate) mod tests {
             .status()
             .unwrap();
         assert!(made.success());
-        let error = ask(EditArgs {
-            copy: Some("Sun\\nSea".into()),
-            ..vlog()
-        });
+        let error = ask(film(&["our trip"]));
         assert!(
             error.ends_with(&format!(
-                "This works: veecut edit {trip} --kind promo --copy {own} --no-render --music inbox/song.wav"
+                "This works: veecut edit {trip} --kind music-video --copy {own} --no-render --music inbox/song.wav"
             )),
             "{error}"
         );
@@ -4678,7 +4757,7 @@ pub(crate) mod tests {
             &agent::efforts(AgentKind::Claude, None),
             None,
         );
-        assert!(claude.starts_with("Claude Code (claude)\n  models:\n"));
+        assert!(claude.starts_with("Claude (claude)\n  models:\n"));
         assert!(claude.contains(agent::ULTRACODE), "{claude}");
         let gemini = describe_models(
             AgentKind::Gemini,
@@ -4790,7 +4869,7 @@ pub(crate) mod tests {
         let after = agent::Unavailable {
             agent: AgentKind::Claude,
             kind: agent::FailureKind::Limit,
-            message: "Claude Code has hit a usage or rate limit.".into(),
+            message: "Claude has hit a usage or rate limit.".into(),
         };
         let document = agent_json(
             AgentKind::Codex,
@@ -4808,7 +4887,7 @@ pub(crate) mod tests {
                     "from": "claude",
                     "to": "codex",
                     "kind": "limit",
-                    "message": "Claude Code has hit a usage or rate limit.",
+                    "message": "Claude has hit a usage or rate limit.",
                 }],
                 "usage": { "seconds": 3.0 },
             })

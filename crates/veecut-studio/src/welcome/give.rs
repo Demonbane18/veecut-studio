@@ -180,14 +180,15 @@ impl Studio {
         let kind = self.start.kind_now();
         let script = self.start.means(kind) == Means::Script;
         let finds = kind.is_some_and(|kind| self.start.finds(kind));
-        if self.start.files.list.is_empty() && needs.is_empty() && !script {
+        let song = self.start.song(kind).map(Song::name);
+        if self.start.files.list.is_empty() && needs.is_empty() && !script && song.is_none() {
             return;
         }
         let mut act = None;
         let mut pressed = None;
         let mut find = None;
         let mut sample = false;
-        let mut voice = None;
+        let (mut voice, mut music) = (None, None);
         egui::ScrollArea::horizontal()
             .id_salt("start_files")
             .show(ui, |ui| {
@@ -240,7 +241,28 @@ impl Studio {
                         });
                     }
                     if script {
-                        voice = Some(voice_tile(ui, self.start.voice()));
+                        let name = self.start.voice().map(|voice| voice.name.as_str());
+                        let tip = "Who reads your script";
+                        voice = Some(sound_tile(
+                            ui,
+                            "Voice",
+                            name,
+                            Icon::PLAY,
+                            theme::TRACK_VOICE,
+                            tip,
+                        ));
+                    }
+                    if let Some(name) = &song {
+                        let tip = "The music it is cut to";
+                        let name = Some(name.as_str());
+                        music = Some(sound_tile(
+                            ui,
+                            "Music",
+                            name,
+                            Icon::MUSIC_NOTES,
+                            theme::TRACK_SOUND,
+                            tip,
+                        ));
                     }
                 });
             });
@@ -249,6 +271,13 @@ impl Studio {
             let mut open = self.start.voices_open;
             kit::popover(&tile, &mut open, 280.0, |ui| self.voices_ui(ui));
             self.start.voices_open = open;
+        }
+        if let Some(tile) = music {
+            self.start.songs_open ^= tile.clicked();
+            let mut open = self.start.songs_open;
+            kit::popover(&tile, &mut open, 280.0, |ui| self.songs_ui(ui, kind));
+            // A press in it may have closed it.
+            self.start.songs_open &= open;
         }
         if let Some(find) = find {
             self.start.options.find = find;
@@ -566,6 +595,61 @@ impl Studio {
         self.start.options.voice = Some(voice.id);
     }
 
+    /// The music a vlog or a promo can be cut to. A press chooses one and plays it.
+    fn songs_ui(&mut self, ui: &mut egui::Ui, kind: Option<VideoKind>) {
+        ui.heading("Music");
+        ui.add_space(4.0);
+        let now = self.start.song(kind);
+        let audio = &mut self.browse.audio;
+        let mut pressed = None;
+        if let Some(file) = &self.start.own_song {
+            let name = Song::Own(file).name();
+            let row = kit::SoundRow::new(&name)
+                .under("yours")
+                .heard(heard(&audio.player, &name, 0.0))
+                .selected(now == Some(Song::Own(file)))
+                .without_plus()
+                .show(ui);
+            if row.card.clicked() {
+                pressed = Some((None, name, file.clone()));
+            }
+        }
+        match audio.music.tastes(&self.workspace) {
+            None => {
+                theme::busy(ui);
+            }
+            Some(Err(error)) => {
+                ui.colored_label(theme::BAD, error);
+            }
+            Some(Ok(tastes)) => kit::scroll(ui, "start_songs", 320.0, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                for taste in tastes {
+                    let name = taste.of.label();
+                    let row = kit::SoundRow::new(name)
+                        .under(taste.of.about())
+                        .heard(heard(&audio.player, name, taste.seconds))
+                        .selected(now == Some(Song::Made(taste.of)))
+                        .without_plus()
+                        .show(ui);
+                    if row.card.clicked() {
+                        pressed = Some((Some(taste.of), name.to_owned(), taste.file.clone()));
+                    }
+                }
+            }),
+        }
+        ui.add_space(4.0);
+        if ui.button((Icon::MUSIC_NOTES_PLUS, "My song")).clicked() {
+            self.start.songs_open = false;
+            self.browse.audio.player.stop();
+            self.pick_files(Some(Need::Song));
+        }
+        if let Some((bed, name, file)) = pressed {
+            self.start.options.music = bed;
+            self.start.read.mood = None;
+            self.hear(&name, Heard::File(file), ui.ctx());
+        }
+    }
+
     /// Pictures from Higgsfield, with what they cost before anybody says yes.
     fn paid_pictures_ui(&mut self, ui: &mut egui::Ui, kind: VideoKind) {
         if !self.services.higgsfield_connected() {
@@ -826,11 +910,18 @@ pub(super) fn about_voice(voice: &Voice) -> Option<String> {
     })
 }
 
-/// The voice of the script beside its pictures, with a sign that it can be heard.
-fn voice_tile(ui: &mut egui::Ui, voice: Option<&Voice>) -> egui::Response {
-    let name = voice.map_or("Voice", |voice| voice.name.as_str());
+/// A voice or a song beside the files, with a sign that it can be heard. `name`: None while it is
+/// looked for.
+fn sound_tile(
+    ui: &mut egui::Ui,
+    what: &str,
+    name: Option<&str>,
+    icon: Icon,
+    color: egui::Color32,
+    tip: &str,
+) -> egui::Response {
     let (all, tile) = ui.allocate_exact_size(TILE, egui::Sense::click());
-    let words = format!("Voice: {name}");
+    let words = format!("{what}: {}", name.unwrap_or(what));
     tile.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &words));
     let rect = all.with_max_y(all.max.y - 20.0);
     let fill = if tile.hovered() || tile.has_focus() {
@@ -839,20 +930,19 @@ fn voice_tile(ui: &mut egui::Ui, voice: Option<&Voice>) -> egui::Response {
         theme::BG_HOVER
     };
     ui.painter().rect_filled(rect, 8, fill);
-    if voice.is_some() {
-        ui.painter()
-            .circle_filled(rect.center(), 17.0, theme::TRACK_VOICE);
-        let icon = Icon::PLAY.filled(true).size(16.0);
+    if name.is_some() {
+        ui.painter().circle_filled(rect.center(), 17.0, color);
+        let icon = icon.filled(true).size(16.0);
         icon.paint(ui.painter(), rect.center(), egui::Color32::WHITE);
     } else {
         ui.place(rect, |ui: &mut egui::Ui| theme::busy(ui));
     }
-    let name = egui::RichText::new(name).small();
+    let name = egui::RichText::new(name.unwrap_or(what)).small();
     let below = all.with_min_y(rect.bottom() + 4.0);
     kit::line(ui, below, name, theme::TEXT, egui::Align::Center);
     kit::ring(ui, &tile, rect, 8);
     tile.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Who reads your script")
+        .on_hover_text(tip)
 }
 
 /// A picture in the list of recent recordings.
@@ -981,7 +1071,7 @@ fn file_tile(
                 (Icon::MUSIC_NOTES, "Use as song", Part::Song),
                 (Icon::MICROPHONE, "Use as voice", Part::Voice),
             ][..],
-            InboxKind::Video if talk => &[(Icon::IMAGES, "Use as cutaway", Part::Cutaway)][..],
+            InboxKind::Video if talk => &[(Icon::IMAGES, "Show over me", Part::Cutaway)][..],
             _ => &[],
         };
         if !choices.is_empty() {

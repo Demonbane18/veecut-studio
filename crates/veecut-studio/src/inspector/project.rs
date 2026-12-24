@@ -1,4 +1,4 @@
-//! The project: its shape, what is behind the picture and its sound. Its colours are in the Looks
+//! The project: what is behind the picture and its sound. Its ratio is under the picture. Its colours are in the Looks
 //! tab, whose rows are here too.
 use super::*;
 use crate::app::welcome::kinds;
@@ -7,13 +7,6 @@ use pictures::Footage;
 pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, ops: &mut Vec<Op>) {
     let project = scene.project;
     head(ui, project.kind);
-    let mut canvas = project.canvas.clone();
-    let chosen = crate::shapes::row(ui, Some(&canvas.aspect_name()), false);
-    if let Some(preset) = chosen.flatten().and_then(Canvas::from_aspect) {
-        canvas.width = preset.width;
-        canvas.height = preset.height;
-        ops.push(set("/canvas", json!(canvas)));
-    }
     if project.duration() <= 0.0 {
         // Everything else is about a video that is not there yet.
         return;
@@ -108,8 +101,12 @@ pub(crate) fn adjust(ui: &mut Ui, project: &Project) -> Vec<Op> {
             reset = ui.add(kit::icon_button(icon, "Reset")).clicked();
         };
         let changed = kit::section(ui, "Color", true, again, |ui| {
-            let looks = LOOKS.iter().copied();
-            let mut ch = pick(ui, "Preset", &mut look.preset, looks, look_label);
+            let mut ch = false;
+            // Filters do this better. One that a style or an earlier version chose can still go.
+            if look.preset != LookPreset::Natural {
+                let looks = LOOKS.iter().copied();
+                ch |= pick(ui, "Look", &mut look.preset, looks, look_label);
+            }
             for (name, value) in [
                 ("Brightness", &mut look.brightness),
                 ("Contrast", &mut look.contrast),

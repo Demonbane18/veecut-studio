@@ -416,7 +416,7 @@ impl Studio {
                     if ui.add(kit::filled("Connect an agent")).clicked() {
                         act = Some(Act::Connect);
                     }
-                    if second(ui, "What works here") {
+                    if second(ui, "What VeeCut can do") {
                         act = Some(Act::WhatWorks);
                     }
                 } else {

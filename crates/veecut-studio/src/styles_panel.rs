@@ -14,7 +14,9 @@ use veecut_engine::{
     workspace::Workspace,
 };
 
-use super::{LookPack, Project, Services, SkillJob, VideoKind, egui, look, save_look, skills};
+use super::{
+    LookPack, Project, Services, SkillJob, VideoKind, egui, look, save_look, skills, skills_window,
+};
 use crate::{
     app::{InboxKind, filename, inbox_files, pixmap_image},
     icons::Icon,
@@ -220,8 +222,9 @@ impl StyleCard {
         ui.menu_button("Info", |ui| {
             ui.set_max_width(300.0);
             ui.strong(&self.title);
-            if !skill.description.is_empty() {
-                ui.label(&skill.description);
+            let about = skills_window::about(skill);
+            if !about.is_empty() {
+                ui.label(about);
             }
             ui.separator();
             if let Some(part) = only {
@@ -975,9 +978,9 @@ impl Services {
         let mut refresh = false;
         let mut picked = None;
         let label = if attention {
-            egui::RichText::new("Parts (!)").color(WARN)
+            egui::RichText::new("What it changes (!)").color(WARN)
         } else {
-            egui::RichText::new("Parts")
+            egui::RichText::new("What it changes")
         };
         ui.menu_button(label, |ui| {
             ui.set_width(280.0);
@@ -1138,7 +1141,7 @@ impl Services {
                     ui.add_enabled_ui(!self.skills_busy, |ui| {
                         save_as |= kit::menu_row(ui, Icon::PLUS, save_look::TITLE, "").clicked();
                     });
-                    manage = kit::menu_row(ui, Icon::PUZZLE_PIECE, "Skills", "").clicked();
+                    manage = kit::menu_row(ui, Icon::PALETTE, "All styles", "").clicked();
                 });
                 if save_as {
                     self.open_save_look(ws, &shot);

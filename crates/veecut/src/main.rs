@@ -159,8 +159,8 @@ enum Command {
         #[arg(long)]
         regenerate: bool,
     },
-    /// Put calm music under the edit that VeeCut plays itself: pads, plucks or beat. No rights to
-    /// clear, and it ends with the edit.
+    /// Put music under the edit that VeeCut makes itself: pads, plucks, beat, arcade or forest. No
+    /// rights to clear, and it ends with the edit.
     Music(sfx_cmd::MusicArgs),
     /// Search free, licence-tracked footage and pictures; numbered results and a contact sheet.
     Find(footage_cmd::FindArgs),

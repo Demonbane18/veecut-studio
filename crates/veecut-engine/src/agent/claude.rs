@@ -11,7 +11,7 @@ use super::{PROMPT, Selection, ULTRACODE, VEECUT_MCP_JSON};
 
 pub(super) const SPEC: Spec = Spec {
     name: "claude",
-    label: "Claude Code",
+    label: "Claude",
     about: About {
         account: "Uses your Claude plan or Anthropic API key.",
         sends_to: "Anthropic",

@@ -452,8 +452,10 @@ pub(super) fn check(ws: &Workspace, req: &EditRequest) -> Result<()> {
     let mut needs = Vec::new();
     match req.kind {
         VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => {
-            let own = first_audio(&ws.root.join("my-sounds/music")).is_some();
-            if req.music.is_none() && !sound && !own {
+            // VeeCut makes the music of a vlog and a promo itself. A music video is about a song.
+            let own = || first_audio(&ws.root.join("my-sounds/music")).is_some();
+            let song = req.music.is_some() || req.bed.is_some() || sound;
+            if req.kind == VideoKind::MusicVideo && !song && !own() {
                 needs.push(need(ws, req, Wants::Song));
             }
             let made = req.kind == VideoKind::MusicVideo && req.picture_style.is_some();
@@ -953,14 +955,19 @@ mod tests {
             error.downcast::<Missing>().unwrap()
         };
         let bare = missing(&EditRequest::new(VideoKind::Promo));
-        assert_eq!(bare.needs.len(), 2);
-        assert_eq!(bare.needs[0].give, ["--music", "inbox/song.wav"]);
-        assert!(bare.needs[0].found && !bare.needs[1].found);
-        let vlog = missing(&EditRequest::new(VideoKind::Vlog));
+        assert_eq!(bare.needs.len(), 1);
+        assert!(!bare.needs[0].found);
+        let clip = missing(&EditRequest::new(VideoKind::MusicVideo));
+        assert_eq!(clip.needs[0].give, ["--music", "inbox/song.wav"]);
         assert_eq!(
-            vlog.needs[1].give,
+            clip.needs[1].give,
             ["inbox/beach_trip/a.png", "inbox/beach_trip/b.png"]
         );
+        assert!(clip.needs[0].found && clip.needs[1].found);
+        // VeeCut makes the music of a vlog when nobody gave a song.
+        let vlog = missing(&EditRequest::new(VideoKind::Vlog));
+        assert_eq!(vlog.needs.len(), 1);
+        assert_eq!(vlog.needs[0].give, clip.needs[1].give);
         let film = missing(&EditRequest::new(VideoKind::Documentary));
         assert_eq!(film.needs.len(), 2, "{film}");
         assert!(film.needs[0].what.starts_with("a recording"));

@@ -140,7 +140,7 @@ impl GeneratePanel {
             let named = |ratio| (Some(ratio), crate::shapes::name(ratio));
             shapes.extend(ratios.into_iter().map(named));
             let mut ratio = self.ratio.as_deref();
-            if kit::choice_row(ui, "Shape", &mut ratio, &shapes).changed() {
+            if kit::choice_row(ui, "Ratio", &mut ratio, &shapes).changed() {
                 self.ratio = ratio.map(str::to_owned);
                 changed = true;
             }

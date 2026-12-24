@@ -57,11 +57,17 @@ impl Finder {
     pub fn field(&mut self, ui: &mut egui::Ui, id: &'static str, hint: &str) {
         let field = kit::search(ui, egui::Id::unique(id), &mut self.query, hint);
         if self.query.trim().is_empty() {
-            self.search = None;
-            self.searched.clear();
+            self.clear();
         } else if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
             self.start();
         }
+    }
+
+    /// Back to the lists.
+    pub fn clear(&mut self) {
+        self.query.clear();
+        self.search = None;
+        self.searched.clear();
     }
 
     pub fn start(&mut self) {

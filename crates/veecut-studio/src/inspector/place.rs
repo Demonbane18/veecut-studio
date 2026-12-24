@@ -171,11 +171,31 @@ impl<'a> Scene<'a> {
     pub fn scale(&self, kind: TrackKind, item: &Item) -> f32 {
         let pose = pose_at(item, self.local(item));
         let base = match &item.body {
-            ItemBody::Text(text) => Graphics::text_size(text, &self.project.canvas),
+            ItemBody::Text(text) => self.letters(kind, item, text),
             _ if kind == TrackKind::Main => 1.0,
             _ => self.base(kind, item).map_or(1.0, |base| base.w.max(base.h)),
         };
         base * pose.scale
+    }
+
+    /// How high the letters of a title are. Words that VeeCut fits into the picture by itself are
+    /// smaller than they are allowed to be.
+    pub fn letters(&self, kind: TrackKind, item: &Item, text: &Text) -> f32 {
+        const SMALL: f32 = 0.03;
+        let size = Graphics::text_size(text, &self.project.canvas);
+        if !fits_itself(text) {
+            return size;
+        }
+        // Their one line gets as much wider as it gets higher.
+        let mut small = item.clone();
+        if let ItemBody::Text(text) = &mut small.body {
+            text.style.size = Some(SMALL);
+        }
+        let width = |item: &Item| self.base(kind, item).map(|base| base.w);
+        match (width(item), width(&small)) {
+            (Some(width), Some(small)) if small > 0.0 => (SMALL * width / small).min(size),
+            _ => size,
+        }
     }
 
     pub fn opacity(&self, item: &Item) -> f32 {
@@ -202,7 +222,7 @@ impl<'a> Scene<'a> {
                 } else if let (ItemBody::Text(text), false) = (&mut next.body, keyed)
                     && text.preset != TextPreset::Meter
                 {
-                    let size = Graphics::text_size(text, &self.project.canvas);
+                    let size = self.letters(kind, item, text);
                     text.style.size = Some((size * by).clamp(0.008, 0.6));
                 } else {
                     self.pose(&mut next, |key| {
@@ -327,7 +347,12 @@ fn set_frame(item: &mut Item, frame: Rect) {
     }
 }
 
-/// `rect` times `by`, about its middle.
+/// Words behind a person fill the width of the picture until somebody gives them a size.
+pub(super) fn fits_itself(text: &Text) -> bool {
+    text.preset == TextPreset::Mega && text.style.size.is_none()
+}
+
+/// `rect` times `w` and `h`, about its middle.
 fn scaled(rect: Rect, w: f32, h: f32) -> Rect {
     let (new_w, new_h) = (rect.w * w, rect.h * h);
     Rect {

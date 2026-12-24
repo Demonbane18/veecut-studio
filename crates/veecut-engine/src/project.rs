@@ -1937,6 +1937,10 @@ pub struct Clip {
     pub fade_out: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
+    /// What the clip before it would lend to its crossfade was cut out. That clip then stands
+    /// still on its last picture while the two blend, and is silent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_still: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ken_burns: Option<KenBurns>,
     /// Audio tracks: lower this clip while someone speaks (music beds).
@@ -2009,6 +2013,7 @@ impl Clip {
             fade_in: 0.0,
             fade_out: 0.0,
             transition: None,
+            over_still: false,
             ken_burns: None,
             duck: false,
             grade: None,
@@ -2036,6 +2041,7 @@ impl Clip {
     /// See [`Item::needs_v5`].
     fn needs_v5(&self) -> bool {
         self.turn != 0
+            || self.over_still
             || self.flip_x
             || self.mask.as_ref().is_some_and(|mask| mask.blur > 0.0)
             || self.flip_y

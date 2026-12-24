@@ -286,7 +286,11 @@ mod tests {
         for (text, mood, more) in [
             ("gawa ng vlog na may chill music", Some(Bed::Pads), false),
             ("make a promo with happy music", Some(Bed::Beat), false),
-            ("gawa ng vlog ng trip namin na may chill music", Some(Bed::Pads), true),
+            (
+                "gawa ng vlog ng trip namin na may chill music",
+                Some(Bed::Pads),
+                true,
+            ),
             ("make a vlog of our calm trip", None, true),
             ("make a reel with chill music", None, true),
         ] {

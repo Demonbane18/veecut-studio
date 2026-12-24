@@ -64,12 +64,7 @@ pub(crate) fn about(kind: VideoKind) -> About {
             Icon::SCISSORS,
             [0x8A5A14, 0xD9962F],
         ),
-        VideoKind::Vlog => about(
-            "Vlog",
-            "your clips",
-            Icon::CAMERA,
-            [0x0D6A8A, 0x55B79E],
-        ),
+        VideoKind::Vlog => about("Vlog", "your clips", Icon::CAMERA, [0x0D6A8A, 0x55B79E]),
         VideoKind::Tutorial => about(
             "Tutorial",
             "a screen recording",

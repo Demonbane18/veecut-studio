@@ -50,13 +50,7 @@ pub enum Bed {
 }
 
 impl Bed {
-    pub const ALL: [Bed; 5] = [
-        Bed::Pads,
-        Bed::Plucks,
-        Bed::Beat,
-        Bed::Arcade,
-        Bed::Forest,
-    ];
+    pub const ALL: [Bed; 5] = [Bed::Pads, Bed::Plucks, Bed::Beat, Bed::Arcade, Bed::Forest];
 
     pub fn slug(self) -> &'static str {
         match self {
@@ -144,7 +138,10 @@ pub fn made(file: &Path) -> Option<Bed> {
 /// None for any other file.
 pub(crate) fn beats(file: &Path) -> Option<Beats> {
     let bed = made(file)?;
-    let samples = file.file_stem()?.to_str()?.rsplit_once(&format!("-{VERSION}-"));
+    let samples = file
+        .file_stem()?
+        .to_str()?
+        .rsplit_once(&format!("-{VERSION}-"));
     let samples: usize = samples?.1.parse().ok()?;
     if bed == Bed::Forest {
         return Some(Beats::default());
@@ -346,7 +343,9 @@ fn play(bed: Bed, total: usize, out: &mut dyn FnMut(f32, f32) -> Result<()>) -> 
 /// Plays a loop of the sound kit again and again. It has no last chord, so it fades at the end.
 fn repeat(bed: Bed, total: usize, out: &mut dyn FnMut(f32, f32) -> Result<()>) -> Result<()> {
     let (sound, gain) = bed.kit().expect("a bed without a score is a loop");
-    let kit = super::SYNTHESIZED.iter().find(|(made, _)| made.sound == sound);
+    let kit = super::SYNTHESIZED
+        .iter()
+        .find(|(made, _)| made.sound == sound);
     let samples = &kit.expect("the kit has every sound").0.samples;
     let fade = (total / 4).min(2 * RATE as usize) as f32;
     for i in 0..total {
@@ -869,11 +868,20 @@ mod tests {
             let at = (at * f64::from(RATE)) as usize;
             let power = |part: &[[f32; 2]]| part.iter().flatten().map(|s| s * s).sum::<f32>();
             let (before, after) = (power(&sound[at - 1_200..at]), power(&sound[at..at + 4_800]));
-            assert!(after > before * 6.0, "nothing begins at {at}: {before} {after}");
+            assert!(
+                after > before * 6.0,
+                "nothing begins at {at}: {before} {after}"
+            );
         }
         assert!((known.beats[4] - known.downbeats[1]).abs() < 1e-9);
-        assert!(beats(Path::new("beat.wav")).is_none(), "somebody's own file");
-        assert_eq!(beats(Path::new("music-forest-1-480000.wav")).unwrap().tempo, 0.0);
+        assert!(
+            beats(Path::new("beat.wav")).is_none(),
+            "somebody's own file"
+        );
+        assert_eq!(
+            beats(Path::new("music-forest-1-480000.wav")).unwrap().tempo,
+            0.0
+        );
     }
 
     #[test]

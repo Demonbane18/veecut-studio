@@ -331,7 +331,11 @@ enum Song<'a> {
 impl Song<'_> {
     fn name(self) -> String {
         match self {
-            Self::Own(file) => file.file_stem().unwrap_or_default().to_string_lossy().into(),
+            Self::Own(file) => file
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into(),
             Self::Made(bed) => bed.label().into(),
         }
     }
@@ -511,11 +515,13 @@ impl Start {
         if self.has(InboxKind::Audio) > 0 {
             return None;
         }
-        Some(match (self.options.music.or(self.read.mood), &self.own_song) {
-            (Some(bed), _) => Song::Made(bed),
-            (None, Some(file)) => Song::Own(file),
-            (None, None) => Song::Made(Bed::suits(kind)),
-        })
+        Some(
+            match (self.options.music.or(self.read.mood), &self.own_song) {
+                (Some(bed), _) => Song::Made(bed),
+                (None, Some(file)) => Song::Own(file),
+                (None, None) => Song::Made(Bed::suits(kind)),
+            },
+        )
     }
 
     /// The kind this is going to be. `None` while nothing says it.
@@ -1046,7 +1052,11 @@ mod tests {
         screen.studio.start.give(vec![trip.clone()]);
         screen.settle();
         assert!(!screen.sees("Add clips") && !screen.sees("Music: Arcade"));
-        assert_eq!(request(&screen).bed, None, "the song that was given is the song");
+        assert_eq!(
+            request(&screen).bed,
+            None,
+            "the song that was given is the song"
+        );
         assert!(screen.stage.part(MAKE).enabled);
         assert!(screen.sees("Edit by hand") && !screen.sees("Try the sample"));
         assert_eq!(screen.studio.start.files.name.as_deref(), Some("trip"));

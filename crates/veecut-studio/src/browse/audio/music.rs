@@ -50,7 +50,9 @@ impl Music {
     /// The music by VeeCut, made the first time somebody asks. None until it is there.
     pub fn tastes(&mut self, ws: &Workspace) -> Option<&Result<Vec<Taste>, String>> {
         let ws = ws.clone();
-        let tastes = self.tastes.get_or_insert_with(|| Job::spawn(move |_| tastes(&ws)));
+        let tastes = self
+            .tastes
+            .get_or_insert_with(|| Job::spawn(move |_| tastes(&ws)));
         tastes.result.as_ref()
     }
 
@@ -314,7 +316,12 @@ impl Studio {
 
     fn loops_ui(&mut self, ui: &mut egui::Ui) {
         title(ui, "Free with VeeCut");
-        let making = self.browse.audio.making.as_ref().map(|making| making.id.clone());
+        let making = self
+            .browse
+            .audio
+            .making
+            .as_ref()
+            .map(|making| making.id.clone());
         let audio = &mut self.browse.audio;
         let tastes = match audio.music.tastes(&self.workspace) {
             None => {

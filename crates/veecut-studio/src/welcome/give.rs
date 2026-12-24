@@ -601,7 +601,9 @@ impl Studio {
             }
         }
         match audio.music.tastes(&self.workspace) {
-            None => theme::busy(ui),
+            None => {
+                theme::busy(ui);
+            }
             Some(Err(error)) => {
                 ui.colored_label(theme::BAD, error);
             }

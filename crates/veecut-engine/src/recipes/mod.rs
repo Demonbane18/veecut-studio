@@ -1020,7 +1020,11 @@ pub(crate) fn music_bed(
 pub(crate) fn music_name(file: &Path) -> String {
     match sfx::made_bed(file) {
         Some(bed) => format!("{}, made by VeeCut", bed.label()),
-        None => file.file_name().unwrap_or_default().to_string_lossy().into(),
+        None => file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
     }
 }
 

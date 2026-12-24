@@ -4686,7 +4686,7 @@ pub(crate) mod tests {
             &agent::efforts(AgentKind::Claude, None),
             None,
         );
-        assert!(claude.starts_with("Claude Code (claude)\n  models:\n"));
+        assert!(claude.starts_with("Claude (claude)\n  models:\n"));
         assert!(claude.contains(agent::ULTRACODE), "{claude}");
         let gemini = describe_models(
             AgentKind::Gemini,
@@ -4798,7 +4798,7 @@ pub(crate) mod tests {
         let after = agent::Unavailable {
             agent: AgentKind::Claude,
             kind: agent::FailureKind::Limit,
-            message: "Claude Code has hit a usage or rate limit.".into(),
+            message: "Claude has hit a usage or rate limit.".into(),
         };
         let document = agent_json(
             AgentKind::Codex,
@@ -4816,7 +4816,7 @@ pub(crate) mod tests {
                     "from": "claude",
                     "to": "codex",
                     "kind": "limit",
-                    "message": "Claude Code has hit a usage or rate limit.",
+                    "message": "Claude has hit a usage or rate limit.",
                 }],
                 "usage": { "seconds": 3.0 },
             })

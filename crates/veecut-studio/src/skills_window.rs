@@ -1,5 +1,6 @@
-//! The Skills window: add a skill from a link, a folder or a file, see and use the ones that are
-//! here, and find more. What it asks for runs as a [`SkillJob`]; its answer comes back to
+//! The Styles window: add a style or a skill from a link, a folder or a file, see and use the styles
+//! that are here, and find more. Skills that only an agent uses are in Connections, with their rows
+//! from here. What it asks for runs as a [`SkillJob`]; its answer comes back to
 //! [`Services::skill_job_done`].
 
 use std::{
@@ -41,8 +42,12 @@ pub(super) struct SkillsWindow {
     tab: Tab,
     /// A link or a path to add.
     source: String,
-    /// The skill at the right, by its folder.
+    /// The style at the right, by its folder.
     chosen: Option<String>,
+    /// The agent's skill whose facts show in Connections.
+    opened: Option<String>,
+    /// A skill for the agent that was just added.
+    added: Option<String>,
     /// Scroll to it.
     reveal: bool,
     /// The person is asked whether this one goes.
@@ -97,7 +102,11 @@ struct Found {
     rest: Vec<usize>,
 }
 
-enum Act {
+pub(super) enum Act {
+    /// To the list of what others made.
+    Find,
+    /// To this skill in Connections.
+    Show(String),
     Job(SkillJob),
     Choose(String),
     Apply(String, PathBuf),
@@ -143,6 +152,7 @@ impl SkillsWindow {
             SkillJob::New { name, .. } => (Place::Field, named("Saving", name)),
         };
         self.problem = None;
+        self.added = None;
         self.doing = Some(Doing { at, words });
     }
 
@@ -325,6 +335,7 @@ impl Services {
         window.focused = false;
         window.asked = false;
         window.tab = Tab::Yours;
+        window.added = None;
         window.height = 0.0;
         // Somebody may have added one outside VeeCut.
         self.refresh_due = true;
@@ -355,11 +366,19 @@ impl Services {
                     window.found = None;
                 }
                 if let Some(name) = made.into_iter().next() {
-                    window.chosen = Some(name);
-                    window.reveal = true;
+                    let mut mine = self.my_skills.iter();
+                    let looks = mine.any(|skill| skill.name == name && skill.has_look);
                     if place == Some(Place::Field) {
                         window.source.clear();
-                        window.tab = Tab::Yours;
+                    }
+                    if looks {
+                        window.chosen = Some(name);
+                        window.reveal = true;
+                        if place == Some(Place::Field) {
+                            window.tab = Tab::Yours;
+                        }
+                    } else {
+                        window.added = Some(name);
                     }
                 }
                 if !window.open && !words.is_empty() {
@@ -394,7 +413,7 @@ impl Services {
         }
         let shot = shot.as_ref();
         let mut act = None;
-        let dialog = kit::dialog(ctx, "Skills", 780.0, |ui| {
+        let dialog = kit::dialog(ctx, "Styles", 780.0, |ui| {
             self.add_row(ui, &mut act);
             ui.add_space(4.0);
             self.tabs_row(ui, &mut act);
@@ -409,6 +428,34 @@ impl Services {
             self.skills_window.open = false;
         }
         match act? {
+            Act::SaveLook => {
+                if let Some(shot) = shot {
+                    self.open_save_look(ws, shot);
+                }
+            }
+            Act::Apply(name, dir) => {
+                self.skills_window.open = false;
+                return Some((name, dir));
+            }
+            other => self.skill_act(ws, other),
+        }
+        None
+    }
+
+    /// Does what was pressed about a skill, in this window or in Connections.
+    fn skill_act(&mut self, ws: &Workspace, act: Act) {
+        match act {
+            Act::Find => {
+                self.connections.open = false;
+                self.open_skills();
+                self.skills_window.tab = Tab::Find;
+            }
+            Act::Show(name) => {
+                self.skills_window.open = false;
+                self.open_connections(None);
+                self.skills_window.opened = Some(name);
+                self.skills_window.reveal = true;
+            }
             Act::Job(job) => self.skill_job(ws, job),
             Act::Choose(name) => self.skills_window.chosen = Some(name),
             Act::AskRemove(name) => self.skills_window.removing = Some(name),
@@ -420,18 +467,74 @@ impl Services {
                     });
                 }
             }
-            Act::SaveLook => {
-                if let Some(shot) = shot {
-                    self.open_save_look(ws, shot);
-                }
-            }
             Act::EmptyLook => self.open_empty_look(),
-            Act::Apply(name, dir) => {
-                self.skills_window.open = false;
-                return Some((name, dir));
+            // Only for an open project, which the caller has.
+            Act::SaveLook | Act::Apply(..) => {}
+        }
+    }
+
+    /// The skills that only an agent uses, in Connections: what each is for, and with a press its
+    /// facts.
+    pub(super) fn agent_skills(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        let mut act = None;
+        ui.horizontal(|ui| {
+            ui.heading("Skills for your agent");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Find more").clicked() {
+                    act = Some(Act::Find);
+                }
+            });
+        });
+        if let Some(problem) = &self.skills_window.problem {
+            kit::finding(ui, Tone::Warn, &problem.words, |_| {});
+        }
+        let busy = self.skills_busy;
+        for skill in self.my_skills.iter().filter(|skill| !skill.has_look) {
+            let title = self.skill_title(skill);
+            let open = self.skills_window.opened.as_deref() == Some(skill.name.as_str());
+            let (row, ()) = kit::Entry::new(&title, &about(skill))
+                .icon(Icon::ROBOT)
+                .chosen(open)
+                .show(ui, |ui| {
+                    let more = format!("More for {title}");
+                    let more = ui.add(kit::icon_button(Icon::DOTS_THREE, &more));
+                    kit::menu(&more, |ui| menu(ui, skill, busy, &mut act));
+                    if warning(skill, None).is_some() {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                        let sign = Icon::WARNING.filled(true);
+                        sign.paint(ui.painter(), rect.center(), theme::WARN);
+                    }
+                });
+            if open {
+                ui.indent(&skill.name, |ui| {
+                    let check = self.skills_window.checks.get(&skill.name);
+                    ui.weak(about(skill));
+                    findings(ui, skill, None, check);
+                    facts(ui, skill, None, check);
+                });
+            }
+            if open && self.skills_window.reveal && !ui.is_sizing_pass() {
+                self.skills_window.reveal = false;
+                ui.scroll_to_rect(row.rect, Some(Align::Center));
+            }
+            if row.clicked() {
+                self.skills_window.opened = (!open).then(|| skill.name.clone());
             }
         }
-        None
+        act
+    }
+
+    /// Asks what has to be asked about a skill, over Connections, and does what was pressed there.
+    pub(super) fn agent_skill_act(
+        &mut self,
+        ctx: &egui::Context,
+        ws: &Workspace,
+        mut act: Option<Act>,
+    ) {
+        self.removal(ctx, &mut act);
+        if let Some(act) = act {
+            self.skill_act(ws, act);
+        }
     }
 
     /// The field for a link or a path, always at the top. While something runs it says what, and
@@ -494,6 +597,14 @@ impl Services {
         if let Some(path) = chosen {
             *act = Some(Act::Job(SkillJob::Add(path.display().to_string())));
         }
+        if let Some(name) = &window.added {
+            let words = format!("{} is there for your agent.", style_title(name));
+            kit::finding(ui, Tone::Good, &words, |ui| {
+                if ui.button("Show it").clicked() {
+                    *act = Some(Act::Show(name.clone()));
+                }
+            });
+        }
         if let Some(problem) = &window.problem {
             kit::finding(ui, Tone::Warn, &problem.words, |ui| {
                 if let Some(repo) = &problem.trust
@@ -551,24 +662,27 @@ impl Services {
         shot: Option<&StyleShot<'_>>,
         act: &mut Option<Act>,
     ) {
-        if self.my_skills.is_empty() {
+        let looks = (0..self.my_skills.len()).filter(|&index| self.my_skills[index].has_look);
+        let looks: Vec<usize> = looks.collect();
+        if looks.is_empty() {
             if self.skills_busy {
                 ui.vertical_centered(theme::busy);
             } else {
-                let words = "No skills yet";
-                if kit::empty(ui, Icon::PUZZLE_PIECE, words, Some("Find more")) {
+                let words = "No styles yet";
+                if kit::empty(ui, Icon::PALETTE, words, Some("Find more")) {
                     self.skills_window.tab = Tab::Find;
                 }
             }
             return;
         }
         let applied = shot.and_then(|shot| Some(shot.project.style.as_ref()?.name.as_str()));
-        let (looks, others): (Vec<usize>, Vec<usize>) =
-            (0..self.my_skills.len()).partition(|&index| self.my_skills[index].has_look);
-        let named = |name: &str| self.my_skills.iter().position(|skill| skill.name == name);
+        let named = |name: &str| {
+            let mut all = looks.iter().copied();
+            all.find(|&index| self.my_skills[index].name == name)
+        };
         let chosen = self.skills_window.chosen.as_deref().and_then(named);
         let chosen = chosen.or_else(|| applied.and_then(named));
-        let chosen = chosen.unwrap_or_else(|| *looks.first().unwrap_or(&0));
+        let chosen = chosen.unwrap_or(looks[0]);
 
         let height = self.list_height(ui);
         let side = if ui.available_width() < 700.0 {
@@ -586,11 +700,6 @@ impl Services {
                 let list = scroll("skills list", height).show(ui, |ui| {
                     ui.set_width(ui.available_width() - 10.0);
                     self.look_cards(ui, ws, shot, &looks, chosen, applied, act);
-                    if !others.is_empty() {
-                        ui.add_space(8.0);
-                        ui.heading("For agents");
-                        self.agent_rows(ui, &others, chosen, act);
-                    }
                 });
                 needed = needed.max(list.content_size.y);
             });
@@ -645,7 +754,7 @@ impl Services {
             let Some(&at) = looks.get(index) else {
                 let name = match shot {
                     Some(_) => save_look::TITLE,
-                    None => "New look",
+                    None => "New style",
                 };
                 ui.add_enabled_ui(!busy, |ui| {
                     let card = kit::Card::new(name).without_plus();
@@ -708,37 +817,7 @@ impl Services {
         });
     }
 
-    fn agent_rows(
-        &mut self,
-        ui: &mut egui::Ui,
-        rows: &[usize],
-        chosen: usize,
-        act: &mut Option<Act>,
-    ) {
-        let place = rows.iter().position(|&index| index == chosen);
-        let reveal = place.filter(|_| self.skills_window.reveal);
-        let gap = vec2(0.0, 6.0);
-        kit::cells(ui, rows.len(), 1, kit::ENTRY, gap, reveal, |ui, index| {
-            let skill = &self.my_skills[rows[index]];
-            let title = self.skill_title(skill);
-            let warns = warning(skill, None).is_some();
-            let (row, ()) = kit::Entry::new(&title, &about(skill))
-                .icon(Icon::ROBOT)
-                .chosen(rows[index] == chosen)
-                .show(ui, |ui| {
-                    if warns {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                        let sign = Icon::WARNING.filled(true);
-                        sign.paint(ui.painter(), rect.center(), theme::WARN);
-                    }
-                });
-            if row.clicked() {
-                *act = Some(Act::Choose(skill.name.clone()));
-            }
-        });
-    }
-
-    /// The chosen skill: how it looks, what it is for, and what can be done with it.
+    /// The chosen style: how it looks, what it is for, and what can be done with it.
     #[expect(clippy::too_many_arguments, reason = "each is one part of the side")]
     fn side(
         &mut self,
@@ -785,18 +864,7 @@ impl Services {
             ui.label(words);
         }
         let check = self.skills_window.checks.get(&skill.name);
-        // What a check found wrong says it better.
-        if let Some(words) = warning(skill, card).filter(|_| !matches!(check, Some(Err(_)))) {
-            kit::finding(ui, Tone::Warn, words, |_| {});
-        }
-        match check {
-            Some(Ok(words)) => {
-                let first = words.lines().next().unwrap_or_default();
-                kit::finding(ui, Tone::Good, first, |_| {});
-            }
-            Some(Err(error)) => kit::finding(ui, Tone::Bad, &plain(error), |_| {}),
-            None => {}
-        }
+        findings(ui, skill, card, check);
         if shot.is_some() && card.is_some_and(super::StyleCard::available) {
             ui.add_space(2.0);
             let again = applied == Some(skill.name.as_str());
@@ -807,35 +875,13 @@ impl Services {
                     *act = Some(Act::Apply(skill.name.clone(), skill.dir.clone()));
                 }
             });
-        } else if !skill.has_look {
-            ui.weak("Your agent uses it when it fits.");
         }
         kit::section(
             ui,
             "Details",
             false,
             |_| {},
-            |ui| {
-                let facts = Facts::of(skill);
-                fact(ui, "Licence", facts.licence.as_deref().unwrap_or("None"));
-                fact(ui, "From", &origin(&skill.origin));
-                match facts.scripts {
-                    Some(names) => fact(ui, "Scripts, never run by VeeCut", names),
-                    None => fact(ui, "Scripts", "None"),
-                }
-                if let Some(card) = card
-                    && !card.kinds.is_empty()
-                {
-                    let kinds: Vec<_> = card.kinds.iter().map(|kind| kind.label()).collect();
-                    fact(ui, "Good for", &kinds.join(", "));
-                }
-                fact(ui, "Folder", &skill.name);
-                if let Some(Ok(words)) = check {
-                    for line in words.lines().skip(1) {
-                        ui.small(line);
-                    }
-                }
-            },
+            |ui| facts(ui, skill, card, check),
         );
     }
 
@@ -887,16 +933,6 @@ impl Services {
             return;
         };
         self.search_row(ui, &catalog);
-        ui.add(
-            egui::Label::new(
-                RichText::new(
-                    "VeeCut never runs a skill's scripts. Your agent may, so add only what you trust.",
-                )
-                .small()
-                .color(theme::TEXT_MUTED),
-            )
-            .wrap(),
-        );
         if self.skills_window.offline {
             let words = "The list could not be updated. Check your internet.";
             kit::finding(ui, Tone::Warn, words, |_| {});
@@ -919,39 +955,41 @@ impl Services {
         let used = ui.cursor().top() - top;
         let list = scroll("skills to find", (height - used).max(100.0)).show(ui, |ui| {
             ui.set_width(ui.available_width() - 10.0);
-            if !good.is_empty() || !found.good.is_empty() {
-                ui.heading(match kind {
-                    Some(_) => "Good for this video",
-                    None => "Good to start with",
-                });
-                if !good.is_empty() {
-                    ui.scope(|ui| {
-                        // As large as the cards in Yours, however few they are.
-                        let wide = 160.0 * good.len().max(3) as f32;
-                        ui.set_max_width(ui.available_width().min(wide));
-                        if let Some(job) = self.offered_looks(ui, ws, 0.8, &good) {
-                            *act = Some(Act::Job(job));
-                        }
-                    });
-                    ui.add_space(4.0);
+            let title = match kind {
+                Some(_) => "Good for this video",
+                None => "Good to start with",
+            };
+            let rest = if narrowed { "Styles" } else { "More styles" };
+            for (title, styles) in [(title, &good), (rest, &more)] {
+                if styles.is_empty() {
+                    continue;
                 }
-                self.offers(ui, &[], &catalog, &found.good, act);
+                ui.heading(title);
+                ui.push_id(title, |ui| {
+                    // As large as the cards in Yours, however few they are.
+                    let wide = 160.0 * styles.len().max(3) as f32;
+                    ui.set_max_width(ui.available_width().min(wide));
+                    if let Some(job) = self.offered_looks(ui, ws, 0.8, styles) {
+                        *act = Some(Act::Job(job));
+                    }
+                });
                 ui.add_space(8.0);
             }
-            if more.is_empty() && found.rest.is_empty() {
-                if narrowed {
-                    let icon = Icon::MAGNIFYING_GLASS;
-                    if kit::empty(ui, icon, "Nothing by that name", Some("Show all")) {
-                        self.skills_window.query.clear();
-                        self.skills_window.category = None;
-                    }
+            let rows: Vec<usize> = found.good.iter().chain(&found.rest).copied().collect();
+            if !rows.is_empty() {
+                ui.heading("Skills for your agent");
+                let trust = "VeeCut never runs a skill's scripts. Your agent may, so add only what \
+                             you trust.";
+                let trust = RichText::new(trust).small().color(theme::TEXT_MUTED);
+                ui.add(egui::Label::new(trust).wrap());
+                self.offers(ui, &catalog, &rows, act);
+            } else if good.is_empty() && more.is_empty() && narrowed {
+                let icon = Icon::MAGNIFYING_GLASS;
+                if kit::empty(ui, icon, "Nothing by that name", Some("Show all")) {
+                    self.skills_window.query.clear();
+                    self.skills_window.category = None;
                 }
-                return;
             }
-            if !narrowed {
-                ui.heading("All");
-            }
-            self.offers(ui, &more, &catalog, &found.rest, act);
         });
         self.grow(ui, used + list.content_size.y);
         self.skills_window.found = Some(found);
@@ -1008,7 +1046,7 @@ impl Services {
                 });
             kinds.response.accessible_name("Kind of skill");
             let id = egui::Id::unique("skill_search");
-            kit::search(ui, id, &mut window.query, "Search skills");
+            kit::search(ui, id, &mut window.query, "Search");
         });
     }
 
@@ -1047,36 +1085,12 @@ impl Services {
         });
     }
 
-    /// Looks from VeeCut and skills of others, as cards in two columns.
-    fn offers(
-        &self,
-        ui: &mut egui::Ui,
-        looks: &[&'static skills::StyleEntry],
-        catalog: &Catalog,
-        rows: &[usize],
-        act: &mut Option<Act>,
-    ) {
+    /// Skills of others, as cards in two columns.
+    fn offers(&self, ui: &mut egui::Ui, catalog: &Catalog, rows: &[usize], act: &mut Option<Act>) {
         let columns = if ui.available_width() < 520.0 { 1 } else { 2 };
         let gap = Vec2::splat(8.0);
-        let count = looks.len() + rows.len();
-        kit::cells(ui, count, columns, kit::ENTRY, gap, None, |ui, at| {
-            if let Some(look) = looks.get(at) {
-                let kinds: Vec<_> = look.kinds.iter().map(|kind| kind.label()).collect();
-                let line = match kinds.join(", ") {
-                    kinds if kinds.is_empty() => "A look from VeeCut".to_owned(),
-                    kinds => format!("A look from VeeCut for {}", kinds.to_lowercase()),
-                };
-                let have = self.has_catalog_style(&look.name);
-                let source = format!("veecut:{}", look.name);
-                kit::Entry::new(&look.title, &line)
-                    .icon(Icon::PALETTE)
-                    .show(ui, |ui| {
-                        let job = || SkillJob::Add(source.clone());
-                        self.add_or_tick(ui, &look.title, have, &source, job, act);
-                    });
-            } else {
-                self.offer(ui, &catalog.entries[rows[at - looks.len()]], act);
-            }
+        kit::cells(ui, rows.len(), columns, kit::ENTRY, gap, None, |ui, at| {
+            self.offer(ui, &catalog.entries[rows[at]], act);
         });
     }
 
@@ -1153,15 +1167,42 @@ impl Services {
     }
 }
 
-/// What it is for, without the marks that only agents need.
-fn about(skill: &InstalledSkill) -> String {
-    skill.description.replace('`', "")
+/// What it is for. The words that come with VeeCut's own are for agents.
+pub(super) fn about(skill: &InstalledSkill) -> String {
+    let ours = (origin(&skill.origin) == "VeeCut").then_some(skill.name.as_str());
+    match ours {
+        Some("veecut") => "How to edit with VeeCut.",
+        Some("veecut-arcade") => {
+            "Pixel letters, a game bar at the top and game sounds. Good for short videos."
+        }
+        Some("veecut-editorial") => {
+            "Black and white pictures and words that appear one by one. Good for stories and long \
+             talks."
+        }
+        Some("veecut-graphite") => {
+            "White captions with one word in red handwriting. Good for talking to the camera."
+        }
+        Some("veecut-skylight") => {
+            "Small soft captions and slow camera moves. Good for podcast clips."
+        }
+        Some("eyeshine") => {
+            "Night woods, mist, two glowing eyes and yellow captions. Good for scary stories."
+        }
+        Some("gallery") => {
+            "Paper cards, a graph that climbs and a blue quote card. Good for talking videos."
+        }
+        Some("archive-cutout") => {
+            "Old photos and paper cards that land with your words. Good for short talks."
+        }
+        _ => return skill.description.replace('`', ""),
+    }
+    .into()
 }
 
 /// What a person has to know before using this skill, in one sentence.
 fn warning(skill: &InstalledSkill, card: Option<&super::StyleCard>) -> Option<&'static str> {
     if skill.has_look && card.is_none() {
-        return Some("VeeCut cannot read this look. Check says why.");
+        return Some("VeeCut cannot read this style. Check says why.");
     }
     if card.is_some_and(|card| !card.available()) {
         return Some("It needs a newer VeeCut.");
@@ -1195,6 +1236,52 @@ fn menu(ui: &mut egui::Ui, skill: &InstalledSkill, busy: bool, act: &mut Option<
             *act = Some(Act::AskRemove(name()));
         }
     });
+}
+
+/// What is wrong with a skill, or that a check found it in order.
+fn findings(
+    ui: &mut egui::Ui,
+    skill: &InstalledSkill,
+    card: Option<&super::StyleCard>,
+    check: Option<&Result<String, String>>,
+) {
+    // What a check found wrong says it better.
+    if let Some(words) = warning(skill, card).filter(|_| !matches!(check, Some(Err(_)))) {
+        kit::finding(ui, Tone::Warn, words, |_| {});
+    }
+    match check {
+        Some(Ok(words)) => {
+            let first = words.lines().next().unwrap_or_default();
+            kit::finding(ui, Tone::Good, first, |_| {});
+        }
+        Some(Err(error)) => kit::finding(ui, Tone::Bad, &plain(error), |_| {}),
+        None => {}
+    }
+}
+
+fn facts(
+    ui: &mut egui::Ui,
+    skill: &InstalledSkill,
+    card: Option<&super::StyleCard>,
+    check: Option<&Result<String, String>>,
+) {
+    let facts = Facts::of(skill);
+    fact(ui, "Licence", facts.licence.as_deref().unwrap_or("None"));
+    fact(ui, "From", &origin(&skill.origin));
+    match facts.scripts {
+        Some(names) => fact(ui, "Scripts, never run by VeeCut", names),
+        None => fact(ui, "Scripts", "None"),
+    }
+    if let Some(card) = card.filter(|card| !card.kinds.is_empty()) {
+        let kinds: Vec<_> = card.kinds.iter().map(|kind| kind.label()).collect();
+        fact(ui, "Good for", &kinds.join(", "));
+    }
+    fact(ui, "Folder", &skill.name);
+    if let Some(Ok(words)) = check {
+        for line in words.lines().skip(1) {
+            ui.small(line);
+        }
+    }
 }
 
 fn fact(ui: &mut egui::Ui, name: &str, value: &str) {
@@ -1453,8 +1540,6 @@ mod tests {
         skills.enter("Arcade");
         skills.enter("Details");
         assert!(skills.sees("Folder  veecut-arcade"));
-        skills.enter("VeeCut");
-        assert!(skills.sees("More for VeeCut"));
         skills.enter("Mine");
         skills.enter("More for Mine");
         skills.enter("Remove");
@@ -1518,7 +1603,7 @@ mod tests {
         skills.services.installed.insert("ana/big-titles".into());
         skills.settle();
         assert!(skills.sees("Big Titles is added") && !skills.sees("Add Big Titles"));
-        skills.click("Search skills");
+        skills.click("Search");
         skills.frame(vec![Event::Text("ben".into())]);
         skills.settle();
         assert!(!skills.sees("Big Titles"));

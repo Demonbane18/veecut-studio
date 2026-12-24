@@ -317,7 +317,7 @@ fn everything_an_agent_saves_for_one_request_is_one_step() {
     until(&mut rig, "started", |studio| studio.services.agent_busy);
     let working = |rig: &Rig| {
         let mut names = rig.parts.iter().map(|part| part.name.as_str());
-        names.any(|name| name.starts_with("Claude Code is working") || name.starts_with("Starting"))
+        names.any(|name| name.starts_with("Claude is working") || name.starts_with("Starting"))
     };
     assert!(working(&rig) && rig.sees("Stop"));
     until(&mut rig, "done", |studio| !studio.services.agent_busy);
@@ -342,7 +342,7 @@ fn an_agent_that_gives_up_says_why_in_its_own_words() {
             "echo 'Error: usage limit reached' >&2\necho '    at run (cli.js:1)' >&2\nexit 1\n",
             "Usage limit reached",
         ),
-        ("exit 1\n", "Claude Code stopped. Nothing changed."),
+        ("exit 1\n", "Claude stopped. Nothing changed."),
     ] {
         agent(&mut rig, &[], last);
         rig = Rig::on(path.clone());

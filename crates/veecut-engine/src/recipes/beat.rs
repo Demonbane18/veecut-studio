@@ -12,11 +12,11 @@ use crate::fix::Fix;
 use crate::generate::PictureLine;
 use crate::media;
 use crate::ops::{self, Op};
-use crate::sfx::{self, Bed};
 use crate::project::{
     Anim, AssetKind, AssetRole, Caption, Item, ItemBody, KenBurns, Point, Project, TextPreset,
     TrackKind, Transition, TransitionKind, VideoKind, Word,
 };
+use crate::sfx::{self, Bed};
 
 /// The beat grid of the music, or a steady 120 BPM grid when no beat is found.
 fn grid(beats: &analyze::Beats, length: f64) -> (Vec<f64>, f64) {
@@ -260,7 +260,11 @@ fn made_song(job: &mut Job, dir: &Path, visuals: &[PathBuf], lines: usize) -> Re
             }
             .floor();
         }
-        if shots > 0.0 { (shots * shot).min(MOST) } else { MOST }
+        if shots > 0.0 {
+            (shots * shot).min(MOST)
+        } else {
+            MOST
+        }
     };
     let file = sfx::bed(&dir.join("media"), bed, seconds.max(sfx::SHORTEST))?;
     let summary = format!("Music: {}", super::music_name(&file));

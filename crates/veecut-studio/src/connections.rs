@@ -1,7 +1,7 @@
 //! The Connections window: the agents and services VeeCut may use, one row each with a mark, a name and
 //! a few words. A line over the agents says what leaves this computer. Connect first shows what one
 //! gets, may do and costs; only the button under those words looks for a program, checks it or asks a
-//! service. An agent or Higgsfield counts as connected, and is saved as such, once it can run. A key is
+//! service. Skills that only an agent uses have their rows at the end. An agent or Higgsfield counts as connected, and is saved as such, once it can run. A key is
 //! saved once its service accepts it.
 
 use std::{
@@ -20,7 +20,7 @@ use veecut_engine::{
 use super::{
     AgentKind, AgentStatus, Event, Services, agent,
     agent_panel::{readiness_word, sign_in_flag},
-    egui,
+    egui, skills_window,
 };
 use crate::{
     icons::Icon,
@@ -333,19 +333,21 @@ impl Services {
                 if first {
                     scroll = scroll.vertical_scroll_offset(0.0);
                 }
-                scroll.show(ui, |ui| {
+                let shown = scroll.show(ui, |ui| {
                     ui.set_width(ui.available_width() - 8.0);
-                    self.cards_ui(ui, ws);
+                    self.cards_ui(ui, ws)
                 });
+                shown.inner
             });
             if dialog.close {
                 self.connections.open = false;
             }
+            self.agent_skill_act(ctx, ws, dialog.inner);
         }
         std::mem::take(&mut self.connections.speech_changed)
     }
 
-    fn cards_ui(&mut self, ui: &mut egui::Ui, ws: &Workspace) {
+    fn cards_ui(&mut self, ui: &mut egui::Ui, ws: &Workspace) -> Option<skills_window::Act> {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.label(
             "An AI agent can do bigger jobs, like making it funnier or telling the story in another \
@@ -375,6 +377,8 @@ impl Services {
         for service in [KeyService::Pexels, KeyService::Groq] {
             self.key_card(ui, service, ws);
         }
+        ui.add_space(6.0);
+        self.agent_skills(ui)
     }
 
     fn agent_card(&mut self, ui: &mut egui::Ui, kind: AgentKind, installed: bool, ws: &Workspace) {
@@ -1492,16 +1496,16 @@ esac
         window.size = egui::vec2(1440.0, 1000.0);
         window.connect(AgentKind::Claude);
         window.choose("Claude", "Use in any folder");
-        window.wait_for("Add to Claude Code");
+        window.wait_for("Add to Claude");
         let settings = home().join(".claude.json");
         assert!(!settings.exists());
         assert_eq!(started(), ["claude auth status"]);
 
-        window.click("Add to Claude Code");
+        window.click("Add to Claude");
         window.wait_for("Remove");
         assert!(settings.exists());
         window.click("Remove");
-        window.wait_for("Add to Claude Code");
+        window.wait_for("Add to Claude");
         assert_eq!(fs::read_to_string(settings).unwrap(), "{}\n");
 
         // An entry VeeCut did not write is not its to change.
@@ -1510,7 +1514,7 @@ esac
         window.choose("Claude", "Disconnect");
         window.connect(AgentKind::Claude);
         window.choose("Claude", "Use in any folder");
-        window.wait_for("Claude Code has its own veecut entry; VeeCut leaves it alone.");
+        window.wait_for("Claude has its own veecut entry; VeeCut leaves it alone.");
         let texts = window.frame(vec![]);
         assert!(
             !texts

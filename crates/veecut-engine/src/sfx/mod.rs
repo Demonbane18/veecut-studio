@@ -8,8 +8,8 @@
 mod beds;
 mod synth;
 
-pub use beds::{BED_LUFS, Bed, SHORTEST, bed, lay_bed, made as made_bed};
 pub(crate) use beds::beats as bed_beats;
+pub use beds::{BED_LUFS, Bed, SHORTEST, bed, lay_bed, made as made_bed};
 pub(crate) use synth::{Biquad, Pass};
 
 use std::collections::HashMap;

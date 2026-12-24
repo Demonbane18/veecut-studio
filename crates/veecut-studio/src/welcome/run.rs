@@ -84,7 +84,7 @@ impl Start {
     }
 
     /// What to make, and the files that still need a part in it.
-    fn request(&self, kind: VideoKind, download: bool) -> (EditRequest, Vec<PathBuf>) {
+    pub(super) fn request(&self, kind: VideoKind, download: bool) -> (EditRequest, Vec<PathBuf>) {
         let mut request = EditRequest::new(kind);
         let options = &self.options;
         let words = self.words.trim();

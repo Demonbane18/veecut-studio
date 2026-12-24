@@ -1,17 +1,32 @@
-//! What the pointer does on the preview picture: a click pauses or selects, a drag moves a title or
-//! a framed clip. Circling a spot for the agent is `note_flow.rs`, while Point is on.
-use egui::{CursorIcon, Pos2, Stroke, StrokeKind, Vec2};
+//! What the pointer does on the preview picture. A click pauses or selects. A drag moves what is
+//! selected or under the pointer, its corners scale it, the handle below it turns it, and the
+//! sides of a frame make it wider or taller. A double-click types the words in place. Circling a
+//! spot for the agent is `note_flow.rs`, while Point is on; the crop and the eyedropper look at
+//! the footage itself, in `source_view.rs`.
+use egui::{CursorIcon, Pos2, Stroke, Vec2, vec2};
 use veecut_engine::render::ItemBoxes;
 
 use super::*;
+use crate::{
+    icons::Icon,
+    inspector::{Change, Place, Scene},
+};
+
+#[path = "source_view.rs"]
+mod source_view;
+pub(super) use source_view::SourceView;
 
 /// A press that moves less than this many points is a click.
 const CLICK: f32 = 4.0;
-/// Within this many points of a centre line, a dragged centre goes on it.
+/// Within this many points of a line, a dragged middle or edge goes on it.
 const SNAP: f32 = 6.0;
+/// A handle, and how near the pointer has to come to take it.
+const KNOB: f32 = 5.0;
+const REACH: f32 = 13.0;
+/// How far below the box the handle that turns it hangs.
+const TURN: f32 = 24.0;
 /// How far the `VEECUT_STUDIO_PICTURE=drag` capture drags: off the centre line, but still held.
 const DEMO: Vec2 = egui::vec2(5.0, -90.0);
-const CAPTION_TIP: &str = "Captions move together. Change their position on the Captions tab.";
 
 #[derive(Default)]
 pub(super) struct Picture {
@@ -23,6 +38,14 @@ pub(super) struct Picture {
     press: Option<Press>,
     /// A capture holds the selected item mid-drag.
     pub(super) demo: bool,
+    /// What a field of the inspector would change once it is let go.
+    fields: Vec<Op>,
+    /// The words of an item being typed over it.
+    typing: Option<Typing>,
+    /// The footage itself, to crop it or to pick a colour from it.
+    pub(super) source: Option<SourceView>,
+    /// The last nudge, so that a row of them is one step to undo.
+    nudged: Option<Nudged>,
 }
 
 /// The pointer went down on the picture and is still down.
@@ -30,78 +53,94 @@ struct Press {
     at: Pos2,
     /// What was there, unless the picture had no boxes yet.
     item: Option<String>,
+    grip: Grip,
     moved: bool,
-    drag: Option<Drag>,
+    held: Option<Held>,
 }
 
-/// An item on its way to another place. All in canvas fractions.
-struct Drag {
-    /// Its box when the drag began.
-    area: Rect,
-    /// The frame of a picture-in-picture. None is a title, which the engine keeps on the picture.
-    frame: Option<Rect>,
-    /// Its centre when the drag began, and where letting go puts it.
-    from: Point,
-    to: Point,
+/// The part of a box the pointer took.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grip {
+    Body,
+    Corner,
+    Turn,
+    /// The side the direction points at, in the box's own directions.
+    Side(Vec2),
 }
 
-impl Drag {
-    /// The one edit letting go makes. None back where it started.
-    fn op(&self, item: &str) -> Option<Op> {
-        let (dx, dy) = (self.to.x - self.from.x, self.to.y - self.from.y);
-        let patch = match self.frame {
-            _ if self.to == self.from => return None,
-            Some(frame) => json!({ "frame": { "x": frame.x + dx, "y": frame.y + dy } }),
-            None => json!({ "position": self.to }),
+/// Something on its way to another place, size or angle.
+struct Held {
+    /// What letting go now would do.
+    change: Option<Op>,
+    /// Its box as it will be.
+    place: Place,
+    /// Where it snapped to: the vertical and the horizontal line, in fractions of the picture.
+    lines: [Option<f32>; 2],
+    /// What the numbers say meanwhile.
+    note: String,
+}
+
+struct Typing {
+    item: String,
+    words: String,
+    /// The field has not had the keyboard yet.
+    fresh: bool,
+    field: egui::Rect,
+}
+
+struct Nudged {
+    item: String,
+    at: Instant,
+    revision: u64,
+}
+
+/// What the picture is of, and what may be done to it.
+pub(super) struct Desk<'a> {
+    pub scene: Scene<'a>,
+    pub selection: &'a HashSet<String>,
+    /// The picture on screen is the edit at the playhead.
+    pub current: bool,
+    /// Nothing keeps the edit from being changed.
+    pub free: bool,
+    pub playing: bool,
+}
+
+/// What the pointer asked for in a frame.
+#[derive(Default)]
+pub(super) struct Asked {
+    pub select: Option<String>,
+    pub deselect: bool,
+    pub pause: bool,
+    /// The picture has to be drawn again to show what is being dragged or typed.
+    pub redraw: bool,
+    pub changes: Vec<Op>,
+}
+
+impl Desk<'_> {
+    /// The one selected item, when it is on screen now.
+    fn chosen(&self) -> Option<(TrackKind, &Item)> {
+        let mut ids = self.selection.iter();
+        let (id, None) = (ids.next()?, ids.next()) else {
+            return None;
         };
-        Some(Op::Patch {
-            item: item.into(),
-            patch,
-        })
+        let (kind, item) = self.scene.find(id)?;
+        let now = self.scene.playhead;
+        (now >= item.start - 1e-6 && now <= item.end() + 1e-6).then_some((kind, item))
     }
 
-    /// The box as it will be.
-    fn moved_area(&self) -> Rect {
-        let axis = |start: f32, size: f32, by: f32| {
-            let start = start + by;
-            if self.frame.is_none() {
-                start.clamp(0.0, (1.0 - size).max(0.0))
-            } else {
-                start
-            }
-        };
-        Rect {
-            x: axis(self.area.x, self.area.w, self.to.x - self.from.x),
-            y: axis(self.area.y, self.area.h, self.to.y - self.from.y),
-            ..self.area
+    fn may_change(&self, id: &str) -> bool {
+        let locked = |(t, _): (usize, usize)| self.scene.project.tracks[t].locked;
+        self.free && self.scene.project.find(id).is_some_and(|at| !locked(at))
+    }
+
+    /// A box with sides of its own; words and the main picture only scale as a whole.
+    fn framed(&self, kind: TrackKind, item: &Item) -> bool {
+        match &item.body {
+            ItemBody::Clip(_) => kind == TrackKind::Overlay && !self.scene.keyed(item),
+            ItemBody::Shape(_) => !self.scene.keyed(item),
+            ItemBody::Adjust(_) => true,
+            ItemBody::Text(_) | ItemBody::Caption(_) => false,
         }
-    }
-}
-
-impl Picture {
-    /// The drag as an edit, to draw the picture with while it goes on.
-    pub(super) fn moving(&self) -> Option<Op> {
-        let press = self.press.as_ref()?;
-        press.drag.as_ref()?.op(press.item.as_ref()?)
-    }
-
-    pub(super) fn dragging(&self) -> bool {
-        self.press
-            .as_ref()
-            .is_some_and(|press| press.drag.is_some())
-    }
-
-    /// Forgets a press, so letting go does nothing.
-    pub(super) fn forget_press(&mut self) {
-        self.press = None;
-    }
-
-    fn area(&self, id: &str) -> Option<Rect> {
-        let boxes = self.boxes.as_ref()?;
-        boxes
-            .iter()
-            .rfind(|(item, _)| item == id)
-            .map(|(_, area)| *area)
     }
 }
 
@@ -136,38 +175,6 @@ fn item_at<'a>(
         .map(|(id, _)| id.as_str())
 }
 
-/// A title, or an overlay clip in a frame. Captions share one position, and footage that fills
-/// the picture has nowhere to go.
-fn movable(project: &Project, id: &str) -> bool {
-    project.find(id).is_some_and(|(ti, ii)| {
-        let track = &project.tracks[ti];
-        match &track.items[ii].body {
-            ItemBody::Text(_) => true,
-            ItemBody::Clip(clip) => track.kind == TrackKind::Overlay && clip.frame.is_some(),
-            _ => false,
-        }
-    })
-}
-
-/// Where a centre at `from` goes when the pointer moves `by` points on a picture of `size` points,
-/// and whether that is on the vertical and the horizontal centre line. It stays on the picture,
-/// and an axis that did not move keeps its place.
-fn dragged(from: Point, by: Vec2, size: Vec2) -> (Point, [bool; 2]) {
-    let axis = |from: f32, by: f32, size: f32| {
-        if by == 0.0 {
-            return from;
-        }
-        let to = (from + by / size).clamp(0.0, 1.0);
-        if ((to - 0.5) * size).abs() <= SNAP {
-            0.5
-        } else {
-            to
-        }
-    };
-    let to = Point::new(axis(from.x, by.x, size.x), axis(from.y, by.y, size.y));
-    (to, [to.x == 0.5, to.y == 0.5])
-}
-
 /// The longer way of `by` only, which is what Shift asks for.
 fn one_axis(by: Vec2) -> Vec2 {
     if by.x.abs() >= by.y.abs() {
@@ -185,10 +192,160 @@ fn readable(width: f32) -> [Stroke; 2] {
     ]
 }
 
-impl Studio {
-    /// The paused or playing picture takes the pointer. Never opens the Agent tab or takes the
-    /// typing focus.
-    pub(super) fn pick(&mut self, ui: &egui::Ui, response: egui::Response, picture: egui::Rect) {
+/// How far a box of `size` about `middle` goes along one axis when the pointer moves it `by`, all
+/// in fractions of a picture `long` points long, and the line it then lies on. Its middle stays on
+/// the picture. An axis the pointer did not move keeps its place.
+fn slid(middle: f32, by: f32, size: Option<f32>, long: f32) -> (f32, Option<f32>) {
+    if by == 0.0 {
+        return (0.0, None);
+    }
+    let to = (middle + by).clamp(0.0, 1.0);
+    let half = size.map(|size| size / 2.0);
+    let edges = half.map(|half| [(to - half, 0.0), (to + half, 1.0)]);
+    let nearest = std::iter::once((to, 0.5))
+        .chain(edges.into_iter().flatten())
+        .map(|(edge, line)| (line - edge, line))
+        // The middle comes first and wins a tie.
+        .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
+    match nearest {
+        Some((gap, line)) if gap.abs() * long <= SNAP => (to + gap - middle, Some(line)),
+        _ => (to - middle, None),
+    }
+}
+
+/// The angle nearest to `degrees` on a full circle, from -180 to 180, on an eighth turn when it is
+/// near one. `steps` keeps it on every 15 degrees.
+fn turned(degrees: f32, steps: bool) -> f32 {
+    let around = (degrees + 180.0).rem_euclid(360.0) - 180.0;
+    let onto = |step: f32| (around / step).round() * step;
+    if steps {
+        onto(15.0)
+    } else if (around - onto(45.0)).abs() <= 3.0 {
+        onto(45.0)
+    } else {
+        (around * 10.0).round() / 10.0
+    }
+}
+
+/// The handles of a box and where they are drawn: on it, but never out of `area`.
+fn handles(
+    place: &Place,
+    picture: egui::Rect,
+    area: egui::Rect,
+    framed: bool,
+) -> Vec<(Grip, Pos2)> {
+    let near = area.shrink(KNOB + 2.0);
+    let mut all: Vec<_> = place
+        .corners(picture)
+        .map(|at| (Grip::Corner, near.clamp(at)))
+        .into();
+    let (center, half) = place.on(picture);
+    if framed {
+        for side in [
+            vec2(-1.0, 0.0),
+            vec2(1.0, 0.0),
+            vec2(0.0, -1.0),
+            vec2(0.0, 1.0),
+        ] {
+            // A short side has no room for a third handle between its corners.
+            let along = if side.x == 0.0 { half.x } else { half.y };
+            if along >= 22.0 {
+                let at = center + place.turned(side * half);
+                all.push((Grip::Side(side), near.clamp(at)));
+            }
+        }
+    }
+    all
+}
+
+fn turn_handle(place: &Place, picture: egui::Rect, area: egui::Rect) -> Pos2 {
+    let (center, half) = place.on(picture);
+    let room = area.shrink(KNOB + 6.0);
+    // Under the box, or over it where there is no room. A box that reaches both edges has it
+    // inside, near its lower side.
+    let outside = [half.y + TURN, -half.y - TURN];
+    let at = |down: f32| center + place.turned(vec2(0.0, down));
+    let free = outside.map(at).into_iter().find(|at| room.contains(*at));
+    free.unwrap_or_else(|| room.clamp(at(half.y - TURN)))
+}
+
+impl Picture {
+    /// What letting go would do to the edit, to draw the picture with meanwhile.
+    pub(super) fn draft(&self, project: &Project) -> Vec<Op> {
+        if let Some(typing) = &self.typing {
+            return typing.change(project).into_iter().collect();
+        }
+        let held = self.press.as_ref().and_then(|press| press.held.as_ref());
+        match held {
+            Some(held) => held.change.iter().cloned().collect(),
+            None => self.fields.clone(),
+        }
+    }
+
+    pub(super) fn dragging(&self) -> bool {
+        self.press
+            .as_ref()
+            .is_some_and(|press| press.held.is_some())
+            || !self.fields.is_empty()
+    }
+
+    /// Takes what a field of the inspector holds back. True when the picture has to follow.
+    pub(super) fn follow_fields(&mut self, held: Vec<Op>) -> bool {
+        let changed = self.fields != held;
+        self.fields = held;
+        changed
+    }
+
+    /// Forgets a press, so letting go does nothing.
+    pub(super) fn forget_press(&mut self) {
+        self.press = None;
+    }
+
+    fn area(&self, id: &str) -> Option<Rect> {
+        let boxes = self.boxes.as_ref()?;
+        boxes
+            .iter()
+            .rfind(|(item, _)| item == id)
+            .map(|(_, area)| *area)
+    }
+
+    /// The item at `at`, the main footage aside.
+    fn under(&self, desk: &Desk, picture: egui::Rect, at: Pos2) -> Option<String> {
+        let boxes = self.boxes.as_ref()?;
+        item_at(desk.scene.project, boxes, picture, at).map(str::to_owned)
+    }
+
+    /// The main clip under the playhead, once the picture on screen has its boxes.
+    fn main_clip(&self, desk: &Desk) -> Option<String> {
+        self.boxes.as_ref()?;
+        let main = desk.scene.project.main_at(desk.scene.playhead);
+        main.map(|(_, item)| item.id.clone())
+    }
+
+    /// The box of the selected item: where it stands, or for a caption where it was drawn.
+    fn place(&self, desk: &Desk, kind: TrackKind, item: &Item) -> Option<Place> {
+        if let ItemBody::Caption(_) = item.body {
+            let area = self.area(&item.id)?;
+            return Some(Place {
+                center: Point::new(area.x + area.w / 2.0, area.y + area.h / 2.0),
+                width: area.w,
+                height: area.h,
+                rotate: 0.0,
+            });
+        }
+        desk.scene.place(kind, item)
+    }
+
+    /// The pointer on the paused or playing picture. `response` is of everything around the
+    /// picture too, where the handles of a large item go.
+    pub(super) fn work(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        picture: egui::Rect,
+        desk: &Desk,
+    ) -> Asked {
+        let mut asked = Asked::default();
         let (mut pointer, pressed, down, released, shift) = ui.input(|input| {
             let pointer = &input.pointer;
             (
@@ -199,209 +356,587 @@ impl Studio {
                 input.modifiers.shift,
             )
         });
-        let playing = self.playback.playing;
-        let hovered = pointer
-            .filter(|_| !playing && response.hovered())
-            .and_then(|at| self.under(picture, at));
-        if pressed
-            && response.contains_pointer()
-            && let Some(at) = pointer
-        {
-            self.picture.press = Some(Press {
-                at,
-                item: hovered.clone().or_else(|| self.main_clip()),
-                moved: false,
-                drag: None,
-            });
-        }
-        if self.picture.demo {
-            pointer = self.hold_demo(picture);
-        }
-        let mut lines = [false; 2];
-        if let Some(mut press) = self.picture.press.take()
-            && let Some(at) = pointer
-        {
-            let by = at - press.at;
-            press.moved |= by.length() >= CLICK;
-            if press.moved && press.drag.is_none() && !playing {
-                press.drag = self.start_drag(press.item.as_deref());
+        if self.typing.is_some() {
+            let inside = |field: egui::Rect| pointer.is_some_and(|at| field.contains(at));
+            if desk.playing || pressed && !inside(self.typing.as_ref().unwrap().field) {
+                asked.changes.extend(self.finish_typing(desk.scene.project));
+            } else {
+                self.type_words(ui, picture, desk, &mut asked);
+                return asked;
             }
-            if let Some(drag) = &mut press.drag {
-                let by = if shift { one_axis(by) } else { by };
-                let before = drag.to;
-                (drag.to, lines) = dragged(drag.from, by, picture.size());
-                if drag.to != before {
-                    self.preview_due.get_or_insert_with(Instant::now);
+        }
+
+        let area = response.rect;
+        let chosen = desk.chosen().filter(|_| !desk.playing);
+        let place = chosen.and_then(|(kind, item)| self.place(desk, kind, item));
+        let mut knobs = vec![];
+        if let (Some((kind, item)), Some(place)) = (chosen, &place)
+            && desk.may_change(&item.id)
+        {
+            knobs = handles(place, picture, area, desk.framed(kind, item));
+            if !matches!(item.body, ItemBody::Caption(_) | ItemBody::Adjust(_)) {
+                knobs.push((Grip::Turn, turn_handle(place, picture, area)));
+            }
+        }
+        let touch = |at: Pos2| {
+            let near = knobs.iter().map(|(grip, knob)| (*grip, knob.distance(at)));
+            near.filter(|(_, far)| *far <= REACH)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(grip, _)| grip)
+        };
+        let over = pointer.filter(|_| response.contains_pointer());
+        let touched = over.filter(|_| response.hovered()).and_then(touch);
+        let hovered = over
+            .filter(|at| !desk.playing && response.hovered() && picture.contains(*at))
+            .and_then(|at| self.under(desk, picture, at));
+        if pressed && let Some(at) = over {
+            let grip = touch(at);
+            if grip.is_some() || picture.contains(at) {
+                let item = match grip {
+                    Some(_) => chosen.map(|(_, item)| item.id.clone()),
+                    None => hovered.clone().or_else(|| self.main_clip(desk)),
+                };
+                self.press = Some(Press {
+                    at,
+                    item,
+                    grip: grip.unwrap_or(Grip::Body),
+                    moved: false,
+                    held: None,
+                });
+            } else {
+                asked.deselect = !desk.playing;
+            }
+        }
+        if self.demo {
+            pointer = self.hold_demo(picture, desk);
+        }
+        if let Some(mut press) = self.press.take()
+            && let Some(at) = pointer
+        {
+            press.moved |= (at - press.at).length() >= CLICK;
+            if press.moved && !desk.playing {
+                let before = press.held.take();
+                press.held = self.hold(desk, picture, &press, at, shift);
+                if let Some(held) = &press.held {
+                    asked.redraw = before.is_none_or(|before| before.change != held.change);
+                    asked.select.clone_from(&press.item);
                 }
             }
             if released {
                 // egui calls the second click a third after a quick one somewhere else.
                 let twice = response.double_clicked() || response.triple_clicked();
-                self.let_go(ui.ctx(), press, twice);
-            } else if down || self.picture.demo {
-                self.picture.press = Some(press);
+                self.let_go(desk, press, twice, &mut asked);
+            } else if down || self.demo {
+                self.press = Some(press);
             }
         }
-        if self.playback.playing {
-            return;
+        if desk.playing {
+            return asked;
         }
 
-        let painter = ui.painter().with_clip_rect(picture);
-        let outline = |area: Rect, width: f32| {
-            // Off the letters, but never off the picture.
-            let area = on_screen(picture, area).expand(3.0).intersect(picture);
+        let painter = ui.painter().with_clip_rect(area);
+        let outline = |place: &Place, width: f32| {
             for stroke in readable(width) {
-                painter.rect_stroke(area, 2.0, stroke, StrokeKind::Inside);
+                let corners = place.corners(picture).to_vec();
+                painter.add(egui::Shape::closed_line(corners, stroke));
             }
         };
-        if let Some(drag) = self.picture.press.as_ref().and_then(|p| p.drag.as_ref()) {
-            outline(drag.moved_area(), 2.5);
-            let [vertical, horizontal] = lines;
-            for stroke in readable(1.0) {
-                if vertical {
-                    painter.vline(picture.center().x, picture.y_range(), stroke);
-                }
-                if horizontal {
-                    painter.hline(picture.x_range(), picture.center().y, stroke);
-                }
-            }
-            ui.ctx().set_cursor_icon(CursorIcon::Move);
-            return;
-        }
-        for id in &self.selection {
-            if let Some(area) = self.picture.area(id) {
-                outline(area, 2.5);
-            }
-        }
-        let Some(id) = hovered else { return };
-        if !self.selection.contains(&id)
-            && let Some(area) = self.picture.area(&id)
+        if let Some(press) = &self.press
+            && let Some(held) = &press.held
         {
-            outline(area, 1.5);
+            outline(&held.place, 1.5);
+            for stroke in readable(1.0) {
+                if let Some(x) = held.lines[0] {
+                    let x = egui::lerp(picture.x_range(), x);
+                    painter.vline(x, picture.y_range(), stroke);
+                }
+                if let Some(y) = held.lines[1] {
+                    let y = egui::lerp(picture.y_range(), y);
+                    painter.hline(picture.x_range(), y, stroke);
+                }
+            }
+            if let (Some(at), false) = (pointer, held.note.is_empty()) {
+                readout(&painter, at, area, &held.note);
+            }
+            ui.ctx().set_cursor_icon(cursor(press.grip, &held.place));
+            return asked;
         }
-        ui.ctx().set_cursor_icon(if self.can_move(&id) {
+        for id in desk.selection {
+            if chosen.is_some_and(|(_, item)| item.id == *id) {
+                continue;
+            }
+            if let Some(area) = self.area(id) {
+                outline(&flat(area), 1.5);
+            }
+        }
+        if let Some(place) = &place {
+            outline(place, 1.5);
+            for (grip, at) in &knobs {
+                knob(&painter, *grip, *at, touched == Some(*grip), place);
+            }
+        }
+        if let (Some(grip), Some(place)) = (touched, &place) {
+            ui.ctx().set_cursor_icon(cursor(grip, place));
+            return asked;
+        }
+        let Some(id) = hovered.or_else(|| {
+            // The main picture moves once it is the selected thing.
+            let main = over.filter(|at| picture.contains(*at) && response.hovered());
+            main.and_then(|_| self.main_clip(desk))
+                .filter(|id| desk.selection.contains(id))
+        }) else {
+            return asked;
+        };
+        if !desk.selection.contains(&id)
+            && let Some(area) = self.area(&id)
+        {
+            outline(&flat(area), 1.0);
+        }
+        ui.ctx().set_cursor_icon(if desk.may_change(&id) {
             CursorIcon::Move
         } else {
             CursorIcon::PointingHand
         });
-        let item = self.document.as_ref().and_then(|doc| doc.project.item(&id));
-        if item.is_some_and(|item| matches!(item.body, ItemBody::Caption(_))) {
-            response.on_hover_text_at_pointer(CAPTION_TIP);
+        asked
+    }
+
+    /// What the pointer at `at` makes of what it took. None while the picture is behind the edit,
+    /// so that the drag begins once it has caught up, and for what stays where it is.
+    fn hold(
+        &self,
+        desk: &Desk,
+        picture: egui::Rect,
+        press: &Press,
+        at: Pos2,
+        shift: bool,
+    ) -> Option<Held> {
+        let id = press.item.as_ref().filter(|id| desk.may_change(id))?;
+        let going = self.dragging() || desk.current;
+        let (kind, item) = desk.scene.find(id).filter(|_| going)?;
+        // Footage behind everything moves only when it was chosen first, or a press meant for
+        // nothing would drag it away.
+        if kind == TrackKind::Main && !desk.selection.contains(id) {
+            return None;
         }
-    }
-
-    /// The item at `at` on the picture on screen, the main footage aside.
-    fn under(&self, picture: egui::Rect, at: Pos2) -> Option<String> {
-        let (doc, boxes) = (self.document.as_ref()?, self.picture.boxes.as_ref()?);
-        item_at(&doc.project, boxes, picture, at).map(str::to_owned)
-    }
-
-    /// The main clip under the playhead, once the picture on screen has its boxes.
-    fn main_clip(&self) -> Option<String> {
-        self.picture.boxes.as_ref()?;
-        let project = &self.document.as_ref()?.project;
-        project
-            .main_at(self.playhead)
-            .map(|(_, item)| item.id.clone())
-    }
-
-    /// A style being tried and a project from a newer VeeCut can be looked at, not changed.
-    fn can_move(&self, id: &str) -> bool {
-        self.style_trial.is_none()
-            && self
-                .document
-                .as_ref()
-                .is_some_and(|doc| doc.locked.is_none() && movable(&doc.project, id))
-    }
-
-    /// Selects the item and picks it up. None while the picture is behind the edit; the drag then
-    /// begins when it has caught up.
-    fn start_drag(&mut self, id: Option<&str>) -> Option<Drag> {
-        let id = id.filter(|id| self.preview_current() && self.can_move(id))?;
-        let area = self.picture.area(id)?;
-        let doc = self.document.as_ref()?;
-        let item = doc.project.item(id)?;
-        let frame = item.clip().and_then(|clip| clip.frame);
-        let from = match frame {
-            Some(frame) => Point::new(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0),
-            None => inspector::text_position(&doc.project, doc.dir(), item, self.still_size)?,
+        let was = self.place(desk, kind, item)?;
+        let size = picture.size();
+        let (center, half) = was.on(picture);
+        let by = at - press.at;
+        let mut lines = [None; 2];
+        // How much larger, from how far the corner is from the middle now and was before.
+        let grown = || {
+            let from = press.at - center;
+            let by = (at - center).dot(from) / from.length_sq().max(1.0);
+            by.max(0.02)
         };
-        // ponytail: an item that zooms about a point of the canvas also moves by its zoom, so it runs
-        // ahead of the pointer; divide by the pose's scale here if people drag those.
-        self.select_from_picture(id.to_owned());
-        Some(Drag {
-            area,
-            frame,
-            from,
-            to: from,
+        if let ItemBody::Caption(_) = item.body {
+            // Captions move together: one style places and sizes them all.
+            let style = &desk.scene.project.captions;
+            let (path, now, to) = if press.grip == Grip::Body {
+                let (dy, line) = slid(style.position, by.y / size.y, None, size.y);
+                lines[1] = line;
+                ("/captions/position", style.position, style.position + dy)
+            } else {
+                let to = (style.size * grown()).clamp(0.015, 0.2);
+                ("/captions/size", style.size, to)
+            };
+            let mut place = was;
+            if press.grip == Grip::Body {
+                place.center.y += to - now;
+            } else {
+                place.width *= to / now;
+                place.height *= to / now;
+            }
+            let change = (to != now).then(|| Op::Set {
+                path: path.into(),
+                value: json!(to),
+            });
+            return Some(Held {
+                change,
+                place,
+                lines,
+                note: String::new(),
+            });
+        }
+
+        let mut note = String::new();
+        let change = match press.grip {
+            Grip::Body => {
+                let by = if shift { one_axis(by) } else { by };
+                let straight = was.rotate == 0.0;
+                let (dx, x) = slid(
+                    was.center.x,
+                    by.x / size.x,
+                    straight.then_some(was.width),
+                    size.x,
+                );
+                let (dy, y) = slid(
+                    was.center.y,
+                    by.y / size.y,
+                    straight.then_some(was.height),
+                    size.y,
+                );
+                lines = [x, y];
+                Change::Move(dx, dy)
+            }
+            Grip::Corner => {
+                let mut by = grown();
+                // Filling the picture from side to side, or as the main clip was, holds.
+                for full in [1.0 / was.width, 1.0 / was.height] {
+                    let gap = (by - full).abs() * half.max_elem();
+                    if gap <= SNAP && !matches!(item.body, ItemBody::Text(_)) {
+                        by = full;
+                    }
+                }
+                Change::Scale(by)
+            }
+            Grip::Turn => {
+                let angle = |to: Pos2| (to - center).angle().to_degrees();
+                let to = turned(was.rotate + angle(at) - angle(press.at), shift);
+                note = format!("{to:.0}°");
+                Change::Turn(to)
+            }
+            Grip::Side(side) => {
+                let out = was.turned(side);
+                let long = (half * side).abs().max_elem() * 2.0;
+                let grown = (long + by.dot(out)).max(8.0);
+                let mut to = was;
+                if side.x == 0.0 {
+                    to.height *= grown / long;
+                } else {
+                    to.width *= grown / long;
+                }
+                let moved = out * (grown - long) / 2.0 / size;
+                to.center = Point::new(to.center.x + moved.x, to.center.y + moved.y);
+                Change::Frame(to)
+            }
+        };
+        let next = desk.scene.changed(kind, item, change);
+        if press.grip == Grip::Corner {
+            let scale = desk.scene.scale(kind, &next);
+            note = if let ItemBody::Text(_) = item.body {
+                format!("{:.0} px", scale * desk.scene.project.canvas.height as f32)
+            } else {
+                format!("{:.0}%", scale * 100.0)
+            };
+        }
+        Some(Held {
+            change: inspector::patch_op(item, &next),
+            place: desk.scene.place(kind, &next).unwrap_or(was),
+            lines,
+            note,
         })
     }
 
-    fn let_go(&mut self, ctx: &egui::Context, press: Press, twice: bool) {
-        let Press {
-            item, moved, drag, ..
-        } = press;
-        if let Some(drag) = drag {
-            let change = item
-                .filter(|id| self.can_move(id))
-                .and_then(|id| drag.op(&id));
-            if self.apply(change.into_iter().collect()) {
-                // The last picture of the drag is close; the exact one need not wait.
-                self.preview_due = Some(Instant::now());
-            }
-        } else if moved {
+    fn let_go(&mut self, desk: &Desk, press: Press, twice: bool, asked: &mut Asked) {
+        if let Some(held) = press.held {
+            asked.changes.extend(held.change);
+        } else if press.moved {
             // Neither a click nor something that can be moved.
-        } else if self.playback.playing {
-            self.toggle_play(ctx);
-        } else if let Some(id) = item {
-            let title = self
-                .document
-                .as_ref()
-                .and_then(|doc| doc.project.item(&id))
-                .is_some_and(|item| matches!(item.body, ItemBody::Text(_)));
-            if twice && title {
-                self.expanded_preview = false;
-                inspector::edit_words(ctx, &id);
+        } else if desk.playing {
+            asked.pause = true;
+        } else if let Some(id) = press.item {
+            if twice && desk.may_change(&id) {
+                self.type_in(desk.scene.project, &id);
             }
-            self.select_from_picture(id);
+            asked.select = Some(id);
         }
-    }
-
-    fn select_from_picture(&mut self, id: String) {
-        self.selection = HashSet::from([id]);
-    }
-
-    /// Escape: puts a dragged item back. False when nothing was being dragged.
-    pub(super) fn cancel_move(&mut self) -> bool {
-        let dragging = self.picture.dragging();
-        if dragging {
-            self.picture.forget_press();
-            self.move_preview();
-        }
-        dragging
     }
 
     /// Presses on the selected item once it is drawn, and says where the pointer holds it.
-    fn hold_demo(&mut self, picture: egui::Rect) -> Option<Pos2> {
-        if self.picture.press.is_none() {
-            let id = self.selection.iter().next()?.clone();
-            let area = self.picture.area(&id)?;
-            self.picture.press = Some(Press {
-                at: on_screen(picture, area).center(),
-                item: Some(id),
+    fn hold_demo(&mut self, picture: egui::Rect, desk: &Desk) -> Option<Pos2> {
+        if self.press.is_none() {
+            let (kind, item) = desk.chosen()?;
+            let place = self.place(desk, kind, item).filter(|_| desk.current)?;
+            self.press = Some(Press {
+                at: place.on(picture).0,
+                item: Some(item.id.clone()),
+                grip: Grip::Body,
                 moved: false,
-                drag: None,
+                held: None,
             });
         }
-        self.picture.press.as_ref().map(|press| press.at + DEMO)
+        self.press.as_ref().map(|press| press.at + DEMO)
+    }
+
+    /// Puts the cursor in the words of a title or a caption, on the picture.
+    pub(super) fn type_in(&mut self, project: &Project, id: &str) {
+        let words = project.item(id).and_then(inspector::words);
+        self.typing = words.map(|words| Typing {
+            item: id.to_owned(),
+            words,
+            fresh: true,
+            field: egui::Rect::NOTHING,
+        });
+    }
+
+    fn type_words(
+        &mut self,
+        ui: &mut egui::Ui,
+        picture: egui::Rect,
+        desk: &Desk,
+        asked: &mut Asked,
+    ) {
+        let place = self.typing.as_ref().and_then(|typing| {
+            let (kind, item) = desk.scene.find(&typing.item)?;
+            self.place(desk, kind, item)
+        });
+        let Some(typing) = &mut self.typing else {
+            return;
+        };
+        if desk.scene.project.item(&typing.item).is_none() {
+            self.typing = None;
+            return;
+        }
+        // Where the words are, as wide as they are, but always with room to type.
+        let room = ui.clip_rect().shrink(8.0);
+        let (center, half) =
+            place.map_or((picture.center(), Vec2::ZERO), |place| place.on(picture));
+        let width = (half.x * 2.0 + 28.0).clamp(180.0, room.width().max(180.0));
+        let lines = typing.words.lines().count().max(1) as f32;
+        let height = (half.y * 2.0).max(lines * 22.0 + 14.0);
+        let mut field = egui::Rect::from_center_size(center, vec2(width, height));
+        let inside = |at: f32, long: f32, from: f32, to: f32| {
+            at.clamp(from + long / 2.0, (to - long / 2.0).max(from + long / 2.0))
+        };
+        field.set_center(egui::pos2(
+            inside(center.x, width, room.left(), room.right()),
+            inside(center.y, height, room.top(), room.bottom()),
+        ));
+        let before = typing.words.clone();
+        let edit = egui::TextEdit::multiline(&mut typing.words)
+            .id(egui::Id::unique("words on the picture"))
+            .font(theme::semibold(15.0))
+            .align(egui::Align2::CENTER_CENTER)
+            .margin(egui::Margin::symmetric(10, 6))
+            .desired_rows(1);
+        ui.painter().rect_filled(field, 7, theme::BG_FLOAT);
+        let shown = ui.place(field, edit).accessible_name("Words");
+        if std::mem::take(&mut typing.fresh) {
+            shown.request_focus();
+            let end = egui::text::CCursor::new(typing.words.chars().count());
+            let mut state =
+                egui::text_edit::TextEditState::load(ui.ctx(), shown.id).unwrap_or_default();
+            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
+            state.cursor.set_char_range(Some(all));
+            state.store(ui.ctx(), shown.id);
+        }
+        typing.field = shown.rect;
+        asked.redraw |= typing.words != before;
+        let done = ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter));
+        if done || shown.lost_focus() {
+            asked.changes.extend(self.finish_typing(desk.scene.project));
+        }
+    }
+
+    fn finish_typing(&mut self, project: &Project) -> Option<Op> {
+        self.typing.take()?.change(project)
+    }
+
+    /// Looks at the footage of a clip, to crop it or to pick a colour.
+    pub(super) fn look_at(&mut self, view: SourceView) {
+        self.press = None;
+        self.point = false;
+        self.source = Some(view);
+    }
+}
+
+impl Typing {
+    /// The words as an edit. Nothing typed leaves the old ones.
+    fn change(&self, project: &Project) -> Option<Op> {
+        let item = project.item(&self.item)?;
+        let next = inspector::with_words(item, &self.words)?;
+        inspector::patch_op(item, &next)
+    }
+}
+
+/// A box as the renderer reports it, which is never turned.
+fn flat(area: Rect) -> Place {
+    Place {
+        center: Point::new(area.x + area.w / 2.0, area.y + area.h / 2.0),
+        width: area.w,
+        height: area.h,
+        rotate: 0.0,
+    }
+}
+
+fn cursor(grip: Grip, place: &Place) -> CursorIcon {
+    match grip {
+        Grip::Body => CursorIcon::Move,
+        Grip::Corner => CursorIcon::ResizeNwSe,
+        Grip::Turn => CursorIcon::Grab,
+        Grip::Side(side) => {
+            let out = place.turned(side);
+            if out.x.abs() >= out.y.abs() {
+                CursorIcon::ResizeHorizontal
+            } else {
+                CursorIcon::ResizeVertical
+            }
+        }
+    }
+}
+
+fn knob(painter: &egui::Painter, grip: Grip, at: Pos2, touched: bool, place: &Place) {
+    let grown = if touched { 1.5 } else { 0.0 };
+    let edge = Stroke::new(1.5, theme::FILL);
+    match grip {
+        Grip::Turn => {
+            let radius = 11.0 + grown;
+            painter.circle(at, radius, egui::Color32::WHITE, edge);
+            let icon = Icon::ARROW_CLOCKWISE.size(14.0);
+            icon.paint(painter, at, theme::FILL);
+        }
+        Grip::Side(side) => {
+            // A short bar along the side.
+            let along = place.turned(egui::vec2(side.y, side.x)) * (7.0 + grown);
+            for (width, color) in [(8.0, theme::FILL), (5.0, egui::Color32::WHITE)] {
+                painter.line_segment([at - along, at + along], Stroke::new(width, color));
+            }
+        }
+        Grip::Corner | Grip::Body => {
+            painter.circle(at, KNOB + grown, egui::Color32::WHITE, edge);
+        }
+    }
+}
+
+/// What a drag measures, beside the pointer.
+fn readout(painter: &egui::Painter, at: Pos2, area: egui::Rect, words: &str) {
+    let font = theme::medium(12.0);
+    let galley = painter.layout_no_wrap(words.into(), font, egui::Color32::WHITE);
+    let size = galley.size() + vec2(12.0, 6.0);
+    let corner = at + vec2(14.0, -size.y - 10.0);
+    let max = area.max - size;
+    let min = egui::pos2(
+        corner.x.min(max.x).max(area.left()),
+        corner.y.min(max.y).max(area.top()),
+    );
+    painter.rect_filled(egui::Rect::from_min_size(min, size), 5, theme::IMAGE_BADGE);
+    painter.galley(min + vec2(6.0, 3.0), galley, egui::Color32::WHITE);
+}
+
+impl Studio {
+    /// The paused or playing picture takes the pointer. Never opens the prompt box or takes the
+    /// typing focus.
+    pub(super) fn pick(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        picture: egui::Rect,
+    ) {
+        let current = self.preview_current();
+        let Some(doc) = &self.document else { return };
+        let desk = Desk {
+            scene: Scene {
+                project: &doc.project,
+                dir: doc.dir(),
+                playhead: self.playhead,
+                size: self.still_size,
+                keyed: &self.inspector.keyed,
+            },
+            selection: &self.selection,
+            current,
+            // A style being tried and a project from a newer VeeCut can be looked at, not changed.
+            free: self.style_trial.is_none() && doc.locked.is_none(),
+            playing: self.playback.playing,
+        };
+        let asked = self.picture.work(ui, response, picture, &desk);
+        if asked.deselect {
+            self.selection.clear();
+        }
+        if let Some(id) = asked.select {
+            self.selection = HashSet::from([id]);
+        }
+        if asked.redraw {
+            self.preview_due.get_or_insert_with(Instant::now);
+        }
+        if asked.pause {
+            self.toggle_play(ui.ctx());
+        }
+        if self.apply(asked.changes) {
+            // The last picture of the drag is close; the exact one need not wait.
+            self.preview_due = Some(Instant::now());
+        }
+    }
+
+    /// Escape: puts a dragged item or the words back, or leaves the footage. False when there was
+    /// nothing to take back.
+    pub(super) fn cancel_move(&mut self) -> bool {
+        let picture = &mut self.picture;
+        let held = picture
+            .press
+            .as_ref()
+            .is_some_and(|press| press.held.is_some());
+        if held {
+            picture.forget_press();
+        }
+        let left = held | picture.typing.take().is_some() | picture.source.take().is_some();
+        if left {
+            self.move_preview();
+        }
+        left
+    }
+
+    /// Moves the selected item by pixels of the video. A row of nudges is one step to undo.
+    pub(super) fn nudge(&mut self, x: f32, y: f32) {
+        let Some(doc) = &self.document else { return };
+        let mut ids = self.selection.iter();
+        let (Some(id), None) = (ids.next().cloned(), ids.next()) else {
+            return;
+        };
+        let canvas = &doc.project.canvas;
+        let (dx, dy) = (x / canvas.width as f32, y / canvas.height as f32);
+        let scene = Scene {
+            project: &doc.project,
+            dir: doc.dir(),
+            playhead: self.playhead,
+            size: self.still_size,
+            keyed: &self.inspector.keyed,
+        };
+        let Some((kind, item)) = scene.find(&id) else {
+            return;
+        };
+        let locked = scene.project.find(&id).map(|(t, _)| t);
+        if locked.is_some_and(|t| scene.project.tracks[t].locked) {
+            return;
+        }
+        let change = if let ItemBody::Caption(_) = item.body {
+            let to = (scene.project.captions.position + dy).clamp(0.0, 1.0);
+            Some(Op::Set {
+                path: "/captions/position".into(),
+                value: json!(to),
+            })
+        } else if scene.place(kind, item).is_some() {
+            let next = scene.changed(kind, item, Change::Move(dx, dy));
+            inspector::patch_op(item, &next)
+        } else {
+            None
+        };
+        let revision = doc.revision;
+        let goes_on = self.picture.nudged.as_ref().is_some_and(|last| {
+            last.item == id && last.revision == revision && last.at.elapsed().as_secs_f32() < 1.0
+        });
+        if self.apply(change.into_iter().collect())
+            && let Some(doc) = &mut self.document
+        {
+            if goes_on {
+                doc.undo.pop();
+            }
+            self.picture.nudged = Some(Nudged {
+                item: id,
+                at: Instant::now(),
+                revision: doc.revision,
+            });
+            self.preview_due = Some(Instant::now());
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use egui::{Key, vec2};
+    use egui::Key;
 
     use super::{super::tests::Rig, *};
+    use crate::testing::Stage;
 
     const PIP: Rect = Rect {
         x: 0.55,
@@ -516,31 +1051,202 @@ mod tests {
     }
 
     #[test]
-    fn a_dragged_centre_follows_the_pointer_and_stays_on_the_picture() {
-        let size = vec2(200.0, 400.0);
-        let from = Point::new(0.3, 0.2);
-        let drag = |x, y| dragged(from, vec2(x, y), size);
-        let (to, lines) = drag(-20.0, 40.0);
-        assert!((to.x - 0.2).abs() < 1e-6 && (to.y - 0.3).abs() < 1e-6);
-        assert_eq!(lines, [false; 2]);
-        assert_eq!(drag(-500.0, 900.0).0, Point::new(0.0, 1.0));
-        // 6 points from a centre line hold, 7 do not.
-        assert_eq!(drag(34.0, 126.0), (Point::CENTER, [true; 2]));
-        assert_eq!(drag(33.0, 127.0).1, [false; 2]);
-        // Shift leaves the other axis alone, even beside its centre line.
-        let near = Point::new(0.49, 0.2);
-        let (to, lines) = dragged(near, one_axis(vec2(3.0, 50.0)), size);
-        assert_eq!((to.x, lines), (0.49, [false; 2]));
+    fn a_dragged_box_goes_on_the_lines_near_it_and_stays_on_the_picture() {
+        let near = |(by, line): (f32, Option<f32>), to: f32, on: Option<f32>| {
+            assert!((by - to).abs() < 1e-5 && line == on, "{by} {line:?}");
+        };
+        near(slid(0.3, -0.1, None, 200.0), -0.1, None);
+        near(slid(0.3, -2.5, None, 200.0), -0.3, None);
+        // 6 points from the middle hold, 7 do not.
+        near(slid(0.3, 34.0 / 200.0, None, 200.0), 0.2, Some(0.5));
+        near(slid(0.3, 33.0 / 200.0, None, 200.0), 0.165, None);
+        // So does an edge at the side of the picture.
+        near(slid(0.5, -0.29, Some(0.4), 200.0), -0.3, Some(0.0));
+        near(slid(0.5, 0.31, Some(0.4), 200.0), 0.3, Some(1.0));
+        // Shift leaves the other axis alone, even beside a line.
+        assert_eq!(slid(0.49, 0.0, None, 200.0), (0.0, None));
         assert_eq!(one_axis(vec2(-9.0, 3.0)), vec2(-9.0, 0.0));
+        // Turning holds on every eighth, and with Shift steps by 15 degrees.
+        assert_eq!([turned(43.0, false), turned(52.0, false)], [45.0, 52.0]);
+        assert_eq!([turned(52.0, true), turned(350.0, false)], [45.0, -10.0]);
+    }
+
+    /// The picture alone, 400 points wide in a room of 600, over the edit `project` makes.
+    struct Table {
+        stage: Stage,
+        picture: Picture,
+        project: Project,
+        selection: HashSet<String>,
+        steps: usize,
+        dir: tempfile::TempDir,
+    }
+
+    const ROOM: egui::Rect = egui::Rect {
+        min: Pos2::ZERO,
+        max: egui::pos2(600.0, 600.0),
+    };
+
+    impl Table {
+        fn new(selected: &str) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            Self {
+                stage: Stage::new(ROOM.size()),
+                picture: Picture::default(),
+                project: project(dir.path()),
+                selection: HashSet::from([selected.to_owned()]),
+                steps: 0,
+                dir,
+            }
+        }
+
+        fn drawn() -> egui::Rect {
+            egui::Rect::from_center_size(ROOM.center(), Vec2::splat(400.0))
+        }
+
+        fn place(&self, id: &str) -> Place {
+            let keyed = HashSet::new();
+            let scene = Scene {
+                project: &self.project,
+                dir: self.dir.path(),
+                playhead: 1.0,
+                size: [400, 400],
+                keyed: &keyed,
+            };
+            let (kind, item) = scene.find(id).unwrap();
+            scene.place(kind, item).unwrap()
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let boxes = ["base", "pip", "title"].map(|id| {
+                let place = self.place(id);
+                let (w, h) = (place.width, place.height);
+                let (x, y) = (place.center.x - w / 2.0, place.center.y - h / 2.0);
+                (id.to_owned(), Rect { x, y, w, h })
+            });
+            self.picture.boxes = Some(boxes.into_iter().collect());
+            let keyed = HashSet::new();
+            let mut asked = Asked::default();
+            let Self {
+                stage,
+                picture,
+                project,
+                selection,
+                dir,
+                ..
+            } = self;
+            stage.frame(events, |ui| {
+                let sense = egui::Sense::CLICK | egui::Sense::DRAG;
+                let response = ui.interact(ROOM, egui::Id::unique("room"), sense);
+                let desk = Desk {
+                    scene: Scene {
+                        project,
+                        dir: dir.path(),
+                        playhead: 1.0,
+                        size: [400, 400],
+                        keyed: &keyed,
+                    },
+                    selection,
+                    current: true,
+                    free: true,
+                    playing: false,
+                };
+                asked = picture.work(ui, &response, Self::drawn(), &desk);
+            });
+            if let Some(id) = asked.select {
+                self.selection = HashSet::from([id]);
+            }
+            if !asked.changes.is_empty() {
+                ops::apply_all(&mut self.project, &asked.changes).unwrap();
+                self.steps += 1;
+            }
+        }
+
+        fn drag(&mut self, from: Pos2, by: Vec2) {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![egui::Event::PointerMoved(from)]);
+            self.frame(vec![button(from, true)]);
+            self.frame(vec![egui::Event::PointerMoved(from + by * 0.5)]);
+            self.frame(vec![egui::Event::PointerMoved(from + by)]);
+            self.frame(vec![button(from + by, false)]);
+            self.frame(vec![]);
+        }
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 5e-3
+    }
+
+    #[test]
+    fn handles_size_turn_and_widen_what_is_selected() {
+        let picture = Table::drawn();
+        for id in ["pip", "title", "base"] {
+            let mut table = Table::new(id);
+            table.frame(vec![]);
+            let was = table.place(id);
+            let corner = was.corners(picture)[0];
+            let (center, half) = was.on(picture);
+            // A corner pulled halfway to the middle leaves half the size, and the same middle.
+            table.drag(corner, half / 2.0);
+            let now = table.place(id);
+            let slack = if id == "title" { 0.06 } else { 0.01 };
+            assert!((now.width / was.width - 0.5).abs() < slack, "{id}: {now:?}");
+            assert!(close(now.center.x, was.center.x) && close(now.center.y, was.center.y));
+            assert_eq!(table.steps, 1, "{id}");
+
+            // The handle under it turns it: a quarter of the way round is 90 degrees.
+            let below = now.on(picture).1.y + TURN;
+            let handle = center + vec2(0.0, below);
+            table.drag(handle, vec2(-below, -below));
+            let now = table.place(id);
+            assert_eq!((now.rotate, table.steps), (90.0, 2), "{id}");
+            assert!(close(now.center.x, was.center.x) && close(now.center.y, was.center.y));
+        }
+
+        // The right side of a frame goes with the pointer, the others stay.
+        let mut table = Table::new("pip");
+        table.frame(vec![]);
+        let was = table.place("pip");
+        let (center, half) = was.on(picture);
+        table.drag(center + vec2(half.x, 0.0), vec2(-40.0, 25.0));
+        let now = table.place("pip");
+        assert!(close(now.width, was.width - 0.1) && close(now.height, was.height));
+        let left = |place: &Place| place.center.x - place.width / 2.0;
+        assert!(close(left(&now), left(&was)) && close(now.center.y, was.center.y));
+    }
+
+    #[test]
+    fn footage_moves_only_when_it_was_chosen_and_a_locked_track_never() {
+        let bare = Table::drawn().left_bottom() + vec2(20.0, -20.0);
+        let mut table = Table::new("pip");
+        table.drag(bare, vec2(60.0, -30.0));
+        assert_eq!(table.steps, 0, "nobody chose the footage");
+        table.selection = HashSet::from(["base".to_owned()]);
+        table.drag(bare, vec2(60.0, -30.0));
+        let now = table.place("base");
+        assert!(close(now.center.x, 0.65) && close(now.center.y, 0.425));
+        assert_eq!(table.steps, 1);
+
+        let mut table = Table::new("pip");
+        for track in &mut table.project.tracks {
+            track.locked = true;
+        }
+        let at = table.place("pip").on(Table::drawn()).0;
+        table.drag(at, vec2(-60.0, 60.0));
+        assert_eq!(table.steps, 0, "the track is locked");
     }
 
     /// The whole editor on `project`, without a window.
-    struct Desk {
+    struct Editor {
         rig: Rig,
         _dir: tempfile::TempDir,
     }
 
-    impl Desk {
+    impl Editor {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let ws = Workspace::init(dir.path()).unwrap();
@@ -605,124 +1311,133 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
     fn a_click_selects_without_moving_typing_or_asking_the_agent() {
-        let mut desk = Desk::new();
-        let original = desk.rig.project().clone();
+        if !crate::services::isolated(
+            module_path!(),
+            "a_click_selects_without_moving_typing_or_asking_the_agent",
+        ) {
+            return;
+        }
+        let mut editor = Editor::new();
+        let original = editor.rig.project().clone();
         for (id, nudge) in [
             ("title", vec2(2.0, 2.0)),
             ("pip", vec2(-3.0, 2.0)),
             ("caption", vec2(0.0, 3.0)),
         ] {
-            let at = desk.spot(id);
-            desk.drag(at, nudge);
-            assert_eq!(desk.selected(), [id]);
-            assert!(!desk.rig.studio.ask.is_open());
-            assert!(!desk.typing(), "{id}");
+            let at = editor.spot(id);
+            editor.drag(at, nudge);
+            assert_eq!(editor.selected(), [id]);
+            assert!(!editor.rig.studio.ask.is_open());
+            assert!(!editor.typing(), "{id}");
         }
         // Nothing smaller there: the main clip.
-        let corner = desk.picture().left_bottom() + vec2(8.0, -8.0);
-        desk.drag(corner, Vec2::ZERO);
-        assert_eq!(desk.selected(), ["base"]);
-        // Resting on a caption says why it will not move.
-        let caption = desk.spot("caption");
-        // egui shows no tip where the pointer rests within 0.1 s of a click.
-        std::thread::sleep(Duration::from_millis(150));
-        desk.rig.pointer(caption, None);
-        let start = Instant::now();
-        while !desk.rig.frame(vec![]).iter().any(
-            |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == CAPTION_TIP),
-        ) {
-            assert!(start.elapsed() < Duration::from_secs(5), "no tip");
-        }
-        // Dragging what cannot move is no click either.
-        desk.drag(caption, vec2(30.0, -40.0));
-        assert_eq!(desk.selected(), ["base"]);
-        assert_eq!((desk.rig.project(), desk.steps()), (&original, 0));
+        let corner = editor.picture().left_bottom() + vec2(8.0, -8.0);
+        editor.drag(corner, Vec2::ZERO);
+        assert_eq!(editor.selected(), ["base"]);
+        assert_eq!((editor.rig.project(), editor.steps()), (&original, 0));
 
         // Twice on a title puts the cursor in its words; the next click ends the typing and
         // still selects what it landed on.
-        let at = desk.spot("title");
-        desk.drag(at, Vec2::ZERO);
-        desk.drag(at, Vec2::ZERO);
-        desk.rig.frame(vec![]);
-        desk.rig.frame(vec![]);
-        assert!(desk.typing());
-        desk.rig.frame(vec![egui::Event::Text(" there".into())]);
-        let pip = desk.spot("pip");
-        desk.drag(pip, Vec2::ZERO);
-        assert_eq!(desk.title().text, "Hello there");
-        assert_eq!((desk.selected(), desk.steps()), (vec!["pip"], 1));
-        assert!(!desk.typing());
+        let at = editor.spot("title");
+        let controls = crate::testing::find(&editor.rig.parts, "Play")
+            .unwrap()
+            .rect;
+        editor.drag(at, Vec2::ZERO);
+        editor.drag(at, Vec2::ZERO);
+        editor.rig.frame(vec![]);
+        editor.rig.frame(vec![]);
+        assert!(editor.typing());
+        let play = |editor: &Editor| {
+            crate::testing::find(&editor.rig.parts, "Play")
+                .unwrap()
+                .rect
+        };
+        assert_eq!(play(&editor), controls, "the field pushes nothing away");
+        editor.rig.frame(vec![egui::Event::Text("Kumusta".into())]);
+        let pip = editor.spot("pip");
+        editor.drag(pip, Vec2::ZERO);
+        assert_eq!(
+            editor.title().text,
+            "Kumusta",
+            "typing replaces the chosen words"
+        );
+        assert_eq!((editor.selected(), editor.steps()), (vec!["pip"], 1));
+        assert!(!editor.typing());
     }
 
     #[test]
-    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
     fn a_drag_is_one_undo_step_and_lands_where_the_pointer_went() {
-        let mut desk = Desk::new();
-        let original = desk.rig.project().clone();
-        let (at, size) = (desk.spot("title"), desk.picture().size());
-        let before = desk.rig.studio.picture.area("title").unwrap();
-        desk.drag(at, vec2(-20.0, -90.0));
-        assert_eq!((desk.steps(), desk.selected()), (1, vec!["title"]));
+        if !crate::services::isolated(
+            module_path!(),
+            "a_drag_is_one_undo_step_and_lands_where_the_pointer_went",
+        ) {
+            return;
+        }
+        let mut editor = Editor::new();
+        let original = editor.rig.project().clone();
+        let (at, size) = (editor.spot("title"), editor.picture().size());
+        let before = editor.rig.studio.picture.area("title").unwrap();
+        editor.drag(at, vec2(-20.0, -90.0));
+        assert_eq!((editor.steps(), editor.selected()), (1, vec!["title"]));
         let (dx, dy) = (-20.0 / size.x, -90.0 / size.y);
-        let place = desk.title().position.unwrap();
+        let place = editor.title().position.unwrap();
         assert!((place.x - 0.3 - dx).abs() < 1e-3 && (place.y - 0.6 - dy).abs() < 1e-3);
-        desk.rig.settle();
-        let after = desk.rig.studio.picture.area("title").unwrap();
+        editor.rig.settle();
+        let after = editor.rig.studio.picture.area("title").unwrap();
         assert!((after.x - before.x - dx).abs() < 0.005 && (after.y - before.y - dy).abs() < 0.005);
 
         // Beside both centre lines it goes on them.
-        let at = desk.spot("title");
+        let at = editor.spot("title");
         let centre = vec2((0.5 - place.x) * size.x, (0.5 - place.y) * size.y);
-        desk.drag(at, centre + vec2(5.0, -5.0));
+        editor.drag(at, centre + vec2(5.0, -5.0));
         assert_eq!(
-            (desk.title().position, desk.steps()),
+            (editor.title().position, editor.steps()),
             (Some(Point::CENTER), 2)
         );
-        desk.rig.settle();
+        editor.rig.settle();
 
         // A framed clip keeps its size, and its centre stays on the picture.
-        let at = desk.spot("pip");
-        desk.drag(at, vec2(size.x, 30.0));
-        let frame = desk.frame();
-        assert_eq!((frame.w, frame.h, desk.steps()), (PIP.w, PIP.h, 3));
+        let at = editor.spot("pip");
+        editor.drag(at, vec2(size.x, 30.0));
+        let frame = editor.frame();
+        assert_eq!((frame.w, frame.h, editor.steps()), (PIP.w, PIP.h, 3));
         assert!((frame.x + PIP.w / 2.0 - 1.0).abs() < 1e-6);
         assert!((frame.y - PIP.y - 30.0 / size.y).abs() < 1e-3);
         for _ in 0..3 {
-            desk.rig.studio.undo(false);
+            editor.rig.studio.undo(false);
         }
-        assert_eq!(*desk.rig.project(), original);
-        desk.rig.settle();
+        assert_eq!(*editor.rig.project(), original);
+        editor.rig.settle();
 
         // Escape puts it back, and letting go afterwards does nothing.
-        let at = desk.spot("title");
-        desk.rig.pointer(at, Some(true));
-        desk.rig.pointer(at + vec2(40.0, 0.0), None);
-        assert!(desk.rig.studio.picture.dragging());
-        desk.rig.key(Key::Escape);
-        desk.rig.pointer(at + vec2(50.0, 0.0), Some(false));
-        assert_eq!((desk.rig.project(), desk.steps()), (&original, 0));
+        let at = editor.spot("title");
+        editor.rig.pointer(at, Some(true));
+        editor.rig.pointer(at + vec2(40.0, 0.0), None);
+        assert!(editor.rig.studio.picture.dragging());
+        editor.rig.key(Key::Escape);
+        editor.rig.pointer(at + vec2(50.0, 0.0), Some(false));
+        assert_eq!((editor.rig.project(), editor.steps()), (&original, 0));
         // Out and back again is no edit either.
-        desk.rig.settle();
-        desk.rig.pointer(at, Some(true));
-        desk.rig.pointer(at + vec2(40.0, 0.0), None);
-        desk.rig.pointer(at, None);
-        desk.rig.pointer(at, Some(false));
-        assert_eq!((desk.rig.project(), desk.steps()), (&original, 0));
+        editor.rig.settle();
+        editor.rig.pointer(at, Some(true));
+        editor.rig.pointer(at + vec2(40.0, 0.0), None);
+        editor.rig.pointer(at, None);
+        editor.rig.pointer(at, Some(false));
+        assert_eq!((editor.rig.project(), editor.steps()), (&original, 0));
 
         // A project from a newer VeeCut can be looked at.
-        desk.rig.settle();
-        desk.rig.studio.selection.clear();
-        desk.rig.studio.document.as_mut().unwrap().locked = Some("/future".into());
-        desk.drag(at, vec2(-40.0, 0.0));
-        assert_eq!((desk.selected().len(), desk.steps()), (0, 0));
-        desk.drag(at, Vec2::ZERO);
-        assert_eq!(desk.selected(), ["title"]);
-        assert_eq!(desk.rig.studio.notices.first_error(), None);
+        editor.rig.settle();
+        editor.rig.studio.selection.clear();
+        editor.rig.studio.document.as_mut().unwrap().locked = Some("/future".into());
+        editor.drag(at, vec2(-40.0, 0.0));
+        assert_eq!((editor.selected().len(), editor.steps()), (0, 0));
+        editor.drag(at, Vec2::ZERO);
+        assert_eq!(editor.selected(), ["title"]);
+        assert_eq!(editor.rig.studio.notices.first_error(), None);
 
         // So can an edit with a style being tried on it.
-        let studio = &mut desk.rig.studio;
+        let studio = &mut editor.rig.studio;
         studio.document.as_mut().unwrap().locked = None;
         let mut styled = original.clone();
         styled.captions.size = 0.08;
@@ -733,88 +1448,223 @@ mod tests {
             .services
             .skill_job(&studio.workspace, crate::services::SkillJob::Refresh);
         let start = Instant::now();
-        while !desk.rig.studio.services.styles_ready() {
+        while !editor.rig.studio.services.styles_ready() {
             assert!(start.elapsed() < Duration::from_secs(20), "no styles");
-            desk.rig.frame(vec![]);
+            editor.rig.frame(vec![]);
         }
-        desk.rig.studio.try_style("Big", &style, None);
-        assert!(desk.rig.studio.style_trial.is_some());
-        desk.rig.settle();
-        let at = desk.spot("title");
-        desk.drag(at, vec2(-40.0, 0.0));
-        let pip = desk.spot("pip");
-        desk.drag(pip, Vec2::ZERO);
-        assert_eq!(desk.selected(), ["pip"]);
-        assert_eq!((desk.rig.project(), desk.steps()), (&original, 0));
-        assert!(desk.rig.studio.style_trial.is_some());
+        editor.rig.studio.try_style("Big", &style, None);
+        assert!(editor.rig.studio.style_trial.is_some());
+        editor.rig.settle();
+        let at = editor.spot("title");
+        editor.drag(at, vec2(-40.0, 0.0));
+        let pip = editor.spot("pip");
+        editor.drag(pip, Vec2::ZERO);
+        assert_eq!(editor.selected(), ["pip"]);
+        assert_eq!((editor.rig.project(), editor.steps()), (&original, 0));
+        assert!(editor.rig.studio.style_trial.is_some());
     }
 
     #[test]
-    #[ignore = "starts Studio services and playback; run with an isolated VEECUT_HOME"]
     fn a_click_while_playing_pauses_and_stale_boxes_are_ignored() {
-        let mut desk = Desk::new();
-        let at = desk.spot("title");
-        assert!(desk.rig.studio.picture.boxes.is_some());
-        let picture = desk.picture();
-        desk.rig.key(Key::Space);
+        if !crate::services::isolated(
+            module_path!(),
+            "a_click_while_playing_pauses_and_stale_boxes_are_ignored",
+        ) {
+            return;
+        }
+        let mut editor = Editor::new();
+        let at = editor.spot("title");
+        assert!(editor.rig.studio.picture.boxes.is_some());
+        let picture = editor.picture();
+        editor.rig.key(Key::Space);
         // What it waits for shows over the picture, and is no obstacle to the click below.
-        let shapes = desk.rig.frame(vec![]);
+        let shapes = editor.rig.frame(vec![]);
         let wait = shapes.iter().find(|shape| {
             matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Starting playback…")
         });
         assert!(picture.contains_rect(wait.unwrap().shape.visual_bounding_rect()));
         let start = Instant::now();
-        while desk.rig.studio.picture.boxes.is_some() {
+        while editor.rig.studio.picture.boxes.is_some() {
             assert!(start.elapsed() < Duration::from_secs(20), "no playback");
-            desk.rig.frame(vec![]);
+            editor.rig.frame(vec![]);
         }
-        assert!(desk.rig.studio.playback.playing);
-        desk.drag(at, Vec2::ZERO);
-        assert!(!desk.rig.studio.playback.playing);
+        assert!(editor.rig.studio.playback.playing);
+        editor.drag(at, Vec2::ZERO);
+        assert!(!editor.rig.studio.playback.playing);
         // The picture is still a moving one, so nobody knows yet what is where on it.
-        assert!(!desk.rig.studio.preview_current());
-        desk.drag(at, Vec2::ZERO);
-        assert!(desk.selected().is_empty());
-        desk.rig.settle();
-        desk.drag(at, Vec2::ZERO);
-        assert_eq!(desk.selected(), ["title"]);
-        assert_eq!(desk.steps(), 0);
+        assert!(!editor.rig.studio.preview_current());
+        editor.drag(at, Vec2::ZERO);
+        assert!(editor.selected().is_empty());
+        editor.rig.settle();
+        editor.drag(at, Vec2::ZERO);
+        assert_eq!(editor.selected(), ["title"]);
+        assert_eq!(editor.steps(), 0);
     }
 
     #[test]
-    #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
     fn point_makes_one_circle_and_switches_off() {
-        let mut desk = Desk::new();
-        let at = desk.spot("title");
-        desk.rig.click("Point at a spot", false);
-        assert!(desk.rig.studio.picture.point);
-        desk.drag(at, vec2(60.0, 40.0));
-        let region = desk.rig.studio.note_draft.region;
-        assert!(region.is_some() && !desk.rig.studio.picture.point);
-        assert!(desk.rig.studio.ask.is_open());
-        assert_eq!(desk.steps(), 0);
+        if !crate::services::isolated(module_path!(), "point_makes_one_circle_and_switches_off") {
+            return;
+        }
+        let mut editor = Editor::new();
+        let at = editor.spot("title");
+        editor.rig.click("Point at a spot", false);
+        assert!(editor.rig.studio.picture.point);
+        editor.drag(at, vec2(60.0, 40.0));
+        let region = editor.rig.studio.note_draft.region;
+        assert!(region.is_some() && !editor.rig.studio.picture.point);
+        assert!(editor.rig.studio.ask.is_open());
+        assert_eq!(editor.steps(), 0);
         // The same drag now moves the title, and the pinned note keeps its circle.
-        desk.rig.settle();
-        desk.drag(at, vec2(60.0, 40.0));
-        assert_eq!((desk.steps(), desk.selected()), (1, vec!["title"]));
-        assert_eq!(desk.rig.studio.note_draft.region, region);
+        editor.rig.settle();
+        editor.drag(at, vec2(60.0, 40.0));
+        assert_eq!((editor.steps(), editor.selected()), (1, vec!["title"]));
+        assert_eq!(editor.rig.studio.note_draft.region, region);
 
-        desk.rig.settle();
-        desk.rig.click("Point at a spot", false);
-        desk.rig.pointer(at, Some(true));
-        desk.rig.pointer(at + vec2(30.0, 30.0), None);
-        desk.rig.key(Key::Escape);
-        assert!(!desk.rig.studio.picture.point);
-        desk.rig.pointer(at + vec2(30.0, 30.0), Some(false));
+        editor.rig.settle();
+        editor.rig.click("Point at a spot", false);
+        editor.rig.pointer(at, Some(true));
+        editor.rig.pointer(at + vec2(30.0, 30.0), None);
+        editor.rig.key(Key::Escape);
+        assert!(!editor.rig.studio.picture.point);
+        editor.rig.pointer(at + vec2(30.0, 30.0), Some(false));
         assert_eq!(
-            desk.rig.studio.note_draft.region, region,
+            editor.rig.studio.note_draft.region, region,
             "no second circle"
         );
 
         // M points at the moment too, beside the circle.
-        desk.rig.key(Key::M);
-        assert!(desk.rig.studio.ask.is_open());
-        let draft = &desk.rig.studio.note_draft;
+        editor.rig.key(Key::M);
+        assert!(editor.rig.studio.ask.is_open());
+        let draft = &editor.rig.studio.note_draft;
         assert!(draft.region == region && draft.things.len() == 2);
+    }
+
+    #[test]
+    fn captions_move_together_and_nudges_are_one_step() {
+        if !crate::services::isolated(
+            module_path!(),
+            "captions_move_together_and_nudges_are_one_step",
+        ) {
+            return;
+        }
+        let mut editor = Editor::new();
+        let size = editor.picture().size();
+        let was = editor.rig.project().captions.position;
+        let at = editor.spot("caption");
+        editor.drag(at, vec2(0.0, -60.0));
+        let now = editor.rig.project().captions.position;
+        assert!((now - was + 60.0 / size.y).abs() < 1e-3, "{was} {now}");
+        assert_eq!((editor.steps(), editor.selected()), (1, vec!["caption"]));
+
+        // The keyboard moves the title by pixels of the video, a row of presses as one step.
+        editor.rig.settle();
+        editor.rig.studio.selection = HashSet::from(["title".into()]);
+        let was = editor.title().position.unwrap();
+        let press = |editor: &mut Editor, modifiers| {
+            let held = egui::Event::ModifiersChanged(modifiers);
+            let key = crate::testing::key(Key::ArrowRight, modifiers);
+            editor.rig.frame(vec![held, key]);
+            let let_go = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
+            editor.rig.frame(vec![let_go]);
+        };
+        press(&mut editor, egui::Modifiers::ALT);
+        press(&mut editor, egui::Modifiers::ALT);
+        press(&mut editor, egui::Modifiers::ALT | egui::Modifiers::SHIFT);
+        let now = editor.title().position.unwrap();
+        let width = editor.rig.project().canvas.width as f32;
+        assert!(((now.x - was.x) * width - 12.0).abs() < 0.05 && now.y == was.y);
+        assert_eq!(editor.steps(), 2);
+    }
+
+    #[test]
+    fn a_crop_is_dragged_on_the_footage_and_kept_with_done() {
+        if !crate::services::isolated(
+            module_path!(),
+            "a_crop_is_dragged_on_the_footage_and_kept_with_done",
+        ) {
+            return;
+        }
+        let mut editor = Editor::new();
+        // Tall enough to show the whole form.
+        editor.rig.size = vec2(1440.0, 1800.0);
+        editor.rig.settle();
+        let original = editor.rig.project().clone();
+        let open = |editor: &mut Editor| {
+            editor.rig.studio.selection = HashSet::from(["base".into()]);
+            editor.rig.frame(vec![]);
+            editor.rig.click("Crop", false);
+            let start = Instant::now();
+            let ready = |editor: &Editor| {
+                let source = editor.rig.studio.picture.source.as_ref();
+                source.is_some_and(SourceView::ready)
+            };
+            while !ready(editor) {
+                assert!(start.elapsed() < Duration::from_secs(20), "no footage");
+                editor.rig.frame(vec![]);
+            }
+            editor.rig.frame(vec![]);
+            let view = crate::testing::find(&editor.rig.parts, "Crop the footage");
+            view.unwrap().rect
+        };
+        let room = open(&mut editor).shrink(12.0);
+        // The footage is square, in the middle of its room.
+        let side = room.width().min(room.height());
+        let footage = egui::Rect::from_center_size(room.center(), Vec2::splat(side));
+        // A clip that fills the picture keeps the picture's shape, here a square.
+        editor.drag(footage.left_top(), Vec2::splat(side / 2.0));
+        editor.rig.click("Done", false);
+        assert!(editor.rig.studio.picture.source.is_none());
+        let clip = editor.rig.project().item("base").unwrap().clip().unwrap();
+        let crop = clip.crop.expect("cropped");
+        assert!(
+            (crop.x - 0.5).abs() < 0.02 && (crop.w - 0.5).abs() < 0.02,
+            "{crop:?}"
+        );
+        assert!(
+            (crop.y - 0.5).abs() < 0.02 && (crop.h - 0.5).abs() < 0.02,
+            "{crop:?}"
+        );
+        assert_eq!(editor.steps(), 1);
+        editor.rig.studio.undo(false);
+        assert_eq!(*editor.rig.project(), original);
+
+        // The eyedropper opens with the green screen, and a click takes the colour under it.
+        editor.rig.settle();
+        editor.rig.click("Cut out", false);
+        // Until it has slid open.
+        for _ in 0..30 {
+            editor.rig.frame(vec![]);
+        }
+        editor.rig.click("Green screen", false);
+        let start = Instant::now();
+        while !editor
+            .rig
+            .studio
+            .picture
+            .source
+            .as_ref()
+            .is_some_and(SourceView::ready)
+        {
+            assert!(start.elapsed() < Duration::from_secs(20), "no footage");
+            editor.rig.frame(vec![]);
+        }
+        editor.rig.frame(vec![]);
+        editor.drag(footage.center(), Vec2::ZERO);
+        let clip = editor.rig.project().item("base").unwrap().clip().unwrap();
+        assert_eq!(clip.key.as_ref().unwrap().color, Color::rgb(40, 90, 70));
+        assert!(editor.rig.studio.picture.source.is_none());
+        while editor.steps() > 0 {
+            editor.rig.studio.undo(false);
+        }
+        assert_eq!(*editor.rig.project(), original);
+
+        // Escape leaves the footage as it was.
+        editor.rig.settle();
+        open(&mut editor);
+        editor.drag(footage.left_top(), Vec2::splat(side / 2.0));
+        editor.rig.key(Key::Escape);
+        assert!(editor.rig.studio.picture.source.is_none());
+        assert_eq!(*editor.rig.project(), original);
     }
 }

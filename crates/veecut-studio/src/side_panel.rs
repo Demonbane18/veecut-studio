@@ -2,6 +2,9 @@
 use super::*;
 use crate::{icons::Icon, kit};
 
+/// Pictures that can stand behind a video.
+const PICTURES: &[&str] = &["jpg", "jpeg", "png", "webp"];
+
 /// The width a card starts with and may be dragged to, its gaps included.
 pub(super) struct PanelSize {
     pub default: f32,
@@ -49,38 +52,90 @@ impl Studio {
                 let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(room));
                 if self.selection.len() > 1 {
                     self.group_panel(ui);
-                    return;
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt(("inspector", self.epoch))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let Some(doc) = &self.document else { return };
-                        let selected = self.selection.iter().next().map(String::as_str);
-                        let changes = inspector::show(
-                            ui,
-                            &doc.project,
-                            selected,
-                            doc.dir(),
-                            self.playhead,
-                            |ui, area, asset| {
-                                let (ws, dir) = (&self.workspace, doc.dir());
-                                let picture = self
-                                    .services
-                                    .file_preview(ui, area, ws, self.epoch, dir, asset);
-                                picture.is_some_and(|picture| {
-                                    paint_texture(ui, area, &picture);
-                                    true
-                                })
-                            },
-                        );
-                        self.apply(changes);
-                        self.cutout_ui(ui);
-                    });
+                let Some(doc) = &self.document else { return };
+                self.inspector.cutting = self.clip_tools.busy();
+                let keyed = self.inspector.keyed.clone();
+                let scene = inspector::Scene {
+                    project: &doc.project,
+                    dir: doc.dir(),
+                    playhead: self.playhead,
+                    size: self.still_size,
+                    keyed: &keyed,
+                };
+                let changes = inspector::show(ui, &mut self.inspector, &scene, &self.selection);
+                self.apply(changes);
+                let held = inspector::draft(ui.ctx());
+                if self.picture.follow_fields(held) {
+                    self.preview_due.get_or_insert_with(Instant::now);
+                }
+                if let Some(wish) = self.inspector.wish.take() {
+                    self.grant(wish, ui.ctx());
+                }
             });
     }
 
-    /// What several selected items can do together. Their own settings show one at a time.
+    /// Does what a form of the inspector cannot do itself.
+    fn grant(&mut self, wish: inspector::Wish, ctx: &egui::Context) {
+        use clip_tools::ClipTool;
+        use inspector::Wish;
+        let one = self.selection.iter().next().cloned();
+        let tool = match wish {
+            Wish::Crop => {
+                self.start_crop(ctx);
+                return;
+            }
+            Wish::Dropper => {
+                self.start_dropper(ctx);
+                return;
+            }
+            Wish::Play(from, to) => {
+                self.play_part(from, to, ctx);
+                return;
+            }
+            Wish::Backdrop => {
+                let dialog = rfd::FileDialog::new().add_filter("Picture", PICTURES);
+                if let Some(file) = dialog.pick_file() {
+                    self.use_backdrop(file);
+                }
+                return;
+            }
+            Wish::Lut => {
+                let dialog = rfd::FileDialog::new().add_filter("Color filter", &["cube"]);
+                if let Some(file) = dialog.pick_file() {
+                    self.use_lut(file, one);
+                }
+                return;
+            }
+            Wish::Person => ClipTool::Person,
+            Wish::Behind => ClipTool::Behind,
+            Wish::Reverse => ClipTool::Reverse,
+            Wish::Ramp(curve, strength) => ClipTool::Ramp(curve, strength),
+        };
+        if let Some(id) = one {
+            self.use_tool(tool, id);
+        }
+    }
+
+    /// Plays from one moment to another and goes back to where the playhead was.
+    fn play_part(&mut self, from: f64, to: f64, ctx: &egui::Context) {
+        if self.playback.playing {
+            self.toggle_play(ctx);
+        }
+        let Some(doc) = &self.document else { return };
+        self.playhead = doc.project.canvas.snap(from);
+        self.preview_due = None;
+        self.playback.request(
+            &doc.project,
+            doc.dir(),
+            self.playhead,
+            self.preview_size,
+            playback::Mode::Audition { until: to },
+            ctx,
+        );
+    }
+
+    /// What several selected items can do together. What they have in common is set below it.
     fn group_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading(format!("{} items", self.selection.len()));
         ui.add_space(4.0);

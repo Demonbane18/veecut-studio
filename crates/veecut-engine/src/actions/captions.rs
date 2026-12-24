@@ -15,7 +15,21 @@ use crate::project::{
 use crate::recipes::{self, count};
 use crate::transcript::{Transcript, TranscriptWord};
 
-/// Id, name and the caption settings of each look. Everything else about captions stays.
+/// The caption looks by the names people know them by, for whoever shows them to choose from.
+pub fn named_looks() -> Vec<(&'static str, CaptionStyle)> {
+    let action = super::find("caption_style").expect("an action of its own");
+    let names = action.inputs.iter().find_map(|input| match &input.kind {
+        super::InputKind::Choice { options, .. } => Some(*options),
+        _ => None,
+    });
+    let name = |id| names?.iter().find(|(known, _)| *known == id).map(|n| n.1);
+    looks()
+        .into_iter()
+        .map(|(id, look)| (name(id).unwrap_or(id), look))
+        .collect()
+}
+
+/// Id and the caption settings of each look. Everything else about captions stays.
 pub(super) fn looks() -> [(&'static str, CaptionStyle); 6] {
     const LEMON: Color = Color::rgb(0xFF, 0xE1, 0x00);
     const LIME: Color = Color::rgb(0x4A, 0xF2, 0x6C);

@@ -3,9 +3,11 @@
 mod filter;
 mod model;
 
+use crate::derive::{Job, Made, TimeMap};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, Clip, Item, ItemBody, Mask, Project, Track, TrackKind,
+    Anim, Asset, AssetKind, AssetRole, Clip, Item, ItemBody, Mask, Project, TextPreset, Track,
+    TrackKind,
 };
 use crate::{media, workspace::Workspace};
 use anyhow::{Context, Result, bail, ensure};
@@ -44,6 +46,28 @@ pub fn cutout(
     outline: f32,
     progress: &mut dyn FnMut(&str),
 ) -> Result<CutoutReport> {
+    let mut hear = |step: Step| {
+        match step {
+            Step::Said(line) => progress(line),
+            Step::Frame(done, all) if done == 1 || done % 10 == 0 => {
+                progress(&format!("Cut-out mask: {done}/{all} frames"));
+            }
+            Step::Frame(..) => {}
+        }
+        Ok(())
+    };
+    lay_over(ws, project, project_dir, from, to, outline, &mut hear)
+}
+
+fn lay_over(
+    ws: &Workspace,
+    project: &mut Project,
+    project_dir: &Path,
+    from: f64,
+    to: f64,
+    outline: f32,
+    hear: &mut dyn FnMut(Step) -> Result<()>,
+) -> Result<CutoutReport> {
     let started = Instant::now();
     ensure!(
         (0.0..=0.05).contains(&outline),
@@ -61,7 +85,7 @@ pub fn cutout(
     let source = project.asset_path(project_dir, asset);
     let source_from = clip.src_in;
     let source_to = clip.src_out(to - from);
-    let (mask_path, frames) = make_mask(&source, project_dir, source_from, source_to, progress)?;
+    let (mask_path, frames) = make_mask(&source, project_dir, source_from, source_to, hear)?;
     let mut next = project.clone();
     let mask_asset = if let Some(existing) = next
         .assets
@@ -118,6 +142,213 @@ pub fn cutout(
         frames,
         seconds_taken: started.elapsed().as_secs_f64(),
     })
+}
+
+/// Cuts the person out of a whole clip or picture where it stands: around them the clip turns
+/// see-through, and what is under it or the backdrop shows. A short piece past both ends is
+/// done too, so the clip can still be made a little longer. Like the clip tools it saves nothing.
+pub fn person(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
+    let (track, index) = project
+        .find(item)
+        .with_context(|| format!("There is no clip {item:?} in this project."))?;
+    let shot = &project.tracks[track].items[index];
+    let clip = shot.clip().context("This tool works on clips only.")?;
+    let asset = project
+        .asset(&clip.asset)
+        .context("The clip has no file.")?;
+    ensure!(
+        matches!(asset.kind, AssetKind::Video | AssetKind::Image),
+        "A sound has no picture to cut out."
+    );
+    let source = project.asset_path(job.dir, asset);
+    let (mask, offset) = if asset.kind == AssetKind::Image {
+        (still_mask(&source, job)?, 0.0)
+    } else {
+        let from = (clip.src_in - SPARE).max(0.0);
+        let mut to = clip.src_out(shot.duration) + SPARE;
+        if asset.duration > 0.0 {
+            to = to.min(asset.duration);
+        }
+        let dir = job.dir;
+        let mut hear = |step: Step| told(job, step);
+        (make_mask(&source, dir, from, to, &mut hear)?.0, from)
+    };
+    let mut next = project.clone();
+    let known = |a: &&Asset| a.role == AssetRole::Mask && next.asset_path(job.dir, a) == mask;
+    let mask = match next.assets.iter().find(known) {
+        Some(asset) => asset.id.clone(),
+        None => job
+            .ws
+            .add_asset(&mut next, job.dir, &mask, AssetRole::Mask)?,
+    };
+    let shot = &mut next.tracks[track].items[index];
+    let clip = shot.clip_mut().context("This tool works on clips only.")?;
+    clip.mask = Some(Mask {
+        asset: mask,
+        offset,
+        outline: 0.0,
+    });
+    next.validate()?;
+    Ok(Made {
+        project: next,
+        said: "Cut out the person".into(),
+        items: vec![item.into()],
+        moved: TimeMap::default(),
+    })
+}
+
+/// Puts huge `words` between the person of a main clip and what is behind them, from `at` on for
+/// `seconds` or to the end of the clip. Like the clip tools it saves nothing.
+pub fn behind(
+    job: &mut Job,
+    project: &Project,
+    item: &str,
+    at: f64,
+    seconds: f64,
+    words: &str,
+) -> Result<Made> {
+    let shot = project
+        .item(item)
+        .with_context(|| format!("There is no clip {item:?} in this project."))?;
+    let from = if shot.contains(at) { at } else { shot.start };
+    let to = (from + seconds).min(shot.end());
+    let mut next = project.clone();
+    let (ws, dir) = (job.ws, job.dir);
+    let mut hear = |step: Step| told(job, step);
+    lay_over(ws, &mut next, dir, from, to, 0.0, &mut hear)?;
+    let added = ops::apply(
+        &mut next,
+        &Op::AddText {
+            text: words.to_owned(),
+            start: from,
+            duration: to - from,
+            preset: TextPreset::Mega,
+            position: None,
+            style: None,
+            anim_in: None,
+            anim_out: None,
+            track: None,
+        },
+    )?;
+    Ok(Made {
+        project: next,
+        said: "Put words behind the person".into(),
+        items: added.items,
+        moved: TimeMap::default(),
+    })
+}
+
+fn told(job: &mut Job, step: Step) -> Result<()> {
+    match step {
+        Step::Said(line) => job.step(DOWNLOAD * fraction(line).unwrap_or(0.0)),
+        Step::Frame(done, all) => {
+            job.step(DOWNLOAD + (1.0 - DOWNLOAD) * done as f64 / all.max(1) as f64)
+        }
+    }
+}
+
+/// Seconds of the file cut out past both ends of a clip.
+const SPARE: f64 = 1.0;
+/// The share of the work that getting the model ready is.
+const DOWNLOAD: f64 = 0.1;
+
+/// What `make_mask` tells while it works. An error ends it.
+enum Step<'a> {
+    Said(&'a str),
+    Frame(usize, usize),
+}
+
+/// How far a line such as "MODNet download: 3/25 bytes" says something is.
+fn fraction(line: &str) -> Option<f64> {
+    let (done, all) = line.split_once('/')?;
+    let done: f64 = done.rsplit(' ').next()?.parse().ok()?;
+    let all: f64 = all.split(' ').next()?.parse().ok()?;
+    (all > 0.0).then(|| (done / all).clamp(0.0, 1.0))
+}
+
+/// The mask of a picture, as a picture.
+fn still_mask(source: &Path, job: &mut Job) -> Result<PathBuf> {
+    let source = source.canonicalize().context("finding the picture")?;
+    let meta = fs::metadata(&source)?;
+    let mut hash = Sha256::new();
+    hash.update(source.as_os_str().as_encoded_bytes());
+    let state = format!(
+        "|{}|{:?}|{}|still-v1",
+        meta.len(),
+        meta.modified()?,
+        model::SHA
+    );
+    hash.update(state);
+    let cache = job.dir.join(".cache/masks");
+    fs::create_dir_all(&cache)?;
+    let path = cache.join(format!("{:x}.png", hash.finalize()));
+    if path.is_file() {
+        return Ok(path);
+    }
+    let picture = image::ImageReader::open(&source)?
+        .with_guessed_format()?
+        .decode()
+        .with_context(|| format!("reading {}", source.display()))?;
+    let rgb = picture.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    let mut downloaded = 0.0;
+    let mut model = model::Model::load(w, h, &mut |line| {
+        downloaded = fraction(line).unwrap_or(downloaded);
+        let _ = job.step(0.5 * downloaded);
+    })?;
+    job.step(0.5)?;
+    let mut mask = Vec::new();
+    model.infer(&rgb, &mut mask)?;
+    let mut full = FullSize::new(w, h);
+    full.mask(&rgb, &model, &mask);
+    let gray =
+        image::GrayImage::from_raw(w, h, full.gray).context("the mask has the wrong size")?;
+    let part = tempfile::Builder::new()
+        .prefix("mask-")
+        .suffix(".part")
+        .tempfile_in(&cache)?;
+    gray.write_to(
+        &mut std::io::BufWriter::new(part.as_file()),
+        image::ImageFormat::Png,
+    )?;
+    part.persist(&path).context("saving the mask")?;
+    job.step(1.0)?;
+    Ok(path)
+}
+
+/// Brings the model's small masks to the size of the picture, their edge along the picture's own.
+struct FullSize {
+    guided: filter::Guided,
+    luma: Vec<f32>,
+    full: Vec<f32>,
+    gray: Vec<u8>,
+}
+
+impl FullSize {
+    fn new(width: u32, height: u32) -> Self {
+        let (width, height) = (width as usize, height as usize);
+        Self {
+            guided: filter::Guided::new(width, height),
+            luma: vec![0.0; width * height],
+            full: vec![0.0; width * height],
+            gray: vec![0; width * height],
+        }
+    }
+
+    fn mask(&mut self, rgb: &image::RgbImage, model: &model::Model, mask: &[f32]) -> &[u8] {
+        for (luma, p) in self.luma.iter_mut().zip(rgb.pixels()) {
+            *luma = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0;
+        }
+        let (mw, mh) = (model.width as usize, model.height as usize);
+        let (w, h) = (rgb.width() as usize, rgb.height() as usize);
+        upsample(mask, mw, mh, &mut self.full, w, h);
+        let radius = (w / mw).max(1) * 4;
+        self.guided.refine(&self.luma, &mut self.full, radius);
+        for (gray, value) in self.gray.iter_mut().zip(&self.full) {
+            *gray = (value * 255.0).round() as u8;
+        }
+        &self.gray
+    }
 }
 
 fn covering(project: &Project, from: f64, to: f64) -> Result<&Item> {
@@ -192,7 +423,7 @@ fn make_mask(
     dir: &Path,
     from: f64,
     to: f64,
-    progress: &mut dyn FnMut(&str),
+    hear: &mut dyn FnMut(Step) -> Result<()>,
 ) -> Result<(PathBuf, usize)> {
     let source = source.canonicalize().context("finding cutout source")?;
     let meta = fs::metadata(&source)?;
@@ -225,10 +456,16 @@ fn make_mask(
             "cached mask metadata is invalid: {}",
             path.display()
         );
-        progress("Reusing cached cut-out mask");
+        hear(Step::Said("Reusing cached cut-out mask"))?;
         return Ok((path, (cached.duration * cached.fps).round() as usize));
     }
-    let mut model = model::Model::load(info.width, info.height, progress)?;
+    let mut heard = Ok(());
+    let mut model = model::Model::load(info.width, info.height, &mut |line| {
+        if heard.is_ok() {
+            heard = hear(Step::Said(line));
+        }
+    })?;
+    heard?;
     let part = tempfile::Builder::new()
         .prefix("mask-")
         .suffix(".part")
@@ -290,13 +527,10 @@ fn make_mask(
         .take()
         .context("ffmpeg encoder has no input")?;
     let mut rgb = image::RgbImage::new(info.width, info.height);
-    let n = (info.width * info.height) as usize;
-    let mut luma = vec![0.0f32; n];
-    let mut full = vec![0.0f32; n];
-    let mut gray = vec![0u8; n];
+    let all = (duration * info.fps).ceil() as usize;
     let mut previous = Vec::new();
     let mut mask = Vec::with_capacity((model.width * model.height) as usize);
-    let mut guided = filter::Guided::new(info.width as usize, info.height as usize);
+    let mut full = FullSize::new(info.width, info.height);
     let mut frames = 0;
     loop {
         let bytes: &mut [u8] = rgb.as_mut();
@@ -309,33 +543,9 @@ fn make_mask(
             .context("ffmpeg returned a partial source frame")?;
         model.infer(&rgb, &mut mask)?;
         filter::smooth(&mut mask, &mut previous);
-        for (i, p) in rgb.pixels().enumerate() {
-            luma[i] = (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0;
-        }
-        upsample(
-            &mask,
-            model.width as usize,
-            model.height as usize,
-            &mut full,
-            info.width as usize,
-            info.height as usize,
-        );
-        guided.refine(
-            &luma,
-            &mut full,
-            (info.width / model.width).max(1) as usize * 4,
-        );
-        for (dst, value) in gray.iter_mut().zip(&full) {
-            *dst = (value * 255.0).round() as u8;
-        }
-        output.write_all(&gray)?;
+        output.write_all(full.mask(&rgb, &model, &mask))?;
         frames += 1;
-        if frames == 1 || frames % 10 == 0 {
-            progress(&format!(
-                "Cut-out mask: {frames}/{} frames",
-                (duration * info.fps).ceil() as usize
-            ));
-        }
+        hear(Step::Frame(frames, all))?;
     }
     drop(output);
     ensure!(

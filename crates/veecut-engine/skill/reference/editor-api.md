@@ -211,7 +211,7 @@ Adds on-screen text. Wrap words in `*asterisks*` to draw them in the accent colo
 - `plain` draws glyphs without a box, shadow or default animation, and respects an explicit `position` without a safe-area clamp.
 - `anim_in` and `anim_out`: `none`, `fade`, `pop`, `slide_up`, `slide_down`, `slide_left`, `slide_right`, `typewriter`, `wipe`, `zoom_in`, `zoom_out`, `spin`, `blur`, `bounce`, `flip`. Without them each preset uses its default: `none` for `shock`, `black_card`, `mega`, `marker`, `meter` and `plain`, and `fade` for the rest. Marker and meter animate within the preset; the keyword's blur-in is also part of its look.
 - `position`: the center of the text, like `{"x":0.5,"y":0.3}`. Better leave it out: the text goes to its preset's place inside the platform safe zones and, where the project knows the speaker's face, up or down until it is clear of it (`callout`, `meter`, `mega`, `black_card` and `plain` stay). When a text or picture you placed covers a face, the result names it and gives the op that moves it off.
-- `style` overrides the preset: `font`, `size` (fraction of the height), `color`, `accent`, `background`, `stroke` (outline width as a fraction of the font size), `uppercase`, `align` (`left`, `center`, `right`), `tracking` (spacing between glyphs in em) and `weight` (1 to 1000). Colors are `#RRGGBB` or `#RRGGBBAA`.
+- `style` overrides the preset: `font`, `size` (fraction of the height), `color`, `accent`, `background`, `stroke` (outline width as a fraction of the font size), `uppercase`, `align` (`left`, `center`, `right`), `tracking` (spacing between glyphs in em), `weight` (1 to 1000) and `shadow` (true or false; `plain` text shows `stroke` and `background` only when it is set). Colors are `#RRGGBB` or `#RRGGBBAA`.
 - `track`: a text track id. Without it the text goes on the first text track.
 
 ### add_zoom
@@ -306,7 +306,7 @@ Each is optional. `null` takes it off, and fields left out of an object keep the
 | `voice` | Voice effect: `deep`, `high`, `robot`, `phone`, `megaphone`, `radio`, `echo`, `cave` or `underwater`. |
 | `anim` | `{"enter":"none","exit":"none","repeat":"none","seconds":0.5,"loop_seconds":1.2}`. `enter` and `exit` take the text animations, `repeat` takes `pulse`, `float`, `wiggle`, `spin`, `blink` or `shake`. |
 
-Text fields: `text`, `preset`, `style`, `position`, `anim_in`, `anim_out`, `anim_loop` (a `repeat` value from the table above) and `anim_secs` (seconds coming in and leaving each take, 0.1 to 3; 0.3 without it).
+Text fields: `text`, `preset`, `style`, `position`, `anim_in`, `anim_out`, `anim_loop` (a `repeat` value from the table above) and `anim_secs` (seconds coming in and leaving each take, 0.1 to 3; 0.3 without it). Text with `motion` keys plays its animations only when `anim_secs` is set.
 
 Use [`set_speed`](#set_speed) to change a clip's speed. A patch of `speed` alone keeps the clip's length, so the clip covers more or less of the source and nothing else moves; it is refused when the file is too short for that.
 

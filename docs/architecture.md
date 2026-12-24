@@ -93,7 +93,7 @@ executable, configuration home or spend ledger.
   position), `Caption` (words timed from item start), `Shape` and `Adjust`.
 - Project files load as versions 1 through 5. Version 5 is written only when something it added
   is used: `canvas.backdrop`, `look.filter`, a LUT asset, `Track.locked`, `Item.group`, motion or
-  effects on a main clip, one of the clip fields after `mask`, `Text.anim_loop` or `anim_secs`, or
+  effects on a main clip, one of the clip fields after `mask`, `Text.anim_loop` or `anim_secs`, `TextStyle.shadow`, or
   a later variant of `Fx`, `TransitionKind`, `Blend`, `Anim` or `ShapeKind`. Those variants follow
   the older ones in each enum, because `needs_v5` compares by order; append new ones. Otherwise
   version 4 is written when `style_parts` records installed pack sources, version 3 when a marker
@@ -457,7 +457,8 @@ them composes the same bytes as before.
   blurred and enlarged again around the picture (`backdrop.rs`).
 - Animations are one function of how far something has come in (`graphics/timing.rs`); leaving
   runs it backwards. Loops fit a whole number of rounds into the time between, so they start and
-  end at rest. Plain text and meters still ignore the old animations unless `anim_secs` is set.
+  end at rest. Plain text and meters still ignore the old animations unless `anim_secs` is set, and text with keys
+  ignores all of them unless it is.
 - The ignored test `render::compose::tests::tool_bench` times each tool on real footage
   (`VEECUT_BENCH_VIDEO=clip.mp4`).
 The mix has four buses. `Voice` is speech that follows the project's `voice_cleanup` (a high-pass
@@ -1792,10 +1793,22 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
 - **Commands.** `shortcuts::Command` is the one list of what a key does. The toolbar (`tools.rs`), the
   menus, the tooltips and the sheet of shortcuts read their keys from it. `shortcuts::group` says where
   a command stands in the sheet; a new one is under Edit until it is named there.
-- **Inspector.** `inspector/mod.rs` picks the form for what is selected; each form edits a clone of
-  its value, and the difference becomes one `Op::Patch`. `fields.rs` has its rows and keeps a drag or
-  a typed value as a draft until it ends, so that it is one undo step. Drawing a form never changes
-  a value.
+- **Inspector.** `inspector/mod.rs` picks the tabs and the form for what is selected; each form edits
+  a clone of its value, and the difference becomes one `Op::Patch`. `fields.rs` has its rows and
+  keeps a drag or a typed value as a draft until it ends, so that it is one undo step; the picture
+  shows the draft meanwhile (`inspector::draft`). Drawing a form never changes a value. For several
+  items of one kind the form is that of the first, and its ops are repeated for the others without
+  what is their own (`for_another`). What a form cannot do itself, such as choosing a file, it
+  leaves in `Inspector::wish`, which `side_panel.rs` grants.
+- **Place.** `inspector/place.rs` says where an item stands (`Scene::place`) and what moving, scaling
+  and turning it changes (`Scene::changed`): a title's position and size, a frame, or a pose, and
+  with keyframes always the one at the playhead. The sliders, the handles on the picture and the
+  arrow keys all go through it.
+- **Cards.** `inspector/pictures.rs` draws the small pictures on the cards on a thread of its own,
+  each once, with the engine's `render::Gallery` and text renderer.
+- **Clip tools.** `clip_tools.rs` runs what makes a file (freeze, reverse, curves, steady, cut out)
+  one at a time off the UI thread, with its progress and Stop over the picture. When somebody went
+  on editing meanwhile, it runs once more on the new edit, which finds the file there.
 - **Quitting.** Every way out saves, including Quit in the menu or the Dock, which reach only
   `on_exit`, and an inspector field still being typed. Closing the window asks first, in one
   question, while an export, an Auto-edit, Add captions or an agent runs. Captures and the scripted
@@ -2001,18 +2014,18 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   the box of each item on it (`render_review_frame`, and `render_draft_frame` during a slow drag);
   `Picture::boxes` is replaced with the picture, and a playing picture has none, so a click cannot
   land on an older frame's boxes. Hovering outlines the item, and the selected one stays outlined.
-  An adjustment of the whole picture is left out: it has nothing of its own to click. A press
-  that moves 4 points or more on a title, or on an overlay clip with a `frame`, drags it. The box
-  follows the pointer and the stills are drawn from a copy with the move in it, so captions that
-  dodge the title already do. Letting go sends one `patch` of `position`, or of `frame.x` and
-  `frame.y`: the old centre plus the movement, kept within 0 to 1 and put on a centre line within
-  6 points of it. A title without a position of its own, or held back by the picture's edge, starts
-  from where it is drawn (`Graphics::text_position`). Shift keeps to one axis and Escape cancels.
-  Captions share one position and full-frame footage has nowhere to go, so those only select, as
-  does everything while a style is tried or in a project from a newer VeeCut. Double-clicking a title
-  puts the cursor in its words (`inspector::edit_words`). Playback's "Starting playback" and
-  "Preparing sound" show over the bottom of the picture. `VEECUT_STUDIO_PICTURE=drag|point`
-  captures the selected item mid-drag, or Point turned on.
+  An adjustment of the whole picture is left out: it has nothing of its own to click. A press that
+  moves 4 points or more takes what is under it: a handle of the selected item (`Grip`), or the item
+  itself, and the main clip only when it is the selected one. The box follows the pointer and the
+  stills are drawn from a copy with `Picture::draft` in it, so captions that dodge a title already
+  do. Letting go sends one `patch` from `Scene::changed`. A box goes on the middle and the edges of
+  the picture within 6 points, a turn on every eighth, with Shift on one axis or every 15 degrees.
+  Captions share one position and size, so dragging one sets `/captions`. Escape cancels. Items on a
+  locked track, a style on trial and a project from a newer VeeCut only select. A double-click types
+  over the words (`Picture::type_in`). `source_view.rs` shows the footage itself in place of the
+  picture, to crop it or to pick the colour of a green screen; `Studio::start_crop` opens it.
+  `VEECUT_STUDIO_PICTURE=drag|point|type` captures the selected item mid-drag, Point turned on, or
+  the words being typed.
 - **Add captions.** The Captions tab of an edit without captions. A worker runs `recipes::listen`
   on a copy of the project while editing goes on; the pages are then built for the edit as it is
   and applied in one undo step, turning captions on if they were off.
@@ -2035,15 +2048,13 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   a confirmed `CutRange` or an unsent Ask agent draft, Studio reloads outside edits
   and checks the transcript contents again. One cut is one document undo step. The
   draft pins just the recording clips and names the exact timeline interval.
-- **Camera and cuts.** `inspector/camera.rs` uses the Files thumbnail worker and
-  `render::math::cover_crop` to show the base crop, before punch-ins. Clicking the source
-  moves the focus and translates explicit camera endpoints by the clamped crop offset.
-  Show all resets the clip's zooms and Ken Burns move and switches to Contain.
-  Camera presets use the existing `ken_burns` fields, easing and source-space focus.
-  Reverse mirrors the retained trim phase. Transition lengths are edited in frames and
-  stored in seconds. A main crossfade fits half the shorter neighbor, and Whip needs a
-  preceding shot without a gap. Play cut starts playback with a lead-in. Each change
-  goes through the inspector's normal patch and undo path.
+- **Camera and cuts.** `inspector/crop.rs` works out the part of the file that shows
+  (`render::math::cover_crop`) and what a new part changes: `focus` when only the place of the
+  largest crop moved, else `crop`, and explicit camera endpoints move along. Camera presets use the
+  existing `ken_burns` fields, easing and source-space focus. Reverse mirrors the retained trim
+  phase. A main crossfade fits half the shorter neighbor, and Whip needs a preceding shot without a
+  gap. Choosing a move, a zoom or a transition plays that part (`Wish::Play`). Each change goes
+  through the inspector's normal patch and undo path.
 - **Playback.** Play starts the picture on the audio device's clock while a separate ffmpeg
   process makes a single-pass preview mix. Sound joins at the current playhead with a short
   fade-in. In an edit over a minute, a cold Play also starts a bridge: a range mix of the

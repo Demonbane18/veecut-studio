@@ -19,6 +19,9 @@ impl Studio {
             self.seek(at);
             self.toggle_play(&ctx);
         }
+        if let Some(at) = inspector::take_seek(&ctx) {
+            self.seek(at);
+        }
         let around = if self.expanded_preview {
             egui::Margin::same(theme::GAP)
         } else {
@@ -65,7 +68,12 @@ impl Studio {
                     }
                 }
                 let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
-                if let Some(texture) = self
+                let cropping = self.picture.source.is_some();
+                if cropping {
+                    let size = egui::vec2(rect.width(), CONTROLS);
+                    let row = egui::Rect::from_min_size(rect.left_bottom(), size);
+                    self.footage(ui, rect, row);
+                } else if let Some(texture) = self
                     .texture
                     .as_ref()
                     .filter(|texture| playback::matches_canvas(canvas, texture.size()))
@@ -83,15 +91,17 @@ impl Studio {
                         draw_safe_area(ui, picture, canvas);
                     }
                     // Clicks and drags without a tab stop: the timeline does the same by keyboard.
+                    let pointing = self.picture.point && !self.playback.playing;
                     let response = ui.interact(
-                        picture,
+                        // The handles of something large lie beside the picture.
+                        if pointing { picture } else { rect },
                         ui.scope_id().with("picture"),
                         egui::Sense::CLICK | egui::Sense::DRAG,
                     );
-                    if self.picture.point && !self.playback.playing {
+                    if pointing {
                         self.circle(ui, &response, picture);
                     } else {
-                        self.pick(ui, response, picture);
+                        self.pick(ui, &response, picture);
                     }
                     if !self.playback.playing
                         && self.style_trial.is_none()
@@ -169,7 +179,7 @@ impl Studio {
                 let size = egui::vec2(ui.available_width(), CONTROLS);
                 let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 // The open prompt box lies over them.
-                if self.expanded_preview || !self.ask.is_open() {
+                if !cropping && (self.expanded_preview || !self.ask.is_open()) {
                     self.controls(ui, row, duration, fps);
                 }
                 if !self.expanded_preview {

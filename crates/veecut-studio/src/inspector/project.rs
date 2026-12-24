@@ -1,24 +1,9 @@
-//! The project: its name, kind and shape; and the colour of the whole video.
+//! The project: its shape, what is behind the picture, its colour and its sound.
 use super::*;
+use pictures::Footage;
 
-pub(super) fn form(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
-    ui.heading("Project");
-    ui.add_space(4.0);
-    let mut name = project.name.clone();
-    let renamed = kit::row(ui, "Name", |ui| {
-        draft_widget(ui, &mut name, |ui, name| {
-            ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY))
-        })
-    });
-    if renamed {
-        ops.push(set("/name", json!(name)));
-    }
-    let mut kind = project.kind;
-    let kinds = VideoKind::ALL.iter().copied();
-    if pick(ui, "Kind", &mut kind, kinds, VideoKind::label) {
-        ops.push(set("/kind", json!(kind)));
-    }
-
+pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, ops: &mut Vec<Op>) {
+    let project = scene.project;
     let mut canvas = project.canvas.clone();
     let shapes = ["9:16", "16:9", "4:5", "1:1"];
     let now = canvas.aspect_name();
@@ -33,25 +18,50 @@ pub(super) fn form(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
             ch = true;
         }
     });
-    ch |= color(ui, "Background", &mut canvas.background);
-    ch |= section(ui, "Size and rate", false, |ui| {
-        let pixels = Unit::new(1.0, 0, " px");
-        let mut ch = false;
-        if drag(ui, "Width", &mut canvas.width, 16..=8192, 2.0, pixels) {
-            canvas.width &= !1;
-            ch = true;
-        }
-        if drag(ui, "Height", &mut canvas.height, 16..=8192, 2.0, pixels) {
-            canvas.height &= !1;
-            ch = true;
-        }
-        let rate = Unit::new(1.0, 2, " fps");
-        ch |= drag(ui, "Frame rate", &mut canvas.fps, 1.0..=120.0, 0.1, rate);
-        ch
-    });
     if ch {
         ops.push(set("/canvas", json!(canvas)));
     }
+    let first = project.main_at(scene.playhead).map(|(_, item)| item);
+    let own = first.and_then(|item| Footage::of(scene, item, item.clip()?));
+    backdrop::form(ui, state, project, own.clone(), None, ops);
+    section(ui, "Filter", project.look.filter.is_some(), |ui| {
+        let mut filter = project.look.filter.clone();
+        if color::filter(ui, state, project, &mut filter, own) {
+            ops.push(set("/look/filter", json!(filter)));
+        }
+        false
+    });
+    sound::levels(ui, project, ops);
+    section(ui, "Details", false, |ui| {
+        let mut name = project.name.clone();
+        let renamed = kit::row(ui, "Name", |ui| {
+            draft_widget(ui, &mut name, |ui, name| {
+                ui.add(TextEdit::singleline(name).desired_width(f32::INFINITY))
+            })
+        });
+        if renamed {
+            ops.push(set("/name", json!(name)));
+        }
+        let mut kind = project.kind;
+        let kinds = VideoKind::ALL.iter().copied();
+        if pick(ui, "Kind", &mut kind, kinds, VideoKind::label) {
+            ops.push(set("/kind", json!(kind)));
+        }
+        let mut canvas = project.canvas.clone();
+        let pixels = Unit::new(1.0, 0, " px");
+        let mut ch = drag(ui, "Width", &mut canvas.width, 16..=8192, 2.0, pixels);
+        ch |= drag(ui, "Height", &mut canvas.height, 16..=8192, 2.0, pixels);
+        if ch {
+            canvas.width &= !1;
+            canvas.height &= !1;
+        }
+        let rate = Unit::new(1.0, 2, " fps");
+        ch |= drag(ui, "Frame rate", &mut canvas.fps, 1.0..=120.0, 0.1, rate);
+        if ch {
+            ops.push(set("/canvas", json!(canvas)));
+        }
+        false
+    });
 }
 
 const LOOKS: &[LookPreset] = &[

@@ -11,9 +11,9 @@ use tiny_skia::{
 
 use crate::graphics::Graphics;
 use crate::project::{
-    Adjust, Anim, Asset, AssetKind, AssetRole, Canvas, Clip, Color, Effect, Filter, FilterLook, Fx,
-    Item, ItemBody, LoopAnim, ParamField, Point, Project, Text, TextPreset, TextStyle, TrackKind,
-    Transition, TransitionKind, VideoKind,
+    Adjust, Anim, Animate, Asset, AssetKind, AssetRole, Canvas, Clip, Color, Effect, Filter,
+    FilterLook, Fx, Item, ItemBody, LoopAnim, ParamField, Point, Project, Rect, Text, TextPreset,
+    TextStyle, TrackKind, Transition, TransitionKind, VideoKind,
 };
 
 use super::compose::{Grade, Scratch, render_at};
@@ -28,6 +28,10 @@ pub enum Sample {
     Text(Anim),
     /// How text moves while it is there.
     TextLoop(LoopAnim),
+    /// How a clip or a picture comes in and leaves.
+    Clip(Anim),
+    /// How it moves while it is there.
+    ClipLoop(LoopAnim),
     /// One of the built-in filters.
     Filter(FilterLook),
 }
@@ -203,6 +207,36 @@ impl Gallery {
                 TrackKind::Main,
                 Item::new("c", 0.0, whole, ItemBody::Clip(clip("one"))),
             ),
+            Sample::Clip(_) | Sample::ClipLoop(_) => {
+                let mut dim = clip("two");
+                dim.opacity = 0.35;
+                add(
+                    TrackKind::Main,
+                    Item::new("c", 0.0, whole, ItemBody::Clip(dim)),
+                );
+                let mut moving = clip("one");
+                moving.frame = Some(Rect {
+                    x: 0.2,
+                    y: 0.2,
+                    w: 0.6,
+                    h: 0.6,
+                });
+                let mut anim = Animate {
+                    seconds: whole * 0.4,
+                    loop_seconds: whole,
+                    ..Animate::default()
+                };
+                match sample {
+                    Sample::Clip(how) => (anim.enter, anim.exit) = (*how, *how),
+                    Sample::ClipLoop(how) => anim.repeat = *how,
+                    _ => unreachable!("only clips get here"),
+                }
+                moving.anim = Some(anim);
+                add(
+                    TrackKind::Overlay,
+                    Item::new("m", 0.0, whole, ItemBody::Clip(moving)),
+                );
+            }
             Sample::Text(_) | Sample::TextLoop(_) => {
                 let mut dim = clip("two");
                 dim.opacity = 0.45;
@@ -543,9 +577,16 @@ mod tests {
                 .collect();
             assert!(steps[11] <= 1.0 + steps[..11].iter().fold(0.0, |a: f64, b| a.max(*b)));
         }
-        for sample in [Sample::Text(Anim::Pop), Sample::Text(Anim::SlideUp)] {
+        let clips = Anim::ALL.iter().filter(|anim| **anim != Anim::None);
+        let loops = LoopAnim::ALL.iter().filter(|kind| **kind != LoopAnim::None);
+        for sample in [Sample::Text(Anim::Pop), Sample::Text(Anim::SlideUp)]
+            .into_iter()
+            .chain(clips.map(|anim| Sample::Clip(*anim)))
+            .chain(loops.map(|kind| Sample::ClipLoop(*kind)))
+        {
             let card = gallery.render(&sample).unwrap();
-            assert!(far(&card[0], &card[5]) > 1.0, "{sample:?} comes in");
+            let most = card.iter().map(|frame| far(&card[0], frame));
+            assert!(most.fold(0.0, f64::max) > 1.0, "{sample:?} moves");
         }
     }
 

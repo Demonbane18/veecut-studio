@@ -2418,6 +2418,13 @@
             "null"
           ]
         },
+        "shadow": {
+          "description": "A shadow under the letters. None is the preset's. `plain` text, which has only its letters,\nalso shows `stroke` and `background` once this is set.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "size": {
           "type": [
             "number",

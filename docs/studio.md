@@ -31,7 +31,7 @@ Talking-head Auto-edit keeps face boxes over time and places captions clear of t
 - **Top bar.** Your projects, the name of this one with its menu (rename, earlier versions, open folder), a small cloud that shows it is saved, help, settings, your agent and **Export**.
 - **Left card.** What you can add, in five tabs: Media, Audio, Text, Captions and Looks. The plus on a card, or a double-click, puts it at the playhead. You can also drag it to the picture or a track.
 - **Middle card.** The picture, then the clock, play, the shape of the video and full screen (F). Click the clock and type a time like `0:04.25`, or a frame time like `00:00:04:08`, to go there. The box under it is where you ask an agent for a change.
-- **Right card.** Settings for what is selected, or for the project when nothing is. Double-click a slider or its name to reset it. **Kind** only names the edit; it does not cut the video again.
+- **Right card.** Settings for what is selected, in tabs, or for the project when nothing is. With several of a kind selected, a change goes to all of them. Double-click a slider or its name to reset it. **Kind** only names the edit; it does not cut the video again.
 - **Bottom card.** The tools and the timeline. A tool is dimmed when it does not fit what is selected, and the three dots have the rest. An empty track takes no room; drop something above or below the others and it gets a track of its own.
 
 Drag the space between the cards to resize them. **Settings** has the text size (Small, Medium or Large), Reduce motion, Connections and Skills. Point at an icon to see its name and key.
@@ -85,13 +85,23 @@ The **Audio** tab has two parts:
 
 Each card in **Text** shows its style. Press its plus to add it at the playhead, or drag it onto the timeline to place it at that time. They include Keyword, Chapter, Shock, Black card, Mega, Marker and Meter. Marker wipes a highlighter band in behind its words. Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress.
 
-## Framing, camera and looks
+## Edit on the picture
 
-- **Fit** is **Fill** or **Whole**. When filling cuts off part of a shot, the card shows the source with the part you keep outlined. Click the subject to reframe, or choose **Show all** to keep the edges with bars and clear the camera move and zooms.
-- **Camera** pushes in, pulls back, pans or tilts. Under **Move** you can reverse it, change its start and end, or turn **Smooth** off for constant speed. It works on pictures and video.
-- **Transition** sets how the clip begins and its length in frames; the play button beside the length plays the cut. The kinds are Crossfade, Dip to black, Flash, Negative, Glitch, Tiles, Focus, Whip and Pixelate, and picking one fills in its usual length. On overlay tracks it is called **Entrance**.
-- **Color** has a look for the clip (Soft mono is one), halftone, vignette, pixel size and recolor. **Looks > Look** has the colour of the whole video.
-- **Cut out the speaker** appears for a video clip on the main track: a length from the playhead, an outline and an optional word behind you. A cut-out clip shows its **Mask** with an outline slider and **Remove mask**. See [Cut-out and the mega word](recipes.md#cut-out-and-the-mega-word).
+Click something on the picture to select it. Drag it to move it, a corner to size it, the round handle to turn it, and a side to make a framed clip or a shape wider or taller. It goes on the middle and the edges when it is near them, and Shift keeps it on one line. The footage behind everything moves once it is selected. Captions move and grow together.
+
+Double-click a title or a caption to type over it. Cmd/Ctrl+Enter or a click elsewhere keeps the words, Escape puts the old ones back. With Option/Alt, the arrow keys move what is selected by one pixel of the video, with Shift by ten.
+
+## Clips
+
+- **Video** has the size and place, and **Fill** or **Whole**: whole leaves room for the **Background**, which is the footage blurred, a color, a gradient or a picture. **Crop** shows the whole footage with handles for the part you keep. You can mirror it, round the corners of a framed clip, or cut it to a shape.
+- **Cut out** takes a **Person** out of what is behind them, on any clip or picture. The first use downloads a 26 MB model. It is slow, minutes for a few seconds of video, and says how long is left; you can go on editing or stop it. **Words behind them** puts huge words between a person and the background, see [Cut-out and the mega word](recipes.md#cut-out-and-the-mega-word). For a **Green screen**, click its color on the footage.
+- **Speed** changes how long the clip is. **Curve** starts or ends fast, or slows down in the middle, and **Backwards** plays it in reverse. The sound keeps its pitch.
+- **Audio** has the volume, fades, **Clean voice** and voice effects. A clip over the main track is silent until you turn on **Play its sound**.
+- **Motion** has moves in, out and on a loop; the picture plays the one you choose. **Camera** pushes in, pulls back, pans or tilts over the whole clip, and **Zoom in here** starts a zoom at the playhead. **Transition** sets how the clip begins, and **On every cut** gives all cuts the same. On overlay tracks it is called **Entrance**.
+- **Keyframes** make a move of your own: press the diamond, go to another moment and change the size or place.
+- **Color** has filters, your own `.cube` files, adjustments and treatments such as halftone. **Apply to all clips** gives them to the whole track. **Looks > Look** has the colour of the whole video.
+
+Shapes have no moves in and out of their own yet; use keyframes for them.
 
 For whole looks, read [Styles and skills](styles.md).
 
@@ -184,6 +194,7 @@ Cmd on macOS, Ctrl elsewhere. Press ? for this list in the editor, and type to s
 | Cmd+R | Speed |
 | Shift+M | Marker at the playhead, or take it away |
 | Cmd+D | Duplicate |
+| Option+arrow keys | Move the selection by a pixel, with Shift by ten |
 | Cmd+A | Select all |
 | Cmd+Z | Undo |
 | Shift+Cmd+Z or Cmd+Y | Redo |
@@ -223,8 +234,8 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_TAB=footage\|sources\|generate` | Opens a part of Media; `sources` is Rights |
 | `VEECUT_STUDIO_TAB=sounds`, `words\|speech`, `filters\|styles\|mixes\|lut\|look` | Opens a part of Audio, Captions or Looks; `speech` is Lines, `look` is Adjust |
 | `VEECUT_STUDIO_TAB=ask\|guide\|preview` | Opens the prompt box, First steps or full screen |
-| `VEECUT_STUDIO_QUERY=<words>` | Searches `media`, `speech`, `styles` or `mixes`, runs the `footage` search (default `moon`), or fills the prompt of `generate` or `ask`, or the box of the first screen. Captures wait for thumbnails. |
-| `VEECUT_STUDIO_SELECT=<item id>` | Selects that item, so the right card shows it |
+| `VEECUT_STUDIO_QUERY=<words>` | Searches `media`, `speech`, `styles` or `mixes`, runs the `footage` search (default `moon`), or fills the prompt of `generate` or `ask`. Captures wait for thumbnails. |
+| `VEECUT_STUDIO_SELECT=<item id>` | Selects that item, so the right card shows it. Several ids go between commas. |
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there. With `speech` it selects the line at that time. |
 | `VEECUT_STUDIO_CLICK=<name>\|<name>` | Presses these controls one after another, by the names a screen reader says, such as `Help\|Shortcuts`. Where two have the same name, give the place in the window instead, such as `306,595`. |
 | `VEECUT_STUDIO_HOVER=<name>` | Then rests the pointer on this one |
@@ -232,7 +243,7 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_DRAG=<x>,<y>><x>,<y>` | Then presses at the first point and is held at the last. More points in between are passed on the way. |
 | `VEECUT_STUDIO_SIZE=960x640` | Sets the window size in points (minimum 960x640) |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Shows the safe area in the viewer and export preview |
-| `VEECUT_STUDIO_PICTURE=drag\|point` | Holds the selected item halfway through a drag on the picture, or turns Point on |
+| `VEECUT_STUDIO_PICTURE=drag\|point\|type` | Holds the selected item halfway through a drag on the picture, turns Point on, or types in the selected title or caption |
 | `VEECUT_STUDIO_PART=captions` | With `styles`, compares one part across installed styles. Accepts any section name and an optional query. |
 | `VEECUT_STUDIO_HIGGSFIELD=connection\|quote\|finished` | With `generate` and Higgsfield connected: its readiness, a price check, or an existing job. It never creates a job or signs in. |
 | `VEECUT_STUDIO_NEW_KIND=auto\|explainer` | Without a project, captures the first screen, with no kind chosen or with that one |

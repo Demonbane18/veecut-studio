@@ -2,8 +2,19 @@
 use super::*;
 
 pub(super) fn form(ui: &mut Ui, shape: &mut Shape, height: f32) -> bool {
-    let kinds = ShapeKind::ALL.iter().copied();
-    let mut changed = pick(ui, "Kind", &mut shape.kind, kinds, ShapeKind::label);
+    let mut changed = false;
+    let now = shape.kind;
+    kit::tiles(ui, ShapeKind::ALL.len(), |ui, index| {
+        let kind = ShapeKind::ALL[index];
+        let card = kit::Card::new(kind.label())
+            .selected(kind == now)
+            .without_plus();
+        let card = card.show(ui, |ui, rect| backdrop::icon(ui, rect, picture(kind)));
+        if card.card.clicked() && kind != now {
+            shape.kind = kind;
+            changed = true;
+        }
+    });
     changed |= fill(ui, &mut shape.fill);
     let edge = Stroke {
         color: Color::WHITE,
@@ -24,6 +35,19 @@ pub(super) fn form(ui: &mut Ui, shape: &mut Shape, height: f32) -> bool {
         changed |= size_slider(ui, "Corners", &mut shape.radius, 0.0..=1.0, height);
     }
     changed
+}
+
+fn picture(kind: ShapeKind) -> Icon {
+    match kind {
+        ShapeKind::Rect => Icon::RECTANGLE,
+        ShapeKind::Ellipse => Icon::CIRCLE,
+        ShapeKind::Line => Icon::LINE_SEGMENT,
+        ShapeKind::Arrow => Icon::ARROW_FAT_RIGHT,
+        ShapeKind::Star => Icon::STAR,
+        ShapeKind::Triangle => Icon::TRIANGLE,
+        ShapeKind::Heart => Icon::HEART,
+        ShapeKind::Bubble => Icon::CHAT_CIRCLE,
+    }
 }
 
 fn fill(ui: &mut Ui, fill: &mut Option<Fill>) -> bool {

@@ -5,7 +5,7 @@ use super::*;
 const MOST: usize = 8;
 
 pub(super) fn form(ui: &mut Ui, effects: &mut Vec<Effect>) -> bool {
-    section(ui, "Effects", false, |ui| {
+    section(ui, "Effects", !effects.is_empty(), |ui| {
         let mut changed = false;
         let mut remove = None;
         for (index, effect) in effects.iter_mut().enumerate() {

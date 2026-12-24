@@ -32,6 +32,7 @@ use crate::project::{Color, Project, VideoKind};
 use crate::recipes::CANCELLED;
 use crate::workspace::Workspace;
 
+pub use captions::named_looks as caption_looks;
 pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
 pub use suggest::suggest;

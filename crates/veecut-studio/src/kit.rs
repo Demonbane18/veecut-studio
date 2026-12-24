@@ -186,8 +186,12 @@ pub(crate) fn tabs<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, all: &[(T,
     let words: f32 = all.iter().map(|(_, word)| width(ui, word)).sum();
     let gaps = 2.0 * (all.len() as f32 - 1.0);
     let room = (ui.available_width() - words - gaps) / (2.0 * all.len() as f32);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+    // Large text in a narrow panel takes a second row. Cut off words cannot be pressed.
+    let wrap = room < 3.0;
+    let layout = Layout::left_to_right(Align::Center).with_main_wrap(wrap);
+    let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(2.0);
         ui.spacing_mut().button_padding.x = room.floor().clamp(3.0, 10.0);
         for (value, word) in all {
             let on = *value == *current;
@@ -770,6 +774,19 @@ pub(crate) fn card_grid_from(
     let width = (room - GAP * (columns as f32 - 1.0)) / columns as f32;
     let height = (width / shape).round() + LABEL;
     cells(ui, count, columns, height, Vec2::splat(GAP), reveal, card);
+}
+
+/// The width of a tile's picture over its height.
+pub(crate) const TILE: f32 = 1.2;
+
+/// Small cards for the few choices of one setting, about four beside each other.
+pub(crate) fn tiles(ui: &mut Ui, count: usize, card: impl FnMut(&mut Ui, usize)) {
+    const GAP: f32 = 6.0;
+    let room = ui.available_width();
+    let columns = (((room + GAP) / (60.0 + GAP)) as usize).clamp(2, 8);
+    let width = (room - GAP * (columns as f32 - 1.0)) / columns as f32;
+    let height = (width / TILE).round() + LABEL;
+    cells(ui, count, columns, height, Vec2::splat(GAP), None, card);
 }
 
 /// Rows of `columns` cells, for cards of a size of their own. `cell` is called only for the ones

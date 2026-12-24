@@ -73,7 +73,7 @@ pub(super) fn accents(text: &str) -> Vec<(&str, bool)> {
 
 /// What an animation does to something at one moment, on top of where it is.
 #[derive(Clone, Copy)]
-pub(crate) struct Motion {
+pub struct Motion {
     pub alpha: f32,
     pub scale: f32,
     pub scale_x: f32,
@@ -204,7 +204,7 @@ fn bounce(t: f32) -> f32 {
 
 /// A clip's [`Animate`] at `local` seconds of an item `duration` long: coming in, the repeating
 /// move, or leaving. In and out share a short item half and half.
-pub(crate) fn animation(anim: &Animate, local: f64, duration: f64) -> Motion {
+pub fn animation(anim: &Animate, local: f64, duration: f64) -> Motion {
     let side = anim.seconds.min(duration * 0.5).max(1e-3);
     let from = if anim.enter == Anim::None { 0.0 } else { side };
     let to = duration - if anim.exit == Anim::None { 0.0 } else { side };

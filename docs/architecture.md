@@ -285,6 +285,11 @@ pub struct ExportReport { pub path: PathBuf, pub duration: f64, pub width: u32, 
 /// every CLI/MCP range set `replace_existing` to false, including a race at publication.
 pub fn export(project: &Project, project_dir: &Path, out: &Path, opts: &RenderOptions,
               progress: &mut dyn FnMut(&Progress) -> bool) -> Result<ExportReport>;
+/// The same, and twice a second the frame it is on, for a window that shows it.
+pub fn export_shown(/* the same */, show: &mut dyn FnMut(&tiny_skia::Pixmap)) -> Result<ExportReport>;
+/// About how large a file will be; `encoder()` names the encoder. A guess from talking heads: x264 keeps
+/// the quality and not the size.
+pub fn estimated_bytes(encoder: &str, size: [u32; 2], fps: f64, seconds: f64, quality: Quality) -> Option<u64>;
 /// One fully composited frame (video, color, graphics, captions) at timeline time `t`.
 pub fn render_frame(project: &Project, project_dir: &Path, t: f64, width: u32, height: u32) -> Result<tiny_skia::Pixmap>;
 /// The same frame and the box of each item on it, in canvas fractions, back to front.
@@ -336,8 +341,8 @@ Without a lock to ask (files 0.2.0 left, drives without locks) only what nobody 
 day goes.
 Where macOS cannot rename without replacing (exFAT and FAT drives), a draft first takes its name
 with a new empty file, which only one writer can create, and then replaces that.
-Studio labels these stages "Making the picture", "Finishing the sound" and "Saving video".
-After a click on Cancel export, Studio shows "Cancelling export…" until the worker returns.
+Studio labels these stages "Making the picture", "Finishing the sound" and "Saving".
+After a click on Stop, Studio shows "Stopping" until the worker returns.
 Export measures the finished file's loudness once, without decoding the picture, and
 `qa::check_with(path, report.loudness)` reuses it, so the check after an export decodes only
 the picture. The look's grade runs in parallel row bands; a test compares it byte for byte with
@@ -625,7 +630,7 @@ pub fn compare(current: &[Item], pages: &[Item]) -> Vec<PageRow>;
 /// Copies the current words onto the rebuilt page of each Words row; the rebuilt ID stays.
 pub fn keep_words(current: &[Item], pages: &mut [Item], rows: impl IntoIterator<Item = PageRow>) -> usize;
 pub fn to_srt(project: &Project) -> String;
-pub fn to_vtt(project: &Project) -> String;
+pub fn to_vtt(project: &Project) -> String; // `&` and `<` escaped, as WebVTT asks
 ```
 
 ### `actions`
@@ -910,7 +915,7 @@ pub fn installed(kind: AgentKind, config: &Config) -> bool; // looks for the pro
 pub struct About { pub account: &'static str, pub sends_to: &'static str, pub own_tools: bool } // told before connecting
 pub struct Everywhere { pub kind: AgentKind, pub file: PathBuf, pub entry: String, pub commands: Option<Commands>, pub state: EntryState }
 pub enum EntryState { Absent, Ours { workspace: Option<PathBuf> }, Different, Unreadable }
-impl Everywhere { // "Use VeeCut in any folder": `veecut mcp` in the agent's own user settings
+impl Everywhere { // "Use in any folder": `veecut mcp` in the agent's own user settings
     pub fn offers(kind: AgentKind) -> bool; // false for Gemini CLI, oh-my-pi and a configured ACP agent
     pub fn plan(kind: AgentKind, root: &Path) -> Result<Option<Self>>; // reads the settings file
     pub fn add(&self) -> Result<()>;    // the agent's own command, then the file is read again
@@ -1068,7 +1073,7 @@ command. The agent is checked when the window regains focus after that. Model di
 for the agent whose model picker is shown, once until its next check. Built-in choices
 remain available while discovery runs. An agent's check and its discovery wait for each other
 because both may run `opencode models` or `agy models`; duplicate discovery requests share the
-pending result. Picking an agent in the prompt box and "Send notes to it" on its card both save
+pending result. Picking an agent in the prompt box and "Use this one" on its card both save
 `[agent] default`; the fallback row, which lists connected agents, saves `[agent] fallback`.
 
 Codex discovery reads `codex debug models` through the bounded command runner. Only
@@ -1628,17 +1633,19 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   outline. Every control has a name for screen readers, also when only an icon shows, and tests find
   it by that name (`testing.rs`). `cargo run -p veecut-studio --example kit` draws all of it.
 - **Commands.** `shortcuts::Command` is the one list of what a key does. The toolbar (`tools.rs`), the
-  menus and the tooltips read their keys from it.
+  menus, the tooltips and the sheet of shortcuts read their keys from it. `shortcuts::group` says where
+  a command stands in the sheet; a new one is under Edit until it is named there.
 - **Inspector.** `inspector/mod.rs` picks the form for what is selected; each form edits a clone of
   its value, and the difference becomes one `Op::Patch`. `fields.rs` has its rows and keeps a drag or
   a typed value as a draft until it ends, so that it is one undo step. Drawing a form never changes
   a value.
 - **Quitting.** Every way out saves, including Quit in the menu or the Dock, which reach only
-  `on_exit`, and an inspector field still being typed. Closing the window asks first while an
-  export, an Auto-edit, Add captions or an agent runs. Captures and the scripted first edit are
-  never asked.
-- **Versions.** The menu of the project's name opens it. Lists the project's `.history` snapshots, newest first, with their age and
-  contents; going back is one undo step. Undo itself stops at this session's edits, because an
+  `on_exit`, and an inspector field still being typed. Closing the window asks first, in one
+  question, while an export, an Auto-edit, Add captions or an agent runs. Captures and the scripted
+  first edit are never asked.
+- **Versions.** The menu of the project's name opens it: the project's `.history` snapshots as cards,
+  newest first, with their age, contents and what changed since (`notes::change_lines`). A worker draws
+  each at the playhead once its card is in sight, and ends with the window. Going back is one undo step. Undo itself stops at this session's edits, because an
   Auto-edit's first snapshots are an empty project and a half-built one.
 - **When it breaks.** `diagnostics.rs` writes each panic to `~/.veecut/logs`: `crash-` for the
   window, `worker-` for a thread. The next start mentions a crash once. Report a problem
@@ -1648,15 +1655,16 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
 - **Connections** (`connections.rs`). A modal with one card for each agent and service, opened from
   Settings, the agent's chip, the prompt box, First steps, Generate, Footage's Sources, New edit's
   picture row and the welcome screen. Nothing is chosen, checked or started for the person, and no warning colour
-  shows, until they connect something. A card says whose account it uses. Connect opens its terms:
+  shows, until they connect something. A card always says whose account it uses and what leaves the
+  computer. Agents that are not on this computer wait under "2 more". Connect opens the terms:
   what it gets, what it may do, what it costs. Only the button under them checks an agent
   (`agent::detect` for that one), asks Higgsfield, or asks a key's service
   (`footage::check_pexels_key`, `transcribe::check_groq_key`). `config.toml` or `.env` is written
   once that passes. Otherwise the card names the problem and its way out: the install command to
   copy (VeeCut never runs installers), Sign in, a model picker, or the engine's own fix, each with
   Check again for that card alone. Cancel and Disconnect forget what was asked and leave the agent's
-  own sign-in alone. "Use VeeCut in any folder" is a closed row on a connected agent's card: it reads
-  the agent's user settings when opened, shows the file and the exact entry, and adds or removes it
+  own sign-in alone. What a connected card can do besides is in its menu: Check again, Sign in, Use in
+  any folder, Disconnect. "Use in any folder" reads the agent's user settings when it is chosen, shows the file and the exact entry, and adds or removes it
   with the agent's own command (`agent::Everywhere`) on a worker. It offers Copy where the agent has
   no such command and leaves an entry that is not VeeCut's alone. Connecting or disconnecting Groq
   sets `[transcribe] provider` back to `auto`, so speech follows the key again.
@@ -1903,52 +1911,57 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   a project that was closed meanwhile is dropped. winit reports no pointer position during a
   file drag, so a real drop lands on the whole window (media at the playhead); the zones are
   reached through `VEECUT_STUDIO_DROP` and `VEECUT_STUDIO_DROP_ZONE` until that changes.
-- **Export.** A centred modal. "Best quality" is the default and "Quick draft" the other
-  choice. A style being tried is applied or dropped before the form shows. After the render the
-  worker runs `qa::check` on the file and the dialog shows what it found ("File checks passed",
-  with any open edit review notes named beside it). After a successful export the dialog leads
-  with Open video, Show in folder and Done; the form for another export is folded under Export
-  another version. The result stays until the next export or another project; Show
-  beside "Video exported." reopens it. While it runs, the row of the prompt box names the stage and its
-  percent. The form follows the project dimensions unless the user
-  picks a destination. As in `render --aspect`, both preview and export change the logical
-  canvas of a private snapshot, preserving fps and background. Match project clears the override.
+- **Export** (`export.rs`, `export_done.rs`, `export_section.rs`, `export_history.rs`). One window that is
+  the form, then the progress, then the finished video. A style being tried is kept or left out first.
+  `PLACES` are the cards, each with the person's own frame in that shape; the project's size gets a
+  card of its own when it is none of theirs. As in `render --aspect`, both preview and export change the
+  logical canvas of a private snapshot, preserving fps and background. `Level` is the quality: 4K only
+  raises `RenderOptions` width and height, so text is drawn larger and the layout stays.
   The preview starts at the playhead and scrubs independently. Only one frame is requested
-  at a time; the output dimensions, frame time and document revision identify the result.
-  `VEECUT_STUDIO_DIALOG=export` waits for it; `VEECUT_STUDIO_EXPORT_ASPECT` selects a preset.
-  Test a section starts around the scrubbed frame, at five seconds or half the frames
-  in a shorter edit. First and last frames are inclusive. I and O mark the preview frame
-  unless typing, and the strip shows the selected span and current frame. The picker rejects a changed
-  project revision, inverted marks and a whole-edit range. Export section converts those
+  at a time; the output dimensions, frame time and document revision identify the result. The cards'
+  pictures come from one worker after it.
+  `Save` is what gets written: the video, its captions (`captions::to_srt`, `to_vtt`) and the shown
+  frame as a JPEG in the project's size, all under one name and never over a file. Without the video
+  nothing needs ffmpeg. A number held only by captions or a cover is skipped for the next name.
+  Export waits for missing media the edit uses, and in final quality for flagged footage, whose row
+  links to its page.
+  While it runs the window shows the frames `export_shown` hands out; closing it leaves the export
+  running, and the row of the prompt box names the stage and its percent. The worker then runs
+  `qa::check_with` on the file and reads one frame back from it. `findings` puts what the check found
+  into plain words. The result shows again until the edit's revision changes; `Export::result` keeps it
+  for First steps until the next export or another project.
+  `VEECUT_STUDIO_DIALOG=export` waits for the pictures; `VEECUT_STUDIO_EXPORT_ASPECT` selects a preset.
+  Only a part starts around the scrubbed frame, at five seconds or half the frames
+  in a shorter edit. First and last frames are inclusive. Dragging an end shows its frame; I and O mark
+  the shown one unless typing. A mark past the other end takes it along. The picker rejects a changed
+  project revision and a whole-edit range. Export part converts those
   marks to the renderer's half-open time interval on a private snapshot with the form's
   shape, quality and rights checks. It uses a new `outbox/<slug>-v<n>-section.mp4`.
-  Its receipt says section only; it does not finish the Guide or change its last full
+  It does not finish First steps or change their last full
   file. Back or Escape restores the preview time. `VEECUT_STUDIO_DIALOG=section`
   captures the picker without exporting.
-  Previous exports scans `Workspace::project_exports` on a worker at open and Refresh.
-  Versions and Sections have separate lists, highest number first, alongside Finals.
-  Refresh keeps the selected group if possible. Known sections do not trigger a warning
+  Earlier exports scans `Workspace::project_exports` on a worker at open and Refresh.
+  Versions, Parts and Finals are separate lists, highest number first.
+  Refresh keeps the selected group if possible. Known parts do not trigger a warning
   for being shorter than the edit. Only visible rows
   are laid out. File actions recheck that the selection is a regular file with unchanged
-  size and modification time. Browsing never completes the guide or changes QA results.
-  Escape or Back to export restores the form and updates only an untouched automatic
+  size and modification time. Browsing never completes First steps or changes what was found.
+  Escape or Back restores the form and updates only an untouched automatic
   filename. A project switch drops the list and its pending scan. `VEECUT_STUDIO_DIALOG=exports`
   waits for the listing and the selected file’s details without launching a player.
-  For Resolve or Final Cut saves the hand-off where the person chooses and says what stays in
+  Resolve or Final Cut saves the hand-off where the person chooses and says what stays in
   VeeCut. `VEECUT_STUDIO_DIALOG=handoff` saves it to `outbox/handoff.fcpxml`.
   After 180 ms on one selection, a worker probes only that local MP4. Multiple selections
   cannot queue probes. Refresh and selection changes retire any earlier answer. The file
   must still match before and after inspection. Studio compares container duration with
   the current timeline, allowing one video frame or 50 ms, whichever is longer. A difference
   is not a diagnosis: the file may be a range, a prior edit or a different revision.
-  Above Export it lists the length, review notes still open
-  (Review notes) and failed or interrupted runs (Check agent edits). Each opens a focused
-  right panel without clearing the clip selection. Back to export, Escape or the Export command
-  resumes the same form and scrub position in this project only. The guide links to the same
-  draft list. `VEECUT_STUDIO_DIALOG=review|failed` captures either panel. An export running
-  for a previous project still offers progress and cancellation but cannot complete this
-  project's guide. A flagged footage row links to its source page and
-  licence. The Generate tab shows Higgsfield's balance in one line, with plan, today's spend,
+  The form lists missing media, review notes still open and requests that failed or were
+  interrupted. Look opens the bar's "to check" list without clearing the clip selection. Back to
+  export, Escape or the Export command resumes the same form and scrub position in this project only.
+  `VEECUT_STUDIO_DIALOG=review|failed` captures either list. An export running
+  for a previous project can still be watched and stopped but cannot complete this
+  project's First steps. The Generate tab shows Higgsfield's balance in one line, with plan, today's spend,
   Sign out and Check again folded under Account.
 - **Text size.** Small, Medium or Large in Settings sets egui's zoom factor at once and
   saves `[studio] text_size`; controls at rest have a 3.4:1 outline (`theme::FIELD_LINE`).
@@ -1984,7 +1997,7 @@ one item. M keeps the playhead. All three capture the IDs in the draft, separate
 the live selection. No command is sent until Send or Queue. A changed visual revision
 blocks sending stale targets. This path captures no picture.
 
-Ask agent in Test a section pins a time interval instead of the live selection. It
+Ask in Only a part pins a time interval instead of the live selection. It
 opens an empty composer, highlights the interval, and suspends the full export form.
 `VEECUT_STUDIO_DIALOG=section-note` captures this state. No render, attachment or
 agent run starts. The private queue saves the exclusive end and preview size alongside

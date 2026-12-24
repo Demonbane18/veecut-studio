@@ -101,7 +101,7 @@ Each result shows its licence, author, length and why it is flagged, if it is. *
 
 Studio saves as you work, and every way of closing it saves your last edit. It asks before it stops an export, an Auto-edit, Add captions or an agent.
 
-**Earlier versions** is in the menu of the project's name. VeeCut keeps the project's last 50 saves, yours and your agent's, with their age and contents. **Go back to this** is one step that Undo takes back.
+**Earlier versions** is in the menu of the project's name. VeeCut keeps the project's last 50 saves, yours and your agent's. Each shows the picture at your playhead as it was then, its age and what changed since. **Go back to this** is one step that Undo takes back.
 
 ## Ask an agent
 
@@ -116,22 +116,28 @@ An agent is optional, and none is connected at first. [Work with a coding agent]
 
 ## Export
 
-Press **Export**. **Best quality** is the default. **Quick draft** is faster and softer, for checking the edit.
+Press **Export** (Cmd+E), pick where the video goes, and press **Export** again.
 
-- Choose Shorts, YouTube, Feed or Square. Drag below the preview to check other moments without moving the timeline. **At playhead** returns to your edit position. **Match project** restores the original dimensions, including custom sizes. Only the exported copy changes.
-- After the export VeeCut checks the file (size, length, loudness, black frames) and keeps the result, with **Open video** and **Show in folder**, until the next export.
-- **Cancel export** works while Studio finishes the sound. The current step may take a moment to stop. A cancelled export leaves previous videos untouched.
-- If found footage is flagged and nobody approved it, Best quality lists it and waits until you approve each one or stop using it. Quick draft still works.
-- If the edit uses Higgsfield pictures or video, Export reminds you to label realistic AI content.
-- **Review notes** shows the first cut's open questions. **Check agent edits** shows failed or interrupted requests that may have left changes. **Back to export** or Esc restores your file name, folder, quality, shape and preview time. Reviewing a request never runs it again.
+- **TikTok, Reels**, **YouTube**, **Feed** and **Square** show your own video in that shape. An edit with a size of its own has a card for that too. Only the exported copy changes.
+- **Best quality** is the default. **Quick draft** is faster and softer, for checking the edit. **Sharp 4K** makes a larger file and takes longest; text gets sharper, and so does footage that was filmed in 4K.
+- The length and about how large the file will be stand at the bottom.
+- **Captions file** saves the captions as `.srt` or `.vtt`, for YouTube's own captions. **Cover picture** saves the moment you see as a `.jpg`. Drag below the picture to choose it. Both get the video's name. Turn **Video** off to save only them.
+- What is left to check is listed with a button that goes there. **Back to export** or Esc brings the form back as it was. A video with a missing file waits until you find it.
+- If found footage is flagged and nobody approved it, Best quality lists it and waits until you allow each one or stop using it. Quick draft still works.
 
-**Test a section** starts with five seconds around the export preview, or half the edit for short videos. Scrub to a frame and choose **Start here** (I) or **End here** (O). Both frames are included. **Export section** writes a separate `-section.mp4` to `outbox/` at the selected shape and quality. It leaves your full video name alone and doesn't finish the Guide. In the same window, **Ask agent** highlights those frames on the timeline and opens an empty note. Type what to change, then choose **Send** or **Queue**. The agent gets the times and preview size, not an attached picture or video. If the edit changes first, mark the section again.
+While it works you see the picture it is on and about how long it still takes. **Keep editing** closes the window and the export goes on. **Stop** can take a moment, and leaves earlier videos untouched.
 
-**Previous exports** separates **Versions**, **Sections** and **Finals** in `outbox/`, including files rendered by an agent. Select a file to see its length, dimensions and whether it has an audio track. Older tests may appear under Versions. Matching lengths do not mean two cuts are identical. **Refresh** picks up new files. You can open a video, show it in its folder or copy its path. The list uses filenames, not approval or quality checks, and files saved under custom names or elsewhere may not appear.
+Then the finished video is there, with **Play**, **Show in folder** and **Copy**, which copies the file itself so you can paste it in a chat. VeeCut also checks the file: whether it has sound, how loud it is, and whether the picture goes black. If you used generated clips or footage that asks for credit, it reminds you, and copies the credits for your description. The result stays until you change the edit.
+
+**More** (the three dots) has:
+
+- **Only a part**: a test of a few seconds. Drag the ends of the bar, or press I and O to mark the frame you see. **Export part** writes a separate `-section.mp4` to `outbox/` in the same shape and quality and leaves the name of the full video alone. **Ask** opens the prompt box on that part instead. The agent gets the times and preview size, not a picture or video.
+- **Earlier exports**: this project's videos in `outbox/`, also those an agent made, with a picture, their length and size. **Refresh** picks up new files. The list goes by file names, so videos saved under other names or elsewhere are not in it.
+- **Resolve or Final Cut**: see below.
 
 ## Go on in DaVinci Resolve or Final Cut Pro
 
-**Export > For Resolve or Final Cut** saves an FCPXML file with the cuts, layers and sound, and your captions as an SRT file beside it. `veecut handoff` does the same from the terminal and writes to `outbox/`.
+**Export > More > Resolve or Final Cut** saves an FCPXML file with the cuts, layers and sound, and your captions as an SRT file beside it. `veecut handoff` does the same from the terminal and writes to `outbox/`.
 
 Not everything goes along. Titles, shapes, zooms, crops, transitions, animations, colour, effects, fades, cut-outs, backdrops, voice changes and the music getting quieter under speech stay behind. VeeCut tells you which of them your edit has.
 
@@ -145,17 +151,18 @@ An error stays over the picture until you close it. If VeeCut crashes, it writes
 
 ## Keyboard shortcuts
 
-Cmd on macOS, Ctrl elsewhere. Press ? for this list in the editor.
+Cmd on macOS, Ctrl elsewhere. Press ? for this list in the editor, and type to search it by name or by key.
 
 | Keys | Action |
 | --- | --- |
 | Space or K | Play or pause |
 | J / L | Back / forward 1 second |
+| Shift+J / Shift+L | Back / forward 5 seconds |
 | Left / Right | Back / forward 1 frame |
-| Shift+Left / Shift+Right | Back / forward 5 seconds |
+| Shift+Left / Shift+Right | Back / forward 5 frames |
 | Up / Down | Previous / next cut |
 | Home or Enter / End | Go to the start / end |
-| S | Split the clip at the playhead |
+| S or Cmd+B | Split the clip at the playhead |
 | Q / W | Cut off the clip before / after the playhead |
 | Delete or Backspace | Delete the selection |
 | D | Select the clip under the playhead |
@@ -169,10 +176,11 @@ Cmd on macOS, Ctrl elsewhere. Press ? for this list in the editor.
 | N | Snapping on or off |
 | F | Expand the preview or return to the edit. Esc also returns. |
 | G | Show or hide the safe area in the viewer and export preview |
-| Cmd+1 to Cmd+5 | Open Media, Audio, Text, Captions or Looks |
+| Cmd+1 to Cmd+4, Cmd+7 | Open Media, Audio, Text, Captions or Looks |
 | Cmd+F | Search styles in Looks, otherwise find media by filename or generation prompt. Esc clears the search. |
 | Cmd+Shift+F | Find spoken words. Enter steps forward, Shift+Enter back. Esc clears the search. |
 | M | Ask about this moment and the selected items |
+| P | Point at a spot in the picture to ask about |
 | Cmd+K / Enter | Type a request to an agent / send it |
 | Cmd+= / Cmd+- / Shift+Z | Zoom the timeline in / out / to fit |
 | Esc | Cancel a drag, close a dialog or clear the selection |
@@ -214,8 +222,8 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest request with saved before and after edits |
 | `VEECUT_STUDIO_DIALOG=review\|failed` | Shows the draft or request review reached from Export |
 | `VEECUT_STUDIO_DIALOG=mix` | Shows the available style parts without saving a mix |
-| `VEECUT_STUDIO_DIALOG=export` | Shows the export preview. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
-| `VEECUT_STUDIO_DIALOG=section\|section-note` | Shows the test section around `VEECUT_STUDIO_AT` without writing a video, or an unsent request about it |
+| `VEECUT_STUDIO_DIALOG=export` | Opens Export. `VEECUT_STUDIO_CLICK=Export` then starts it, `VEECUT_STUDIO_HOVER=Stop` waits for the first picture and `VEECUT_STUDIO_HOVER=Copy` for a short video to finish. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
+| `VEECUT_STUDIO_DIALOG=section\|section-note` | Shows Only a part around `VEECUT_STUDIO_AT` without writing a video, or an unsent request about it |
 | `VEECUT_STUDIO_DIALOG=exports` | Shows this project's earlier videos without opening a player |
 | `VEECUT_STUDIO_DIALOG=handoff` | Saves `outbox/handoff.fcpxml` for another editor and shows what it says |
 | `VEECUT_STUDIO_DIALOG=kit\|kit-open\|kit-dialog` | Shows every part of the interface: at rest, with a menu and a popover open, or behind a dialog |

@@ -45,7 +45,7 @@ It decides with tested rules, not a language model. The rules read the words, th
 - Add music and built-in sounds. Music gets quieter while someone speaks.
 - Try a style, or only one part of it, such as its captions. Save your own mix.
 - Go back to any of the last 50 saves.
-- Export for Shorts, YouTube, a feed or a square post. VeeCut then checks the file's size, length, loudness and black frames.
+- Export for Shorts, YouTube, a feed or a square post, up to 4K, with the captions as a file and a cover picture. VeeCut then checks the file's size, length, loudness and black frames.
 - Go on in DaVinci Resolve or Final Cut Pro. The cuts, layers, sound and captions go along; titles, zooms and effects stay behind, and VeeCut tells you which. We have not opened these files in either editor yet.
 
 [The desktop editor](docs/studio.md) explains each part and lists the keyboard shortcuts.
@@ -80,7 +80,7 @@ Then write what you want, such as "bigger captions" or "cut the part where I cou
 - **What it may not do:** install skills, or spend Higgsfield credits until you allow it. This covers agents that VeeCut starts and VeeCut's MCP tools. An agent you start yourself [also follows its own rules](docs/agents.md#what-an-agent-gets-and-may-do).
 - **What it costs:** your own plan with that agent. OpenCode has [free models that need no account](docs/agents.md#edit-for-0).
 
-You can also work the other way round and use VeeCut from your own agent. Run `veecut init` in a folder, or choose **Use VeeCut in any folder** on the agent's card in Connections. [Work with a coding agent](docs/agents.md) has the details.
+You can also work the other way round and use VeeCut from your own agent. Run `veecut init` in a folder, or choose **Use in any folder** in the menu of the agent's card in Connections. [Work with a coding agent](docs/agents.md) has the details.
 
 ## Kinds of video
 

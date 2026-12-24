@@ -131,6 +131,10 @@ Name a clip by its id from `veecut status --json`, or give `--at SECONDS` for th
 
 The files these make go to `media/` in the project's folder. The project needs them, so keep that folder when you move it.
 
+## Stickers
+
+`veecut sticker fire --at 5` puts a sticker on the video for three seconds, clear of the face, the captions and other stickers. Names work in English and Tagalog. `--for 4` sets how long it stays, and `--loop pulse`, `float`, `wiggle`, `spin`, `blink` or `shake` what it keeps doing. A picture file of your own works in place of a name. `veecut sticker` lists the built-in ones, and `veecut sticker --find heart` searches them.
+
 ## Cut-out and the mega word
 
 `veecut cutout --at T --dur D --mega WORD` cuts you out of your own camera inside one main-track clip and puts a huge red word behind your head, between the picture and your cut-out. `--world FILE` places a picture behind you; `--outline W` sets the white sticker edge (default 0.006 of the frame height).

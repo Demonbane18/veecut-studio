@@ -145,7 +145,7 @@ mod tests {
         let item = after.item(out.json["item"].as_str().unwrap()).unwrap();
         assert_eq!((item.start, item.duration), (1.0, 2.0));
         assert_eq!(stickers::repeat(item), LoopAnim::Wiggle);
-        assert!(dir.join("stickers/red_heart_3d.webp").is_file());
+        assert!(dir.join("stickers/Red heart.webp").is_file());
         ctx.ws.undo(&dir).unwrap();
         assert_eq!(load().tracks, before.tracks);
         let error = ctx.sticker(args("chris")).unwrap_err().to_string();

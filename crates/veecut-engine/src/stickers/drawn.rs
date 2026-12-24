@@ -39,9 +39,9 @@ const fn own(
 #[rustfmt::skip]
 pub(super) static DRAWN: &[Sticker] = &[
     own("new", "New", Group::Labels, "bago latest release",
-        |c| pill(c, "NEW", 0.085, Color::WHITE, RED)),
+        |c| tilted(pill(c, "NEW", 0.085, Color::WHITE, RED))),
     own("wait_for_it", "Wait for it", Group::Labels, "hintay teka abangan antay watch",
-        |c| loud(c, "WAIT\nFOR IT", 0.12, YELLOW)),
+        |c| tilted(loud(c, "WAIT\nFOR IT", 0.12, YELLOW))),
     own("follow", "Follow", Group::Labels, "sundan button profile",
         |c| pill(c, "+ Follow", 0.075, Color::WHITE, PINK)),
     own("subscribe", "Subscribe", Group::Labels, "youtube channel button",
@@ -51,7 +51,7 @@ pub(super) static DRAWN: &[Sticker] = &[
     own("part_2", "Part 2", Group::Labels, "next series ikalawa kasunod",
         |c| card(c, "Part 2", 0.075, INK, YELLOW)),
     own("sale", "Sale", Group::Labels, "discount promo mura bagsak presyo",
-        |c| loud(c, "SALE", 0.15, RED)),
+        |c| tilted(loud(c, "SALE", 0.15, RED))),
     own("free", "Free", Group::Labels, "libre giveaway",
         |c| pill(c, "FREE", 0.085, Color::WHITE, GREEN)),
     own("tip", "Tip", Group::Labels, "advice payo trick",
@@ -113,6 +113,7 @@ fn card(canvas: &Canvas, text: &str, size: f32, color: Color, background: Color)
                 color: Some(color),
                 background: Some(background),
                 stroke: Some(0.0),
+                shadow: Some(false),
                 ..TextStyle::default()
             },
             anim_in: Anim::Pop,
@@ -130,6 +131,11 @@ fn pill(canvas: &Canvas, text: &str, size: f32, color: Color, background: Color)
         text.style.uppercase = Some(false);
     }
     drawn
+}
+
+/// A little crooked, as if somebody stuck it on.
+fn tilted((size, body, _): Drawn) -> Drawn {
+    (size, body, Some(turned(-7.0)))
 }
 
 /// Big letters with an outline, on any picture.
@@ -195,13 +201,16 @@ fn filled(canvas: &Canvas, kind: ShapeKind, size: (f32, f32), color: Color) -> D
 
 fn arrow(canvas: &Canvas, turn: f32) -> Drawn {
     let (size, body, _) = filled(canvas, ShapeKind::Arrow, (0.30, 0.20), RED);
-    let turned = Key {
-        rotate: turn,
+    (size, body, (turn != 0.0).then(|| turned(turn)))
+}
+
+fn turned(degrees: f32) -> Motion {
+    let pose = Key {
+        rotate: degrees,
         ..Key::default()
     };
-    let motion = (turn != 0.0).then(|| Motion {
-        keys: vec![turned],
+    Motion {
+        keys: vec![pose],
         ..Motion::default()
-    });
-    (size, body, motion)
+    }
 }

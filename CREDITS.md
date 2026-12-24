@@ -98,6 +98,10 @@ VeeCut Studio's interface is set in [Inter](https://github.com/rsms/inter) 4.1 b
 
 Its icons are [Phosphor](https://github.com/phosphor-icons/web) 2.1.2, MIT, copyright 2020-2021 Phosphor Icons: the regular and fill fonts of the npm package `@phosphor-icons/web`, cut down to the icons Studio draws by `scripts/icons.py`, with the licence in `crates/veecut-studio/assets/fonts/Phosphor/LICENSE.txt`. Package SHA-256: `40e3096099ca818c047979cece6a3764944d5200c67b64092f7bcd8bcd1d2b08`.
 
+## Stickers
+
+The 157 sticker pictures in `crates/veecut-engine/assets/stickers/` are the 3D style of Microsoft's [Fluent Emoji](https://github.com/microsoft/fluentui-emoji/tree/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc), MIT, copyright Microsoft Corporation, at commit `1ffb34c752ecf5d402f04cfb4b392c77f57c54bc`. `scripts/stickers.py` fetches them from there and stores each as a 256 pixel WebP under its own file name; nothing else is changed. The licence is in `crates/veecut-engine/assets/stickers/LICENSE.txt`. A video made with them needs no credit. The arrows, marks and labels among the stickers are VeeCut's own, drawn from its shapes and text.
+
 ## Face detection model
 
 `crates/veecut-engine/assets/models/seeta_fd_frontal_v1.0.bin` is the SeetaFace frontal face detection model, the same file that ships with the rustface crate. It is under the BSD 2-Clause license, copyright the Visual Information Processing and Learning (VIPL) group, Institute of Computing Technology, Chinese Academy of Sciences. The license text is in `assets/models/LICENSE-seetaface.txt`.

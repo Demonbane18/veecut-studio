@@ -19,8 +19,8 @@ use crate::fsutil::write_atomic;
 use crate::graphics::{self, safe_area};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Animate, Asset, AssetKind, AssetRole, Clip, Fit, Item, ItemBody, LoopAnim, Point,
-    Project, Rect, TrackKind,
+    Anim, Animate, Asset, AssetKind, AssetRole, CaptionMode, Clip, Fit, Item, ItemBody, LoopAnim,
+    Point, Project, Rect, TrackKind,
 };
 
 /// The kinds a gallery sorts stickers into, in its order.
@@ -191,7 +191,7 @@ pub struct Put<'a> {
     /// Timeline seconds.
     pub at: f64,
     pub seconds: f64,
-    /// Its middle. `None`: beside the faces and other stickers.
+    /// Its middle. `None`: clear of the faces, the words and other stickers.
     pub center: Option<Point>,
     /// What it keeps doing once it is there.
     pub repeat: LoopAnim,
@@ -221,7 +221,7 @@ const POP: f64 = 0.35;
 pub fn add(project: &mut Project, dir: &Path, sticker: &Sticker, put: &Put) -> Result<String> {
     match sticker.art {
         Art::Picture(bytes) => {
-            let name = format!("{}.webp", sticker.file);
+            let name = format!("{}.webp", sticker.name);
             add_picture(project, dir, &name, bytes, put)
         }
         Art::Drawn(draw) => {
@@ -387,8 +387,21 @@ fn spot(
         };
     }
     let safe = safe_area(&project.canvas);
+    let captions = &project.captions;
+    let spoken = (project.tracks.iter())
+        .filter(|track| track.kind == TrackKind::Captions && !track.hidden)
+        .flat_map(|track| &track.items)
+        .any(|item| item.start < to && item.end() > from);
+    // About where the captions are: three lines at the height the style asks for.
+    let tall = captions.size * 1.25 * 3.0;
+    let words = (spoken && captions.mode != CaptionMode::Off).then_some(Rect {
+        x: 0.0,
+        y: captions.position - tall / 2.0,
+        w: 1.0,
+        h: tall,
+    });
     let taken: Vec<Rect> = (project.tracks.iter())
-        .filter(|track| track.kind == TrackKind::Overlay && !track.hidden)
+        .filter(|track| matches!(track.kind, TrackKind::Overlay | TrackKind::Text) && !track.hidden)
         .flat_map(|track| &track.items)
         .filter(|item| item.start < to && item.end() > from)
         .filter_map(|item| match &item.body {
@@ -397,6 +410,7 @@ fn spot(
             ItemBody::Text(text) => graphics::text_frame(text, &project.canvas),
             _ => None,
         })
+        .chain(words)
         .collect();
     let clear = |frame: &Rect| {
         !taken.iter().any(|other| {

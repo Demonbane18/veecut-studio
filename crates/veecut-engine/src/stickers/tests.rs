@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{Canvas, FaceSample, VideoKind};
+use crate::project::{Canvas, FaceSample, TextPreset, VideoKind};
 use crate::render::render_frame;
 
 /// Ten seconds of a grey picture.
@@ -165,6 +165,47 @@ fn stickers_keep_off_the_face_and_off_each_other() {
         before.assets.len() + 1,
         "one file for all"
     );
+    // They keep off a title that is already there.
+    let mut titled = before.clone();
+    let title = Op::AddText {
+        text: "A long title at the top".into(),
+        start: 0.0,
+        duration: 5.0,
+        preset: TextPreset::Title,
+        position: Some(Point::new(0.5, 0.2)),
+        style: None,
+        anim_in: None,
+        anim_out: None,
+        track: None,
+    };
+    let done = ops::apply(&mut titled, &title).unwrap();
+    let ItemBody::Text(title) = &titled.item(&done.items[0]).unwrap().body else {
+        panic!("not a text");
+    };
+    let words = graphics::text_frame(title, &titled.canvas).unwrap();
+    let fire = find("fire").unwrap();
+    let id = add(&mut titled, dir.path(), fire, &Put::at(1.0)).unwrap();
+    let frame = titled.item(&id).unwrap().clip().unwrap().frame.unwrap();
+    assert!(apart(&frame, &words), "over the title: {frame:?}");
+    // While somebody speaks they keep off the words as well.
+    let mut spoken = before.clone();
+    spoken.captions.position = 0.5;
+    let track = spoken.track_of_kind(TrackKind::Captions).unwrap();
+    let words = crate::project::Caption { words: vec![] };
+    let caption = Item::new("cap-1", 0.0, 5.0, ItemBody::Caption(words));
+    spoken.tracks[track].items.push(caption);
+    let words = Rect {
+        x: 0.0,
+        y: 0.45,
+        w: 1.0,
+        h: 0.1,
+    };
+    for _ in 0..2 {
+        let fire = find("fire").unwrap();
+        let id = add(&mut spoken, dir.path(), fire, &Put::at(1.0)).unwrap();
+        let frame = spoken.item(&id).unwrap().clip().unwrap().frame.unwrap();
+        assert!(apart(&frame, &words), "over the captions: {frame:?}");
+    }
     // A place of its own choosing wins, and near the end it starts earlier instead of running on.
     let put = Put {
         center: Some(Point::CENTER),

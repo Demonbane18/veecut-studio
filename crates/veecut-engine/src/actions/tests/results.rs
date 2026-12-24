@@ -322,6 +322,13 @@ fn captions_come_go_and_change_their_look() {
         "bold_pop",
         "subtitle",
         "minimal",
+        "hype",
+        "candy",
+        "handwritten",
+        "elegant",
+        "storytime",
+        "arcade",
+        "white_yellow",
     ] {
         let before = desk.p.captions.clone();
         desk.keep(&format!("caption_style style={style}"));
@@ -452,7 +459,7 @@ fn music_fits_the_edit_and_gives_way_to_the_voice() {
         // The same file does not pile up in Files.
         assert_eq!(desk.p.assets.len(), 5);
         // What gave way to the song is named.
-        assert!(done.title.contains("pads"), "{}", done.title);
+        assert!(done.title.contains("calm"), "{}", done.title);
         assert_eq!(done.title.contains("sunday drive"), ask != "add_music");
     }
     assert!(sound::beds(&desk.p).all(|bed| bed.clip().unwrap().asset == "asset-4"));

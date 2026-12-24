@@ -6,6 +6,7 @@
 use crate::project::{Recolor, TreatLook, Treatment};
 
 use super::fx::{par_rows, pixelate};
+use super::grade_lut::ColorLut;
 
 /// Recolour bands fade in over this many degrees inside each edge.
 const FEATHER: f32 = 12.0;
@@ -35,9 +36,10 @@ impl Treat {
         }
     }
 
-    /// Grades a straight-alpha RGBA layer in place, then pixelates the finished colours.
-    /// `canvas_h` sets the dot pitch and pixel block size consistently across layers.
-    pub fn apply(&self, px: &mut [u8], w: u32, h: u32, canvas_h: u32) {
+    /// Grades a straight-alpha RGBA layer in place, then pixelates the finished colours. A
+    /// clip's own colour table (`lut`) goes first, in the same pass. `canvas_h` sets the dot
+    /// pitch and pixel block size consistently across layers.
+    pub fn apply(&self, px: &mut [u8], w: u32, h: u32, canvas_h: u32, lut: Option<&ColorLut>) {
         let (w, h) = (w as usize, h as usize);
         if w == 0 || h == 0 {
             return;
@@ -50,6 +52,10 @@ impl Treat {
                 let y = y0 + k;
                 let ny = (y as f32 + 0.5) * sy - 1.0;
                 for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    if let Some(lut) = lut {
+                        let [r, g, b] = lut.map([p[0], p[1], p[2]]);
+                        (p[0], p[1], p[2]) = (r, g, b);
+                    }
                     if let Some(band) = &self.recolor {
                         let [r, g, b] = band.apply([p[0], p[1], p[2]]);
                         (p[0], p[1], p[2]) = (r, g, b);
@@ -90,7 +96,49 @@ impl Treat {
     }
 }
 
-fn smoothstep(t: f32) -> f32 {
+/// Crisper edges: each pixel of `rows` moves away from the mean of its four neighbours. `cols`
+/// is the part of every row to sharpen; `spare` keeps the untouched copy.
+pub(super) fn sharpen(
+    px: &mut [u8],
+    w: usize,
+    (cols, rows): (std::ops::Range<usize>, std::ops::Range<usize>),
+    amount: f32,
+    spare: &mut Vec<u8>,
+) {
+    let stride = w * 4;
+    let k = (amount.clamp(0.0, 1.0) * 1.6 * 256.0).round() as i32;
+    let (top, height) = (rows.start, rows.len());
+    if k == 0 || height == 0 || cols.is_empty() {
+        return;
+    }
+    let area = &mut px[top * stride..rows.end * stride];
+    spare.clear();
+    spare.extend_from_slice(area);
+    let from = &spare[..];
+    par_rows(area, stride, |first, band| {
+        for (i, row) in band.chunks_exact_mut(stride).enumerate() {
+            let y = first + i;
+            let here = y * stride;
+            let up = y.saturating_sub(1) * stride;
+            let down = (y + 1).min(height - 1) * stride;
+            for x in cols.clone() {
+                let at = x * 4;
+                let left = x.saturating_sub(1).max(cols.start) * 4;
+                let right = (x + 1).min(cols.end - 1) * 4;
+                for c in 0..3 {
+                    let v = from[here + at + c] as i32;
+                    let around = from[up + at + c] as i32
+                        + from[down + at + c] as i32
+                        + from[here + left + c] as i32
+                        + from[here + right + c] as i32;
+                    row[at + c] = (v + ((k * (4 * v - around)) >> 10)).clamp(0, 255) as u8;
+                }
+            }
+        }
+    });
+}
+
+pub(super) fn smoothstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -228,7 +276,7 @@ impl Band {
 }
 
 /// Hue (degrees), saturation and value of a pixel; None for greys, which have no hue.
-fn hsv(px: [u8; 3]) -> Option<(f32, f32, f32)> {
+pub(super) fn hsv(px: [u8; 3]) -> Option<(f32, f32, f32)> {
     let [r, g, b] = px.map(|c| c as f32 / 255.0);
     let max = r.max(g).max(b);
     let d = max - r.min(g).min(b);
@@ -245,7 +293,7 @@ fn hsv(px: [u8; 3]) -> Option<(f32, f32, f32)> {
     Some((h, d / max, max))
 }
 
-fn rgb_of(h: f32, s: f32, v: f32) -> [f32; 3] {
+pub(super) fn rgb_of(h: f32, s: f32, v: f32) -> [f32; 3] {
     let h = h.rem_euclid(360.0) / 60.0;
     let c = v * s;
     let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
@@ -274,7 +322,7 @@ mod tests {
 
     fn graded(t: &Treat, rgb: [u8; 3]) -> [u8; 3] {
         let mut px = [rgb[0], rgb[1], rgb[2], 255];
-        t.apply(&mut px, 1, 1, 1080);
+        t.apply(&mut px, 1, 1, 1080, None);
         [px[0], px[1], px[2]]
     }
 
@@ -301,7 +349,7 @@ mod tests {
             pixelate: 0.04,
             ..Treatment::default()
         })
-        .apply(&mut px, w as u32, h as u32, 100);
+        .apply(&mut px, w as u32, h as u32, 100, None);
         let at = |x: usize, y: usize| &px[(y * w + x) * 4..(y * w + x + 1) * 4];
         for y in 0..h {
             for x in 0..w {
@@ -373,7 +421,7 @@ mod tests {
         let mut px = vec![200u8; w * h * 4];
         // Natural pushes contrast; measure the gain on a flat field instead.
         let flat = t.tone[0][200] as f32;
-        t.apply(&mut px, w as u32, h as u32, 1920);
+        t.apply(&mut px, w as u32, h as u32, 1920, None);
         let (mut edge, mut ne, mut centre, mut nc) = (0.0, 0, 0.0, 0);
         for y in 0..h {
             for x in 0..w {

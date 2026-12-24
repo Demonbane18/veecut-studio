@@ -880,6 +880,22 @@ fn large_face_moves_the_caption_off_mouth_and_chin_in_canvas_space() {
 }
 
 #[test]
+fn a_face_the_motion_keys_moved_still_pushes_the_caption_away() {
+    let face = (0.40, 0.30, 0.20, 0.14);
+    let mut project = face_project(face, 9.0);
+    // The whole picture sits 0.3 of the canvas lower, where the caption would have been.
+    let keys = serde_json::json!({ "keys": [{ "t": 0, "y": 0.3 }] });
+    project.main_mut().items[0].motion = Some(serde_json::from_value(keys).unwrap());
+    project.tracks[3].items.push(page("cap", 1.0));
+    let b = Graphics::new()
+        .caption_placement_at(&project, 1.5)
+        .unwrap()
+        .bounds;
+    let (top, bottom) = (face.1 + 0.3, face.1 + face.3 + 0.3);
+    assert!(b.y + b.h <= top || b.y >= bottom, "{b:?} covers the face");
+}
+
+#[test]
 fn a_wide_shot_keeps_the_requested_position() {
     let mut project = face_project((0.45, 0.30, 0.08, 0.14), 0.0);
     project.tracks[3].items.push(page("cap-1", 1.0));

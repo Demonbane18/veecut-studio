@@ -4,7 +4,9 @@ mod filter;
 mod model;
 
 use crate::ops::{self, Op};
-use crate::project::{AssetKind, AssetRole, Clip, Item, ItemBody, Mask, Project, Track, TrackKind};
+use crate::project::{
+    Anim, AssetKind, AssetRole, Clip, Item, ItemBody, Mask, Project, Track, TrackKind,
+};
 use crate::{media, workspace::Workspace};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
@@ -76,7 +78,7 @@ pub fn cutout(
         outline,
     });
     let overlay_item = next.new_id("cutout");
-    let item = Item::new(overlay_item.clone(), from, to - from, ItemBody::Clip(clip));
+    let item = over_main(main, overlay_item.clone(), from, to, clip);
     let mut track = if let Some(index) = next
         .tracks
         .iter()
@@ -138,6 +140,13 @@ fn covering(project: &Project, from: f64, to: f64) -> Result<&Item> {
     Ok(item)
 }
 
+/// The cut-out's item: `clip` over [from, to) of `main`, moving as the main clip moves there.
+fn over_main(main: &Item, id: String, from: f64, to: f64, clip: Clip) -> Item {
+    let mut item = Item::new(id, from, to - from, ItemBody::Clip(clip));
+    item.motion = ops::slice(main, from, to).motion;
+    item
+}
+
 fn subclip(main: &Item, from: f64, to: f64) -> Result<Clip> {
     let mut clip = main
         .clip()
@@ -149,6 +158,15 @@ fn subclip(main: &Item, from: f64, to: f64) -> Result<Clip> {
     clip.transition = None;
     clip.fade_in = 0.0;
     clip.fade_out = 0.0;
+    // It comes in and leaves with the main clip only where the range reaches the clip's ends.
+    if let Some(anim) = &mut clip.anim {
+        if offset > 1e-7 {
+            anim.enter = Anim::None;
+        }
+        if to < main.end() - 1e-7 {
+            anim.exit = Anim::None;
+        }
+    }
     clip.zooms
         .retain(|z| z.at < to - main.start && z.at + z.duration > offset);
     for zoom in &mut clip.zooms {
@@ -361,7 +379,40 @@ fn upsample(src: &[f32], sw: usize, sh: usize, dst: &mut [f32], dw: usize, dh: u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{Canvas, Fit, KenBurns, Point, VideoKind, Zoom};
+    use crate::project::{Canvas, Ease, Fit, KenBurns, Key, Motion, Point, VideoKind, Zoom};
+    use crate::render::math::pose_at;
+    #[test]
+    fn the_cutout_moves_with_the_main_clip() {
+        let key = |t, x, scale| Key {
+            t,
+            x,
+            y: 0.0,
+            scale,
+            scale_x: 1.0,
+            rotate: 0.0,
+            opacity: 1.0,
+            reveal: 1.0,
+            ease: Ease::Linear,
+        };
+        let mut main = Item::new("one", 1.0, 8.0, ItemBody::Clip(Clip::new("camera", 0.0)));
+        main.motion = Some(Motion {
+            keys: vec![key(0.0, 0.0, 1.0), key(4.0, 0.2, 2.0), key(-1.0, 0.0, 1.0)],
+            ..Motion::default()
+        });
+        for (from, to) in [(1.0, 9.0), (3.0, 7.0), (6.0, 9.0)] {
+            let cut = over_main(&main, "cut".into(), from, to, Clip::new("camera", 0.0));
+            let mut t = from;
+            while t < to {
+                let (a, b) = (pose_at(&cut, t - from), pose_at(&main, t - main.start));
+                assert!(
+                    (a.x - b.x).abs() < 1e-4 && (a.scale - b.scale).abs() < 1e-4,
+                    "{from}..{to} at {t}: {a:?} and {b:?}"
+                );
+                t += 0.25;
+            }
+        }
+    }
+
     #[test]
     fn rejects_cut_crossings_and_preserves_subrange_framing() {
         let mut p = Project::new("test", VideoKind::Documentary, Canvas::landscape());

@@ -2,10 +2,13 @@
 //! transitions and the color look, draws graphics, mixes audio and encodes through ffmpeg.
 
 mod audio;
+mod backdrop;
 mod compose;
 mod decode;
 mod fx;
 mod grade;
+mod grade_key;
+pub(crate) mod grade_lut;
 pub(crate) mod hdr;
 pub(crate) mod layer;
 pub mod math;

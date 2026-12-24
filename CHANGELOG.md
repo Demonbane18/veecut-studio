@@ -7,6 +7,13 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 ### Added
 
 - Change a clip's speed and its length follows: `set_speed` in `veecut ops` and over MCP keeps the part of the video you chose, moves everything after it, and keeps captions, text and sounds on the picture they belong to.
+- Crop a clip to part of its picture, or mirror it left and right or upside down. Captions keep clear of faces after both.
+- Twenty filters, your own `.cube` color files, and per-clip color: brightness, contrast, saturation, warmth, tint, highlights, shadows, sharpen and fade.
+- Green screen: pick the color to remove, even from an unevenly lit screen, with soft edges and its glow taken off the subject.
+- Cut a clip to a circle, rectangle, band, half, heart or star, soft-edged, turned or inside out.
+- Twelve more blend modes, and arrow, star, triangle, heart and speech bubble shapes.
+- Move, scale, turn and add effects to clips on the main track, and pick what shows behind them: the picture blurred, an image or a gradient, also in place of black bars.
+- Animate clips, pictures and stickers in, out and on a loop; text gets the same loops, a length for its animation, and zoom, spin, blur, bounce and flip.
 
 - Type words and get a voice-over: `veecut say "…"` puts it on the timeline, with captions in exactly your words. English and Filipino voices run on your computer, free and offline after one download that VeeCut asks about first. `veecut voices` lists them, and you can add your own voice.
 - Turn a script into a finished explainer or documentary without recording anything: `veecut edit --script script.txt --voice Ximena --broll …`.

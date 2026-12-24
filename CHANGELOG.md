@@ -98,7 +98,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - No message talks about ops, tracks and items any more. **Copy** still has the whole error.
 - **Export** names everything the number at the top counts, also what your last request left to check, with a button that shows a cut-off picture whole.
 - Clips on the timeline show only pictures from inside them, never what was cut away, and until a file is read the picture of its card.
-- After a crossfade a request marks only what it changed.
+- The green marks on the timeline show what your last request changed, also between crossfades, and no longer clips it did not touch.
 - In a small window, or with large text, a suggestion that is too long makes way for a shorter one.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.

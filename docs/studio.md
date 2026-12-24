@@ -144,7 +144,7 @@ Studio saves as you work, and every way of closing it saves your last edit. It a
 
 The box under the picture takes plain words, in English or Taglish: "cut the pauses and add captions", "gawing mas malaki ang captions". Cmd+K opens it, Enter sends, Shift+Enter starts a new line.
 
-- **Free, on this computer.** VeeCut does the common edits itself, at once, without an agent and without sending anything anywhere. The buttons in the box are the best next steps for this edit, and `/` shows all of them. Right-click one you never want for **Don't suggest this**. Captions need a speech model once; the box names its size and waits for your yes.
+- **Free, on this computer.** VeeCut does the common edits itself, at once, without an agent and without sending anything anywhere. The buttons in the box are the best next steps for this edit, or for the clip, title, sticker or effect you selected, and `/` shows all of them. Right-click one you never want for **Don't suggest this**. Captions need a speech model once; the box names its size and waits for your yes.
 - **With an agent.** Everything else goes to the coding agent you connected. None is connected at first, and the box says so only when a request needs one. [Work with a coding agent](agents.md) explains how to connect one, what it gets and what it may do. The name at the lower right says who takes the words you typed, with the agent's model, effort and backup behind it.
 - **What it is about.** A request is about what is selected when you start typing. The crosses take that off. Type `@` for this moment, a clip, a caption, a text or a file by its name, or press the hand (P) and circle a spot, click a clip or drag along the times. Each gets a number in your words, such as "clip 1", and the same number on the timeline. A picture of a circled spot stays on your computer unless you share it.
 - **Speak it.** The microphone writes down what you say, on your computer, for you to read before you send it.
@@ -153,7 +153,7 @@ The box under the picture takes plain words, in English or Taglish: "cut the pau
 - **Undo** takes a whole request back in one step and puts your words back in the box, so you can say it differently. If you edited since, it asks first and says how many of those edits would go too. Cmd+Z does the same.
 - The clock has your earlier requests: what each changed, **Go back** to before it, and **Use again**.
 
-When an agent or another program changes the open project, the timeline shows what it did: a green bar on each changed item and a green tick, with the seconds, where time was cut. The marks go away with your next edit.
+When a request, an agent or another program changes the open project, the timeline shows what it did: a green bar on each changed item and a green tick, with the seconds, where time was cut. The marks go away with your next request or edit.
 
 ## Export
 
@@ -164,7 +164,7 @@ Press **Export** (Cmd+E), pick where the video goes, and press **Export** again.
 - The length and about how large the file will be stand at the bottom.
 - **Captions file** saves the captions as `.srt` or `.vtt`, for YouTube's own captions. **Cover picture** saves the moment you see as a `.jpg`. Drag below the picture to choose it. Both get the video's name. Turn **Video** off to save only them.
 - **Sound only** saves the sound as `.mp3`, `.m4a` or `.wav` instead of the video, for a podcast. It sounds exactly like the video.
-- What is left to check is listed with a button that goes there. **Back to export** or Esc brings the form back as it was. A video with a missing file waits until you find it.
+- What is left to check is listed with a button that goes there. When a new shape cuts off a lot of the picture, **Show all of it** repairs that on the spot. **Back to export** or Esc brings the form back as it was. A video with a missing file waits until you find it.
 - If found footage is flagged and nobody approved it, Best quality lists it and waits until you allow each one or stop using it. Quick draft still works.
 
 While it works you see the picture it is on and about how long it still takes. **Keep editing** closes the window and the export goes on. **Stop** can take a moment, and leaves earlier videos untouched.

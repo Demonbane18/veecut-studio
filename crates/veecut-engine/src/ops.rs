@@ -20,6 +20,7 @@ mod carry;
 mod clock;
 mod cuts;
 
+pub use carry::along;
 pub(crate) use carry::speaks;
 pub use cuts::{EveryCut, every_cut, longest, one_cut};
 

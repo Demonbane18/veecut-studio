@@ -1,7 +1,7 @@
 //! A main clip that changes places takes along what belongs to it.
 
 use super::{EPS, slice, split_track_at};
-use crate::project::{AssetRole, Clip, Item, Project, Track, TrackKind, VideoKind};
+use crate::project::{Asset, AssetRole, Clip, Item, Project, Track, TrackKind, VideoKind};
 
 /// Whether people hear someone speak in this clip, as far as the project can tell: it is not
 /// muted, and no music, bed or effect.
@@ -14,44 +14,103 @@ pub(crate) fn speaks(p: &Project, clip: &Clip) -> bool {
         })
 }
 
-/// Moves the main clip at `from` to position `to`. Every clip that changes its place takes along
-/// the captions, titles, overlays and sounds that belong to it, and the notes pinned there.
-pub(super) fn reorder(p: &mut Project, from: usize, to: usize) {
-    let clips = |p: &Project| -> Vec<(String, f64, f64)> {
-        let items = p.main().items.iter();
-        items.map(|i| (i.id.clone(), i.start, i.end())).collect()
-    };
-    let old = clips(p);
-    let clip = p.tracks[0].items.remove(from);
-    p.tracks[0].items.insert(to, clip);
-    p.normalize();
-    let new = clips(p);
+/// The main clips in order: id, start and end.
+type Spans = Vec<(String, f64, f64)>;
 
-    // Where a voice of its own or a song tells the story, the pictures follow it: its words stay
-    // where they are heard. A montage has no such voice, but its titles are about the pictures.
-    let on_camera = (p.main().items.iter())
-        .filter_map(Item::clip)
-        .any(|clip| speaks(p, clip));
-    let told = matches!(
-        p.kind,
-        VideoKind::Explainer | VideoKind::Promo | VideoKind::MusicVideo | VideoKind::Documentary
-    );
-    let words = on_camera || !(told || p.kind == VideoKind::Vlog);
-    let titles = on_camera || !told;
-    let assets = p.assets.clone();
-    let belongs = |track: &Track, item: &Item| {
-        let role = |clip: &Clip| assets.iter().find(|a| a.id == clip.asset).map(|a| a.role);
+fn spans(p: &Project) -> Spans {
+    let items = p.main().items.iter();
+    items.map(|i| (i.id.clone(), i.start, i.end())).collect()
+}
+
+/// What in an edit is about the pictures under it. Where a voice of its own or a song tells the
+/// story, the pictures follow it: its words stay where they are heard. A montage has no such
+/// voice, but its titles are about the pictures.
+struct Ties {
+    words: bool,
+    titles: bool,
+    assets: Vec<Asset>,
+}
+
+impl Ties {
+    fn of(p: &Project) -> Self {
+        let on_camera = (p.main().items.iter())
+            .filter_map(Item::clip)
+            .any(|clip| speaks(p, clip));
+        let told = matches!(
+            p.kind,
+            VideoKind::Explainer
+                | VideoKind::Promo
+                | VideoKind::MusicVideo
+                | VideoKind::Documentary
+        );
+        Self {
+            words: on_camera || !(told || p.kind == VideoKind::Vlog),
+            titles: on_camera || !told,
+            assets: p.assets.clone(),
+        }
+    }
+
+    fn belongs(&self, track: &Track, item: &Item) -> bool {
+        let role = |clip: &Clip| {
+            let asset = self.assets.iter().find(|a| a.id == clip.asset);
+            asset.map(|a| a.role)
+        };
         match (track.kind, item.clip()) {
-            (TrackKind::Captions, _) => words,
-            (TrackKind::Text, _) => titles,
+            (TrackKind::Captions, _) => self.words,
+            (TrackKind::Text, _) => self.titles,
             (TrackKind::Audio, Some(clip)) => match role(clip) {
-                Some(AssetRole::Sfx) => titles,
+                Some(AssetRole::Sfx) => self.titles,
                 Some(AssetRole::Music) | None => false,
-                Some(_) => words && !clip.duck,
+                Some(_) => self.words && !clip.duck,
             },
             _ => true,
         }
+    }
+}
+
+/// The clip that most of `start..end` lies on. Something that runs over the whole of another clip
+/// belongs to neither.
+fn owner(clips: &Spans, start: f64, end: f64) -> Option<usize> {
+    let on = |clip: &(String, f64, f64)| end.min(clip.2) - start.max(clip.1);
+    let whole = |clip: &(String, f64, f64)| on(clip) >= clip.2 - clip.1 - EPS;
+    let owner = clips
+        .iter()
+        .rposition(|clip| on(clip) * 2.0 >= end - start - EPS)?;
+    let mut others = clips.iter().enumerate().filter(|(i, _)| *i != owner);
+    (!others.any(|(_, clip)| whole(clip))).then_some(owner)
+}
+
+/// What goes along when the main clip `id` changes its place: its captions, titles, layers and
+/// sounds.
+pub fn along(p: &Project, id: &str) -> Vec<String> {
+    let clips = spans(p);
+    let Some(at) = clips.iter().position(|clip| clip.0 == id) else {
+        return Vec::new();
     };
+    let ties = Ties::of(p);
+    let (from, to) = (clips[at].1, clips[at].2);
+    let mut found = Vec::new();
+    for track in &p.tracks[1..] {
+        let over = track.items.iter().filter(|item| {
+            item.start < to
+                && item.end() > from
+                && ties.belongs(track, item)
+                && owner(&clips, item.start, item.end()) == Some(at)
+        });
+        found.extend(over.map(|item| item.id.clone()));
+    }
+    found
+}
+
+/// Moves the main clip at `from` to position `to`. Every clip that changes its place takes along
+/// the captions, titles, overlays and sounds that belong to it, and the notes pinned there.
+pub(super) fn reorder(p: &mut Project, from: usize, to: usize) {
+    let old = spans(p);
+    let clip = p.tracks[0].items.remove(from);
+    p.tracks[0].items.insert(to, clip);
+    p.normalize();
+    let new = spans(p);
+    let ties = Ties::of(p);
 
     // Words that run over a cut stay with the clip they are said in.
     let is_next = |a: &str, b: &str| new.windows(2).any(|w| w[0].0 == a && w[1].0 == b);
@@ -59,34 +118,27 @@ pub(super) fn reorder(p: &mut Project, from: usize, to: usize) {
         for ti in 1..p.tracks.len() {
             let track = &p.tracks[ti];
             if matches!(track.kind, TrackKind::Captions | TrackKind::Audio)
-                && track.items.iter().any(|item| belongs(track, item))
+                && track.items.iter().any(|item| ties.belongs(track, item))
             {
                 split_track_at(p, ti, pair[1].1);
             }
         }
     }
 
-    // How far the clip that most of `start..end` lies on moved. Something that runs over the
-    // whole of another clip belongs to neither.
+    // How far the clip that `start..end` belongs to moved.
     let shift = |start: f64, end: f64| -> f64 {
-        let on = |clip: &(String, f64, f64)| end.min(clip.2) - start.max(clip.1);
-        let whole = |clip: &&(String, f64, f64)| on(clip) >= clip.2 - clip.1 - EPS;
-        let mut clips = old.iter().rev();
-        let owner = clips.find(|clip| on(clip) * 2.0 >= end - start - EPS);
-        match owner.and_then(|clip| Some((clip, new.iter().find(|now| now.0 == clip.0)?))) {
-            Some((clip, now)) if !old.iter().filter(whole).any(|other| other.0 != clip.0) => {
-                now.1 - clip.1
-            }
-            _ => 0.0,
-        }
+        let owner = owner(&old, start, end).map(|at| &old[at]);
+        owner
+            .and_then(|clip| Some((clip, new.iter().find(|now| now.0 == clip.0)?)))
+            .map_or(0.0, |(clip, now)| now.1 - clip.1)
     };
-    let ends = |clips: &[(String, f64, f64)]| clips.last().map_or(0.0, |clip| clip.2);
+    let ends = |clips: &Spans| clips.last().map_or(0.0, |clip| clip.2);
     let (old_end, new_end) = (ends(&old), ends(&new));
     for track in p.tracks.iter_mut().skip(1) {
         let goes: Vec<bool> = track
             .items
             .iter()
-            .map(|item| belongs(track, item))
+            .map(|item| ties.belongs(track, item))
             .collect();
         for (item, _) in track.items.iter_mut().zip(goes).filter(|(_, goes)| *goes) {
             let ended_inside = item.end() <= old_end + EPS;
@@ -113,7 +165,7 @@ mod tests {
     use super::*;
     use crate::ops::tests::{caption_words, project};
     use crate::ops::{Op, apply_all};
-    use crate::project::{Asset, AssetKind};
+    use crate::project::AssetKind;
 
     /// The usual edit: 10 s of source seconds 0 to 10 and then 20 to 30, a word each second and a
     /// title at 15 s. On top: a picture over the second clip, a tick with the title, music.
@@ -162,6 +214,16 @@ mod tests {
     #[test]
     fn a_clip_takes_along_what_is_on_it() {
         let mut p = edit();
+        // The picture, the title and the tick over the second clip, not the song.
+        let along = along(&p, "clip-2");
+        for (id, goes) in [
+            ("clip-3", true),
+            ("text-1", true),
+            ("clip-4", true),
+            ("clip-5", false),
+        ] {
+            assert_eq!(along.contains(&id.to_owned()), goes, "{id}");
+        }
         last_first(&mut p);
         // Every word is still over the second it was said in.
         for (word, at) in caption_words(&p) {

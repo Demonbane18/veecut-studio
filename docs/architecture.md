@@ -353,7 +353,8 @@ impl PreviewMix { pub fn commands(self, dir: &Path) -> Result<Vec<Command>>; }
 // only up to the edit's length, because an endless `apad` after amix over concat can spin in ffmpeg 9.
 // Every lane lasts to the end of the mix: ffmpeg 9 ended some mixes with the first `amix` input that did.
 // Where a clip begins with what the clip before it still plays under their crossfade, the sound
-// blends only until there (`overlaps`), or the first word would be heard twice.
+// blends only until there (`overlaps`), or the first word would be heard twice. After a clip that is
+// `over_still` nothing of the clip before it is heard past the cut.
 // The voice and the ducked music reach the side-chain compressor in fixed 1,024-sample frames
 // (`asetnsamples`); fed whatever frames the threads delivered, ducked mixes differed run to run.
 // One run opens at most 100 files and its clips take at most 28,000 characters, so hundreds of clips
@@ -486,7 +487,9 @@ them composes the same bytes as before.
   filter goes over the whole frame after its look, before the vignette.
 - A main clip with a backdrop, motion, effects, an animation, a key or a shape is composed as a
   whole frame (`draw_composed`): backdrop, then the picture. A crossfade mixes two such frames, and
-  a fade takes the whole one to black. A picture that covers the canvas skips all of it. Motion
+  a fade takes the whole one to black. A clip that is held still for a transition is drawn on its
+  last frame (`Frame::last_of`). In a crossfade that happens when the next clip is `over_still`.
+  A picture that covers the canvas skips all of it. Motion
   keys that scale above 1 decode the clip larger, up to twice.
 - The blurred backdrop is the same decoded picture, shrunk to half to an eighth of the canvas,
   blurred and enlarged again around the picture (`backdrop.rs`).
@@ -887,8 +890,15 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   checks that every kept word is heard once with its caption on it, that music has no hole, that
   notes stay on their word and that one undo goes back. Run it with `VEECUT_TIMES=2000` after a
   change to anything that moves time.
-- `make_shorter` picks whole sentences by `analyze::strengths` with a knapsack, so the result is
-  within a twentieth of the length asked for whenever the sentences allow it.
+- `make_shorter` (`actions/shorter.rs`) never makes more than the length asked for. From a talk it
+  picks whole sentences by `analyze::strengths` with a knapsack: the line that says what the video is
+  about and the one its title quotes stay, a line that leans on the one before it never comes
+  without that one, and a question never without what is said next. A video that plays to music and in which nobody talks keeps its beginning and
+  ends after a sung line or on a cut, with the song. Lines of text that tell the whole video share
+  the new length in order.
+- `change_shape` without `fill` shows a recording of a screen whole, with soft sides and the captions
+  below it, and aims other footage at what there is to see. Large words behind a head for which there
+  is no room in the new shape go with their cut-out, and a warning says so.
 - Texts are placed by `graphics::clear_text`, as `add_text` does, and pictures by `place.rs`, with the
   same boxes the renderer draws (`Graphics::text_box`, `graphics::faces_between`).
 - `understand` reads each word into a meaning or a value (time, file, place, colour, quoted or
@@ -1719,9 +1729,18 @@ optional lyrics and a song without supplied footage.
   provider. A reused title cannot select another recording's words. Each extracted clip
   places supplied B-roll at sentence starts in its own kept words.
 - Beats: tempo prefers the 80 to 160 BPM relative (1x, 2x, 1.5x) of the strongest period and the
-  grid never steps onto an offbeat. Montages start each source past its opening, skip black stretches
-  (`lit_run` checks start, middle and end frames), lengthen crossfaded vlog shots by the overlap and
-  report footage that runs out; promo lines end before the next line starts.
+  grid never steps onto an offbeat. Montages start each source past its opening and the still card
+  it may begin with (`edges::past_card`), skip shots with a black frame anywhere in them
+  (`lit_run`), lengthen crossfaded vlog shots by the overlap and report footage that runs out; promo
+  lines end before the next line starts. Shots that lose a lot of their picture are aimed at what
+  there is to see (`derive::aims`), and the report says that they are cut off.
+- Shape: `recipes::usual_canvas` chooses it for the recipes and for Studio's first screen when
+  nobody did. Shorts and clips are 9:16, an explainer follows the style, everything else keeps the
+  shape most of its footage has.
+- Names: `recipes::video_name` takes the name of the first file or the folder unless a camera or an
+  archive made it up (`IMG_0130`, long numbers); then it is the kind and the day, "Vlog, Dec 25".
+- Cut edges: `edges::settle` looks at the picture around each edge and takes cards, dips to black
+  and other shots out of the breath. Stretches under 0.3 s without a word go.
 - Documentary find: an acronym spoken once (SLS) can be the subject; every query keeps one subject
   anchor and a result title must contain it as a whole word. Providers try medium/smaller renditions
   first and skip known over-cap files.
@@ -2898,7 +2917,10 @@ Graphics V3 (see CREDITS.md); the code is new.
   transition on every main cut, or takes all away, as patches for one `apply_all`. It uses at most
   half of the shorter clip, leaves out cuts where less than half the length would fit, and spaces
   flashing kinds at least 0.4 s apart. A crossfade lengthens the clip before it by the blend, so
-  nothing on the timeline moves; a cut whose file has no more to show is left out.
+  nothing on the timeline moves; a cut whose file has no more to show is left out. Where both clips
+  show one recording and something was cut out between them, it sets `Clip::over_still`: what the
+  earlier clip lends was cut out, so its last picture stands still and it is silent. Files a tool
+  made count as the recording they were made from (`derive::same_recording`, by name).
 - `render::Gallery` draws cards of 12 small frames (`Sample::{Effect, Transition, Text, TextLoop,
   Filter}`) through `render_at`, about 5 ms each. Keep one per worker thread; `STILL` is the frame
   to show at rest and `SECONDS` the length of a round. The pictures are drawn in code, or the first

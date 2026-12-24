@@ -382,6 +382,11 @@ pub(super) fn inputs(
             ask.skip(&["MAKE", "ALL", "TO"]);
             whole || (song && sync && cuts)
         }
+        "cut_faster" => {
+            let more = ask.take("MORECUTS");
+            ask.skip(&["MAKE", "ALL", "TO"]);
+            more
+        }
         "beat_marks" => {
             let beat = ask.take("BEAT");
             let mark = ask.take("MARK");

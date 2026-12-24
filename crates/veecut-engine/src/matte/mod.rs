@@ -307,6 +307,30 @@ fn over_main(main: &Item, id: String, from: f64, to: f64, clip: Clip) -> Item {
     item
 }
 
+/// Frames every cut-out as the clip behind it is framed now. Beside it, its edge would show.
+pub(crate) fn realign(project: &Project) -> Vec<Op> {
+    let layers = project.tracks.iter().skip(1).flat_map(|track| &track.items);
+    layers
+        .filter_map(|item| {
+            let clip = item
+                .clip()
+                .filter(|clip| clip.mask.is_some() && clip.frame.is_none())?;
+            let (_, main) = project.main_at(item.start + 1e-6)?;
+            let now = subclip(main, item.start, item.end().min(main.end())).ok()?;
+            let same = now.asset == clip.asset
+                && (now.src_in - clip.src_in).abs() < project.canvas.frame();
+            let framed = |clip: &Clip| {
+                json!({ "fit": clip.fit, "focus": clip.focus, "zooms": clip.zooms,
+                    "ken_burns": clip.ken_burns, "crop": clip.crop })
+            };
+            (same && framed(&now) != framed(clip)).then(|| Op::Patch {
+                item: item.id.clone(),
+                patch: framed(&now),
+            })
+        })
+        .collect()
+}
+
 fn subclip(main: &Item, from: f64, to: f64) -> Result<Clip> {
     let mut clip = main
         .clip()

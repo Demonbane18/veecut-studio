@@ -302,6 +302,7 @@ Each is optional. `null` takes it off, and fields left out of an object keep the
 | `filter` | `{"look":"golden","amount":1}`. Looks: `clean`, `bright`, `golden`, `sunset`, `rosy`, `peach`, `mint`, `ocean`, `arctic`, `forest`, `film`, `faded`, `vintage`, `nineties`, `noir`, `silver`, `drama`, `cinema`, `night`, `pastel`, or `{"lut":{"asset":"asset-9"}}` for a `.cube` file. |
 | `shape` | Cuts the clip to a shape: `{"kind":"circle","center":{"x":0.5,"y":0.5},"width":0.8,"height":0.8,"rotate":0,"feather":0,"invert":false}`, in fractions of the clip's own box. Kinds: `circle`, `rect`, `band`, `half`, `heart`, `star`. |
 | `key` | Green screen: `{"color":"#00B140","similarity":0.4,"smooth":0.1,"spill":0.5}`, each 0 to 1. |
+| `over_still` | With `crossfade` on the main track: `true` when what the previous clip's file holds after the cut was cut out. That clip then stands still on its last picture while the two blend, and is silent. `veecut do` and Studio set it. |
 | `heard` | `true` plays an overlay clip's own sound. Overlay tracks only; other clips always play theirs. |
 | `clean` | Voice clean-up for this clip, 0 (off) to 1; 0.7 suits most recordings. Stronger than `/audio/voice_cleanup`, which the clip follows without it. For speech only: it also takes music, applause and engines away. |
 | `voice` | Voice effect: `deep`, `high`, `robot`, `phone`, `megaphone`, `radio`, `echo`, `cave` or `underwater`. |

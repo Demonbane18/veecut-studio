@@ -13,7 +13,7 @@ use crate::ops::{self, Op};
 use crate::project::{
     Asset, AssetKind, AssetRole, Clip, Item, TrackKind, Transition, TransitionKind,
 };
-use crate::recipes::count;
+use crate::recipes::{self, count};
 
 /// The clips an action works on.
 pub(super) struct Chosen {
@@ -423,6 +423,24 @@ pub(super) fn cut_to_beat(edit: &mut Edit) -> Result<Report> {
         None => made.said,
     };
     Ok((title, Some(String::new())))
+}
+
+/// Cuts a video that plays to music twice as often.
+pub(super) fn cut_faster(edit: &mut Edit) -> Result<Report> {
+    if !recipes::speakers(&edit.p).is_empty() {
+        return nothing("Somebody talks here. Say “cut the pauses” or “make it shorter” instead.");
+    }
+    let beats = beats(edit)?;
+    (edit.progress)("Looking for more shots");
+    let (ws, dir) = (edit.scene.ws, edit.scene.dir());
+    let new = recipes::cut_twice_as_often(ws, dir, edit.stop, &mut edit.p, &beats)?;
+    if new.is_empty() {
+        return nothing("The cuts are as fast as the beat already.");
+    }
+    edit.look_at = edit.p.item(&new[0]).map(|item| item.start - 0.5);
+    edit.changed = new;
+    let cuts = count(edit.changed.len(), "cut");
+    Ok((format!("Added {cuts}, on the beat"), Some(String::new())))
 }
 
 pub(super) fn beat_marks(edit: &mut Edit) -> Result<Report> {

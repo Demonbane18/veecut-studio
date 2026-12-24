@@ -593,6 +593,15 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "cut in time with the music", "clips change on the beat", "change on the beat",
         "cut match the beat", "cut match the music",
     ]),
+    ("MORECUTS", &[
+        "cut faster", "cut it faster", "cut the video faster", "cut quicker", "cut more often",
+        "more cuts", "faster cuts", "quicker cuts", "make the cuts faster", "make cuts faster",
+        "make the cuts quicker", "make the shots shorter", "shorter shots", "shorter clips",
+        "change shots faster", "change the clips faster", "switch clips faster",
+        "faster paced", "fast paced", "more fast paced", "quicker pace", "faster pace",
+        "bilisan ang cuts", "bilisan mo ang cuts", "bilisan mo yung cuts", "bilisan ang palit",
+        "mas mabilis na cuts", "mas mabilis na palit", "mas maraming cuts", "dagdagan ang cuts",
+    ]),
     ("SYNC", &[
         "sync", "sync up", "match", "match up", "align", "line up", "snap", "hit", "land on",
         "land", "isabay", "sabay", "pasabay", "itugma", "tumama", "i sync", "i match", "right when",
@@ -853,7 +862,7 @@ pub(super) const RIGHT: &[&str] = &[
 #[rustfmt::skip]
 pub(super) const DEEDS: &[&str] = &[
     "REMOVE", "TRIM", "ADD", "MAKE", "USE", "HIDE", "ENDWITH", "SAVE", "READ", "FIX", "DETACH",
-    "FREEZE", "REVERSE", "FOLLOW", "SYNC", "CUTTOBEAT", "MARK", "MUTE", "MUTESOUND", "UNMUTE",
+    "FREEZE", "REVERSE", "FOLLOW", "SYNC", "CUTTOBEAT", "MORECUTS", "MARK", "MUTE", "MUTESOUND", "UNMUTE",
     "MIRROR", "CROP", "CROPOUT", "STARTOVER", "CHECK", "DENOISE", "CLEANVOICE", "FILL",
     "SHARPAGAIN", "ONLYSHOW",
 ];

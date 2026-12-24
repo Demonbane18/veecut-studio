@@ -80,14 +80,16 @@ pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport> {
         ));
     }
     let analyzed = match loudness {
-        Some(known) => analyze(path, true, false).map(|(_, black)| (known, black)),
+        Some(loudness) => analyze(path, true, false).map(|read| Read { loudness, ..read }),
         None => analyze(path, true, info.has_audio),
     };
+    let mut flashes = Vec::new();
     match analyzed {
-        Ok((loudness, black)) => {
-            report.integrated_lufs = loudness.integrated_lufs;
-            report.true_peak_db = loudness.true_peak_db;
-            report.black_segments = black;
+        Ok(read) => {
+            report.integrated_lufs = read.loudness.integrated_lufs;
+            report.true_peak_db = read.loudness.true_peak_db;
+            report.black_segments = read.black;
+            flashes = read.flashes;
         }
         Err(e) => report
             .problems
@@ -107,6 +109,12 @@ pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport> {
             "integrated loudness is {lufs:.1} LUFS, more than 1 LU from -14"
         ));
     }
+    for at in flashes {
+        let at = crate::actions::clock(at);
+        report
+            .problems
+            .push(format!("the picture flashes black at {at}"));
+    }
     for seg in &report.black_segments {
         let d = seg.end - seg.start;
         if d >= 0.4 {
@@ -121,16 +129,28 @@ pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport> {
 
 /// Measures only the sound, without decoding the picture.
 pub fn loudness(path: &Path) -> Result<Loudness> {
-    analyze(path, false, true).map(|(loudness, _)| loudness)
+    analyze(path, false, true).map(|read| read.loudness)
 }
 
-fn analyze(path: &Path, picture: bool, audio: bool) -> Result<(Loudness, Vec<BlackSegment>)> {
+/// Black stretches, then black of any length also with words on it, then hard changes.
+const LOOKS: &str =
+    "blackdetect=d=0.1:pix_th=0.10,blackdetect=d=0.001:pic_th=0.90:pix_th=0.10,scdet=t=10";
+
+/// The picture and the sound of a file as ffmpeg reads them.
+struct Read {
+    loudness: Loudness,
+    black: Vec<BlackSegment>,
+    /// Seconds at which the picture flashes black.
+    flashes: Vec<f64>,
+}
+
+fn analyze(path: &Path, picture: bool, audio: bool) -> Result<Read> {
     let mut cmd = Command::new(ffmpeg()?);
     cmd.args(["-hide_banner", "-nostdin", "-i"]).arg(path);
     // The streams `media::probe` describes; `?` because a file may lack either.
     if picture {
         let map = format!("0:{}?", media::PICTURE);
-        cmd.args(["-map", &map, "-vf", "blackdetect=d=0.1:pix_th=0.10"]);
+        cmd.args(["-map", &map, "-vf", LOOKS]);
     }
     if audio {
         let map = format!("0:{}?", media::SOUND);
@@ -148,7 +168,32 @@ fn analyze(path: &Path, picture: bool, audio: bool) -> Result<(Loudness, Vec<Bla
         integrated_lufs: section_value(&err, "Integrated loudness:", "I:"),
         true_peak_db: section_value(&err, "True peak:", "Peak:"),
     };
-    Ok((loudness, black_segments(&err)))
+    Ok(Read {
+        loudness,
+        black: black_segments(&err, 0),
+        flashes: flashes(&err),
+    })
+}
+
+/// When the picture is black for a moment between two pictures. A dip to black goes there and comes
+/// back gently; a mistake has a hard edge.
+fn flashes(text: &str) -> Vec<f64> {
+    /// With more seconds of black than this, it is what the video looks like: words on black.
+    const MOSTLY: f64 = 4.0;
+    let hard: Vec<f64> = (text.lines())
+        .filter_map(|line| field(line, "lavfi.scd.time:"))
+        .collect();
+    let sudden = |at: f64| hard.iter().any(|change| (change - at).abs() < 0.02);
+    let black = black_segments(text, 1);
+    let dark: f64 = black.iter().map(|dark| dark.end - dark.start).sum();
+    if dark > MOSTLY {
+        return Vec::new();
+    }
+    let short = |dark: &BlackSegment| dark.end - dark.start < 0.4;
+    (black.into_iter().filter(short))
+        .filter(|dark| sudden(dark.start) || sudden(dark.end))
+        .map(|dark| dark.start)
+        .collect()
 }
 
 pub(crate) fn section_value(text: &str, section: &str, prefix: &str) -> Option<f32> {
@@ -164,10 +209,12 @@ pub(crate) fn section_value(text: &str, section: &str, prefix: &str) -> Option<f
     None
 }
 
-fn black_segments(text: &str) -> Vec<BlackSegment> {
+/// What the first (0) or second (1) `blackdetect` of [`LOOKS`] found.
+fn black_segments(text: &str, filter: usize) -> Vec<BlackSegment> {
+    let filter = format!("Parsed_blackdetect_{filter} ");
     let mut out = Vec::new();
     for line in text.lines() {
-        if !line.contains("black_start:") {
+        if !line.contains("black_start:") || !line.contains(&filter) {
             continue;
         }
         let Some(start) = field(line, "black_start:") else {
@@ -199,4 +246,36 @@ fn first_f32(s: &str) -> Option<f32> {
 pub(crate) fn tail(s: &str) -> String {
     let lines: Vec<&str> = s.lines().rev().take(6).collect();
     lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_black_frame_between_two_pictures_is_found_and_a_dip_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let film = |name: &str, pictures: &[(&str, &str)]| {
+            let file = dir.path().join(name);
+            let mut cmd = media::ffmpeg_command().unwrap();
+            for (color, seconds) in pictures {
+                let picture = format!("color=c={color}:s=160x90:r=30:d={seconds}");
+                cmd.args(["-f", "lavfi", "-i", &picture]);
+            }
+            let fades = match pictures.len() {
+                2 => "[0]fade=out:st=0.7:d=0.3[a];[1]fade=in:st=0:d=0.3[b];[a][b]concat",
+                _ => "concat=n=3",
+            };
+            cmd.args(["-filter_complex", fades, "-pix_fmt", "yuv420p"]);
+            media::run(cmd.arg(&file)).unwrap();
+            check(&file).unwrap().problems.join("\n")
+        };
+        let flash = film(
+            "flash.mp4",
+            &[("gray", "1"), ("black", "0.03"), ("gray", "1")],
+        );
+        assert!(flash.contains("flashes black at 0:01"), "{flash}");
+        let dip = film("dip.mp4", &[("gray", "1"), ("gray", "1")]);
+        assert!(!dip.contains("black"), "{dip}");
+    }
 }

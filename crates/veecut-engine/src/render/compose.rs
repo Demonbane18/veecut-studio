@@ -130,6 +130,14 @@ impl<'a> Frame<'a> {
         }
     }
 
+    /// The last frame that shows `item` when it ends at `end`: there it stands still. Half a frame
+    /// before the end would not do, as the decoder takes the nearest picture, which can be the
+    /// first one after the cut.
+    fn last_of(&self, item: &Item, end: f64) -> Frame<'a> {
+        let last = ((end / self.step - 1e-3).ceil() - 1.0) * self.step;
+        self.at(last.max(item.start) + fx::EPS)
+    }
+
     /// The same frame drawn `scale` times larger.
     fn enlarged(&self, scale: f32) -> Frame<'a> {
         Frame {
@@ -430,11 +438,15 @@ fn draw_main(
     let (out_clip, in_clip) = (first.clip().unwrap(), last.clip().unwrap());
     let overlap = (first.end() - last.start).max(1e-6);
     let in_w = math::crossfade_incoming(f.t, last.start, overlap);
+    let out = &match in_clip.over_still {
+        true => f.last_of(first, last.start),
+        false => f.at(f.t),
+    };
     if composed(f, first, out_clip) || composed(f, last, in_clip) {
         let [mut one, mut two] = [s.frame(pixmap)?, s.frame(pixmap)?];
         draw_composed(
             &mut one,
-            f,
+            out,
             first,
             out_clip,
             None,
@@ -449,13 +461,13 @@ fn draw_main(
         s.spare_frames.extend([one, two]);
         return Ok(());
     }
-    let out_gain = fade_gain(first, out_clip, f.t) * opacity(out_clip) * (1.0 - in_w);
+    let out_gain = fade_gain(first, out_clip, out.t) * opacity(out_clip) * (1.0 - in_w);
     let in_gain = fade_gain(last, in_clip, f.t) * opacity(in_clip) * in_w;
     let Scratch { a, b, tools, .. } = s;
     let full = (f.w, f.h);
-    let (out_alpha, _) = layer(f, first, out_clip, f.t, 1.0, full, full, pool, a, tools)?;
+    let (out_alpha, _) = layer(out, first, out_clip, out.t, 1.0, full, full, pool, a, tools)?;
     record_clip(
-        f,
+        out,
         gfx,
         first,
         a,
@@ -493,8 +505,9 @@ fn draw_join(
 ) -> Result<()> {
     let [mut from, mut to] = [s.frame(pixmap)?, s.frame(pixmap)?];
     if let Some(i) = join.from {
-        let held = f.t.min(items[i].end() - f.step * 0.5);
-        draw_main_clip(&mut from, &f.at(held), items, i, pool, s, gfx)?;
+        let held = f.last_of(&items[i], items[i].end());
+        let held = if f.t < held.t { f.at(f.t) } else { held };
+        draw_main_clip(&mut from, &held, items, i, pool, s, gfx)?;
     } else {
         draw_backdrop(&mut from, f, None, None, pool, &mut s.tools)?;
     }
@@ -526,15 +539,14 @@ fn draw_main_clip(
         // The previous picture, held on its last frame, shows in the panes not yet switched.
         let prev = &items[i - 1];
         if let Some(pc) = prev.clip() {
-            let hold = prev.end() - f.step * 0.5;
+            let held = f.last_of(prev, prev.end());
             if composed(f, prev, pc) {
-                let held = f.at(hold);
                 draw_composed(pixmap, &held, prev, pc, None, None, 1.0, pool, s, gfx)?;
             } else {
                 let full = (f.w, f.h);
                 let Scratch { b, tools, .. } = s;
-                let (alpha, _) = layer(f, prev, pc, hold, 1.0, full, full, pool, b, tools)?;
-                let gain = fade_gain(prev, pc, hold) * opacity(pc);
+                let (alpha, _) = layer(f, prev, pc, held.t, 1.0, full, full, pool, b, tools)?;
+                let gain = fade_gain(prev, pc, held.t) * opacity(pc);
                 put(pixmap, b, alpha, gain);
                 let at = Transform::identity();
                 record_clip(f, gfx, prev, b, alpha, gain, (f.w, f.h), at, 1.0);
@@ -842,7 +854,7 @@ fn draw_overlay(
         return Ok(());
     }
     if let Some(under) = transitions::held_under(items, i, f.t) {
-        let held = f.at(items[under].end() - f.step * 0.5);
+        let held = f.last_of(&items[under], items[under].end());
         draw_overlay(pixmap, &held, items, under, pool, s, gfx)?;
     }
     let whip = transitions::whip_out(items, i, f.t);
@@ -2512,6 +2524,53 @@ mod tests {
             "{:?}",
             rgb(&f, 32, 32)
         );
+    }
+
+    /// Two seconds of a grey person, one of a red slip that was cut out, two of a blue person.
+    #[test]
+    fn no_transition_shows_what_was_cut_out() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("talk.mp4");
+        let mut cmd = media::ffmpeg_command().unwrap();
+        for (color, seconds) in [("gray", 2), ("red", 1), ("blue", 2)] {
+            let picture = format!("color=c={color}:s=64x64:r=30:d={seconds}");
+            cmd.args(["-f", "lavfi", "-i", &picture]);
+        }
+        cmd.args(["-filter_complex", "concat=n=3", "-pix_fmt", "yuv420p"]);
+        media::run(cmd.arg(&file)).unwrap();
+        let mut p = still(dir.path(), (64, 64), &RgbaImage::new(64, 64));
+        (p.assets[0].path, p.assets[0].kind) = (file, AssetKind::Video);
+        (p.assets[0].duration, p.assets[0].fps) = (5.0, 30.0);
+        let asset = p.assets[0].id.clone();
+        let clip = |id: &str, from: f64| {
+            Item::new(id, 0.0, 2.0, ItemBody::Clip(Clip::new(asset.clone(), from)))
+        };
+        p.main_mut().items = vec![clip("a", 0.0), clip("b", 3.0)];
+        p.normalize();
+        for &kind in TransitionKind::ALL {
+            let mut p = p.clone();
+            let duration = kind.usual_length(30.0);
+            let cut = crate::ops::every_cut(&p, Some(&Transition { kind, duration }));
+            crate::ops::apply_all(&mut p, &cut.ops).unwrap();
+            assert_eq!((cut.cuts, p.duration()), (1, 4.0), "{kind:?}");
+            // White, light and turned colours have red in them.
+            if kind.flashes() {
+                continue;
+            }
+            for frame in crate::render::FrameStream::new(&p, dir.path(), 1.5, 64, 64)
+                .unwrap()
+                .take(36)
+            {
+                let (t, frame) = frame.unwrap();
+                for px in frame.pixels() {
+                    let (red, blue) = (px.red(), px.blue());
+                    assert!(red <= blue.saturating_add(8), "{kind:?} at {t}: {px:?}");
+                }
+            }
+        }
     }
 
     #[test]

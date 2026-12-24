@@ -11,7 +11,7 @@ The user has a pile of clips and maybe photos, and wants them cut to music. If m
 - Which song. Pass it with `--music`, include it among the files, or put it in `my-sounds/music/`. Remind them to use music they have the rights to.
 - A title, if they want one (the first `--copy` line).
 - The order they want, if it matters. The recipe uses the files in the order you pass them.
-- Shape, if the style does not say: the recipe follows the style format (vertical by default). Pass `--aspect 16:9` for YouTube.
+- Shape: the recipe keeps the shape most of the footage has. Pass `--aspect 9:16` for TikTok and Reels or `--aspect 16:9` for YouTube when the user names a place.
 
 ## Command
 
@@ -61,7 +61,7 @@ From [znyupup/ai-video-editing-skill](https://github.com/znyupup/ai-video-editin
 | Note | Fix |
 | --- | --- |
 | "I want to hear the sound in this clip" | Unmute it: `{"op":"patch","item":"clip-7","patch":{"muted":false}}`. The music is one long item, so to lower it only there, split it at the clip's start and end (`{"op":"split","at":14.0,"track":"music"}` and again at the end), then patch the middle piece: `{"volume":0.12}`. |
-| "Too fast" / "too slow" | The recipe picks 2, 4 or 8 beats per shot from the tempo. For faster cutting in one section, `split` long shots on a beat and `patch` the second half to other footage (`asset` and `src_in`). For the whole video, a slower or faster song changes it. |
+| "Too fast" / "too slow" | The recipe picks 2, 4 or 8 beats per shot from the tempo. For faster cutting in one section, `split` long shots on a beat and `patch` the second half to other footage (`asset` and `src_in`). For the whole video, `veecut do cut_faster` cuts every shot in two on the beat. |
 | "Use the beach clip first" | `{"op":"move","item":"clip-9","index":0}` |
 | "Drop this shot" | `{"op":"delete","item":"clip-4"}` also cuts that stretch out of the music, so the song jumps ahead. To keep the song whole, swap the shot instead: `{"op":"patch","item":"clip-4","patch":{"asset":"asset-5","src_in":12.0}}` with footage that is not used elsewhere. |
 | "Longer video" | More footage. Run the edit again with the extra files. |

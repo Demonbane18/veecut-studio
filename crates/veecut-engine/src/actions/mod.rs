@@ -18,6 +18,7 @@ mod loudness;
 mod picture;
 mod place;
 mod said;
+mod shorter;
 mod sound;
 mod spoken;
 mod suggest;
@@ -36,7 +37,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::generate::Stop;
-use crate::project::{Color, Item, Project, VideoKind};
+use crate::project::{CaptionMode, Color, Item, Project, Track, TrackKind, VideoKind};
 use crate::recipes::CANCELLED;
 use crate::transcript::Transcript;
 use crate::workspace::Workspace;
@@ -312,11 +313,12 @@ fn run_after(
         "cut_pauses" => cuts::pauses(&mut edit),
         "cut_retakes" => cuts::retakes(&mut edit),
         "cut_phrase" => cuts::phrase(&mut edit),
-        "make_shorter" => cuts::shorter(&mut edit),
+        "make_shorter" => shorter::shorter(&mut edit),
         "slow_motion" => cuts::slow_motion(&mut edit),
         "speed_up" => cuts::speed_up(&mut edit),
         "speed_silence" => cuts::speed_silence(&mut edit),
         "cut_to_beat" => clips::cut_to_beat(&mut edit),
+        "cut_faster" => clips::cut_faster(&mut edit),
         "beat_marks" => clips::beat_marks(&mut edit),
         "add_captions" => captions::add(&mut edit),
         "caption_style" => captions::style(&mut edit),
@@ -370,6 +372,23 @@ fn run_after(
         other => unreachable!("action {other} has no code"),
     }?;
     edit.gate()?;
+    // Whatever was asked for, nobody finds out from the video that a caption no longer shows.
+    fn shown(p: &Project) -> impl Iterator<Item = &Track> {
+        p.tracks
+            .iter()
+            .filter(|track| track.kind != TrackKind::Audio)
+    }
+    let was = scene.project;
+    let changed = edit.p.canvas != was.canvas
+        || edit.p.captions != was.captions
+        || !shown(&edit.p).eq(shown(was));
+    if changed && edit.p.captions.mode != CaptionMode::Off {
+        let mut graphics = edit.graphics();
+        let hidden = list::hidden_captions(&mut graphics, &edit.p);
+        if hidden.len() > list::hidden_captions(&mut graphics, was).len() {
+            edit.warnings.extend(list::no_room(&hidden));
+        }
+    }
     let Edit {
         mut p,
         mut changed,

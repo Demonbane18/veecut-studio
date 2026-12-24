@@ -9,12 +9,16 @@ mod choose;
 mod documentary;
 mod edges;
 mod listen;
+mod named;
 mod receipt;
 pub mod sample;
 mod speech;
+pub(crate) use beat::cut_twice_as_often;
 pub use choose::{Missing, Need, choose, folder, quoted, quoted_path};
+pub(crate) use edges::{Breath, SLIVER, by_fours};
 pub use listen::{NobodySpeaks, heard, listen, unheard};
 pub(crate) use listen::{known, listen_downloads, no_words, speakers};
+pub use named::{chosen_name, video_name};
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
 pub use receipt::{open_notes, save_edit_receipt};
 pub(crate) use speech::{Camera, punch_between, speed_label};
@@ -30,8 +34,8 @@ use crate::generate::{self, PictureLine, PictureQuote};
 use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, ItemBody, KenBurns, Point,
-    Project, Text, TextPreset, TextStyle, TrackKind, VideoKind,
+    Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, Fit, Item, ItemBody,
+    KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
 use crate::speak::{self, Speak};
@@ -385,6 +389,56 @@ fn discard_unfinished(ws: &Workspace, report: &EditReport) {
     }
 }
 
+/// The shape most of the footage was filmed in, from the width and height of each file. None when
+/// nothing says.
+pub fn footage_canvas(footage: impl IntoIterator<Item = (u32, u32)>) -> Option<Canvas> {
+    let (mut wide, mut tall) = (0, 0);
+    for (width, height) in footage {
+        wide += usize::from(width > height);
+        tall += usize::from(height > width);
+    }
+    match wide.cmp(&tall) {
+        std::cmp::Ordering::Greater => Some(Canvas::landscape()),
+        std::cmp::Ordering::Less => Some(Canvas::vertical()),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
+/// Whether the shape of the video cuts off so much of a main clip's picture that it matters which
+/// part stays.
+pub(crate) fn cuts_much(p: &Project, item: &Item) -> bool {
+    let Some(clip) = item.clip().filter(|clip| clip.fit == Fit::Cover) else {
+        return false;
+    };
+    let part = clip.crop.unwrap_or(Rect::FULL);
+    p.asset(&clip.asset).is_some_and(|asset| {
+        let source = asset.width as f32 * part.w / (asset.height as f32 * part.h).max(1.0);
+        let shown = p.canvas.width as f32 / p.canvas.height as f32;
+        source > 0.0 && (source / shown).min(shown / source) < 0.7
+    })
+}
+
+/// The canvas of a first cut when nobody asked for a shape. Shorts and clips are for a phone, and a
+/// faceless video follows the style. Everything else keeps the shape of its footage, so little of
+/// it is cut off.
+pub fn usual_canvas(
+    kind: VideoKind,
+    footage: impl IntoIterator<Item = (u32, u32)>,
+    style: Canvas,
+) -> Canvas {
+    match kind {
+        VideoKind::TalkingHeadShort | VideoKind::Clips => Canvas::vertical(),
+        VideoKind::Explainer => style,
+        VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => {
+            footage_canvas(footage).unwrap_or(style)
+        }
+        VideoKind::TalkingHeadLong
+        | VideoKind::Tutorial
+        | VideoKind::Podcast
+        | VideoKind::Documentary => footage_canvas(footage).unwrap_or_else(Canvas::landscape),
+    }
+}
+
 pub(crate) struct Job<'a> {
     pub ws: &'a Workspace,
     pub req: &'a EditRequest,
@@ -456,25 +510,18 @@ impl Job<'_> {
             .collect())
     }
 
-    /// The canvas for this kind: the request's, else the kind's natural shape, else the style's format.
+    /// The canvas for this edit: the request's, else see [`usual_canvas`].
     fn canvas(&self, source_fps: f64) -> Canvas {
-        let mut canvas = match (&self.req.canvas, self.req.kind) {
-            (Some(c), _) => c.clone(),
-            (None, VideoKind::TalkingHeadShort | VideoKind::Clips) => Canvas::vertical(),
-            (
-                None,
-                VideoKind::TalkingHeadLong
-                | VideoKind::Tutorial
-                | VideoKind::Podcast
-                | VideoKind::Documentary,
-            ) => Canvas::landscape(),
-            (None, _) => self
-                .style
-                .canvases()
-                .into_iter()
-                .next()
-                .unwrap_or_else(Canvas::vertical),
-        };
+        let mut canvas = self.req.canvas.clone().unwrap_or_else(|| {
+            let cutaways = match self.req.kind {
+                VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => &self.req.broll[..],
+                _ => &[],
+            };
+            let files = self.req.sources.iter().chain(cutaways);
+            let footage = files.filter_map(|file| media::probe(file).ok());
+            let style = self.style.canvases().swap_remove(0);
+            usual_canvas(self.req.kind, footage.map(|f| (f.width, f.height)), style)
+        });
         if self.req.canvas.is_none() {
             canvas.fps = match source_fps {
                 f if (f - 25.0).abs() < 0.6 => 25.0,
@@ -497,28 +544,16 @@ impl Job<'_> {
         Ok((dir, project))
     }
 
+    /// What somebody called it, else the name of the first file. A story told over pictures takes
+    /// it from the voice, which has the name of its script.
     fn name(&self) -> String {
-        self.req
-            .name
-            .clone()
-            .or_else(|| {
-                let first = self
-                    .req
-                    .sources
-                    .first()
-                    .or(self.req.voice.as_ref())
-                    .or(self.req.music.as_ref())?;
-                if first.ends_with(sample::SAMPLE_NAME) {
-                    return Some(sample::SAMPLE_TITLE.into());
-                }
-                Some(
-                    first
-                        .file_stem()?
-                        .to_string_lossy()
-                        .replace(['_', '.'], " "),
-                )
-            })
-            .unwrap_or_else(|| self.req.kind.slug().to_string())
+        let req = self.req;
+        let faceless = req.script.is_some() || req.kind == VideoKind::Explainer;
+        let voice = req.voice.as_ref();
+        let first = voice.filter(|_| faceless).or(req.sources.first());
+        let first = first.or(voice).or(req.music.as_ref());
+        let named = || named::video_name(first.map(PathBuf::as_path), req.kind);
+        req.name.clone().unwrap_or_else(named)
     }
 
     fn cut_settings(&self) -> CutSettings {
@@ -1288,7 +1323,7 @@ const GREETINGS: &[&str] = &[
 /// A complete sentence that can stand alone as the opener: it ends with punctuation, does not
 /// start lowercase (a fragment cut from the middle of a sentence), does not start with a
 /// conjunction or a pronoun pointing back at something unsaid, and is not just a hello.
-fn can_open(text: &str) -> bool {
+pub(crate) fn can_open(text: &str) -> bool {
     let text = text.trim();
     let first = text.split_whitespace().next().unwrap_or("");
     let said: Vec<String> = text
@@ -1789,6 +1824,23 @@ mod tests {
             }
             assert!((pictures.last().unwrap().1 - spoken.seconds).abs() < 0.05);
         }
+    }
+
+    #[test]
+    fn a_first_cut_keeps_the_shape_of_its_footage() {
+        let (wide, tall) = ((1920, 1080), (1080, 1920));
+        let shape = |kind, footage: &[(u32, u32)]| {
+            usual_canvas(kind, footage.iter().copied(), Canvas::vertical()).aspect_name()
+        };
+        use VideoKind::{MusicVideo, Podcast, TalkingHeadShort, Vlog};
+        assert_eq!(shape(Vlog, &[wide, tall, wide]), "16:9");
+        assert_eq!(shape(MusicVideo, &[tall, tall, wide]), "9:16");
+        assert_eq!(shape(Podcast, &[tall]), "9:16");
+        assert_eq!(shape(TalkingHeadShort, &[wide]), "9:16", "for a phone");
+        assert_eq!(
+            (shape(Vlog, &[]), shape(Podcast, &[])),
+            ("9:16".into(), "16:9".into())
+        );
     }
 
     #[test]

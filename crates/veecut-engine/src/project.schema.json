@@ -901,6 +901,10 @@
           "format": "float",
           "default": 1.0
         },
+        "over_still": {
+          "description": "What the clip before it would lend to its crossfade was cut out. That clip then stands\nstill on its last picture while the two blend, and is silent.",
+          "type": "boolean"
+        },
         "radius": {
           "description": "Corner radius of `frame`, as a fraction of the canvas width.",
           "type": "number",

@@ -9,7 +9,7 @@ use std::{
 
 use veecut_engine::{
     ops::{self, Op},
-    project::{AssetKind, Canvas, CaptionMode, Color, LookPreset, Point, TextPreset},
+    project::{AssetKind, CaptionMode, Color, LookPreset},
     render,
     workspace::Workspace,
 };
@@ -508,7 +508,6 @@ impl RenderStamp {
 enum PreviewKey<'a> {
     Style(&'a str, Option<RenderStamp>, Option<&'static str>),
     File(u64, &'a Path),
-    Text(&'a str),
 }
 
 enum PreviewSource {
@@ -526,7 +525,6 @@ enum PreviewSource {
         at: f64,
         width: u32,
     },
-    Text(TextPreset),
 }
 
 impl PreviewSource {
@@ -556,7 +554,6 @@ impl PreviewSource {
                 Some(pixmap_image(&frame))
             }
             Self::Catalog(entry) => catalog_image(ws, entry),
-            Self::Text(preset) => text_image(preset),
             Self::File { path, at, width } => {
                 let image = veecut_engine::media::frame_rgba(&path, at, width).ok()?;
                 // A replaced file may no longer match its recorded dimensions.
@@ -672,74 +669,6 @@ impl LibraryPreviews {
         self.project = Some((shot.revision, Arc::clone(&project)));
         project
     }
-}
-
-/// A preset with words of its own kind, alone on the colour of its card.
-fn text_image(preset: TextPreset) -> Option<egui::ColorImage> {
-    use TextPreset as Preset;
-    let words = match preset {
-        Preset::Hook => "Wait for this",
-        Preset::Title => "Title",
-        Preset::Card => "Good to know",
-        Preset::LowerThird => "Ana Cruz\nReporter",
-        Preset::Callout => "Look here",
-        Preset::Counter => "1",
-        Preset::Label => "Label",
-        Preset::Quote => "So good.",
-        Preset::List => "Record\nCut\nShare",
-        Preset::Kinetic => "Go",
-        Preset::Cta => "Follow",
-        Preset::Keyword => "keyword",
-        Preset::Chapter => "Chapter",
-        Preset::Shock => "What",
-        Preset::BlackCard => "Later",
-        Preset::Mega => "Big",
-        Preset::Marker => "marker",
-        Preset::Meter => "Step 2",
-        Preset::Plain => "Plain",
-    };
-    let mut canvas = Canvas::square();
-    let [red, green, blue, _] = crate::theme::BG_RAISED.to_array();
-    canvas.background = Color::rgb(red, green, blue);
-    let mut project = Project::new("Preset", VideoKind::default(), canvas);
-    let mut op = crate::timeline::preset_text(preset, 0.0);
-    if let Op::AddText { text, position, .. } = &mut op {
-        *text = words.into();
-        *position = Some(Point { x: 0.5, y: 0.5 });
-    }
-    veecut_engine::ops::apply(&mut project, &op).ok()?;
-    let side = 512;
-    let frame = render::render_frame(&project, Path::new(""), 1.5, side, side).ok()?;
-    Some(close_up(&pixmap_image(&frame)))
-}
-
-/// The part of a picture that is not its background, with some room around it, in the shape of a
-/// card.
-fn close_up(image: &egui::ColorImage) -> egui::ColorImage {
-    let [width, height] = image.size;
-    let (mut min, mut max) = ([width, height], [0, 0]);
-    for (index, pixel) in image.pixels.iter().enumerate() {
-        if *pixel != image.pixels[0] {
-            let at = [index % width, index / width];
-            for axis in [0, 1] {
-                min[axis] = min[axis].min(at[axis]);
-                max[axis] = max[axis].max(at[axis] + 1);
-            }
-        }
-    }
-    if min[0] >= max[0] {
-        return image.clone();
-    }
-    let need = |axis: usize| (max[axis] - min[axis]) as f32 * 1.3;
-    let tall = need(1).max(need(0) / 1.05).max(height as f32 * 0.16);
-    let size = [tall * 1.05, tall].map(|side| (side as usize).min(width));
-    let from = [0, 1].map(|axis| {
-        let middle = (min[axis] + max[axis]) / 2;
-        middle
-            .saturating_sub(size[axis] / 2)
-            .min(image.size[axis] - size[axis])
-    });
-    image.region_by_pixels(from, size)
 }
 
 fn catalog_image(ws: &Workspace, entry: &skills::StyleEntry) -> Option<egui::ColorImage> {
@@ -918,21 +847,6 @@ fn paint_palette(ui: &egui::Ui, area: egui::Rect, colors: &[Color]) {
 }
 
 impl Services {
-    /// How a text preset looks. All previews share one worker, which draws only what is in sight,
-    /// and one budget of textures.
-    pub(crate) fn text_preview(
-        &mut self,
-        ui: &egui::Ui,
-        area: egui::Rect,
-        ws: &Workspace,
-        preset: TextPreset,
-    ) -> Option<egui::TextureHandle> {
-        self.library_previews
-            .image(ui, area, ws, PreviewKey::Text(preset.label()), |_| {
-                PreviewSource::Text(preset)
-            })
-    }
-
     /// A frame of a file of the project.
     pub(crate) fn file_preview(
         &mut self,

@@ -105,13 +105,21 @@ pub(crate) struct Capture {
 }
 
 /// What the pointer does before the picture: it presses the controls named in
-/// `VEECUT_STUDIO_CLICK`, then rests on the one in `VEECUT_STUDIO_HOVER`.
+/// `VEECUT_STUDIO_CLICK`, then rests on the one in `VEECUT_STUDIO_HOVER`, or holds the card in
+/// `VEECUT_STUDIO_DRAG` where that says.
 struct Hand {
-    /// A name, and whether to press it.
-    steps: VecDeque<(String, bool)>,
+    /// A name, and what to do with it.
+    steps: VecDeque<(String, Touch)>,
     /// What is left of the step under way, one event a frame.
     events: VecDeque<egui::Event>,
     since: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Touch {
+    Press,
+    Rest,
+    Carry,
 }
 
 impl Hand {
@@ -127,31 +135,44 @@ impl Hand {
                 .collect();
             names.into_iter().filter(|name| !name.is_empty())
         };
-        let presses = names("VEECUT_STUDIO_CLICK").map(|name| (name, true));
-        let rests = names("VEECUT_STUDIO_HOVER").map(|name| (name, false));
+        let presses = names("VEECUT_STUDIO_CLICK").map(|name| (name, Touch::Press));
+        let rests = names("VEECUT_STUDIO_HOVER").map(|name| (name, Touch::Rest));
+        let carried = names("VEECUT_STUDIO_DRAG").take(1);
+        let carried = carried.map(|name| (name, Touch::Carry));
         Self {
-            steps: presses.chain(rests).collect(),
+            steps: presses.chain(rests).chain(carried).collect(),
             events: VecDeque::new(),
             since: Instant::now(),
         }
     }
 
-    fn act(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn act(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, aim: Option<egui::Pos2>) {
         if self.events.is_empty()
             && self.since.elapsed() >= Self::PAUSE
-            && let Some((name, press)) = self.steps.front()
+            && let Some(&(ref name, touch)) = self.steps.front()
             && let Some(part) = find(&ctx.plugin::<Drawn>().lock().0, name)
             && part.enabled
         {
             let pos = part.rect.center();
             self.events.push_back(egui::Event::PointerMoved(pos));
-            for pressed in [true, false].into_iter().filter(|_| *press) {
+            let clicks: &[bool] = match touch {
+                Touch::Press => &[true, false],
+                Touch::Rest => &[],
+                Touch::Carry => &[true],
+            };
+            for &pressed in clicks {
                 self.events.push_back(egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
                 });
+            }
+            if let Some(aim) = aim.filter(|_| touch == Touch::Carry) {
+                for part in [0.3, 1.0, 1.0] {
+                    let way = egui::Event::PointerMoved(pos.lerp(aim, part));
+                    self.events.push_back(way);
+                }
             }
             self.steps.pop_front();
         }
@@ -304,6 +325,12 @@ impl Capture {
         }))
     }
 
+    /// Where the card in `VEECUT_STUDIO_DRAG` is held: `picture`, or seconds on the main track.
+    pub fn carry_to(&self) -> Option<String> {
+        let wish = switch("VEECUT_STUDIO_DRAG")?;
+        Some(wish.split_once('|')?.1.trim().to_owned())
+    }
+
     /// The zone a drop capture aims at.
     pub fn drop_zone(&self) -> Option<Zone> {
         self.drop_shot.as_ref().map(|shot| shot.zone)
@@ -314,7 +341,7 @@ impl Capture {
     /// whole window), then drop there.
     pub fn feed(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, aim: Option<egui::Pos2>) {
         if matches!(self.stage, Stage::Hand) {
-            self.hand.act(ctx, raw);
+            self.hand.act(ctx, raw, aim);
         }
         let Some(shot) = &self.drop_shot else { return };
         let hovering = matches!(self.stage, Stage::Hover | Stage::AwaitHover);

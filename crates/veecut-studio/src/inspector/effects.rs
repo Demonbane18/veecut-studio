@@ -33,7 +33,7 @@ pub(super) fn form(ui: &mut Ui, effects: &mut Vec<Effect>) -> bool {
             ui.menu_button((Icon::PLUS, "Add effect"), |ui| {
                 for &fx in Fx::ALL {
                     if ui.button(fx.label()).clicked() {
-                        effects.push(with_defaults(fx));
+                        effects.push(usual_effect(fx));
                         changed = true;
                         ui.close();
                     }
@@ -44,7 +44,8 @@ pub(super) fn form(ui: &mut Ui, effects: &mut Vec<Effect>) -> bool {
     })
 }
 
-fn with_defaults(fx: Fx) -> Effect {
+/// An effect as it starts out.
+pub(crate) fn usual_effect(fx: Fx) -> Effect {
     let mut effect = Effect {
         fx,
         amount: 1.0,
@@ -109,7 +110,7 @@ mod tests {
     #[test]
     fn every_effect_on_the_menu_uses_its_declared_defaults() {
         for &fx in Fx::ALL {
-            let effect = with_defaults(fx);
+            let effect = usual_effect(fx);
             assert_eq!(effect.fx, fx);
             for param in fx.params() {
                 let actual = match param.field {

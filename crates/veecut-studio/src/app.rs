@@ -1104,7 +1104,8 @@ impl eframe::App for Studio {
             .capture
             .as_ref()
             .and_then(Capture::drop_zone)
-            .and_then(|zone| self.drop_aim(zone));
+            .and_then(|zone| self.drop_aim(zone))
+            .or_else(|| self.carry_aim());
         if let Some(capture) = &mut self.capture {
             capture.feed(ctx, raw_input, aim);
         }
@@ -1199,6 +1200,7 @@ impl eframe::App for Studio {
                 && self.caption_review.as_ref().is_none_or(caption_review::Review::ready)
                 && self.services.styles_ready()
                 && self.services.library_previews_ready()
+                && self.browse.previews.idle()
                 && self.services.connections_ready()
                 && !self
                     .projects

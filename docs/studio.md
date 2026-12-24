@@ -201,6 +201,7 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there. With `speech` it selects the line at that time. |
 | `VEECUT_STUDIO_CLICK=<name>\|<name>` | Presses these controls one after another, by the names a screen reader says, such as `Help\|Shortcuts` |
 | `VEECUT_STUDIO_HOVER=<name>` | Then rests the pointer on this one |
+| `VEECUT_STUDIO_DRAG=<card>\|<seconds>` | Then holds this card over the main track there, or over the picture with `<card>\|picture` |
 | `VEECUT_STUDIO_SIZE=960x640` | Sets the window size in points (minimum 960x640) |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Shows the safe area in the viewer and export preview |
 | `VEECUT_STUDIO_PICTURE=drag\|point` | Holds the selected item halfway through a drag on the picture, or turns Point on |

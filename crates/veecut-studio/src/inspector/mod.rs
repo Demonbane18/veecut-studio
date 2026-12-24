@@ -40,6 +40,7 @@ mod sound;
 mod text;
 
 pub(crate) use caption::captions;
+pub(crate) use effects::usual_effect;
 use fields::*;
 pub(crate) use fields::{finish_frame, take_draft};
 pub(crate) use project::adjust;

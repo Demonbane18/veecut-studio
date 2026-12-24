@@ -242,6 +242,7 @@ icons! {
     PLUGS_CONNECTED "plugs-connected" '\u{eb5a}',
     PLUS "plus" '\u{e3d4}',
     PRESENTATION_CHART "presentation-chart" '\u{e656}',
+    PROHIBIT "prohibit" '\u{e3de}',
     PUSH_PIN "push-pin" '\u{e3e2}',
     PUZZLE_PIECE "puzzle-piece" '\u{e596}',
     QUESTION "question" '\u{e3e8}',

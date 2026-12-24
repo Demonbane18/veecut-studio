@@ -4,13 +4,17 @@
 //! A new tab is a file here with its own state, a line in `Tab`, `TABS`, `Browse` and
 //! `Studio::browser`, and a shortcut in `shortcuts.rs`.
 use super::*;
-use crate::{icons::Icon, kit};
+use crate::{icons::Icon, kit, kit::Unit, previews::Previews};
 
 pub(super) mod audio;
 pub(super) mod captions;
+pub(super) mod effects;
 pub(super) mod looks;
 pub(super) mod media;
+pub(super) mod stickers;
 pub(super) mod text;
+mod thing;
+pub(super) mod transitions;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -19,7 +23,10 @@ pub(super) enum Tab {
     Audio,
     Text,
     Captions,
+    Effects,
+    Transitions,
     Looks,
+    Stickers,
 }
 
 const TABS: &[(Tab, Icon, &str)] = &[
@@ -27,9 +34,10 @@ const TABS: &[(Tab, Icon, &str)] = &[
     (Tab::Audio, Icon::MUSIC_NOTES, "Audio"),
     (Tab::Text, Icon::TEXT_T, "Text"),
     (Tab::Captions, Icon::CLOSED_CAPTIONING, "Captions"),
-    // Effects (MAGIC_WAND) and Transitions (INTERSECT) go here once they have something to show.
+    (Tab::Effects, Icon::MAGIC_WAND, "Effects"),
+    (Tab::Transitions, Icon::INTERSECT, "Transitions"),
     (Tab::Looks, Icon::PALETTE, "Looks"),
-    // Stickers (STICKER) goes here.
+    (Tab::Stickers, Icon::STICKER, "Stickers"),
 ];
 
 impl Tab {
@@ -49,6 +57,16 @@ pub(super) struct Browse {
     pub audio: audio::Audio,
     pub captions: captions::Captions,
     pub looks: looks::Looks,
+    pub texts: text::Texts,
+    pub effects: effects::Effects,
+    pub transitions: transitions::Transitions,
+    pub stickers: stickers::Stickers,
+    /// The moving pictures on the cards of all of them.
+    pub previews: Previews,
+    /// What a gallery put on the video last.
+    fresh: Option<thing::Fresh>,
+    /// The card being dragged.
+    carried: Option<(String, thing::Thing)>,
 }
 
 impl Studio {
@@ -59,6 +77,8 @@ impl Studio {
             top: 8,
             bottom: 0,
         };
+        self.browse.previews.poll(ui.ctx());
+        self.drop_on_picture(ui.ctx());
         egui::Panel::left("browser")
             .default_size(size.default)
             .size_range(size.range)
@@ -83,7 +103,10 @@ impl Studio {
                     Tab::Audio => self.audio(ui),
                     Tab::Text => self.text(ui),
                     Tab::Captions => self.captions(ui),
+                    Tab::Effects => self.effects(ui),
+                    Tab::Transitions => self.transitions(ui),
                     Tab::Looks => self.looks(ui),
+                    Tab::Stickers => self.stickers(ui),
                 }
             });
     }
@@ -91,7 +114,7 @@ impl Studio {
 
 /// The parts of a tab, and the room for what the chosen one holds.
 fn parts<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, all: &[(T, &str)]) -> egui::Ui {
-    const COLUMN: f32 = 78.0;
+    const COLUMN: f32 = 86.0;
     const GAP: f32 = 8.0;
     let mut room = ui.available_rect_before_wrap();
     if ui.available_width() < 364.0 {
@@ -147,10 +170,14 @@ fn scroll<R>(
     id: impl std::hash::Hash + std::fmt::Debug,
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    // The bar keeps its room also while everything fits. Cards that grow when it goes would bring
+    // it back in the next frame.
+    let width = ui.available_width() - ui.spacing().scroll.allocated_width();
     egui::ScrollArea::vertical()
         .id_salt(egui::Id::unique(id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.set_max_width(width);
             let shown = body(ui);
             // The last row clears the round corner of the card.
             ui.add_space(10.0);

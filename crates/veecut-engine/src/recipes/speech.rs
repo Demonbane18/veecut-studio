@@ -850,7 +850,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         }
     } else if visual_ids.is_empty() {
         // The words are the picture.
-        job.report.review.push("No images or footage were given, so the captions carry the picture. Add visuals with --broll for a richer explainer.".into());
+        job.report.review.push("No pictures were given, so the captions carry the video. Add pictures or clips for more to look at.".into());
     } else if synced_picture {
         lay_explainer_synced_video(&mut p, &visual_ids[0], &plan.keep, job.req.motion)?;
         job.report

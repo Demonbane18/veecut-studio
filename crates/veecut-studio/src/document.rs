@@ -1,6 +1,6 @@
 //! The open project and its undo history. Saves and reloads go through here because the CLI and
 //! agents edit the same file.
-use veecut_engine::{project::Access, workspace::Conflict};
+use veecut_engine::{derive, project::Access, workspace::Conflict};
 
 use super::*;
 use crate::services::StyleShot;
@@ -103,10 +103,20 @@ impl Document {
 
 impl Studio {
     /// Applies `changes` as one undo step. False when nothing changed.
-    pub(super) fn apply(&mut self, changes: Vec<Op>) -> bool {
+    pub(super) fn apply(&mut self, mut changes: Vec<Op>) -> bool {
         let Some(doc) = &mut self.document else {
             return false;
         };
+        // In another shape, a clip that follows somebody shows its whole picture again.
+        let shape = |op: &Op| matches!(op, Op::Set { path, .. } if path.starts_with("/canvas"));
+        if changes.iter().any(shape) {
+            let mut next = doc.project.clone();
+            if ops::apply_all(&mut next, &changes).is_ok()
+                && let Ok((whole, _)) = derive::let_go(&self.workspace, doc.dir(), &next)
+            {
+                changes.extend(derive::changes(&next, &whole));
+            }
+        }
         match doc.apply(&changes) {
             Ok(true) => {
                 if let Some(old) = doc.undo.last() {

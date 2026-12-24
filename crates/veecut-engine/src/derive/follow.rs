@@ -1,5 +1,7 @@
 //! Where the person or the action is over time, and a crop that follows it into a new shape.
 
+use std::path::Path;
+
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
@@ -7,10 +9,12 @@ use super::frames::Video;
 use super::made::{self, MadeFrom, Tool};
 use super::shake::{Move, Plane, Step, watch};
 use super::warp::{View, redraw};
-use super::{Job, Made, Shot, TimeMap, unwound};
+use super::{Job, Made, Shot, TimeMap, made_from, unwound};
 use crate::actions::NothingToDo;
 use crate::analyze;
-use crate::project::{Asset, Clip, FaceSample, Fit, Point, Project, Rect};
+use crate::generate::Stop;
+use crate::project::{Asset, Clip, FaceSample, Fit, Item, Point, Project, Rect};
+use crate::workspace::Workspace;
 
 /// What the crop is aimed at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -358,14 +362,21 @@ const STAY: f64 = 0.2;
 /// the subject stays in one place this only sets the clip's focus; if it moves, a new file is made
 /// in which the crop follows it. Used again it lets go of what the last run did.
 pub fn follow(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
-    let is_follow = |tool: &Tool| matches!(tool, Tool::Follow { .. });
-    let mut next = match unwound(job, project, item, is_follow)? {
-        Some((next, _)) => next,
-        None => project.clone(),
-    };
+    let old = unwound(job, project, item, is_follow)?;
+    let followed = old.is_some();
+    let mut next = old.map_or_else(|| project.clone(), |(next, _)| next);
     let shot = Shot::of(&next, job.dir, item)?;
     shot.plays()?;
     ensure!(shot.shows(), "A sound has no picture.");
+    shot.no_cut_out(&next)?;
+    let done = |said: String, next: &Project| -> Result<Made> {
+        Ok(Made {
+            said,
+            items: vec![item.into()],
+            moved: TimeMap::default(),
+            project: made::checked(project, next)?,
+        })
+    };
     let (w, h) = (f64::from(shot.asset.width), f64::from(shot.asset.height));
     let shape = shape(&next, &shot);
     let part = part(&shot.clip);
@@ -373,9 +384,11 @@ pub fn follow(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
     // Of the part of the picture the clip uses.
     let (fills_x, fills_y) = (share_x / f64::from(part.w), share_y / f64::from(part.h));
     if fills_x.min(fills_y) >= 0.98 {
-        bail!(NothingToDo(
-            "The whole picture fits this shape already.".into()
-        ));
+        let fits = "The whole picture fits this shape";
+        if followed {
+            return done(fits.into(), &next);
+        }
+        bail!(NothingToDo(format!("{fits} already.")));
     }
     let sideways = fills_x < fills_y;
     let (share, room) = if sideways {
@@ -403,14 +416,6 @@ pub fn follow(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
         Seen::Nothing => bail!(NothingToDo(
             "Nobody and nothing moves here, so there is nothing to follow.".into()
         )),
-    };
-    let done = |said: String, next: &Project| -> Result<Made> {
-        Ok(Made {
-            said,
-            items: vec![item.into()],
-            moved: TimeMap::default(),
-            project: made::checked(project, next)?,
-        })
     };
     if (most - least) / 2.0 <= STAY * share {
         let mut points: Vec<f32> = subject
@@ -565,6 +570,40 @@ fn aim(clip: &mut Clip, length: f64, to: impl Fn(f64, Point) -> Point) {
         camera.from_focus = camera.from_focus.map(|p| inside(to(0.0, p)));
         camera.to_focus = camera.to_focus.map(|p| inside(to(length * speed, p)));
     }
+}
+
+fn is_follow(tool: &Tool) -> bool {
+    matches!(tool, Tool::Follow { .. })
+}
+
+/// Gives the clips their whole picture back that follow somebody into another shape than they are
+/// shown in, as after the canvas got a new shape. Returns the ids of those clips too.
+pub fn let_go(ws: &Workspace, dir: &Path, project: &Project) -> Result<(Project, Vec<String>)> {
+    let job = Job {
+        ws,
+        dir,
+        stop: &Stop::default(),
+        progress: &mut |_| {},
+    };
+    let (mut next, mut gone) = (project.clone(), Vec::new());
+    for item in project.tracks.iter().flat_map(|track| &track.items) {
+        let made = |item: &Item| made_from(project, dir, &item.clip()?.asset);
+        let Some(Tool::Follow { shape: into, .. }) = made(item).map(|made| made.tool) else {
+            continue;
+        };
+        let Ok(shot) = Shot::of(project, dir, &item.id) else {
+            continue;
+        };
+        if (shape(project, &shot) / into - 1.0).abs() < 0.02 {
+            continue;
+        }
+        // A cut-out that was made of the narrow picture keeps the clip as it is.
+        if let Ok(Some((whole, _))) = unwound(&job, &next, &item.id, is_follow) {
+            next = whole;
+            gone.push(item.id.clone());
+        }
+    }
+    Ok((next, gone))
 }
 
 /// Gives a clip its whole picture back.

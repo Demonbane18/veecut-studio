@@ -758,6 +758,47 @@ fn every_one_of_them_is_one_step_to_undo() {
 }
 
 #[test]
+fn a_recording_that_was_added_later_is_listened_to_before_anything_is_cut() {
+    let mut desk = desk();
+    let dir = desk.file.parent().unwrap().to_path_buf();
+    let file = desk.ws.inbox().join("later.mp4");
+    std::fs::copy(desk.ws.inbox().join(sample::SAMPLE_NAME), &file).unwrap();
+    let id = desk
+        .ws
+        .add_asset(&mut desk.p, &dir, &file, AssetRole::Source)
+        .unwrap();
+    let end = length(&desk.p);
+    apply(
+        &mut desk.p,
+        json!({ "op": "add_clip", "asset": id, "duration": 9.0 }),
+    );
+    assert!(crate::recipes::unheard(&dir, &desk.p).unwrap());
+
+    let shown = |p: &Project| {
+        let pages = crate::captions::current(p).iter();
+        pages.filter(|page| page.start > end).count()
+    };
+    assert_eq!(shown(&desk.p), 0);
+    let done = desk.run("add_captions");
+    assert!(shown(&done.project) > 1, "the new recording has captions");
+    let first = |p: &Project| crate::captions::current(p)[0].body.clone();
+    assert_eq!(first(&done.project), first(&desk.p), "the others stay");
+    // A second time there is nothing left to do.
+    desk.p = done.project;
+    assert!(desk.refuses("add_captions").contains("already there"));
+
+    // Nothing said in it goes when the video gets shorter by its pauses alone.
+    std::fs::remove_file(dir.join(format!("transcript-{id}.json"))).unwrap();
+    let words = |p: &Project| {
+        let heard = crate::recipes::heard(&dir, p).unwrap();
+        heard.iter().map(|t| t.placed_words(p).len()).sum::<usize>()
+    };
+    let done = desk.run("cut_pauses");
+    assert_eq!(words(&done.project), words(&desk.p));
+    assert!(dir.join(format!("transcript-{id}.json")).is_file());
+}
+
+#[test]
 fn everything_the_prompt_box_offers_is_understood() {
     let mut desk = three();
     desk.keep("add_captions");

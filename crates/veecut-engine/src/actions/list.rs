@@ -12,14 +12,13 @@ use super::said::Said;
 use super::{
     Action, Edit, FileKind, Group, Input, InputKind, Report, Scene, clock, nothing, quote,
 };
-use crate::captions;
 use crate::graphics::{self, FaceFit};
 use crate::project::{Asset, AssetRole, ItemBody, PROJECT_FILE, Project, TrackKind, VideoKind};
 use crate::recipes::{self, EditRequest, REVIEW_PREFIX, SUMMARY_PREFIX, count};
 use crate::render::{self, Quality, RenderOptions};
 use crate::transcript::Transcript;
 use crate::workspace::relink;
-use crate::{footage, qa, speak, transcribe};
+use crate::{footage, qa, speak, transcribe, voices};
 
 use VideoKind::{
     Clips, Documentary, Explainer, Podcast, Promo, TalkingHeadLong, TalkingHeadShort, Tutorial,
@@ -1788,7 +1787,7 @@ fn clipped_words(dir: &Path, p: &Project) -> Vec<String> {
     const LOST: f64 = 0.12;
     let mut lost = Vec::new();
     for transcript in recipes::heard(dir, p).unwrap_or_default() {
-        let spans = captions::spans(p, &transcript.asset);
+        let spans = voices::of(p, &transcript.asset);
         transcript.visit_words(&spans, |span, i, start, _| {
             let (word, span) = (&transcript.words[i], &spans[span]);
             let gone = (word.end - span.src_out).max(span.src_in - word.start);

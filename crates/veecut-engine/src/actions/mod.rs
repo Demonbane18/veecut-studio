@@ -390,8 +390,8 @@ fn run_after(
 }
 
 /// Bytes that running `steps` downloads before anything else: the speech model, when nobody has
-/// listened to this edit yet, or a recipe has to listen again, and the model is not here. A window
-/// asks before it starts that.
+/// listened to all of this edit yet, or a recipe has to listen again, and the model is not here. A
+/// window asks before it starts that.
 pub fn download_first(steps: &[Match], scene: &Scene) -> Option<u64> {
     if steps.iter().any(|step| step.action == "start_over")
         && let Some(bytes) = list::start_over_downloads(scene)
@@ -404,7 +404,13 @@ pub fn download_first(steps: &[Match], scene: &Scene) -> Option<u64> {
         "add_hook" => !step.inputs.contains_key("text"),
         _ => step.inputs.contains_key("phrase"),
     };
-    if !steps.iter().any(needs_words) || scene.said().is_some() {
+    let known = || {
+        matches!(
+            crate::recipes::unheard(scene.dir(), scene.project),
+            Ok(false)
+        )
+    };
+    if !steps.iter().any(needs_words) || known() {
         return None;
     }
     crate::recipes::listen_downloads(scene.dir(), scene.project)

@@ -15,14 +15,18 @@ use crate::project::{
     Rect, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom, check_speed,
 };
 use crate::render::math::pose_at;
+use crate::voices;
 
+mod beds;
 mod carry;
 mod clock;
+mod crossfades;
 mod cuts;
 mod place;
 
+pub(crate) use beds::{is_bed, play_on};
 pub use carry::along;
-pub(crate) use carry::speaks;
+pub(crate) use crossfades::Crossfades;
 pub use cuts::{EveryCut, every_cut, longest, one_cut};
 pub use place::{added, free_track, time_for};
 
@@ -51,6 +55,7 @@ pub enum Op {
     },
     /// Move an item's timeline edges. On the main track the change ripples through every track:
     /// trimmed time is cut everywhere (captions, text, music stay in sync), added time makes room.
+    /// A crossfade goes when the end of its first clip is trimmed.
     Trim {
         item: String,
         #[serde(default)]
@@ -242,8 +247,38 @@ pub fn apply_all(project: &mut Project, ops: &[Op]) -> Result<Vec<Applied>> {
     Ok(out)
 }
 
+/// Whether an op can cut, move or stretch time on the main track.
+fn moves_time(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::CutRange { .. }
+            | Op::Split { .. }
+            | Op::Trim { .. }
+            | Op::Move { .. }
+            | Op::Delete { .. }
+            | Op::Duplicate { .. }
+            | Op::AddClip { .. }
+            | Op::SetSpeed { .. }
+    )
+}
+
 fn apply_checked(project: &mut Project, op: &Op) -> Result<Applied> {
-    let done = apply_inner(project, op)?;
+    let mut fades = Crossfades::default();
+    if moves_time(op) {
+        fades = Crossfades::lift(project);
+    }
+    let done = match op {
+        Op::Trim {
+            item,
+            start,
+            end: Some(end),
+        } => {
+            let end = Some(fades.trimmed(item, *end));
+            let (item, start) = (item.clone(), *start);
+            apply_inner(project, &Op::Trim { item, start, end })?
+        }
+        _ => apply_inner(project, op)?,
+    };
     // `normalize` moves a start before 0 to 0, which would shift or stretch what the op asked
     // for, so an item the op placed there is refused. Main-track starts are computed instead.
     for (ti, ii) in done.items.iter().filter_map(|id| project.find(id)) {
@@ -257,6 +292,7 @@ fn apply_checked(project: &mut Project, op: &Op) -> Result<Applied> {
             );
         }
     }
+    fades.put_back(project);
     project.normalize();
     project.validate().with_context(|| {
         let mut problem = format!("{} would leave the project invalid", op.name());
@@ -300,7 +336,10 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
             };
             let mut ids = Vec::new();
             for ti in tracks {
-                ids.extend(split_track_at(p, ti, *at));
+                // No word is cut out here, so a caption keeps the word that is said at that moment.
+                let at = word_at(&p.tracks[ti], *at)
+                    .map_or(*at, |(a, b)| if (a + b) / 2.0 < *at { b } else { a });
+                ids.extend(split_track_at(p, ti, at));
             }
             if ids.is_empty() {
                 bail!("nothing crosses {at:.3}s, so there is nothing to split");
@@ -319,6 +358,7 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 bail!("trim would leave {item} with no length");
             }
             let trimmed = slice(it, s, e);
+            let picture = main_end(p);
             p.tracks[ti].items[ii] = trimmed;
             if ti == 0 {
                 // The main track is magnetic, so its edges move every other track with it: time
@@ -327,12 +367,12 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 if e < e0 - EPS {
                     cut_tracks(p, e, e0, false);
                 } else if e > e0 + EPS {
-                    ripple_insert(p, e0, e - e0);
+                    ripple_insert(p, e0, e - e0, picture);
                 }
                 if s > s0 + EPS {
                     cut_tracks(p, s0, s, false);
                 } else if s < s0 - EPS {
-                    ripple_insert(p, s0, s0 - s);
+                    ripple_insert(p, s0, s0 - s, picture + e - e0);
                 }
             }
             Ok(applied(
@@ -367,9 +407,10 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 if let Some(c) = copy.clip_mut() {
                     c.transition = None;
                 }
+                let picture = main_end(p);
                 p.tracks[0].items.insert(ii + 1, copy);
                 let (at, len) = (p.tracks[0].items[ii].end(), p.tracks[0].items[ii].duration);
-                ripple_insert(p, at, len);
+                ripple_insert(p, at, len, picture);
             } else {
                 copy.start = p.tracks[ti].items[ii].end();
                 p.tracks[ti].items.push(copy);
@@ -866,21 +907,127 @@ fn cut_tracks(p: &mut Project, from: f64, to: f64, with_main: bool) -> Vec<Strin
     removed
 }
 
-/// Makes room for `len` seconds inserted at `at` on the main track: items on other tracks that
-/// start at or after `at`, and markers, move later.
-fn ripple_insert(p: &mut Project, at: f64, len: f64) {
-    for track in p.tracks.iter_mut().skip(1) {
-        for it in &mut track.items {
-            if it.start >= at - EPS {
-                it.start += len;
+/// The start and end of the caption word that is said at `at`, not only beginning or ending then.
+fn word_at(track: &Track, at: f64) -> Option<(f64, f64)> {
+    caption_times(track).find(|(start, end)| *start < at - EPS && *end > at + EPS)
+}
+
+/// The start and end of every caption word on a track.
+fn caption_times(track: &Track) -> impl Iterator<Item = (f64, f64)> {
+    let pages = track.items.iter().filter_map(|item| match &item.body {
+        ItemBody::Caption(caption) => Some((item.start, &caption.words)),
+        _ => None,
+    });
+    pages.flat_map(|(at, words)| words.iter().map(move |w| (at + w.start, at + w.end)))
+}
+
+/// Where a voice on a track of its own stops when it has to wait at `at`: after the word that is
+/// said then, going by the captions, unless somebody begins another word before that is out.
+pub(crate) fn after_word(p: &Project, at: f64) -> f64 {
+    let tracks = || p.tracks.iter().filter(|t| t.kind == TrackKind::Captions);
+    let Some((_, end)) = tracks().find_map(|track| word_at(track, at)) else {
+        return at;
+    };
+    let begins = |(start, _): (f64, f64)| start >= at - EPS && start < end - EPS;
+    if tracks().flat_map(caption_times).any(begins) {
+        return at;
+    }
+    end
+}
+
+/// Puts the caption word that is said at `at` on one side of a pause that comes there: before it
+/// when the voice `finishes` it, or else where most of it is said.
+pub(crate) fn settle_word(p: &mut Project, at: f64, finishes: bool) {
+    for item in p.tracks.iter_mut().flat_map(|track| &mut track.items) {
+        let ItemBody::Caption(caption) = &mut item.body else {
+            continue;
+        };
+        let at = at - item.start;
+        for word in &mut caption.words {
+            if word.start > at - EPS || word.end < at + EPS {
+                continue;
+            }
+            if finishes || (word.start + word.end) / 2.0 < at {
+                word.end = at;
+            } else {
+                word.start = at;
             }
         }
     }
+}
+
+/// Where the first caption word begins between two moments, or the later one.
+pub(crate) fn before_word(p: &Project, from: f64, to: f64) -> f64 {
+    let tracks = p.tracks.iter().filter(|t| t.kind == TrackKind::Captions);
+    let starts = tracks.flat_map(caption_times).map(|(start, _)| start);
+    starts
+        .filter(|start| *start > from - EPS)
+        .fold(to, f64::min)
+}
+
+/// Where the picture ends.
+fn main_end(p: &Project) -> f64 {
+    p.main().items.last().map_or(0.0, Item::end)
+}
+
+/// A note this close before a cut, less than a frame, is about what comes after it: a word can
+/// begin there.
+const NOTE: f64 = 0.02;
+
+/// Makes room for `len` seconds inserted at `at` on the main track, which ended at `picture`: items
+/// on other tracks that start at or after `at`, and markers, move later. So do the captions of
+/// what is said after `at`. A voice of its own that is being heard at `at` waits when it belongs to
+/// the pictures. When it tells the story it goes on, with its captions. Music plays on.
+fn ripple_insert(p: &mut Project, at: f64, len: f64, picture: f64) {
+    let ties = carry::Ties::of(p);
+    let waits = after_word(p, at);
+    let mut captions_from = at;
+    for voice in voices::all(p) {
+        let over = voice.track > 0 && voice.start < at - EPS && voice.end > at + EPS;
+        let crosses = |item: &Item| item.start == voice.start && item.end() > at + EPS;
+        let track = &p.tracks[voice.track];
+        if !over {
+            continue;
+        }
+        if (track.items.iter()).any(|item| crosses(item) && ties.belongs(track, item)) {
+            split_where(p, voice.track, waits, crosses);
+            captions_from = captions_from.max(waits);
+        } else {
+            captions_from = captions_from.max(voice.end);
+        }
+    }
+    for ti in 1..p.tracks.len() {
+        let mut from = at;
+        if p.tracks[ti].kind == TrackKind::Captions {
+            from = captions_from;
+            split_track_at(p, ti, from);
+        }
+        let beds = take_beds(p, ti);
+        for it in &mut p.tracks[ti].items {
+            if it.start >= from - EPS {
+                it.start += len;
+            }
+        }
+        let start = |t: f64| if t >= at - EPS { t + len } else { t };
+        let end = |t: f64| if t > at + EPS { t + len } else { t };
+        let beds = play_on(p, &beds, start, end, (picture, picture + len));
+        p.tracks[ti].items.extend(beds);
+    }
     for m in &mut p.markers {
-        if m.at >= at - EPS {
+        if m.at >= at - NOTE {
             m.at += len;
         }
     }
+}
+
+/// Takes the music off a track, for [`play_on`].
+pub(crate) fn take_beds(p: &mut Project, track: usize) -> Vec<Item> {
+    let items = std::mem::take(&mut p.tracks[track].items);
+    let (beds, rest) = items
+        .into_iter()
+        .partition(|item| is_bed(p, &p.tracks[track], item));
+    p.tracks[track].items = rest;
+    beds
 }
 
 /// Makes `item` `ratio` times as long and keeps its motion keys, zooms and fades at the same
@@ -962,47 +1109,37 @@ fn retime(item: &mut Item, speed: f64) {
 /// Gives main-track clip `ii` a new speed and moves the other tracks and the markers with the
 /// picture. Returns the ids of the clips on other tracks that changed speed with it.
 ///
-/// While two clips crossfade the later one counts, as in [`Project::main_at`], so this clip has
-/// the timeline from its start `from` to the start `to` of the next one. A moment in there keeps
-/// its place in the picture, one after it keeps its distance to the next clip. Transitions
-/// belong to the cut and keep their length.
+/// A moment on the clip keeps its place in the picture, one after it keeps its distance to the next
+/// clip.
 fn set_main_speed(p: &mut Project, ii: usize, speed: f64) -> Vec<String> {
-    let bounds = |p: &Project| {
-        let items = &p.tracks[0].items;
-        let end = items[ii].end();
-        (
-            items[ii].start,
-            items.get(ii + 1).map_or(end, |next| next.start),
-        )
-    };
-    let (from, to) = bounds(p);
     let main = p.tracks[0].items[ii].clone();
+    let (from, to, picture) = (main.start, main.end(), main_end(p));
     let ratio = main.clip().map_or(1.0, |c| c.speed) / speed;
 
     // What plays in step with the picture has to change speed with it: a cut-out or the detached
-    // sound of the same recording, up to the clip's own end, and a voice on its own track, whose
-    // words the captions show. Only the part over this clip does, so a longer item is split first.
+    // sound of the same recording, and every voice, whose words the captions show. Only the part
+    // over this clip does, so a longer item is split first.
     let mut in_step = Vec::new();
     for ti in 1..p.tracks.len() {
-        let audio = p.tracks[ti].kind == TrackKind::Audio;
-        let found: Vec<(String, f64)> = p.tracks[ti]
+        let track = &p.tracks[ti];
+        let found: Vec<String> = track
             .items
             .iter()
-            .filter_map(|item| {
-                let role = p.asset(&item.clip()?.asset)?.role;
-                let until = if same_moment(&main, item, p.canvas.frame()) {
-                    main.end()
-                } else if audio && role == AssetRole::Voice {
-                    to
-                } else {
-                    return None;
+            .filter(|item| {
+                let Some(clip) = item.clip() else {
+                    return false;
                 };
-                (item.start < until - EPS && item.end() > from + EPS)
-                    .then(|| (item.id.clone(), until))
+                let voice = || p.asset(&clip.asset).map(|a| a.role) == Some(AssetRole::Voice);
+                item.start < to - EPS
+                    && item.end() > from + EPS
+                    && (same_moment(&main, item, p.canvas.frame())
+                        || track.kind == TrackKind::Audio && voice()
+                        || voices::heard_on(p, track, clip))
             })
+            .map(|item| item.id.clone())
             .collect();
-        for (id, until) in found {
-            split_where(p, ti, until, |item| item.id == id);
+        for id in found {
+            split_where(p, ti, to, |item| item.id == id);
             let right = split_where(p, ti, from, |item| item.id == id).pop();
             in_step.push(right.unwrap_or(id));
         }
@@ -1010,16 +1147,17 @@ fn set_main_speed(p: &mut Project, ii: usize, speed: f64) -> Vec<String> {
 
     retime(&mut p.tracks[0].items[ii], speed);
     p.normalize();
-    let (new_from, new_to) = bounds(p);
+    let new_to = p.tracks[0].items[ii].end();
     let place = |t: f64| {
         if t >= to - EPS {
             t + (new_to - to)
         } else if t >= from - EPS {
-            (new_from + (t - from) * ratio).min(new_to)
+            (from + (t - from) * ratio).min(new_to)
         } else {
-            t.min(new_from)
+            t
         }
     };
+    let beds: Vec<Vec<Item>> = (1..p.tracks.len()).map(|ti| take_beds(p, ti)).collect();
     let frame = p.canvas.frame();
     let assets = &p.assets;
     for item in p.tracks.iter_mut().skip(1).flat_map(|t| &mut t.items) {
@@ -1031,7 +1169,7 @@ fn set_main_speed(p: &mut Project, ii: usize, speed: f64) -> Vec<String> {
             let clip = item.clip().expect("only clips play in step");
             let speed = clip.speed / ratio;
             retime(item, speed);
-            item.start = new_from + (start - from).max(0.0) * ratio;
+            item.start = from + (start - from).max(0.0) * ratio;
             continue;
         }
         let new_start = place(start);
@@ -1058,7 +1196,7 @@ fn set_main_speed(p: &mut Project, ii: usize, speed: f64) -> Vec<String> {
                     };
                     continue;
                 }
-                // Music and overlays keep their speed, so the file has to last that long.
+                // Overlays keep their speed, so the file has to last that long.
                 let rest = asset
                     .filter(|a| a.kind != AssetKind::Image && a.duration > 0.0)
                     .map_or(f64::INFINITY, |a| (a.duration - clip.src_in) / clip.speed);
@@ -1071,6 +1209,10 @@ fn set_main_speed(p: &mut Project, ii: usize, speed: f64) -> Vec<String> {
                 item.start = new_start;
             }
         }
+    }
+    for (ti, beds) in (1..).zip(beds) {
+        let beds = play_on(p, &beds, place, place, (picture, place(picture)));
+        p.tracks[ti].items.extend(beds);
     }
     for marker in p.markers.iter_mut().filter(|m| m.at >= from - EPS) {
         marker.at = place(marker.at);
@@ -1152,12 +1294,15 @@ fn move_item(
 }
 
 /// Puts a clip among the main clips. Everything after it moves along on every track; at the end
-/// of the main track nothing moves.
+/// of the main track nothing moves, and music that ended with the picture plays on.
 fn insert_main(p: &mut Project, at: usize, item: Item) {
     let (next, len) = (p.tracks[0].items.get(at).map(|it| it.start), item.duration);
+    let picture = main_end(p);
     p.tracks[0].items.insert(at, item);
-    if let Some(t) = next {
-        ripple_insert(p, t, len);
+    match next {
+        Some(t) => ripple_insert(p, t, len, picture),
+        None if picture > EPS => beds::go_on(p, picture, picture + len),
+        None => {}
     }
 }
 
@@ -2220,14 +2365,15 @@ mod tests {
             let motion = p.item(id).unwrap().motion.clone().unwrap();
             motion.keys.iter().map(|k| k.t).collect::<Vec<_>>()
         };
+        // The clip after the crossfade counts, so of the middle clip 9.5 s are its own.
 
         let mut fast = p.clone();
         let ops =
             |speed| serde_json::json!([{"op": "set_speed", "item": "clip-2", "speed": speed}]);
         run(&mut fast, ops(2.0)).unwrap();
-        // Both crossfades still take 0.5 s, so the last clip comes 5 s earlier.
-        assert_eq!(at(&fast, "clip-2"), (9.5, 5.0));
-        assert_eq!(at(&fast, "clip-3"), (14.0, 6.0));
+        // Both crossfades still take 0.5 s. What is said up to the last one takes half as long.
+        assert_eq!(at(&fast, "clip-2"), (9.5, 5.25));
+        assert_eq!(at(&fast, "clip-3"), (14.25, 6.0));
         let clip = fast.item("clip-2").unwrap().clip().unwrap();
         assert_eq!(
             (clip.overlap(), clip.fade_in, clip.fade_out),
@@ -2237,7 +2383,7 @@ mod tests {
         assert_eq!((zoom.at, zoom.duration, zoom.ease), (1.0, 2.0, 0.25));
         assert_eq!(clip.ken_burns.as_ref().unwrap().phase, [0.0, 1.0]);
         assert_eq!(clip.mask.as_ref().unwrap().offset, 20.0);
-        assert_eq!(keys(&fast, "clip-2"), [0.5, -0.5]);
+        assert_eq!(keys(&fast, "clip-2"), [0.5, 4.5]);
         // Inside: half as far in and half as long. Across the start: only the part over the clip.
         assert_eq!(at(&fast, "text-1"), (11.5, 1.0));
         assert_eq!(at(&fast, "over"), (8.5, 2.0));
@@ -2246,22 +2392,268 @@ mod tests {
         assert_eq!(at(&fast, "view"), (10.5, 2.0));
         assert_eq!(at(&fast, "in"), (10.5, 0.6));
         // The sound leading over the cut keeps its distance to the cut.
-        assert_eq!(at(&fast, "cut"), (13.8, 0.6));
+        assert_eq!(at(&fast, "cut"), (14.05, 0.6));
         // Music still ends with the same picture.
-        assert_eq!(at(&fast, "song"), (0.0, 15.0));
-        assert_eq!(markers(&fast), [-1.0, 5.0, 11.5, 17.0]);
+        assert_eq!(at(&fast, "song"), (0.0, 15.25));
+        assert_eq!(markers(&fast), [-1.0, 5.0, 11.5, 17.25]);
 
         let mut slow = p.clone();
         run(&mut slow, ops(0.5)).unwrap();
-        assert_eq!(at(&slow, "clip-2"), (9.5, 20.0));
-        assert_eq!(at(&slow, "clip-3"), (29.0, 6.0));
+        assert_eq!(at(&slow, "clip-2"), (9.5, 19.5));
+        assert_eq!(at(&slow, "clip-3"), (28.5, 6.0));
         assert_eq!(at(&slow, "text-1"), (17.5, 4.0));
         // Files that are too short play to their end and no further.
         assert_eq!(at(&slow, "view"), (13.5, 5.0));
         assert_eq!(at(&slow, "song"), (0.0, 21.0));
         assert_eq!(at(&slow, "in"), (13.5, 0.6));
-        assert_eq!(at(&slow, "cut"), (28.8, 0.6));
-        assert_eq!(markers(&slow), [-1.0, 5.0, 17.5, 32.0]);
+        assert_eq!(at(&slow, "cut"), (28.3, 0.6));
+        assert_eq!(markers(&slow), [-1.0, 5.0, 17.5, 31.5]);
+
+        // Back at the first speed the edit is as it was, crossfades and all.
+        let mut back = fast;
+        run(&mut back, ops(1.0)).unwrap();
+        for id in ["clip-1", "clip-2", "clip-3", "text-1", "song"] {
+            assert_eq!(at(&back, id), at(&p, id), "{id}");
+        }
+    }
+
+    /// Four seconds of each second clip, a word each second, and a crossfade of 0.5 s on both cuts.
+    fn blended() -> Project {
+        let mut p = project();
+        run(
+            &mut p,
+            serde_json::json!([
+                {"op": "add_clip", "asset": "a", "src_in": 40.0, "duration": 4.0},
+                {"op": "set", "path": "/tracks/3/items", "value": (0..24).map(|i| serde_json::json!({
+                    "id": format!("cap-{i}"), "start": i, "duration": 0.8, "type": "caption",
+                    "words": [{"text": format!("w{i}"), "start": 0.0, "end": 0.8}]
+                })).collect::<Vec<_>>()},
+            ]),
+        )
+        .unwrap();
+        let fade = crate::project::Transition {
+            kind: crate::project::TransitionKind::Crossfade,
+            duration: 0.5,
+        };
+        let change = every_cut(&p, Some(&fade));
+        assert_eq!(change.cuts, 2);
+        apply_all(&mut p, &change.ops).unwrap();
+        p
+    }
+
+    /// The words left, each of them on the second of the file it was said at.
+    fn on_picture(before: &Project, after: &Project) -> Vec<usize> {
+        let words = caption_words(after).into_iter().map(|(word, at)| {
+            let i: usize = word[1..].parse().unwrap();
+            let (was, is) = (shown_at(before, i as f64 + 0.4), shown_at(after, at + 0.4));
+            assert!(
+                (was.1 - is.1).abs() < 0.41,
+                "{word} moved from {} to {}",
+                was.1,
+                is.1
+            );
+            i
+        });
+        words.collect()
+    }
+
+    #[test]
+    fn an_edit_at_a_crossfade_keeps_every_word_on_its_picture() {
+        let before = blended();
+        let starts = |p: &Project| p.main().items.iter().map(|i| i.start).collect::<Vec<_>>();
+        assert_eq!(starts(&before), [0.0, 10.0, 20.0]);
+        let overlaps = |p: &Project| {
+            let clips = p.main().items.windows(2);
+            clips.map(|w| w[0].end() - w[1].start).collect::<Vec<_>>()
+        };
+        for (op, end, fades, gone) in [
+            // Beside both of them, up to the first one, over it, and a piece of its middle.
+            (
+                serde_json::json!({"op": "cut_range", "from": 3.0, "to": 5.0}),
+                22.0,
+                2,
+                3..5,
+            ),
+            (
+                serde_json::json!({"op": "cut_range", "from": 9.0, "to": 10.0}),
+                23.0,
+                1,
+                9..10,
+            ),
+            (
+                serde_json::json!({"op": "cut_range", "from": 10.0, "to": 12.0}),
+                22.0,
+                2,
+                10..12,
+            ),
+            (
+                serde_json::json!({"op": "cut_range", "from": 9.0, "to": 12.0}),
+                21.0,
+                1,
+                9..12,
+            ),
+            (
+                serde_json::json!({"op": "split", "at": 10.2}),
+                24.0,
+                1,
+                0..0,
+            ),
+            (serde_json::json!({"op": "split", "at": 9.9}), 24.0, 1, 0..0),
+            (
+                serde_json::json!({"op": "delete", "item": "clip-2"}),
+                14.0,
+                1,
+                10..20,
+            ),
+            // The end of the first clip: before the cut, inside the crossfade and outwards.
+            (
+                serde_json::json!({"op": "trim", "item": "clip-1", "end": 8.0}),
+                22.0,
+                1,
+                8..10,
+            ),
+            (
+                serde_json::json!({"op": "trim", "item": "clip-1", "end": 10.3}),
+                24.0,
+                2,
+                0..0,
+            ),
+            (
+                serde_json::json!({"op": "trim", "item": "clip-1", "end": 11.5}),
+                25.0,
+                2,
+                0..0,
+            ),
+            (
+                serde_json::json!({"op": "trim", "item": "clip-2", "start": 12.0}),
+                22.0,
+                2,
+                10..12,
+            ),
+            (
+                serde_json::json!({"op": "trim", "item": "clip-2", "start": 9.0}),
+                25.0,
+                2,
+                0..0,
+            ),
+            (
+                serde_json::json!({"op": "set_speed", "item": "clip-2", "speed": 2.0}),
+                19.0,
+                2,
+                0..0,
+            ),
+            (
+                serde_json::json!({"op": "duplicate", "item": "clip-1"}),
+                34.0,
+                2,
+                0..0,
+            ),
+        ] {
+            let mut p = before.clone();
+            run(&mut p, serde_json::json!([op])).unwrap();
+            assert!((main_end(&p) - end).abs() < EPS, "{op}: {}", main_end(&p));
+            let left = on_picture(&before, &p);
+            let wanted: Vec<usize> = (0..24).filter(|i| !gone.contains(i)).collect();
+            assert_eq!(left, wanted, "{op}");
+            let own = overlaps(&p).into_iter().filter(|o| *o > EPS).count();
+            assert_eq!(own, fades, "{op}: {:?}", overlaps(&p));
+        }
+        // One that is not near an edit stays to the last bit.
+        let mut p = before.clone();
+        run(
+            &mut p,
+            serde_json::json!([{"op": "cut_range", "from": 1.0, "to": 2.0}]),
+        )
+        .unwrap();
+        assert_eq!(
+            p.item("clip-2").unwrap().body,
+            before.item("clip-2").unwrap().body
+        );
+        assert_eq!(p.item("clip-2").unwrap().duration, 10.5);
+    }
+
+    #[test]
+    fn time_put_in_moves_the_words_after_it_and_not_a_narration_that_goes_on() {
+        // One caption page over both clips.
+        let longer = serde_json::json!([{"op": "trim", "item": "clip-1", "end": 12.0}]);
+        let mut p = project();
+        run(&mut p, longer.clone()).unwrap();
+        let at = |p: &Project, word: usize| {
+            let words = caption_words(p);
+            words
+                .into_iter()
+                .find(|w| w.0 == format!("w{word}"))
+                .unwrap()
+                .1
+        };
+        assert!((at(&p, 9) - 9.0).abs() < EPS && (at(&p, 10) - 12.0).abs() < EPS);
+
+        // A voice tells the story over silent pictures. It goes on, and so do its captions.
+        let mut p = project();
+        p.kind = VideoKind::Explainer;
+        p.assets.push(Asset {
+            id: "mic".into(),
+            role: AssetRole::Voice,
+            kind: AssetKind::Audio,
+            ..p.assets[0].clone()
+        });
+        run(
+            &mut p,
+            serde_json::json!([
+                {"op": "patch", "item": "clip-1", "patch": {"muted": true}},
+                {"op": "patch", "item": "clip-2", "patch": {"muted": true}},
+                {"op": "add_item", "track": "sfx", "item": {"id": "voice", "start": 0.0,
+                    "duration": 15.0, "type": "clip", "asset": "mic"}},
+                {"op": "add_item", "track": "sfx", "item": {"id": "later", "start": 15.0,
+                    "duration": 5.0, "type": "clip", "asset": "mic", "src_in": 15.0}},
+            ]),
+        )
+        .unwrap();
+        run(&mut p, longer).unwrap();
+        assert_eq!(p.item("voice").unwrap().duration, 15.0);
+        assert_eq!(p.item("later").unwrap().start, 17.0);
+        assert!((at(&p, 12) - 12.0).abs() < EPS && (at(&p, 16) - 18.0).abs() < EPS);
+    }
+
+    #[test]
+    fn repeated_music_has_no_hole_when_time_is_put_in() {
+        let mut p = project();
+        p.assets.push(Asset {
+            id: "song".into(),
+            kind: AssetKind::Audio,
+            role: AssetRole::Music,
+            duration: 12.0,
+            ..p.assets[0].clone()
+        });
+        run(
+            &mut p,
+            serde_json::json!([
+                {"op": "add_clip", "asset": "song", "start": 0.0, "duration": 12.0},
+                {"op": "add_clip", "asset": "song", "start": 12.0, "duration": 8.0},
+            ]),
+        )
+        .unwrap();
+        for op in [
+            serde_json::json!({"op": "set_speed", "item": "clip-1", "speed": 0.5}),
+            serde_json::json!({"op": "trim", "item": "clip-1", "end": 14.0}),
+            serde_json::json!({"op": "duplicate", "item": "clip-1"}),
+            serde_json::json!({"op": "add_clip", "asset": "a", "index": 1, "duration": 3.0}),
+            serde_json::json!({"op": "add_clip", "asset": "a", "duration": 9.0}),
+            serde_json::json!({"op": "cut_range", "from": 4.0, "to": 15.0}),
+        ] {
+            let mut p = p.clone();
+            run(&mut p, serde_json::json!([op])).unwrap();
+            let mut t = 0.0;
+            for bed in &p.track("music").unwrap().items {
+                assert!(
+                    (bed.start - t).abs() < EPS,
+                    "{op}: silent from {t} to {}",
+                    bed.start
+                );
+                t = bed.end();
+            }
+            assert!((t - main_end(&p)).abs() < EPS, "{op}: music to {t}");
+        }
     }
 
     #[test]

@@ -216,10 +216,11 @@ fn a_freeze_holds_the_frame_before_it_and_keeps_everything_on_its_moment() {
     talk(&mut edit, 5.0);
     let before = &edit.p;
 
-    let made = edit.run(|job, p| freeze(job, p, "clip-1", 2.0, 1.5));
+    let made = edit.run(|job, p| freeze(job, p, "clip-1", 1.95, 1.5));
     let after = &made.project;
-    // Frame 60 is on screen at 2 s. The video plays up to it, holds it and goes on with frame 61.
-    let cut = 61.0 / FPS;
+    // Frame 58 is on screen, between two words. The video plays up to it, holds it and goes on
+    // with frame 59.
+    let cut = 59.0 / FPS;
     let held = edit.seen(after, cut + 0.7);
     let (most, _) = difference(&edit.seen(after, cut - 0.5 / FPS), &held);
     assert!(
@@ -227,8 +228,8 @@ fn a_freeze_holds_the_frame_before_it_and_keeps_everything_on_its_moment() {
         "the still is {most} of 255 off the frame before it"
     );
     for (t, frame) in [
-        (cut - 0.5 / FPS, 60.0),
-        (cut + 1.5 + 0.5 / FPS, 61.0),
+        (cut - 0.5 / FPS, 58.0),
+        (cut + 1.5 + 0.5 / FPS, 59.0),
         (4.0 + 1.0, 105.0),
     ] {
         assert!((edit.frame(after, t) - frame).abs() < 0.2, "at {t}");
@@ -591,6 +592,128 @@ fn a_ramp_leaves_a_voice_over_and_its_captions_alone() {
     assert!((frame - 108.0).abs() < 1.2, "{frame}");
 }
 
+/// Saves what is said in a recording, words of 0.3 s, as if VeeCut had listened to it.
+fn listened(edit: &Edit, asset: &str, words: &[(&str, f64)]) -> Transcript {
+    let transcript = Transcript {
+        asset: asset.into(),
+        provider: "test".into(),
+        language: None,
+        duration: 4.0,
+        words: words
+            .iter()
+            .map(|(text, start)| TranscriptWord {
+                text: (*text).into(),
+                start: *start,
+                end: start + 0.3,
+                confidence: None,
+            })
+            .collect(),
+    };
+    let file = edit.dir.join(format!("transcript-{asset}.json"));
+    transcript.save(&file).unwrap();
+    transcript
+}
+
+#[test]
+fn a_ramp_and_a_reverse_take_the_captions_of_their_own_clip_along() {
+    let Some(mut edit) = Edit::new(Canvas::new(320, 180)) else {
+        return;
+    };
+    let clip = edit.add("box.mov", BOX, AssetRole::Source);
+    let voice = edit.add(
+        "voice.wav",
+        "-f lavfi -i sine=f=300:d=2:r=48000",
+        AssetRole::Voice,
+    );
+    // Somebody else begins to talk over the end of the clip.
+    edit.ops(serde_json::json!([
+        {"op": "add_clip", "asset": clip, "track": "main", "duration": 4.0},
+        {"op": "add_clip", "asset": clip, "track": "main", "duration": 1.0, "src_in": 3.0},
+        {"op": "add_clip", "asset": voice, "track": "music", "start": 3.0, "duration": 2.0}
+    ]));
+    let own = [
+        ("one", 0.3),
+        ("two", 0.8),
+        ("three", 1.3),
+        ("four", 1.8),
+        ("five", 2.3),
+    ];
+    let said = [
+        listened(&edit, &clip, &own),
+        listened(&edit, &voice, &[("over", 0.2), ("this", 1.0)]),
+    ];
+    crate::captions::apply(&mut edit.p, &said).unwrap();
+    assert_eq!(words(&edit.p).len(), 7);
+
+    let made = edit.run(|job, p| {
+        ramp(
+            job,
+            p,
+            "clip-1",
+            Some(Curve::FastIn),
+            Strength::Strong,
+            true,
+        )
+    });
+    let after = words(&made.project);
+    let mut furthest = 0.0f64;
+    for ((word, was, _), (_, is, _)) in words(&edit.p).into_iter().zip(&after) {
+        if own.iter().any(|(own, _)| *own == word) {
+            let (then, now) = (edit.frame(&edit.p, was), edit.frame(&made.project, *is));
+            assert!(
+                (then - now).abs() < 1.6,
+                "{word}: frame {then} and now {now}"
+            );
+            furthest = furthest.max((was - is).abs());
+        } else {
+            assert!((was - is).abs() < 1e-6, "{word} moved from {was} to {is}");
+        }
+    }
+    assert!(furthest > 0.2, "the ramp moves words by {furthest} s");
+
+    // Backwards nobody can read along. Forwards again the captions are back.
+    let made = edit.run(|job, p| reverse(job, p, "clip-1", true));
+    let left: Vec<String> = words(&made.project).into_iter().map(|w| w.0).collect();
+    assert_eq!(left, ["over", "this"]);
+    let backwards = Edit {
+        p: made.project,
+        ..edit
+    };
+    let back = backwards.run(|job, p| reverse(job, p, "clip-1", true));
+    let starts = |p: &Project| words(p).into_iter().map(|w| (w.0, w.1)).collect::<Vec<_>>();
+    let again = starts(&back.project);
+    assert_eq!(again.len(), 7, "{again:?}");
+    for ((word, at), (_, source)) in again.iter().zip(own) {
+        assert!((at - source).abs() < 0.01, "{word} at {at}");
+    }
+}
+
+#[test]
+fn a_freeze_at_the_edge_of_a_clip_takes_its_move_along() {
+    let Some(mut edit) = Edit::new(Canvas::new(320, 180)) else {
+        return;
+    };
+    let clip = edit.add("box.mov", BOX, AssetRole::Source);
+    edit.ops(serde_json::json!([
+        {"op": "add_clip", "asset": clip},
+        {"op": "patch", "item": "clip-1", "patch":
+            {"anim": {"enter": "slide_up", "exit": "fade", "seconds": 0.3}}}
+    ]));
+    use crate::project::Anim;
+    for (at, still, clip) in [
+        (0.0, (Anim::SlideUp, Anim::None), (Anim::None, Anim::Fade)),
+        (4.0, (Anim::None, Anim::Fade), (Anim::SlideUp, Anim::None)),
+    ] {
+        let made = edit.run(|job, p| freeze(job, p, "clip-1", at, 1.0));
+        let moves = |id: &str| {
+            let item = made.project.item(id).unwrap();
+            let anim = item.clip().unwrap().anim.as_ref().unwrap();
+            (anim.enter, anim.exit)
+        };
+        assert_eq!((moves(&made.items[0]), moves("clip-1")), (still, clip));
+    }
+}
+
 #[test]
 fn a_ramped_sound_has_no_clicks_and_keeps_its_pitch() {
     if media::ffmpeg().is_err() {
@@ -681,6 +804,37 @@ fn a_detached_sound_is_heard_exactly_as_before() {
             .stopped_at(2.0, |job, p| sound::sound(job, p, "clip-2"))
             .is_err()
     );
+}
+
+#[test]
+fn a_sound_that_begins_during_a_crossfade_is_heard_once() {
+    let Some(mut edit) = Edit::new(Canvas::new(320, 180)) else {
+        return;
+    };
+    let clip = edit.add(
+        "word.mov",
+        "-f lavfi -i color=c=gray:s=64x36:r=30:d=4 \
+         -f lavfi -i aevalsrc=0.5*sin(880*PI*t)*between(t\\,1.5\\,1.6):d=4:s=48000 \
+         -c:v libx264 -c:a pcm_s16le -shortest -f mov",
+        AssetRole::Source,
+    );
+    // A pause of 0.3 s was cut out, and the clip before it lends 0.5 s to the crossfade.
+    edit.ops(serde_json::json!([
+        {"op": "add_clip", "asset": clip, "duration": 1.6},
+        {"op": "add_clip", "asset": clip, "src_in": 1.4, "duration": 2.0},
+        {"op": "patch", "item": "clip-2",
+            "patch": {"transition": {"kind": "crossfade", "duration": 0.5}}}
+    ]));
+    let once = |p: &Project| {
+        let found = begins(&heard(p, &edit.dir), 0.02);
+        assert!(
+            found.len() == 1 && (found[0] - 1.2).abs() < 0.01,
+            "{found:?}"
+        );
+    };
+    once(&edit.p);
+    let apart = edit.run(|job, p| sound::sound(job, p, "clip-1"));
+    once(&apart.project);
 }
 
 /// Writes a 640x360 video of a big textured picture seen through a window that `at` moves, with a
@@ -844,6 +998,39 @@ fn a_tall_crop_follows_what_moves_and_stays_when_it_does_not() {
             .unwrap_or_else(|| panic!("the box is gone at frame {n}"));
         assert!((20.0..=160.0).contains(&x), "at {x} of 180 on frame {n}");
     }
+    // In a canvas that shows the whole picture the clip is itself again, whoever changes the shape.
+    let mut wide = Edit {
+        p: made.project.clone(),
+        ..edit
+    };
+    wide.p.canvas = Canvas::new(320, 180);
+    let (whole, clips) = let_go(&wide.ws, &wide.dir, &wide.p).unwrap();
+    assert_eq!(clips, ["clip-1"]);
+    let own = |p: &Project| p.item("clip-1").unwrap().clip().unwrap().asset.clone();
+    assert_eq!(own(&whole), clip);
+    let asked = wide.run(|job, p| follow(job, p, "clip-1"));
+    assert_eq!(own(&asked.project), clip);
+    // A speaker that was cut out of the whole picture would show twice over a part of it.
+    let before = {
+        let mut p = whole;
+        p.canvas = Canvas::new(180, 320);
+        p
+    };
+    let mut layered = Edit { p: before, ..wide };
+    let before = layered.p.clone();
+    let mut matte = layered.p.asset(&clip).unwrap().clone();
+    (matte.id, matte.role) = ("matte".into(), AssetRole::Mask);
+    layered.p.assets.push(matte);
+    layered.ops(serde_json::json!([
+        {"op": "add_clip", "asset": clip, "track": "broll", "start": 0.0, "duration": 2.0},
+        {"op": "patch", "item": "clip-2", "patch": {"mask": {"asset": "matte"}}}
+    ]));
+    let refused = layered.stopped_at(f64::INFINITY, |job, p| follow(job, p, "clip-1"));
+    assert!(refused.unwrap_err().to_string().contains("cut-out"));
+    let edit = Edit {
+        p: before,
+        ..layered
+    };
     // With a crop of its own the clip never shows what that left out, and gets it back.
     let mut cropped = Edit { ..edit };
     let whole = cropped.p.clone();
@@ -963,10 +1150,15 @@ fn cuts_land_on_the_beat_and_nothing_else_moves() {
     let (_, count) = snap(&frozen, &edit.dir, &on, (0.0, 4.0)).unwrap();
     assert_eq!((count.moved + count.on_beat, count.left), (2, 2));
 
-    // A cut inside somebody's word stays.
+    // A cut inside somebody's word stays, with captions and without them.
+    let silent = edit.p.clone();
     talk(&mut edit, 9.0);
-    let left = snap(&edit.p, &edit.dir, &on, (0.0, 8.0)).map_or(5, |(_, count)| count.left);
-    assert!(left > 0);
+    let left = |p: &Project| snap(p, &edit.dir, &on, (0.0, 8.0)).map_or(5, |(_, count)| count.left);
+    assert!(left(&edit.p) > 0);
+    assert_eq!(left(&silent), 0);
+    // One word goes on until the first cut, so that a cut before it would take the end of it.
+    listened(&edit, &clip, &[("up", 1.0), ("to", 1.4), ("here.", 2.25)]);
+    assert!(left(&silent) > 0, "a word would lose its end");
 }
 
 #[test]

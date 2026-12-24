@@ -4587,15 +4587,16 @@ pub(crate) mod tests {
             }))
             .contains("--rebuild")
         );
+        // Without words for the recording VeeCut listens to it, and its file is gone here.
         let path = dir.join("transcript.json");
         let mut t = Transcript::load(&path).unwrap();
         t.asset = "other".into();
         t.save(&path).unwrap();
-        assert!(error(rebuild(true)).contains("\"other\""));
+        assert!(error(rebuild(true)).contains("speech.mp4"));
         t.asset = "speech".into();
         t.words.clear();
         t.save(&path).unwrap();
-        assert!(error(rebuild(false)).contains("no transcribed words"));
+        assert!(error(rebuild(false)).contains("speech.mp4"));
         assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 

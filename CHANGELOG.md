@@ -76,6 +76,19 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Fixed
 
+- **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
+- Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
+- Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.
+- **Cut the pauses** leaves a stretch of sound in which nobody talks, such as a street or a crowd, and cuts only the quiet beside it.
+- Pauses are found in clips that play faster, and in clips whose sound is on its own track.
+- Music that repeats or reaches the end has no silent hole after a freeze, a new speed or a longer clip, and plays on under a clip you add at the end.
+- A freeze or a clip put in between never breaks a word of a voice-over in two: the voice finishes the word and then waits.
+- Notes move with their moment when you change the speed of a part.
+- Putting cuts on the beat no longer swallows the end of a word in an edit without captions.
+- A clip that plays backwards has no captions, and a speed ramp under a voice-over keeps the captions of the clip itself on its words.
+- Freezing the first or last frame of a clip plays its animation once.
+- **Follow** comes off when the video gets another shape, so the whole picture is back. It is refused where a cut-out speaker over the clip would show twice.
+- A cut that begins again with the next word plays that word once under a crossfade, not twice.
 - After the sound of a clip got its own track, VeeCut still knows what is said, so cutting pauses and phrases keeps working.
 - A script, lines or lyrics can no longer come from a hidden file such as `.env`, or through a link that leads out of the workspace.
 - `veecut say`, `music` and `render --audio` never replace a recording in `inbox/`, a sound in `my-sounds/` or a file an edit uses.

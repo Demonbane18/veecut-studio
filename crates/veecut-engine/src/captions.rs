@@ -8,6 +8,7 @@ use crate::analyze;
 use crate::ops::{self, Op};
 use crate::project::{Caption, Item, ItemBody, Project, TrackKind, Word};
 use crate::transcript::Transcript;
+use crate::voices;
 
 /// Prefer a page break after a pause longer than this.
 const PAUSE: f64 = 0.4;
@@ -15,15 +16,6 @@ pub(crate) const MIN_PAGE: f64 = 0.6;
 
 pub(crate) fn word_lead(fps: f64) -> f64 {
     2.0 / fps.max(1.0)
-}
-
-/// One clip of the transcript's asset: where it sits on the timeline and which source it plays.
-pub(crate) struct Span {
-    pub(crate) start: f64,
-    pub(crate) end: f64,
-    pub(crate) src_in: f64,
-    pub(crate) src_out: f64,
-    pub(crate) speed: f64,
 }
 
 /// A transcript word placed on the timeline.
@@ -36,35 +28,6 @@ struct Placed<'a> {
     sentence: usize,
     single_sentence_word: bool,
     emphasis: bool,
-}
-
-/// Clips of `asset` on the main track or, when it is not there (narration on an audio track in
-/// faceless videos), its clips on audio tracks.
-pub(crate) fn spans(project: &Project, asset: &str) -> Vec<Span> {
-    let of = |kind: TrackKind| -> Vec<Span> {
-        project
-            .tracks
-            .iter()
-            .filter(|t| t.kind == kind)
-            .flat_map(|t| &t.items)
-            .filter_map(|item| {
-                let clip = item.clip().filter(|c| c.asset == asset)?;
-                Some(Span {
-                    start: item.start,
-                    end: item.end(),
-                    src_in: clip.src_in,
-                    src_out: clip.src_out(item.duration),
-                    speed: clip.speed,
-                })
-            })
-            .collect()
-    };
-    let main = of(TrackKind::Main);
-    if main.is_empty() {
-        of(TrackKind::Audio)
-    } else {
-        main
-    }
 }
 
 fn initial(text: &str) -> bool {
@@ -305,12 +268,12 @@ fn page_ends(
     next
 }
 
-/// Caption pages for every transcript word kept on the main track, grouped by the project's caption style.
+/// Caption pages for every transcript word heard in the edit, grouped by the project's caption style.
 ///
 /// A word is kept when its midpoint plays on the timeline. Prefer punctuation, pauses and
 /// clip boundaries, without bisecting names or quantities or stranding words.
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
-    let spans = spans(project, &transcript.asset);
+    let spans = voices::of(project, &transcript.asset);
     if spans.is_empty() {
         return Vec::new();
     }
@@ -480,6 +443,119 @@ pub fn replacement_ops(project: &Project, mut items: Vec<Item>) -> Result<Vec<Op
     } else {
         vec![replace]
     })
+}
+
+/// Gives caption words other times, or takes them off. `change` gets the start and end of a word
+/// on the timeline and returns `None` to leave it as it is, `Some(None)` to take it off, or its new
+/// start and end. Words that move get a page of their own when others on their page stay.
+pub(crate) fn rework(p: &mut Project, change: impl Fn(f64, f64) -> Option<Option<(f64, f64)>>) {
+    let Some(track) = p.track_of_kind(TrackKind::Captions) else {
+        return;
+    };
+    let mut pages = Vec::new();
+    let mut changed = false;
+    for page in std::mem::take(&mut p.tracks[track].items) {
+        let words = match &page.body {
+            ItemBody::Caption(caption) => caption.words.as_slice(),
+            _ => &[],
+        };
+        let (mut stay, mut go) = (Vec::new(), Vec::new());
+        let at = |word: &Word, start: f64, end: f64| Word {
+            start,
+            end,
+            ..word.clone()
+        };
+        for word in words {
+            let (start, end) = (page.start + word.start, page.start + word.end);
+            match change(start, end) {
+                None => stay.push(at(word, start, end)),
+                Some(None) => {}
+                Some(Some((start, end))) => go.push(at(word, start, end)),
+            }
+        }
+        if stay.len() == words.len() {
+            pages.push(page);
+            continue;
+        }
+        changed = true;
+        let id = page.id.clone();
+        for (words, id) in [(stay, id.clone()), (go, id)] {
+            let Some(start) = words.iter().map(|w| w.start).reduce(f64::min) else {
+                continue;
+            };
+            let end = words.iter().map(|w| w.end).fold(start + 0.05, f64::max);
+            let words = words.iter().map(|w| at(w, w.start - start, w.end - start));
+            pages.push(Item {
+                id,
+                start,
+                duration: end - start,
+                body: ItemBody::Caption(Caption {
+                    words: words.collect(),
+                }),
+                ..page.clone()
+            });
+        }
+    }
+    if changed {
+        in_order(p, &mut pages);
+    }
+    p.tracks[track].items = pages;
+}
+
+/// Adds the captions of what is said in clip `item`, one of the recordings in `transcripts`. An
+/// edit without captions stays without.
+pub(crate) fn add_for(p: &mut Project, item: &str, transcripts: &[Transcript]) {
+    let shown = p.track_of_kind(TrackKind::Captions);
+    let Some(track) = shown.filter(|&track| !p.tracks[track].items.is_empty()) else {
+        return;
+    };
+    let Some((of, item)) = p.find(item).map(|(ti, ii)| (ti, &p.tracks[ti].items[ii])) else {
+        return;
+    };
+    let all = voices::all(p);
+    let Some(voice) = (all.iter()).find(|v| v.track == of && v.start == item.start) else {
+        return;
+    };
+    let Some(words) = transcripts.iter().find(|t| t.asset == voice.asset) else {
+        return;
+    };
+    let mut alone = p.clone();
+    let mut item = item.clone();
+    item.duration = voice.end - voice.start;
+    for track in &mut alone.tracks {
+        track.items.clear();
+    }
+    alone.tracks[of].items.push(item);
+    let mut pages = std::mem::take(&mut p.tracks[track].items);
+    pages.extend(build(&alone, words));
+    in_order(p, &mut pages);
+    p.tracks[track].items = pages;
+}
+
+/// Sorts caption pages that are not on their track yet, ends each where the next one starts and
+/// gives those with the id of another one their own.
+fn in_order(p: &Project, pages: &mut [Item]) {
+    pages.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut used = HashSet::new();
+    let mut number = 0;
+    for i in 0..pages.len() {
+        if let Some(next) = pages.get(i + 1).map(|next| next.start) {
+            let page = &mut pages[i];
+            page.duration = page.duration.min(next - page.start).max(f64::EPSILON);
+        }
+        if used.insert(pages[i].id.clone()) {
+            continue;
+        }
+        loop {
+            number += 1;
+            let id = format!("cap-{number}");
+            if p.item(&id).is_none() && pages.iter().all(|page| page.id != id) {
+                used.insert(id.clone());
+                pages[i].id = id;
+                break;
+            }
+        }
+    }
 }
 
 // A ripple moves both edges of a page; subtracting the new start can change the last few
@@ -978,7 +1054,32 @@ mod tests {
         let t = transcript(&[("discard", 3.0, 3.2), ("Echo", 0.75, 1.25)]);
         let items = build(&p, &t);
         assert_eq!(pages(&items), ["Echo", "Echo"]);
-        assert_eq!((items[0].start, items[1].start), (1.0, 3.0));
+        // Each from where it is first heard, before the split.
+        assert_eq!((items[0].start, items[1].start), (0.75, 2.75));
+    }
+
+    #[test]
+    fn a_word_under_a_crossfade_is_captioned_once() {
+        let mut p = project_with("a");
+        // The pause that was cut is shorter than the blend, so the first clip plays "Next" too.
+        for (id, src_in, duration) in [("c1", 0.0, 2.5), ("c2", 2.1, 2.0)] {
+            let mut clip = Clip::new("a", src_in);
+            clip.transition = (id == "c2").then_some(crate::project::Transition {
+                kind: crate::project::TransitionKind::Crossfade,
+                duration: 0.5,
+            });
+            let item = Item::new(id, 0.0, duration, ItemBody::Clip(clip));
+            p.main_mut().items.push(item);
+        }
+        p.normalize();
+        let t = transcript(&[("Done.", 1.5, 1.9), ("Next", 2.15, 2.4), ("one.", 2.6, 3.0)]);
+        let items = build(&p, &t);
+        assert_eq!(pages(&items), ["Done. Next one."]);
+        let ItemBody::Caption(page) = &items[0].body else {
+            panic!("captions")
+        };
+        let next = items[0].start + page.words[1].start;
+        assert!((next - 2.05).abs() < 1e-9, "{next}");
     }
 
     #[test]

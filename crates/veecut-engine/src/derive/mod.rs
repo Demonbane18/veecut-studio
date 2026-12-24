@@ -38,7 +38,7 @@ use crate::workspace::Workspace;
 
 pub use around::TimeMap;
 pub use beat::{Snapped, beats, known_beats, mark_beats, on_timeline, snap};
-pub use follow::{Seen, Subject, follow, subject};
+pub use follow::{Seen, Subject, follow, let_go, subject};
 pub use freeze::freeze;
 pub use made::{MadeFrom, Tool, changes, made_from};
 pub use ramp::{Curve, ramp};
@@ -300,6 +300,7 @@ fn unwound(
     let Some(made) = made_from(project, job.dir, &shot.clip.asset).filter(|m| is(&m.tool)) else {
         return Ok(None);
     };
+    shot.no_cut_out(project)?;
     let mut p = project.clone();
     let asset = made::source_of(job, &mut p, &made)?.id;
     let moved = match &made.tool {

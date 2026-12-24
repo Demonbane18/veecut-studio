@@ -107,12 +107,21 @@ fn cuts(project: &Project, transition: Option<&Transition>, only: Option<&str>) 
                 fits
             }
         };
-        let blend = next
-            .as_ref()
-            .filter(|tr| tr.kind == TransitionKind::Crossfade)
-            .map_or(0.0, |tr| tr.duration);
-        after[i - 1].0 += blend - overlap;
         after[i].1 = next;
+    }
+    // What each clip lends to the crossfade after it. No clip shares more than half of itself, and
+    // a crossfade that is taken off can leave less to share with the one before it.
+    for i in (1..items.len()).rev() {
+        let own = items[i].start - items[i - 1].start;
+        let half = after[i].0 / 2.0;
+        let fade = after[i].1.as_mut();
+        let blend = fade
+            .filter(|fade| fade.kind == TransitionKind::Crossfade)
+            .map_or(0.0, |fade| {
+                fade.duration = fade.duration.min(half).min(own);
+                fade.duration
+            });
+        after[i - 1].0 = own + blend;
     }
     for (item, (duration, transition)) in items.iter().zip(after) {
         let mut patch = Map::new();

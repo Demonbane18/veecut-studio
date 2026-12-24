@@ -4,9 +4,12 @@
 use anyhow::Result;
 use serde::Serialize;
 
-use super::EPS;
+use std::path::Path;
+
+use super::{EPS, Shot};
 use crate::ops::{self, Op};
-use crate::project::{AssetKind, AssetRole, Item, ItemBody, Project, Track, TrackKind};
+use crate::project::{AssetKind, AssetRole, Item, ItemBody, Project};
+use crate::{recipes, voices};
 
 /// Where moments went: straight lines between (before, after) pairs in order, and past either end
 /// everything moves along with the last one. Two pairs with the same `before` are time put in.
@@ -58,6 +61,7 @@ pub(super) fn carry(p: &mut Project, map: &TimeMap) {
         return;
     };
     let shift = last.1 - last.0;
+    let beds: Vec<Vec<Item>> = (1..p.tracks.len()).map(|t| ops::take_beds(p, t)).collect();
     let frame = p.canvas.frame();
     let assets = &p.assets;
     for item in p.tracks.iter_mut().skip(1).flat_map(|t| &mut t.items) {
@@ -84,7 +88,7 @@ pub(super) fn carry(p: &mut Project, map: &TimeMap) {
             && asset.kind != AssetKind::Image
             && asset.duration > 0.0
         {
-            // Music and cutaways keep their speed, so the file has to last that long.
+            // Cutaways keep their speed, so the file has to last that long.
             let rest = (asset.duration - clip.src_in) / clip.speed;
             length = length.min(rest.max(item.duration));
         }
@@ -118,6 +122,12 @@ pub(super) fn carry(p: &mut Project, map: &TimeMap) {
         item.start = start;
         item.duration = length;
     }
+    let picture = p.main().items.last().map_or(0.0, Item::end);
+    let ends = (map.back().end(picture), picture);
+    for (track, beds) in (1..).zip(beds) {
+        let beds = ops::play_on(p, &beds, |t| map.start(t), |t| map.end(t), ends);
+        p.tracks[track].items.extend(beds);
+    }
     // Notes without a place on the timeline sit before 0.
     for marker in p.markers.iter_mut().filter(|m| m.at >= first.0 - EPS) {
         marker.at = map.start(marker.at);
@@ -139,15 +149,30 @@ pub(super) fn main_map(inside: Vec<(f64, f64)>, next: Option<(f64, f64)>) -> Tim
     TimeMap(pairs)
 }
 
-/// A voice on its own track: people hear its words, so it is neither stretched nor cut off.
-pub(super) fn is_voice(p: &Project, track: &Track, item: &Item) -> bool {
-    let Some(clip) = item.clip().filter(|c| !c.duck && !c.muted) else {
-        return false;
-    };
-    track.kind == TrackKind::Audio
-        && !track.muted
-        && p.asset(&clip.asset)
-            .is_some_and(|a| !matches!(a.role, AssetRole::Music | AssetRole::Sfx))
+/// Which caption words, by their times on the timeline, are said in a main-track clip, and not by
+/// another voice over it. `dir` is the folder of the project.
+pub(super) fn own_words(p: &Project, dir: &Path, shot: &Shot) -> impl Fn(f64, f64) -> bool + use<> {
+    let all = voices::all(p);
+    let own = (all.iter()).find(|v| v.track == shot.track && v.start == shot.item.start);
+    let mut said: Vec<(f64, f64)> = Vec::new();
+    let heard = recipes::heard(dir, p).unwrap_or_default();
+    if let Some(own) = own
+        && let Some(words) = heard.iter().find(|words| words.asset == own.asset)
+    {
+        let own = std::slice::from_ref(own);
+        words.visit_words(own, |_, _, start, end| said.push((start, end)));
+    }
+    let own = own.map_or((0.0, 0.0), |own| (own.start, own.end));
+    let others: Vec<(f64, f64)> = (all.iter().filter(|v| v.track != shot.track))
+        .map(|v| (v.start, v.end))
+        .collect();
+    let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+    move |start, end| {
+        let middle = (start + end) / 2.0;
+        let on = |(from, to): &(f64, f64)| middle >= *from && middle < *to;
+        on(&own)
+            && (!others.iter().any(on) || said.iter().any(|w| near(w.0, start) && near(w.1, end)))
+    }
 }
 
 /// The part of `item` from timeline second `from` to `to`, exactly as splitting it there gives,

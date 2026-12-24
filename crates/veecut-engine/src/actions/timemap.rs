@@ -7,11 +7,11 @@ use anyhow::{Result, bail};
 use serde_json::json;
 
 use super::{Edit, nothing};
-use crate::captions;
-use crate::ops::{self, Op};
+use crate::ops::{self, Crossfades, Op};
 use crate::project::{
     AssetKind, AssetRole, Caption, Item, ItemBody, Project, TextPreset, Track, TrackKind, Word,
 };
+use crate::{captions, voices};
 
 const EPS: f64 = 1e-6;
 /// An opening title or an end card within this of the start or the end belongs there.
@@ -93,13 +93,18 @@ fn cut_away(spans: &[Span], t: f64) -> bool {
         .any(|s| s.change == Change::Cut && t >= s.from && t < s.to)
 }
 
-/// Applies `spans` to the whole edit. The picture and the voice are cut or retimed together;
-/// everything laid over them keeps its place against what is said and shown.
-pub(super) fn reshape(p: &mut Project, spans: &[Span]) -> Result<()> {
+/// Applies `spans` to the whole edit. The picture and the voices are cut or retimed together;
+/// everything laid over them keeps its place against what is said and shown. When what is cut is
+/// `silent`, a crossfade at its edge stays: the clips can blend with it unheard.
+pub(super) fn reshape(p: &mut Project, spans: &[Span], silent: bool) -> Result<()> {
     let old_end = super::length(p);
     let new_end = moved(spans, old_end);
     if new_end < 0.5 {
         bail!("That would cut the whole video.");
+    }
+    let mut fades = Crossfades::lift(p);
+    for span in spans.iter().filter(|s| silent && s.change == Change::Cut) {
+        fades.silent(span.from, span.to);
     }
     let shown: HashSet<String> = p
         .main()
@@ -158,21 +163,24 @@ pub(super) fn reshape(p: &mut Project, spans: &[Span]) -> Result<()> {
         if track.kind == TrackKind::Captions {
             items.extend(move_pages(go, spans, p.captions.max_words));
         } else {
-            let (beds, others): (Vec<&Item>, Vec<&Item>) = go.iter().partition(|item| {
-                track.kind == TrackKind::Audio && role(p, item) == Some(AssetRole::Music)
-            });
+            let (beds, others): (Vec<Item>, Vec<Item>) = go
+                .iter()
+                .cloned()
+                .partition(|item| ops::is_bed(p, track, item));
             items.extend(
                 others
-                    .into_iter()
+                    .iter()
                     .filter_map(|item| move_item(p, item, spans, old_end, new_end)),
             );
-            items.extend(move_beds(p, &beds, spans, old_end, new_end));
+            let place = |t: f64| moved(spans, t);
+            items.extend(ops::play_on(p, &beds, place, place, (old_end, new_end)));
         }
         items.sort_by(|a, b| a.start.total_cmp(&b.start));
         hold_texts(&mut items, go, new_end);
         ops.push(set_items(ti, &items)?);
     }
     ops::apply_all(p, &ops)?;
+    fades.put_back(p);
     Ok(())
 }
 
@@ -219,7 +227,7 @@ fn role(p: &Project, item: &Item) -> Option<AssetRole> {
     Some(p.asset(&item.clip()?.asset)?.role)
 }
 
-/// A voice on its own track, or a layer cut out of the picture below it, has to be cut with it.
+/// A voice on another track, or a layer cut out of the picture below it, has to be cut with it.
 fn follows_picture(p: &Project, track: &Track, item: &Item, shown: &HashSet<String>) -> bool {
     let Some(clip) = item.clip() else {
         return false;
@@ -229,6 +237,7 @@ fn follows_picture(p: &Project, track: &Track, item: &Item, shown: &HashSet<Stri
         TrackKind::Audio => !matches!(role(p, item), Some(AssetRole::Music | AssetRole::Sfx)),
         _ => {
             clip.mask.is_some()
+                || voices::heard_on(p, track, clip)
                 || shown.contains(&clip.asset)
                     && p.asset(&clip.asset)
                         .is_some_and(|asset| asset.kind == AssetKind::Video)
@@ -236,7 +245,8 @@ fn follows_picture(p: &Project, track: &Track, item: &Item, shown: &HashSet<Stri
     }
 }
 
-/// Splits what crosses `span` at its edges and changes the speed of the pieces inside.
+/// Splits what crosses `span` at its edges and changes the speed of the pieces inside. Notes stay
+/// on their moment.
 fn retime(p: &mut Project, span: &Span, by: f64, mute: bool) -> Result<()> {
     for at in [span.to, span.from] {
         let crosses = p
@@ -278,7 +288,7 @@ fn retime(p: &mut Project, span: &Span, by: f64, mute: bool) -> Result<()> {
             let mut patch = json!({
                 "speed": clip.speed * by,
                 "duration": item.duration / by,
-                "muted": clip.muted || mute && ti == 0,
+                "muted": clip.muted || mute,
             });
             if !zooms.is_empty() {
                 patch["zooms"] = json!(zooms);
@@ -293,6 +303,9 @@ fn retime(p: &mut Project, span: &Span, by: f64, mute: bool) -> Result<()> {
         }
     }
     ops::apply_all(p, &ops)?;
+    for marker in p.markers.iter_mut().filter(|m| m.at >= span.from) {
+        marker.at = moved(std::slice::from_ref(span), marker.at);
+    }
     Ok(())
 }
 
@@ -379,7 +392,11 @@ fn move_pages(pages: &[Item], spans: &[Span], max_words: u8) -> Vec<Item> {
         let ItemBody::Caption(caption) = &page.body else {
             continue;
         };
-        let start = moved(spans, page.start).max(out.last().map_or(0.0, Item::end));
+        let start = moved(spans, page.start);
+        // A page that lasts longer than its words makes room for the next one.
+        if let Some(last) = out.last_mut() {
+            last.duration = last.duration.min((start - last.start).max(0.05));
+        }
         let words: Vec<Word> = caption
             .words
             .iter()
@@ -428,107 +445,13 @@ fn move_pages(pages: &[Item], spans: &[Span], max_words: u8) -> Vec<Item> {
     out
 }
 
-/// Music plays on through a cut instead of jumping. A bed that reached the end still does.
-fn move_beds(p: &Project, beds: &[&Item], spans: &[Span], old_end: f64, new_end: f64) -> Vec<Item> {
-    let mut out: Vec<Item> = Vec::new();
-    let mut taken = HashSet::new();
-    let mut rest = beds;
-    while let Some(first) = rest.first() {
-        let Some(asset) = first.clip().and_then(|clip| p.asset(&clip.asset)) else {
-            break;
-        };
-        let same = |a: &Item, b: &Item| {
-            (b.start - a.end()).abs() < 0.05
-                && a.clip().zip(b.clip()).is_some_and(|(a, b)| {
-                    a.asset == b.asset && a.speed == b.speed && a.duck == b.duck
-                })
-        };
-        let n = 1 + rest
-            .windows(2)
-            .take_while(|pair| same(pair[0], pair[1]))
-            .count();
-        let (bed, later) = rest.split_at(n);
-        rest = later;
-        let (start, old_stop) = (bed[0].start, bed[n - 1].end());
-        let begin = moved(spans, start);
-        let stop = if old_stop > old_end - ANCHOR {
-            new_end
-        } else {
-            moved(spans, old_stop)
-        };
-        let even = bed.windows(2).all(|pair| {
-            pair[0].clip().map(|clip| clip.volume) == pair[1].clip().map(|clip| clip.volume)
-        });
-        let head = bed[0].clip().expect("a bed is a clip");
-        let mut t = begin;
-        let mut laid: Vec<Item> = Vec::new();
-        let mut k = 0;
-        while stop - t > 0.05 {
-            let source = bed[k.min(n - 1)];
-            let mut item = source.clone();
-            let clip = item.clip_mut().expect("a bed is a clip");
-            if !even {
-                // Pieces with their own volume dip where the picture asks for it, over music
-                // that goes on underneath.
-                if k >= n {
-                    break;
-                }
-                let until = moved(spans, source.end()).min(stop);
-                clip.src_in = (head.src_in + (t - begin) * head.speed) % asset.duration.max(0.1);
-                item.duration = (until - t)
-                    .min((asset.duration - item.clip().expect("a clip").src_in) / head.speed);
-            } else {
-                if k >= n {
-                    clip.src_in = 0.0;
-                }
-                let left = (asset.duration - clip.src_in) / clip.speed;
-                item.duration = if k + 1 >= n { left } else { source.duration }.min(stop - t);
-            }
-            k += 1;
-            if item.duration <= 0.02 {
-                if even {
-                    break;
-                }
-                continue;
-            }
-            item.start = t;
-            t = item.end();
-            laid.push(item);
-        }
-        let last = laid.len().saturating_sub(1);
-        for (i, item) in laid.iter_mut().enumerate() {
-            let duration = item.duration;
-            let clip = item.clip_mut().expect("a bed is a clip");
-            clip.fade_in = if i == 0 { head.fade_in } else { 0.0 };
-            clip.fade_out = if i == last {
-                bed[n - 1].clip().map_or(0.0, |clip| clip.fade_out)
-            } else {
-                0.0
-            }
-            .min(duration / 2.0);
-            if !taken.insert(item.id.clone()) {
-                let mut number = 2;
-                while p.item(&format!("{}-{number}", item.id)).is_some()
-                    || taken.contains(&format!("{}-{number}", item.id))
-                {
-                    number += 1;
-                }
-                item.id = format!("{}-{number}", item.id);
-                taken.insert(item.id.clone());
-            }
-        }
-        out.extend(laid);
-    }
-    out
-}
-
 impl Edit<'_> {
     /// [`reshape`] on the working copy; refuses spans that change nothing.
-    pub(super) fn reshape(&mut self, spans: &[Span]) -> Result<()> {
+    pub(super) fn reshape(&mut self, spans: &[Span], silent: bool) -> Result<()> {
         if spans.is_empty() {
             return nothing("There is nothing to cut.");
         }
-        reshape(&mut self.p, spans)
+        reshape(&mut self.p, spans, silent)
     }
 }
 

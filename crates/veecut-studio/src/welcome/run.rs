@@ -246,8 +246,11 @@ fn lay_out(
     /// How long a picture stays.
     const STILL: f64 = 4.0;
     let (dir, mut project) = ws.create_project(name, kind, canvas)?;
-    let mut fill = || -> Result<()> {
-        for (path, what) in files {
+    // Sounds come last, once the pictures say how long the video is.
+    let sound = |file: &&(PathBuf, InboxKind)| file.1 == InboxKind::Audio;
+    let (sounds, pictures): (Vec<_>, Vec<_>) = files.iter().partition(sound);
+    let fill = || -> Result<()> {
+        for (path, what) in pictures.into_iter().chain(sounds) {
             let role = match what {
                 InboxKind::Video => AssetRole::Source,
                 InboxKind::Image => AssetRole::Image,

@@ -12,7 +12,7 @@ use crate::project::{
     Caption, CaptionMode, CaptionStyle, Clip, Color, Item, ItemBody, Project, Track, TrackKind,
     Word,
 };
-use crate::recipes::count;
+use crate::recipes::{self, count};
 use crate::transcript::{Transcript, TranscriptWord};
 
 /// The caption looks by the names people know them by, for whoever shows them to choose from.
@@ -127,9 +127,42 @@ pub(super) fn shown(p: &Project) -> bool {
     p.captions.mode != CaptionMode::Off && !captions::current(p).is_empty()
 }
 
+/// Captions for what is said where none are shown, as in a recording that came later.
+fn add_missing(edit: &mut Edit) -> Result<Report> {
+    const THERE: &str = "The captions are already there.";
+    let dir = edit.scene.dir();
+    let heard = if recipes::unheard(dir, &edit.p)? {
+        match edit.listen() {
+            Err(error) if error.is::<recipes::NobodySpeaks>() => return nothing(THERE),
+            heard => heard?,
+        }
+    } else {
+        recipes::heard(dir, &edit.p)?
+    };
+    let mut pages = captions::current(&edit.p).to_vec();
+    let mut new = captions::build_all(&edit.p, &heard);
+    new.retain(|page| {
+        let over = |old: &Item| old.start < page.end() - 0.05 && old.end() > page.start + 0.05;
+        !pages.iter().any(over)
+    });
+    let Some(first) = new.first().map(|page| page.start + page.duration / 2.0) else {
+        return nothing(THERE);
+    };
+    let n = new.len();
+    pages.extend(new);
+    pages.sort_by(|a, b| a.start.total_cmp(&b.start));
+    for (i, page) in pages.iter_mut().enumerate() {
+        page.id = format!("cap-{}", i + 1);
+    }
+    let ops = captions::replacement_ops(&edit.p, pages)?;
+    ops::apply_all(&mut edit.p, &ops)?;
+    edit.look_at = Some(first);
+    Ok(("Added the missing captions".into(), Some(count(n, "page"))))
+}
+
 pub(super) fn add(edit: &mut Edit) -> Result<Report> {
     if shown(&edit.p) {
-        return nothing("The captions are already there.");
+        return add_missing(edit);
     }
     if edit.p.captions.mode == CaptionMode::Off {
         set(edit, "mode", json!(CaptionMode::Highlight))?;

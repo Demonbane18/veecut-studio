@@ -36,7 +36,9 @@ use connections::Connections;
 pub(crate) use connections::{Card, KeyService};
 use styles_panel::{ApplyDialog, LibraryPreviews, StyleCard, StyleFilter};
 pub(crate) const STYLE_SEARCH: &str = "style_search";
-pub(crate) use styles_panel::{StyleAction, StyleDrop, StyleShot, StyleTrial, style_title};
+pub(crate) use styles_panel::{
+    StyleAction, StyleDrop, StyleNav, StyleShot, StyleTrial, style_title,
+};
 use veecut_engine::generate::{self, Higgsfield};
 
 struct PartCheck {
@@ -933,7 +935,7 @@ impl Services {
         }
         let mut apply = None;
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("manage_skills")).show(ctx, |ui| {
+        let modal = crate::kit::modal(ctx, "manage_skills").show(ctx, |ui| {
             ui.set_width(480.0);
             ui.label(egui::RichText::new("Manage skills").text_style(title()));
             let max_height = (ctx.content_rect().height() - 120.0).max(180.0);
@@ -1109,6 +1111,7 @@ impl Services {
         ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search skills"));
         if let Some(catalog) = &self.catalog {
             egui::ComboBox::from_id_salt("skill_category")
+                .icon(crate::kit::caret)
                 .selected_text(self.category.as_deref().unwrap_or("All categories"))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.category, None, "All categories");

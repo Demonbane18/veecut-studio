@@ -7,7 +7,7 @@ use anyhow::ensure;
 
 use veecut_engine::{
     config::{self, Config},
-    generate,
+    generate, media,
     recipes::{self, EditRequest, sample},
     transcribe,
 };
@@ -509,7 +509,10 @@ fn approve_pictures(cap: Option<f64>, quote: &generate::PictureQuote) -> Result<
 impl Studio {
     pub(super) fn welcome(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
-            .frame(panel_frame(ui))
+            .frame(theme::card(theme::PANEL_MARGIN).outer_margin(egui::Margin {
+                top: 0,
+                ..egui::Margin::same(theme::GAP)
+            }))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if self.projects.is_empty() {
@@ -521,21 +524,10 @@ impl Studio {
                                 ui.set_width(width);
                                 self.new_edit_ui(ui, true);
                                 ui.separator();
-                                ui.horizontal_wrapped(|ui| {
-                                    self.open_other_project(ui);
-                                    self.windows_ui(ui);
-                                });
+                                self.open_other_project(ui);
                             });
                         });
                     } else {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("Your editing workspace")
-                                    .text_style(theme::title()),
-                            );
-                            self.windows_ui(ui);
-                        });
-                        ui.separator();
                         let gap = ui.spacing().item_spacing.x;
                         let width = ((ui.available_width() - gap) / 2.0).max(1.0);
                         let height = ui.available_height();
@@ -563,15 +555,6 @@ impl Studio {
                     }
                 });
             });
-    }
-
-    fn windows_ui(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Manage skills").clicked() {
-            self.services.open_manage_skills();
-        }
-        if ui.button("Connections").clicked() {
-            self.services.open_connections(None);
-        }
     }
 
     fn open_other_project(&mut self, ui: &mut egui::Ui) {
@@ -818,6 +801,7 @@ impl Studio {
         ui.add_space(4.0);
         ui.strong("What kind of video is it?");
         egui::ComboBox::from_id_salt("new_kind")
+            .icon(crate::kit::caret)
             .width(ui.available_width().min(360.0))
             .selected_text(self.new_kind.label())
             .show_ui(ui, |ui| {
@@ -1375,6 +1359,7 @@ impl Studio {
             ui.label("Style");
             let chosen = self.new_skill.clone();
             egui::ComboBox::from_id_salt("new_skill")
+                .icon(crate::kit::caret)
                 .selected_text(
                     self.new_skill
                         .as_deref()
@@ -1603,6 +1588,7 @@ impl Studio {
             }
             ui.label("Picture movement");
             egui::ComboBox::from_id_salt("new_motion")
+                .icon(crate::kit::caret)
                 .selected_text(self.new_motion.map_or("Automatic", |motion| motion.label()))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.new_motion, None, "Automatic");
@@ -2102,6 +2088,7 @@ pub(super) fn canvas_combo(ui: &mut egui::Ui, id: &str, canvas: &mut Canvas) -> 
     let mut changed = false;
     let shape = canvas.aspect_name();
     let response = egui::ComboBox::from_id_salt(id)
+        .icon(crate::kit::caret)
         .width(52.0)
         .selected_text(canvas.aspect_name())
         .show_ui(ui, |ui| {

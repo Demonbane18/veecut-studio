@@ -252,7 +252,7 @@ impl Services {
             self.connections.drawn.get_or_insert_with(Instant::now);
             let screen = ctx.content_rect().size();
             let mut close = false;
-            let modal = egui::Modal::new(egui::Id::unique("connections")).show(ctx, |ui| {
+            let modal = crate::kit::modal(ctx, "connections").show(ctx, |ui| {
                 ui.set_width((screen.x - 56.0).clamp(280.0, 820.0));
                 ui.label(egui::RichText::new("Connections").text_style(title()));
                 // The same height whatever is open inside, so no card moves away from the pointer.

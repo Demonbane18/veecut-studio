@@ -8,7 +8,6 @@ pub(super) const SEARCH: &str = "speech_search";
 
 #[derive(Default)]
 pub(super) struct Speech {
-    pub(super) open: bool,
     pub(super) query: String,
     pub(super) confirming: bool,
     paths: Vec<PathBuf>,
@@ -162,6 +161,7 @@ impl Speech {
                     .map_or_else(|| id.to_owned(), |a| filename(&a.path))
             };
             if egui::ComboBox::from_id_salt("speech_source")
+                .icon(crate::kit::caret)
                 .width(ui.available_width())
                 .show_index(ui, &mut self.source, self.paths.len(), label)
                 .changed()
@@ -171,7 +171,11 @@ impl Speech {
             }
         }
         let Some(_) = self.recording else {
-            ui.label(self.error.as_deref().unwrap_or("VeeCut has not listened to this edit yet. Go to Caption settings and choose Add captions."));
+            ui.label(
+                self.error
+                    .as_deref()
+                    .unwrap_or("VeeCut has not listened to this edit yet. Add captions first."),
+            );
             return None;
         };
         let id = egui::Id::unique(SEARCH);
@@ -255,11 +259,7 @@ impl Speech {
                 {
                     action = Some(Action::Listen);
                 }
-                if ui
-                    .button("Ask agent")
-                    .on_hover_text("Pin the line to a draft. Nothing is sent yet.")
-                    .clicked()
-                {
+                if ui.button("Ask").clicked() {
                     action = Some(Action::Ask);
                 }
                 if ui
@@ -351,9 +351,9 @@ fn quote(t: &Transcript, r: &SpeechRange) -> String {
 impl Studio {
     pub(super) fn find_speech(&mut self, ctx: &egui::Context) {
         self.expanded_preview = false;
-        self.tab = Tab::Captions;
-        self.speech.open = true;
-        self.speech.confirming = false;
+        self.browse.tab = Tab::Captions;
+        self.browse.captions.part = captions::Part::Lines;
+        self.browse.captions.speech.confirming = false;
         ctx.memory_mut(|m| m.request_focus(egui::Id::unique(SEARCH)));
     }
 
@@ -363,7 +363,11 @@ impl Studio {
             ui.label("Apply or cancel the style preview before reviewing speech.");
             return;
         }
-        if let Some(action) = self.speech.show(ui, doc, self.playback.playing)
+        if let Some(action) = self
+            .browse
+            .captions
+            .speech
+            .show(ui, doc, self.playback.playing)
             && let Err(e) = self.speech_action(action, ui.ctx())
         {
             self.notice(format!("{e:#}"));
@@ -373,7 +377,7 @@ impl Studio {
     fn speech_action(&mut self, action: Action, ctx: &egui::Context) -> Result<()> {
         let commit = matches!(action, Action::Cut | Action::Ask);
         if commit {
-            self.speech.confirming = false;
+            self.browse.captions.speech.confirming = false;
             self.apply(inspector::take_draft(ctx));
             self.reload_external(false)?;
         }
@@ -381,15 +385,15 @@ impl Studio {
             return Ok(());
         };
         let r = if commit {
-            match self.speech.checked_range(doc) {
+            match self.browse.captions.speech.checked_range(doc) {
                 Ok(r) => r,
                 Err(e) => {
-                    self.speech.revision = None;
+                    self.browse.captions.speech.revision = None;
                     return Err(e);
                 }
             }
         } else {
-            let Some(r) = self.speech.range(doc.revision) else {
+            let Some(r) = self.browse.captions.speech.range(doc.revision) else {
                 return Ok(());
             };
             r
@@ -428,14 +432,20 @@ impl Studio {
             }
             Action::Ask => {
                 if self.note_draft.at.is_some() || !self.services.prompt.trim().is_empty() {
-                    self.right_tab = RightTab::Agent;
+                    self.ask.show();
                     self.post_status(
                         StatusKind::Warning,
-                        "Send or clear your draft before pinning a line.",
+                        "Send or clear what is in the box first.",
                     );
                     return Ok(());
                 }
-                let (t, _) = self.speech.recording.as_ref().expect("checked recording");
+                let (t, _) = self
+                    .browse
+                    .captions
+                    .speech
+                    .recording
+                    .as_ref()
+                    .expect("checked recording");
                 let track = if doc
                     .project
                     .main()
@@ -516,7 +526,7 @@ mod tests {
                 },
                 |ui| {
                     studio.shortcuts(&ctx);
-                    studio.left_panel(ui);
+                    studio.browser(ui, side_panel::columns(960.0).0);
                     studio.caption_dialog(&ctx);
                 },
             );
@@ -555,7 +565,7 @@ mod tests {
             )],
         );
         frame(&mut studio, vec![Event::Text("you".into())]);
-        assert_eq!(studio.speech.rows.len(), 4);
+        assert_eq!(studio.browse.captions.speech.rows.len(), 4);
         for shift in [false, false, false, true] {
             frame(
                 &mut studio,
@@ -578,7 +588,7 @@ mod tests {
                 }],
             );
         }
-        assert_eq!(studio.speech.selected, Some(1));
+        assert_eq!(studio.browse.captions.speech.selected, Some(1));
         assert!((studio.playhead - 4.78).abs() < 1.0 / 30.0);
         click(&mut studio, "Play line");
         let mut ready = false;
@@ -620,7 +630,7 @@ mod tests {
             }
         }
         studio.playback.stop();
-        click(&mut studio, "Ask agent");
+        click(&mut studio, "Ask");
         assert!(studio.services.prompt.contains("4.780–5.000"));
         assert_eq!(studio.note_draft.items(), ["clip-2"]);
         assert!(studio.notes.rows.is_empty());
@@ -653,7 +663,7 @@ mod tests {
                 .len()
         };
         let review = |studio: &mut Studio| {
-            click(studio, "Rebuild from transcript…");
+            click(studio, "Rebuild from speech…");
             let start = Instant::now();
             while !studio.caption_review.as_ref().unwrap().ready() {
                 frame(studio, vec![]);
@@ -663,7 +673,7 @@ mod tests {
             frame(studio, vec![]);
             frame(studio, vec![]);
         };
-        click(&mut studio, "Caption settings");
+        click(&mut studio, "Words");
         frame(&mut studio, vec![]);
         review(&mut studio);
         frame(&mut studio, vec![key(Key::Escape, Modifiers::NONE)]);

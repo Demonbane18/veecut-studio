@@ -366,7 +366,7 @@ impl GeneratePanel {
                 .desired_width(f32::INFINITY).hint_text("A quiet forest at sunrise, soft mist between the trees")).changed();
             let selected = self.models.iter().find(|m| m.id == self.model).map(|m| m.name.as_str()).unwrap_or(&self.model);
             let old_model = self.model.clone();
-            egui::ComboBox::from_id_salt("higgsfield_model").selected_text(selected).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("higgsfield_model").icon(crate::kit::caret).selected_text(selected).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
                 let default = default_model(self.media);
                 if let Some(model) = self.models.iter().find(|m| m.id == default) {
                     ui.selectable_value(&mut self.model, model.id.clone(), &model.name);
@@ -396,7 +396,7 @@ impl GeneratePanel {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Start from");
                 let name = self.start_image.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Nothing".into());
-                egui::ComboBox::from_id_salt("higgsfield_start").selected_text(name).width(132.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("higgsfield_start").icon(crate::kit::caret).selected_text(name).width(132.0).show_ui(ui, |ui| {
                     changed |= ui.selectable_value(&mut self.start_image, None, "Nothing").changed();
                     for asset in project.assets.iter().filter(|a| a.kind == AssetKind::Image) {
                         let label = Path::new(&asset.path).file_name().unwrap_or_default().to_string_lossy();

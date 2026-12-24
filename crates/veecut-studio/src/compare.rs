@@ -154,7 +154,7 @@ impl Comparison {
     pub(super) fn show(&mut self, ctx: &egui::Context) -> bool {
         self.poll(ctx);
         let window = ctx.content_rect();
-        let modal = egui::Modal::new(egui::Id::unique("note_comparison")).show(ctx, |ui| {
+        let modal = crate::kit::modal(ctx, "note_comparison").show(ctx, |ui| {
             ui.set_width((window.width() - 72.0).clamp(240.0, 920.0));
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Compare saved edits").text_style(theme::title()));

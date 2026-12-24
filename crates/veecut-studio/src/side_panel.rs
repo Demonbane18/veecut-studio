@@ -1,216 +1,157 @@
-//! The right panel: the Guide, the Inspector and the Agent tab.
+//! The inspector card at the right, for what is selected, and the lists the bar's "to check" opens.
 use super::*;
+use crate::{icons::Icon, kit};
+
+/// The width a card starts with and may be dragged to, its gaps included.
+pub(super) struct PanelSize {
+    pub default: f32,
+    pub range: std::ops::RangeInclusive<f32>,
+}
+
+/// How a window of `width` is shared: the browser, then the inspector. The player gets the rest,
+/// whatever the other two are dragged to at least enough for its controls.
+pub(super) fn columns(width: f32) -> (PanelSize, PanelSize) {
+    let gaps = 2.0 * f32::from(theme::GAP);
+    // Large text on the smallest window leaves about 740 points.
+    let (browser, inspector) = if width < 900.0 {
+        (236.0, 200.0)
+    } else {
+        (320.0, 250.0)
+    };
+    let spare = (width - browser - inspector - 2.0 * gaps - 270.0).max(0.0);
+    let size = |least: f32, usual: f32, most: f32| PanelSize {
+        default: usual.max(least) + gaps,
+        range: least + gaps..=(least + spare).min(most) + gaps,
+    };
+    (
+        size(browser, (width * 0.285).min(410.0), 520.0),
+        size(inspector, (width * 0.208).min(300.0), 380.0),
+    )
+}
 
 impl Studio {
-    pub(super) fn right_panel(&mut self, ui: &mut egui::Ui, visible_tab: RightTab) {
-        egui::Panel::right("inspection")
-            .default_size(270.0)
-            .size_range(220.0..=(ui.available_width() - 202.0).clamp(220.0, 420.0))
+    pub(super) fn inspector(&mut self, ui: &mut egui::Ui, size: PanelSize) {
+        egui::Panel::right("inspector")
+            .default_size(size.default)
+            .size_range(size.range)
             .resizable(true)
-            .frame(panel_frame(ui))
+            .show_separator_line(false)
+            .frame(theme::card(theme::PANEL_MARGIN).outer_margin(egui::Margin {
+                left: theme::GAP,
+                right: theme::GAP,
+                top: 0,
+                bottom: theme::GAP,
+            }))
             .show(ui, |ui| {
-                if self.guide.on {
-                    compact_tabs(
-                        ui,
-                        &mut self.right_tab,
-                        [
-                            (RightTab::Guide, "Guide"),
-                            (RightTab::Inspector, "Inspector"),
-                            (RightTab::Agent, "Agent"),
-                        ],
-                    );
-                } else {
-                    compact_tabs(
-                        ui,
-                        &mut self.right_tab,
-                        [
-                            (RightTab::Inspector, "Inspector"),
-                            (RightTab::Agent, "Agent"),
-                        ],
-                    );
-                }
-                ui.separator();
-                if let RightTab::Review(kind) = visible_tab {
-                    self.review_panel(ui, kind);
-                    return;
-                }
-                if visible_tab == RightTab::Agent {
-                    // The agent panel pins its own composer and scrolls the rest itself.
-                    if let Some(doc) = &self.document {
-                        if std::mem::take(&mut self.focus_note) {
-                            ui.memory_mut(|memory| memory.request_focus(note_field()));
-                        }
-                        let (send, action) = self.services.agent_panel(
-                            ui,
-                            &doc.project,
-                            doc.revision,
-                            self.playhead,
-                            &self.selection,
-                            self.export.running,
-                            &mut self.notes,
-                            &mut self.note_draft,
-                        );
-                        if let Some(action) = action {
-                            self.note_action(action);
-                        }
-                        if send {
-                            self.run_agent(ui.ctx());
-                        }
-                    }
-                    return;
-                }
-                if visible_tab == RightTab::Inspector && self.selection.len() > 1 {
+                if self.selection.len() > 1 {
                     self.group_panel(ui);
                     return;
                 }
-                let mut act = None;
                 egui::ScrollArea::vertical()
-                    .id_salt((
-                        "inspection_scroll",
-                        self.epoch,
-                        visible_tab == RightTab::Guide,
-                    ))
+                    .id_salt(("inspector", self.epoch))
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let Some(doc) = &self.document else { return };
-                        if visible_tab == RightTab::Guide {
-                            // The steps first: at the smallest window the next one stays in view.
-                            act =
-                                guide::ui(ui, &self.guide_facts(), self.guide.exported.as_deref());
-                            ui.separator();
-                            inspector::receipt(ui, &doc.project, true);
-                        } else {
-                            let selected = self.selection.iter().next().map(String::as_str);
-                            let changes = inspector::show(
-                                ui,
-                                &doc.project,
-                                selected,
-                                doc.dir(),
-                                self.playhead,
-                                |ui, area, asset| {
-                                    self.services.file_preview(
-                                        ui,
-                                        area,
-                                        &self.workspace,
-                                        self.epoch,
-                                        doc.dir(),
-                                        asset,
-                                    )
-                                },
-                            );
-                            self.apply(changes);
-                            self.cutout_ui(ui);
-                        }
+                        let selected = self.selection.iter().next().map(String::as_str);
+                        let changes = inspector::show(
+                            ui,
+                            &doc.project,
+                            selected,
+                            doc.dir(),
+                            self.playhead,
+                            |ui, area, asset| {
+                                let (ws, dir) = (&self.workspace, doc.dir());
+                                let picture = self
+                                    .services
+                                    .file_preview(ui, area, ws, self.epoch, dir, asset);
+                                picture.is_some_and(|picture| {
+                                    paint_texture(ui, area, &picture);
+                                    true
+                                })
+                            },
+                        );
+                        self.apply(changes);
+                        self.cutout_ui(ui);
                     });
-                if let Some(act) = act {
-                    self.guide_act(act, ui.ctx());
-                }
             });
     }
 
     /// What several selected items can do together. Their own settings show one at a time.
     fn group_panel(&mut self, ui: &mut egui::Ui) {
-        use crate::timeline::{delete_ops, duplicate_ops};
-        ui.heading(format!("{} items selected", self.selection.len()));
-        let (delete, duplicate, ask) = ui
-            .horizontal_wrapped(|ui| {
-                (
-                    ui.button("Delete").clicked(),
-                    ui.button("Duplicate").clicked(),
-                    ui.button("Ask agent")
-                        .on_hover_text("Pin these items to a new note. Review it before sending.")
-                        .clicked(),
-                )
-            })
-            .inner;
-        ui.weak("Select one item to change its settings.");
-        let Some(doc) = &self.document else { return };
-        if delete {
-            self.apply(delete_ops(&doc.project, &self.selection));
-        } else if duplicate {
-            self.apply(duplicate_ops(&doc.project, &self.selection));
-        } else if ask {
-            self.ask_selection(ui.ctx());
-        }
+        ui.heading(format!("{} items", self.selection.len()));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            use shortcuts::Command;
+            for (icon, word, command) in [
+                (Icon::COPY, "Duplicate", Command::Duplicate),
+                (Icon::TRASH, "Delete", Command::Delete),
+            ] {
+                if ui.button((icon, word)).clicked() {
+                    self.run_command(command, ui.ctx());
+                }
+            }
+            if ui.button((Icon::CHAT_CIRCLE_DOTS, "Ask")).clicked() {
+                self.ask_selection(ui.ctx());
+            }
+        });
     }
 
-    /// Keep the return action above the scroll area, even with a long note or a tiny window.
-    fn review_panel(&mut self, ui: &mut egui::Ui, kind: Review) {
-        let back = if self.export.resume_tab.is_some() {
-            "Back to export"
-        } else {
-            "Back to guide"
-        };
-        if ui.add(crate::kit::filled(back)).clicked() {
-            self.leave_review();
+    /// How much waits for a look: notes of the first cut, and edits an agent did not finish.
+    pub(super) fn to_check(&self) -> usize {
+        self.document.as_ref().map_or(0, |doc| {
+            inspector::pending_reviews(&doc.project).count() + self.notes.unfinished_edits().count()
+        })
+    }
+
+    pub(super) fn review_ui(&mut self, ui: &mut egui::Ui) {
+        if self.export.resume && ui.add(kit::filled("Back to export")).clicked() {
+            self.open_export();
             return;
         }
         let Some(doc) = &self.document else { return };
         let mut changes = Vec::new();
         let mut compare = None;
-        egui::ScrollArea::vertical()
-            .id_salt(("review", self.epoch, kind == Review::Agent))
-            .show(ui, |ui| match kind {
-                Review::Draft => {
-                    if inspector::pending_reviews(&doc.project).next().is_none() {
-                        ui.label("No review notes left.");
+        kit::scroll(ui, "review", 400.0, |ui| {
+            if self.to_check() == 0 {
+                ui.weak("Nothing left to check.");
+                return;
+            }
+            if inspector::pending_reviews(&doc.project).next().is_some() {
+                inspector::needs_review(ui, &doc.project, &mut changes);
+            }
+            let duration = doc.project.duration();
+            for note in self.notes.unfinished_edits().rev() {
+                ui.push_id(note.id, |ui| {
+                    ui.separator();
+                    let state = if note.state == notes::State::Failed {
+                        "failed"
                     } else {
-                        inspector::needs_review(ui, &doc.project, &mut changes);
+                        "was interrupted"
+                    };
+                    ui.colored_label(theme::WARN, format!("{} {state}", note.agent.label()));
+                    ui.strong(&note.marker.note);
+                    if let Some(message) = &note.message {
+                        ui.label(message);
                     }
-                }
-                Review::Agent => {
-                    ui.heading("Agent edits to check");
-                    let duration = doc.project.duration();
-                    for note in self.notes.unfinished_edits().rev() {
-                        ui.push_id(note.id, |ui| {
-                            let state = if note.state == notes::State::Failed {
-                                "Failed"
-                            } else {
-                                "Interrupted"
-                            };
-                            ui.colored_label(
-                                theme::WARN,
-                                format!("{} · {state}", note.agent.label()),
-                            );
-                            ui.strong(&note.marker.note);
-                            ui.horizontal_wrapped(|ui| {
-                                if note.can_compare() && ui.button("Compare").clicked() {
-                                    compare = Some(note.id);
-                                }
-                                let at = note.marker.at;
-                                if note.anchored
-                                    && at >= 0.0
-                                    && at < duration
-                                    && !note.target_missing(&doc.project)
-                                    && ui
-                                        .button(format!(
-                                            "Play at {}",
-                                            crate::timeline::fine_clock(at)
-                                        ))
-                                        .clicked()
-                                {
-                                    inspector::request_play(ui.ctx(), at);
-                                }
-                            });
-                            if let Some(message) = &note.message {
-                                ui.label(message);
-                            }
-                            ui.separator();
-                        });
-                    }
-                    ui.weak("Check for partial changes before retrying in Agent.");
-                }
-            });
+                    ui.horizontal_wrapped(|ui| {
+                        if note.can_compare() && ui.button("Compare").clicked() {
+                            compare = Some(note.id);
+                        }
+                        let at = note.marker.at;
+                        let here = note.anchored
+                            && (0.0..duration).contains(&at)
+                            && !note.target_missing(&doc.project);
+                        let play = crate::timeline::fine_clock(at);
+                        if here && ui.button((Icon::PLAY, play)).clicked() {
+                            inspector::request_play(ui.ctx(), at);
+                        }
+                    });
+                });
+            }
+        });
         self.apply(changes);
         if let Some(id) = compare {
             self.note_action(notes::Action::Compare(id));
-        }
-    }
-
-    pub(super) fn leave_review(&mut self) {
-        if self.export.resume_tab.is_some() {
-            self.open_export();
-        } else {
-            self.right_tab = RightTab::Guide;
         }
     }
 }

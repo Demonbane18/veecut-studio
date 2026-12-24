@@ -1,11 +1,9 @@
-//! The Guide tab: six steps from a recording to an exported video. Each step's state comes from
-//! what Studio already knows, so nobody ticks anything off by hand. On the welcome screen the
-//! first two steps are the new-edit form itself; this tab and the status-bar line take over once
-//! a project is open.
+//! First steps: from a recording to an exported video in six, in a small panel under Help. What
+//! is done comes from what Studio already knows, so nobody ticks anything off by hand.
 use veecut_engine::config::Config;
 
 use super::*;
-use crate::notes::State;
+use crate::{icons::Icon, kit, notes::State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -27,59 +25,43 @@ const STEPS: [Step; 6] = [
 ];
 
 impl Step {
-    fn heading(self, playing: bool) -> String {
-        let title = if self == Step::Watch && playing {
-            "Playing the draft"
-        } else {
-            self.title()
-        };
-        format!("Step {} of {}: {title}", self as usize + 1, STEPS.len())
-    }
-
     fn title(self) -> &'static str {
         match self {
             Step::Add => "Add your recording",
-            Step::AutoEdit => "Let VeeCut make the first cut",
-            Step::Watch => "Play the draft",
+            Step::AutoEdit => "Make the first cut",
+            Step::Watch => "Play it",
             Step::Review => "Check what VeeCut was unsure about",
-            Step::Ask => "Ask for a change (optional)",
+            Step::Ask => "Ask for a change",
             Step::Export => "Export your video",
         }
     }
 }
 
-/// Everything the guide reads; built by Studio each frame from fields it already has.
+/// Everything the steps read; built by Studio each frame from fields it already has.
 #[derive(Default)]
-pub(crate) struct Facts<'a> {
+pub(crate) struct Facts {
     /// A recording is chosen, or a project is open.
     pub has_source: bool,
     /// The open project has something to play.
     pub has_draft: bool,
-    /// The first line of what Auto-edit did, shown under its step.
-    pub first_cut: Option<&'a str>,
     pub watched: bool,
     pub playing: bool,
     pub pending_reviews: usize,
-    /// The draft stored an auto-edit receipt. Older drafts have none.
-    pub review_saved: bool,
-    /// An agent note finished, or the draft was edited.
+    /// A request was carried out, or the draft was edited.
     pub changed: bool,
-    /// The person connected an agent. When it cannot run, the Agent tab says so beside Send.
     pub has_agent: bool,
     pub ask_skipped: bool,
     pub exported: bool,
 }
 
 pub(crate) enum Act {
+    ShowMedia,
     Play,
     ShowReviews,
-    FindSpeech,
     TryPrompt,
     ChooseAgent,
     SkipAsk,
-    ShowStyles,
     Export,
-    PreviousExports,
     OpenVideo,
     ShowFolder,
     Hide,
@@ -104,158 +86,79 @@ pub(crate) fn current(facts: &Facts) -> Option<Step> {
     STEPS.into_iter().find(|&step| !done(step, facts))
 }
 
-/// The current step and its button first, so they stay in view in a small window, then the end
-/// card once all are done, then every step with its check box under a fold. `saved` is the
-/// exported video.
-pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts, saved: Option<&Path>) -> Option<Act> {
+/// The steps in a column, the current one with its buttons. The finished video's buttons come
+/// last.
+pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts) -> Option<Act> {
     let next = current(facts);
     let mut act = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.heading("Your first video");
-        if ui
-            .link(egui::RichText::new("Hide the guide").small())
-            .clicked()
-        {
-            act = Some(Act::Hide);
-        }
-    });
-    if let Some(step) = next {
-        ui.strong(step.heading(facts.playing));
-        if let Some(chosen) = next_ui(ui, step, facts) {
-            act = Some(chosen);
-        }
-    } else {
-        ui.strong(match saved.and_then(Path::parent) {
-            Some(folder) => format!("Your video is saved in {}.", folder.display()),
-            None => "Your video is saved.".to_owned(),
+    ui.heading("First steps");
+    ui.spacing_mut().item_spacing.y = 4.0;
+    for step in STEPS {
+        let now = next == Some(step);
+        let (icon, ink) = if done(step, facts) {
+            let check = Icon::CHECK_CIRCLE.filled(true).tint(theme::OK);
+            (check, theme::TEXT_MUTED)
+        } else if now {
+            (Icon::CIRCLE.tint(theme::ACCENT), theme::TEXT)
+        } else {
+            (Icon::CIRCLE.tint(theme::TEXT_FAINT), theme::TEXT_MUTED)
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::hover());
+            icon.paint(ui.painter(), rect.center(), ink);
+            ui.add(egui::Label::new(egui::RichText::new(step.title()).color(ink)).truncate());
         });
-        ui.horizontal_wrapped(|ui| {
-            if saved.is_some() {
-                if ui.button("Open video").clicked() {
-                    act = Some(Act::OpenVideo);
-                }
-                if ui.button("Show in folder").clicked() {
-                    act = Some(Act::ShowFolder);
-                }
-                if ui.button("Previous exports").clicked() {
-                    act = Some(Act::PreviousExports);
-                }
+        if now {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(26.0);
+                act = buttons(ui, step, facts);
+            });
+            ui.add_space(4.0);
+        }
+    }
+    if next.is_none() {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.add(kit::filled((Icon::PLAY, "Open video"))).clicked() {
+                act = Some(Act::OpenVideo);
+            }
+            if ui.button((Icon::FOLDER_OPEN, "Show file")).clicked() {
+                act = Some(Act::ShowFolder);
             }
         });
     }
-    egui::CollapsingHeader::new("All steps")
-        .default_open(false)
-        .show(ui, |ui| {
-            for (index, step) in STEPS.into_iter().enumerate() {
-                let mut checked = done(step, facts);
-                ui.horizontal(|ui| {
-                    ui.add_enabled(false, egui::Checkbox::without_text(&mut checked));
-                    let title = format!("{}. {}", index + 1, step.title());
-                    ui.add(egui::Label::new(title).wrap());
-                });
-                if step == Step::AutoEdit
-                    && checked
-                    && let Some(line) = facts.first_cut
-                {
-                    ui.indent(step.title(), |ui| {
-                        ui.weak(line);
-                    });
-                } else if step == Step::Review && checked && facts.has_draft {
-                    ui.indent(step.title(), |ui| {
-                        ui.weak(if facts.review_saved {
-                            "Nothing to check on this draft."
-                        } else {
-                            "No review information saved."
-                        });
-                    });
-                }
-            }
-        });
     act
 }
 
-/// What to do on the current step, with its one button.
-fn next_ui(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
+fn buttons(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
+    let lead = |ui: &mut egui::Ui, icon: Icon, word: &str, act: Act| {
+        ui.add(kit::filled((icon, word))).clicked().then_some(act)
+    };
     match step {
-        // These happen in the welcome screen's form; an open project only stops here when it
-        // has nothing to play.
-        Step::Add | Step::AutoEdit => {
-            ui.label(
-                "This project has no video yet. Press Projects at the top, then start a new edit \
-                 from your recording.",
-            );
-            None
-        }
-        Step::Watch => {
-            if facts.playing {
-                ui.label("Watch the first few seconds. Press Space to pause and check a frame.");
-            } else {
-                ui.label("Press Space or Play to watch your draft. The blocks below the picture show your clips in order.");
-            }
-            ui.button(if facts.playing { "Pause" } else { "Play" })
-                .clicked()
-                .then_some(Act::Play)
-        }
+        Step::Add | Step::AutoEdit => lead(ui, Icon::FILM_STRIP, "Open Media", Act::ShowMedia),
+        Step::Watch if facts.playing => lead(ui, Icon::PAUSE, "Pause", Act::Play),
+        Step::Watch => lead(ui, Icon::PLAY, "Play", Act::Play),
         Step::Review => {
-            let count = facts.pending_reviews;
-            let notes = if count == 1 { "note" } else { "notes" };
-            ui.label(format!(
-                "Check {count} {notes} from the first cut. Dismiss each one when you’re happy with the edit."
-            ));
-            let reviews = ui.button("Review notes").clicked();
-            ui.label("Not sure which take to keep? Find the words and play each match.");
-            let speech = ui.button("Find speech").clicked();
-            reviews
-                .then_some(Act::ShowReviews)
-                .or(speech.then_some(Act::FindSpeech))
+            let words = format!("{} to check", facts.pending_reviews);
+            lead(ui, Icon::LIST_CHECKS, &words, Act::ShowReviews)
         }
         Step::Ask => {
-            let act = if facts.has_agent {
-                ui.label(
-                    "Type what you want in plain words, for example: Make the captions bigger. \
-                     To show where, press Point under the picture and circle the spot first. You \
-                     can undo any change the agent makes.",
-                );
-                ui.button(format!("Try: {TRY_PROMPT}"))
-                    .clicked()
-                    .then_some(Act::TryPrompt)
+            let ask = if facts.has_agent {
+                lead(ui, Icon::LIGHTNING, TRY_PROMPT, Act::TryPrompt)
             } else {
-                ui.label(
-                    "An agent can make changes you ask for in plain words. You don't need one to \
-                     finish your video.",
-                );
-                ui.button("Choose an agent")
-                    .clicked()
-                    .then_some(Act::ChooseAgent)
+                lead(ui, Icon::ROBOT, "Connect an agent", Act::ChooseAgent)
             };
-            ui.label("Or edit it yourself. Find a spoken line to cut, pick a look, or click any block on the timeline.");
-            let speech = ui.button("Find speech").clicked();
-            let styles = ui.button("Pick a look").clicked();
-            let skip = ui.button("Skip this step").clicked();
-            act.or(speech.then_some(Act::FindSpeech))
-                .or(styles.then_some(Act::ShowStyles))
-                .or(skip.then_some(Act::SkipAsk))
+            let skip = ui.add(kit::quiet("Skip")).clicked();
+            ask.or(skip.then_some(Act::SkipAsk))
         }
-        Step::Export => {
-            ui.label(
-                "Press Export, keep Best quality, and choose where to save. VeeCut checks the \
-                 finished file and tells you if something looks wrong.",
-            );
-            ui.horizontal_wrapped(|ui| {
-                let export = ui.button("Export").clicked();
-                let previous = ui.button("Previous exports").clicked();
-                export
-                    .then_some(Act::Export)
-                    .or(previous.then_some(Act::PreviousExports))
-            })
-            .inner
-        }
+        Step::Export => lead(ui, Icon::EXPORT, "Export", Act::Export),
     }
 }
 
-/// What the guide remembers for this session beyond what Studio already knows.
+/// What the steps remember for this session beyond what Studio already knows.
 pub(super) struct Guide {
-    /// `[studio] guide` in config.toml.
+    /// `[studio] guide` in config.toml: the steps open by themselves with a new first cut.
     pub(super) on: bool,
     /// Playback went past three seconds, or to the end.
     pub(super) watched: bool,
@@ -280,55 +183,49 @@ impl Guide {
 }
 
 impl Studio {
-    pub(super) fn guide_facts(&self) -> Facts<'_> {
+    pub(super) fn guide_facts(&self) -> Facts {
         let doc = self.document.as_ref();
-        let (pending_reviews, review_saved) = doc
-            .map(|doc| review_counts(&doc.project))
-            .unwrap_or((0, false));
+        let done = |note: &notes::Note| note.state == State::Done;
         Facts {
             has_source: self.new_source.is_some() || doc.is_some(),
             has_draft: doc.is_some_and(|doc| doc.project.duration() > 0.0),
-            first_cut: doc.and_then(|doc| inspector::summary(&doc.project).next()),
             watched: self.guide.watched,
             playing: self.playback.playing,
-            pending_reviews,
-            review_saved,
+            pending_reviews: doc.map_or(0, |doc| inspector::pending_reviews(&doc.project).count()),
             changed: doc.is_some_and(|doc| !doc.undo.is_empty())
-                || self.notes.rows.iter().any(|note| note.state == State::Done),
+                || self.notes.rows.iter().any(done),
             has_agent: self.services.agent.is_some(),
             ask_skipped: self.guide.ask_skipped,
             exported: self.guide.exported.is_some(),
         }
     }
 
-    /// The status bar's line naming the current step, such as "Step 3 of 6: Play the draft".
-    /// "Show guide" while it is hidden and a project is open. None on the welcome screen, or
-    /// once every step is done.
-    pub(super) fn guide_line(&self) -> Option<String> {
-        if self.document.is_none() {
-            return None;
-        }
-        if !self.guide.on {
-            return Some("Show guide".into());
-        }
-        let facts = self.guide_facts();
-        Some(current(&facts)?.heading(facts.playing))
+    /// The panel under Help: the steps, then what VeeCut did to the recording.
+    pub(super) fn steps_ui(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        let doc = self.document.as_ref()?;
+        kit::scroll(ui, "steps", 460.0, |ui| {
+            let act = self::ui(ui, &self.guide_facts());
+            inspector::receipt(ui, &doc.project);
+            let hide = self.guide.on && ui.add(kit::quiet("Don't open by itself")).clicked();
+            act.or(hide.then_some(Act::Hide))
+        })
     }
 
     pub(super) fn guide_act(&mut self, act: Act, ctx: &egui::Context) {
         match act {
+            Act::ShowMedia => self.browse.tab = Tab::Media,
             Act::Play => self.toggle_play(ctx),
-            Act::ShowReviews => self.right_tab = RightTab::Review(Review::Draft),
-            Act::FindSpeech => self.find_speech(ctx),
+            Act::ShowReviews => {
+                self.menus.steps = false;
+                self.menus.review = true;
+            }
             Act::TryPrompt => {
                 self.services.prompt = TRY_PROMPT.into();
-                self.open_agent(ctx);
+                self.open_ask(ctx);
             }
             Act::ChooseAgent => self.services.open_connections(None),
             Act::SkipAsk => self.guide.ask_skipped = true,
-            Act::ShowStyles => self.tab = Tab::Styles,
             Act::Export => self.open_export(),
-            Act::PreviousExports => self.open_export_history(),
             Act::OpenVideo => {
                 if let Some(path) = &self.guide.exported
                     && let Err(error) = open::that(path)
@@ -343,59 +240,13 @@ impl Studio {
                     self.notice(format!("{error:#}"));
                 }
             }
-            Act::Hide => self.hide_guide(),
+            Act::Hide => {
+                self.menus.steps = false;
+                self.guide.on = false;
+                self.save_setting(|config| config.studio.guide = false);
+            }
         }
     }
-
-    /// Hides the guide now and in later sessions. Saves `[studio] guide = false` the way the
-    /// Agent tab saves its choices: read config.toml fresh, change it, write it back.
-    fn hide_guide(&mut self) {
-        self.guide.on = false;
-        if self.right_tab == RightTab::Guide {
-            self.right_tab = RightTab::Inspector;
-        }
-        self.save_guide_flag(false);
-    }
-
-    /// Brings the guide back in this session and later ones. The status bar calls this when
-    /// its link says "Show guide".
-    pub(super) fn show_guide(&mut self) {
-        self.right_tab = RightTab::Guide;
-        if self.guide.on {
-            return;
-        }
-        self.guide.on = true;
-        self.save_guide_flag(true);
-    }
-
-    fn save_guide_flag(&mut self, on: bool) {
-        let saved = Config::load().and_then(|mut config| {
-            config.studio.guide = on;
-            config.save()
-        });
-        if let Err(error) = saved {
-            let which = if on { "shown" } else { "hidden" };
-            let back = if on {
-                "stays hidden next time"
-            } else {
-                "comes back next time"
-            };
-            self.notice(format!(
-                "Could not save that the guide is {which}, so it {back}: {error:#}"
-            ));
-        }
-    }
-}
-
-fn review_counts(project: &Project) -> (usize, bool) {
-    (
-        inspector::pending_reviews(project).count(),
-        project.markers.iter().any(|marker| {
-            marker.at == AUTO_REVIEW_AT
-                && (marker.note.starts_with(AUTO_SUMMARY_PREFIX)
-                    || marker.note.starts_with(AUTO_REVIEW_PREFIX))
-        }),
-    )
 }
 
 #[cfg(test)]
@@ -461,8 +312,8 @@ mod tests {
     }
 
     #[test]
-    fn watch_step_offers_pause_only_while_playing() {
-        let ctx = egui::Context::default();
+    fn the_step_to_play_offers_pause_only_while_playing() {
+        let mut stage = crate::testing::Stage::new([400.0, 400.0]);
         for playing in [false, true, false] {
             let facts = Facts {
                 has_source: true,
@@ -470,24 +321,16 @@ mod tests {
                 playing,
                 ..Facts::default()
             };
-            let mut output = ctx.run_ui(Default::default(), |panel| {
-                ui(panel, &facts, None);
+            stage.settle(|panel| {
+                ui(panel, &facts);
             });
-            output.textures_delta.clear();
-            let has = |text: &str| {
-                output
-                    .shapes
-                    .iter()
-                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == text))
-            };
-            assert_eq!(has("Pause"), playing);
-            assert_eq!(has("Play"), !playing);
-            assert_eq!(has("Step 3 of 6: Playing the draft"), playing);
+            let has = |name| crate::testing::find(&stage.parts, name).is_some();
+            assert_eq!((has("Pause"), has("Play")), (playing, !playing));
         }
     }
 
     #[test]
-    fn a_cli_draft_review_appears_in_the_guide() {
+    fn what_a_first_cut_was_unsure_about_waits_until_it_was_watched() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = Workspace {
             root: tmp.path().into(),
@@ -496,42 +339,28 @@ mod tests {
             .create_project("cli", VideoKind::TalkingHeadShort, Canvas::vertical())
             .unwrap();
         let review = "Automatic hook: \"Hi!\". Check that it works as the opener.".to_string();
-        veecut_engine::recipes::save_edit_receipt(
-            &ws,
-            &dir,
-            &["Cut 4 pauses: 28.0s to 17.6s".into()],
-            &[review],
-        )
-        .unwrap();
         // A second save, as Studio does after edit, must not duplicate the notes.
-        veecut_engine::recipes::save_edit_receipt(
-            &ws,
-            &dir,
-            &["Cut 4 pauses: 28.0s to 17.6s".into()],
-            &["Automatic hook: \"Hi!\". Check that it works as the opener.".into()],
-        )
-        .unwrap();
+        for _ in 0..2 {
+            veecut_engine::recipes::save_edit_receipt(
+                &ws,
+                &dir,
+                &["Cut 4 pauses: 28.0s to 17.6s".into()],
+                std::slice::from_ref(&review),
+            )
+            .unwrap();
+        }
         let project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
-        let (pending, saved) = review_counts(&project);
-        assert!(saved);
-        assert_eq!(pending, 1);
-        let stored = inspector::pending_reviews(&project).next().unwrap().1;
-        assert!(stored.note.contains("Automatic hook"));
-        let before_watch = Facts {
+        assert_eq!(inspector::summary(&project).count(), 1);
+        let pending_reviews = inspector::pending_reviews(&project).count();
+        assert_eq!(pending_reviews, 1);
+        let mut facts = Facts {
             has_source: true,
             has_draft: true,
-            watched: false,
-            pending_reviews: pending,
-            review_saved: saved,
+            pending_reviews,
             ..Facts::default()
         };
-        assert!(!done(Step::Review, &before_watch));
-        assert_eq!(current(&before_watch), Some(Step::Watch));
-        let after_watch = Facts {
-            watched: true,
-            ..before_watch
-        };
-        assert!(!done(Step::Review, &after_watch));
-        assert_eq!(current(&after_watch), Some(Step::Review));
+        assert_eq!(current(&facts), Some(Step::Watch));
+        facts.watched = true;
+        assert_eq!(current(&facts), Some(Step::Review));
     }
 }

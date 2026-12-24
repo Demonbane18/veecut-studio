@@ -212,11 +212,14 @@ impl Default for TranscribeConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StudioConfig {
-    /// Shows the Guide tab and its status-bar line: six steps from a recording to an exported
-    /// video. "Hide the guide" turns it off.
+    /// Opens First steps on a new draft: six steps from a recording to an exported video. "Don't
+    /// show again" turns it off; the help menu keeps it.
     pub guide: bool,
     /// How large Studio draws its text and controls.
     pub text_size: TextSize,
+    /// Draws every move where it ends. None follows the system's setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reduce_motion: Option<bool>,
 }
 
 impl Default for StudioConfig {
@@ -224,6 +227,7 @@ impl Default for StudioConfig {
         StudioConfig {
             guide: true,
             text_size: TextSize::default(),
+            reduce_motion: None,
         }
     }
 }

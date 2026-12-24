@@ -207,7 +207,7 @@ impl History {
             }
         }
         let mut refresh = false;
-        let modal = egui::Modal::new(egui::Id::unique("project_exports")).show(ctx, |ui| {
+        let modal = crate::kit::modal(ctx, "project_exports").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 620.0));
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Previous exports").text_style(theme::title()));

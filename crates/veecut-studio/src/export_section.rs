@@ -143,7 +143,7 @@ impl Studio {
 
     pub(in crate::app) fn ask_section(&mut self) -> Result<(), String> {
         if self.note_draft.at.is_some() || !self.services.prompt.trim().is_empty() {
-            return Err("Send or clear your existing note in Agent first.".into());
+            return Err("Send or clear what is in the prompt box first.".into());
         }
         self.reload_external(false)
             .map_err(|e| format!("Could not check the edit: {e:#}"))?;
@@ -156,14 +156,13 @@ impl Studio {
         let canvas = self.export.output_canvas(&doc.project.canvas);
         self.note_draft =
             Draft::pin_section(&doc.project, from, until, [canvas.width, canvas.height]);
-        self.export.resume_tab = Some(self.right_tab);
+        self.export.resume = true;
         self.export.close_section();
         self.export.open = false;
         self.expanded_preview = false;
-        self.shown_note = None;
+        self.ask.shown = None;
         self.seek(from);
-        self.right_tab = RightTab::Agent;
-        self.focus_note = true;
+        self.ask.edit();
         Ok(())
     }
 
@@ -171,7 +170,7 @@ impl Studio {
         let Some(doc) = &self.document else { return };
         let revision = doc.revision;
         let canvas = self.export.output_canvas(&doc.project.canvas);
-        let modal = egui::Modal::new(egui::Id::unique("export_section")).show(ctx, |ui| {
+        let modal = crate::kit::modal(ctx, "export_section").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 660.0));
             ui.label(egui::RichText::new("Test a section").text_style(theme::title()));
             ui.label("Scrub the preview. Press I to mark the start and O for the end, or use the buttons.");
@@ -208,8 +207,7 @@ impl Studio {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 let start = ui.add_enabled(valid, crate::kit::filled("Export section")).clicked();
-                let ask = ui.add_enabled(valid, egui::Button::new("Ask agent…"))
-                    .on_hover_text("Pin these frames to an empty note. Nothing is exported or sent.")
+                let ask = ui.add_enabled(valid, egui::Button::new("Ask…"))
                     .clicked();
                 (start, ask, ui.button("Back to export").clicked())
             }).inner
@@ -299,7 +297,7 @@ mod tests {
         assert!(filename(out).ends_with("-v1-section.mp4"));
         assert_eq!(studio.export.test_range, Some((3.0, 4.0)));
         assert!((report.duration - 1.0).abs() < 0.05);
-        let media = media::probe_export(out).unwrap();
+        let media = veecut_engine::media::probe_export(out).unwrap();
         assert_eq!(
             (media.width, media.height, media.has_audio),
             (1080, 1080, true)

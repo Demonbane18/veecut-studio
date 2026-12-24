@@ -31,7 +31,7 @@ enum Step {
     PreviewPart,
     ExportForm,
     Exporting,
-    /// The dialog is closed; the status bar offers the result.
+    /// The dialog is closed; a message offers the result.
     Closed,
     /// Export is open again on the finished video.
     Found,
@@ -169,12 +169,12 @@ impl Studio {
                     "the draft opened without what VeeCut did to the recording"
                 );
                 ensure!(
-                    self.right_tab == RightTab::Guide
+                    self.menus.steps
                         && matches!(
                             guide::current(&self.guide_facts()),
                             Some(guide::Step::Watch)
                         ),
-                    "the draft opened without the guide on \"Play the draft\""
+                    "the draft opened without First steps on \"Play the draft\""
                 );
                 true
             }
@@ -240,7 +240,7 @@ impl Studio {
                     self.guide.watched,
                     "three seconds of playback did not tick \"Play the draft\""
                 );
-                self.tab = Tab::Styles;
+                self.browse.tab = Tab::Looks;
                 let arcade = self
                     .services
                     .look_skills()

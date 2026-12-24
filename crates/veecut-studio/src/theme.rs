@@ -103,6 +103,14 @@ pub fn content_color(color: veecut_engine::project::Color) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r, color.g, color.b, color.a)
 }
 
+/// One of the cards the window is made of, and the floating ones' shape.
+pub fn card(margin: impl Into<Margin>) -> egui::Frame {
+    egui::Frame::new()
+        .fill(BG_PANEL)
+        .corner_radius(CARD_RADIUS)
+        .inner_margin(margin)
+}
+
 /// Fills `rect` with the brand's gradient. Only for Export, Send and the start screen's button.
 pub fn gradient(
     ctx: &egui::Context,
@@ -190,6 +198,11 @@ impl StyleProvider<ButtonStyle> for Widgets {
         if selected {
             atom.text_style.color = TEXT;
         }
+        if is(&TOOL) {
+            atom.min_size = egui::Vec2::ZERO;
+            atom.align2 = Some(egui::Align2::CENTER_CENTER);
+            atom.frame.inner_margin = Margin::ZERO;
+        }
         let mut font = TextStyle::Button.resolve(args.style);
         let mut ring = RING;
         if is(&PRIMARY) {
@@ -208,9 +221,6 @@ impl StyleProvider<ButtonStyle> for Widgets {
                 atom.frame.fill = lit(CHIP_FILL, LINE_STRONG, BG_PRESSED);
             }
         } else if is(&TOOL) {
-            atom.min_size = egui::Vec2::ZERO;
-            atom.align2 = Some(egui::Align2::CENTER_CENTER);
-            atom.frame.inner_margin = Margin::ZERO;
             atom.text_style.color = if selected {
                 ACCENT
             } else {
@@ -228,7 +238,9 @@ impl StyleProvider<ButtonStyle> for Widgets {
             atom.text_style.color = lit(TEXT_MUTED, TEXT, TEXT);
         }
         atom.text_style.font_id = font;
-        if focused {
+        // Its fill alone would not tell the chosen one of a few framed buttons from the others.
+        let chosen = selected && !menu && !is(&TOOL) && !is(&QUIET);
+        if focused || chosen {
             atom.frame = atom
                 .frame
                 .apply_stroke_and_expansion_without_layout_shift(ring, 0.0);

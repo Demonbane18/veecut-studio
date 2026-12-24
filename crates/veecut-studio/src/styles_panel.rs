@@ -9,14 +9,14 @@ use std::{
 
 use veecut_engine::{
     ops::{self, Op},
-    project::{AssetKind, CaptionMode, Color, LookPreset},
+    project::{AssetKind, Canvas, CaptionMode, Color, LookPreset, Point, TextPreset},
     render,
     workspace::Workspace,
 };
 
 use super::{LookPack, Project, Services, SkillJob, VideoKind, egui, look, skills};
 use crate::{
-    app::{InboxKind, filename, inbox_files, paint_texture, pixmap_image},
+    app::{InboxKind, filename, inbox_files, pixmap_image},
     theme::{ACCENT, BG_RAISED, CARD_RADIUS, LINE, OK, WARN, content_color},
 };
 
@@ -33,9 +33,8 @@ pub(super) enum StyleFilter {
 }
 
 impl StyleFilter {
-    const CHIPS: [(Self, &'static str); 8] = [
+    const CHIPS: [(Self, &'static str); 7] = [
         (Self::ForThisVideo, "For this video"),
-        (Self::Mixes, "Saved mixes"),
         (Self::All, "All"),
         (Self::TalkingHead, "Talking head"),
         (Self::Faceless, "Faceless"),
@@ -509,6 +508,7 @@ impl RenderStamp {
 enum PreviewKey<'a> {
     Style(&'a str, Option<RenderStamp>, Option<&'static str>),
     File(u64, &'a Path),
+    Text(&'a str),
 }
 
 enum PreviewSource {
@@ -526,6 +526,7 @@ enum PreviewSource {
         at: f64,
         width: u32,
     },
+    Text(TextPreset),
 }
 
 impl PreviewSource {
@@ -555,6 +556,7 @@ impl PreviewSource {
                 Some(pixmap_image(&frame))
             }
             Self::Catalog(entry) => catalog_image(ws, entry),
+            Self::Text(preset) => text_image(preset),
             Self::File { path, at, width } => {
                 let image = veecut_engine::media::frame_rgba(&path, at, width).ok()?;
                 // A replaced file may no longer match its recorded dimensions.
@@ -641,27 +643,23 @@ impl LibraryPreviews {
         ws: &Workspace,
         key: PreviewKey<'_>,
         source: impl FnOnce(&mut Self) -> PreviewSource,
-    ) -> bool {
+    ) -> Option<egui::TextureHandle> {
         if ui.is_sizing_pass() || !ui.is_rect_visible(area) {
-            return false;
+            return None;
         }
         let key = egui::Id::unique(key);
         if let Some((_, image)) = self.cache.iter().find(|(cached, _)| *cached == key) {
-            if let Some(image) = image {
-                paint_texture(ui, area, image);
-                return true;
-            }
-            return false;
+            return image.clone();
         }
         if self.worker.as_ref().is_some_and(|worker| worker.busy) {
-            return false;
+            return None;
         }
         let source = source(self);
         let worker = self
             .worker
             .get_or_insert_with(|| PreviewWorker::new(ws, ui.ctx()));
         worker.busy = worker.tx.send((key, source)).is_ok();
-        false
+        None
     }
 
     fn project(&mut self, shot: &StyleShot<'_>) -> Arc<Project> {
@@ -674,6 +672,74 @@ impl LibraryPreviews {
         self.project = Some((shot.revision, Arc::clone(&project)));
         project
     }
+}
+
+/// A preset with words of its own kind, alone on the colour of its card.
+fn text_image(preset: TextPreset) -> Option<egui::ColorImage> {
+    use TextPreset as Preset;
+    let words = match preset {
+        Preset::Hook => "Wait for this",
+        Preset::Title => "Title",
+        Preset::Card => "Good to know",
+        Preset::LowerThird => "Ana Cruz\nReporter",
+        Preset::Callout => "Look here",
+        Preset::Counter => "1",
+        Preset::Label => "Label",
+        Preset::Quote => "So good.",
+        Preset::List => "Record\nCut\nShare",
+        Preset::Kinetic => "Go",
+        Preset::Cta => "Follow",
+        Preset::Keyword => "keyword",
+        Preset::Chapter => "Chapter",
+        Preset::Shock => "What",
+        Preset::BlackCard => "Later",
+        Preset::Mega => "Big",
+        Preset::Marker => "marker",
+        Preset::Meter => "Step 2",
+        Preset::Plain => "Plain",
+    };
+    let mut canvas = Canvas::square();
+    let [red, green, blue, _] = crate::theme::BG_RAISED.to_array();
+    canvas.background = Color::rgb(red, green, blue);
+    let mut project = Project::new("Preset", VideoKind::default(), canvas);
+    let mut op = crate::timeline::preset_text(preset, 0.0);
+    if let Op::AddText { text, position, .. } = &mut op {
+        *text = words.into();
+        *position = Some(Point { x: 0.5, y: 0.5 });
+    }
+    veecut_engine::ops::apply(&mut project, &op).ok()?;
+    let side = 512;
+    let frame = render::render_frame(&project, Path::new(""), 1.5, side, side).ok()?;
+    Some(close_up(&pixmap_image(&frame)))
+}
+
+/// The part of a picture that is not its background, with some room around it, in the shape of a
+/// card.
+fn close_up(image: &egui::ColorImage) -> egui::ColorImage {
+    let [width, height] = image.size;
+    let (mut min, mut max) = ([width, height], [0, 0]);
+    for (index, pixel) in image.pixels.iter().enumerate() {
+        if *pixel != image.pixels[0] {
+            let at = [index % width, index / width];
+            for axis in [0, 1] {
+                min[axis] = min[axis].min(at[axis]);
+                max[axis] = max[axis].max(at[axis] + 1);
+            }
+        }
+    }
+    if min[0] >= max[0] {
+        return image.clone();
+    }
+    let need = |axis: usize| (max[axis] - min[axis]) as f32 * 1.3;
+    let tall = need(1).max(need(0) / 1.05).max(height as f32 * 0.16);
+    let size = [tall * 1.05, tall].map(|side| (side as usize).min(width));
+    let from = [0, 1].map(|axis| {
+        let middle = (min[axis] + max[axis]) / 2;
+        middle
+            .saturating_sub(size[axis] / 2)
+            .min(image.size[axis] - size[axis])
+    });
+    image.region_by_pixels(from, size)
 }
 
 fn catalog_image(ws: &Workspace, entry: &skills::StyleEntry) -> Option<egui::ColorImage> {
@@ -852,7 +918,22 @@ fn paint_palette(ui: &egui::Ui, area: egui::Rect, colors: &[Color]) {
 }
 
 impl Services {
-    /// Share the visible-only preview worker and its texture budget with the Styles tab.
+    /// How a text preset looks. All previews share one worker, which draws only what is in sight,
+    /// and one budget of textures.
+    pub(crate) fn text_preview(
+        &mut self,
+        ui: &egui::Ui,
+        area: egui::Rect,
+        ws: &Workspace,
+        preset: TextPreset,
+    ) -> Option<egui::TextureHandle> {
+        self.library_previews
+            .image(ui, area, ws, PreviewKey::Text(preset.label()), |_| {
+                PreviewSource::Text(preset)
+            })
+    }
+
+    /// A frame of a file of the project.
     pub(crate) fn file_preview(
         &mut self,
         ui: &egui::Ui,
@@ -861,7 +942,7 @@ impl Services {
         epoch: u64,
         dir: &Path,
         asset: &veecut_engine::project::Asset,
-    ) -> bool {
+    ) -> Option<egui::TextureHandle> {
         self.library_previews
             .image(ui, area, ws, PreviewKey::File(epoch, &asset.path), |_| {
                 let ratio = f64::from(asset.width.max(1)) / f64::from(asset.height.max(1));
@@ -972,6 +1053,14 @@ impl Services {
         self.style_rows = None;
     }
 
+    /// The person's own mixes, or every style.
+    pub(crate) fn show_mixes(&mut self, mixes: bool) {
+        self.set_style_search(String::new(), mixes);
+        if !mixes {
+            self.style_filter = StyleFilter::ForThisVideo;
+        }
+    }
+
     pub(crate) fn clear_style_search(&mut self) {
         self.style_query.clear();
         self.style_rows = None;
@@ -993,13 +1082,19 @@ impl Services {
             // Size the scope control first. A fixed allowance can widen the entire panel.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(part) = self.style_part {
-                    let text = egui::RichText::new(format!("{} only ×", section_label(part))).color(ACCENT);
-                    nav.close_part = ui.button(text).on_hover_text("Close part comparison and return to styles.").clicked();
-                } else {
-                    let label = StyleFilter::CHIPS.iter()
-                        .find(|(value, _)| *value == self.style_filter).unwrap().1;
+                    let text = egui::RichText::new(format!("{} only ×", section_label(part)))
+                        .color(ACCENT);
+                    nav.close_part = ui
+                        .button(text)
+                        .on_hover_text("Close part comparison and return to styles.")
+                        .clicked();
+                } else if let Some((_, label)) = StyleFilter::CHIPS
+                    .iter()
+                    .find(|(value, _)| *value == self.style_filter)
+                {
                     egui::ComboBox::from_id_salt("style_filter")
-                        .selected_text(label)
+                        .icon(crate::kit::caret)
+                        .selected_text(*label)
                         .width(130.0)
                         .show_ui(ui, |ui| {
                             for (value, label) in StyleFilter::CHIPS {
@@ -1007,10 +1102,7 @@ impl Services {
                             }
                         });
                 }
-                let search = ui.add(egui::TextEdit::singleline(&mut self.style_query)
-                    .id(id).hint_text("Search styles")
-                    .desired_width(f32::INFINITY))
-                    .on_hover_text("Search names and parts. Up and Down pick a result. Enter previews it; Esc clears the search.");
+                let search = crate::kit::search(ui, id, &mut self.style_query, "Search styles");
                 nav.focused = search.has_focus();
                 nav.reset = search.changed();
             });
@@ -1108,15 +1200,14 @@ impl Services {
                 }
                 return None;
             }
-            ui.label(
-                if self.style_filter == StyleFilter::Mixes && self.style_query.is_empty() {
-                    "No mixes yet. Save the parts you want to use again."
-                } else {
-                    "No styles match this search and category."
-                },
-            );
-            if ui.button("Show all styles").clicked() {
-                self.set_style_search(String::new(), false);
+            let mixes = self.style_filter == StyleFilter::Mixes;
+            if mixes && self.style_query.is_empty() {
+                crate::kit::empty(ui, crate::icons::Icon::PALETTE, "No mixes yet", None);
+                return None;
+            }
+            let icon = crate::icons::Icon::MAGNIFYING_GLASS;
+            if crate::kit::empty(ui, icon, "Nothing by that name", Some("Show all")) {
+                self.set_style_search(String::new(), mixes);
             }
             return None;
         }
@@ -1225,7 +1316,8 @@ impl Services {
                                 return true;
                             }
                             has_footage
-                                && previews.image(
+                                && previews
+                                    .image(
                                     ui,
                                     area,
                                     ws,
@@ -1239,6 +1331,10 @@ impl Services {
                                         at: shot.at,
                                     },
                                 )
+                                .is_some_and(|picture| {
+                                    crate::kit::cover(ui, area, &picture);
+                                    true
+                                })
                         });
                         if !displayed {
                             paint_palette(ui, area, &card.colors);
@@ -1377,13 +1473,16 @@ impl Services {
                         egui::vec2(ui.available_width(), 96.0),
                         egui::Sense::hover(),
                     );
-                    self.library_previews.image(
+                    let picture = self.library_previews.image(
                         ui,
                         area,
                         ws,
                         PreviewKey::Style(&entry.name, None, None),
                         |_| PreviewSource::Catalog(entry),
                     );
+                    if let Some(picture) = picture {
+                        crate::kit::cover(ui, area, &picture);
+                    }
                 }
                 if !entry.genre.is_empty() {
                     ui.small(style_title(&entry.genre));
@@ -1578,7 +1677,7 @@ impl Services {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        let response = egui::Modal::new(egui::Id::unique("save_style_mix")).show(ctx, |ui| {
+        let response = crate::kit::modal(ctx, "save_style_mix").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 64.0).clamp(260.0, 484.0));
             ui.label(egui::RichText::new("Save style mix").text_style(crate::theme::title()));
             ui.label("Choose what to reuse on other edits. Everything else stays as it is.");
@@ -1679,7 +1778,7 @@ impl Services {
             self.style_dialog = None;
             return None;
         }
-        let response = egui::Modal::new(egui::Id::new("apply_style")).show(ctx, |ui| {
+        let response = crate::kit::modal(ctx, "apply_style").show(ctx, |ui| {
             ui.heading(format!("Apply {}", dialog.title));
             egui::ScrollArea::vertical()
                 .max_height(360.0)

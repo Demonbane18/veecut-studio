@@ -260,7 +260,7 @@ impl Studio {
         if first_pass {
             review.job.poll();
         }
-        let modal = egui::Modal::new(egui::Id::unique("caption_review")).show(ctx, |ui| {
+        let modal = crate::kit::modal(ctx, "caption_review").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 650.0));
             ui.label(egui::RichText::new("Review captions").text_style(theme::title()));
             let mut can_apply = false;

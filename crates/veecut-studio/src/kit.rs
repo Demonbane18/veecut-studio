@@ -69,7 +69,12 @@ impl Tool<'_> {
 impl Widget for Tool<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let lit = self.on == Some(true);
-        let button = Button::selectable(lit, self.icon.filled(lit))
+        let icon = if lit {
+            self.icon.filled(true)
+        } else {
+            self.icon
+        };
+        let button = Button::selectable(lit, icon)
             .min_size(Vec2::splat(self.side))
             .with_class(theme::TOOL);
         let response = ui.add(button);
@@ -79,6 +84,13 @@ impl Widget for Tool<'_> {
         });
         tip(response, self.name, &self.keys)
     }
+}
+
+/// A short line between two groups of tools.
+pub(crate) fn divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(9.0, 18.0), Sense::hover());
+    let line = Stroke::new(1.0, theme::LINE_STRONG);
+    ui.painter().vline(rect.center().x, rect.y_range(), line);
 }
 
 /// The tooltip of something without words: its name, then its shortcut.
@@ -98,15 +110,24 @@ pub(crate) fn tip(response: Response, name: &str, keys: &str) -> Response {
 
 /// Export, Send, and the start screen's main button. Everything else that leads is [`filled`].
 pub(crate) fn primary<'a>(atoms: impl IntoAtoms<'a>) -> Primary<'a> {
-    Primary(Button::new(atoms).with_class(theme::PRIMARY))
+    Primary(Button::new(atoms).with_class(theme::PRIMARY), None)
+}
+
+/// The same as a square with only an icon: Send.
+pub(crate) fn primary_icon(icon: Icon, name: &'static str) -> Primary<'static> {
+    let button = Button::new(icon.size(icons::TOOLBAR))
+        .with_class(theme::PRIMARY)
+        .with_class(theme::TOOL)
+        .min_size(Vec2::splat(ROW));
+    Primary(button, Some(name))
 }
 
 #[must_use = "add it with `ui.add`"]
-pub(crate) struct Primary<'a>(Button<'a>);
+pub(crate) struct Primary<'a>(Button<'a>, Option<&'static str>);
 
 impl Primary<'_> {
     pub fn min_size(self, size: Vec2) -> Self {
-        Self(self.0.min_size(size))
+        Self(self.0.min_size(size), self.1)
     }
 }
 
@@ -114,6 +135,9 @@ impl Widget for Primary<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let behind = ui.painter().add(Shape::Noop);
         let response = ui.add(self.0);
+        if let Some(name) = self.1 {
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), name));
+        }
         let fill = theme::gradient(ui.ctx(), response.rect, theme::RADIUS);
         let shade = if response.is_pointer_button_down_on() {
             Color32::from_black_alpha(50)
@@ -147,7 +171,7 @@ pub(crate) fn chip<'a>(atoms: impl IntoAtoms<'a>) -> Button<'a> {
 }
 
 /// Rings what has the keyboard, for parts that paint themselves.
-fn ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
+pub(crate) fn ring(ui: &Ui, response: &Response, rect: Rect, radius: u8) {
     if response.has_focus() {
         ui.painter()
             .rect_stroke(rect, radius, theme::RING, StrokeKind::Inside);
@@ -338,6 +362,21 @@ pub(crate) fn line(
     let elided = galley.elided;
     ui.painter().galley(place.min, galley, color);
     elided
+}
+
+/// A line and a quieter one under it, each cut to the room there is and whole in a tooltip.
+pub(crate) fn two_lines(ui: &mut Ui, title: &str, detail: &str, color: Color32) {
+    let height = if detail.is_empty() { 16.0 } else { 32.0 };
+    let layout = Layout::top_down(Align::Min);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), height), layout, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        let title = RichText::new(title).text_style(TextStyle::Button);
+        ui.add(egui::Label::new(title).truncate());
+        if !detail.is_empty() {
+            let detail = RichText::new(detail).small().color(color);
+            ui.add(egui::Label::new(detail).truncate());
+        }
+    });
 }
 
 /// What the number beside a slider says: the value times `scale`, with `decimals` and `suffix`.
@@ -640,9 +679,10 @@ pub(crate) fn section<R>(
         .map(|shown| shown.inner)
 }
 
-/// A field that filters what is below it, with a way to empty it.
-pub(crate) fn search(ui: &mut Ui, query: &mut String, hint: &str) -> Response {
+/// A field that filters what is below it, with a way to empty it. Shortcuts find it by `id`.
+pub(crate) fn search(ui: &mut Ui, id: Id, query: &mut String, hint: &str) -> Response {
     let field = egui::TextEdit::singleline(query)
+        .id(id)
         .prefix(Icon::MAGNIFYING_GLASS)
         .hint_text(hint)
         .margin(egui::Margin {
@@ -712,6 +752,7 @@ const LABEL: f32 = 20.0;
 pub(crate) struct Card<'a> {
     name: &'a str,
     note: &'a str,
+    detail: &'a str,
     selected: bool,
     busy: bool,
     plus: bool,
@@ -725,11 +766,19 @@ pub(crate) struct Picked {
     pub add: bool,
 }
 
+impl Picked {
+    /// For a card with nothing to try: pressed in any way, once for a double-click.
+    pub fn once(&self) -> bool {
+        (self.card.clicked() || self.add) && !self.card.double_clicked()
+    }
+}
+
 impl<'a> Card<'a> {
     pub fn new(name: &'a str) -> Self {
         Self {
             name,
             note: "",
+            detail: "",
             selected: false,
             busy: false,
             plus: true,
@@ -739,6 +788,12 @@ impl<'a> Card<'a> {
     /// A few letters on the picture: a length, a size to download.
     pub fn note(mut self, note: &'a str) -> Self {
         self.note = note;
+        self
+    }
+
+    /// More about it, under its name in the tooltip.
+    pub fn detail(mut self, detail: &'a str) -> Self {
+        self.detail = detail;
         self
     }
 
@@ -822,13 +877,28 @@ impl<'a> Card<'a> {
             }
             add |= button.clicked();
         }
-        let card = if cut {
-            card.on_hover_text(self.name)
+        let card = if cut || !self.detail.is_empty() {
+            card.on_hover_ui(|ui| {
+                ui.label(self.name);
+                if !self.detail.is_empty() {
+                    ui.weak(self.detail);
+                }
+            })
         } else {
             card
         };
         Picked { card, add }
     }
+}
+
+/// Paints a picture over `rect`, cut to its shape, with the corners of a card.
+pub(crate) fn cover(ui: &Ui, rect: Rect, picture: &egui::TextureHandle) {
+    let size = picture.size_vec2();
+    let scale = (rect.width() / size.x).max(rect.height() / size.y);
+    let seen = rect.size() / (size * scale);
+    let part = Rect::from_center_size(pos2(0.5, 0.5), seen);
+    let shape = egui::epaint::RectShape::filled(rect, CARD_RADIUS, theme::IMAGE_TINT);
+    ui.painter().add(shape.with_texture(picture.id(), part));
 }
 
 /// A few letters on a picture, from its lower left corner `at`.
@@ -896,17 +966,14 @@ pub(crate) fn menu_row(ui: &mut Ui, icon: Icon, words: &str, note: &str) -> Resp
     row
 }
 
-/// A small panel under `button`, which opens and closes it, as does a click elsewhere or Escape.
-/// `open` is the caller's, so that other things can open it too.
+/// A small panel under `button` while `open`. The caller flips that when the button is clicked;
+/// a click elsewhere or Escape closes it, and using what is in it does not.
 pub(crate) fn popover<R>(
     button: &Response,
     open: &mut bool,
     width: f32,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    if button.clicked() {
-        *open = !*open;
-    }
     // A choice in a menu inside it is not a click elsewhere.
     let close = if Popup::is_any_open(&button.ctx) {
         PopupCloseBehavior::IgnoreClicks
@@ -926,6 +993,25 @@ pub(crate) fn popover<R>(
         .map(|shown| shown.inner)
 }
 
+/// The long part of a popover: as tall as what it holds, up to `most` or the window, then it
+/// scrolls.
+pub(crate) fn scroll<R>(ui: &mut Ui, id: &str, most: f32, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let most = most.min(ui.ctx().content_rect().height() - 130.0);
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(most)
+        // Or it would keep the height it had when it was opened.
+        .min_scrolled_height(most)
+        .show(ui, body)
+        .inner
+}
+
+/// A window over the editor with a layout of its own. [`dialog`] is one with a title.
+pub(crate) fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(18);
+    egui::Modal::new(Id::unique(id)).frame(frame)
+}
+
 pub(crate) struct Dialog<R> {
     pub inner: R,
     /// Escape, its cross, or a click beside it.
@@ -940,30 +1026,27 @@ pub(crate) fn dialog<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Dialog<R> {
     let window = ctx.content_rect().shrink(20.0);
-    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(18);
-    let modal = egui::Modal::new(Id::unique(("dialog", title)))
-        .frame(frame)
-        .show(ctx, |ui| {
-            ui.set_width(width.min(window.width() - 36.0));
-            ui.set_max_height(window.height() - 36.0);
-            let close = ui
-                .allocate_ui_with_layout(
-                    vec2(ui.available_width(), 26.0),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
-                        let close = ui.add(icon_button(Icon::X, "Close")).clicked();
-                        let rest = ui.available_size_before_wrap();
-                        let (rect, name) = ui.allocate_exact_size(rest, Sense::hover());
-                        name.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
-                        let words = RichText::new(title).text_style(theme::title());
-                        line(ui, rect, words, theme::TEXT, Align::Min);
-                        close
-                    },
-                )
-                .inner;
-            ui.add_space(6.0);
-            (body(ui), close)
-        });
+    let modal = modal(ctx, title).show(ctx, |ui| {
+        ui.set_width(width.min(window.width() - 36.0));
+        ui.set_max_height(window.height() - 36.0);
+        let close = ui
+            .allocate_ui_with_layout(
+                vec2(ui.available_width(), 26.0),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    let close = ui.add(icon_button(Icon::X, "Close")).clicked();
+                    let rest = ui.available_size_before_wrap();
+                    let (rect, name) = ui.allocate_exact_size(rest, Sense::hover());
+                    name.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
+                    let words = RichText::new(title).text_style(theme::title());
+                    line(ui, rect, words, theme::TEXT, Align::Min);
+                    close
+                },
+            )
+            .inner;
+        ui.add_space(6.0);
+        (body(ui), close)
+    });
     let close = modal.should_close() || modal.inner.1;
     Dialog {
         inner: modal.inner.0,
@@ -984,44 +1067,67 @@ pub(crate) fn buttons<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Tone {
+    Plain,
     Good,
     Warn,
     Bad,
 }
 
-/// One sentence with what can be done about it, over everything else. True when it was closed.
-pub(crate) fn toast(ui: &mut Ui, tone: Tone, words: &str, buttons: impl FnOnce(&mut Ui)) -> bool {
+/// One sentence with what can be done about it, over everything else. The words wrap at `width`.
+/// True when it was closed.
+pub(crate) fn toast(
+    ui: &mut Ui,
+    tone: Tone,
+    words: &str,
+    width: f32,
+    buttons: impl FnOnce(&mut Ui),
+) -> bool {
+    let mut close = false;
+    lasting(ui, tone, words, width, |ui| {
+        buttons(ui);
+        let cross = icon_button(Icon::X.size(14.0), "Close");
+        close = ui.add(cross).clicked();
+    });
+    close
+}
+
+/// A toast without a cross, for what stays until it is dealt with.
+pub(crate) fn lasting(
+    ui: &mut Ui,
+    tone: Tone,
+    words: &str,
+    width: f32,
+    buttons: impl FnOnce(&mut Ui),
+) {
     let (icon, color) = match tone {
+        Tone::Plain => (Icon::INFO, theme::TEXT_MUTED),
         Tone::Good => (Icon::CHECK_CIRCLE, theme::OK),
         Tone::Warn => (Icon::WARNING, theme::WARN),
         Tone::Bad => (Icon::WARNING_CIRCLE, theme::BAD),
     };
-    egui::Frame::popup(ui.style())
-        .inner_margin(egui::Margin {
-            left: 12,
-            right: 6,
-            top: 6,
-            bottom: 6,
-        })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                let icon = icon.size(icons::TOOLBAR).filled(true);
-                icon.paint(ui.painter(), rect.center(), color);
-                let wrap = Some(TextWrapMode::Wrap);
-                let galley = WidgetText::from(words).into_galley(ui, wrap, 300.0, TextStyle::Body);
-                let size = galley.size().max(vec2(0.0, 26.0));
-                let (rect, sentence) = ui.allocate_exact_size(size, Sense::hover());
-                sentence.widget_info(|| WidgetInfo::labeled(Role::Label, true, words));
-                let at = Align2::LEFT_CENTER.align_size_within_rect(galley.size(), rect);
-                ui.painter().galley(at.min, galley, theme::TEXT);
-                buttons(ui);
-                ui.add(icon_button(Icon::X.size(14.0), "Close")).clicked()
-            })
-            .inner
-        })
-        .inner
+    let margin = egui::Margin {
+        left: 12,
+        right: 6,
+        top: 6,
+        bottom: 6,
+    };
+    let frame = egui::Frame::popup(ui.style()).inner_margin(margin);
+    frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+            let icon = icon.size(icons::TOOLBAR).filled(true);
+            icon.paint(ui.painter(), rect.center(), color);
+            let wrap = Some(TextWrapMode::Wrap);
+            let galley = WidgetText::from(words).into_galley(ui, wrap, width, TextStyle::Body);
+            let size = galley.size().max(vec2(0.0, 26.0));
+            let (rect, sentence) = ui.allocate_exact_size(size, Sense::hover());
+            sentence.widget_info(|| WidgetInfo::labeled(Role::Label, true, words));
+            let at = Align2::LEFT_CENTER.align_size_within_rect(galley.size(), rect);
+            ui.painter().galley(at.min, galley, theme::TEXT);
+            buttons(ui);
+        });
+    });
 }
 
 /// How far something is, from 0 to 1, or that it is running when nobody can say.
@@ -1173,6 +1279,9 @@ mod tests {
         let (mut open, mut font) = (false, 0);
         let mut draw = |ui: &mut Ui| {
             let button = ui.button("Settings");
+            if button.clicked() {
+                open = !open;
+            }
             popover(&button, &mut open, 200.0, |ui| {
                 choice_row(ui, "Font", &mut font, &[(0, "Inter"), (1, "Anton")]);
             });

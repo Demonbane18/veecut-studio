@@ -2,6 +2,7 @@
 use eframe::egui::{Key, Modifiers};
 
 use super::*;
+use crate::kit;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -57,11 +58,7 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         Command::Play,
         &[(PLAIN, Key::Space), (PLAIN, Key::K)],
     ),
-    (
-        "Expand or restore preview",
-        Command::ExpandPreview,
-        &[(PLAIN, Key::F)],
-    ),
+    ("Full screen", Command::ExpandPreview, &[(PLAIN, Key::F)]),
     (
         "Show or hide the safe area",
         Command::SafeArea,
@@ -113,10 +110,10 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
     (
         "Delete selection",
         Command::Delete,
-        &[(PLAIN, Key::Delete), (PLAIN, Key::Backspace)],
+        &[(PLAIN, Key::Backspace), (PLAIN, Key::Delete)],
     ),
     ("Duplicate selection", Command::Duplicate, &[(CMD, Key::D)]),
-    ("Toggle snapping", Command::Snap, &[(PLAIN, Key::N)]),
+    ("Magnet", Command::Snap, &[(PLAIN, Key::N)]),
     ("Copy selection", Command::Copy, &[(CMD, Key::C)]),
     ("Paste at the playhead", Command::Paste, &[(CMD, Key::V)]),
     ("Select all items", Command::SelectAll, &[(CMD, Key::A)]),
@@ -124,13 +121,9 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
     ("Redo", Command::Redo, &[(SHIFT_CMD, Key::Z), (CMD, Key::Y)]),
     ("Save now", Command::Save, &[(CMD, Key::S)]),
     ("Export", Command::Export, &[(CMD, Key::E)]),
+    ("Ask for a change", Command::FocusAgent, &[(CMD, Key::K)]),
     (
-        "Focus the agent prompt",
-        Command::FocusAgent,
-        &[(CMD, Key::K)],
-    ),
-    (
-        "Find styles in Styles, otherwise files or prompts",
+        "Find styles in Looks, otherwise files",
         Command::FindFiles,
         &[(CMD, Key::F)],
     ),
@@ -154,39 +147,40 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
     ),
     ("Next cut", Command::NextCut, &[(PLAIN, Key::ArrowDown)]),
     (
-        "Add a note at the playhead",
+        "Ask about this moment",
         Command::AddNote,
         &[(PLAIN, Key::M)],
     ),
     (
-        "Send note from the prompt",
+        "Send what you typed",
         Command::SendNote,
         &[(CMD, Key::Enter)],
     ),
+    // The browser's tabs, in the order they stand. 5, 6 and 8 wait for theirs.
     (
         "Open Media",
         Command::LeftTab(Tab::Media),
         &[(CMD, Key::Num1)],
     ),
     (
+        "Open Audio",
+        Command::LeftTab(Tab::Audio),
+        &[(CMD, Key::Num2)],
+    ),
+    (
         "Open Text",
         Command::LeftTab(Tab::Text),
-        &[(CMD, Key::Num2)],
+        &[(CMD, Key::Num3)],
     ),
     (
         "Open Captions",
         Command::LeftTab(Tab::Captions),
-        &[(CMD, Key::Num3)],
-    ),
-    (
-        "Open Styles",
-        Command::LeftTab(Tab::Styles),
         &[(CMD, Key::Num4)],
     ),
     (
-        "Open Audio",
-        Command::LeftTab(Tab::Audio),
-        &[(CMD, Key::Num5)],
+        "Open Looks",
+        Command::LeftTab(Tab::Looks),
+        &[(CMD, Key::Num7)],
     ),
     (
         "Keyboard shortcuts",
@@ -194,7 +188,7 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         &[(PLAIN, Key::Questionmark), (CMD, Key::Slash)],
     ),
     (
-        "Cancel a drag, close a dialog or leave the prompt; otherwise clear selection",
+        "Cancel, close or leave; otherwise clear the selection",
         Command::Escape,
         &[(PLAIN, Key::Escape)],
     ),
@@ -228,12 +222,10 @@ fn shortcut_keys(ctx: &egui::Context, keys: &[Binding]) -> String {
     text
 }
 
-pub(super) fn shortcut_tip(ctx: &egui::Context, command: Command) -> String {
-    let &(label, _, keys) = SHORTCUTS
-        .iter()
-        .find(|entry| entry.1 == command)
-        .expect("every command has a shortcut");
-    format!("{label} ({})", shortcut_keys(ctx, keys))
+/// The first shortcut of `command`, for a tooltip.
+pub(super) fn keys(ctx: &egui::Context, command: Command) -> String {
+    let entry = SHORTCUTS.iter().find(|entry| entry.1 == command);
+    entry.map_or_else(String::new, |entry| shortcut_key(ctx, entry.2[0]))
 }
 
 impl Studio {
@@ -248,9 +240,12 @@ impl Studio {
         }
         loop {
             let focused = ctx.memory(|memory| memory.focused());
-            let composer = focused.is_some_and(prompt_widget);
+            let composer = focused == Some(note_field());
             let typing =
                 focused.is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
+            // An open menu takes Escape itself.
+            let checking = self.menus.review && self.export.resume;
+            let menu = egui::Popup::is_any_open(ctx) || self.menus.open() && !checking;
             let in_dialog = self.shortcuts_open
                 || self.export.open
                 || self.closing.is_some()
@@ -287,6 +282,9 @@ impl Studio {
                             }
                             _ => return None,
                         };
+                        if menu && command == Command::Escape {
+                            return None;
+                        }
                         if in_dialog
                             && command != Command::Escape
                             && !(self.export.open
@@ -335,195 +333,197 @@ impl Studio {
                 }
                 Some(command)
             });
-            let Some(command) = command else { break };
-            let fps = self
-                .document
-                .as_ref()
-                .map_or(30.0, |doc| doc.project.canvas.fps);
-            // A hidden timeline must not let a stray edit key cut or delete its selection.
-            if self.expanded_preview
-                && matches!(
-                    command,
-                    Command::Split
-                        | Command::DeleteBefore
-                        | Command::DeleteAfter
-                        | Command::Delete
-                        | Command::Duplicate
-                        | Command::Copy
-                        | Command::Paste
-                        | Command::SelectAll
-                        | Command::SelectClip
-                        | Command::Undo
-                        | Command::Redo
-                        | Command::Snap
-                        | Command::ZoomIn
-                        | Command::ZoomOut
-                        | Command::Fit
-                )
-            {
-                continue;
-            }
             match command {
-                Command::Play => self.toggle_play(ctx),
-                Command::ExpandPreview => self.expanded_preview = !self.expanded_preview,
-                Command::SafeArea => self.safe_guide = !self.safe_guide,
-                Command::BackSecond => self.seek(self.playhead - 1.0),
-                Command::ForwardSecond => self.seek(self.playhead + 1.0),
-                Command::BackFrame => self.seek(self.playhead - 1.0 / fps),
-                Command::ForwardFrame => self.seek(self.playhead + 1.0 / fps),
-                Command::BackFive => self.seek(self.playhead - 5.0),
-                Command::ForwardFive => self.seek(self.playhead + 5.0),
-                Command::Start => self.seek(0.0),
-                Command::End => {
-                    if let Some(doc) = &self.document {
-                        self.seek(doc.project.duration());
-                    }
+                None => break,
+                Some(Command::Escape) => self.escape(ctx, focused, typing),
+                Some(command) => self.run_command(command, ctx),
+            }
+        }
+    }
+
+    /// Does what a key, a tool or a menu asks for.
+    pub(super) fn run_command(&mut self, command: Command, ctx: &egui::Context) {
+        let fps = self
+            .document
+            .as_ref()
+            .map_or(30.0, |doc| doc.project.canvas.fps);
+        // A hidden timeline must not let a stray edit key cut or delete its selection.
+        if self.expanded_preview
+            && matches!(
+                command,
+                Command::Split
+                    | Command::DeleteBefore
+                    | Command::DeleteAfter
+                    | Command::Delete
+                    | Command::Duplicate
+                    | Command::Copy
+                    | Command::Paste
+                    | Command::SelectAll
+                    | Command::SelectClip
+                    | Command::Undo
+                    | Command::Redo
+                    | Command::Snap
+                    | Command::ZoomIn
+                    | Command::ZoomOut
+                    | Command::Fit
+            )
+        {
+            return;
+        }
+        match command {
+            Command::Play => self.toggle_play(ctx),
+            Command::ExpandPreview => self.expanded_preview = !self.expanded_preview,
+            Command::SafeArea => self.safe_guide = !self.safe_guide,
+            Command::BackSecond => self.seek(self.playhead - 1.0),
+            Command::ForwardSecond => self.seek(self.playhead + 1.0),
+            Command::BackFrame => self.seek(self.playhead - 1.0 / fps),
+            Command::ForwardFrame => self.seek(self.playhead + 1.0 / fps),
+            Command::BackFive => self.seek(self.playhead - 5.0),
+            Command::ForwardFive => self.seek(self.playhead + 5.0),
+            Command::Start => self.seek(0.0),
+            Command::End => {
+                if let Some(doc) = &self.document {
+                    self.seek(doc.project.duration());
                 }
-                Command::PreviousCut | Command::NextCut => {
-                    if let Some(doc) = &self.document
-                        && let Some(at) =
-                            adjacent_cut(&doc.project, self.playhead, command == Command::NextCut)
-                    {
-                        self.seek(at);
-                    }
+            }
+            Command::PreviousCut | Command::NextCut => {
+                if let Some(doc) = &self.document
+                    && let Some(at) =
+                        adjacent_cut(&doc.project, self.playhead, command == Command::NextCut)
+                {
+                    self.seek(at);
                 }
-                Command::LeftTab(tab) => {
-                    self.expanded_preview = false;
-                    self.tab = tab;
-                }
-                Command::AddNote => self.begin_note(None, ctx),
-                Command::SendNote => self.run_agent(ctx),
-                Command::Split => self.cut(Cut::Split),
-                Command::DeleteBefore => self.cut(Cut::Before),
-                Command::DeleteAfter => self.cut(Cut::After),
-                Command::Delete | Command::Duplicate => {
-                    if let Some(doc) = &self.document {
-                        let changes = if command == Command::Delete {
-                            crate::timeline::delete_ops(&doc.project, &self.selection)
-                        } else {
-                            crate::timeline::duplicate_ops(&doc.project, &self.selection)
-                        };
-                        self.apply(changes);
-                    }
-                }
-                Command::Snap => self.timeline.snapping = !self.timeline.snapping,
-                Command::Undo | Command::Redo => {
-                    self.apply(inspector::take_draft(ctx));
-                    self.undo(command == Command::Redo);
-                }
-                Command::Copy => self.copy(),
-                Command::Paste => self.paste(),
-                Command::SelectAll => {
-                    if let Some(doc) = &self.document {
-                        self.selection = doc
-                            .project
-                            .tracks
-                            .iter()
-                            .flat_map(|track| track.items.iter().map(|item| item.id.clone()))
-                            .collect();
-                        self.right_tab = RightTab::Inspector;
-                    }
-                }
-                Command::SelectClip => {
-                    let id = self.document.as_ref().and_then(|doc| {
-                        doc.project
-                            .main_at(self.playhead)
-                            .map(|(_, item)| item.id.clone())
-                    });
-                    if let Some(id) = id {
-                        self.selection.clear();
-                        self.selection.insert(id);
-                        self.right_tab = RightTab::Inspector;
-                    } else if self.document.is_some() {
-                        self.post_status(StatusKind::Warning, "No clip under the playhead.");
-                    }
-                }
-                Command::Save => {
-                    self.apply(inspector::take_draft(ctx));
-                    match self.save() {
-                        Ok(()) => self.post_status(StatusKind::Success, "Saved"),
-                        Err(error) => {
-                            self.autosave_failed = true;
-                            self.notice(format!("Could not save the project: {error:#}"));
-                        }
-                    }
-                }
-                Command::Export => self.open_export(),
-                Command::ZoomIn => self.timeline.zoom_in(),
-                Command::ZoomOut => self.timeline.zoom_out(),
-                Command::Fit => self.timeline.fit_zoom(),
-                Command::Shortcuts => self.shortcuts_open = true,
-                Command::FindSpeech => self.find_speech(ctx),
-                Command::FindFiles => {
-                    self.expanded_preview = false;
-                    let field = if self.tab == Tab::Styles {
-                        crate::services::STYLE_SEARCH
+            }
+            Command::LeftTab(tab) => {
+                self.expanded_preview = false;
+                self.browse.tab = tab;
+            }
+            Command::AddNote => self.begin_note(None, ctx),
+            Command::SendNote => self.run_agent(ctx),
+            Command::Split => self.cut(Cut::Split),
+            Command::DeleteBefore => self.cut(Cut::Before),
+            Command::DeleteAfter => self.cut(Cut::After),
+            Command::Delete | Command::Duplicate => {
+                if let Some(doc) = &self.document {
+                    let changes = if command == Command::Delete {
+                        crate::timeline::delete_ops(&doc.project, &self.selection)
                     } else {
-                        self.tab = Tab::Media;
-                        self.media_tab = MediaTab::Files;
-                        library::FILE_SEARCH
+                        crate::timeline::duplicate_ops(&doc.project, &self.selection)
                     };
-                    ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(field)));
+                    self.apply(changes);
                 }
-                Command::FocusAgent => self.open_agent(ctx),
-                // A drag in progress is the first thing to leave.
-                Command::Escape if self.timeline.cancel_drag() || self.cancel_move() => {}
-                Command::Escape => {
-                    // egui may clear focus in begin_pass before we see the Escape event.
-                    let left = |id| {
-                        focused == Some(id)
-                            || (focused.is_none() && ctx.memory(|m| m.had_focus_last_frame(id)))
-                    };
-                    if self.services.style_dialog_open() {
-                        self.services.close_style_dialog();
-                    } else if self.shortcuts_open {
-                        self.shortcuts_open = false;
-                    } else if self.export.open {
-                        if !self.export.close_section() {
-                            self.export.open = false;
-                        }
-                    } else if self.closing.is_some() {
-                        self.closing = None;
-                    } else if self.versions.take().is_some() {
-                        // Closed; the project is as it was.
-                    } else if std::mem::take(&mut self.picture.point) {
-                        // Also in the middle of a circle, without discarding the previous note.
-                        self.note_draft.drag = None;
-                    } else if self.speech.confirming {
-                        self.speech.confirming = false;
-                    } else if left(egui::Id::unique(speech::SEARCH)) {
-                        self.speech.clear_query();
-                        ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(speech::SEARCH)));
-                    } else if left(egui::Id::unique(crate::services::STYLE_SEARCH)) {
-                        self.services.clear_style_search();
-                        ctx.memory_mut(|m| {
-                            m.surrender_focus(egui::Id::unique(crate::services::STYLE_SEARCH))
-                        });
-                    } else if left(egui::Id::unique(library::FILE_SEARCH)) {
-                        self.file_filter = library::FileFilter::default();
-                        ctx.memory_mut(|memory| {
-                            memory.surrender_focus(egui::Id::unique(library::FILE_SEARCH))
-                        });
-                    } else if self.expanded_preview && !typing {
-                        self.expanded_preview = false;
-                    } else if matches!(self.right_tab, RightTab::Review(_)) && !typing {
-                        self.leave_review();
-                    } else if composer || self.focus_before_prompt.is_some() {
-                        ctx.memory_mut(|memory| {
-                            if let Some(id) = focused {
-                                memory.surrender_focus(id);
-                            }
-                            if let Some(Some(id)) = self.focus_before_prompt.take() {
-                                memory.request_focus(id);
-                            }
-                        });
-                    } else if self.note_draft.at.is_some() {
-                        self.note_draft = Draft::default();
-                    } else if !typing {
-                        self.selection.clear();
+            }
+            Command::Snap => self.timeline.snapping = !self.timeline.snapping,
+            Command::Undo | Command::Redo => {
+                self.apply(inspector::take_draft(ctx));
+                self.undo(command == Command::Redo);
+            }
+            Command::Copy => self.copy(),
+            Command::Paste => self.paste(),
+            Command::SelectAll => {
+                if let Some(doc) = &self.document {
+                    self.selection = doc
+                        .project
+                        .tracks
+                        .iter()
+                        .flat_map(|track| track.items.iter().map(|item| item.id.clone()))
+                        .collect();
+                }
+            }
+            Command::SelectClip => {
+                let id = self.document.as_ref().and_then(|doc| {
+                    doc.project
+                        .main_at(self.playhead)
+                        .map(|(_, item)| item.id.clone())
+                });
+                if let Some(id) = id {
+                    self.selection.clear();
+                    self.selection.insert(id);
+                } else if self.document.is_some() {
+                    self.post_status(StatusKind::Warning, "No clip under the playhead.");
+                }
+            }
+            Command::Save => {
+                self.apply(inspector::take_draft(ctx));
+                match self.save() {
+                    Ok(()) => self.post_status(StatusKind::Success, "Saved"),
+                    Err(error) => {
+                        self.autosave_failed = true;
+                        self.notice(format!("Could not save the project: {error:#}"));
                     }
                 }
             }
+            Command::Export => self.open_export(),
+            Command::ZoomIn => self.timeline.zoom_in(),
+            Command::ZoomOut => self.timeline.zoom_out(),
+            Command::Fit => self.timeline.fit_zoom(),
+            Command::Shortcuts => self.shortcuts_open = true,
+            Command::FindSpeech => self.find_speech(ctx),
+            Command::FindFiles => {
+                self.expanded_preview = false;
+                let field = if self.browse.tab == Tab::Looks {
+                    if self.browse.looks.part == looks::Part::Look {
+                        self.browse.looks.part = looks::Part::Styles;
+                    }
+                    crate::services::STYLE_SEARCH
+                } else {
+                    self.browse.tab = Tab::Media;
+                    self.browse.media.part = media::Part::Files;
+                    media::SEARCH
+                };
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(field)));
+            }
+            Command::FocusAgent => self.open_ask(ctx),
+            Command::Escape => {}
+        }
+    }
+
+    /// Leaves one thing at a time, the most recent first.
+    fn escape(&mut self, ctx: &egui::Context, focused: Option<egui::Id>, typing: bool) {
+        // A drag in progress is the first thing to leave.
+        if self.timeline.cancel_drag() || self.cancel_move() || self.menus.rename.take().is_some() {
+            return;
+        }
+        // egui may clear focus in begin_pass before we see the Escape event.
+        let left = |id| {
+            focused == Some(id) || (focused.is_none() && ctx.memory(|m| m.had_focus_last_frame(id)))
+        };
+        if self.services.style_dialog_open() {
+            self.services.close_style_dialog();
+        } else if self.shortcuts_open {
+            self.shortcuts_open = false;
+        } else if self.export.open {
+            if !self.export.close_section() {
+                self.export.open = false;
+            }
+        } else if self.menus.review && self.export.resume {
+            self.open_export();
+        } else if self.closing.is_some() {
+            self.closing = None;
+        } else if self.versions.take().is_some() {
+            // Closed; the project is as it was.
+        } else if std::mem::take(&mut self.picture.point) {
+            // Also in the middle of a circle, without discarding the previous note.
+            self.note_draft.drag = None;
+        } else if self.browse.captions.speech.confirming {
+            self.browse.captions.speech.confirming = false;
+        } else if left(egui::Id::unique(speech::SEARCH)) {
+            self.browse.captions.speech.clear_query();
+            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(speech::SEARCH)));
+        } else if left(egui::Id::unique(crate::services::STYLE_SEARCH)) {
+            self.services.clear_style_search();
+            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(crate::services::STYLE_SEARCH)));
+        } else if left(egui::Id::unique(media::SEARCH)) {
+            self.browse.media.filter = media::FileFilter::default();
+            ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::unique(media::SEARCH)));
+        } else if self.expanded_preview && !typing {
+            self.expanded_preview = false;
+        } else if self.ask.leave(ctx) {
+            // What was typed stays in the box.
+        } else if self.note_draft.at.is_some() {
+            self.note_draft = Draft::default();
+        } else if !typing {
+            self.selection.clear();
         }
     }
 
@@ -531,28 +531,21 @@ impl Studio {
         if !self.shortcuts_open {
             return;
         }
-        let last_error = self.notices.first_error();
-        egui::Window::new(egui::RichText::new("Keyboard shortcuts").text_style(theme::title()))
-            .open(&mut self.shortcuts_open)
-            .collapsible(false)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(ctx, |ui| {
-                egui::Panel::bottom("about_studio")
-                    .frame(egui::Frame::NONE)
-                    .show(ui, |ui| crate::diagnostics::footer(ui, last_error));
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("shortcut_list")
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for &(label, _, keys) in SHORTCUTS {
-                                ui.label(label);
-                                ui.monospace(shortcut_keys(ctx, keys));
-                                ui.end_row();
-                            }
+        let sheet = kit::dialog(ctx, "Shortcuts", 440.0, |ui| {
+            kit::scroll(ui, "shortcuts", 560.0, |ui| {
+                for &(label, _, keys) in SHORTCUTS {
+                    let size = egui::vec2(ui.available_width() - 12.0, 24.0);
+                    let layout = egui::Layout::left_to_right(egui::Align::Center);
+                    ui.allocate_ui_with_layout(size, layout, |ui| {
+                        ui.label(label);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.weak(shortcut_keys(ctx, keys));
                         });
-                });
+                    });
+                }
             });
+        });
+        self.shortcuts_open = !sheet.close;
     }
 }
 

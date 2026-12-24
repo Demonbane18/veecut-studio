@@ -52,8 +52,8 @@ pub(super) struct Export {
     section: Option<section::Section>,
     /// The range actually handed to the running or last export, not the open picker.
     pub(super) test_range: Option<(f64, f64)>,
-    /// A trip to review keeps this project's form, unlike closing the dialog.
-    pub(super) resume_tab: Option<RightTab>,
+    /// Export opens on the form as it was left: someone went to look at something first.
+    pub(super) resume: bool,
     /// The project the dialog and its last result belong to.
     project: PathBuf,
     /// None follows the project's exact size, including custom sizes and style changes.
@@ -85,7 +85,7 @@ impl Default for Export {
             history: None,
             section: None,
             test_range: None,
-            resume_tab: None,
+            resume: false,
             project: PathBuf::new(),
             preset: None,
             at: 0.0,
@@ -224,23 +224,19 @@ impl Export {
 }
 
 impl Studio {
-    pub(super) fn review_export(&mut self, kind: Review) {
-        self.export.resume_tab = Some(self.right_tab);
+    /// Leaves the form as it is to look at what is left to check.
+    pub(super) fn review_export(&mut self) {
+        self.export.resume = true;
         self.export.open = false;
         self.expanded_preview = false;
-        self.right_tab = RightTab::Review(kind);
+        self.menus.review = true;
     }
 
     pub(super) fn open_export(&mut self) {
         let Some(doc) = &self.document else { return };
-        if let Some(previous) = self.export.resume_tab.take()
-            && self.export.belongs_to(doc)
-        {
-            self.export.open = true;
-            if matches!(self.right_tab, RightTab::Review(_)) {
-                self.right_tab = previous;
-            }
-        } else if self.export.running {
+        self.menus.review = false;
+        let kept = std::mem::take(&mut self.export.resume) && self.export.belongs_to(doc);
+        if kept || self.export.running {
             self.export.open = true;
         } else {
             let next = self.next_export_path(doc);
@@ -306,7 +302,7 @@ impl Studio {
         if !self.export.belongs_to(doc) {
             // A render started in another project can still be cancelled here. Its form,
             // result and rights checks don't belong to the current edit.
-            let modal = egui::Modal::new(egui::Id::unique("previous_export")).show(ctx, |ui| {
+            let modal = crate::kit::modal(ctx, "previous_export").show(ctx, |ui| {
                 ui.heading("Previous project");
                 self.export_progress_ui(ui);
                 ui.button("Close").clicked()
@@ -356,7 +352,7 @@ impl Studio {
         let mut browse = false;
         let mut test = false;
         let mut hand_off = false;
-        let modal = egui::Modal::new(egui::Id::new("export_dialog")).show(ctx, |ui| {
+        let modal = crate::kit::modal(ctx, "export_dialog").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 680.0));
             ui.label(egui::RichText::new("Export video").text_style(theme::title()));
             if let Some(title) = &trying {
@@ -684,21 +680,14 @@ impl Studio {
                 self.notes.unfinished_edits().count(),
             );
             ui.add_space(6.0);
-            for (line, target) in lines {
-                if let Some(kind) = target {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(theme::WARN, line);
-                        let label = match kind {
-                            Review::Draft => "Review notes",
-                            Review::Agent => "Check agent edits",
-                        };
-                        if ui.small_button(label).clicked() {
-                            self.review_export(kind);
-                        }
-                    });
-                } else {
-                    ui.label(line);
+            ui.horizontal(|ui| {
+                ui.label(&lines[0]);
+                if lines.len() > 1 && ui.button("Check first").clicked() {
+                    self.review_export();
                 }
+            });
+            for line in &lines[1..] {
+                ui.colored_label(theme::WARN, line);
             }
         }
         for (asset, source) in blockers {
@@ -832,7 +821,8 @@ impl Studio {
             ui.monospace(crate::timeline::fine_clock(self.export.at));
         });
         ui.horizontal(|ui| {
-            preview::safe_area_toggle(ui, &mut self.safe_guide);
+            let guide = crate::kit::tool(crate::icons::Icon::FRAME_CORNERS, "Safe area");
+            self.safe_guide ^= ui.add(guide.on(self.safe_guide)).clicked();
             if ui.small_button("At playhead").clicked() {
                 self.export.at = playback::paused_frame_time(&doc.project, self.playhead);
             }
@@ -960,7 +950,7 @@ impl Studio {
             Err(mpsc::TryRecvError::Empty) => None,
             // The worker died without an answer, so it never comes.
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(
-                "The export stopped unexpectedly. Your project is safe. Try again, and if it happens again, Shortcuts has the details for a bug report.".into(),
+                "The export stopped unexpectedly. Your project is safe. Try again, and if it happens again, Help has a way to report it.".into(),
             )),
         });
         if let Some(result) = result {
@@ -1074,28 +1064,17 @@ pub(super) fn reveal(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The action is independent of the warning's wording.
-fn export_checks(
-    duration: f64,
-    reviews: usize,
-    unfinished: usize,
-) -> Vec<(String, Option<Review>)> {
-    let mut lines = vec![(
-        format!("Length: {}", crate::timeline::fine_clock(duration)),
-        None,
-    )];
+/// The length, then what is still open.
+fn export_checks(duration: f64, reviews: usize, unfinished: usize) -> Vec<String> {
+    let mut lines = vec![format!("Length: {}", crate::timeline::fine_clock(duration))];
     if reviews > 0 {
         let notes = if reviews == 1 { "note is" } else { "notes are" };
-        lines.push((
-            format!("{reviews} review {notes} still open."),
-            Some(Review::Draft),
-        ));
+        lines.push(format!("{reviews} {notes} still open."));
     }
     if unfinished > 0 {
         let runs = if unfinished == 1 { "run" } else { "runs" };
-        lines.push((
-            format!("{unfinished} unfinished agent {runs} may have changed this edit."),
-            Some(Review::Agent),
+        lines.push(format!(
+            "{unfinished} unfinished agent {runs} may have changed this edit."
         ));
     }
     lines
@@ -1107,15 +1086,14 @@ mod tests {
 
     #[test]
     fn export_names_the_length_and_what_is_still_open() {
+        assert_eq!(export_checks(17.6, 0, 0), ["Length: 0:17.60"]);
         assert_eq!(
-            export_checks(17.6, 0, 0),
-            vec![("Length: 0:17.60".to_string(), None)]
+            export_checks(65.0, 1, 2)[1..],
+            [
+                "1 note is still open.",
+                "2 unfinished agent runs may have changed this edit."
+            ]
         );
-        let lines = export_checks(65.0, 1, 2);
-        assert_eq!(lines.len(), 3);
-        assert_eq!(lines[1].1, Some(Review::Draft));
-        assert_eq!(lines[2].1, Some(Review::Agent));
-        assert_eq!(export_checks(1.0, 0, 1)[1].1, Some(Review::Agent));
     }
 
     #[test]
@@ -1175,10 +1153,7 @@ mod tests {
                 },
                 |ui| {
                     studio.shortcuts(&ctx);
-                    studio.status_bar(ui);
-                    if matches!(studio.right_tab, RightTab::Review(_)) {
-                        studio.right_panel(ui, studio.right_tab);
-                    }
+                    studio.top_bar(ui);
                     studio.export_dialog(&ctx);
                 },
             );
@@ -1316,7 +1291,7 @@ mod tests {
         frame(&mut studio, vec![]);
         frame(&mut studio, vec![]);
         studio.services.prompt = "An unfinished request".into();
-        click(&mut studio, "Ask agent…", egui::Vec2::ZERO);
+        click(&mut studio, "Ask…", egui::Vec2::ZERO);
         assert_eq!(studio.services.prompt, "An unfinished request");
         assert!(studio.export.open && studio.note_draft.at.is_none());
         studio.services.prompt.clear();
@@ -1325,9 +1300,9 @@ mod tests {
         studio.export.at = 3.5;
         frame(&mut studio, vec![key(Key::O, true), key(Key::O, false)]);
         let count = studio.notes.rows.len();
-        click(&mut studio, "Ask agent…", egui::Vec2::ZERO);
+        click(&mut studio, "Ask…", egui::Vec2::ZERO);
         assert!(!studio.export.open && !studio.expanded_preview);
-        assert!(studio.right_tab == RightTab::Agent && studio.focus_note);
+        assert!(studio.ask.is_open());
         assert_eq!(studio.note_draft.at, Some(3.0));
         let range = studio.note_draft.section.unwrap();
         assert_eq!(range.until, 106.0 / 30.0);
@@ -1350,15 +1325,17 @@ mod tests {
         assert!(studio.ask_section().is_err(), "keep the existing pin");
         studio.export.close_section();
         studio.note_draft = Draft::default();
-        studio.focus_note = false;
+        studio.ask = Default::default();
         frame(&mut studio, vec![]);
         frame(&mut studio, vec![]);
-        click(&mut studio, "Review notes", egui::Vec2::ZERO);
+        click(&mut studio, "Check first", egui::Vec2::ZERO);
         assert!(!studio.export.open && !studio.expanded_preview);
-        assert!(studio.right_tab == RightTab::Review(Review::Draft));
-        click(&mut studio, "Play from start", egui::Vec2::ZERO);
+        assert!(studio.menus.review);
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![]);
+        click(&mut studio, "Play", egui::Vec2::ZERO);
         assert_eq!(inspector::take_play(&ctx), Some(0.0));
-        click(&mut studio, "Dismiss", egui::Vec2::ZERO);
+        click(&mut studio, "Fine", egui::Vec2::ZERO);
         assert_eq!(
             inspector::pending_reviews(&studio.document.as_ref().unwrap().project).count(),
             0
@@ -1374,7 +1351,7 @@ mod tests {
         assert_eq!(studio.export.at, scrubbed);
         assert_eq!(studio.export.quality, Quality::Draft);
         assert_eq!(studio.export.preset, Some([1920, 1080]));
-        click(&mut studio, "Review notes", egui::Vec2::ZERO);
+        click(&mut studio, "Check first", egui::Vec2::ZERO);
         frame(
             &mut studio,
             vec![key(Key::Escape, true), key(Key::Escape, false)],
@@ -1419,8 +1396,10 @@ mod tests {
         }
         assert_eq!(studio.notes.unfinished_edits().count(), 2);
         frame(&mut studio, vec![]);
-        click(&mut studio, "Check agent edits", egui::Vec2::ZERO);
-        assert!(studio.right_tab == RightTab::Review(Review::Agent));
+        click(&mut studio, "Check first", egui::Vec2::ZERO);
+        assert!(studio.menus.review);
+        frame(&mut studio, vec![]);
+        frame(&mut studio, vec![]);
         let review = frame(&mut studio, vec![]);
         let has = |label: &str| {
             review
@@ -1546,20 +1525,20 @@ mod tests {
         studio.guide.ask_skipped = true;
         studio.guide.exported = Some(dir.path().join("guide-false.mp4"));
         let saved = studio.export.result.clone();
-        studio.guide_act(guide::Act::PreviousExports, &ctx);
+        studio.open_export_history();
         frame(&mut studio, vec![]);
         frame(&mut studio, vec![]);
         click(&mut studio, "Back to export", egui::Vec2::ZERO);
         assert_eq!(saved, studio.export.result);
         assert!(studio.export.open && studio.export.history.is_none());
-        studio.review_export(Review::Draft);
+        studio.review_export();
         studio.open_export_history();
         assert!(studio.export.history.is_some());
         studio.workspace = other;
         studio.open_project(next).unwrap();
         studio.poll(&ctx);
         assert!(!studio.guide.watched && !studio.guide.ask_skipped);
-        assert!(studio.guide.exported.is_none() && studio.export.resume_tab.is_none());
+        assert!(studio.guide.exported.is_none() && !studio.export.resume);
         assert!(!studio.export.open && studio.export.history.is_none());
         studio.open_export();
         assert_eq!(studio.export.preset, None);

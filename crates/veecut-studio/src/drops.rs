@@ -794,8 +794,8 @@ impl Studio {
                             source.provider.eq_ignore_ascii_case("higgsfield")
                         });
                     if generated {
-                        self.selected_file = Some(id.clone());
-                        self.reveal_file = doc
+                        self.browse.media.selected = Some(id.clone());
+                        self.browse.media.reveal = doc
                             .project
                             .asset(id)
                             .map(|asset| doc.dir().join(&asset.path));
@@ -810,8 +810,8 @@ impl Studio {
         };
         let Some(message) = message else { return };
         if !placed {
-            self.tab = Tab::Media;
-            self.media_tab = MediaTab::Files;
+            self.browse.tab = Tab::Media;
+            self.browse.media.part = media::Part::Files;
         }
         self.post_status(StatusKind::Success, message);
     }

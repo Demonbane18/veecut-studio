@@ -58,6 +58,20 @@ pub(crate) fn find<'a>(parts: &'a [Part], name: &str) -> Option<&'a Part> {
     called.find(|part| part.focusable).or(last)
 }
 
+/// Asserts that all of `names` are on screen, from left to right, none over another.
+pub(crate) fn assert_row(parts: &[Part], names: &[&str], screen: Rect) {
+    let mut left = screen.left();
+    for name in names {
+        let part = find(parts, name).unwrap_or_else(|| panic!("no {name:?} on screen"));
+        assert!(
+            part.rect.left() >= left - 0.5,
+            "{part:?} begins before {left}"
+        );
+        assert!(screen.contains_rect(part.rect), "{part:?} is cut off");
+        left = part.rect.right();
+    }
+}
+
 pub(crate) fn click_at(pos: Pos2) -> Vec<Event> {
     let button = |pressed| Event::PointerButton {
         pos,

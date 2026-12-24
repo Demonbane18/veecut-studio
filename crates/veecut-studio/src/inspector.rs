@@ -20,6 +20,7 @@ use veecut_engine::{
 
 use crate::{
     app::{AUTO_REVIEW_AT, AUTO_REVIEW_PREFIX, AUTO_SUMMARY_PREFIX},
+    icons::Icon,
     theme::{WARN, content_color},
 };
 
@@ -82,6 +83,7 @@ fn with_typography<R>(project: &Project, dir: &Path, f: impl FnOnce(&mut Typogra
 
 fn font_menu(ui: &mut Ui, selected: &mut String, families: &[String]) -> bool {
     ComboBox::from_id_salt("font")
+        .icon(crate::kit::caret)
         .selected_text(selected.as_str())
         .show_ui(ui, |ui| {
             for family in families {
@@ -115,22 +117,14 @@ pub(crate) fn show(
             .and_then(|id| project.find(id))
             .map(|(t, i)| (&project.tracks[t], &project.tracks[t].items[i]));
         match found {
-            // A selected item comes first; the draft's receipt and review notes follow, folded.
             Some((track, item)) => {
                 ui.push_id(item.id.as_str(), |ui| {
                     ops.extend(item_inspector(
                         ui, project, track, item, dir, playhead, thumbnail,
                     ));
                 });
-                ui.separator();
-                receipt(ui, project, false);
-                needs_review(ui, project, &mut ops);
             }
-            None => {
-                receipt(ui, project, true);
-                needs_review(ui, project, &mut ops);
-                project_inspector(ui, project, &mut ops);
-            }
+            None => project_inspector(ui, project, &mut ops),
         }
     });
     finish_form(ui, ops)
@@ -145,22 +139,23 @@ pub(crate) fn summary(project: &Project) -> impl Iterator<Item = &str> {
         .filter_map(|marker| marker.note.strip_prefix(AUTO_SUMMARY_PREFIX))
 }
 
-/// What the auto-edit did to the recording. Shown in the Inspector (open when nothing is
-/// selected) and under the steps of the Guide tab.
-pub(crate) fn receipt(ui: &mut Ui, project: &Project, open: bool) {
+/// What the auto-edit did to the recording, under the first steps.
+pub(crate) fn receipt(ui: &mut Ui, project: &Project) {
     let mut lines = summary(project).peekable();
     if lines.peek().is_none() {
         return;
     }
-    egui::CollapsingHeader::new(egui::RichText::new("What VeeCut did to your recording").heading())
-        .id_salt(("receipt", open))
-        .default_open(open)
-        .show(ui, |ui| {
+    crate::kit::section(
+        ui,
+        "What VeeCut did",
+        false,
+        |_| {},
+        |ui| {
             for line in lines {
-                ui.label(line);
+                ui.add(egui::Label::new(line).wrap());
             }
-        });
-    ui.separator();
+        },
+    );
 }
 
 /// Auto-edit review notes nobody has dismissed yet, with their marker index.
@@ -175,37 +170,24 @@ pub(crate) fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
     if pending.peek().is_none() {
         return;
     }
-    ui.heading("Needs review");
     let duration = project.duration();
     for (index, marker) in pending {
         ui.push_id(("auto_review", index), |ui| {
-            ui.group(|ui| {
-                let note = marker.note.trim_start_matches(AUTO_REVIEW_PREFIX);
-                if note.contains('*') {
-                    ui.label(crate::timeline::strip_emphasis(note));
-                } else {
-                    ui.label(note);
+            let note = marker.note.trim_start_matches(AUTO_REVIEW_PREFIX);
+            ui.add(egui::Label::new(crate::timeline::strip_emphasis(note)).wrap());
+            ui.horizontal(|ui| {
+                let at = review_play_at(note).filter(|&at| at < duration);
+                let play = at.map_or("Play".into(), crate::timeline::fine_clock);
+                if duration > 0.0 && ui.button((Icon::PLAY, play)).clicked() {
+                    request_play(ui.ctx(), at.unwrap_or(0.0));
                 }
-                ui.horizontal_wrapped(|ui| {
-                    let at = review_play_at(note).filter(|&at| at < duration);
-                    let label = if at.is_some() {
-                        "Play this part"
-                    } else {
-                        "Play from start"
-                    };
-                    if duration > 0.0 && ui.button(label).clicked() {
-                        request_play(ui.ctx(), at.unwrap_or(0.0));
-                    }
-                    if ui.button("Dismiss").clicked() {
-                        ops.push(set(&format!("/markers/{index}/done"), json!(true)));
-                    }
-                });
+                if ui.button((Icon::CHECK, "Fine")).clicked() {
+                    ops.push(set(&format!("/markers/{index}/done"), json!(true)));
+                }
             });
+            ui.add_space(6.0);
         });
     }
-    ui.weak("Source times use the original footage. Timeline times use this edit.");
-    ui.add_space(8.0);
-    ui.separator();
 }
 
 /// Project-wide caption style.
@@ -1684,6 +1666,7 @@ fn combo<T: Copy + PartialEq>(
     label: impl Fn(T) -> &'static str,
 ) -> bool {
     ComboBox::from_id_salt(id)
+        .icon(crate::kit::caret)
         .selected_text(label(*value))
         .show_ui(ui, |ui| {
             let mut changed = false;

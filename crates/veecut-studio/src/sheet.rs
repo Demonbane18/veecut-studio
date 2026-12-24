@@ -99,6 +99,7 @@ impl Sheet {
                     ui.add(kit::filled("Apply"));
                     let _ = ui.button((Icon::PLUS, "Add"));
                     ui.add(kit::quiet("Cancel"));
+                    ui.add(kit::primary_icon(Icon::ARROW_UP, "Send"));
                 });
             });
         }
@@ -214,8 +215,9 @@ impl Sheet {
     }
 
     fn gallery(&mut self, ui: &mut Ui) {
-        kit::search(ui, &mut self.query, "Search text");
-        kit::search(ui, &mut String::new(), "Search text");
+        let id = egui::Id::unique;
+        kit::search(ui, id("full"), &mut self.query, "Search text");
+        kit::search(ui, id("empty"), &mut String::new(), "Search text");
         ui.add_space(2.0);
         let names = [
             "At rest",
@@ -256,15 +258,15 @@ impl Sheet {
 
     fn floats(&mut self, ui: &mut Ui) {
         ui.heading("What floats");
-        kit::toast(ui, Tone::Good, "Cut 6 pauses", |ui| {
+        kit::toast(ui, Tone::Good, "Cut 6 pauses", 300.0, |ui| {
             ui.add(kit::quiet((Icon::EYE, "Show")));
             ui.add(kit::quiet((Icon::ARROW_U_UP_LEFT, "Undo")));
         });
-        kit::toast(ui, Tone::Warn, "2 files are missing", |ui| {
+        kit::toast(ui, Tone::Warn, "2 files are missing", 300.0, |ui| {
             ui.add(kit::quiet((Icon::FOLDER_OPEN, "Find")));
         });
         let words = "The file is open in another app. Close it there and save again.";
-        kit::toast(ui, Tone::Bad, words, |_| {});
+        kit::toast(ui, Tone::Bad, words, 300.0, |_| {});
         ui.horizontal(|ui| {
             let menu = ui.button((Icon::DOTS_THREE, "Menu"));
             if self.floats && self.frames == 2 {
@@ -279,7 +281,7 @@ impl Sheet {
                 });
             });
             let popover = ui.button("Popover");
-            self.popover |= self.floats && self.frames == 2;
+            self.popover ^= popover.clicked() || self.floats && self.frames == 2;
             kit::popover(&popover, &mut self.popover, 220.0, |ui| {
                 ui.heading("First steps");
                 kit::toggle_row(ui, "Reduce motion", &mut self.clean);

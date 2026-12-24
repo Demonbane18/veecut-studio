@@ -251,6 +251,7 @@ impl FootagePanel {
                 .find(|(k, _)| *k == self.kind)
                 .map_or("All", |(_, label)| *label);
             egui::ComboBox::from_id_salt("footage_kind")
+                .icon(crate::kit::caret)
                 .selected_text(label)
                 .width(kind_w)
                 .show_ui(ui, |ui| {

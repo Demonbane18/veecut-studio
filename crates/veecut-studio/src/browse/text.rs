@@ -324,6 +324,16 @@ fn styles() -> Vec<(Part, Style)> {
     all
 }
 
+impl Studio {
+    /// Puts the Hook title at the start of the video, ready to type in.
+    pub(in crate::app) fn add_opening_title(&mut self) {
+        let hook = STYLES.iter().find(|(_, style)| style.name == "Hook");
+        let Some((_, hook)) = hook else { return };
+        self.seek(0.0);
+        self.put(&Thing::Text(Box::new(hook.item())), "Hook", true);
+    }
+}
+
 fn file() -> PathBuf {
     config::home().join("text-styles.json")
 }

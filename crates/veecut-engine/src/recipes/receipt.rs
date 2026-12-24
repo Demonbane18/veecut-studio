@@ -6,12 +6,25 @@ use std::path::Path;
 
 use anyhow::Result;
 
+use crate::fix;
 use crate::ops::{self, Op};
+use crate::project::{Marker, Project};
 use crate::workspace::Workspace;
 
 pub const SUMMARY_PREFIX: &str = "Auto-edit summary: ";
 pub const REVIEW_PREFIX: &str = "Auto-edit review: ";
 pub const AT: f64 = -1.0;
+
+/// The notes a first cut left that nobody ticked off and nothing in the edit settled since, each
+/// with its place among the markers and its words.
+pub fn open_notes(project: &Project) -> impl Iterator<Item = (usize, &str)> {
+    let open = |marker: &Marker| marker.at == AT && !marker.done;
+    let markers = project.markers.iter().enumerate();
+    markers.filter_map(move |(index, marker)| {
+        let words = marker.note.strip_prefix(REVIEW_PREFIX)?;
+        (open(marker) && !fix::settled(words, project)).then_some((index, words))
+    })
+}
 
 /// Writes summary and review lines into the project as unpinned markers. Lines already stored
 /// are left as they are, so a second save (Studio after `edit`) does not duplicate them.

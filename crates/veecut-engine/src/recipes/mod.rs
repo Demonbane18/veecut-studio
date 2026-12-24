@@ -15,8 +15,8 @@ mod speech;
 pub use choose::{Missing, Need, choose, quoted, quoted_path};
 pub use listen::{heard, listen, unheard};
 pub(crate) use listen::{listen_downloads, speakers};
-pub use receipt::save_edit_receipt;
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
+pub use receipt::{open_notes, save_edit_receipt};
 pub(crate) use speech::{Camera, punch_between};
 
 use std::path::{Path, PathBuf};

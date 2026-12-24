@@ -1,11 +1,12 @@
 //! What an edit did, in a few plain words: "14 pauses cut, 21 seconds shorter". It is read from the
 //! project before and after, never from what an agent says it did.
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     path::Path,
 };
 
-use veecut_engine::{captions, project::*, recipes};
+use veecut_engine::{captions, look, project::*, recipes, stickers};
 
 use crate::{
     landing::{Diff, Moments},
@@ -155,6 +156,10 @@ pub(crate) fn between(before: &Project, after: &Project, dir: &Path) -> Changes 
                 news.gone.push((name, title(before, item)));
             }
         }
+    }
+    if before.canvas.backdrop != after.canvas.backdrop {
+        // What is behind all of them was said above.
+        news.done.retain(|how| how != "with a new background");
     }
     news.lines(&mut lines);
     sound_lines(before, after, &mut lines);
@@ -430,7 +435,7 @@ struct News {
     other: Vec<(&'static str, String)>,
     gone: Vec<(&'static str, String)>,
     /// What happened to clips, once for each.
-    done: Vec<&'static str>,
+    done: Vec<Cow<'static, str>>,
 }
 
 impl News {
@@ -453,20 +458,45 @@ impl News {
         if new.speed != old.speed {
             let slower = new.speed < old.speed;
             self.done
-                .push(if slower { "slowed down" } else { "sped up" });
+                .push(if slower { "slowed down" } else { "sped up" }.into());
         }
         if new.zooms.len() > old.zooms.len() || new.ken_burns.is_some() && old.ken_burns.is_none() {
-            self.done.push("zoomed");
+            self.done.push("zoomed".into());
         }
         if (new.volume, new.muted) != (old.volume, old.muted) {
             let quieter = new.muted || !old.muted && new.volume < old.volume;
-            self.done.push(if quieter { "quieter" } else { "louder" });
+            self.done
+                .push(if quieter { "quieter" } else { "louder" }.into());
         }
         if new.transition != old.transition {
-            self.done.push("with a transition");
+            self.done.push("with a transition".into());
         }
         if (&new.grade, &new.tune, &new.filter) != (&old.grade, &old.tune, &old.filter) {
-            self.done.push("recolored");
+            self.done.push("recolored".into());
+        }
+        if new.mask != old.mask {
+            let behind = new.mask.as_ref().map(|mask| mask.blur > 0.0);
+            let how = match behind {
+                Some(true) => "with a blurred background",
+                Some(false) => "with a new background",
+                None => "with its own background",
+            };
+            self.done.push(how.into());
+        }
+        let skin = |item: &Item| look::skin(item).unwrap_or(0.0);
+        if skin(item) != skin(was) {
+            let smoother = skin(item) > skin(was);
+            let how = if smoother { "smoother" } else { "less smooth" };
+            self.done.push(format!("with {how} skin").into());
+        }
+        let has = |item: &Item, fx: Fx| item.effects.iter().any(|effect| effect.fx == fx);
+        for (one, other, with) in [(item, was, "with"), (was, item, "without")] {
+            for fx in one.effects.iter().map(|effect| effect.fx) {
+                if fx != Fx::SmoothSkin && !has(other, fx) {
+                    let how = format!("{with} the effect {}", fx.label());
+                    self.done.push(how.into());
+                }
+            }
         }
         if self.done.len() == before {
             self.other.push((name, title(project, item)));
@@ -494,7 +524,7 @@ impl News {
             }
         }
         let mut done = self.done;
-        while let Some(what) = done.first().copied() {
+        while let Some(what) = done.first().cloned() {
             let before = done.len();
             done.retain(|other| *other != what);
             lines.push(format!("{} {what}", count(before - done.len(), "clip")));
@@ -503,8 +533,9 @@ impl News {
 }
 
 /// What a person calls an item.
-fn thing(project: &Project, track: &Track, item: &Item) -> &'static str {
+pub(crate) fn thing(project: &Project, track: &Track, item: &Item) -> &'static str {
     match &item.body {
+        _ if stickers::is_sticker(project, item) => "sticker",
         ItemBody::Text(_) => "text",
         ItemBody::Caption(_) => "caption",
         ItemBody::Shape(_) => "shape",
@@ -759,6 +790,29 @@ mod tests {
             note: "look".into(),
         };
         assert_eq!(says(&[marker]), "", "a note is no change to the video");
+    }
+
+    #[test]
+    fn a_clip_says_what_it_got() {
+        let edit = edit();
+        let patch = |patch: serde_json::Value| Op::Patch {
+            item: "clip-0".into(),
+            patch,
+        };
+        let effect = |fx: &str| json!({ "effects": [{ "fx": fx, "amount": 0.5 }] });
+        let mask = |blur: f32| json!({ "mask": { "asset": "talk", "blur": blur } });
+        for (change, says) in [
+            (mask(0.45), "1 clip with a blurred background"),
+            (mask(0.0), "1 clip with a new background"),
+            (effect("glow"), "1 clip with the effect Glow"),
+            (effect("smooth_skin"), "1 clip with smoother skin"),
+        ] {
+            assert_eq!(line(&edit, &[patch(change)]).0, says);
+        }
+        let mut glowing = edit.clone();
+        ops::apply(&mut glowing, &patch(effect("glow"))).unwrap();
+        let off = line(&glowing, &[patch(json!({ "effects": [] }))]).0;
+        assert_eq!(off, "1 clip without the effect Glow");
     }
 
     #[test]

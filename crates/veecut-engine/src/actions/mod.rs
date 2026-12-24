@@ -7,6 +7,7 @@
 mod asks;
 mod background;
 mod captions;
+mod chosen;
 mod clips;
 mod colors;
 mod cuts;
@@ -350,6 +351,9 @@ fn run_after(
         "colors" => colors::change(&mut edit),
         "smooth_skin" => colors::smooth_skin(&mut edit),
         "effect" => colors::effect(&mut edit),
+        "resize" => chosen::resize(&mut edit),
+        "effect_strength" => chosen::effect_strength(&mut edit),
+        "keep_moving" => chosen::keep_moving(&mut edit),
         "mirror" => frame::mirror(&mut edit),
         "crop_to" => frame::crop(&mut edit),
         "corner_picture" => frame::corner(&mut edit),

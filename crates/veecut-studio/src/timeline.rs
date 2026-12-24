@@ -7,6 +7,7 @@
 //! project.
 
 use std::{
+    cmp::Ordering,
     collections::{HashMap, HashSet},
     time::Instant,
 };
@@ -89,6 +90,8 @@ pub(crate) struct Timeline {
     scrubbing: bool,
     expanded_looks: HashSet<String>,
     rows: Rows,
+    /// How far the main row is moved to stay in sight, with other rows going on behind it.
+    held: f32,
     clicked_note: Option<u64>,
     pub(crate) highlight_range: Option<(f64, f64)>,
     geometry: Option<Geometry>,
@@ -100,6 +103,8 @@ pub(crate) struct Timeline {
     seams: Vec<Seam>,
     /// What the project's files look like and the beats of its songs, by asset.
     pub(crate) pictures: HashMap<String, Pictures>,
+    /// The picture on the card of a file whose own are not read yet.
+    pub(crate) cards: HashMap<String, egui::TextureHandle>,
     pub(crate) beats: HashMap<String, beats::Beats>,
     /// What a right click was on, and what can show a menu for it.
     pub(crate) menu_on: On,
@@ -144,6 +149,7 @@ impl Default for Timeline {
             scrubbing: false,
             expanded_looks: HashSet::new(),
             rows: Rows::default(),
+            held: 0.0,
             clicked_note: None,
             highlight_range: None,
             geometry: None,
@@ -152,6 +158,7 @@ impl Default for Timeline {
             marks: HashSet::new(),
             seams: Vec::new(),
             pictures: HashMap::new(),
+            cards: HashMap::new(),
             beats: HashMap::new(),
             menu_on: On::Nothing(0.0),
             menus: Vec::new(),
@@ -304,15 +311,26 @@ impl Timeline {
             return;
         }
         let (view, now) = (self.tall - RULER, self.scrolled);
+        let main = self.rows.get(0).map_or((0.0, 0.0), |r| (r.top, r.height()));
         let (mut nearest, mut first, mut seen) = (f32::INFINITY, f64::INFINITY, false);
         for (track, item) in chosen {
             let index = project.track_index(&track.id);
             if let Some(row) = index.and_then(|index| self.rows.get(index)) {
                 let (top, foot) = row.span(track, &item.id);
-                let most = rows::comes_first(top);
+                // The main row takes its place at the foot of what shows, or at its top.
+                let (over, under) = match top.total_cmp(&main.0) {
+                    Ordering::Less => (0.0, main.1),
+                    Ordering::Equal => (0.0, 0.0),
+                    Ordering::Greater => (main.1, 0.0),
+                };
+                let most = (rows::comes_first(top) - over).max(0.0);
                 // The scrollbar may lie over the last points.
-                let least = (TOP + foot + 6.0 - view).min(most);
-                let by = now.clamp(least, most) - now;
+                let least = (TOP + foot + 6.0 - (view - under)).min(most);
+                let by = if index == Some(0) {
+                    0.0
+                } else {
+                    now.clamp(least, most) - now
+                };
                 if by.abs() < nearest.abs() {
                     nearest = by;
                 }
@@ -594,9 +612,17 @@ impl Timeline {
     /// The visible vertical span of track `index`'s row, as last drawn.
     pub(crate) fn row_span(&self, index: usize) -> Option<egui::Rangef> {
         let (g, row) = (self.geometry?, self.rows.get(index)?);
-        let (top, visible) = (g.first + row.top, g.tracks.y_range());
+        let (top, visible) = (g.first + row.top, self.view(&g, index).y_range());
         let span = egui::Rangef::new(top.max(visible.min), (top + row.height()).min(visible.max));
         (span.min < span.max).then_some(span)
+    }
+
+    /// What shows of the tracks where row `index` is: the main row lies over the others.
+    fn view(&self, g: &Geometry, index: usize) -> Rect {
+        let open = self.rows.open(index);
+        g.tracks
+            .with_min_y(g.tracks.top().max(g.first + open.min))
+            .with_max_y(g.tracks.bottom().min(g.first + open.max))
     }
 
     pub(crate) fn show(
@@ -698,6 +724,10 @@ impl Timeline {
                 duration,
             };
             self.geometry = Some(g);
+            let seen = g.tracks.y_range();
+            self.held = self
+                .rows
+                .hold_main(egui::Rangef::new(seen.min - g.first, seen.max - g.first));
             self.frame(
                 ui,
                 response,
@@ -763,8 +793,9 @@ impl Timeline {
         // What is dragged may stand out over the ruler.
         let above = ui.painter().with_clip_rect(g.board());
         // The maps are borrowed while `self` changes; they only move out and back.
-        let (pictures, beats) = (
+        let (pictures, cards, beats) = (
             std::mem::take(&mut self.pictures),
+            std::mem::take(&mut self.cards),
             std::mem::take(&mut self.beats),
         );
         let ink = draw::Ink {
@@ -772,6 +803,7 @@ impl Timeline {
             pps: g.pps,
             waveforms,
             pictures: &pictures,
+            cards: &cards,
             beats: &beats,
         };
         let hovered = hit.filter(|_| !busy);
@@ -796,7 +828,7 @@ impl Timeline {
         self.drag(
             ui, &above, project, g, selection, playhead, &ink, mouse, changes,
         );
-        (self.pictures, self.beats) = (pictures, beats);
+        (self.pictures, self.cards, self.beats) = (pictures, cards, beats);
         if let Some(hit) = hovered.filter(|_| !on_mark && !folded) {
             if project.tracks[hit.track].locked {
                 ui.set_cursor_icon(egui::CursorIcon::NotAllowed);
@@ -849,7 +881,7 @@ impl Timeline {
                 Rect::from_center_size(Pos2::new(x, g.ruler.top() + 13.0), Vec2::new(12.0, 15.0));
             painter.rect_filled(head, 4, PLAYHEAD);
         }
-        heads::heads(ui, project, g, &self.rows, self.refused_at, changes);
+        self.heads(ui, project, g, changes);
     }
 
     /// Draws the items of every row that shows. True when the pointer is on a block of style
@@ -874,10 +906,11 @@ impl Timeline {
                 continue;
             };
             let top = g.first + row.top;
-            if top > g.tracks.bottom() || top + row.height() < g.tracks.top() {
+            let view = self.view(g, index);
+            if top > view.bottom() || top + row.height() < view.top() || !view.is_positive() {
                 continue;
             }
-            let mut painter = painter.clone();
+            let mut painter = painter.with_clip_rect(view.intersect(painter.clip_rect()));
             let off = track.hidden || (track.muted && track.kind == TrackKind::Audio);
             if off || track.locked {
                 painter.multiply_opacity(if off { 0.4 } else { 0.6 });
@@ -887,7 +920,7 @@ impl Timeline {
                 let rect = box_of(group.start, group.end, start, rows::LOOK_LANE, g);
                 let rect = rect
                     .with_max_x(rect.right().max(rect.left() + 48.0))
-                    .intersect(g.tracks);
+                    .intersect(view);
                 if rect.is_positive() {
                     on_fold |= pointer.is_some_and(|pos| rect.contains(pos));
                     let open = self.expanded_looks.contains(&track.id);
@@ -918,7 +951,17 @@ impl Timeline {
                     });
                 box_of(start, start + duration, top + below, row.item_height, g)
             };
+            let mut lent: HashMap<&str, f64> = HashMap::new();
+            if track.kind == TrackKind::Main {
+                for pair in track.items.windows(2) {
+                    let over = pair[0].end() - pair[1].start;
+                    if over > 1e-3 {
+                        lent.insert(&pair[0].id, over);
+                    }
+                }
+            }
             let lit = |item: &Item| draw::Lit {
+                lent: lent.get(item.id.as_str()).copied().unwrap_or(0.0),
                 selected: selection.contains(&item.id),
                 hovered: hovered
                     .filter(|hit| hit.item.id == item.id && !track.locked)
@@ -942,7 +985,7 @@ impl Timeline {
                 .partition(|(item, _)| selection.contains(&item.id));
             for (item, below) in back.into_iter().chain(front) {
                 let rect = place(item, below);
-                if !rect.intersects(g.tracks) {
+                if !rect.intersects(view) {
                     continue;
                 }
                 if track.kind != TrackKind::Captions {
@@ -968,6 +1011,17 @@ impl Timeline {
                 }
             }
             if track.kind == TrackKind::Main {
+                if self.held != 0.0 {
+                    // Rows go on behind it.
+                    let whole = painter.with_clip_rect(g.panel);
+                    let edge = if self.held < 0.0 {
+                        top
+                    } else {
+                        top + row.height()
+                    };
+                    let left = g.tracks.left() - GUTTER;
+                    whole.hline(left..=g.tracks.right(), edge, Stroke::new(1.0, LINE_STRONG));
+                }
                 draw::seams(&painter, &self.seams, top..=top + row.height(), g);
                 if track.items.is_empty() {
                     on_fold |= self.invite(ui, &painter, g, top);

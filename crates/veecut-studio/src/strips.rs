@@ -21,14 +21,16 @@ pub(crate) struct Pictures {
 
 impl Pictures {
     /// Fills `rect` with the pictures of a clip that starts at `src_in` in its file and plays
-    /// `per_point` seconds of it for each point of width. They start at the clip's left edge, so
-    /// they hold still while the view pans. Only what `painter` shows is drawn.
+    /// `per_point` seconds of it for each point of width, the last `lent` seconds only under the
+    /// next clip. They start at the clip's left edge, so they hold still while the view pans. Only
+    /// what `painter` shows is drawn.
     pub(crate) fn paint(
         &self,
         painter: &egui::Painter,
         rect: egui::Rect,
         src_in: f64,
         per_point: f64,
+        lent: f64,
     ) {
         let width = rect.height() * self.strip.width as f32 / self.strip.height as f32;
         let shown = rect.intersect(painter.clip_rect());
@@ -36,6 +38,7 @@ impl Pictures {
             return;
         }
         let painter = painter.with_clip_rect(shown);
+        let src_out = src_in + (f64::from(rect.width()) * per_point - lent).max(0.0);
         let mut n = ((shown.left() - rect.left()) / width).floor().max(0.0);
         loop {
             let left = rect.left() + n * width;
@@ -44,7 +47,7 @@ impl Pictures {
             }
             // The middle of the picture stands for it.
             let t = src_in + f64::from((n + 0.5) * width) * per_point;
-            let [u0, v0, u1, v1] = self.strip.at(t);
+            let [u0, v0, u1, v1] = self.strip.within(t, (src_in, src_out));
             painter.image(
                 self.texture.id(),
                 egui::Rect::from_min_size(
@@ -59,6 +62,27 @@ impl Pictures {
     }
 }
 
+/// Fills `rect` with the one picture a file has on its card, until its [`Pictures`] are read.
+pub(crate) fn stand_in(painter: &egui::Painter, rect: egui::Rect, card: &egui::TextureHandle) {
+    let width = rect.height() * card.aspect_ratio();
+    let shown = rect.intersect(painter.clip_rect());
+    if width < 1.0 || !shown.is_positive() {
+        return;
+    }
+    let painter = painter.with_clip_rect(shown);
+    let first = ((shown.left() - rect.left()) / width).floor().max(0.0);
+    let mut left = rect.left() + first * width;
+    while left < shown.right() {
+        let tile = egui::Rect::from_min_size(
+            egui::pos2(left, rect.top()),
+            egui::vec2(width, rect.height()),
+        );
+        let whole = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+        painter.image(card.id(), tile, whole, egui::Color32::WHITE);
+        left += width;
+    }
+}
+
 /// A project's number since the start of the app and an asset in it.
 type Job = (u64, String, PathBuf);
 /// Without pictures for a file that could not be read.
@@ -68,7 +92,8 @@ pub(crate) struct Reader {
     jobs: mpsc::Sender<Job>,
     done: mpsc::Receiver<Done>,
     asked: HashSet<(u64, String)>,
-    waiting: usize,
+    /// What was asked for and is not read yet.
+    waiting: HashSet<(u64, String)>,
 }
 
 impl Reader {
@@ -94,13 +119,19 @@ impl Reader {
             jobs,
             done,
             asked: HashSet::new(),
-            waiting: 0,
+            waiting: HashSet::new(),
         }
     }
 
     /// Every file asked for was read, or could not be.
     pub(crate) fn idle(&self) -> bool {
-        self.waiting == 0
+        self.waiting.is_empty()
+    }
+
+    /// The assets of project `epoch` whose pictures are still to come.
+    pub(crate) fn waiting(&self, epoch: u64) -> impl Iterator<Item = &str> {
+        let own = self.waiting.iter().filter(move |(of, _)| *of == epoch);
+        own.map(|(_, id)| id.as_str())
     }
 
     /// Reads the pictures of `path` once for this asset of project `epoch`.
@@ -108,7 +139,7 @@ impl Reader {
         if self.asked.insert((epoch, id.to_owned()))
             && self.jobs.send((epoch, id.to_owned(), path)).is_ok()
         {
-            self.waiting += 1;
+            self.waiting.insert((epoch, id.to_owned()));
         }
     }
 
@@ -121,7 +152,11 @@ impl Reader {
     pub(crate) fn next(&mut self, epoch: u64, ctx: &egui::Context) -> Option<(String, Pictures)> {
         loop {
             let (of, id, read) = self.done.try_recv().ok()?;
-            self.waiting -= 1;
+            let id = {
+                let key = (of, id);
+                self.waiting.remove(&key);
+                key.1
+            };
             if of == epoch
                 && let Some((strip, image)) = read
             {
@@ -156,7 +191,7 @@ mod tests {
         let tiles = |left: f32| -> Vec<(f32, f32)> {
             let output = ctx.run_ui(Default::default(), |ui| {
                 let clip = egui::Rect::from_min_size(egui::pos2(left, 0.0), egui::vec2(1e6, 50.0));
-                pictures.paint(&ui.painter().with_clip_rect(view), clip, 5.0, 0.1);
+                pictures.paint(&ui.painter().with_clip_rect(view), clip, 5.0, 0.1, 0.0);
             });
             let tiles = output
                 .shapes

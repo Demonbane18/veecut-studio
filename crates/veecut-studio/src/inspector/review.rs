@@ -64,6 +64,17 @@ pub(crate) fn check_row(ui: &mut Ui, words: &str, at: Option<f64>) -> Option<Che
     helped_row(ui, words, at, None).0
 }
 
+/// [`check_row`] for what a request found. Gives what helps with it when its button was pressed.
+pub(crate) fn finding_row(
+    ui: &mut Ui,
+    words: &str,
+    at: Option<f64>,
+) -> (Option<Checked>, Option<Fix>) {
+    let fix = veecut_engine::fix::of_line(words);
+    let (checked, helped) = helped_row(ui, words, at, fix.as_ref().and_then(help_button));
+    (checked, fix.filter(|_| helped))
+}
+
 /// [`check_row`] with a button that does something about it. Whether that was pressed comes second.
 fn helped_row(
     ui: &mut Ui,

@@ -75,7 +75,7 @@ impl fmt::Display for Stuck {
 impl std::error::Error for Stuck {}
 
 /// Words of the lines a first cut leaves, and what helps with each.
-const LINES: [(&str, Fix); 9] = [
+const LINES: [(&str, Fix); 10] = [
     ("No opening title yet", Fix::OpeningTitle),
     // As 0.3 and the first builds of 0.4 said it.
     ("There is no opening title", Fix::OpeningTitle),
@@ -85,6 +85,8 @@ const LINES: [(&str, Fix); 9] = [
     ("Some pictures show more than once", Fix::Pictures),
     ("There is no music yet", Fix::Music),
     ("A lot is cut off", Fix::ShowWhole),
+    // What changing the shape says.
+    ("A lot of the picture is cut off", Fix::ShowWhole),
     ("VeeCut found the free pictures", Fix::SwapFound),
 ];
 

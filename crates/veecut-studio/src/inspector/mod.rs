@@ -66,7 +66,9 @@ pub(crate) use place::{Change, Place, Scene};
 pub(crate) use project::{adjust, strength};
 #[cfg(test)]
 pub(crate) use review::summary;
-pub(crate) use review::{Checked, check_row, needs_review, pending_reviews, receipt, time_in};
+pub(crate) use review::{
+    Checked, check_row, finding_row, needs_review, pending_reviews, receipt, time_in,
+};
 pub(crate) use text::text_position;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Hash)]

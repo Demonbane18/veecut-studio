@@ -229,7 +229,7 @@ struct Making {
     done: Arc<AtomicU32>,
     began: Instant,
     stop: Stop,
-    rx: mpsc::Receiver<Result<Made, String>>,
+    rx: mpsc::Receiver<Result<Made>>,
 }
 
 impl Drop for Making {
@@ -351,7 +351,7 @@ impl Studio {
                 progress: &mut progress,
             };
             let made = task.run(&mut job, &base, &item, at);
-            let _ = tx.send(made.map_err(|error| format!("{error:#}")));
+            let _ = tx.send(made);
             crate::wake();
         });
     }
@@ -370,17 +370,19 @@ impl Studio {
                 self.making_strip(ctx);
                 return;
             }
-            Err(mpsc::TryRecvError::Disconnected) => Err("It stopped unexpectedly.".to_owned()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("It stopped unexpectedly."))
+            }
             Ok(result) => result,
         };
         let Some(making) = self.clip_tools.making.take() else {
             return;
         };
         match result {
-            Err(error) if error == derive::STOPPED => {
+            Err(error) if error.to_string() == derive::STOPPED => {
                 self.post_status(StatusKind::Status, "Stopped. Nothing changed.");
             }
-            Err(error) => self.notice(error),
+            Err(error) => self.refused(&error),
             Ok(made) => {
                 let project = self.document.as_ref().map(|doc| &doc.project);
                 if project != Some(&making.base) {

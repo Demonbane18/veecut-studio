@@ -155,12 +155,8 @@ impl Studio {
                 path: "/".into(),
                 value: json!(next),
             }]),
-            Err(error) if error.is::<actions::NothingToDo>() => {
-                self.post_status(StatusKind::Status, error.to_string());
-                false
-            }
             Err(error) => {
-                self.notice(format!("{error:#}"));
+                self.refused(&error);
                 false
             }
         }

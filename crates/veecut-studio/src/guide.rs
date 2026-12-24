@@ -191,7 +191,7 @@ impl Studio {
             has_draft: doc.is_some_and(|doc| doc.project.duration() > 0.0),
             watched: self.guide.watched,
             playing: self.playback.playing,
-            pending_reviews: doc.map_or(0, |doc| inspector::pending_reviews(&doc.project).count()),
+            pending_reviews: self.to_check(),
             changed: doc.is_some_and(|doc| !doc.undo.is_empty())
                 || self.notes.rows.iter().any(done),
             exported: self.guide.exported.is_some(),

@@ -1,14 +1,12 @@
 //! The start of each row: what the track is, and whether it is locked, seen and heard. They stay
 //! at the left while the tracks scroll.
 
-use std::time::Instant;
-
 use eframe::egui::{self, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2};
 use veecut_engine::{ops::Op, project::*};
 
 use super::{
-    Geometry,
-    rows::{LOOK_LANE, Rows, ordered_tracks},
+    Geometry, Timeline,
+    rows::{LOOK_LANE, ordered_tracks},
 };
 use crate::{
     icons::{self, Icon},
@@ -59,76 +57,80 @@ fn switches(track: &Track) -> [Option<(&'static str, bool, Icon, &'static str)>;
     }
 }
 
-/// `refused` is the locked track somebody just tried to change: its lock lights up.
-pub(super) fn heads(
-    ui: &mut egui::Ui,
-    project: &Project,
-    g: &Geometry,
-    rows: &Rows,
-    refused: Option<(usize, Instant)>,
-    ops: &mut Vec<Op>,
-) {
-    let column = Rect::from_min_max(
-        pos2(g.tracks.left() - GUTTER, g.tracks.top()),
-        pos2(g.tracks.left(), g.tracks.bottom()),
-    );
-    let painter = ui
-        .painter()
-        .with_clip_rect(column.intersect(ui.clip_rect()));
-    for (index, track) in ordered_tracks(project) {
-        let Some(layout) = rows.get(index).filter(|row| row.height() > 0.0) else {
-            continue;
-        };
-        let height = if layout.base_height > 0.0 {
-            layout.base_height
-        } else {
-            LOOK_LANE
-        };
-        let place = pos2(column.left(), g.first + layout.top);
-        let row = Rect::from_min_size(place, Vec2::new(GUTTER, height));
-        if !row.intersects(painter.clip_rect()) {
-            continue;
-        }
-        let (icon, kind) = kind(track);
-        let center = Pos2::new(row.left() + 13.0, row.center().y);
-        icon.size(icons::TOOLBAR)
-            .paint(&painter, center, TEXT_MUTED);
-        ui.interact(
-            Rect::from_center_size(center, Vec2::splat(24.0)).intersect(column),
-            ui.make_persistent_id(("track", &track.id)),
-            egui::Sense::hover(),
-        )
-        .on_hover_ui(|ui| {
-            ui.label(&track.name);
-            if !track.name.eq_ignore_ascii_case(kind) {
-                ui.weak(kind);
-            }
-        });
-        for (n, switch) in switches(track).into_iter().enumerate() {
-            let Some((field, on, icon, action)) = switch else {
+impl Timeline {
+    /// The lock of a track somebody just tried to change lights up.
+    pub(super) fn heads(
+        &self,
+        ui: &mut egui::Ui,
+        project: &Project,
+        g: &Geometry,
+        ops: &mut Vec<Op>,
+    ) {
+        let refused = self.refused_at;
+        for (index, track) in ordered_tracks(project) {
+            let Some(layout) = self.rows.get(index).filter(|row| row.height() > 0.0) else {
                 continue;
             };
-            let name = format!("{action} {}", track.name);
-            let center = Pos2::new(row.left() + 38.0 + 24.0 * n as f32, row.center().y);
-            let place = Rect::from_center_size(center, Vec2::splat(26.0));
-            let cell = egui::UiBuilder::new()
-                .id_salt((&track.id, field))
-                .max_rect(place);
-            let mut cell = ui.new_child(cell);
-            cell.shrink_clip_rect(column);
-            let icon = icon.tint(if on { WARN } else { TEXT_MUTED });
-            if cell.put(place, kit::icon_button(icon, &name)).clicked() {
-                ops.push(Op::Set {
-                    path: format!("/tracks/{index}/{field}"),
-                    value: serde_json::Value::Bool(!on),
-                });
+            let seen = self.view(g, index);
+            let column = seen.translate(egui::vec2(-GUTTER, 0.0));
+            let column = column.with_max_x(g.tracks.left());
+            if !column.is_positive() {
+                continue;
             }
-            if field == "locked"
-                && let Some((_, since)) = refused.filter(|(track, _)| *track == index)
-            {
-                let left = 1.0 - theme::glide(ui.ctx(), since, 1.2);
-                let ring = Stroke::new(2.0, ACCENT.gamma_multiply(left));
-                painter.rect_stroke(place, theme::RADIUS, ring, StrokeKind::Inside);
+            let painter = ui
+                .painter()
+                .with_clip_rect(column.intersect(ui.clip_rect()));
+            let height = if layout.base_height > 0.0 {
+                layout.base_height
+            } else {
+                LOOK_LANE
+            };
+            let place = pos2(column.left(), g.first + layout.top);
+            let row = Rect::from_min_size(place, Vec2::new(GUTTER, height));
+            if !row.intersects(painter.clip_rect()) {
+                continue;
+            }
+            let (icon, kind) = kind(track);
+            let center = Pos2::new(row.left() + 13.0, row.center().y);
+            icon.size(icons::TOOLBAR)
+                .paint(&painter, center, TEXT_MUTED);
+            ui.interact(
+                Rect::from_center_size(center, Vec2::splat(24.0)).intersect(column),
+                ui.make_persistent_id(("track", &track.id)),
+                egui::Sense::hover(),
+            )
+            .on_hover_ui(|ui| {
+                ui.label(&track.name);
+                if !track.name.eq_ignore_ascii_case(kind) {
+                    ui.weak(kind);
+                }
+            });
+            for (n, switch) in switches(track).into_iter().enumerate() {
+                let Some((field, on, icon, action)) = switch else {
+                    continue;
+                };
+                let name = format!("{action} {}", track.name);
+                let center = Pos2::new(row.left() + 38.0 + 24.0 * n as f32, row.center().y);
+                let place = Rect::from_center_size(center, Vec2::splat(26.0));
+                let cell = egui::UiBuilder::new()
+                    .id_salt((&track.id, field))
+                    .max_rect(place);
+                let mut cell = ui.new_child(cell);
+                cell.shrink_clip_rect(column);
+                let icon = icon.tint(if on { WARN } else { TEXT_MUTED });
+                if cell.put(place, kit::icon_button(icon, &name)).clicked() {
+                    ops.push(Op::Set {
+                        path: format!("/tracks/{index}/{field}"),
+                        value: serde_json::Value::Bool(!on),
+                    });
+                }
+                if field == "locked"
+                    && let Some((_, since)) = refused.filter(|(track, _)| *track == index)
+                {
+                    let left = 1.0 - theme::glide(ui.ctx(), since, 1.2);
+                    let ring = Stroke::new(2.0, ACCENT.gamma_multiply(left));
+                    painter.rect_stroke(place, theme::RADIUS, ring, StrokeKind::Inside);
+                }
             }
         }
     }

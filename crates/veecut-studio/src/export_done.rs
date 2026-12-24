@@ -292,17 +292,15 @@ impl Studio {
                 }
             }
             Some(Check::Done(Err(error))) => {
-                let words = format!("Could not check the file: {error}");
+                let words = toasts::plain(&format!("Could not check the file: {error}"));
                 kit::finding(ui, Tone::Warn, &words, |_| {});
             }
             None => {}
         }
         // The check is about the file; notes that are still open are about the edit.
-        let doc = self.document.as_ref()?;
-        let reviews = inspector::pending_reviews(&doc.project).count();
-        for (words, name, _) in checks(&[], reviews, 0) {
+        for (words, ..) in checks(&[], &self.notes_to_check(), 0) {
             kit::finding(ui, Tone::Warn, &words, |ui| {
-                if ui.small_button(name).clicked() {
+                if ui.small_button("Look").clicked() {
                     act = Some(Look::Review);
                 }
             });

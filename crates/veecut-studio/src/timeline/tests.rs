@@ -1708,8 +1708,10 @@ fn the_ruler_and_the_track_heads_stay_while_the_tracks_scroll() {
     assert_eq!(g.ruler, ruler);
     let moved = place(&rig, "Hide Main");
     assert_eq!(moved.left(), main.left());
+    assert!(moved.top() < main.top() - 20.0);
+    let row = rig.timeline.row_span(0).unwrap();
     assert!(
-        (moved.top() - main.top() - (g.first - first)).abs() < 1.0,
+        (moved.center().y - row.center()).abs() < 1.0,
         "beside its row"
     );
     // A press on the ruler goes to its time, whatever row is behind it.
@@ -1770,6 +1772,36 @@ fn what_is_selected_elsewhere_comes_into_view() {
     }
     rig.settle();
     assert_eq!(rig.timeline.geometry.unwrap().first, before);
+}
+
+#[test]
+fn the_main_video_stays_in_sight_whatever_is_scrolled_to() {
+    let mut project = busy_project();
+    for n in 0..8 {
+        let mut track = project.tracks[project.find("title").unwrap().0].clone();
+        track.id = format!("text-{n}");
+        track.items[0].id = format!("title-{n}");
+        project.tracks.push(track);
+    }
+    let mut rig = plain_rig(project);
+    rig.settle();
+    let titles = (0..8).map(|n| format!("title-{n}"));
+    let all: Vec<String> = titles.chain(["song-1".into(), "cap-1".into()]).collect();
+    for id in &all {
+        rig.selection = HashSet::from([id.clone()]);
+        rig.settle();
+        let span = |index| rig.timeline.row_span(index).unwrap();
+        let (main, row) = (span(0), span(rig.project.find(id).unwrap().0));
+        assert!(main.span() > 79.0, "{main:?} for {id}");
+        assert!(row.span() > 28.0, "{row:?} for {id}");
+        assert!(row.max <= main.min || row.min >= main.max, "{id} is behind");
+        // What lies there is the clip, also where another row goes on behind it.
+        let clip = Pos2::new(rig.timeline.x_at(0.3).unwrap(), main.center());
+        for event in click_at(clip) {
+            rig.frame(vec![event]);
+        }
+        assert_eq!(rig.ids(), ["clip-1"], "{id}");
+    }
 }
 
 #[test]

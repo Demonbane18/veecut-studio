@@ -1311,7 +1311,7 @@ pub(super) static ACTIONS: &[Action] = &[
     },
     Action {
         id: "steady",
-        name: "Steady",
+        name: "Stabilize",
         about: "Takes the shake out",
         icon: "video-camera",
         group: Group::Motion,

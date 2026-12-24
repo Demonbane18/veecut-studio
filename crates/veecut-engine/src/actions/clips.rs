@@ -375,7 +375,7 @@ pub(super) fn steady(edit: &mut Edit) -> Result<Report> {
     if ids.is_empty() {
         return nothing("There is no video here, only still pictures.");
     }
-    let doing = "Steadying the picture";
+    let doing = "Stabilizing the picture";
     let tally = each(edit, doing, &ids, |job, p, id| {
         derive::steady(job, p, id, strength)
     })?;
@@ -383,7 +383,7 @@ pub(super) fn steady(edit: &mut Edit) -> Result<Report> {
         if off {
             format!("Put {n} back as filmed")
         } else {
-            format!("Steadied {n}")
+            format!("Stabilized {n}")
         }
     })
 }

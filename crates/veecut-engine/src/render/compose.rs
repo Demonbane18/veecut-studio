@@ -2502,6 +2502,18 @@ mod tests {
     }
 
     #[test]
+    fn the_moving_background_stands_behind_a_picture_somebody_adds() {
+        let dir = tempfile::tempdir().unwrap();
+        let flat = RgbaImage::from_pixel(64, 64, image::Rgba([0, 250, 0, 255]));
+        let mut p = still(dir.path(), (64, 64), &flat);
+        let ends = p.main().items[0].end();
+        crate::recipes::lay_scenery(&mut p, &["money"], &[0.0], ends + 2.0).unwrap();
+        assert_eq!(rgb(&frame(&p, dir.path(), 0.5), 32, 32), [0, 250, 0]);
+        assert_ne!(rgb(&frame(&p, dir.path(), ends + 1.0), 32, 32), [0, 250, 0]);
+        assert_eq!(p.duration(), ends);
+    }
+
+    #[test]
     fn a_crossfade_mixes_moved_and_keyed_clips_as_whole_frames() {
         let dir = tempfile::tempdir().unwrap();
         let flat = |c: [u8; 3]| RgbaImage::from_pixel(64, 64, image::Rgba([c[0], c[1], c[2], 255]));

@@ -1,11 +1,12 @@
 name: Retry missing machines
 
-# GitHub is short of Mac machines. It drops a job that waited 15 minutes for one, and `CI gate` then
-# fails. This starts such a run again, up to three times. It leaves alone a run where a job really
-# failed, a run somebody cancelled and a run that a newer push replaced.
+# GitHub is short of Mac machines and drops a job that waited 15 minutes for one. `CI gate` then
+# fails, or a release is left without its Mac download. This starts such a run again, up to three
+# times. It leaves alone a run where a job really failed, a run somebody cancelled and a run that a
+# newer one replaced.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Package macOS]
     types: [completed]
 
 permissions: {}
@@ -25,6 +26,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN: ${{ github.event.workflow_run.id }}
+          WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
           # A stranger can choose this name, so it is only ever passed as a quoted value.
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           EVENT: ${{ github.event.workflow_run.event }}
@@ -37,7 +39,7 @@ jobs:
                 | length > 0 and all(.steps | length == 0))')
             if [ "$missing" != true ]; then echo "No job is missing a machine."; exit; fi
             # Starting an older run again would cancel the newer one of the same pull request.
-            newest=$(gh run list --workflow CI --branch "$BRANCH" --event "$EVENT" --limit 1 --json databaseId --jq '.[0].databaseId')
+            newest=$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" --event "$EVENT" --limit 1 --json databaseId --jq '.[0].databaseId')
             if [ "$newest" != "$RUN" ]; then echo "Run $newest replaced this one."; exit; fi
             echo "GitHub had no machine. Try $try of 3."
             gh run rerun "$RUN" --failed

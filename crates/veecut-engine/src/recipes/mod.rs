@@ -1259,7 +1259,8 @@ pub(crate) fn hook(
 const HOOK_BAD_OPENERS: &[&str] = &[
     "and", "but", "so", "or", "nor", "yet", "because", "also", "then", "plus", "which", "whose",
     "although", "though", "whereas", "um", "uh", "like", "it", "its", "that", "this", "these",
-    "those", "they", "he", "she",
+    "those", "they", "he", "she", "kasi", "dahil", "tapos", "saka", "tsaka", "pero", "kaya", "at",
+    "ito", "iyan", "iyon", "yun", "yan", "siya", "sila",
 ];
 
 /// Openings of a hello (lowercase, letters only). It is no reason to keep watching.
@@ -1320,7 +1321,17 @@ fn can_open(text: &str) -> bool {
 /// its source time. None when nothing qualifies: a mid-video fragment is worse than no hook.
 pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
     let sentences = transcript.sentences();
-    let fits = |s: &&crate::transcript::Sentence| s.end_word - s.first <= 10 && can_open(&s.text);
+    // A pause inside a sentence makes two of it, and the second is a broken piece.
+    let whole = |s: &crate::transcript::Sentence| {
+        s.first == 0 || {
+            let before = &transcript.words[s.first - 1].text;
+            let before = before.trim_end_matches(['"', '\'', '”', '’', ')']);
+            before.ends_with(['.', '?', '!', '…'])
+        }
+    };
+    let fits = |s: &&crate::transcript::Sentence| {
+        s.end_word - s.first <= 10 && whole(s) && can_open(&s.text)
+    };
     let first = sentences.first()?;
     let picked = if fits(&first) {
         first
@@ -1798,6 +1809,14 @@ mod tests {
         // A fragment that would have been the opener is skipped for the next whole sentence.
         let (text, _) = hook_from(&words("And then we left. Why do you always quit?")).unwrap();
         assert_eq!(text.replace('*', ""), "Why do you always quit");
+        assert!(!can_open("Kasi ang Pilipino ay ginagamit sa Pilipinas."));
+        // The second half of a sentence somebody paused in.
+        let mut paused = words("We stacked some Pathfinder segments, and now we go!");
+        for word in &mut paused.words[3..] {
+            (word.start, word.end) = (word.start + 2.0, word.end + 2.0);
+        }
+        paused.words[0].text = "And".into();
+        assert!(hook_from(&paused).is_none());
         // Unaffected: a plain sentence and a non-English opener.
         assert!(hook_from(&words("We walked home. Why do you quit?")).is_some());
         assert!(hook_from(&words("Kumusta. Ako si Karl.")).is_some());

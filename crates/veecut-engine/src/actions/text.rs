@@ -5,7 +5,7 @@ use anyhow::Result;
 use super::{Edit, Report, nothing, quote};
 use crate::graphics::safe_area;
 use crate::ops::{self, Op};
-use crate::project::{Anim, Item, ItemBody, Point, TextPreset, TrackKind};
+use crate::project::{Anim, Item, ItemBody, Point, Project, TextPreset, TrackKind};
 use crate::recipes;
 
 /// Adds text and moves it clear of the face. Returns the item's id.
@@ -120,6 +120,36 @@ pub(super) fn title(edit: &mut Edit) -> Result<Report> {
     ))
 }
 
+/// When the person on the main track is seen from `from` on: the first moment without another
+/// picture over all of it, and for how many of `lasts` seconds. `from` when there is none.
+fn seen(p: &Project, from: f64, lasts: f64) -> (f64, f64) {
+    /// Long enough to read a name.
+    const READ: f64 = 1.5;
+    let mut over: Vec<(f64, f64)> = (p.tracks.iter())
+        .filter(|track| track.kind == TrackKind::Overlay && !track.hidden)
+        .flat_map(|track| &track.items)
+        .filter(|item| (item.clip()).is_some_and(|clip| clip.frame.is_none() && !clip.cut_out()))
+        .map(|item| (item.start, item.end()))
+        .collect();
+    over.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut at = from;
+    for &(start, end) in &over {
+        if start - at >= READ {
+            break;
+        }
+        at = at.max(end);
+    }
+    let next = over
+        .iter()
+        .map(|&(start, _)| start)
+        .find(|&start| start > at);
+    let until = next.unwrap_or(f64::MAX).min(super::length(p));
+    match until - at >= READ {
+        true => (at, lasts.min(until - at)),
+        false => (from, lasts),
+    }
+}
+
 pub(super) fn name_tag(edit: &mut Edit) -> Result<Report> {
     let name = edit.values.text("name").expect("required");
     let role = edit.values.text("role").unwrap_or_default();
@@ -134,16 +164,19 @@ pub(super) fn name_tag(edit: &mut Edit) -> Result<Report> {
         .filter(|item| item.start < 1.0)
         .map(Item::end)
         .fold(0.5, f64::max);
-    let at = edit
-        .values
-        .seconds("at")
-        .unwrap_or_else(|| after_hook.min((edit.length() - 4.0).max(0.0)));
+    let (at, lasts) = match edit.values.seconds("at") {
+        Some(at) => (at, 4.0),
+        None => {
+            let from = after_hook.min((edit.length() - 4.0).max(0.0));
+            seen(&edit.p, from, 4.0)
+        }
+    };
     let safe = safe_area(&edit.p.canvas);
     put(
         edit,
         &text,
         TextPreset::LowerThird,
-        (at, 4.0),
+        (at, lasts),
         (Anim::SlideRight, Anim::Fade),
         Point::new(safe.x + safe.w * 0.35, safe.y + safe.h * 0.83),
     )?;

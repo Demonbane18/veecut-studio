@@ -384,8 +384,8 @@ impl Workspace {
     }
 
     /// Copies the project in `dir` to a new folder in `projects/` named `name`: the project file
-    /// and the other files it keeps (transcripts, face data), without its undo history, caches,
-    /// notes or lock. Media stays where it is; asset paths that leave the project folder are
+    /// and the other files it keeps (transcripts, face data), without its undo history, notes or
+    /// lock, and of its caches only the files it shows. Media stays where it is; asset paths that leave the project folder are
     /// rewritten for the new folder. A project this build may not save is copied byte for byte
     /// and keeps its name. Returns the new folder.
     pub fn copy_project(&self, dir: &Path, name: &str) -> Result<PathBuf> {
@@ -448,6 +448,14 @@ impl Workspace {
                     continue;
                 }
                 copy_tree(&entry.path(), &target.join(&file_name))?;
+            }
+            // Of the caches only what the edit shows: the shapes of people who were cut out.
+            for asset in &loaded.project.assets {
+                let (from, to) = (dir.join(&asset.path), target.join(&asset.path));
+                if asset.path.starts_with(".cache") && from.is_file() {
+                    fs::create_dir_all(to.parent().unwrap_or(&target))?;
+                    fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
+                }
             }
             let file = target.join(PROJECT_FILE);
             match loaded.access {
@@ -1624,12 +1632,24 @@ mod tests {
         ws.save_project(&dir, &project).unwrap();
         fs::write(dir.join("transcript.json"), b"{}").unwrap();
         assert!(dir.join(".history").is_dir());
+        // A blurred background is a mask among the caches, and the edit cannot do without it.
+        let mask = Path::new(".cache/masks/who.mov");
+        fs::create_dir_all(dir.join(".cache/masks")).unwrap();
+        fs::write(dir.join(mask), b"shape").unwrap();
+        fs::write(dir.join(".cache/loudness.json"), b"{}").unwrap();
+        let mut person = asset(".cache/masks/who.mov");
+        person.id = "asset-2".into();
+        person.role = AssetRole::Mask;
+        project.assets.push(person);
+        ws.save_project(&dir, &project).unwrap();
 
         let copy = ws.copy_project(&dir, "").unwrap();
         assert_ne!(copy, dir);
         let copied = Project::load(&copy.join(PROJECT_FILE)).unwrap();
         assert_eq!(copied.name, "Talk copy");
         assert!(copied.asset_path(&copy, &copied.assets[0]).is_file());
+        assert_eq!(fs::read(copy.join(mask)).unwrap(), b"shape");
+        assert!(!copy.join(".cache/loudness.json").exists());
         assert!(copy.join("transcript.json").is_file());
         assert!(!copy.join(".history").exists());
         assert_eq!(Project::load(&dir.join(PROJECT_FILE)).unwrap().name, "Talk");

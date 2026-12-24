@@ -1895,16 +1895,7 @@ pub(super) fn check_video(edit: &mut Edit) -> Result<Report> {
             Some(_) => {}
         }
     }
-    let open = recipes::open_notes(&edit.p).count();
-    if open > 0 {
-        found.push(format!(
-            "{} from the first draft still open.",
-            match open {
-                1 => "1 note is".to_string(),
-                n => format!("{n} notes are"),
-            }
-        ));
-    }
+    found.extend(recipes::open_notes(&edit.p).map(|(_, words)| words.to_owned()));
     let title = match found.len() {
         0 => "Nothing to fix".to_string(),
         n => count(n, "thing") + " to check",

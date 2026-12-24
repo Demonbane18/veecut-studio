@@ -197,6 +197,48 @@ fn text_survives_what_is_cut_under_it() {
 }
 
 #[test]
+fn a_name_tag_waits_until_the_person_is_seen() {
+    let mut desk = desk();
+    for (start, duration) in [(0.0, 3.0), (3.5, 2.0), (8.0, 4.0)] {
+        apply(
+            &mut desk.p,
+            json!({ "op": "add_clip", "asset": "asset-2", "track": "broll",
+                "start": start, "duration": duration }),
+        );
+    }
+    let tag = |ask: &str| {
+        let done = desk.run(ask);
+        let tag = texts(&done.project, TextPreset::LowerThird)[0];
+        (tag.start, tag.duration)
+    };
+    // Half a second between two pictures is too short to read a name.
+    assert_eq!(tag("name_tag name=Ana Cruz"), (5.5, 2.5));
+    assert_eq!(tag("name_tag name=Ana Cruz at=1"), (1.0, 4.0));
+}
+
+#[test]
+fn a_voice_with_captions_and_no_picture_can_be_edited() {
+    let mut desk = desk();
+    // As a script leaves it: the voice on a sound track and nothing on the main one.
+    let clip = desk.p.main_mut().items.remove(0);
+    let voice = desk.p.track_of_kind(TrackKind::Audio).unwrap();
+    desk.p.tracks[voice].items.push(clip);
+    let long = length(&desk.p);
+    assert!(long > 20.0);
+    let ids: Vec<_> = suggest(&desk.scene(0.0, &[]), 9);
+    assert!(!ids.is_empty());
+    let titled = desk.run("add_title text=Hello");
+    assert!(texts(&titled.project, TextPreset::Title)[0].duration > 2.0);
+    let ended = desk.run("end_card");
+    let card = texts(&ended.project, TextPreset::Cta)[0].end();
+    assert!((card - long).abs() < 0.05, "{card} in {long}");
+    let shorter = desk.run("cut_pauses").project;
+    assert!(length(&shorter) < long - 1.0);
+    assert_eq!(text(&shorter), text(&desk.p), "no word is lost");
+    desk.keep("cinematic");
+}
+
+#[test]
 fn a_line_said_twice_is_heard_once() {
     let desk = desk();
     let line = "and sometimes you say a line twice";

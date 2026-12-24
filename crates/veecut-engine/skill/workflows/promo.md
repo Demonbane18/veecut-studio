@@ -27,7 +27,7 @@ veecut edit inbox/app-demo.mp4 inbox/dashboard.png --kind promo --copy "Your nex
 veecut edit inbox/app-demo.mp4 --kind promo --copy promo-lines.txt --json
 ```
 
-The shape follows the style format (vertical by default); pass `--aspect 16:9` or `--aspect 4:5` for other placements.
+The shape follows the footage; pass `--aspect 9:16`, `--aspect 16:9` or `--aspect 4:5` for where it will be posted.
 
 ## What the recipe does
 

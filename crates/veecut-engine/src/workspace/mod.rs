@@ -356,11 +356,12 @@ impl Workspace {
     /// A new empty folder in `projects/` named for `name` and today's date, with `-2`, `-3`...
     /// when taken.
     fn new_project_dir(&self, name: &str) -> Result<PathBuf> {
-        let base = format!(
-            "{}-{}",
-            slugify(name),
-            chrono::Local::now().format("%Y-%m-%d")
-        );
+        let today = chrono::Local::now();
+        let slug = slugify(name);
+        // "Vlog, Dec 25" says the day already.
+        let day = slugify(&today.format("-%b-%-d").to_string());
+        let slug = slug.strip_suffix(&format!("-{day}")).unwrap_or(&slug);
+        let base = format!("{slug}-{}", today.format("%Y-%m-%d"));
         let projects = self.projects();
         fs::create_dir_all(&projects)
             .with_context(|| format!("creating {}", projects.display()))?;
@@ -867,7 +868,20 @@ pub fn read_words(path: &Path) -> Result<String> {
     const MOST: u64 = 1 << 20;
     let bytes = fsutil::read_up_to(&words_file(path)?, MOST)?;
     let words = String::from_utf8(bytes).ok();
-    words.with_context(|| format!("{} is not a plain text file (UTF-8)", path.display()))
+    let words =
+        words.with_context(|| format!("{} is not a plain text file (UTF-8)", path.display()))?;
+    let lyrics = path.extension().unwrap_or_default();
+    if !lyrics.eq_ignore_ascii_case("lrc") {
+        return Ok(words);
+    }
+    // `[ti:The song]` and the like say what the song is. Nobody sings them.
+    let about = |line: &str| {
+        let tag = line.trim().strip_prefix('[');
+        let tag = tag.and_then(|line| line.strip_suffix(']')?.split_once(':'));
+        tag.is_some_and(|(name, _)| !name.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let sung = words.split_inclusive('\n').filter(|line| !about(line));
+    Ok(sung.collect())
 }
 
 /// The file behind `path`, once [`read_words`] may read it.
@@ -2154,6 +2168,16 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn what_an_lrc_file_says_about_the_song_is_no_lyric() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("song.lrc");
+        let text = "[ti:Moon River]\n[ar: Audrey]\n[re:x]\n[00:01.5] Moon river\n[00:04.0]\n";
+        fs::write(&file, text).unwrap();
+        let sung = "[00:01.5] Moon river\n[00:04.0]\n";
+        assert_eq!(read_words(&file).unwrap(), sung);
+    }
+
     #[test]
     fn words_never_come_from_a_hidden_file_or_through_a_link_out_of_the_workspace() {
         use std::os::unix::fs::symlink;

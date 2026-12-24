@@ -122,8 +122,10 @@ pub fn choose(
     }
     if let [dir] = files
         && dir.is_dir()
+        && **dir != *ws.inbox()
+        && **dir != *ws.root
     {
-        req.name.get_or_insert_with(|| speech::stem(dir));
+        req.name = req.name.take().or_else(|| named::chosen_name(dir));
     }
     let (mut texts, mut media): (Vec<_>, Vec<_>) = all.into_iter().partition(|file| is_text(file));
     // Nobody named the ones in a folder, and one can be a link to anything.

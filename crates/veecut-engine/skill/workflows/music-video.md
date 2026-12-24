@@ -27,7 +27,7 @@ Write the LRC lyrics to a text file (outside `inbox/`), then:
 veecut edit inbox/clip1.mp4 inbox/clip2.mp4 inbox/clip3.mp4 --kind music-video --music inbox/song.wav --copy lyrics.lrc --json
 ```
 
-The shape follows the style format (vertical by default); pass `--aspect 16:9` for YouTube.
+The shape follows the footage; pass `--aspect 9:16` for TikTok and Reels.
 
 ## What the recipe does
 

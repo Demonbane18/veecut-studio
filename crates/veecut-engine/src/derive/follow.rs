@@ -47,6 +47,33 @@ pub fn subject(job: &mut Job, project: &Project, item: &str) -> Result<Subject> 
     look(job, project, &shot, shape(project, &shot))
 }
 
+/// The point each of `items` is best framed around, without following anything: None where nobody
+/// and nothing stands out, or when it was stopped.
+pub(crate) fn aims(
+    ws: &Workspace,
+    dir: &Path,
+    stop: &Stop,
+    project: &Project,
+    items: &[String],
+) -> Vec<Option<Point>> {
+    crate::recipes::by_fours(items, |item| {
+        let mut job = Job {
+            ws,
+            dir,
+            stop,
+            progress: &mut |_| {},
+        };
+        let found = subject(&mut job, project, item).ok()?;
+        let middle = |of: fn(&Point) -> f32| {
+            let mut all: Vec<f32> = found.path.iter().map(|(_, point)| of(point)).collect();
+            all.sort_by(f32::total_cmp);
+            all.get(all.len() / 2).copied()
+        };
+        let seen = found.seen != Seen::Nothing;
+        seen.then(|| Some(Point::new(middle(|p| p.x)?, middle(|p| p.y)?)))?
+    })
+}
+
 fn look(job: &mut Job, project: &Project, shot: &Shot, shape: f64) -> Result<Subject> {
     let (from, to) = (shot.from, shot.to);
     let part = part(&shot.clip);

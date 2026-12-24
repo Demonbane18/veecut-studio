@@ -247,6 +247,16 @@ pub(super) static ACTIONS: &[Action] = &[
         kinds: &[],
     },
     Action {
+        id: "cut_faster",
+        name: "Faster cuts",
+        about: "Cuts twice as often, on the beat",
+        icon: "lightning",
+        group: Group::Cut,
+        words: &["make the cuts faster", "faster cuts", "bilisan ang cuts"],
+        inputs: &[],
+        kinds: &[],
+    },
+    Action {
         id: "beat_marks",
         name: "Beat marks",
         about: "Shows the beats on the timeline",
@@ -1762,22 +1772,7 @@ pub(super) fn problems(edit: &Edit) -> Vec<String> {
         ));
     }
     let mut graphics = edit.graphics();
-    let hidden: Vec<f64> = graphics
-        .caption_placements(p)
-        .iter()
-        .filter(|page| page.face == FaceFit::Hidden)
-        .map(|page| page.start)
-        .collect();
-    if let Some(first) = hidden.first() {
-        found.push(format!(
-            "{} no room beside the face or text, the first at {}.",
-            match hidden.len() {
-                1 => "1 caption has".to_string(),
-                n => format!("{n} captions have"),
-            },
-            clock(*first)
-        ));
-    }
+    found.extend(no_room(&hidden_captions(&mut graphics, p)));
     let size = (p.canvas.width, p.canvas.height);
     for track in p
         .tracks
@@ -1844,6 +1839,24 @@ fn clipped_words(dir: &Path, p: &Project) -> Vec<String> {
         .take(3)
         .map(|(at, word)| format!("A cut goes through {} at {}.", quote(word, 30), clock(*at)))
         .collect()
+}
+
+/// When the captions start that do not show, because every place would cover a face or a text.
+pub(super) fn hidden_captions(graphics: &mut crate::graphics::Graphics, p: &Project) -> Vec<f64> {
+    let pages = graphics.caption_placements(p);
+    let hidden = pages.iter().filter(|page| page.face == FaceFit::Hidden);
+    hidden.map(|page| page.start).collect()
+}
+
+pub(super) fn no_room(hidden: &[f64]) -> Option<String> {
+    let first = clock(*hidden.first()?);
+    let captions = match hidden.len() {
+        1 => "1 caption has".to_string(),
+        n => format!("{n} captions have"),
+    };
+    Some(format!(
+        "{captions} no room beside the face or text, the first at {first}."
+    ))
 }
 
 pub(super) fn check_video(edit: &mut Edit) -> Result<Report> {

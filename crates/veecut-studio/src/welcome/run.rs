@@ -31,20 +31,16 @@ impl Start {
         self.options.find && (script || kind == VideoKind::Documentary)
     }
 
-    /// The shape somebody asked for, else what suits the kind.
+    /// The shape somebody asked for, else what suits the kind and the footage.
     pub(super) fn canvas(&self, kind: VideoKind) -> Canvas {
-        let wide = matches!(
-            kind,
-            VideoKind::TalkingHeadLong
-                | VideoKind::Tutorial
-                | VideoKind::Podcast
-                | VideoKind::Documentary
-        );
-        self.shape().unwrap_or_else(if wide {
-            Canvas::landscape
-        } else {
-            Canvas::vertical
-        })
+        let usual = || recipes::usual_canvas(kind, self.footage(), Canvas::vertical());
+        self.shape().unwrap_or_else(usual)
+    }
+
+    /// Width and height of what was given to look at.
+    fn footage(&self) -> impl Iterator<Item = (u32, u32)> {
+        let seen = self.seen().filter(|(what, _)| *what != InboxKind::Audio);
+        seen.map(|(_, info)| (info.width, info.height))
     }
 
     fn shape(&self) -> Option<Canvas> {
@@ -331,23 +327,19 @@ impl Studio {
     pub(super) fn edit_by_hand(&mut self) {
         let start = &self.start;
         let kind = start.kind_now().unwrap_or_default();
-        // The shape of the first video, unless somebody chose one.
-        let canvas = start.shape().unwrap_or_else(|| {
-            let mut seen = start.seen();
-            let first = seen.find(|(what, _)| *what != InboxKind::Audio);
-            match first {
-                Some((_, info)) if info.width > info.height => Canvas::landscape(),
-                Some(_) => Canvas::vertical(),
-                None => start.canvas(kind),
+        // Every kind keeps the shape of the footage here, unless somebody chose one.
+        let canvas = start
+            .shape()
+            .or_else(|| recipes::footage_canvas(start.footage()))
+            .unwrap_or_else(|| start.canvas(kind));
+        let name = match (start.options.name.trim(), &start.files.name) {
+            ("", Some(folder)) => folder.clone(),
+            ("", None) => {
+                let first = start.files.paths().next();
+                recipes::video_name(first.map(PathBuf::as_path), kind)
             }
-        });
-        let name = start.options.name.trim();
-        let name = if name.is_empty() {
-            start.files.name.as_deref().unwrap_or("My video")
-        } else {
-            name
+            (name, _) => name.to_owned(),
         };
-        let name = name.to_owned();
         let files: Vec<_> = start
             .usable()
             .map(|file| (file.path.clone(), file.what))

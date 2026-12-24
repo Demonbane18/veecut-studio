@@ -45,7 +45,7 @@ pub(crate) use fields::{finish_frame, take_draft};
 pub(crate) use project::adjust;
 #[cfg(test)]
 pub(crate) use review::summary;
-pub(crate) use review::{needs_review, pending_reviews, receipt};
+pub(crate) use review::{Checked, check_row, needs_review, pending_reviews, receipt, time_in};
 pub(crate) use sound::mix;
 pub(crate) use text::{edit_words, text_position};
 

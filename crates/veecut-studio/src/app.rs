@@ -739,9 +739,7 @@ impl Studio {
             let reloaded = self.reload_external(true);
             self.finish_note(reloaded);
         }
-        if !self.services.agent_busy {
-            self.dispatch_note();
-        }
+        self.poll_requests(ctx);
         while let Ok((epoch, id, result)) = self.wave_rx.try_recv() {
             if epoch == self.epoch {
                 match result {
@@ -944,6 +942,8 @@ impl Studio {
         let captions = &self.browse.captions;
         self.timeline.highlight_range = if let Some(section) = self.note_draft.section {
             self.note_draft.at.map(|at| (at, section.until))
+        } else if let Some(part) = self.note_draft.part() {
+            Some(part)
         } else if captions.lines(self.browse.tab) {
             let line = captions.speech.range(doc.revision);
             line.map(|line| (line.from, line.to))
@@ -1126,6 +1126,7 @@ impl eframe::App for Studio {
         }
         if self.document.is_some() {
             self.player(ui);
+            self.steps_card(&ctx);
         } else {
             self.welcome(ui);
         }
@@ -1200,6 +1201,7 @@ impl eframe::App for Studio {
                     .iter()
                     .any(|card| matches!(card.thumbnail, Thumbnail::Loading))
                 && (!self.ask.is_open() || agent_ready)
+                && self.ask.ready()
                 // The welcome screen shows what the readiness check found.
                 && self.readiness.result.is_some();
             // A drop capture waits for what the drop started: an import, a copy to the inbox,
@@ -1638,8 +1640,6 @@ mod tests {
             );
             rig.frame(vec![]);
         }
-        let change = rig.studio.ask.change.as_ref().unwrap();
-        assert!(change.detail.starts_with("Length"), "{}", change.detail);
         rig.frame(vec![]);
         assert!(rig.sees("Changed outside Studio"));
         // An edit made here takes the marks and their message away.
@@ -1648,70 +1648,6 @@ mod tests {
         rig.frame(vec![]);
         assert!(!rig.sees("Changed outside Studio"));
         assert!(rig.studio.timeline.first_change(&original).is_none());
-        original.save(&path).unwrap();
-    }
-
-    /// A note ends as `poll` ends it, without an agent running: the file changed and the run is
-    /// done. The row over the prompt box names the agent, and its buttons work.
-    #[test]
-    #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
-    fn a_finished_note_names_its_agent_and_can_be_shown_and_undone() {
-        use crate::notes::{Draft, State};
-        use veecut_engine::agent::AgentKind;
-        let mut rig = Rig::open();
-        let original = rig.project().clone();
-        let (path, dir) = {
-            let doc = rig.studio.document.as_ref().unwrap();
-            (doc.path.clone(), doc.dir().to_owned())
-        };
-        let marker = veecut_engine::project::Marker {
-            at: 0.0,
-            note: "Cut the pause".into(),
-            done: false,
-            region: None,
-            items: Vec::new(),
-        };
-        let (agent, model) = (AgentKind::Claude, Default::default());
-        let id = rig
-            .studio
-            .notes
-            .enqueue(
-                &dir,
-                &original,
-                marker,
-                None,
-                false,
-                agent,
-                model,
-                &Draft::default(),
-            )
-            .unwrap();
-        let note = rig.studio.notes.get(id).unwrap().clone();
-        original.save(&note.before(&dir)).unwrap();
-        rig.studio
-            .notes
-            .transition(&dir, id, State::Working, None, None)
-            .unwrap();
-        let mut edited = original.clone();
-        ops::apply(&mut edited, &Op::CutRange { from: 4.5, to: 5.5 }).unwrap();
-        edited.save(&path).unwrap();
-        let reloaded = rig.studio.reload_external(true);
-        rig.studio.finish_note(reloaded);
-        let line = format!("{} · Length 0:18 to 0:17", agent.label());
-        let named = |rig: &mut Rig| {
-            rig.frame(vec![]);
-            rig.parts.iter().any(|part| part.name.starts_with(&line))
-        };
-        assert!(named(&mut rig) && rig.sees("Cut the pause"));
-        rig.click("Show", false);
-        assert!((rig.studio.playhead - 4.5).abs() < 0.02);
-        assert!(named(&mut rig), "looking at the change keeps it");
-        rig.click("Undo", false);
-        assert_eq!(rig.project().tracks, original.tracks);
-        assert_eq!(rig.studio.notes.get(id).unwrap().state, State::Undone);
-        assert!(!named(&mut rig));
-        assert_eq!(rig.studio.timeline.first_change(rig.project()), None);
-        rig.studio.notes.remove(&dir, id).unwrap();
         original.save(&path).unwrap();
     }
 

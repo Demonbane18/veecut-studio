@@ -985,13 +985,42 @@ pub(crate) fn menu<R>(button: &Response, rows: impl FnOnce(&mut Ui) -> R) -> Opt
 /// A row of a menu: an icon, words, and a quiet note at the right such as a shortcut.
 pub(crate) fn menu_row(ui: &mut Ui, icon: Icon, words: &str, note: &str) -> Response {
     let note = RichText::new(note).small().color(theme::TEXT_MUTED);
-    let row = Button::new((icon, words))
+    let row = Button::selectable(false, (icon, words))
+        .truncate()
         .right_text(note)
         .gap(10.0)
         .min_size(vec2(ui.available_width(), 32.0));
     let row = ui.add(row);
     row.widget_info(|| WidgetInfo::labeled(Role::MenuItem, ui.is_enabled(), words));
     row
+}
+
+/// A row of a list the arrow keys walk through. `on`: they are on this one. The note at the right
+/// gives way to the words; cut short, it is whole in a tooltip.
+pub(crate) fn pick_row(ui: &mut Ui, icon: Icon, words: &str, note: &str, on: bool) -> Response {
+    let width = ui.available_width();
+    let font = TextStyle::Button.resolve(ui.style());
+    let taken = ui
+        .painter()
+        .layout_no_wrap(words.to_owned(), font, theme::TEXT)
+        .size()
+        .x;
+    let row = Button::selectable(on, (icon, words))
+        .truncate()
+        .gap(10.0)
+        .min_size(vec2(width, 32.0));
+    let row = ui.add(row);
+    row.widget_info(|| WidgetInfo::labeled(Role::MenuItem, ui.is_enabled(), words));
+    let mut place = row.rect.shrink2(vec2(12.0, 0.0));
+    place.min.x += taken + 46.0;
+    let small = RichText::new(note).small();
+    if note.is_empty() {
+        row
+    } else if place.width() < 40.0 || line(ui, place, small, theme::TEXT_MUTED, Align::Max) {
+        row.on_hover_text(note)
+    } else {
+        row
+    }
 }
 
 /// A small panel under `button` while `open`. The caller flips that when the button is clicked;

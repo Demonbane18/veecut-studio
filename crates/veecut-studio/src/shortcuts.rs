@@ -41,6 +41,9 @@ pub(super) enum Command {
     NextCut,
     AddNote,
     SendNote,
+    Point,
+    Actions,
+    StopRequest,
     LeftTab(Tab),
     Shortcuts,
     Escape,
@@ -155,6 +158,21 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         "Send what you typed",
         Command::SendNote,
         &[(CMD, Key::Enter)],
+    ),
+    (
+        "Point at what to change",
+        Command::Point,
+        &[(PLAIN, Key::P)],
+    ),
+    (
+        "Everything VeeCut can do",
+        Command::Actions,
+        &[(PLAIN, Key::Slash)],
+    ),
+    (
+        "Stop what is running",
+        Command::StopRequest,
+        &[(CMD, Key::Period)],
     ),
     // The browser's tabs, in the order they stand. 5, 6 and 8 wait for theirs.
     (
@@ -308,6 +326,7 @@ impl Studio {
                                     | Command::FindFiles
                                     | Command::FindSpeech
                                     | Command::SendNote
+                                    | Command::StopRequest
                                     | Command::LeftTab(_)
                                     | Command::Escape
                             )
@@ -399,7 +418,10 @@ impl Studio {
                 self.browse.tab = tab;
             }
             Command::AddNote => self.begin_note(None, ctx),
-            Command::SendNote => self.run_agent(ctx),
+            Command::SendNote => self.send(ctx),
+            Command::Point => self.start_pointing(ctx),
+            Command::StopRequest => self.stop_request(),
+            Command::Actions => self.open_actions(ctx),
             Command::Split => self.cut(Cut::Split),
             Command::DeleteBefore => self.cut(Cut::Before),
             Command::DeleteAfter => self.cut(Cut::After),

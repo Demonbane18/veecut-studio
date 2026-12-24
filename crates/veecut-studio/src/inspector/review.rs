@@ -37,33 +37,59 @@ pub(crate) fn pending_reviews(project: &Project) -> impl Iterator<Item = (usize,
     })
 }
 
-pub(crate) fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
-    let mut pending = pending_reviews(project).peekable();
-    if pending.peek().is_none() {
-        return;
-    }
-    let duration = project.duration();
-    for (index, marker) in pending {
-        ui.push_id(("auto_review", index), |ui| {
-            let note = marker.note.trim_start_matches(AUTO_REVIEW_PREFIX);
-            ui.add(egui::Label::new(crate::timeline::strip_emphasis(note)).wrap());
-            ui.horizontal(|ui| {
-                let at = review_play_at(note).filter(|&at| at < duration);
-                let play = at.map_or("Play".into(), crate::timeline::fine_clock);
-                if duration > 0.0 && ui.button((Icon::PLAY, play)).clicked() {
-                    request_play(ui.ctx(), at.unwrap_or(0.0));
-                }
-                if ui.button((Icon::CHECK, "Fine")).clicked() {
-                    ops.push(set(&format!("/markers/{index}/done"), json!(true)));
-                }
-            });
-            ui.add_space(6.0);
+/// What a person does about one thing to check.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Checked {
+    Fine,
+    /// Plays the spot it is about.
+    Look,
+}
+
+/// One thing to check: a tick to be done with it, its words, and the time it is about, to jump
+/// there.
+pub(crate) fn check_row(ui: &mut Ui, words: &str, at: Option<f64>) -> Option<Checked> {
+    let mut act = None;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if ui.add(kit::icon_button(Icon::CIRCLE, "Fine")).clicked() {
+            act = Some(Checked::Fine);
+        }
+        let room = ui.available_width() - if at.is_some() { 56.0 } else { 0.0 };
+        ui.vertical(|ui| {
+            ui.set_width(room);
+            ui.add_space(5.0);
+            ui.add(egui::Label::new(words).wrap());
         });
+        if let Some(at) = at {
+            let clock = egui::RichText::new(crate::timeline::format_clock(at));
+            let time = ui.add(kit::quiet(clock.color(theme::ACCENT)));
+            if time.on_hover_text("Play it").clicked() {
+                act = Some(Checked::Look);
+            }
+        }
+    });
+    act
+}
+
+pub(crate) fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
+    let duration = project.duration();
+    for (index, marker) in pending_reviews(project) {
+        let note = marker.note.trim_start_matches(AUTO_REVIEW_PREFIX);
+        let at = time_in(note).filter(|&at| at < duration);
+        let words = crate::timeline::strip_emphasis(note);
+        match ui
+            .push_id(("auto_review", index), |ui| check_row(ui, &words, at))
+            .inner
+        {
+            Some(Checked::Fine) => ops.push(set(&format!("/markers/{index}/done"), json!(true))),
+            Some(Checked::Look) => request_play(ui.ctx(), at.unwrap_or(0.0)),
+            None => {}
+        }
     }
 }
 
 /// The time on the timeline a note is about, if it names one.
-fn review_play_at(note: &str) -> Option<f64> {
+pub(crate) fn time_in(note: &str) -> Option<f64> {
     let note = note.to_ascii_lowercase();
     let bytes = note.as_bytes();
     let mut i = 0;
@@ -133,19 +159,19 @@ mod tests {
     #[test]
     fn review_play_uses_timeline_time_not_source_time() {
         assert_eq!(
-            review_play_at("Caption hidden at 2.00-2.50 s. Zoom out."),
+            time_in("Caption hidden at 2.00-2.50 s. Zoom out."),
             Some(2.0)
         );
         assert_eq!(
-            review_play_at("The face was not found, first at timeline 4.2 s."),
+            time_in("The face was not found, first at timeline 4.2 s."),
             Some(4.2)
         );
         assert_eq!(
-            review_play_at("Possible repeat kept at 1.20-2.30s of the source: \"hi\"."),
+            time_in("Possible repeat kept at 1.20-2.30s of the source: \"hi\"."),
             None
         );
         assert_eq!(
-            review_play_at("Automatic hook: \"Hi\". Check that it works as the opener."),
+            time_in("Automatic hook: \"Hi\". Check that it works as the opener."),
             None
         );
     }

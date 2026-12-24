@@ -1371,20 +1371,17 @@ mod tests {
                 .enqueue(
                     dir.path(),
                     &studio.document.as_ref().unwrap().project,
-                    Marker {
-                        at: 1.0,
-                        note: format!("{state:?} sample"),
-                        items: Vec::new(),
-                        region: None,
-                        done: false,
+                    notes::Request {
+                        words: format!("{state:?} sample"),
+                        at: Some(1.0),
+                        agent: Some(veecut_engine::agent::AgentKind::Codex),
+                        ..Default::default()
                     },
-                    None,
-                    true,
-                    veecut_engine::agent::AgentKind::Codex,
-                    Default::default(),
                     &Draft::default(),
                 )
                 .unwrap();
+            // Only one that left something half done is worth a look.
+            studio.notes.get_mut(id).unwrap().changes = vec!["1 pause cut".into()];
             studio
                 .notes
                 .transition(dir.path(), id, notes::State::Working, None, None)
@@ -1407,7 +1404,8 @@ mod tests {
                 .iter()
                 .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
         };
-        assert!(has("Failed sample") && has("Unknown sample") && !has("Done sample"));
+        let row = |name: &str| has(&format!("“{name} sample” stopped halfway: 1 pause cut"));
+        assert!(row("Failed") && row("Unknown") && !row("Done"));
         let mut export = key(Key::E, true);
         if let Event::Key { modifiers, .. } = &mut export {
             *modifiers = Modifiers::COMMAND;
@@ -1522,7 +1520,6 @@ mod tests {
             .create_project("New cut", VideoKind::Vlog, Canvas::square())
             .unwrap();
         studio.guide.watched = true;
-        studio.guide.ask_skipped = true;
         studio.guide.exported = Some(dir.path().join("guide-false.mp4"));
         let saved = studio.export.result.clone();
         studio.open_export_history();
@@ -1537,7 +1534,7 @@ mod tests {
         studio.workspace = other;
         studio.open_project(next).unwrap();
         studio.poll(&ctx);
-        assert!(!studio.guide.watched && !studio.guide.ask_skipped);
+        assert!(!studio.guide.watched);
         assert!(studio.guide.exported.is_none() && !studio.export.resume);
         assert!(!studio.export.open && studio.export.history.is_none());
         studio.open_export();

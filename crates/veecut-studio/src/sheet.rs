@@ -276,6 +276,13 @@ impl Sheet {
                 kit::menu_row(ui, Icon::PENCIL_SIMPLE, "Rename", "");
                 let note = "⌘Z";
                 kit::menu_row(ui, Icon::CLOCK_COUNTER_CLOCKWISE, "Earlier versions", note);
+                kit::pick_row(
+                    ui,
+                    Icon::SCISSORS,
+                    "Under the arrow keys",
+                    "saves 9 s",
+                    true,
+                );
                 ui.add_enabled_ui(false, |ui| {
                     kit::menu_row(ui, Icon::FOLDER_OPEN, "Open folder", "");
                 });

@@ -1,6 +1,7 @@
 //! Native desktop editor for the project files shared with VeeCut's CLI and agents.
 
 mod app;
+mod changes;
 mod diagnostics;
 mod generate_panel;
 mod icons;

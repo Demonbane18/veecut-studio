@@ -111,17 +111,18 @@ impl AgentTranscript {
             agent::Output::Rendering(rendering) => self.rendering = rendering,
             agent::Output::Step {
                 id,
+                kind,
                 label,
                 detail,
                 start,
                 end,
                 ok,
-                ..
             } => {
                 agent_panel::record_step(
                     &mut self.steps,
                     agent_panel::StepRow {
                         id,
+                        kind,
                         label,
                         detail,
                         start,
@@ -407,7 +408,6 @@ pub(crate) struct Services {
     agent_stop: Option<agent::Stop>,
     agent_started: Option<Instant>,
     last_agent_output: Option<Instant>,
-    anchor_agent: bool,
     transcript: AgentTranscript,
     catalog: Option<skills::Catalog>,
     installed: HashSet<String>,
@@ -496,7 +496,6 @@ impl Services {
             agent_stop: None,
             agent_started: None,
             last_agent_output: None,
-            anchor_agent: false,
             transcript: AgentTranscript::default(),
             catalog: None,
             installed: HashSet::new(),
@@ -788,16 +787,33 @@ impl Services {
         self.picks.get(kind)
     }
 
-    pub fn note_at_playhead(&self) -> bool {
-        self.anchor_agent
+    /// How the run of `note` ended, which `sent` was started with.
+    pub fn note_outcome(&self, note: &Note, sent: AgentKind) -> NoteOutcome {
+        self.transcript.outcome(sent, &note.model, &self.picks)
     }
 
-    pub fn note_outcome(&self, note: &Note) -> NoteOutcome {
-        self.transcript
-            .outcome(note.agent, &note.model, &self.picks)
+    /// The skills an agent can be told to use, with what they are for.
+    pub fn agent_skills(&self) -> impl Iterator<Item = (&str, &str)> {
+        let named = self.my_skills.iter();
+        named.map(|skill| (skill.name.as_str(), skill.description.as_str()))
     }
 
-    pub fn start_note(&mut self, ws: &Workspace, path: &Path, project: &Project, note: &Note) {
+    /// Starts `kind` on `note`. `before` is the request before it and what that changed, for words
+    /// such as "a bit bigger".
+    pub fn start_note(
+        &mut self,
+        ws: &Workspace,
+        path: &Path,
+        project: &Project,
+        note: &Note,
+        kind: AgentKind,
+        before: Option<(&str, &str)>,
+    ) {
+        let things: Vec<String> = note
+            .things
+            .iter()
+            .map(|thing| thing.line(project))
+            .collect();
         let selected = note.marker.items.iter().cloned().collect();
         let mut items = agent_panel::selected_items(project, &selected);
         items.sort_by_key(|item| note.marker.items.iter().position(|id| id == item.id));
@@ -807,10 +823,11 @@ impl Services {
             section: note.section,
             region: note.marker.region,
             frame_path,
+            things: &things,
+            before,
         };
         let prompt =
             agent::studio_prompt(path, &note.marker.note, context, &items, Some(annotation));
-        let kind = note.agent;
         let selection = note.model.clone();
         self.transcript = AgentTranscript {
             note: note.marker.note.clone(),

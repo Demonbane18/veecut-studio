@@ -91,6 +91,19 @@ struct Piece {
 pub(crate) struct Moments(Vec<Piece>);
 
 impl Moments {
+    /// The other way: from a time in the new edit to the same moment in the old one.
+    pub fn back(&self) -> Self {
+        let turned = self.0.iter().map(|piece| Piece {
+            from: piece.start,
+            to: piece.end,
+            start: piece.from,
+            end: piece.to,
+        });
+        let mut pieces: Vec<_> = turned.collect();
+        pieces.sort_by(|a, b| a.from.total_cmp(&b.from));
+        Self(pieces)
+    }
+
     pub fn follow(&self, at: f64) -> f64 {
         let Some(last) = self.0.last() else { return at };
         if at >= last.to {

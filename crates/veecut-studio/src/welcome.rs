@@ -109,8 +109,13 @@ impl<T: Send + 'static> Job<T> {
         }
     }
 
-    fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         self.cancel.stop();
+    }
+
+    /// The last progress line.
+    pub(super) fn latest(&self) -> &str {
+        self.lines.back().map_or("", String::as_str)
     }
 
     pub(super) fn cancelling(&self) -> bool {
@@ -125,7 +130,11 @@ impl<T: Send + 'static> Job<T> {
             if cancelling { "Cancelling" } else { doing },
             short_duration(self.started.elapsed().as_secs_f64())
         ));
-        let latest = self.lines.back().map_or("Starting", String::as_str);
+        let latest = if self.lines.is_empty() {
+            "Starting"
+        } else {
+            self.latest()
+        };
         ui.add(
             egui::ProgressBar::new(self.fraction)
                 .show_percentage()

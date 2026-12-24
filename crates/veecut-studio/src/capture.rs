@@ -628,7 +628,7 @@ impl Studio {
             "failed" => {
                 let mut notes = self.notes.unfinished_edits();
                 let note = notes.next_back().context("No request failed")?;
-                self.ask.failed = Some(note.id);
+                self.ask.says = Some(ask::Says::Failed(note.id));
             }
             "compare" => {
                 let mut notes = self.notes.rows.iter().rev();

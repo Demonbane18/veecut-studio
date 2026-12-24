@@ -224,13 +224,40 @@ fn name(source: &Path, (from, to): (f64, f64), tool: &Tool) -> Result<(String, S
         // Made from a made file: name the recording once.
         stem = root.to_owned().into();
     }
+    let key: String = key.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    Ok((format!("{}-{}", plain(&stem), tool.name()), key))
+}
+
+/// A recording's name as the files made from it begin.
+fn plain(stem: &str) -> String {
     let stem: String = stem
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
         .take(40)
         .collect();
-    let key: String = key.iter().take(4).map(|b| format!("{b:02x}")).collect();
-    Ok((format!("{}-{}", stem.trim_matches('-'), tool.name()), key))
+    stem.trim_matches('-').to_owned()
+}
+
+/// Whether two files show one recording: they are the same, or a tool made one of them from it. It
+/// goes by the names of made files, so nothing has to be read.
+pub(crate) fn same_recording(a: &Asset, b: &Asset) -> bool {
+    let name = |asset: &Asset| {
+        let stem = asset.path.file_stem().unwrap_or_default().to_string_lossy();
+        let folder = asset.path.parent();
+        let Some((mut name, _key)) =
+            (stem.rsplit_once('-')).filter(|_| folder.is_some_and(|f| f.ends_with(FOLDER)))
+        else {
+            return (plain(&stem), false);
+        };
+        let tools = ["freeze", "reverse", "steady", "sound", "follow"];
+        let tools = || tools.into_iter().chain(Curve::ALL.map(Curve::slug));
+        while let Some(rest) = tools().find_map(|tool| name.strip_suffix(tool)?.strip_suffix('-')) {
+            name = rest;
+        }
+        (name.to_owned(), true)
+    };
+    let ((one, made), (two, too)) = (name(a), name(b));
+    a.id == b.id || (made || too) && one == two
 }
 
 /// Adds a made file as asset `id`, with the rights its source came with.

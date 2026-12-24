@@ -357,6 +357,10 @@ sundan mo ako | follow_me
 i-center mo ako | follow_me
 
 # Beat
+make the cuts faster | cut_faster
+cut faster | cut_faster
+make it more fast paced | cut_faster
+bilisan mo yung cuts | cut_faster
 cut to the beat | cut_to_beat
 sync the cuts to the beat | cut_to_beat
 match the cuts to the music | cut_to_beat

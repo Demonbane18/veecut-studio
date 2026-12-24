@@ -10,7 +10,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use super::speech::{
-    cut_summary, lay_voice, narration_cuts, note_reviews, set_focus, source_video, stem,
+    cut_summary, lay_voice, narration_cuts, note_reviews, set_focus, source_video,
 };
 use super::{Job, add_captions, audio_files, pcm, track_face};
 use crate::analyze;
@@ -1036,7 +1036,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     if info.kind != AssetKind::Video && !narrated {
         bail!("{} is not a video", source.display());
     }
-    let name = job.req.name.clone().unwrap_or_else(|| stem(&source));
+    let name = job.name();
     let canvas = job.canvas(info.fps);
     let fps = canvas.fps;
     let (dir, mut p) = job.start(&name, canvas)?;

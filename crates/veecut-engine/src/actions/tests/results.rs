@@ -277,7 +277,11 @@ fn a_shorter_edit_is_whole_sentences_in_order() {
     for target in [20.0, 15.0, 10.0] {
         let done = desk.run(&format!("make_shorter length={target}"));
         let after = length(&done.project);
-        assert!((after - target).abs() <= target * 0.05, "{target}: {after}");
+        // An app that takes 15 seconds takes no more.
+        assert!(
+            (target * 0.9..=target).contains(&after),
+            "{target}: {after}"
+        );
         on_the_words(&desk, &done.project);
         let (whole, kept) = (spoken(&desk, &desk.p), spoken(&desk, &done.project));
         // In order: each kept word is found after the one before it.

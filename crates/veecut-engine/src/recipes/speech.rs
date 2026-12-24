@@ -268,7 +268,7 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
     let infos = (sources.iter())
         .map(|source| recording(source, true))
         .collect::<Result<Vec<_>>>()?;
-    let name = job.req.name.clone().unwrap_or_else(|| stem(&sources[0]));
+    let name = job.name();
     let canvas = job.canvas(infos[0].fps);
     let (dir, mut p) = job.start(&name, canvas)?;
     let (mut transcripts, mut removed) = (Vec::new(), Vec::new());
@@ -529,7 +529,7 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
         );
     }
     let first = &infos[0];
-    let name = job.req.name.clone().unwrap_or_else(|| stem(&sources[0]));
+    let name = job.name();
     let canvas = job.canvas(first.fps);
     let (dir, mut p) = job.start(&name, canvas)?;
     let mut cams = Vec::new();
@@ -719,7 +719,7 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
     let source = source_video(job)?;
     let info = recording(&source, true)?;
     note_tracks(job, &source, &info);
-    let base = job.req.name.clone().unwrap_or_else(|| stem(&source));
+    let base = job.name();
     let canvas = job.canvas(info.fps);
 
     // All outputs share one transcript.
@@ -857,7 +857,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
     let (voice, visuals) = narration(job.req)?;
     let synced_picture =
         visuals.len() == 1 && visuals[0] == voice && media::probe(&voice)?.kind == AssetKind::Video;
-    let name = job.req.name.clone().unwrap_or_else(|| stem(&voice));
+    let name = job.name();
     let canvas = job.canvas(30.0);
     let (dir, mut p) = job.start(&name, canvas)?;
     let voice_id = job.ws.add_asset(&mut p, &dir, &voice, AssetRole::Voice)?;

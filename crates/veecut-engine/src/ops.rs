@@ -816,9 +816,20 @@ fn split_where(p: &mut Project, ti: usize, at: f64, chosen: impl Fn(&Item) -> bo
     while ii < p.tracks[ti].items.len() {
         let item = &p.tracks[ti].items[ii];
         if item.start < at - EPS && item.end() > at + EPS && chosen(item) {
-            let left = slice(item, item.start, at);
+            let mut left = slice(item, item.start, at);
             let mut right = slice(item, at, item.end());
             right.id = p.new_id(prefix(&right));
+            // It does not leave and come back where it is only split.
+            if let (ItemBody::Text(left), ItemBody::Text(right)) = (&mut left.body, &mut right.body)
+            {
+                (left.anim_out, right.anim_in) = (Anim::None, Anim::None);
+            }
+            if let (ItemBody::Shape(left), ItemBody::Shape(right)) =
+                (&mut left.body, &mut right.body)
+                && let (Some(left), Some(right)) = (&mut left.anim, &mut right.anim)
+            {
+                (left.exit, right.enter) = (Anim::None, Anim::None);
+            }
             if let Some(c) = right.clip_mut() {
                 c.transition = None;
             }
@@ -1534,6 +1545,34 @@ mod tests {
         VideoKind,
     };
     use crate::render::math::Pose;
+
+    #[test]
+    fn a_split_title_stays_on_screen_at_the_split() {
+        let mut p = Project::new("title", VideoKind::default(), Canvas::vertical());
+        let text = Op::AddText {
+            text: "Hello".into(),
+            start: 1.0,
+            duration: 4.0,
+            preset: TextPreset::Title,
+            position: None,
+            style: None,
+            anim_in: Some(Anim::Pop),
+            anim_out: Some(Anim::Fade),
+            track: None,
+        };
+        let id = apply(&mut p, &text).unwrap().items[0].clone();
+        let split = Op::Split {
+            at: 3.0,
+            track: None,
+        };
+        let right = apply(&mut p, &split).unwrap().items[0].clone();
+        let anims = |id: &str| match &p.item(id).unwrap().body {
+            ItemBody::Text(text) => (text.anim_in, text.anim_out),
+            _ => unreachable!(),
+        };
+        assert_eq!(anims(&id), (Anim::Pop, Anim::None));
+        assert_eq!(anims(&right), (Anim::None, Anim::Fade));
+    }
 
     #[test]
     fn marker_context_is_optional_versioned_and_validated() {

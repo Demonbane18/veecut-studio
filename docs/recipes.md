@@ -9,15 +9,19 @@ Start with the first three. They are the dependable ones. The other seven are ex
 | Kind | For | What the recipe does |
 | --- | --- | --- |
 | `talking-head-short` | Reels, TikTok, Shorts | 9:16, cuts pauses and retakes, face crop, 1.15x punch-ins so no shot runs past 2.8 s, hook text, captions off the face, B-roll from `--broll`, music and sound effects from your style |
-| `talking-head-long` | YouTube, Facebook feed | 16:9, natural cuts, 1.10x punch-ins about every 7 s, captions off the face, B-roll from `--broll` |
-| `tutorial` | Screen recordings | 16:9, natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
+| `talking-head-long` | YouTube, Facebook feed | Natural cuts, 1.10x punch-ins about every 7 s, captions off the face, B-roll from `--broll` |
+| `tutorial` | Screen recordings | Natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
 | `podcast` (experimental) | Podcasts, interviews | One camera: gentle punch-ins. Two to four cameras: synced by sound, cuts to whoever speaks |
 | `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment. Optional `--broll` cutaways follow each clip's own sentences. |
 | `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed |
 | `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; big centered captions without visuals |
 | `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action |
 | `music-video` (experimental) | Songs, lyric videos | Footage cut on the beat, lyrics from LRC or transcribed from the song |
-| `documentary` (experimental) | A talking head as a fast documentary | 16:9, found pictures on most lines, re-coloured, with your face between runs, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
+| `documentary` (experimental) | A talking head as a fast documentary | Found pictures on most lines, re-coloured, with your face between runs, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
+
+Shorts and clips are 9:16, and an explainer follows `format` in your style. Everything else keeps the shape most of your footage was filmed in. `--aspect 9:16`, `16:9`, `1:1` or `4:5` chooses another one. Then each shot is aimed at the person or the action in it, and VeeCut says when a lot is cut off.
+
+A video is named after your file or folder. A name that a camera made up, such as `IMG_0130`, becomes the kind and the day: "Short video, Dec 25". `--name` gives it another.
 
 Most rules come from Herk Edit Kit's editing playbook. The documentary edit follows NextPhase Editor V1's published measurements. [CREDITS.md](../CREDITS.md) says what came from whom.
 

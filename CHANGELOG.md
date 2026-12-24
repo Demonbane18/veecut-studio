@@ -69,6 +69,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Twenty-three more simple edits in plain words, free and without an agent, in the box under the picture, `veecut do` and MCP: add a voice-over, clean or change a voice, volume, mute, put a clip's sound on its own track, save only the sound, freeze, reverse, speed ramp, steady a shaky shot, keep a face in the middle, cut to the beat, mark the beat, transitions, filters, colors, effects, mirror, crop, a picture in a corner, two videos side by side, and fill the empty sides. "Pabagalin mo yung gitna tapos gawing black and white" is one request and one undo.
 - Suggestions fit the kind of video: blend the shots of a vlog, cut them to the beat, blur empty sides, clean a voice when there is noise behind it, save a podcast's sound.
 - Nine voices for a clip: deep, high, robot, phone, megaphone, radio, echo, cave and underwater. The words stay on the picture.
+- "Make the cuts faster" cuts a vlog, a promo or a music video twice as often, on the beat, with footage it has not shown yet.
 
 ### Changed
 
@@ -89,6 +90,18 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Fixed
 
+- A crossfade no longer brings back what you cut out. Where something was cut, the last picture stands still while the two clips blend, and nothing of the cut part is heard. Put the crossfade on again in an edit you already have.
+- "Make it vertical" shows a screen recording whole, with soft sides and the captions under it. Before, it cut the words off at both sides. Other wide footage is aimed at the person or the action.
+- A vlog, a promo and a music video keep the shape of your footage. Wide clips made a tall video with most of each shot cut off.
+- "Make it shorter" keeps the line that says what the video is about, drops a line together with the one that leans on it, keeps a question with its answer, and stays under the time you ask for.
+- A shorter music video, vlog or promo ends with the song at a good place. The lyrics stay on the song, and the lines of a promo stay in order, one at a time, up to the last.
+- Montages skip title cards and slates, and shots with black in them.
+- Cuts keep out of dips to black, clips shorter than 0.3 s without a word are gone, and **Check video** finds a single black frame between two pictures.
+- A split title stays on screen at the split.
+- A new project is no longer named after the camera's file. `IMG_0130` becomes "Short video, Dec 25"; a name you chose stays.
+- A large word behind your head that has no room in a new shape goes together with its cut-out, and VeeCut says so.
+- When a change leaves a caption no room beside a face or a text, the answer says so and where.
+- Lines such as `[ti:…]` in an `.lrc` file no longer count as lyrics.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
 - Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.

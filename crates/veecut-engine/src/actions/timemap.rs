@@ -216,7 +216,7 @@ fn free_ids(p: &mut Project, aside: &[Vec<Item>]) -> Result<()> {
     Ok(())
 }
 
-fn set_items(track: usize, items: &[Item]) -> Result<Op> {
+pub(super) fn set_items(track: usize, items: &[Item]) -> Result<Op> {
     Ok(Op::Set {
         path: format!("/tracks/{track}/items"),
         value: serde_json::to_value(items)?,
@@ -367,8 +367,25 @@ fn move_item(p: &Project, item: &Item, spans: &[Span], old_end: f64, new_end: f6
 
 /// Text over a stretch that is mostly gone stays long enough to read, up to the next item, and
 /// text that came one after the other does not end up on top of each other.
-fn hold_texts(items: &mut [Item], old: &[Item], end: f64) {
+fn hold_texts(items: &mut Vec<Item>, old: &[Item], end: f64) {
     let before = |id: &str| old.iter().find(|o| o.id == id);
+    let text = |item: &Item| matches!(item.body, ItemBody::Text(_));
+    // What stayed at the end comes after everything it came after.
+    for i in 0..items.len() {
+        let Some(was) = before(&items[i].id).filter(|was| text(was)) else {
+            continue;
+        };
+        let earlier = items.iter().filter(|item| {
+            text(item) && before(&item.id).is_some_and(|other| other.end() <= was.start + EPS)
+        });
+        let free = earlier.map(Item::end).fold(0.0, f64::max);
+        let item = &mut items[i];
+        if free > item.start + EPS {
+            let start = free.min(item.end() - item.duration.min(MIN_TEXT));
+            (item.start, item.duration) = (start, item.end() - start);
+        }
+    }
+    items.sort_by(|a, b| a.start.total_cmp(&b.start));
     for i in 0..items.len() {
         let next = items.get(i + 1).map(|next| (next.start, before(&next.id)));
         let item = &mut items[i];
@@ -382,6 +399,10 @@ fn hold_texts(items: &mut [Item], old: &[Item], end: f64) {
         }
         item.duration = item.duration.max(was.duration.min(MIN_TEXT).min(room));
     }
+    // Nobody can read what is gone at once.
+    items.retain(|item| {
+        !text(item) || item.duration >= before(&item.id).map_or(0.0, |was| was.duration.min(0.3))
+    });
 }
 
 /// Caption pages with every word still on its sound. Words that were cut go; a page left with

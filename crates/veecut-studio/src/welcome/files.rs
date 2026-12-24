@@ -2,7 +2,6 @@
 //! each file is, and a picture of it.
 
 use std::{
-    ffi::OsStr,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
@@ -78,7 +77,7 @@ enum Found {
 /// The files on the start screen and the worker that reads them.
 pub(super) struct Files {
     pub list: Vec<File>,
-    /// What the project is called unless somebody types a name.
+    /// What a lone folder is called. The project gets that name unless somebody types one.
     pub name: Option<String>,
     asked: usize,
     jobs: mpsc::Sender<Vec<PathBuf>>,
@@ -135,8 +134,7 @@ impl Files {
                     self.list
                         .retain(|file| !file.seen().is_some_and(|seen| seen.sample));
                     if self.list.is_empty() {
-                        let first = files.first();
-                        self.name = name.or_else(|| first.map(|(path, _)| file_title(path)));
+                        self.name = name;
                     }
                     for (path, what) in files {
                         if self.paths().all(|known| *known != path) {
@@ -162,29 +160,6 @@ impl Files {
     }
 }
 
-/// What a project of the file at `path` is called.
-fn file_title(path: &Path) -> String {
-    if path.ends_with(sample::SAMPLE_NAME) {
-        sample::SAMPLE_TITLE.into()
-    } else {
-        title(path.file_stem())
-    }
-}
-
-/// A name for the project from a file or a folder: "first_take-2.mp4" becomes "first take 2".
-fn title(name: Option<&OsStr>) -> String {
-    let name = name.unwrap_or_default().to_string_lossy();
-    let words: Vec<_> = name
-        .split(['_', '-', '.', ' '])
-        .filter(|word| !word.is_empty())
-        .collect();
-    if words.is_empty() {
-        "My video".into()
-    } else {
-        words.join(" ")
-    }
-}
-
 fn is_text(path: &Path) -> bool {
     path.extension().is_some_and(|extension| {
         ["txt", "md", "lrc"]
@@ -205,7 +180,7 @@ fn read(paths: Vec<PathBuf>, send: &mpsc::Sender<Found>) -> Result<(), mpsc::Sen
         sent
     };
     let name = match paths.as_slice() {
-        [dir] if dir.is_dir() => Some(title(dir.file_name())),
+        [dir] if dir.is_dir() => recipes::chosen_name(dir),
         _ => None,
     };
     let mut files = Vec::new();

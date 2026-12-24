@@ -341,6 +341,7 @@ fn run_after(
         "apply_style" => picture::apply_style(&mut edit),
         "filter" => colors::filter(&mut edit),
         "colors" => colors::change(&mut edit),
+        "smooth_skin" => colors::smooth_skin(&mut edit),
         "effect" => colors::effect(&mut edit),
         "mirror" => frame::mirror(&mut edit),
         "crop_to" => frame::crop(&mut edit),

@@ -274,6 +274,7 @@ pub(super) fn inputs(
         }
         "filter" => filter(ask, this, selected),
         "colors" => colors(ask, this, selected),
+        "smooth_skin" => smooth_skin(ask, this, selected),
         "effect" => effect(ask, scene.at),
         "mirror" => {
             let over = ask.take("UPSIDEDOWN");
@@ -634,6 +635,28 @@ fn colors(ask: &mut Ask, this: bool, selected: bool) -> bool {
     ask.strength();
     ask.clips(this, selected);
     true
+}
+
+fn smooth_skin(ask: &mut Ask, this: bool, selected: bool) -> bool {
+    let whose = ask.take("SKIN") | ask.take("FACE") | ask.take("ONFACE");
+    let fits = if ask.take("PIMPLE") {
+        ask.skip(&["REMOVE", "HIDE", "FIX", "TOOMANY", "ALL"]);
+        true
+    } else {
+        if ask.take("REMOVE") | ask.take("NOEFFECT") {
+            ask.set("strength", "off".into());
+        }
+        ask.take("RETOUCH") | (ask.take("SMOOTH") && whose)
+    };
+    ask.skip(&["MAKE", "ADD", "USE", "FIX", "STYLE", "EFFECT", "FILTER"]);
+    let light = ask.take("LESS") | ask.take("BIT") | ask.take("LIGHT") | ask.take("MINIMAL");
+    if ask.take("STRONG") | ask.take("MORE") {
+        ask.set("strength", "strong".into());
+    } else if light {
+        ask.set("strength", "light".into());
+    }
+    ask.clips(this, selected);
+    fits
 }
 
 fn effect(ask: &mut Ask, here: f64) -> bool {

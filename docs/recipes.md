@@ -142,6 +142,12 @@ The files these make go to `media/` in the project's folder. The project needs t
 
 Cuts, speed, crops and mirroring keep working, because nothing is copied to another track. VeeCut says how long it will take before it starts. Another strength afterwards is instant. Clips without a person stay as they are, unless you select one.
 
+## Smooth skin
+
+`veecut do "smooth my skin"`, or "pakinisin ang balat ko", makes blotches, pimples and shine weaker in the clips that show you. Pores, eyes, lips, hair and the rest of the picture stay as they are. `veecut do smooth_skin strength=light`, `medium`, `strong` or `off` sets how much, and `clips=this` keeps it to one clip.
+
+VeeCut looks for your face first, so a wall or a table in the colour of your skin is left alone. Where it finds none it goes by colour, and tells you to check.
+
 ## Cut-out and the mega word
 
 `veecut cutout --at T --dur D --mega WORD` cuts you out of your own camera inside one main-track clip and puts a huge red word behind your head, between the picture and your cut-out. `--world FILE` places a picture behind you; `--outline W` sets the white sticker edge (default 0.006 of the frame height).

@@ -12,6 +12,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Fades and volume are dragged on the clip itself, a cut takes a transition with one click, and music shows its beats to cut on.
 - Lock a track to leave it alone. Tracks come and go by themselves with what is on them.
 - Fourteen transitions: fade to white, blur, slide in four directions, wipe, circle, split, zoom in and out, spin, shake and light leak. The cut lands in the middle of the move, with the sound.
+- Smooth skin: fewer blotches, pimples and shine, with pores, eyes and hair left as they are, in any light and on every skin color. Ask with `veecut do "smooth my skin"` or "pakinisin ang balat ko", or pick it in Effects.
 - Fourteen effects: VHS, fisheye, mirror, zoom blur, light leak, dust, duotone, halftone, bars, pulse, neon, mosaic, vignette and sharpen.
 - `veecut list transitions`, or `effects`, `filters`, `animations`, `shapes` or `fonts`, prints the names an edit can use with a line about each. Agents get the same over MCP.
 - One box to start from: "What are you making?". Drop in a recording, a folder of clips with a song, or pictures, paste a script, or type what you want in English, Filipino or Taglish. VeeCut works out the kind of video, asks for what is missing and makes the first cut.

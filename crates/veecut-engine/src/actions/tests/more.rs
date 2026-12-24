@@ -191,6 +191,38 @@ fn an_effect_stays_in_its_part_and_removing_effects_keeps_what_hides_something()
 }
 
 #[test]
+fn smooth_skin_goes_on_the_speaker_once_and_comes_off_again() {
+    let mut desk = three();
+    desk.keep("picture_here file=drone.mp4 at=2 seconds=2");
+    let before = desk.p.clone();
+    let strengths = |p: &Project| -> Vec<Option<f32>> {
+        let items = p.tracks.iter().flat_map(|t| &t.items);
+        let clips = items.filter(|item| item.clip().is_some());
+        let shown = clips.filter(|item| p.asset(&item.clip().unwrap().asset).unwrap().width > 0);
+        shown.map(crate::look::skin).collect()
+    };
+    // The card in the Effects tab puts it over the whole picture.
+    let over = json!({ "id": "over", "start": 5, "duration": 5, "type": "adjust",
+        "effects": [{ "fx": "smooth_skin", "amount": 0.5 }] });
+    apply(
+        &mut desk.p,
+        json!({ "op": "add_item", "track": "broll", "item": over }),
+    );
+    desk.keep("smooth_skin");
+    assert!(desk.p.item("over").is_none(), "it is there twice");
+    let (speaker, picture) = (Some(0.5), None);
+    assert_eq!(strengths(&desk.p), [speaker, speaker, speaker, picture]);
+    nothing(&desk, "smooth_skin");
+    desk.keep("smooth_skin strength=light clips=this");
+    assert_eq!(strengths(&desk.p), [Some(0.3), speaker, speaker, picture]);
+    desk.keep("effect effect=vhs");
+    desk.keep("smooth_skin strength=off");
+    assert_eq!(strengths(&desk.p), [None; 4]);
+    nothing(&desk, "smooth_skin strength=off");
+    assert_eq!(desk.p.main().items, before.main().items);
+}
+
+#[test]
 fn a_transition_goes_on_every_cut_or_one_and_moves_nothing() {
     let mut desk = desk();
     let one = nothing(&desk, "transition");
@@ -726,6 +758,7 @@ fn every_one_of_them_is_one_step_to_undo() {
         "filter look=golden",
         "colors change=warmer",
         "effect effect=grain",
+        "smooth_skin",
         "mirror",
         "crop_to part=closer",
         "corner_picture file=earth.jpg",

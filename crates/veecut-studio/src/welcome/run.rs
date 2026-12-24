@@ -174,10 +174,6 @@ pub(super) fn step(line: &str) -> String {
 fn plain(error: &str) -> String {
     let words = [
         (
-            "found no footage",
-            "No free pictures fit this script. Add your own, or make it without.",
-        ),
-        (
             "nothing is left after cutting",
             "Nobody talks in this recording.",
         ),

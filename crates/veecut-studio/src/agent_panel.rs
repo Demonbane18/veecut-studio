@@ -189,9 +189,8 @@ pub(super) fn sign_in_flag(status: &AgentStatus, signed_out: bool) -> Option<boo
 }
 
 /// When a fallback agent starts and what it gets, for the toggles' hover text.
-const FALLBACK_HOVER: &str = "Off until you tick an agent. The next one starts only when the one \
-    before could not work: not installed, signed out, at a limit, or without its model. It runs \
-    with its own saved model, which may cost money, and gets the request and any shared picture.";
+const FALLBACK_HOVER: &str = "When your agent cannot work, the one you tick takes over, with its \
+    own model. It gets the request and any shared picture, and may cost money.";
 
 /// The "If it can't run, try:" toggles for a run that starts with `first`: the saved chain in
 /// order, then the other connected agents, each with whether it is in the chain.
@@ -864,10 +863,7 @@ impl Services {
             return;
         }
         if !self.project_guarded {
-            ui.small(
-                "If it can't run: stop. Only projects in this workspace's projects folder can \
-                 switch to another agent.",
-            );
+            ui.small("If it can't run: stop. A backup needs a project from this workspace.");
             return;
         }
         let chain = self.fallback(kind);

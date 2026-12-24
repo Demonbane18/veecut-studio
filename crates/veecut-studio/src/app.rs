@@ -674,7 +674,7 @@ impl Studio {
             self.finish_style_trial(false);
             self.post_status(
                 StatusKind::Warning,
-                "The style changed. Preview cancelled; the edit is unchanged.",
+                "That style changed, so the preview stopped. Your edit is the same.",
             );
         }
         let generate_visible = self.document.is_some()
@@ -708,7 +708,8 @@ impl Studio {
                 }
                 self.browse.media.part = media::Part::Files;
             } else {
-                self.services.generate.message = Some("Finished file is in the workspace. Reopen its project and choose Show in Files.".into());
+                self.services.generate.message =
+                    Some("Your file is ready. Open its project and choose Show in Files.".into());
             }
         }
         if let Some((message, error)) = self.services.notice.take() {

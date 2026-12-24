@@ -527,8 +527,7 @@ impl Services {
                     return None;
                 }
                 ui.label(format!(
-                    "{label} is not on this computer. VeeCut never runs installers. Run this in a \
-                     terminal, then check again."
+                    "{label} is not on this computer. Run this in a terminal, then check again."
                 ));
                 code(ui, hint);
                 return Some(hint);

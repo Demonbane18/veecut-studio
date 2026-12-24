@@ -238,9 +238,7 @@ impl StyleCard {
                 if self.is_mix() {
                     ui.label("Only these parts change. The base style stays.");
                 } else {
-                    ui.label(
-                        "A full style replaces the previous style’s generated layers and sound.",
-                    );
+                    ui.label("A new style replaces what the last one added.");
                 }
                 for &part in &self.sections {
                     ui.label(section_label(part));
@@ -996,7 +994,10 @@ impl Services {
             for part in look::SECTION_NAMES {
                 ui.push_id(part, |ui| {
                     ui.horizontal(|ui| {
-                        if ui.selectable_label(self.style_part == Some(part), section_label(part)).clicked() {
+                        if ui
+                            .selectable_label(self.style_part == Some(part), section_label(part))
+                            .clicked()
+                        {
                             picked = Some(part);
                             ui.close();
                         }
@@ -1020,17 +1021,22 @@ impl Services {
             }
             if !parts.is_empty() {
                 ui.separator();
-                ui.small("Names show the last pack used for each part.");
+                ui.small("The style each part came from.");
                 if states.is_some() {
-                    refresh = ui.small_button("Check again").on_hover_text("Compare the last applied versions to the installed files. Your timeline stays as it is.").clicked();
+                    refresh = ui
+                        .small_button("Check again")
+                        .on_hover_text("See whether a style you used has changed since")
+                        .clicked();
                 } else {
-                    ui.weak("Checking installed packs…");
+                    ui.weak("Checking your styles…");
                 }
             }
-        }).response.on_hover_text(if attention {
-            "Check your style sources. Some packs changed or are unavailable."
+        })
+        .response
+        .on_hover_text(if attention {
+            "Some styles you used changed or are missing"
         } else {
-            "Compare one part across styles and see which packs you used."
+            "Compare one part across styles, and see what you used"
         });
         if refresh {
             self.check_parts(ws, project);
@@ -1552,7 +1558,10 @@ impl Services {
 
     pub(crate) fn stale_style(&mut self) {
         self.refresh_due = true;
-        self.notice = Some(("The style changed or was removed. Nothing was applied. Try it again after the library refreshes.".into(), true));
+        self.notice = Some((
+            "That style changed or is gone, so nothing was applied. Try again in a moment.".into(),
+            true,
+        ));
     }
 
     /// A CLI edit can land between frames, even before the agent reports completion.
@@ -1863,7 +1872,7 @@ impl MixDialog {
         for (part, why) in &capture.unavailable {
             ui.colored_label(WARN, format!("{}: {why}", section_label(part)));
         }
-        ui.small("Uses applied settings, not a temporary preview. No footage, audio or font files are copied.");
+        ui.small("Keeps the looks you applied, without footage, sound or fonts.");
     }
 }
 

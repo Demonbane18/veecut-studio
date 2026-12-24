@@ -345,105 +345,223 @@ impl GeneratePanel {
                         })
                 });
         }
-        egui::ScrollArea::vertical().id_salt("generate_form").auto_shrink([false, false]).show(ui, |ui| {
-        action = self
-            .connection(ui, |_| {})
-            .map(Action::Account)
-            .or(action.take());
-        ui.separator();
-        self.progress_ui(ui);
-        if matches!(self.readiness, Some(Readiness::Ready { .. })) {
-            ui.add_space(4.0);
-            let mut changed = false;
-            let kinds = [(Media::Image, "Picture"), (Media::Video, "Video")];
-            if crate::kit::segments(ui, &mut self.media, &kinds) {
-                changed = true;
-                self.model = default_model(self.media).into();
-                self.models.clear(); self.params.clear(); self.more_models = false;
-                self.models_due = true;
-            }
-            changed |= ui.add(egui::TextEdit::multiline(&mut self.prompt).desired_rows(3)
-                .desired_width(f32::INFINITY).hint_text("Describe what to make")).changed();
-            let selected = self.models.iter().find(|m| m.id == self.model).map(|m| m.name.as_str()).unwrap_or(&self.model);
-            let old_model = self.model.clone();
-            egui::ComboBox::from_id_salt("higgsfield_model").icon(crate::kit::caret).selected_text(selected).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
-                let default = default_model(self.media);
-                if let Some(model) = self.models.iter().find(|m| m.id == default) {
-                    ui.selectable_value(&mut self.model, model.id.clone(), &model.name);
-                } else { ui.selectable_value(&mut self.model, default.into(), default); }
-                if self.more_models {
-                    for model in &self.models {
-                        if model.id != default { ui.selectable_value(&mut self.model, model.id.clone(), &model.name); }
+        egui::ScrollArea::vertical()
+            .id_salt("generate_form")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                action = self
+                    .connection(ui, |_| {})
+                    .map(Action::Account)
+                    .or(action.take());
+                ui.separator();
+                self.progress_ui(ui);
+                if matches!(self.readiness, Some(Readiness::Ready { .. })) {
+                    ui.add_space(4.0);
+                    let mut changed = false;
+                    let kinds = [(Media::Image, "Picture"), (Media::Video, "Video")];
+                    if crate::kit::segments(ui, &mut self.media, &kinds) {
+                        changed = true;
+                        self.model = default_model(self.media).into();
+                        self.models.clear();
+                        self.params.clear();
+                        self.more_models = false;
+                        self.models_due = true;
                     }
-                }
-            });
-            if old_model != self.model { changed = true; self.params.clear(); self.models_due = true; }
-            if !self.more_models && ui.small_button("More models").clicked() {
-                self.more_models = true;
-                if self.models.is_empty() { action = Some(Action::Models); }
-            }
-            if self.media == Media::Video {
-                crate::kit::row(ui, "Length", |ui| {
-                    let lengths = [(5, "5 s"), (10, "10 s")];
-                    changed |= crate::kit::segments(ui, &mut self.duration, &lengths);
-                });
-                if self.params.iter().any(|p| p.name == "draft") {
-                    changed |= ui.checkbox(&mut self.draft, "Draft (cheaper preview)").changed();
-                }
-            }
-            ui.weak(format!("Shape: {} (from project)", project.canvas.aspect_name()));
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Start from");
-                let name = self.start_image.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Nothing".into());
-                egui::ComboBox::from_id_salt("higgsfield_start").icon(crate::kit::caret).selected_text(name).width(132.0).show_ui(ui, |ui| {
-                    changed |= ui.selectable_value(&mut self.start_image, None, "Nothing").changed();
-                    for asset in project.assets.iter().filter(|a| a.kind == AssetKind::Image) {
-                        let label = Path::new(&asset.path).file_name().unwrap_or_default().to_string_lossy();
-                        if ui.selectable_label(self.start_image.as_ref().is_some_and(|p| *p == dir.join(&asset.path)), label).clicked() {
-                            self.start_image = Some(dir.join(&asset.path)); changed = true;
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::multiline(&mut self.prompt)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("Describe what to make"),
+                        )
+                        .changed();
+                    let selected = self
+                        .models
+                        .iter()
+                        .find(|m| m.id == self.model)
+                        .map(|m| m.name.as_str())
+                        .unwrap_or(&self.model);
+                    let old_model = self.model.clone();
+                    egui::ComboBox::from_id_salt("higgsfield_model")
+                        .icon(crate::kit::caret)
+                        .selected_text(selected)
+                        .width(ui.available_width() - 8.0)
+                        .show_ui(ui, |ui| {
+                            let default = default_model(self.media);
+                            if let Some(model) = self.models.iter().find(|m| m.id == default) {
+                                ui.selectable_value(&mut self.model, model.id.clone(), &model.name);
+                            } else {
+                                ui.selectable_value(&mut self.model, default.into(), default);
+                            }
+                            if self.more_models {
+                                for model in &self.models {
+                                    if model.id != default {
+                                        ui.selectable_value(
+                                            &mut self.model,
+                                            model.id.clone(),
+                                            &model.name,
+                                        );
+                                    }
+                                }
+                            }
+                        });
+                    if old_model != self.model {
+                        changed = true;
+                        self.params.clear();
+                        self.models_due = true;
+                    }
+                    if !self.more_models && ui.small_button("More models").clicked() {
+                        self.more_models = true;
+                        if self.models.is_empty() {
+                            action = Some(Action::Models);
                         }
                     }
-                });
-                if ui.add_enabled(!self.busy() && !self.checking, egui::Button::new("This frame")).clicked() { action = Some(Action::Frame); }
-            });
-            if self.start_image.is_some() { ui.small("This picture is uploaded to Higgsfield when you check the price."); }
-            if changed {
-                self.quote.clear();
-                if matches!(action, Some(Action::Generate)) { action = None; }
-            }
-        }
-        egui::CollapsingHeader::new("Generate settings").open(self.settings.then_some(true)).show(ui, |ui| {
-            ui.add_enabled_ui(!self.busy() && !self.checking, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Credits per job");
-                if ui.add(egui::DragValue::new(&mut self.limits.per_job).range(0.0..=1_000_000.0).speed(1.0)).changed() { self.quote.clear(); }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Credits per 24 hours");
-                if ui.add(egui::DragValue::new(&mut self.limits.per_day).range(0.0..=1_000_000.0).speed(1.0)).changed() { self.quote.clear(); }
-            });
-            if ui.add_enabled(!self.busy(), egui::Button::new("Save limits")).clicked() { action = Some(Action::SaveLimits); self.settings = false; }
-            ui.small("Saved in [higgsfield] in VeeCut's config.toml. Daily use covers all workspaces.");
-            });
-        });
-        ui.small("CLI generations cost plan credits, including on Unlimited plans.");
-        if !self.jobs.is_empty() {
-            ui.separator(); ui.strong("Recent jobs");
-            for job in &self.jobs {
-                ui.push_id(&job.job_id, |ui| {
-                    ui.group(|ui| {
-                        ui.label(format!("{} · {}", job.model, job.status)).on_hover_text(&job.prompt);
-                        ui.small(&job.job_id);
-                        if let Some(path) = &job.path {
-                            if ui.add_enabled(!self.busy() && !self.checking, egui::Button::new("Show in Files")).clicked() { action = Some(Action::Import(path.clone())); }
-                        } else if ui.add_enabled(!self.busy() && !self.checking, egui::Button::new("Check again")).clicked() {
-                            action = Some(Action::Resume(job.job_id.clone()));
+                    if self.media == Media::Video {
+                        crate::kit::row(ui, "Length", |ui| {
+                            let lengths = [(5, "5 s"), (10, "10 s")];
+                            changed |= crate::kit::segments(ui, &mut self.duration, &lengths);
+                        });
+                        if self.params.iter().any(|p| p.name == "draft") {
+                            changed |= ui
+                                .checkbox(&mut self.draft, "Draft (cheaper preview)")
+                                .changed();
+                        }
+                    }
+                    ui.weak(format!(
+                        "Shape: {} (from project)",
+                        project.canvas.aspect_name()
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Start from");
+                        let name = self
+                            .start_image
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "Nothing".into());
+                        egui::ComboBox::from_id_salt("higgsfield_start")
+                            .icon(crate::kit::caret)
+                            .selected_text(name)
+                            .width(132.0)
+                            .show_ui(ui, |ui| {
+                                changed |= ui
+                                    .selectable_value(&mut self.start_image, None, "Nothing")
+                                    .changed();
+                                for asset in
+                                    project.assets.iter().filter(|a| a.kind == AssetKind::Image)
+                                {
+                                    let label = Path::new(&asset.path)
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy();
+                                    if ui
+                                        .selectable_label(
+                                            self.start_image
+                                                .as_ref()
+                                                .is_some_and(|p| *p == dir.join(&asset.path)),
+                                            label,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.start_image = Some(dir.join(&asset.path));
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        if ui
+                            .add_enabled(
+                                !self.busy() && !self.checking,
+                                egui::Button::new("This frame"),
+                            )
+                            .clicked()
+                        {
+                            action = Some(Action::Frame);
                         }
                     });
-                });
-            }
-        }
-        });
+                    if self.start_image.is_some() {
+                        ui.small("Checking the price already sends this picture to Higgsfield.");
+                    }
+                    if changed {
+                        self.quote.clear();
+                        if matches!(action, Some(Action::Generate)) {
+                            action = None;
+                        }
+                    }
+                }
+                egui::CollapsingHeader::new("Generate settings")
+                    .open(self.settings.then_some(true))
+                    .show(ui, |ui| {
+                        ui.add_enabled_ui(!self.busy() && !self.checking, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Credits per job");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut self.limits.per_job)
+                                            .range(0.0..=1_000_000.0)
+                                            .speed(1.0),
+                                    )
+                                    .changed()
+                                {
+                                    self.quote.clear();
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Credits per 24 hours");
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut self.limits.per_day)
+                                            .range(0.0..=1_000_000.0)
+                                            .speed(1.0),
+                                    )
+                                    .changed()
+                                {
+                                    self.quote.clear();
+                                }
+                            });
+                            if ui
+                                .add_enabled(!self.busy(), egui::Button::new("Save limits"))
+                                .clicked()
+                            {
+                                action = Some(Action::SaveLimits);
+                                self.settings = false;
+                            }
+                            ui.small("The daily limit counts for all your workspaces.");
+                        });
+                    });
+                ui.small("Costs credits, also on Unlimited plans.");
+                if !self.jobs.is_empty() {
+                    ui.separator();
+                    ui.strong("Recent jobs");
+                    for job in &self.jobs {
+                        ui.push_id(&job.job_id, |ui| {
+                            ui.group(|ui| {
+                                ui.label(format!("{} · {}", job.model, job.status))
+                                    .on_hover_text(&job.prompt);
+                                ui.small(&job.job_id);
+                                if let Some(path) = &job.path {
+                                    if ui
+                                        .add_enabled(
+                                            !self.busy() && !self.checking,
+                                            egui::Button::new("Show in Files"),
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(Action::Import(path.clone()));
+                                    }
+                                } else if ui
+                                    .add_enabled(
+                                        !self.busy() && !self.checking,
+                                        egui::Button::new("Check again"),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(Action::Resume(job.job_id.clone()));
+                                }
+                            });
+                        });
+                    }
+                }
+            });
         if matches!(action, Some(Action::Generate)) && self.quote.value.is_none() {
             action = None;
         }
@@ -517,7 +635,9 @@ impl GeneratePanel {
                 ui.small(&self.progress);
             }
             if work.cancellable && work.label == "Generating" {
-                ui.small("Stopping a generation stops waiting. The server job stays resumable.");
+                ui.small(
+                    "Cancel only stops waiting. Higgsfield goes on, and you can pick it up below.",
+                );
             }
         }
         if let Some(error) = &self.error {
@@ -552,7 +672,9 @@ impl GeneratePanel {
             // The line above says it is being checked.
             None => {}
             Some(Readiness::NotInstalled) => {
-                ui.label("The Higgsfield command line tool is not on this computer. VeeCut never runs installers. Run this in a terminal, then check again.");
+                ui.label(
+                    "Higgsfield's own tool is missing. Run this in a terminal, then check again.",
+                );
                 let command = if cfg!(target_os = "macos") {
                     "brew install higgsfield-ai/tap/higgsfield"
                 } else {
@@ -574,7 +696,7 @@ impl GeneratePanel {
                 {
                     action = Some(Account::Login);
                 }
-                ui.small("VeeCut never sees your Higgsfield password or token. The Higgsfield app keeps your sign-in.");
+                ui.small("VeeCut never sees your Higgsfield password.");
             }
             Some(Readiness::NoWorkspace) => {
                 ui.label("Choose a Higgsfield billing workspace.");

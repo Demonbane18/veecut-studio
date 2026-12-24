@@ -49,7 +49,7 @@ fn completed_ops(before: &Project, current: &Project, next: &Project) -> Result<
         if old != new {
             anyhow::ensure!(
                 old == now,
-                "The {field} changed while this job ran. Your edits are safe; run the action again. Downloaded files remain in the workspace."
+                "The {field} changed meanwhile, so nothing was added. Your edit is safe. Try again; what was downloaded is kept."
             );
             changes.push(Op::Set {
                 path: format!("/{field}"),
@@ -122,8 +122,14 @@ impl Studio {
         let work = self.doc_work.take().expect("completed job");
         let result = result.map_err(anyhow::Error::msg).and_then(|next| {
             self.reload_external(false)?;
-            let doc = self.document.as_mut().context("Project was closed; downloaded files remain in the workspace")?;
-            anyhow::ensure!(doc.path == work.path, "Project changed; downloaded files remain in the workspace. Reopen the original project and run the action again.");
+            let doc = self
+                .document
+                .as_mut()
+                .context("The project was closed. What was downloaded is kept.")?;
+            anyhow::ensure!(
+                doc.path == work.path,
+                "This was for another project. Open it and try again; what was downloaded is kept."
+            );
             let changes = completed_ops(&work.before, &doc.project, &next)?;
             // Document::apply is the inspector's validated undo/autosave path.
             if doc.apply(&changes)? {

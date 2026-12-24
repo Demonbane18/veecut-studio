@@ -4180,6 +4180,7 @@ pub(crate) mod tests {
             return;
         }
         let (_temp, ctx, _dir) = speech_project();
+        std::fs::create_dir_all(ctx.ws.inbox()).unwrap();
         for n in 0..12 {
             image::RgbImage::from_pixel(64, 36, image::Rgb([20 * n, 90, 200]))
                 .save(ctx.ws.inbox().join(format!("{n:02}.png")))

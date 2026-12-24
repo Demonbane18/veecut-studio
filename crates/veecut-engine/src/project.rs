@@ -302,6 +302,14 @@ impl Canvas {
         Canvas::new(1080, 1080)
     }
 
+    /// The shapes people post in, each with what it is called everywhere.
+    pub const SHAPES: [(&str, &str); 4] = [
+        ("9:16", "TikTok and Reels"),
+        ("16:9", "YouTube"),
+        ("4:5", "Feed"),
+        ("1:1", "Square"),
+    ];
+
     /// Accepts `9:16`, `16:9`, `4:5`, `1:1`, or the words vertical, landscape/horizontal,
     /// portrait/feed and square.
     pub fn from_aspect(name: &str) -> Option<Self> {

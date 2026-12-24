@@ -386,7 +386,7 @@ impl Studio {
             Fix::OpeningTitle => self.add_opening_title(),
             Fix::Pictures => {
                 self.browse.tab = Tab::Media;
-                self.browse.media.part = media::Part::Footage;
+                self.browse.media.part = media::Part::Stock;
             }
             Fix::Music => {
                 self.browse.tab = Tab::Audio;

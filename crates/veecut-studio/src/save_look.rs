@@ -251,7 +251,8 @@ impl Services {
         let about = window.about.trim();
         let description = if about.is_empty() { &kept } else { about };
         if !self.skills_window.open {
-            self.set_style_search(name, true);
+            // It stands first, under Mine.
+            self.set_style_search(String::new());
         }
         let job = SkillJob::New {
             name: folder,

@@ -89,7 +89,8 @@ impl Browse {
                 Tab::Looks => self.looks.ready(),
                 Tab::Audio => self.audio.ready(),
                 Tab::Captions => self.captions.ready(),
-                Tab::Media | Tab::Text | Tab::Effects | Tab::Transitions | Tab::Stickers => true,
+                Tab::Media => self.audio.levels_ready(),
+                Tab::Text | Tab::Effects | Tab::Transitions | Tab::Stickers => true,
             }
     }
 }

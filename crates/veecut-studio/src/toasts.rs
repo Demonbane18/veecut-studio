@@ -210,11 +210,16 @@ impl Studio {
         };
         let mut act = None;
         kit::lasting(ui, Tone::Warn, &words, room, |ui| {
-            if ui.add(kit::quiet((Icon::FOLDER_OPEN, "Look in"))).clicked() {
+            if ui
+                .add(kit::quiet((Icon::FOLDER_OPEN, "Find in a folder")))
+                .clicked()
+            {
                 act = Some(Act::LookIn);
             }
             if let Some(id) = one
-                && ui.add(kit::quiet((Icon::FILE, "Choose"))).clicked()
+                && ui
+                    .add(kit::quiet((Icon::FILE, "Choose the file")))
+                    .clicked()
             {
                 act = Some(Act::Choose(id));
             }

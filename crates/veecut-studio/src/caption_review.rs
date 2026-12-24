@@ -272,7 +272,7 @@ impl Studio {
                     ui.label("The edit changed meanwhile. Close this and listen again.");
                 }
                 Some(Ok(plan)) if plan.changes == 0 => {
-                    ui.label("Your captions already say what is said.");
+                    ui.label("Your captions are up to date.");
                 }
                 Some(Ok(plan)) => {
                     plan.show(ui, &doc.project, first_pass);

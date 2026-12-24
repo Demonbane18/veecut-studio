@@ -100,6 +100,8 @@ pub(crate) struct FootagePanel {
     /// How many sources that search asked.
     asked: usize,
     warnings: Vec<String>,
+    /// The sources to ask are shown.
+    choosing: bool,
     /// The candidate being downloaded, whose card shows that it is busy.
     fetching: Option<String>,
     items: Vec<Item>,
@@ -126,6 +128,7 @@ impl Default for FootagePanel {
             searched: String::new(),
             asked: 0,
             warnings: Vec::new(),
+            choosing: false,
             fetching: None,
             items: Vec::new(),
             queue: VecDeque::new(),
@@ -217,16 +220,26 @@ impl FootagePanel {
         matches!(self.phase, Phase::Searching) || self.in_flight > 0 || !self.queue.is_empty()
     }
 
-    /// The search row and the sources as chips. True when the person wants to connect Pexels.
+    /// The search row, with the sources behind its filter. True when the person wants to connect
+    /// Pexels.
     fn controls(&mut self, ui: &mut Ui, pexels: bool) -> bool {
         let mut submit = false;
         let mut connect = false;
         ui.horizontal(|ui| {
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
+                let some = self.providers.contains(&false);
+                let filter = kit::icon_button(Icon::FUNNEL_SIMPLE, "Sources").on(some);
+                let filter = ui.add(filter);
+                self.choosing ^= filter.clicked();
+                let mut open = self.choosing;
+                kit::popover(&filter, &mut open, 250.0, |ui| {
+                    connect = self.sources(ui, pexels);
+                });
+                self.choosing = open && !connect;
                 submit |= ui.button("Search").clicked();
                 let id = egui::Id::unique("footage_search");
-                let field = kit::search(ui, id, &mut self.query, "Search free footage");
+                let field = kit::search(ui, id, &mut self.query, "Search free stock");
                 submit |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
         });
@@ -237,6 +250,16 @@ impl FootagePanel {
             (KindFilter::Images, "Pictures"),
         ];
         kit::segments(ui, &mut self.kind, &kinds);
+        if submit {
+            self.start();
+        }
+        connect
+    }
+
+    /// Where to search, and who did not answer the last time. True to connect Pexels.
+    fn sources(&mut self, ui: &mut Ui, pexels: bool) -> bool {
+        let mut connect = false;
+        ui.heading("Sources");
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -261,8 +284,10 @@ impl FootagePanel {
                 }
             }
         });
-        if submit {
-            self.start();
+        if !self.warnings.is_empty() {
+            ui.add_space(4.0);
+            ui.weak(provider_miss_line(&self.warnings))
+                .on_hover_text(self.warnings.join("\n"));
         }
         connect
     }
@@ -287,14 +312,16 @@ impl FootagePanel {
                 ui.label(if nothing_answered(&self.warnings, self.asked) {
                     "No source answered. Check your internet, then search again."
                 } else {
-                    "Nothing found. Try other words or more sources."
+                    "Nothing found. Try other words."
                 });
             }
             Phase::Done => {}
         }
-        if !self.warnings.is_empty() {
-            let others = !self.items.is_empty();
-            ui.colored_label(theme::WARN, provider_miss_line(&self.warnings, others))
+        // While there is something to look at, only the filter says who did not answer.
+        let empty = matches!(self.phase, Phase::Done) && self.items.is_empty();
+        let some = !self.warnings.is_empty() && !nothing_answered(&self.warnings, self.asked);
+        if empty && some {
+            ui.colored_label(theme::WARN, provider_miss_line(&self.warnings))
                 .on_hover_text(self.warnings.join("\n"));
         }
     }
@@ -320,7 +347,7 @@ impl FootagePanel {
             .map(|(provider, _)| provider)
             .collect();
         if providers.is_empty() {
-            self.phase = Phase::Failed("Pick at least one provider.".into());
+            self.phase = Phase::Failed("Turn on a source under the filter.".into());
             return;
         }
         self.asked = providers.len();
@@ -588,18 +615,13 @@ fn nothing_answered(warnings: &[String], asked: usize) -> bool {
 }
 
 /// One line for the sources that did not answer, however many there were.
-fn provider_miss_line(warnings: &[String], others_shown: bool) -> String {
+fn provider_miss_line(warnings: &[String]) -> String {
     let names: Vec<&str> = warnings
         .iter()
         .map(|warning| warning.split(':').next().unwrap_or_default().trim())
         .map(|name| if name.is_empty() { "A source" } else { name })
         .collect();
-    let names = names.join(", ");
-    if others_shown {
-        format!("{names} did not answer. Other sources are shown.")
-    } else {
-        format!("{names} did not answer.")
-    }
+    format!("{} did not answer.", names.join(", "))
 }
 
 #[cfg(test)]
@@ -640,11 +662,8 @@ mod tests {
             "Openverse: HTTP 504 from api.openverse.engineering".to_owned(),
             "NASA: timed out".to_owned(),
         ];
-        let line = provider_miss_line(&warnings, true);
-        assert_eq!(
-            line,
-            "Openverse, NASA did not answer. Other sources are shown."
-        );
+        let line = provider_miss_line(&warnings);
+        assert_eq!(line, "Openverse, NASA did not answer.");
         assert!(!line.contains("504"));
         assert!(!line.contains("openverse.engineering"));
     }

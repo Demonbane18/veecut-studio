@@ -311,6 +311,8 @@ impl Studio {
         let ws = self.workspace.clone();
         self.start.error = None;
         self.start.more = false;
+        self.start.voices_open = false;
+        self.browse.audio.player.stop();
         self.new_projects.clear();
         let job = Job::spawn_cancellable(move |progress, cancel| {
             let kind = request.kind;

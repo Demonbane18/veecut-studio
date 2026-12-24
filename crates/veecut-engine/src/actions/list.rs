@@ -13,7 +13,9 @@ use super::{
     Action, Edit, FileKind, Group, Input, InputKind, Report, Scene, clock, nothing, quote,
 };
 use crate::graphics::{self, FaceFit};
-use crate::project::{Asset, AssetRole, ItemBody, PROJECT_FILE, Project, TrackKind, VideoKind};
+use crate::project::{
+    Asset, AssetRole, Canvas, ItemBody, PROJECT_FILE, Project, TrackKind, VideoKind,
+};
 use crate::recipes::{self, EditRequest, SUMMARY_PREFIX, count};
 use crate::render::{self, Quality, RenderOptions};
 use crate::transcript::Transcript;
@@ -286,6 +288,8 @@ pub(super) static ACTIONS: &[Action] = &[
             "bold pop captions",
             "minimal captions",
             "subtitle style captions",
+            "handwritten captions",
+            "gaming captions",
             "make the captions yellow",
         ],
         inputs: &[
@@ -293,12 +297,19 @@ pub(super) static ACTIONS: &[Action] = &[
                 "style",
                 "Style",
                 &[
+                    ("white_yellow", "White and yellow"),
                     ("big_yellow", "Big yellow"),
                     ("clean", "Clean"),
                     ("karaoke", "Karaoke"),
                     ("bold_pop", "Bold pop"),
                     ("subtitle", "Subtitle"),
                     ("minimal", "Minimal"),
+                    ("hype", "Hype"),
+                    ("candy", "Candy"),
+                    ("handwritten", "Handwritten"),
+                    ("elegant", "Elegant"),
+                    ("storytime", "Storytime"),
+                    ("arcade", "Arcade"),
                 ],
                 "big_yellow",
             ),
@@ -452,9 +463,9 @@ pub(super) static ACTIONS: &[Action] = &[
                 "Music by VeeCut",
                 &[
                     ("auto", "Best one"),
-                    ("pads", "Soft pads"),
-                    ("plucks", "Gentle plucks"),
-                    ("beat", "Light beat"),
+                    ("pads", "Calm"),
+                    ("plucks", "Gentle"),
+                    ("beat", "Upbeat"),
                 ],
                 "auto",
             ),
@@ -1391,17 +1402,7 @@ pub(super) static ACTIONS: &[Action] = &[
         group: Group::Shape,
         words: &["make it vertical", "gawing vertical"],
         inputs: &[
-            choice(
-                "shape",
-                "Shape",
-                &[
-                    ("9:16", "Vertical"),
-                    ("16:9", "Wide"),
-                    ("1:1", "Square"),
-                    ("4:5", "Feed"),
-                ],
-                "9:16",
-            ),
+            choice("shape", "Shape", &Canvas::SHAPES, "9:16"),
             choice(
                 "fill",
                 "Fill",

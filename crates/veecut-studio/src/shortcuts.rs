@@ -603,12 +603,7 @@ impl Studio {
             Command::FindFiles => {
                 self.expanded_preview = false;
                 let field = if self.browse.tab == Tab::Looks {
-                    if !matches!(
-                        self.browse.looks.part,
-                        looks::Part::Styles | looks::Part::Mixes
-                    ) {
-                        self.browse.looks.part = looks::Part::Styles;
-                    }
+                    self.browse.looks.part = looks::Part::Styles;
                     crate::services::STYLE_SEARCH
                 } else {
                     self.browse.tab = Tab::Media;

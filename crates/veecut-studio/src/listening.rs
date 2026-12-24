@@ -131,7 +131,12 @@ impl Studio {
             crate::kit::filled(words)
         };
         let button = button.min_size(egui::vec2(ui.available_width(), 36.0));
-        let add = ui.add_enabled(blocked.is_none(), button).clicked();
+        // The words of a button stand where the layout has them.
+        let middle = egui::Layout::top_down(egui::Align::Center);
+        let add = ui
+            .with_layout(middle, |ui| ui.add_enabled(blocked.is_none(), button))
+            .inner
+            .clicked();
         if let Some(words) = blocked.or_else(|| ready?.download.as_deref()) {
             note(ui, words);
         }

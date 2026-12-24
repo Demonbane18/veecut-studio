@@ -550,11 +550,11 @@ impl Studio {
             shown.context_menu(|ui| self.timeline_menu(ui));
         }
         if std::mem::take(&mut self.timeline.wants_media)
-            && let Some(file) = rfd::FileDialog::new()
-                .add_filter("Video, picture or sound", MEDIA_EXTENSIONS)
-                .pick_file()
+            && let Some(files) = rfd::FileDialog::new()
+                .add_filter("Videos, pictures and sounds", MEDIA_EXTENSIONS)
+                .pick_files()
         {
-            self.add_first(ctx, file);
+            self.add_first(ctx, files);
         }
     }
 }

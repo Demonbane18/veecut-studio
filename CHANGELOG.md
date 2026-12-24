@@ -19,6 +19,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - `veecut list transitions`, or `effects`, `filters`, `animations`, `shapes` or `fonts`, prints the names an edit can use with a line about each. Agents get the same over MCP.
 - One box to start from: "What are you making?". Drop in a recording, a folder of clips with a song, or pictures, paste a script, or type what you want in English, Filipino or Taglish. VeeCut works out the kind of video, asks for what is missing and makes the first cut.
 - Paste a script on the first screen and get a finished faceless video: a voice on your computer reads it, with captions and, if you like, free pictures. VeeCut asks before it downloads the voice.
+- Hear who reads your script and choose another voice right on the first screen.
+- **Recent recordings** on the first screen shows the newest files of your workspace with a picture and their length.
+- An empty project shows where to drop your videos. Several at once lie on the timeline one after another.
 - Search, duplicate, rename and delete projects on the first screen. Deleted projects go to the Trash.
 - Looks shows every filter on your own picture, with a strength slider, for the whole video or one clip. Import your own `.cube` color file from the same tab.
 - Run the pointer across a video in Media to look through it. A file's menu renames, shows, replaces or deletes it, and a missing one has Find on its card.
@@ -27,7 +30,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Record a voice-over in the editor while the picture plays: a count-in, how loud you are, then keep it or say it again. A take is never lost, also when VeeCut closes in the middle of it.
 - Search free music and sounds in the Audio tab, hear them before you add them, and move your cuts onto the beat of a song with one button.
 - Edit by the words in **Captions > Words**: cut what you select, take out the pauses one by one or all at once, and fix a word everywhere.
-- Six caption looks as moving cards with your own words in them. **Captions > Lines** lets you type over, split and join captions.
+- Thirteen caption looks as moving cards with your own words in them, from big and loud to handwritten, and a card that brings your own settings back. A larger look keeps off the face. **Captions > Lines** lets you type over, split and join captions.
 - Import captions from `.srt` and `.vtt` files, also by dropping one on the window or with `veecut captions --import FILE`. A second language can go under the first as a smaller line (`--second`), and **Translate** asks your AI agent for one.
 - **Save: Sound** in Export saves an `.mp3`, `.m4a` or `.wav` in place of the video.
 
@@ -154,7 +157,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - **Auto-edit** is now called **Make a first cut**. Files you drop stay where they are instead of being copied to `inbox/`.
 - First steps is a small card that ticks itself. Close it once and it stays closed.
 - The editor has a new look, with icons, cards you can look at before you add them, and fewer words. A plus on every card puts it at the playhead.
-- Styles are large cards on your own picture: click to try one, then Apply. Free footage is a grid with the licence in one word, and Rights is one list with a tick when all is well.
+- Styles are large cards on your own picture: click to try one, then Apply. Looks you saved stand first. **Media > Stock** is free footage as a grid with the licence in one word, and **Credits** is one list with a tick when all is well. It is there once you use something you found.
+- The shape of a video goes by where it is for: TikTok and Reels, YouTube, Feed or Square.
+- Media shows a sound by its waveform and a video by the person in it, and leaves out the sounds that come with VeeCut.
 - Messages appear over the picture and go away by themselves. Errors stay until you close them.
 - Tracks with nothing on them stay hidden until you drag something in.
 - The keys for the tabs follow their new order: Cmd+1 Media, Cmd+2 Audio, Cmd+3 Text, Cmd+4 Captions, Cmd+7 Looks. Five seconds back and forward are now Shift+J and Shift+L.

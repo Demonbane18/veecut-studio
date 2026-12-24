@@ -89,6 +89,22 @@ minimal captions please | caption_style style=minimal
 one word at a time captions | caption_style style=bold_pop
 tiktok style captions | caption_style style=bold_pop
 netflix style subtitles | caption_style style=subtitle
+white and yellow captions | caption_style style=white_yellow
+hype captions | caption_style style=hype
+make the captions neon green | caption_style style=hype
+candy captions | caption_style style=candy
+handwritten captions please | caption_style style=handwritten
+gawing sulat kamay ang captions | caption_style style=handwritten
+captions in a cursive font | caption_style style=handwritten
+elegant captions | caption_style style=elegant
+sosyal na captions | caption_style style=elegant
+storytime captions | caption_style style=storytime
+use typewriter captions | caption_style style=storytime
+make the captions appear as i talk | caption_style style=storytime
+gaming captions | caption_style style=arcade
+arcade captions | caption_style style=arcade
+arcade style captions | caption_style style=arcade
+pink handwritten captions | caption_style color=#FF6FB5 style=handwritten
 make the captions yellow | caption_style color=#FFE100
 make captions white | caption_style color=#FFFFFF
 gawing dilaw ang captions | caption_style color=#FFE100
@@ -500,6 +516,7 @@ save only the sound as wav | save_sound format=wav
 # Music VeeCut plays
 add a light beat | add_music bed=beat
 add soft pads | add_music bed=pads
+add upbeat music | add_music bed=beat
 
 # The whole edit
 start over | start_over

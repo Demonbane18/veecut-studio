@@ -15,6 +15,7 @@ use super::document::store_report;
 use super::*;
 use crate::{icons::Icon, kit, services::style_title};
 
+mod empty;
 mod files;
 mod give;
 pub(crate) mod kinds;
@@ -26,7 +27,7 @@ mod words;
 pub(super) use files::usable;
 use files::{Files, Part};
 use pictures::Pictures;
-pub(super) use projects::{ProjectCard, Thumbnail, project_cards};
+pub(super) use projects::{ProjectCard, Thumbnail, on_card, project_cards};
 
 /// Work on a worker thread that may report progress lines and ends with a result.
 pub(super) struct Job<T> {
@@ -264,7 +265,11 @@ pub(super) struct Start {
     /// The voice has to be downloaded first.
     question: Option<NeedsDownload>,
     more: bool,
+    voices_open: bool,
     inbox_open: bool,
+    /// What is known of the files in the inbox that were in sight: a picture and a length.
+    recent: Files,
+    recent_asked: HashSet<PathBuf>,
     projects: projects::View,
     /// Where the box was drawn, which is where files go that are dropped.
     pub(super) area: Option<egui::Rect>,
@@ -340,7 +345,10 @@ impl Start {
             error: None,
             question: None,
             more: false,
+            voices_open: false,
             inbox_open: false,
+            recent: Files::new(),
+            recent_asked: HashSet::new(),
             projects: projects::View::default(),
             area: None,
         };
@@ -351,6 +359,9 @@ impl Start {
     /// Looks again at what waits in the workspace.
     pub(super) fn refresh(&mut self, ws: &Workspace) {
         self.inbox = inbox_files(ws);
+        // The last one is what somebody came for.
+        self.inbox
+            .sort_by_cached_key(|(path, _)| std::cmp::Reverse(mtime(path)));
         let songs = std::fs::read_dir(ws.root.join("my-sounds/music"));
         self.own_song =
             songs.into_iter().flatten().flatten().any(|entry| {
@@ -415,9 +426,15 @@ impl Start {
                 .is_some_and(|(_, job)| job.result.is_none())
     }
 
+    /// Everything it shows has arrived, for a screenshot.
+    pub(super) fn settled(&self) -> bool {
+        !self.looking() && !self.recent.reading()
+    }
+
     /// Takes in what workers found out about the box, and asks for what is not known yet.
     /// Returns problems to tell.
     fn poll(&mut self, ctx: &egui::Context, ws: &Workspace) -> Vec<String> {
+        self.recent.poll(ctx);
         let (words, problems) = self.files.poll(ctx);
         if let Some(words) = words {
             self.say(words);
@@ -456,13 +473,16 @@ impl Start {
         problems
     }
 
-    /// Says where the script goes, when a voice of a company reads it.
-    fn script_goes_to(&self) -> Option<String> {
+    /// The voice that reads the script: the one somebody chose, or else the first.
+    fn voice(&self) -> Option<&Voice> {
         let voices = self.voices.as_ref()?.1.result.as_ref()?.as_ref().ok()?;
         let chosen = |voice: &&Voice| Some(&voice.id) == self.options.voice.as_ref();
-        // Nobody chose one: it is the first.
-        let voice = voices.iter().find(chosen).or(voices.first())?;
-        let company = voice.engine.company()?;
+        voices.iter().find(chosen).or(voices.first())
+    }
+
+    /// Says where the script goes, when a voice of a company reads it.
+    fn script_goes_to(&self) -> Option<String> {
+        let company = self.voice()?.engine.company()?;
         Some(format!("Your script goes to {company}."))
     }
 
@@ -752,10 +772,10 @@ mod tests {
             voice("Kore", Engine::Gemini, State::Ready),
             voice("Sarah", Engine::ElevenLabs, State::Ready),
         ];
-        let words = |voice: &Voice| give::voice_words(voice).unwrap();
-        assert_eq!(words(&voices[0]), "Harper, woman");
-        assert_eq!(words(&voices[1]), "Kore (Gemini, may cost), woman");
-        assert_eq!(words(&voices[2]), "Sarah (ElevenLabs, may cost), woman");
+        let about = |voice: &Voice| give::about_voice(voice).unwrap();
+        assert_eq!(about(&voices[0]), "Woman");
+        assert_eq!(about(&voices[1]), "Gemini, may cost. Woman");
+        assert_eq!(about(&voices[2]), "ElevenLabs, may cost. Woman");
 
         let mut start = given(&[], VideoKind::Explainer);
         let sent = |start: &mut Start, voices: &[Voice], chosen: Option<&str>| {
@@ -1011,6 +1031,63 @@ mod tests {
             screen.studio.start.files.list.is_empty(),
             "the box is empty again"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_voice_of_a_script_is_seen_and_changed_beside_its_pictures() {
+        let test = "the_voice_of_a_script_is_seen_and_changed_beside_its_pictures";
+        if !crate::services::isolated(module_path!(), test) {
+            return;
+        }
+        let mut screen = Screen::open();
+        screen.studio.start.say(
+            "Did you know that coffee was once banned in Mecca? In 1511 the governor thought it \
+             made people think too much, so he closed every coffee house in the city."
+                .into(),
+        );
+        let began = Instant::now();
+        while screen.studio.start.voice().is_none() {
+            assert!(began.elapsed() < Duration::from_secs(30), "no voices");
+            screen.settle();
+        }
+        screen.settle();
+        let first = screen.studio.start.voice().unwrap().name.clone();
+        screen.click(&format!("Voice: {first}"));
+        let voices = screen.studio.start.voices.as_ref().unwrap();
+        let voices = voices.1.result.as_ref().unwrap().as_ref().unwrap();
+        let other = voices.iter().find(|voice| voice.name != first).unwrap();
+        let (id, name) = (other.id.clone(), other.name.clone());
+        screen.click(&name);
+        assert_eq!(screen.studio.start.options.voice, Some(id));
+        assert!(screen.sees(&format!("Voice: {name}")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recent_recording_goes_in_the_box_with_one_press() {
+        let test = "a_recent_recording_goes_in_the_box_with_one_press";
+        if !crate::services::isolated(module_path!(), test) {
+            return;
+        }
+        let mut screen = Screen::open();
+        assert!(!screen.sees("Recent recordings"));
+        let inbox = screen.studio.workspace.inbox();
+        let hour = Duration::from_secs(3600);
+        for (name, ago) in [("a.mp4", 3), ("b.mp4", 1), ("c.mp4", 2)] {
+            let file = std::fs::File::create(inbox.join(name)).unwrap();
+            file.set_modified(SystemTime::now() - hour * ago).unwrap();
+        }
+        let ws = screen.studio.workspace.clone();
+        screen.studio.start.refresh(&ws);
+        screen.settle();
+        screen.click("Recent recordings");
+        let top = |name: &str| screen.stage.part(name).rect.top();
+        assert!(top("b.mp4") < top("c.mp4") && top("c.mp4") < top("a.mp4"));
+        screen.click("b.mp4");
+        let given = &screen.studio.start.files.list;
+        assert_eq!(given.len(), 1);
+        assert!(given[0].path.ends_with("b.mp4"));
     }
 
     #[cfg(unix)]

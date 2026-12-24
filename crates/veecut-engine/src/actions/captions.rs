@@ -6,11 +6,11 @@ use serde_json::json;
 use super::timemap::caption_words;
 use super::{Edit, Report, nothing, quote};
 use crate::captions;
-use crate::graphics::Graphics;
+use crate::graphics::{self, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
-    Caption, CaptionMode, CaptionStyle, Clip, Color, Item, ItemBody, Project, Track, TrackKind,
-    Word,
+    Caption, CaptionMode, CaptionStyle, Clip, Color, Item, ItemBody, Project, Rect, Track,
+    TrackKind, Word,
 };
 use crate::recipes::{self, count};
 use crate::transcript::{Transcript, TranscriptWord};
@@ -29,15 +29,26 @@ pub fn named_looks() -> Vec<(&'static str, CaptionStyle)> {
         .collect()
 }
 
-/// Id and the caption settings of each look. Everything else about captions stays.
-pub(super) fn looks() -> [(&'static str, CaptionStyle); 6] {
+/// Id and the caption settings of each look. Everything else about captions stays. None of them but
+/// the subtitle gets a box behind it, whatever the footage: their letters have an outline that is
+/// wide enough to read on anything, or turn dark on a light picture.
+pub(super) fn looks() -> [(&'static str, CaptionStyle); 13] {
     const LEMON: Color = Color::rgb(0xFF, 0xE1, 0x00);
     const LIME: Color = Color::rgb(0x4A, 0xF2, 0x6C);
+    const PINK: Color = Color::rgb(0xFF, 0x6F, 0xB5);
+    const SKY: Color = Color::rgb(0x8F, 0xD8, 0xFF);
+    const CREAM: Color = Color::rgb(0xFF, 0xF6, 0xE3);
+    const GOLD: Color = Color::rgb(0xFF, 0xC7, 0x4D);
+    const CYAN: Color = Color::rgb(0x4D, 0xEB, 0xFF);
+    /// The thinnest outline that keeps small letters readable without a box.
+    const THIN: f32 = 0.08;
     // The word that is said is white and the others a shade darker. With both white, the renderer
     // gives the others the accent colour, so that the word can be told at all.
     const SOFT: Color = Color::rgb(0xCF, 0xD3, 0xDB);
     let base = CaptionStyle::default();
     [
+        // What a first cut has.
+        ("white_yellow", base.clone()),
         (
             "big_yellow",
             CaptionStyle {
@@ -60,7 +71,7 @@ pub(super) fn looks() -> [(&'static str, CaptionStyle); 6] {
                 size: 0.04,
                 color: SOFT,
                 highlight: Color::WHITE,
-                stroke: 0.05,
+                stroke: THIN,
                 uppercase: false,
                 max_words: 5,
                 max_chars: 24,
@@ -113,10 +124,88 @@ pub(super) fn looks() -> [(&'static str, CaptionStyle); 6] {
                 size: 0.03,
                 color: SOFT,
                 highlight: Color::WHITE,
-                stroke: 0.0,
+                stroke: THIN,
                 uppercase: false,
                 max_words: 5,
                 max_chars: 28,
+                ..base.clone()
+            },
+        ),
+        (
+            "hype",
+            CaptionStyle {
+                mode: CaptionMode::WordPop,
+                font: "Bebas Neue".into(),
+                size: 0.1,
+                color: Color::rgb(0xC8, 0xFF, 0x3D),
+                max_words: 3,
+                ..base.clone()
+            },
+        ),
+        (
+            "candy",
+            CaptionStyle {
+                mode: CaptionMode::Highlight,
+                font: "Poppins".into(),
+                size: 0.052,
+                highlight: PINK,
+                uppercase: false,
+                max_chars: 16,
+                ..base.clone()
+            },
+        ),
+        (
+            "handwritten",
+            CaptionStyle {
+                mode: CaptionMode::Highlight,
+                font: "Kaushan Script".into(),
+                size: 0.064,
+                highlight: SKY,
+                uppercase: false,
+                max_words: 4,
+                max_chars: 18,
+                ..base.clone()
+            },
+        ),
+        (
+            "elegant",
+            CaptionStyle {
+                mode: CaptionMode::Highlight,
+                font: "Playfair Display".into(),
+                size: 0.056,
+                color: CREAM,
+                highlight: GOLD,
+                stroke: 0.1,
+                uppercase: false,
+                max_words: 4,
+                max_chars: 18,
+                ..base.clone()
+            },
+        ),
+        (
+            "storytime",
+            CaptionStyle {
+                mode: CaptionMode::Reveal,
+                font: "Poppins".into(),
+                size: 0.046,
+                highlight: Color::WHITE,
+                stroke: 0.0,
+                ink_on_light: true,
+                uppercase: false,
+                max_words: 6,
+                max_chars: 18,
+                ..base.clone()
+            },
+        ),
+        (
+            "arcade",
+            CaptionStyle {
+                mode: CaptionMode::Highlight,
+                font: "Press Start 2P".into(),
+                size: 0.032,
+                highlight: CYAN,
+                stroke: 0.16,
+                max_chars: 12,
                 ..base
             },
         ),
@@ -220,7 +309,7 @@ fn need_captions(edit: &mut Edit) -> Result<()> {
 }
 
 /// Changes the captions to `look`, at the place where they are. Only subtitles belong at the
-/// bottom, so going to them and back is the one time a look moves the captions.
+/// bottom, so going to them and back moves the captions.
 fn in_place(now: &CaptionStyle, look: &CaptionStyle) -> CaptionStyle {
     let position = if look.mode == CaptionMode::Subtitle {
         look.position
@@ -236,7 +325,8 @@ fn in_place(now: &CaptionStyle, look: &CaptionStyle) -> CaptionStyle {
     }
 }
 
-/// Puts `look` on the captions, and their words on new pages when it needs other ones.
+/// Puts `look` on the captions, and their words on new pages when it needs other ones. Letters
+/// that would lie on a head there go to where they do not.
 pub(super) fn wear(p: &mut Project, look: &CaptionStyle) -> Result<()> {
     let before = p.captions.clone();
     let next = in_place(&before, look);
@@ -252,6 +342,79 @@ pub(super) fn wear(p: &mut Project, look: &CaptionStyle) -> Result<()> {
     )?;
     if regroup {
         repage(p)?;
+    }
+    off_the_heads(p)
+}
+
+/// How far the hair goes over a detected face, as a part of the face's height.
+const HAIR: f32 = 0.4;
+
+/// What a viewer minds about the places of `pages`, with the faces that are on screen during each:
+/// letters on a face most, then a jump to the other half of the picture, then letters on hair.
+fn in_the_way(pages: &[graphics::CaptionPlacement], faces: &[Vec<Rect>]) -> f32 {
+    let on_head = |(page, faces): (&graphics::CaptionPlacement, &Vec<Rect>)| {
+        // The letters, without the room for their shadow.
+        let room = page.size * 0.3;
+        let (top, bottom) = (page.bounds.y + room, page.bounds.y + page.bounds.h - room);
+        let covers = |hair: f32| {
+            faces.iter().any(|face| {
+                page.bounds.x < face.x + face.w
+                    && page.bounds.x + page.bounds.w > face.x
+                    && top < face.y + face.h
+                    && bottom > face.y - face.h * hair
+            })
+        };
+        match page.face == graphics::FaceFit::Hidden || covers(0.0) {
+            true => 3.0,
+            false if covers(HAIR) => 1.0,
+            false => 0.0,
+        }
+    };
+    let upper = |page: &graphics::CaptionPlacement| page.bounds.y + page.bounds.h / 2.0 < 0.5;
+    let jumps = pages.windows(2).filter(|p| upper(&p[0]) != upper(&p[1]));
+    pages.iter().zip(faces).map(on_head).sum::<f32>() + 2.0 * jumps.count() as f32
+}
+
+/// Moves captions that are too large for the place where they are off the heads of people: to the
+/// lower or the upper end of the picture, or a little smaller, whichever disturbs the least.
+fn off_the_heads(p: &mut Project) -> Result<()> {
+    if p.faces.is_empty() || !shown(p) {
+        return Ok(());
+    }
+    // Judged by the first minutes, so that a press on a look is as quick on an hour of talk.
+    const JUDGED: usize = 160;
+    let mut other = p.clone();
+    for track in &mut other.tracks {
+        if track.kind == TrackKind::Captions {
+            track.items.truncate(JUDGED);
+        }
+    }
+    let mut graphics = Graphics::new();
+    let pages = graphics.caption_placements(&other);
+    let faces = pages.iter();
+    let faces = faces.map(|page| graphics::faces_between(p, page.start, page.end));
+    let faces: Vec<Vec<Rect>> = faces.collect();
+    let now = p.captions.clone();
+    let mut best = (in_the_way(&pages, &faces), now.clone());
+    // Smaller letters are harder to read, on every page.
+    for (size, harder) in [(1.0, 0.0), (0.88, 0.25), (0.76, 0.6)] {
+        let harder = harder * pages.len() as f32;
+        for position in [now.position, 0.78, 0.16] {
+            if best.0 <= harder {
+                break;
+            }
+            other.captions.size = now.size * size;
+            other.captions.position = position;
+            let cost = harder + in_the_way(&graphics.caption_placements(&other), &faces);
+            if cost < best.0 {
+                best = (cost, other.captions.clone());
+            }
+        }
+    }
+    if best.1 != now {
+        let value = json!(best.1);
+        let path = "/captions".into();
+        ops::apply(p, &Op::Set { path, value })?;
     }
     Ok(())
 }
@@ -284,6 +447,10 @@ pub(super) fn style(edit: &mut Edit) -> Result<Report> {
         return nothing("The captions already look like that.");
     }
     wear(&mut edit.p, &next)?;
+    if edit.p.captions == before {
+        // The same look, which had found its place already.
+        return nothing("The captions already look like that.");
+    }
     look_at_page(edit);
     let label = |id: &str| super::list::choice_label("caption_style", "style", id);
     Ok((

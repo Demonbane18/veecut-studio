@@ -35,6 +35,37 @@ pub(super) struct View {
     delete: Option<(PathBuf, String)>,
 }
 
+/// The width of a card's picture over its height.
+const SHAPE: f32 = 1.52;
+
+/// The picture `frame` for a card: a tall or a square one stands whole in the middle, over itself
+/// blurred, so that nobody is cut to a forehead and a mouth.
+pub(in crate::app) fn on_card(frame: tiny_skia::Pixmap) -> egui::ColorImage {
+    use image::imageops::{self, FilterType};
+    let (w, h) = (frame.width(), frame.height());
+    if w as f32 / h as f32 >= SHAPE * 0.85 {
+        return pixmap_image(&frame);
+    }
+    // It has no transparent parts, so its pixels are plain ones.
+    let Some(whole) = image::RgbaImage::from_raw(w, h, frame.take()) else {
+        return egui::ColorImage::default();
+    };
+    let wide = (h as f32 * SHAPE).round() as u32;
+    // The middle of it across the card. Small, a blur costs nothing and is as soft.
+    let part = (w as f32 / SHAPE).round().clamp(1.0, h as f32) as u32;
+    let part = imageops::crop_imm(&whole, 0, (h - part) / 2, w, part).to_image();
+    let small = imageops::resize(&part, 48, 32, FilterType::Triangle);
+    let mut soft = imageops::blur(&small, 2.5);
+    for pixel in soft.pixels_mut() {
+        for value in &mut pixel.0[..3] {
+            *value = (u16::from(*value) * 11 / 20) as u8;
+        }
+    }
+    let mut card = imageops::resize(&soft, wide, h, FilterType::CatmullRom);
+    imageops::replace(&mut card, &whole, i64::from((wide - w) / 2), 0);
+    egui::ColorImage::from_rgba_unmultiplied([wide as usize, h as usize], card.as_raw())
+}
+
 enum Act {
     Open,
     Rename,
@@ -124,7 +155,7 @@ impl Studio {
         let room = ui.available_width();
         let columns = (((room + GAP.x) / (LEAST + GAP.x)) as usize).clamp(2, 5);
         let width = (room - GAP.x * (columns as f32 - 1.0)) / columns as f32;
-        let height = (width / 1.52).round() + kit::LABELS;
+        let height = (width / SHAPE).round() + kit::LABELS;
         let now = Local::now();
         let mut act = None;
         kit::cells(ui, shown.len(), columns, height, GAP, None, |ui, index| {
@@ -302,7 +333,7 @@ impl ProjectCard {
         let under = if renaming { " " } else { &under };
         let card = card.under(under).note(&note).without_plus();
         let picked = card.show(ui, |ui, rect| match &self.thumbnail {
-            Thumbnail::Ready(picture) => kit::cover_face(ui, rect, picture),
+            Thumbnail::Ready(picture) => kit::cover(ui, rect, picture),
             Thumbnail::Loading | Thumbnail::Pending => {}
             Thumbnail::Unavailable => {
                 let icon = Icon::FILM_SLATE.size(28.0);
@@ -381,6 +412,27 @@ impl ProjectCard {
 mod tests {
     use super::*;
     use chrono::TimeZone as _;
+
+    #[test]
+    fn a_tall_video_is_whole_on_its_card() {
+        let mut frame = tiny_skia::Pixmap::new(90, 160).unwrap();
+        frame.fill(tiny_skia::Color::WHITE);
+        let red = tiny_skia::Color::from_rgba8(255, 0, 0, 255);
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color(red);
+        // A head at the very top and feet at the very bottom.
+        for y in [0.0, 150.0] {
+            let part = tiny_skia::Rect::from_xywh(0.0, y, 90.0, 10.0).unwrap();
+            frame.fill_rect(part, &paint, tiny_skia::Transform::identity(), None);
+        }
+        let card = on_card(frame);
+        let [wide, tall] = card.size;
+        assert!((wide as f32 / tall as f32 - SHAPE).abs() < 0.02);
+        let middle = |y: usize| card.pixels[y * wide + wide / 2];
+        assert_eq!(middle(2), egui::Color32::RED);
+        assert_eq!(middle(tall / 2), egui::Color32::WHITE);
+        assert_eq!(middle(tall - 3), egui::Color32::RED);
+    }
 
     #[test]
     fn days_are_named_as_people_name_them() {

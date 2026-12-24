@@ -92,8 +92,9 @@ fn needs_scrim(background: f32, fills: &[f32]) -> bool {
     fills.iter().any(|fill| ratio(*fill, background) < 3.0)
 }
 
+/// Whether white letters would need a box there, so that dark ones read better.
 pub(super) fn light_picture(target: &PixmapMut<'_>, region: Rect) -> bool {
-    sample_luminance(target, region) > 0.45
+    needs_scrim(sample_luminance(target, region), &[1.0])
 }
 
 fn sample_luminance(target: &PixmapMut<'_>, region: Rect) -> f32 {

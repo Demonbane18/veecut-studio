@@ -79,6 +79,17 @@ impl Audio {
         }
     }
 
+    /// How loud the sound file is over time, for its picture. Empty until it was read, which the
+    /// ones in sight are, one at a time.
+    pub fn levels(&mut self, file: &Path) -> &[f32] {
+        self.music.levels(file)
+    }
+
+    /// The levels asked for have arrived, for a screenshot.
+    pub fn levels_ready(&self) -> bool {
+        self.music.shelf_ready()
+    }
+
     /// Whether a song, a sound or a voice is on its way into the edit.
     pub fn making(&self) -> bool {
         self.making.is_some()
@@ -259,7 +270,7 @@ impl Studio {
     }
 
     /// Plays what a row stands for, or stops it. The video is silent meanwhile.
-    fn hear(&mut self, id: &str, what: Heard, ctx: &egui::Context) {
+    pub(in crate::app) fn hear(&mut self, id: &str, what: Heard, ctx: &egui::Context) {
         if self.playback.playing {
             self.toggle_play(ctx);
         }
@@ -337,6 +348,49 @@ impl Studio {
     }
 }
 
+/// The name in Audio of a sound that comes with VeeCut, for its file in a project. `None` for the
+/// person's own.
+pub(in crate::app) fn own_sound(path: &Path) -> Option<&'static str> {
+    use veecut_engine::sfx::{Bed, Sound};
+    let file = filename(path);
+    let bed = |bed: &Bed| file.starts_with(&format!("music-{}-", bed.slug()));
+    if let Some(bed) = Bed::ALL.into_iter().find(bed) {
+        return Some(bed.label());
+    }
+    let kit = Path::new(".veecut/sfx");
+    path.ancestors().find(|folder| folder.ends_with(kit))?;
+    // "click-2" is one of the four clicks.
+    let sound = path.with_extension("");
+    let sound = filename(&sound).replace('-', "_");
+    let sound = sound.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+    let sound: Sound = serde_json::from_value(json!(sound)).ok()?;
+    Some(match sound {
+        // It plays the same chords.
+        Sound::Calm => Bed::Pads.label(),
+        bed if bed.is_bed() => music::loop_name(bed),
+        cue => sounds::name(cue),
+    })
+}
+
+/// What people call the sound `asset`: the title it was found by, its name in Audio, or its file's.
+pub(crate) fn sound_name(project: &Project, asset: &Asset) -> String {
+    let title = project
+        .sources
+        .get(&asset.id)
+        .map(|source| source.title.trim());
+    if let Some(title) = title.filter(|title| !title.is_empty()) {
+        return title.to_owned();
+    }
+    own_sound(&asset.path).map_or_else(|| stem(&asset.path), str::to_owned)
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// "0:32", or nothing when nobody knows.
 fn length(seconds: f64) -> String {
     if seconds <= 0.0 {
@@ -347,7 +401,7 @@ fn length(seconds: f64) -> String {
 }
 
 /// How much of `seconds` was heard, while the row `id` plays.
-fn heard(player: &player::Player, id: &str, seconds: f64) -> Option<f32> {
+pub(in crate::app) fn heard(player: &player::Player, id: &str, seconds: f64) -> Option<f32> {
     let at = player.at(id)?;
     Some(if seconds > 0.0 {
         (at / seconds).min(1.0) as f32
@@ -475,20 +529,32 @@ mod tests {
         // The music comes from the same list, and another song takes its place.
         rig.studio.browse.audio.part = Part::Music;
         until(&mut rig, "the loops", |s| s.browse.audio.ready());
-        for (song, name) in [
-            ("Add Soft pads", "Soft pads"),
-            ("Add Light beat", "Light beat"),
-        ] {
+        for (song, name) in [("Add Calm", "Calm"), ("Add Upbeat", "Upbeat")] {
             rig.click(song, false);
             until(&mut rig, song, |s| !s.browse.audio.making());
             assert_eq!(sounds(&rig), [(0.0, AssetRole::Music)], "{song}");
             rig.frame(vec![]);
             assert!(rig.sees("In this edit") && rig.sees(name));
         }
+        // The kit is VeeCut's own: its files are not among those of the person, and nobody reads
+        // what they are called.
+        let project = rig.project();
+        let (own, theirs): (Vec<_>, Vec<_>) =
+            (project.assets.iter()).partition(|asset| own_business(asset));
+        assert_eq!(theirs.len(), 1, "{theirs:?}");
+        let mut names: Vec<_> = own.iter().map(|asset| sound_name(project, asset)).collect();
+        names.sort();
+        assert_eq!(names, ["Calm", "Upbeat"]);
         rig.click("Remove", false);
         assert!(sounds(&rig).is_empty());
         rig.studio.undo(false);
         assert_eq!(sounds(&rig).len(), 1);
+
+        // A search that found nothing leaves what is there without the web.
+        rig.studio.browse.audio.music.finder.found_nothing("zzz");
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        assert!(rig.sees("Search again") && rig.sees("Add Gentle"));
     }
 
     #[test]

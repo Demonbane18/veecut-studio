@@ -1988,6 +1988,13 @@ impl Reader<'_> {
                 for verb in ["ADD", "MAKE", "USE", "STYLE"] {
                     ask.take(verb);
                 }
+                // A style of VeeCut has the name of a look too, and this is about captions.
+                if ask
+                    .pull(|s| matches!(s, Slot::Style(id) if id == "veecut-arcade"))
+                    .is_some()
+                {
+                    ask.rest.insert("ARCADE");
+                }
                 let color = ask.pull(|s| matches!(s, Slot::Color(_)));
                 let yellow = color == Some(Slot::Color(COLORS[0].1));
                 let big = ask.take("BIG");
@@ -2007,6 +2014,13 @@ impl Reader<'_> {
                     ["KARAOKE"] if !big => Some("karaoke"),
                     ["MINIMAL"] if !big => Some("minimal"),
                     ["SUBTITLESTYLE"] if !big => Some("subtitle"),
+                    ["FIRSTLOOK"] if !big => Some("white_yellow"),
+                    ["HYPE"] if !big => Some("hype"),
+                    ["CANDY"] if !big => Some("candy"),
+                    ["HANDWRITTEN"] if !big => Some("handwritten"),
+                    ["ELEGANT"] if !big => Some("elegant"),
+                    ["STORYTIME"] if !big => Some("storytime"),
+                    ["ARCADE"] if !big => Some("arcade"),
                     _ => return None,
                 };
                 if let Some(look) = look {

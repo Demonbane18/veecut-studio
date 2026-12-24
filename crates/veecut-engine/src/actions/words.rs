@@ -92,6 +92,27 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("COLOR", &["color", "colour", "kulay"]),
     ("TEXT", &["text", "word", "letter"]),
     ("MINIMAL", &["minimal", "minimalist", "subtle", "nothing fancy"]),
+    // Only the captions have these.
+    ("FIRSTLOOK", &[
+        "white and yellow", "yellow and white", "default style", "default look", "original style",
+        "usual style",
+    ]),
+    ("HYPE", &["hype", "hyped", "neon green", "lime green"]),
+    ("CANDY", &["candy", "girly", "kikay"]),
+    ("HANDWRITTEN", &[
+        "handwritten", "hand written", "handwriting", "cursive", "script font", "brush font",
+        "sulat kamay", "parang sulat kamay",
+    ]),
+    ("ELEGANT", &["elegant", "classy", "serif", "serif font", "wedding style", "sosyal"]),
+    ("STORYTIME", &[
+        "storytime", "story time", "typewriter", "appear as i say them",
+        "appear as i speak", "appear as i talk", "appear word by word", "appear one by one",
+        "show up as i say them", "show up as i talk", "build up as i talk",
+        "lumalabas habang nagsasalita ako",
+    ]),
+    ("ARCADE", &[
+        "arcade", "gaming", "gamer", "game", "video game", "pixel font", "8 bit", "8bit",
+    ]),
     ("SUBTITLESTYLE", &[
         "subtitle style", "movie subtitle", "netflix style", "netflix", "like a movie subtitle",
         "like movie subtitle", "normal subtitle", "regular subtitle",
@@ -467,8 +488,8 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ]),
     ("UNDERWATER", &["underwater", "under water", "ilalim ng tubig", "nasa ilalim ng tubig"]),
     ("PADS", &["pads", "soft pads", "ambient", "ambient pads"]),
-    ("PLUCKS", &["plucks", "gentle plucks", "plucked guitar"]),
-    ("LIGHTBEAT", &["light beat", "soft beat", "chill beat"]),
+    ("PLUCKS", &["plucks", "gentle", "gentle plucks", "plucked guitar"]),
+    ("LIGHTBEAT", &["light beat", "soft beat", "chill beat", "upbeat"]),
 
     // Clips and time.
     ("FREEZE", &[

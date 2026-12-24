@@ -1132,6 +1132,7 @@ pub(crate) fn shortcut_name(modifiers: egui::Modifiers, key: egui::Key, mac: boo
         Key::Equals => "+",
         Key::Minus => "-",
         Key::Slash => "/",
+        Key::Period => ".",
         Key::Questionmark => "?",
         Key::Backspace if mac => "⌫",
         Key::Delete if mac => "⌦",
@@ -1179,7 +1180,14 @@ pub(crate) fn strip_emphasis(text: &str) -> String {
 
 fn file_name(project: &Project, clip: &Clip) -> String {
     let asset = project.asset(&clip.asset);
-    asset.map_or_else(|| clip.asset.clone(), crate::app::asset_name)
+    // A song is called what it is called in Audio.
+    asset.map_or_else(
+        || clip.asset.clone(),
+        |asset| match asset.kind {
+            AssetKind::Audio => crate::app::sound_name(project, asset),
+            _ => crate::app::asset_name(asset),
+        },
+    )
 }
 
 /// Words on one line, as they are read.

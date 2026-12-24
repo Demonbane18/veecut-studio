@@ -19,6 +19,9 @@ pub(in crate::app) struct Styles {
     of: Option<Subject>,
     cards: HashMap<usize, Moving>,
     work: Option<mpsc::Receiver<(usize, Vec<f64>, egui::ColorImage)>>,
+    /// A look that none of VeeCut's cards has, as captions of this project had it last: from a
+    /// style, a recipe or the person's own settings. It keeps a card, for a way back to it.
+    own: Option<(u64, CaptionStyle)>,
     /// When the cards were opened, on the window's clock, and the last frame they were seen in.
     opened: f64,
     seen: u64,
@@ -29,6 +32,7 @@ pub(in crate::app) struct Styles {
 struct Subject {
     epoch: u64,
     words: Vec<String>,
+    own: Option<CaptionStyle>,
 }
 
 /// The states of a card below each other in one picture, and when each begins.
@@ -148,7 +152,22 @@ impl Studio {
 
     fn look_cards(&mut self, ui: &mut egui::Ui) {
         let Some(doc) = &self.document else { return };
-        let looks = actions::caption_looks();
+        let mut looks = actions::caption_looks();
+        let now = &doc.project.captions;
+        let styles = &mut self.browse.captions.styles;
+        styles.own = styles.own.take().filter(|(epoch, _)| *epoch == self.epoch);
+        let hidden = now.mode == CaptionMode::Off || pages::current(&doc.project).is_empty();
+        if !hidden && !looks.iter().any(|(_, look)| wears(now, look)) {
+            // A slider that is dragged would draw the card anew with every step.
+            let same = |(_, own): &(u64, CaptionStyle)| wears(now, own);
+            if !styles.own.as_ref().is_some_and(same) {
+                styles.own = Some((self.epoch, now.clone()));
+            }
+        }
+        if let Some((_, own)) = &styles.own {
+            looks.insert(0, ("Yours", own.clone()));
+        }
+        let own = styles.own.as_ref().map(|(_, own)| own.clone());
         let (time, frame) = (ui.input(|i| i.time), ui.ctx().cumulative_frame_nr());
         let styles = &mut self.browse.captions.styles;
         // Opened now, or the words on the cards changed: they are drawn for the page that shows.
@@ -168,11 +187,14 @@ impl Studio {
             };
             // Without captions the cards show words of their own.
             let has = !pages::current(&doc.project).is_empty();
-            of.epoch != epoch || has != (of.words != SAMPLE) || has && !of.words.iter().all(said)
+            of.epoch != epoch
+                || of.own != own
+                || has != (of.words != SAMPLE)
+                || has && !of.words.iter().all(said)
         };
         if opened || styles.of.as_ref().is_none_or(stale) {
             let (words, at) = subject(&doc.project, self.playhead);
-            let of = Subject { epoch, words };
+            let of = Subject { epoch, words, own };
             if styles.of.as_ref() != Some(&of) {
                 styles.cards.clear();
                 let (tx, rx) = mpsc::channel();

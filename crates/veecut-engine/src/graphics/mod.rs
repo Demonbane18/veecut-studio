@@ -27,6 +27,7 @@
 //! DM Sans Bold and Light are fontTools 4.68 static instances (opsz=14, wght=700 and 300) of
 //! google/fonts/ofl/dmsans at 06bfe0d62a98375cb09c942fa18e68bd32cff057, with the upstream OFL text.
 
+mod clear;
 mod contrast;
 mod placement;
 mod raster;
@@ -54,8 +55,10 @@ use crate::project::{
 };
 use crate::render::layer::affine;
 use crate::render::math::{Pose, pose_at};
+pub use clear::{CoveredFace, clear_frame, covered_faces};
+pub(crate) use clear::{clear_text, place_picture};
 use placement::CaptionPlan;
-pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_report};
+pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_news, caption_report};
 use raster::{ACCENT, DARK, Geometry, Layer, Span, Spec};
 use timing::{Motion, accents, active_caption, active_word, motion, spoken_word};
 
@@ -96,7 +99,18 @@ pub struct Graphics {
 impl Graphics {
     /// Loads bundled OFL faces and system fonts for non-Latin and emoji fallback.
     pub fn new() -> Self {
-        let mut fonts = FontSystem::new();
+        Self::with(FontSystem::new())
+    }
+
+    /// Only the bundled faces, which the presets use. Ready in a moment, to measure text with.
+    fn bundled() -> Self {
+        Self::with(FontSystem::new_with_locale_and_db(
+            "en-US".into(),
+            cosmic_text::fontdb::Database::new(),
+        ))
+    }
+
+    fn with(mut fonts: FontSystem) -> Self {
         // Prefer our exact bundled faces over different versions installed on the host.
         let bundled = [
             "Montserrat",
@@ -505,7 +519,7 @@ impl Graphics {
             width: safe.w * canvas.0 as f32 / 1.08 / pop,
             height: safe.h * canvas.1 as f32 / 1.08 / pop,
             // Only an unbreakable word or a page taller than the safe area can force a
-            // smaller size. Placement then applies that size to the entire caption track.
+            // smaller size, for the page it is on.
             max_lines: usize::MAX,
             align: Align::Center,
             stroke: if reveal { 0.0 } else { style.stroke },

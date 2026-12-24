@@ -83,7 +83,11 @@ pub struct CaptionPlacement {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CaptionReport {
     pub requested: f32,
+    /// The size the style asks for, as a fraction of the canvas height.
+    pub size: f32,
     pub pages: usize,
+    /// Pages drawn smaller than that: a word is too long for it, or a face leaves less room.
+    pub smaller: usize,
     pub clamped: usize,
     pub moved: usize,
     pub hidden: usize,
@@ -91,7 +95,7 @@ pub struct CaptionReport {
     /// (`unchecked`).
     pub unchecked: usize,
     pub gaps: usize,
-    /// Hidden, unchecked, moved and clamped pages, at most `limit` of them.
+    /// Hidden, smaller, unchecked, moved and clamped pages, at most `limit` of them.
     pub examples: Vec<CaptionPlacement>,
 }
 
@@ -202,6 +206,12 @@ fn face_zone(project: &Project, a: f64, b: f64) -> Zone {
         }
     }
     zone
+}
+
+/// Where detected faces are on the canvas between timeline seconds `a` and `b`. Empty when no face
+/// data covers that stretch, which is not the same as no face.
+pub(crate) fn faces_between(project: &Project, a: f64, b: f64) -> Vec<Rect> {
+    face_zone(project, a, b).faces
 }
 
 fn sample_clip_faces(
@@ -395,6 +405,8 @@ struct DraftPage<'a> {
     units: Vec<CaptionUnit>,
     zone: Zone,
     obstacles: Vec<Rect>,
+    /// Font size in canvas pixels.
+    size: f32,
 }
 
 impl DraftPage<'_> {
@@ -426,9 +438,12 @@ impl DraftPage<'_> {
     }
 
     fn resize(&mut self, fonts: &mut cosmic_text::FontSystem, size: f32) {
+        self.size = size;
         for unit in &mut self.units {
-            unit.spec.size = size;
-            unit.layout = raster::layout(fonts, &unit.spec);
+            if unit.layout.geometry.size != size {
+                unit.spec.size = size;
+                unit.layout = raster::layout(fonts, &unit.spec);
+            }
         }
     }
 
@@ -626,11 +641,7 @@ impl Graphics {
         let safe = safe_area(&project.canvas);
         let fps = project.canvas.fps;
         let requested = requested_y(style, safe);
-        let mut size = fraction(style.size, 0.033) * h as f32;
-        if mode == CaptionMode::Subtitle {
-            size *= 0.72;
-        }
-        size = size.max(1.0);
+        let size = (asked_size(style) * h as f32).max(1.0);
         let pop = if mode == CaptionMode::WordPop {
             pop_peak()
         } else {
@@ -676,6 +687,7 @@ impl Graphics {
                     end,
                     units,
                     obstacles,
+                    size,
                     zone: if project.faces.is_empty() {
                         Zone::default()
                     } else {
@@ -685,24 +697,14 @@ impl Graphics {
             }
         }
 
-        // Wrap normal pages. If an unbreakable word or unusually tall page forces a smaller
-        // size, use that size for every page, not just the one that needed it.
-        loop {
-            let fit = drafts
-                .iter()
-                .flat_map(|p| &p.units)
-                .map(|u| u.layout.geometry.size)
+        // Pages wrap. One with a word that is wider than the canvas, or with more lines than it
+        // has room for, gets smaller, by itself and as a whole.
+        for page in &mut drafts {
+            page.size = (page.units.iter())
+                .map(|unit| unit.layout.geometry.size)
                 .fold(size, f32::min);
-            if fit == size {
-                break;
-            }
-            size = fit;
-            for unit in drafts.iter_mut().flat_map(|p| &mut p.units) {
-                if unit.layout.geometry.size != size {
-                    unit.spec.size = size;
-                    unit.layout = raster::layout(&mut self.fonts, &unit.spec);
-                }
-            }
+            let fitted = page.size;
+            page.resize(&mut self.fonts, fitted);
         }
 
         let (above, below) =
@@ -742,30 +744,28 @@ impl Graphics {
         let pages = drafts
             .into_iter()
             .map(|mut page| {
-                let (mut slot, mut anchor, mut page_size) = (slot, anchor, size);
+                let (mut slot, mut anchor) = (slot, anchor);
                 let mut bounds = page.bounds(mode, anchor, safe, w, h, pop);
                 if page.blocked(bounds) {
                     let mut fit = page.clear_anchor(mode, anchor, safe, w, h, pop);
-                    let minimum = size.min(MIN_FIT_SIZE * h as f32);
-                    if fit.is_none() && minimum < size {
+                    let own = page.size;
+                    let minimum = own.min(MIN_FIT_SIZE * h as f32);
+                    if fit.is_none() && minimum < own {
                         page.resize(&mut self.fonts, minimum);
                         fit = page.clear_anchor(mode, anchor, safe, w, h, pop);
-                        if fit.is_some() {
-                            let (mut low, mut high) = (minimum, size);
-                            // Keep the largest clear size, within one canvas pixel.
-                            while high - low > 1.0 {
-                                let trial = (low + high) / 2.0;
-                                page.resize(&mut self.fonts, trial);
-                                if let Some(y) = page.clear_anchor(mode, anchor, safe, w, h, pop) {
-                                    low = trial;
-                                    fit = Some(y);
-                                } else {
-                                    high = trial;
-                                }
+                        let (mut low, mut high) = (minimum, own);
+                        // Keep the largest clear size, within one canvas pixel.
+                        while fit.is_some() && high - low > 1.0 {
+                            let trial = (low + high) / 2.0;
+                            page.resize(&mut self.fonts, trial);
+                            if let Some(y) = page.clear_anchor(mode, anchor, safe, w, h, pop) {
+                                low = trial;
+                                fit = Some(y);
+                            } else {
+                                high = trial;
                             }
-                            page_size = low;
                         }
-                        page.resize(&mut self.fonts, page_size);
+                        page.resize(&mut self.fonts, if fit.is_some() { low } else { own });
                     }
                     if let Some(y) = fit {
                         anchor = y;
@@ -792,7 +792,7 @@ impl Graphics {
                     end: page.end,
                     requested,
                     bounds,
-                    size: page_size / h as f32,
+                    size: page.size / h as f32,
                     slot,
                     clamped: (home - requested).abs() > 0.002,
                     face,
@@ -894,12 +894,93 @@ impl Graphics {
     }
 }
 
+/// The size captions are set in when their words fit, as a fraction of the canvas height.
+fn asked_size(style: &CaptionStyle) -> f32 {
+    let size = fraction(style.size, 0.033);
+    if style.mode == CaptionMode::Subtitle {
+        size * 0.72
+    } else {
+        size
+    }
+}
+
+impl CaptionPlacement {
+    /// Whether the page is drawn smaller than `style` asks for.
+    pub fn smaller(&self, style: &CaptionStyle) -> bool {
+        self.size < asked_size(style) * 0.995
+    }
+}
+
+impl CaptionReport {
+    /// In plain words, where more pages than in `before` came out other than the style asks for.
+    fn notes(&self, before: &CaptionReport) -> Vec<String> {
+        let of = |n: usize| {
+            let verb = if n == 1 { "is" } else { "are" };
+            format!("{n} of {} caption pages {verb}", self.pages)
+        };
+        let mut notes = Vec::new();
+        if self.smaller > before.smaller {
+            notes.push(format!(
+                "{} smaller than size {:.3}, because a word is too long for it or a face leaves less room.",
+                of(self.smaller),
+                self.size
+            ));
+        }
+        if self.moved > before.moved {
+            notes.push(format!(
+                "{} moved to stay off a face or other text.",
+                of(self.moved)
+            ));
+        }
+        if self.hidden > before.hidden {
+            let first = (self.examples.iter())
+                .find(|page| page.face == FaceFit::Hidden)
+                .map_or(String::new(), |page| {
+                    format!(" ({} at {:.1} s)", page.item, page.start)
+                });
+            notes.push(format!(
+                "{} hidden{first}: every place would cover a face or other text. Make the captions smaller, reframe the shot, or move the text.",
+                of(self.hidden)
+            ));
+        }
+        notes
+    }
+}
+
+/// The report on `after`, and what it means in plain words, when an edit gave the captions a new
+/// look or made more of their pages smaller, moved or hidden. `None` when they only went along.
+pub fn caption_news(
+    graphics: &mut Graphics,
+    before: &Project,
+    after: &Project,
+    limit: usize,
+) -> Option<(CaptionReport, Vec<String>)> {
+    if Inputs::new(before).matches(after) {
+        return None;
+    }
+    let mut old = caption_report(graphics, before, 0);
+    let new = caption_report(graphics, after, limit);
+    let look = before.captions != after.captions && new.pages > 0;
+    if look && new.size != old.size {
+        old.smaller = 0;
+    }
+    let mut notes = new.notes(&old);
+    if look && notes.is_empty() {
+        notes.push(format!(
+            "All {} caption pages are drawn at size {:.3}.",
+            new.pages, new.size
+        ));
+    }
+    (!notes.is_empty()).then_some((new, notes))
+}
+
 /// Counts over every caption page and the `limit` pages that most need a look.
 pub fn caption_report(graphics: &mut Graphics, project: &Project, limit: usize) -> CaptionReport {
     let placements = graphics.caption_placements(project);
     let count = |f: &dyn Fn(&CaptionPlacement) -> bool| placements.iter().filter(|p| f(p)).count();
     let rank = |p: &CaptionPlacement| match p.face {
         FaceFit::Hidden => 5,
+        _ if p.smaller(&project.captions) => 4,
         FaceFit::Unchecked | FaceFit::Off => 3,
         _ if p.slot != Slot::Requested => 2,
         _ => u8::from(p.clamped),
@@ -910,7 +991,9 @@ pub fn caption_report(graphics: &mut Graphics, project: &Project, limit: usize) 
     examples.truncate(limit);
     CaptionReport {
         requested: requested_y(&project.captions, safe_area(&project.canvas)),
+        size: asked_size(&project.captions),
         pages: placements.len(),
+        smaller: count(&|p| p.smaller(&project.captions)),
         clamped: count(&|p| p.clamped),
         moved: count(&|p| p.slot != Slot::Requested),
         hidden: count(&|p| p.face == FaceFit::Hidden),

@@ -24,7 +24,7 @@ use crate::graphics::{self, FaceFit, Graphics, Slot};
 use crate::ops::{self, Op};
 use crate::project::{
     Anim, Asset, AssetKind, AssetRole, Canvas, CaptionMode, FaceSample, ItemBody, KenBurns, Point,
-    Project, TextPreset, TrackKind, VideoKind,
+    Project, Text, TextPreset, TextStyle, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
 use crate::style::{Format, Pace, Sound, Style};
@@ -1072,17 +1072,29 @@ pub(crate) fn hook(
         .into_iter()
         .find(|&y| clear(y))
         .unwrap_or(0.52);
+    // Frame the shot first: the text has to clear the face where people see it.
+    aim_clips_at_faces(project);
+    let duration = until.clamp(1.5, 3.0);
+    let mut text = Text {
+        text: text.into(),
+        preset: TextPreset::Hook,
+        style: TextStyle::default(),
+        position: Some(Point::new(0.5, y)),
+        anim_in: Anim::Pop,
+        anim_out: Anim::Fade,
+    };
+    graphics::clear_text(project, &mut text, (0.0, duration));
     ops::apply(
         project,
         &Op::AddText {
-            text: text.into(),
+            text: text.text,
             start: 0.0,
-            duration: until.clamp(1.5, 3.0),
-            preset: TextPreset::Hook,
-            position: Some(Point::new(0.5, y)),
-            style: None,
-            anim_in: Some(Anim::Pop),
-            anim_out: Some(Anim::Fade),
+            duration,
+            preset: text.preset,
+            position: text.position,
+            style: Some(text.style),
+            anim_in: Some(text.anim_in),
+            anim_out: Some(text.anim_out),
             track: None,
         },
     )?;
@@ -1697,6 +1709,51 @@ mod tests {
         sound[0] = 0.1;
         opts.language = Some("tl".into());
         assert!(hear("take.mp4", &sound, 24.0, &opts).is_err());
+    }
+
+    #[test]
+    fn the_hook_clears_the_face_as_it_is_framed_in_the_end() {
+        let mut p = Project::new("t", VideoKind::TalkingHeadShort, Canvas::vertical());
+        p.assets.push(Asset {
+            id: "talk".into(),
+            path: "talk.mp4".into(),
+            kind: AssetKind::Video,
+            role: AssetRole::Source,
+            duration: 10.0,
+            width: 1080,
+            height: 1920,
+            fps: 30.0,
+            has_audio: true,
+        });
+        let faces = (0..40).map(|i| FaceSample {
+            t: i as f64 * 0.25,
+            x: 0.30,
+            y: 0.36,
+            w: 0.40,
+            h: 0.24,
+        });
+        p.faces.insert("talk".into(), faces.collect());
+        lay_main(&mut p, "talk", &[(0.0, 10.0)]).unwrap();
+        let clip = p.main_mut().items[0].clip_mut().unwrap();
+        clip.focus = Some(Point::new(0.5, 0.48));
+        // The shot opens on a punch-in, which makes the face bigger.
+        clip.zooms.push(crate::project::Zoom {
+            at: 0.0,
+            duration: 10.0,
+            scale: 1.2,
+            focus: Some(Point::new(0.5, 0.48)),
+            ease: 0.0,
+        });
+        hook(
+            &mut p,
+            "Nobody tells you *this*",
+            3.0,
+            Some(Point::new(0.5, 0.48)),
+        )
+        .unwrap();
+        let id = p.tracks[2].items[0].id.clone();
+        let covered = graphics::covered_faces(&p, &[id]);
+        assert!(covered.is_empty(), "{covered:?}");
     }
 
     #[test]

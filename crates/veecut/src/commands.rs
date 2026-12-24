@@ -1530,22 +1530,8 @@ impl Ctx {
         if list.is_empty() {
             bail!("no operations were given; `veecut schema` shows the available operations");
         }
-        let layout_changed = list.iter().any(|op| match op {
-            Op::Set { path, .. } => {
-                ["/captions", "/canvas", "/tracks", "/faces"]
-                    .iter()
-                    .any(|&prefix| {
-                        path == prefix
-                            || path
-                                .strip_prefix(prefix)
-                                .is_some_and(|s| s.starts_with('/'))
-                    })
-            }
-            Op::AddMarker { .. } | Op::AddTrack { .. } => false,
-            _ => true,
-        });
         let dir = self.ws.resolve_project(project.project.as_deref())?;
-        let (done, duration, changed, layout_project) = self
+        let (done, before, after) = self
             .ws
             .edit_project(&dir, |p| {
                 let before = p.clone();
@@ -1556,16 +1542,11 @@ impl Ctx {
                 };
                 let done = ops::apply_all(p, &list)?;
                 check_rights(&dir, &before.sources, &files, &list, p)?;
-                let changed = *p != before;
-                Ok((
-                    done,
-                    p.duration(),
-                    changed,
-                    (changed && layout_changed).then(|| p.clone()),
-                ))
+                Ok((done, before, p.clone()))
             })
             .map_err(project_error)?;
-        if !changed {
+        let duration = after.duration();
+        if after == before {
             return Ok(Out::new(
                 "Nothing changed.",
                 json!({ "applied": [], "duration": duration, "changed": false, "caption_layout": null }),
@@ -1575,49 +1556,27 @@ impl Ctx {
         for d in &done {
             let _ = writeln!(text, "- {}", d.summary);
         }
-        let layout = layout_project.map(|p| {
-            let mut graphics = Graphics::new();
-            graphics.load_project_fonts(&p, &dir);
-            graphics::caption_report(&mut graphics, &p, 5)
-        });
-        if let Some(report) = &layout {
-            let _ = writeln!(
+        let touched: Vec<String> = done.iter().flat_map(|d| d.items.clone()).collect();
+        let covered = graphics::covered_faces(&after, &touched);
+        for on in &covered {
+            let _ = write!(
                 text,
-                "Captions requested at {:.3}: {} pages, {} safe-area clamps, {} moved/shrunk, {} hidden, {} unchecked, {} with detection gaps.",
-                report.requested,
-                report.pages,
-                report.clamped,
-                report.moved,
-                report.hidden,
-                report.unchecked,
-                report.gaps
+                "{} covers the speaker's face from {} to {}.",
+                on.item,
+                time(on.start),
+                time(on.end)
             );
-            for page in &report.examples {
-                let _ = writeln!(
-                    text,
-                    "  {} {:.2}-{:.2}s: {} box x={:.3} y={:.3} w={:.3} h={:.3}, size={:.3}, face={:?}.",
-                    page.item,
-                    page.start,
-                    page.end,
-                    if page.face == FaceFit::Hidden {
-                        "hidden; proposed"
-                    } else {
-                        "drawn"
-                    },
-                    page.bounds.x,
-                    page.bounds.y,
-                    page.bounds.w,
-                    page.bounds.h,
-                    page.size,
-                    page.face
-                );
-            }
-            if report.hidden > 0 {
-                let _ = writeln!(
-                    text,
-                    "Hidden pages have no clear band at a readable size: every place would cover a face or other on-screen text. Reframe the shot, make the captions smaller, or move the text that is in the way."
-                );
-            }
+            let _ = match &on.fix {
+                Some(fix) => writeln!(text, " To move it off: {}", serde_json::to_string(fix)?),
+                None => writeln!(text, " The face leaves no room for it at this size."),
+            };
+        }
+        let mut graphics = Graphics::new();
+        graphics.load_project_fonts(&after, &dir);
+        let news = graphics::caption_news(&mut graphics, &before, &after, 3);
+        let (layout, notes) = news.unzip();
+        for note in notes.into_iter().flatten() {
+            let _ = writeln!(text, "{note}");
         }
         let _ = write!(
             text,
@@ -1625,7 +1584,8 @@ impl Ctx {
         );
         Ok(Out::new(
             text,
-            json!({ "applied": done, "duration": duration, "changed": true, "caption_layout": layout }),
+            json!({ "applied": done, "duration": duration, "changed": true,
+                "caption_layout": layout, "covered_faces": covered }),
         ))
     }
 
@@ -3788,6 +3748,71 @@ pub(crate) mod tests {
             assert_eq!(std::fs::read(&file).unwrap(), before);
             assert_eq!(history(), steps);
         }
+    }
+
+    #[test]
+    fn ops_tell_what_changed_for_the_viewer_and_nothing_else() {
+        let (_temp, ctx, dir) = speech_project();
+        let file = dir.join(PROJECT_FILE);
+        let mut project = Project::load(&file).unwrap();
+        let faces = (0..40).map(|i| {
+            serde_json::from_value(
+                json!({"t": i as f64 * 0.25, "x": 0.3, "y": 0.3, "w": 0.4, "h": 0.24}),
+            )
+            .unwrap()
+        });
+        project.faces.insert("speech".into(), faces.collect());
+        project.save(&file).unwrap();
+        let run = |ops: Value| {
+            ctx.apply_ops(&ops.to_string(), &Default::default())
+                .unwrap()
+        };
+
+        // A size that fits every page but one.
+        let page = |id: &str, start: f64, word: &str| {
+            json!({"op": "add_item", "track": "captions", "item": {"id": id, "type": "caption",
+                "start": start, "duration": 1.5, "words": [{"text": word, "start": 0.0, "end": 1.0}]}})
+        };
+        run(json!([
+            page("cap-1", 1.0, "so"),
+            page("cap-2", 3.0, "something"),
+            page("cap-3", 5.0, "go")
+        ]));
+        let bigger = run(json!([{"op": "set", "path": "/captions/size", "value": 0.09}]));
+        assert!(
+            bigger.text.contains("1 of 3 caption pages is smaller"),
+            "{}",
+            bigger.text
+        );
+        assert_eq!(bigger.json["caption_layout"]["smaller"], 1);
+        // Nothing of that is news when the volume or a cut elsewhere changes.
+        for ops in [
+            json!([{"op": "patch", "item": "clip-1", "patch": {"volume": 0.5}}]),
+            json!([{"op": "cut_range", "from": 8.0, "to": 9.0}]),
+        ] {
+            let out = run(ops);
+            assert!(!out.text.contains("caption"), "{}", out.text);
+            assert_eq!(out.json["caption_layout"], Value::Null);
+            assert_eq!(out.json["covered_faces"], json!([]));
+        }
+
+        // A title without a place finds one. On the face it is named, with the way off.
+        let title = |more: Value| {
+            let mut op = json!({"op": "add_text", "text": "Look", "preset": "title", "start": 0.0, "duration": 1.0});
+            op.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            run(json!([op]))
+        };
+        assert_eq!(title(json!({})).json["covered_faces"], json!([]));
+        let on_face = title(json!({"position": {"x": 0.5, "y": 0.42}}));
+        assert!(
+            on_face.text.contains("text-2 covers the speaker's face"),
+            "{}",
+            on_face.text
+        );
+        let fix = on_face.json["covered_faces"][0]["fix"].clone();
+        assert_eq!(run(json!([fix])).json["covered_faces"], json!([]));
     }
 
     #[test]

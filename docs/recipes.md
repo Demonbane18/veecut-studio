@@ -39,7 +39,7 @@ To review before exporting, use `veecut edit --no-render`. It saves the timeline
 
 Use `veecut render -p SLUG --range 2-5` to test three seconds. Add `--final` to check final quality without replacing your delivery. The test gets its own `-section.mp4`. If you use `--out`, choose a new file, not an outbox draft or final name. **For a full video, `--out` and `--final` can still replace an earlier file.**
 
-To look at an edit without rendering it, `veecut frame --at T` saves one finished frame and reports where the caption sits, and `veecut frames` saves a contact sheet. These check frames stay in the project's `.cache/` by default. Both commands refuse destinations in `inbox/` or `outbox/`, including symlink aliases. `veecut ops` reports safe-area clamps and actual caption boxes for layout changes.
+To look at an edit without rendering it, `veecut frame --at T` saves one finished frame and reports where the caption sits, and `veecut frames` saves a contact sheet. These check frames stay in the project's `.cache/` by default. Both commands refuse destinations in `inbox/` or `outbox/`, including symlink aliases. `veecut ops` says when captions had to get smaller, move or hide, and when a text or picture covers a face, with the op that moves it off.
 
 The [command line reference](architecture.md#command-line-veecut) has every command.
 

@@ -11,7 +11,7 @@ use std::{
 use eframe::egui::{self, ComboBox, DragValue, Id, Response, Slider, TextEdit, Ui, emath::Numeric};
 use serde_json::{Map, Value, json};
 use veecut_engine::{
-    graphics::{CaptionPlacement, FaceFit, Graphics, Slot},
+    graphics::{CaptionPlacement, FaceFit, Graphics, Slot, clear_frame},
     ops::Op,
     project::*,
     render::math::pose_at,
@@ -285,9 +285,10 @@ fn caption_position_status<'a>(
     placements: impl Iterator<Item = &'a CaptionPlacement>,
 ) {
     let mut drawn = None;
-    let (mut pages, mut moved, mut hidden) = (0, 0, 0);
+    let (mut pages, mut smaller, mut moved, mut hidden) = (0, 0, 0, 0);
     for page in placements {
         pages += 1;
+        smaller += usize::from(page.smaller(style));
         if page.face == FaceFit::Hidden {
             hidden += 1;
             continue;
@@ -312,6 +313,11 @@ fn caption_position_status<'a>(
         }
     } else if hidden > 0 {
         ui.label("No captions are visible.");
+    }
+    if smaller > 0 {
+        ui.weak(format!(
+            "Smaller in {smaller} of {pages} pages so the words fit."
+        ));
     }
     if moved > 0 {
         ui.weak(format!(
@@ -1112,6 +1118,7 @@ fn clip_fields(
             w: 0.4,
             h: 0.4,
         };
+        let default = clear_frame(project, item, default);
         let mut ch = optional(ui, "Place in a frame", &mut c.frame, default, rect);
         if let Some(frame) = c.frame {
             let frame_width = frame.w * project.canvas.width as f32;

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::LazyLock;
 
+use crate::graphics;
 use crate::project::{
     Anim, AssetKind, AssetRole, Clip, Item, ItemBody, MAX_MOTION_KEYS, Marker, Point, Project,
     Rect, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom,
@@ -85,8 +86,10 @@ pub enum Op {
         src_in: f64,
         #[serde(default)]
         duration: Option<f64>,
-        /// Placement on the canvas (overlay tracks); omit to fill the canvas.
-        #[serde(default)]
+        /// Placement on the canvas (overlay tracks); omit to fill the canvas. With only `w` and
+        /// `h` the clip goes where it covers no face.
+        #[serde(default, deserialize_with = "place")]
+        #[schemars(with = "Option<Place>")]
         frame: Option<Rect>,
         #[serde(default)]
         volume: Option<f32>,
@@ -96,7 +99,8 @@ pub enum Op {
     },
     /// Put a fully specified item on a track. The id must be new.
     AddItem { track: String, item: Item },
-    /// Add on-screen text. Wrap words in *asterisks* to draw them in the accent color.
+    /// Add on-screen text. Wrap words in *asterisks* to draw them in the accent color. Without
+    /// `position` it goes to the usual place of its preset, or beside it when a face is there.
     AddText {
         text: String,
         start: f64,
@@ -139,6 +143,27 @@ pub enum Op {
         #[serde(default)]
         name: Option<String>,
     },
+}
+
+/// Part of the canvas. Leave out `x`, `y` or both for a place clear of the speaker's face.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Place {
+    x: Option<f32>,
+    y: Option<f32>,
+    w: f32,
+    h: f32,
+}
+
+/// A side nobody gave is not a number until the op applies.
+fn place<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Rect>, D::Error> {
+    let place = Option::<Place>::deserialize(from)?;
+    Ok(place.map(|place| Rect {
+        x: place.x.unwrap_or(f32::NAN),
+        y: place.y.unwrap_or(f32::NAN),
+        w: place.w,
+        h: place.h,
+    }))
 }
 
 impl Op {
@@ -368,7 +393,8 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
             } else {
                 dur
             };
-            clip.frame = *frame;
+            let at = start.unwrap_or(0.0);
+            clip.frame = frame.map(|frame| graphics::place_picture(p, frame, (at, at + dur)));
             if let Some(v) = volume {
                 clip.volume = *v;
             }
@@ -422,21 +448,25 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                     .unwrap_or_else(|| add_track(p, TrackKind::Text, None))?,
             };
             let id = p.new_id("text");
-            p.tracks[ti].items.push(Item::new(
-                id.clone(),
-                *start,
-                *duration,
-                ItemBody::Text(Text {
-                    text: text.clone(),
-                    preset: *preset,
-                    style: style.clone().unwrap_or_default(),
-                    position: *position,
-                    anim_in: anim_in.unwrap_or(preset.default_anim()),
-                    anim_out: anim_out.unwrap_or(preset.default_anim()),
-                }),
-            ));
+            let mut text = Text {
+                text: text.clone(),
+                preset: *preset,
+                style: style.clone().unwrap_or_default(),
+                position: *position,
+                anim_in: anim_in.unwrap_or(preset.default_anim()),
+                anim_out: anim_out.unwrap_or(preset.default_anim()),
+            };
+            let mut place = "";
+            if text.position.is_none() {
+                graphics::clear_text(p, &mut text, (*start, start + duration));
+                if text.position.is_some() {
+                    place = ", clear of the face";
+                }
+            }
+            let item = Item::new(id.clone(), *start, *duration, ItemBody::Text(text));
+            p.tracks[ti].items.push(item);
             Ok(applied(
-                format!("added {id} at {start:.3}s for {duration:.3}s"),
+                format!("added {id} at {start:.3}s for {duration:.3}s{place}"),
                 vec![id],
             ))
         }

@@ -102,7 +102,7 @@ Duplicating a recording does not copy the caption track. `veecut captions --rebu
 
 ### add_clip
 
-Puts part of an asset on a track. Without `track` it picks one by the asset's role: the main recording goes on `main`, other footage and images on `broll`, sound effects on `sfx` and other audio on `music`. Without `start` or `index` a main-track clip goes at the end; inserted earlier, it pushes later items on every track along. `src_in` is where in the source file the clip starts; `duration` defaults to the rest of the file, or 3 s for an image. `frame` places the clip on part of the canvas (picture in picture); without it the clip fills the canvas. `volume` is a linear gain (1.0 unchanged, 0.5 about -6 dB). `duck` lowers the clip while someone speaks; music is ducked by default. Music never makes the video longer: it stops, faded out, where everything else ends.
+Puts part of an asset on a track. Without `track` it picks one by the asset's role: the main recording goes on `main`, other footage and images on `broll`, sound effects on `sfx` and other audio on `music`. Without `start` or `index` a main-track clip goes at the end; inserted earlier, it pushes later items on every track along. `src_in` is where in the source file the clip starts; `duration` defaults to the rest of the file, or 3 s for an image. `frame` places the clip on part of the canvas (picture in picture); without it the clip fills the canvas. Give only its size, `{"w":0.4,"h":0.3}`, and VeeCut finds a place clear of the speaker's face; with `x` or `y` it looks along the other side. `volume` is a linear gain (1.0 unchanged, 0.5 about -6 dB). `duck` lowers the clip while someone speaks; music is ducked by default. Music never makes the video longer: it stops, faded out, where everything else ends.
 
 ```json
 {"op":"add_clip","asset":"asset-1","track":"main","index":5,"src_in":31.2,"duration":2.4}
@@ -194,7 +194,7 @@ Adds on-screen text. Wrap words in `*asterisks*` to draw them in the accent colo
 - `marker` puts a terracotta highlight band behind dark text and wipes the band left to right over 0.35 s. `meter` draws a twelve-segment story-progress bar with an optional label; its fill follows the item's own start/end. It defaults to the top-left safe area.
 - `plain` draws glyphs without a box, shadow or default animation, and respects an explicit `position` without a safe-area clamp.
 - `anim_in` and `anim_out`: `none`, `fade`, `pop`, `slide_up`, `slide_down`, `slide_left`, `slide_right`, `typewriter`, `wipe`. Without them each preset uses its default: `none` for `shock`, `black_card`, `mega`, `marker`, `meter` and `plain`, and `fade` for the rest. Marker and meter animate within the preset; the keyword's blur-in is also part of its look.
-- `position`: the center of the text, like `{"x":0.5,"y":0.3}`. Without it the preset picks a place inside the platform safe zones.
+- `position`: the center of the text, like `{"x":0.5,"y":0.3}`. Better leave it out: the text goes to its preset's place inside the platform safe zones and, where the project knows the speaker's face, up or down until it is clear of it (`callout`, `meter`, `mega`, `black_card` and `plain` stay). When a text or picture you placed covers a face, the result names it and gives the op that moves it off.
 - `style` overrides the preset: `font`, `size` (fraction of the height), `color`, `accent`, `background`, `stroke` (outline width as a fraction of the font size), `uppercase`, `align` (`left`, `center`, `right`), `tracking` (spacing between glyphs in em) and `weight` (1 to 1000). Colors are `#RRGGBB` or `#RRGGBBAA`.
 - `track`: a text track id. Without it the text goes on the first text track.
 
@@ -354,9 +354,9 @@ Look up ids with `veecut status --json` and times with `veecut transcript --json
 | "Faster", "tighter", "bilisan mo" | Cut the pauses they mean with `cut_range`. For the whole video, also save a rule and run `veecut style set pace tight` so the next edit cuts every pause. Never speed up the voice. |
 | "Cut 0:05 to 0:07", "tanggalin mo yung 0:05 hanggang 0:07" | `{"op":"cut_range","from":5,"to":7}` |
 | "Cut the part where I say 'PHRASE'" | `veecut transcript-search "PHRASE" --json`, then `veecut cut-phrase "PHRASE"`. For repeated wording, ask which match and pass `--occurrence N`. |
-| "Bigger captions", "lakihan mo yung captions" | `{"op":"set","path":"/captions/size","value":0.06}` |
+| "Bigger captions", "lakihan mo yung captions" | `{"op":"set","path":"/captions/size","value":0.06}`. A page with a word too long for the size gets smaller by itself; the result says how many did |
 | "Captions higher", "itaas mo yung captions" | `{"op":"set","path":"/captions/position","value":0.25}`. A smaller number is higher. |
-| "Captions cover my face" | Check the affected time with `veecut frame --at T` and read the actual caption bounds reported by `veecut ops`. A lower requested position may be clamped by the safe area. Reduce caption size or words per page if needed; use an upper slot only when clear of both the face and hook. Check again before claiming the face is clear. |
+| "Captions cover my face" | Check the affected time with `veecut frame --at T`, which prints where that page is drawn. A lower requested position may be clamped by the safe area. Reduce caption size or words per page if needed; use an upper slot only when clear of both the face and hook. Check again before claiming the face is clear. |
 | "Change the hook" | Find the text item with preset `hook` and `{"op":"patch","item":"text-1","patch":{"text":"New *hook* line"}}`. |
 | "No hook" | `{"op":"delete","item":"text-1"}` (the hook's id) |
 | "Music too loud", "hinaan mo yung music" | Patch every item on the `music` track, for example `{"op":"patch","item":"clip-30","patch":{"volume":0.18}}`. For more dip only under speech, `{"op":"set","path":"/audio/duck_db","value":18}`. |

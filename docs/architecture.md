@@ -425,9 +425,16 @@ impl Graphics {
 }
 /// Area clear of platform buttons and captions for this canvas, normalized.
 pub fn safe_area(canvas: &Canvas) -> Rect;
-/// Totals and at most `limit` examples: safe-area clamps, fallback-slot pages, hidden pages,
-/// unchecked pages and detection gaps.
+/// Totals and at most `limit` examples: pages smaller than the style asks for, safe-area clamps,
+/// fallback-slot pages, hidden pages, unchecked pages and detection gaps.
 pub fn caption_report(graphics: &mut Graphics, project: &Project, limit: usize) -> CaptionReport;
+/// The same after an edit, with what it means in plain words, or `None` when the captions only
+/// went along with it.
+pub fn caption_news(graphics: &mut Graphics, before: &Project, after: &Project, limit: usize) -> Option<(CaptionReport, Vec<String>)>;
+/// Texts and pictures of `items` that lie on a detected face, each with the op that moves it off.
+pub fn covered_faces(project: &Project, items: &[String]) -> Vec<CoveredFace>;
+/// The nearest place for a picture of this size where `item` covers no face.
+pub fn clear_frame(project: &Project, item: &Item, frame: Rect) -> Rect;
 ```
 
 Captions prefer one slot across the edit, clear of detected face boxes and on-screen text.
@@ -437,8 +444,14 @@ size that fits, within one canvas pixel. Face/text fitting stops at 0.025 of the
 fits, the page stays hidden; recipe finalization then tries reframing and saves a Needs review
 note if that still fails. Missing detections are unchecked, never clear.
 
-Captions wrap at the same fitted font size across the edit unless an obstructed page needs the
-smaller fallback. Highlight mode reserves its accent color for the current spoken word. Reveal
+`add_text` without a `position`, and `add_clip` with only the size of its `frame`, choose their
+place when the op applies (`graphics/clear.rs`) and store it: the usual place, or the nearest one
+clear of the faces seen in that time. A text whose size nobody chose gets up to 40 % smaller when
+it has no room beside the face. Projects without face boxes keep the preset's place.
+
+Every caption page is set in the size the style asks for and wraps at the safe width. A page gets
+smaller by itself when one of its words is wider than that, or when a face or text leaves it less
+room. Highlight mode reserves its accent color for the current spoken word. Reveal
 mode shapes the full page once, holds its first baseline across clear pages, and shows each word
 in its final position.
 

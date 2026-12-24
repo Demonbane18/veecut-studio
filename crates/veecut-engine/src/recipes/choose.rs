@@ -970,13 +970,6 @@ mod tests {
             vlog.needs[1].give,
             ["inbox/beach_trip/a.png", "inbox/beach_trip/b.png"]
         );
-        // Too many to name are given with their folder, and none is left out.
-        for n in 0..8 {
-            let more = trip.join(format!("more {n}.png"));
-            std::fs::copy(trip.join("a.png"), more).unwrap();
-        }
-        let vlog = missing(&EditRequest::new(VideoKind::Vlog));
-        assert_eq!(vlog.needs[1].give, ["inbox/beach_trip"]);
         let film = missing(&EditRequest::new(VideoKind::Documentary));
         assert_eq!(film.needs.len(), 2, "{film}");
         assert!(film.needs[0].what.starts_with("a recording"));
@@ -998,5 +991,13 @@ mod tests {
         let mut run = |req: &EditRequest| edit(&ws, req, &mut quiet, &mut |q| Ok(q.credits));
         assert!(run(&EditRequest::new(VideoKind::Vlog)).is_err());
         assert!(!ws.projects().exists() || ws.list_projects().unwrap().is_empty());
+
+        // Too many to name are given with their folder, and none is left out.
+        for n in 0..8 {
+            let more = trip.join(format!("more {n}.png"));
+            std::fs::copy(trip.join("a.png"), more).unwrap();
+        }
+        let vlog = missing(&EditRequest::new(VideoKind::Vlog));
+        assert_eq!(vlog.needs.last().unwrap().give, ["inbox/beach_trip"]);
     }
 }

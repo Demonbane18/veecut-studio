@@ -12,7 +12,7 @@ Start with the first three. They are the dependable ones. The other seven are ex
 | `talking-head-long` | YouTube, Facebook feed | 16:9, natural cuts, 1.10x punch-ins about every 7 s, captions off the face, B-roll from `--broll` |
 | `tutorial` | Screen recordings | 16:9, natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
 | `podcast` (experimental) | Podcasts, interviews | One camera: gentle punch-ins. Two to four cameras: synced by sound, cuts to whoever speaks |
-| `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment. `--about "navigation, descent"` takes only moments in which one of these words is said. Optional `--broll` cutaways follow each clip's own sentences. |
+| `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment. Optional `--broll` cutaways follow each clip's own sentences. |
 | `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed |
 | `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; big centered captions without visuals |
 | `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action |
@@ -36,6 +36,8 @@ veecut studio               # opens the desktop editor on the same projects
 Without `--kind`, VeeCut looks at the files and says in one line what it chose and why: a screen recording becomes a tutorial, a tall talk a short, a talk over three minutes a long video, two cameras of the same talk a podcast, pictures with a narration an explainer, and clips with a song a vlog. `veecut edit --kind tutorial` (or any kind above) decides it yourself.
 
 Name several files or a folder and each gets its part: `veecut edit inbox/trip --kind vlog` takes the clips, the song and the text in it. Several recordings follow each other in one edit. When something is missing, `veecut edit` lists all of it before it starts, with a command that works.
+
+Want clips about something? `veecut edit inbox/talk.mp4 --kind clips --about "navigation, descent"` takes only moments in which one of these words is said.
 
 To review before exporting, use `veecut edit --no-render`. It saves the timeline and prints a preview command for each project. For a numbered draft, run `veecut render -p SLUG`. All shapes and section tests share one version sequence. `veecut status -p SLUG` lists drafts, sections and named finals separately.
 

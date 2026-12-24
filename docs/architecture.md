@@ -3114,8 +3114,7 @@ imports the result and optional `at` places it on B-roll. All generation tools c
 media to the workspace. `do` takes `request` (plain words) or `action`, either with `inputs`, plus `at`,
 `dry_run` and `download` (the person agreed to the download it named); a request it does not fully understand is an error that names the three closest actions
 and changes nothing. `actions` returns the suggestions with real numbers, then the actions for this
-kind of video. Messages are written for the command line; `mcp::for_tools` turns a command in them into the
-call that does the same, and leaves what only the person can do in a terminal. `prompts/list` and `prompts/get` offer ten starting requests. No MCP tool installs, adds, updates or removes a skill: outside content
+kind of video. `prompts/list` and `prompts/get` offer ten starting requests. No MCP tool installs, adds, updates or removes a skill: outside content
 stays a human action. `skills_new` with `from_project: true` accepts `only` as a
 nonempty array of unique section names. Creation reports `parts_only` and `sections`.
 `skills_installed` and `skills list --installed --json` also show `parts_only` and `sections`
@@ -3130,6 +3129,8 @@ they do not construct paths from caller text or inspect unrelated skill contents
 `only` (one of the CLI section names, declared by the pack), and `dry_run` (defaults to `false`).
 Image slot values can be project asset IDs or paths; new file paths must resolve inside the
 workspace for MCP. Relative paths are from the project folder.
+Messages are written for the command line. `mcp::for_tools` turns a command in them into the call that
+does the same, and leaves what only the person can do in a terminal.
 Dry runs return `triggers` (each with `on`, `template` and `firings` in seconds) and `ops` (count).
 `edit` takes `skill`. `no_render: true` saves projects without exporting files. Use an
 entry from `project_slugs` as the `project` of later calls. `status` separates `drafts`,

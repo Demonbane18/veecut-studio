@@ -103,7 +103,7 @@ Double-click a title or a caption to type over it. Cmd/Ctrl+Enter or a click els
 
 Shapes have no moves in and out of their own yet; use keyframes for them.
 
-For whole looks, read [Styles and skills](styles.md).
+**Settings > Skills** has every look and agent skill you have and finds more. Paste a link there or drop a folder or `.zip` on it. For all of it, read [Styles and skills](styles.md).
 
 ## Footage, rights and generated media
 
@@ -252,13 +252,13 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_DIALOG=rebuild` | Reviews caption pages without applying them |
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest request with saved before and after edits |
 | `VEECUT_STUDIO_DIALOG=review\|failed` | Shows the draft or request review reached from Export |
-| `VEECUT_STUDIO_DIALOG=mix` | Shows the available style parts without saving a mix |
+| `VEECUT_STUDIO_DIALOG=mix` | Opens Save this look without saving anything |
 | `VEECUT_STUDIO_DIALOG=export` | Opens Export. `VEECUT_STUDIO_CLICK=Export` then starts it, `VEECUT_STUDIO_HOVER=Stop` waits for the first picture and `VEECUT_STUDIO_HOVER=Copy` for a short video to finish. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
 | `VEECUT_STUDIO_DIALOG=section\|section-note` | Shows Only a part around `VEECUT_STUDIO_AT` without writing a video, or an unsent request about it |
 | `VEECUT_STUDIO_DIALOG=exports` | Shows this project's earlier videos without opening a player |
 | `VEECUT_STUDIO_DIALOG=handoff` | Saves `outbox/handoff.fcpxml` for another editor and shows what it says |
 | `VEECUT_STUDIO_DIALOG=kit\|kit-open\|kit-dialog` | Shows every part of the interface: at rest, with a menu and a popover open, or behind a dialog |
-| `VEECUT_STUDIO_SKILLS=1` | Opens the Manage skills window |
+| `VEECUT_STUDIO_SKILLS=1` | Opens the Skills window |
 | `VEECUT_STUDIO_ERROR=<message>` | Shows an error |
 | `VEECUT_STUDIO_RELINK=<folder>` | Looks for missing media in that folder first |
 | `VEECUT_STUDIO_DROP=<path>` | Hovers these files (several separated like `PATH`) over `VEECUT_STUDIO_DROP_ZONE=timeline\|picture\|files\|window` and saves `00-hover.png`, then drops them there and saves `01-dropped.png` |

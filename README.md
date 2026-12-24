@@ -43,7 +43,7 @@ It decides with tested rules, not a language model. The rules read the words, th
 - Cut, split, trim and move clips. Search for a spoken line, then play it or cut it.
 - Add captions, also to an edit you made by hand.
 - Add music and built-in sounds. Music gets quieter while someone speaks.
-- Try a style, or only one part of it, such as its captions. Save your own mix.
+- Try a style, or only one part of it, such as its captions. Save the look of an edit under your own name. Add skills from a link, a folder or a `.zip`.
 - Go back to any of the last 50 saves.
 - Export for Shorts, YouTube, a feed or a square post, up to 4K, with the captions as a file and a cover picture. VeeCut then checks the file's size, length, loudness and black frames.
 - Go on in DaVinci Resolve or Final Cut Pro. The cuts, layers, sound and captions go along; titles, zooms and effects stay behind, and VeeCut tells you which. We have not opened these files in either editor yet.

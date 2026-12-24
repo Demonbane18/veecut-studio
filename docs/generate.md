@@ -10,13 +10,13 @@ VeeCut never sees your Higgsfield password or token; the official CLI keeps your
 
 ## Make a picture or video in Studio
 
-Open **Media > Generate**. Choose Picture or Video, describe it and press **Check price**. Then press **Generate** for the quoted credits.
+Open **Media > Generate**. Choose Picture or Video, describe it and press **See the price**. The button then says it, such as **Make it, 4 credits**. Nothing is made before you press that, and any change to the form needs a new price.
 
-- **A picture from Files or This frame is uploaded to Higgsfield even when you only check its price.**
-- **Generate settings** has the credit limits per job and per 24 hours.
-- Cancel stops waiting, not the job at Higgsfield. Recent jobs can resume after you reopen Studio.
+- **Model** and **Shape** are menus; the shape is that of your video until you choose another. Video has a length and, where the model offers it, a cheaper draft.
+- **Start picture** takes this frame, a picture from Files or a file. You can also drop one on the form. **Higgsfield gets it even when you only ask for the price.**
+- The gear has how much you spend at most each time and each day, what you used today and the way to your account. Changed limits are saved when you close it.
+- **Stop** stops waiting, not the job at Higgsfield. It stays under **Recent**, also after you reopen Studio. Press a card there to look again, or to see a finished one in Files.
 - Results open in Files with the new card selected and scrolled into view, an AI-generated badge and their prompt on hover, ready to drag or **Add at playhead**.
-- The price and Generate button stay below the scrolling form.
 - Export reminds you to label realistic AI content.
 
 ## Make one in the terminal

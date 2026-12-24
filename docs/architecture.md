@@ -1730,12 +1730,16 @@ visible next step, on the tab and on the card. Browser sign-in runs with piped o
 only a local HTML fallback and redacted errors; Cancel kills the child. VeeCut never reads
 Higgsfield's password, token or credentials file. Sign out requires confirmation.
 
-The form uses `prepare_job` for shared model defaults and canvas shape. Each input edit clears
-the quote and advances its revision, so a late price reply cannot authorize different inputs.
-Generate uses only the accepted quote; the engine quotes again and enforces spending limits.
-Limits save to `[higgsfield]` in `config.toml`. This frame uses the Rust compositor on a worker,
-writing a unique PNG in the project's `.cache`; checking a price uploads a selected start image.
-Cancel stops local waiting while the persisted job remains resumable. Completed paths enter the
+The form (`generate_form.rs`) uses `prepare_job` for shared model defaults and canvas shape; a shape
+chosen in the form goes along as `aspect_ratio`. Each input edit clears the quote and advances its
+revision, so a late price reply cannot authorize different inputs. One button stays in sight under the
+form: it asks for the price, then says it ("Make it, 4 credits"), and only that second press makes
+something. It uses only the accepted quote; the engine quotes again and enforces spending limits, which
+are behind the gear and save to `[higgsfield]` in `config.toml` when it closes. A start picture is this
+frame, a picture of the project, a file, or one dropped on the form (`Plan::StartFrom` in `drops.rs`).
+This frame uses the Rust compositor on a worker, writing a unique PNG in the project's `.cache`; checking
+a price uploads a selected start image. Stop ends local waiting while the persisted job remains resumable
+under Recent, whose cards share the Styles worker for their pictures. Completed paths enter the
 existing import worker and ops/undo path, never replacing edits made during generation. A result
 for another project stays in workspace history. Files shows its provenance badge and prompt,
 and Export counts generated timeline clips with a platform-label reminder.
@@ -1745,8 +1749,7 @@ and Export counts generated timeline clips with a platform-label reminder.
 the capture's `config.toml`, selects a readiness check, a prompt-only quote, or resuming the newest
 recorded job. The quote prompt comes from `VEECUT_STUDIO_QUERY`. These hooks never create a job or
 start sign-in; fixture states and finished jobs use `VEECUT_HIGGSFIELD` with a fake CLI. Captures
-wait for the check, quote or import before saving. The form scrolls above a pinned
-price-and-confirmation footer, with room reserved for the price and confirmation. Imported Higgsfield results switch to Files,
+wait for the check, quote or import before saving. Imported Higgsfield results switch to Files,
 select and reveal their card, and name the added file and provider in a message.
 
 ### Studio Media and Looks tabs
@@ -1783,7 +1786,8 @@ undo, save and reload), `export.rs`, `note_flow.rs` (what becomes of a request),
 (quitting and unsaved edits), `versions.rs`, `listening.rs` (Add captions), `sounds.rs` (music and
 the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flow.rs`.
 `services.rs` holds what runs outside the edit (`Services`: agents, skills, Generate) with
-`agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its own children.
+`agent_panel.rs`, `connections.rs`, `styles_panel.rs`, `skills_window.rs` and `save_look.rs` as its own
+children.
 
 - **Look.** `theme.rs` has the colours, type and spacing, `icons.rs` the Phosphor icons as two small
   fonts that `scripts/icons.py` makes, and `kit.rs` every part a panel is built from: tools, rows,
@@ -2108,7 +2112,8 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   insertion line on the receiving row only (across all rows when the engine picks the track). On the
   start screen media, folders and text files go in the box and are used where they are. In the
   editor one media file is imported and placed, as one undo step; several go to Files; a
-  project folder opens; a skill opens the Manage skills window with the add job running;
+  project folder opens; a skill opens the Skills window with the add job running. What is on screen can say what one
+  file is for (`held`): a folder of several skills over the Skills window, a picture over the Generate form;
   anything else is named in the error banner. Imports are probed on a worker, and a result for
   a project that was closed meanwhile is dropped. winit reports no pointer position during a
   file drag, so a real drop lands on the whole window (media at the playhead); the zones are
@@ -2163,8 +2168,8 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   export, Escape or the Export command resumes the same form and scrub position in this project only.
   `VEECUT_STUDIO_DIALOG=review|failed` captures either list. An export running
   for a previous project can still be watched and stopped but cannot complete this
-  project's First steps. The Generate tab shows Higgsfield's balance in one line, with plan, today's spend,
-  Sign out and Check again folded under Account.
+  project's First steps. The Generate tab shows Higgsfield's balance beside the gear; Connections has the
+  plan, today's spend, Sign out and Check again under Account.
 - **Text size.** Small, Medium or Large in Settings sets egui's zoom factor at once and
   saves `[studio] text_size`; controls at rest have a 3.4:1 outline (`theme::FIELD_LINE`).
 - **Startup** loads the skills catalog independently of agent checks, so the welcome screen, editor
@@ -2350,7 +2355,9 @@ the manifest describe the style itself.
   main-track B-roll.
 - Text overrides patch the items present at apply time. Text added later keeps its preset default
   until the look is applied again.
-- **Save mix** captures a nonempty selection. A schema-2 `parts_only = true` look declares
+- **Save this look** (`save_look.rs`) captures a nonempty selection and starts with the parts that differ
+  from a new project's. The typed name becomes `[pack] name`, its `workspace::slugify` the folder. A
+  schema-2 `parts_only = true` look declares
   the `parts_only` capability so older readers refuse it. The planner scopes preview, apply
   and cleanup to declared parts and keeps `Project.style` and unrelated generated items.
   The canvas part saves background only. Overlays include fixed `look-overlay-` text, not
@@ -2379,15 +2386,15 @@ the manifest describe the style itself.
 | First-party add-on | Stored under `looks/<name>/`; the binary embeds the `looks/index.json` catalog, not the packs. The index describes the style, its requirements and preview, and where to fetch it. Install with `veecut skills add veecut:<name>`; the importer checks the digest. |
 | Third-party | Installed explicitly with `veecut skills add SOURCE`. Never embedded or included in the first-party style index. The importer reports licence notes and does not run scripts. |
 
-Studio lists uninstalled first-party add-ons in Styles and Manage skills, with a preview image
+Studio lists uninstalled first-party add-ons in Styles and Skills > Find more, with a preview image
 when available. It keeps search and category controls above the scroll area.
 For this video includes unrestricted mixes as well as styles matching the project kind.
-Saved mixes selects `parts_only` cards. Cmd/Ctrl+F in Styles focuses this field. Up and Down
+Mine selects `parts_only` cards. Cmd/Ctrl+F in Styles focuses this field. Up and Down
 select a result, Enter previews it, Escape clears the query. Studio caches filtered and sorted
 indices until the search, category, kind, base style or installed list changes and only lays out
 visible cards. A card shows the style on the frame at the playhead: a click tries it, a
 double-click applies it, and its menu (the three dots or a right-click) has Try, Apply, Use
-only… and Info, which names the affected parts. Refresh installed reloads local styles and discards
+only… and Info, which names the affected parts. Look again, in Skills, reloads local styles and discards
 stale thumbnails without downloading anything. `VEECUT_STUDIO_TAB=mixes` and `styles` accept
 `VEECUT_STUDIO_QUERY`. For `styles`, `VEECUT_STUDIO_PART` selects a declared section name.
 
@@ -2408,10 +2415,17 @@ definitions, drops replaced ones and invalidates cached thumbnails. Success, fai
 cancellation of a Studio agent run request a local rescan; requests during an active skill
 job coalesce into one further scan. The optional catalog download is separate from the
 local list and cannot overwrite it.
-Manage skills is a centred modal, the same name as the Styles button and the
-first-run welcome button. Skills without a look sit under a closed For agents header. An added
-skill shows its folder name, not a `path:` string. `VEECUT_STUDIO_SKILLS=1` opens that modal for
-a capture. Install runs the same importer in the background. Styles whose requirements
+The Skills window (`skills_window.rs`) is a `kit::dialog` opened from Settings, the Styles menu and a
+dropped skill. The add row stays at its top; what it, a card or a menu asks for is one `SkillJob` at a
+time on a worker, and its answer comes back to `skill_job_done`, which selects and reveals a new skill
+or puts one plain sentence under the row. The engine's `--force` refusal becomes "Add anyway", the only
+way to a repository that is not graded SAFE. Yours draws installed looks with the Styles cards and their
+worker (`LibraryPreviews::style`); without footage they show `look::sample`, the look on a drawn picture.
+Skills without a look are rows under For agents, and the chosen one's facts stand at the right with
+licence, source and scripts folded under Details, never as a `path:` string. Removing asks once. Find more
+shows the synced catalog, first `skills::recommended` for the open video, with a tick on what is here;
+without a catalog it asks for one unless `auto_sync_hours` is 0. `VEECUT_STUDIO_SKILLS=1` opens the
+window for a capture. Styles whose requirements
 are missing show "Needs a newer VeeCut." Apply opens a picker for slots and colours when the
 style offers them. Picture slots start with the project's pictures in asset order and also
 offer pictures from the workspace inbox.

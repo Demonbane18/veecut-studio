@@ -1313,12 +1313,12 @@ fn check_limits(quote: f64, accepted: f64, spent: f64, limits: &Limits) -> Resul
             && limits.per_job >= 0.0
             && limits.per_day.is_finite()
             && limits.per_day >= 0.0,
-        "Higgsfield limits must be finite, non-negative numbers; change Studio's Generate settings or [higgsfield] in {}",
+        "Higgsfield limits must be finite, non-negative numbers; change the limits behind the gear of Media > Generate in Studio, or [higgsfield] in {}",
         config::Config::path().display()
     );
     let settings = || {
         format!(
-            "change Studio's Generate settings or [higgsfield] in {}",
+            "change the limits behind the gear of Media > Generate in Studio, or [higgsfield] in {}",
             config::Config::path().display()
         )
     };

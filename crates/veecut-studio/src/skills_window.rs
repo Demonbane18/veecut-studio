@@ -1273,7 +1273,10 @@ mod tests {
             for event in crate::testing::click_at(at) {
                 self.frame(vec![event]);
             }
-            self.frame(vec![]);
+            // A menu or a question that opens is measured before it is drawn.
+            for _ in 0..3 {
+                self.frame(vec![]);
+            }
         }
 
         /// Types in the field, which has the keyboard, and presses Enter.
@@ -1315,7 +1318,7 @@ mod tests {
         }
         skills.click("Look again");
         skills.settle();
-        assert!(skills.sees("Arcade") && !skills.sees("Mine 11"));
+        assert!(skills.sees("Mine 00") && !skills.sees("Skylight"));
 
         let home = skills.ws.root.join("../downloads");
         for (path, text) in look_files("news-look") {

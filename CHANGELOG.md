@@ -48,6 +48,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Changed
 
+- Skills is a window of pictures: paste a link or drop a folder or `.zip`, see each look on your own edit, apply it, and search what others made. It warns about a missing licence and asks before it adds something that is not marked safe.
+- **Save this look** keeps the captions, colors and other parts this edit changed, under any name you type.
+- Media > Generate asks for the price first and then says it on the button that spends it. Choose the shape, start from a picture by dropping it on the form, and see what you made before as pictures.
 - A project that uses anything new since 0.3.1 is saved in project format 5. Older versions say it needs a newer VeeCut instead of dropping parts of it. Other projects are saved exactly as before.
 
 ### Fixed

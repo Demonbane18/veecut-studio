@@ -67,12 +67,7 @@ fn score(file: &str, inputs: bool) -> (Vec<String>, f64, f64) {
             right += usize::from(expected != "-");
         } else {
             wrong.push(format!(
-                "{request}\n    wanted {expected}\n    found  {found}{}",
-                if std::env::var("SHOW").is_ok() {
-                    format!("   <<{}", super::super::understand::tokens(request, &scene))
-                } else {
-                    String::new()
-                }
+                "{request}\n    wanted {expected}\n    found  {found}"
             ));
         }
     }
@@ -110,31 +105,5 @@ fn requests_other_people_wrote_are_read_or_left_alone() {
             precision > right && recall > understood,
             "{name}: precision {precision:.3}, recall {recall:.3}:\n{missed}"
         );
-    }
-}
-
-// TEMPORARY
-#[test]
-fn tmp_unseen() {
-    for file in std::env::var("REQS").unwrap_or_default().split(',') {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let text: String = text
-            .lines()
-            .filter(|l| l.contains(" | "))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        let (wrong, precision, recall) = score(&text, false);
-        println!(
-            "== {file} {} lines: precision {precision:.3}, recall {recall:.3}, wrong {}",
-            text.lines().count(),
-            wrong.len()
-        );
-        let bad: Vec<_> = wrong.iter().filter(|w| !w.ends_with("found  -")).collect();
-        println!("acted wrongly {}", bad.len());
-        if std::env::var("SHOW").is_ok() {
-            println!("{}", wrong.join("\n"));
-        }
     }
 }

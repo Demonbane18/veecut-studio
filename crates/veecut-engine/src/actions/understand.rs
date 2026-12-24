@@ -464,7 +464,13 @@ pub fn understand(text: &str, scene: &Scene) -> Vec<Match> {
         }
     };
     let mut lexemes = lexemes;
-    if let Some(mut at) = (2..lexemes.len()).find(purpose) {
+    // What follows it may ask for more: "flip it so I face left and add a filter".
+    let last = |i: &usize| {
+        let more = |l: &Lexeme| !l.quoted && JOINS.contains(&l.word.as_str());
+        let rest = lexemes[i + 1..].iter().rev().skip_while(|l| l.word == ",");
+        !rest.into_iter().any(more)
+    };
+    if let Some(mut at) = (2..lexemes.len()).find(purpose).filter(last) {
         // "Kasi" stands inside its clause: "make it sharper, ang labo kasi".
         if lexemes[at].word.starts_with('k') {
             let pause = lexemes[..at].iter().rposition(|l| l.word == ",");
@@ -669,6 +675,11 @@ impl Reader<'_> {
             if repeated {
                 found.remove(i);
             }
+        }
+        // "Take out the background noise, it's so loud" is about the noise.
+        if found.iter().any(|m| m.action == "clean_voice") {
+            let quieter = Inputs::from([("change".to_string(), "quieter".to_string())]);
+            found.retain(|m| m.action != "volume" || m.inputs != quieter);
         }
         // "Take the filter off, back to how it was" does not throw the whole edit away.
         if found.iter().skip(1).any(|m| m.action == "start_over") {
@@ -2143,42 +2154,4 @@ fn shown(scene: &Scene, text: &str) -> bool {
         .collect();
     let n = text.split_whitespace().count().max(1);
     !wanted.is_empty() && words.windows(n).any(|w| w.concat() == wanted)
-}
-
-// TEMPORARY
-#[cfg(test)]
-pub(super) fn tokens(text: &str, scene: &Scene) -> String {
-    let lexemes = corrected(lex(text), |_| false);
-    let reader = Reader {
-        scene,
-        said: OnceCell::new(),
-        styles: OnceCell::new(),
-        files: OnceCell::new(),
-    };
-    let mut out = String::new();
-    let mut i = 0;
-    while i < lexemes.len() {
-        let here = &lexemes[i..];
-        if here[0].quoted {
-            out += &format!(" “{}”", here[0].raw);
-            i += 1;
-            continue;
-        }
-        if let Some((slot, n)) = reader.time(here).or_else(|| reader.value(here)) {
-            out += &format!(" {slot:?}");
-            i += n;
-            continue;
-        }
-        let (m, n) = meaning(here);
-        let refused = n == 1 && REFUSED.contains(&here[0].word.as_str());
-        out += &match m {
-            None if here[0].word == "," => " ,".into(),
-            None if refused => format!(" !{}!", here[0].word),
-            None => String::new(),
-            Some(m) if refused => format!(" !{m}!"),
-            Some(m) => format!(" {m}"),
-        };
-        i += n;
-    }
-    out
 }

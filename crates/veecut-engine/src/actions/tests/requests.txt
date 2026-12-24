@@ -539,6 +539,9 @@ make the video faster | -
 zoom in on my face at 0:05 | -
 zoom in on her face | -
 zoom in closer on my face | crop_to part=face
+can u take out the background noise, it's so loud | clean_voice
+the music is too loud, cant hear me | volume change=quieter of=music ; volume change=louder of=voice
+flip it so I face the other way and give it a warmer mood ring look | -
 clean up the background hiss, my room is noisy | clean_voice
 it's waaay too dark, lighten it up | colors change=brighter
 make it brighter, my logo in the corner | -

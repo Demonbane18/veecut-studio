@@ -796,7 +796,6 @@ pub fn run_all(steps: &[Match], scene: &Scene, progress, stop: &Stop) -> Result<
   agent, so it does too little rather than the wrong thing. `actions/tests/*.txt` hold the requests
   it is measured on.
 - `suggest` must stay under 10 ms on a ten-minute edit. Call `measure` first, off the UI thread.
-
 - An action that can be about one clip has an input `clips`, `all` or `this`. Left out, it means the
   selected clips, and the whole video when nothing is selected; `Edit::chosen` in `clips.rs` is the
   one place that decides it. With `from` and `to` the clip is split there first (`Edit::isolate`).
@@ -807,9 +806,11 @@ pub fn run_all(steps: &[Match], scene: &Scene, progress, stop: &Stop) -> Result<
 - `voice_over` returns `speak::NeedsDownload` unless its input `download` is `yes`. Ask the person,
   then run it again with that. `veecut do --download` and `download: true` over MCP set it.
 - `save_sound` writes a file to `outbox/` and leaves the project alone.
-- In `understand`, `asks.rs` holds the rules of these actions, one arm each. What stands after a
-  purpose or reason ("so I can post it", "para", "kasi") is dropped only when the whole sentence
-  was not understood.
+- In `understand`, `asks.rs` holds the rules of these actions, one arm each. A sentence that
+  is not understood is read again without its reason ("so I can post it", "para", "kasi"), then
+  without the parts that only tell about the video ("my room is noisy"): `Reader::asked`.
+- `actions/tests/requests.txt` must be read exactly. `others.txt` and `newer.txt` were written by
+  language models that did not see the words; only the share that is right counts there.
 
 A new action is one entry in `list.rs`, one arm in `run`, its words in `words.rs` with a rule in
 `asks.rs`, and requests in `actions/tests/requests.txt`.

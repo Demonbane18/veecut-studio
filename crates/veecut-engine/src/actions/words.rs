@@ -222,7 +222,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ]),
     ("PICTURE", &["picture", "photo", "image", "pic", "litrato", "larawan", "screenshot"]),
     ("FINDPICTURES", &[
-        "find picture", "find free picture", "find photo", "find free photo", "find image",
+        "find picture", "find free picture", "find some picture", "find some free picture", "find photo", "find free photo", "find image",
         "find footage", "find free footage", "find a picture", "search picture",
         "search for picture", "search for free picture", "look for picture",
         "look for free picture", "look for photo", "get free picture", "find b roll",

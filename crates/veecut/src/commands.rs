@@ -20,8 +20,8 @@ use veecut_engine::config::{self, Config};
 use veecut_engine::graphics::{self, FaceFit, Graphics};
 use veecut_engine::ops::{self, Op};
 use veecut_engine::project::{
-    Access, AssetKind, AssetRole, Canvas, CaptionMode, ItemBody, PROJECT_FILE, Project, Source,
-    TrackKind, VideoKind,
+    Access, AssetKind, AssetRole, Canvas, CaptionMode, Item, ItemBody, PROJECT_FILE, Project,
+    Source, TrackKind, VideoKind,
 };
 use veecut_engine::recipes::{self, EditRequest, ExplainerMotion};
 use veecut_engine::render::{self, Quality, RenderOptions};
@@ -900,6 +900,46 @@ fn time(t: f64) -> String {
     format!("{}:{:04.1}", (t / 60.0) as u64, t % 60.0)
 }
 
+/// Items of a track, and things in inbox/, that the text of `status` names. `--json` has all.
+const STATUS_ITEMS: usize = 12;
+
+/// One item as `status` names it: its id, its time and what a change to it starts from.
+fn item_line(project: &Project, item: &Item) -> String {
+    let mut line = format!("{} {}-{}", item.id, time(item.start), time(item.end()));
+    let _ = match &item.body {
+        ItemBody::Clip(clip) => {
+            let file = (project.asset(&clip.asset))
+                .and_then(|asset| asset.path.file_name())
+                .map_or(clip.asset.as_str().into(), |name| name.to_string_lossy());
+            let _ = write!(line, " {file} from {}", time(clip.src_in));
+            if clip.speed != 1.0 {
+                let _ = write!(line, ", {:.2}x speed", clip.speed);
+            }
+            if clip.duck {
+                line.push_str(", quieter under speech");
+            }
+            match clip.muted {
+                true => write!(line, ", muted"),
+                false if clip.volume != 1.0 => write!(line, ", volume {:.2}", clip.volume),
+                false => Ok(()),
+            }
+        }
+        ItemBody::Text(text) => write!(
+            line,
+            " {:?} ({})",
+            text.text,
+            text.preset.label().to_lowercase()
+        ),
+        ItemBody::Caption(page) => {
+            let words: Vec<&str> = page.words.iter().map(|word| word.text.as_str()).collect();
+            write!(line, " {:?}", words.join(" "))
+        }
+        ItemBody::Shape(shape) => write!(line, " {:?}", shape.kind),
+        ItemBody::Adjust(_) => write!(line, " adjustment layer"),
+    };
+    line
+}
+
 fn time_ms(t: f64) -> String {
     let ms = (t.max(0.0) * 1000.0).round() as u64;
     format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
@@ -1304,6 +1344,65 @@ impl Ctx {
             result["notice"] = json!(note);
         }
         Ok(Out::new(text, result))
+    }
+
+    /// What lies in inbox/ and is in no edit yet: a line for people, and every path.
+    fn waiting(&self) -> Result<(Option<String>, Vec<String>)> {
+        let waiting = self.ws.waiting()?;
+        let inbox = self.ws.inbox();
+        // A folder counts as one thing, which `veecut edit` takes whole.
+        let mut names: Vec<(String, usize)> = Vec::new();
+        for path in &waiting {
+            let inside = path.strip_prefix(&inbox).unwrap_or(path);
+            let mut parts = inside.iter().map(|part| part.to_string_lossy());
+            let name = parts.next().unwrap_or_default().into_owned();
+            let name = if parts.next().is_some() {
+                name + "/"
+            } else {
+                name
+            };
+            match names.last_mut() {
+                Some((last, files)) if *last == name => *files += 1,
+                _ => names.push((name, 1)),
+            }
+        }
+        let more = names.len().saturating_sub(STATUS_ITEMS);
+        let mut line: Vec<String> = (names.iter().take(STATUS_ITEMS))
+            .map(|(name, files)| match (name.ends_with('/'), files) {
+                (true, 1) => format!("{name} (1 file)"),
+                (true, files) => format!("{name} ({files} files)"),
+                (false, _) => name.clone(),
+            })
+            .collect();
+        line.extend((more > 0).then(|| format!("{more} more")));
+        let paths = waiting.iter().map(|path| rel(&self.ws, path)).collect();
+        let line = (!line.is_empty()).then(|| format!("Waiting in inbox/: {}", line.join(", ")));
+        Ok((line, paths))
+    }
+
+    /// `status` before there is an edit: what there is to start with, and how.
+    fn first_steps(&self) -> Result<Out> {
+        let (line, waiting) = self.waiting()?;
+        let next = match (self.ws.newest_inbox_video(), waiting.first()) {
+            (Some(video), _) => rel(&self.ws, &video),
+            (None, Some(first)) => Path::new(first)
+                .parent()
+                .map_or_else(|| first.clone(), |folder| folder.display().to_string()),
+            (None, None) => {
+                return Ok(Out::new(
+                    "No projects yet. Put a recording in inbox/ and run `veecut edit`, or run `veecut sample` for a short one to try.",
+                    json!({ "project": null, "waiting": waiting }),
+                ));
+            }
+        };
+        let next = format!("veecut edit {}", recipes::quoted(&next));
+        Ok(Out::new(
+            format!(
+                "No projects yet. {}\nStart with `{next}`",
+                line.unwrap_or_default()
+            ),
+            json!({ "project": null, "waiting": waiting, "next": next }),
+        ))
     }
 
     pub fn status(&self, args: ProjectArg) -> Result<Out> {
@@ -3836,6 +3935,137 @@ pub(crate) mod tests {
             assert_eq!(std::fs::read(&file).unwrap(), before);
             assert_eq!(history(), steps);
         }
+    }
+
+    #[test]
+    fn status_shows_what_a_change_needs_and_what_waits_in_the_inbox() {
+        let (_temp, ctx, dir) = speech_project();
+        let mut project = Project::load(&dir.join(PROJECT_FILE)).unwrap();
+        let ops: Vec<Op> = serde_json::from_value(json!([
+            { "op": "add_text", "text": "Big *news*", "start": 1.0, "duration": 2.0, "preset": "hook" },
+            { "op": "patch", "item": "clip-1", "patch": { "volume": 0.25 } },
+            { "op": "split", "at": 4.0 },
+            { "op": "patch", "item": "clip-2", "patch": { "muted": true, "volume": 1.0 } }
+        ]))
+        .unwrap();
+        ops::apply_all(&mut project, &ops).unwrap();
+        project.save(&dir.join(PROJECT_FILE)).unwrap();
+        let trip = ctx.ws.inbox().join("trip");
+        std::fs::create_dir_all(&trip).unwrap();
+        for name in [
+            "take 2.mp4",
+            "trip/a.jpg",
+            "trip/b.mov",
+            "notes.pdf",
+            ".hidden.mp4",
+        ] {
+            std::fs::write(ctx.ws.inbox().join(name), "x").unwrap();
+        }
+        let status = ctx.status(ProjectArg::default()).unwrap();
+        for shown in [
+            "clip-1 0:00.0-0:04.0 speech.mp4 from 0:00.0, volume 0.25",
+            "clip-2 0:04.0-0:10.0 speech.mp4 from 0:04.0, muted",
+            "text-1 0:01.0-0:03.0 \"Big *news*\" (hook)",
+            "Waiting in inbox/: take 2.mp4, trip/ (2 files)",
+        ] {
+            assert!(status.text.contains(shown), "{shown}\n{}", status.text);
+        }
+        let clip = &status.json["tracks"][0]["items"][0]["item"];
+        assert_eq!(
+            (&clip["volume"], &clip["muted"]),
+            (&json!(0.25), &json!(false))
+        );
+        assert_eq!(status.json["waiting"].as_array().unwrap().len(), 3);
+
+        // What an edit uses no longer waits.
+        project.assets[0].path = ctx.ws.inbox().join("take 2.mp4");
+        project.save(&dir.join(PROJECT_FILE)).unwrap();
+        let status = ctx.status(ProjectArg::default()).unwrap();
+        assert_eq!(
+            status.json["waiting"],
+            json!(["inbox/trip/a.jpg", "inbox/trip/b.mov"])
+        );
+    }
+
+    #[test]
+    fn status_before_the_first_edit_says_how_to_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = Ctx {
+            ws: Workspace::init(temp.path()).unwrap(),
+        };
+        let status = || ctx.status(ProjectArg::default()).unwrap();
+        assert!(status().text.contains("veecut sample"), "{}", status().text);
+        let trip = ctx.ws.inbox().join("our trip");
+        std::fs::create_dir_all(&trip).unwrap();
+        std::fs::write(trip.join("a.jpg"), "x").unwrap();
+        assert_eq!(status().json["next"], "veecut edit \"inbox/our trip\"");
+        std::fs::write(ctx.ws.inbox().join("talk.mp4"), "x").unwrap();
+        assert_eq!(status().json["next"], "veecut edit inbox/talk.mp4");
+        assert!(status().text.contains("talk.mp4") && status().text.contains("our trip/ (1 file)"));
+        // A project that was asked for by name is still an error when it is not there.
+        let named = ProjectArg {
+            project: Some("nope".into()),
+        };
+        assert!(ctx.status(named).is_err());
+    }
+
+    #[test]
+    fn an_edit_that_misses_something_gives_the_command_that_works() {
+        if media::ffprobe().is_err() {
+            return;
+        }
+        let (_temp, ctx, _dir) = speech_project();
+        let trip = ctx.ws.inbox().join("our trip");
+        std::fs::create_dir_all(&trip).unwrap();
+        image::RgbImage::new(64, 36)
+            .save(trip.join("a.png"))
+            .unwrap();
+        let ask = |args: EditArgs| {
+            let error = ctx.edit(args, &mut |_| {}).err().unwrap();
+            format!("{error:#}")
+        };
+        let vlog = || EditArgs {
+            files: vec!["our trip".into()],
+            kind: Some("promo".into()),
+            no_render: true,
+            ..Default::default()
+        };
+        let error = ask(vlog());
+        // Both things at once, with made-up names while there is nothing to use.
+        assert!(
+            error.contains("music") && error.contains("the lines it shows"),
+            "{error}"
+        );
+        assert!(
+            error.ends_with(
+                "For example: veecut edit \"our trip\" --kind promo --no-render --music song.mp3 --copy \"Line one\\nLine two\""
+            ),
+            "{error}"
+        );
+        // A song in the inbox makes it a command that runs as it is.
+        let song = ctx.ws.inbox().join("song.wav");
+        let made = std::process::Command::new(media::ffmpeg().unwrap())
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=4"])
+            .arg(&song)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let error = ask(EditArgs {
+            copy: Some("Sun\\nSea".into()),
+            ..vlog()
+        });
+        assert!(
+            error.ends_with(
+                "This works: veecut edit \"our trip\" --kind promo --copy \"Sun\\nSea\" --no-render --music inbox/song.wav"
+            ),
+            "{error}"
+        );
+        // A file that is not there is named, and so is one that is no kind of video.
+        let missing = ask(EditArgs {
+            files: vec!["nowhere".into()],
+            ..Default::default()
+        });
+        assert!(missing.contains("nowhere not found"), "{missing}");
     }
 
     #[test]

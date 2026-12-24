@@ -302,6 +302,13 @@ impl Graphics {
         names.collect::<BTreeSet<_>>().into_iter().collect()
     }
 
+    /// Whether text can be drawn in this font, by any of its names.
+    pub fn has_font(&self, name: &str) -> bool {
+        self.families
+            .iter()
+            .any(|own| own.eq_ignore_ascii_case(name))
+    }
+
     fn family<'a>(&'a self, requested: &'a str) -> &'a str {
         self.families
             .iter()

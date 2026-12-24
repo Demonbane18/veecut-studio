@@ -191,6 +191,69 @@ impl Style {
         crate::fsutil::write_atomic(path, text.as_bytes())
     }
 
+    /// Changes one setting by its name in `my-style.toml`, such as `captions.size`, to a value as
+    /// typed. A wrong name or value changes nothing, and the error says what fits.
+    pub fn set(path: &Path, key: &str, value: &str) -> Result<()> {
+        let mut table = toml::Table::try_from(Self::load(path)?)?;
+        let (section, name) = key.split_once('.').unwrap_or(("", key));
+        let place = match section {
+            "" => Some(&mut table),
+            section => table.get_mut(section).and_then(toml::Value::as_table_mut),
+        };
+        let Some(slot) = place
+            .and_then(|t| t.get_mut(name))
+            .filter(|v| !v.is_table())
+        else {
+            let mut names = Vec::new();
+            for (name, value) in &table {
+                match value.as_table() {
+                    Some(inner) => names.extend(inner.keys().map(|key| format!("{name}.{key}"))),
+                    None => names.push(name.clone()),
+                }
+            }
+            bail!("{key} is not a setting; use one of: {}", names.join(", "));
+        };
+        // A number or true and false as such; anything else is text.
+        *slot = toml::from_str::<toml::Table>(&format!("v = {value}"))
+            .ok()
+            .and_then(|mut table| table.remove("v"))
+            .unwrap_or_else(|| toml::Value::String(value.into()));
+        let style = table
+            .try_into::<Style>()
+            .map_err(|e| e.message().to_owned());
+        // A size or place outside the picture would quietly become the nearest one inside.
+        let fits = |c: &CaptionPrefs| match key {
+            "captions.size" => !matches!(c.size, Size::Exact(f) if f != c.size.fraction()),
+            "captions.position" => {
+                !matches!(c.position, Placement::Exact(f) if f != c.position.fraction())
+            }
+            "captions.font" => Graphics::new().has_font(&c.font),
+            _ => true,
+        };
+        let why = match style {
+            Ok(style) if fits(&style.captions) => return style.save(path),
+            Ok(_) => String::new(),
+            Err(why) => why,
+        };
+        let choices = match key {
+            "captions.size" => "small, medium, large or a part of the height, from 0.01 to 0.2",
+            "captions.position" => {
+                "upper, middle, lower or a part of the height, from 0.05 (top) to 0.95"
+            }
+            "captions.color" | "captions.highlight" => "a color such as #FFD400",
+            "captions.font" => "a font that `veecut fonts` lists",
+            _ if why.ends_with("a boolean") => "true or false",
+            // The error lists the names this setting takes.
+            _ => &why
+                .rsplit_once("expected ")
+                .map_or(why.as_str(), |(_, names)| {
+                    names.trim_start_matches("one of ")
+                })
+                .replace('`', ""),
+        };
+        bail!("{key} cannot be {value}; use {choices}")
+    }
+
     /// Output canvases for the format: one, or vertical then horizontal for `both`.
     pub fn canvases(&self) -> Vec<Canvas> {
         match self.format {

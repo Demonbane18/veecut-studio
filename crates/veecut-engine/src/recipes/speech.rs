@@ -260,6 +260,24 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
         VideoKind::TalkingHeadShort => punch_ins(own, transcript, 1.2, 2.0, 2.8, 1.15),
         VideoKind::TalkingHeadLong => punch_ins(own, transcript, 4.0, 7.0, 10.0, 1.10),
         _ => {}
+    };
+    for transcript in &transcripts {
+        // Each recording by its own words and cuts.
+        let mut own = p.clone();
+        own.main_mut().items.retain(|item| {
+            item.clip()
+                .is_some_and(|clip| clip.asset == transcript.asset)
+        });
+        own.normalize();
+        punch(&mut own, transcript);
+        for item in &own.main().items {
+            if let (Some(clip), Some(punched)) = (
+                p.item_mut(&item.id).and_then(|item| item.clip_mut()),
+                item.clip(),
+            ) {
+                clip.zooms.clone_from(&punched.zooms);
+            }
+        }
     }
     if kind == VideoKind::Tutorial && p.captions.mode != CaptionMode::Off {
         // The screen is the content: plain subtitles low in the frame.

@@ -1599,6 +1599,66 @@ mod tests {
 
     /// Two takes with sound and words that are known already, so no speech model runs.
     #[test]
+    fn several_recordings_follow_each_other_with_their_own_words() {
+        if crate::media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        let mut req = EditRequest::new(VideoKind::Tutorial);
+        req.render = false;
+        let opts = TranscribeOptions {
+            provider: Some(Provider::Local),
+            // No such model: only words that are kept from before come back.
+            model: Some("none".into()),
+            ..Default::default()
+        };
+        req.transcribe = Some(opts.clone());
+        for (name, tone, said) in [
+            ("one.mp4", 440, "Open the first menu."),
+            ("two.mp4", 550, "Then press the second button."),
+        ] {
+            let file = dir.path().join(name);
+            let mut cmd = crate::media::ffmpeg_command().unwrap();
+            cmd.args(["-y", "-f", "lavfi", "-i", "color=c=gray:s=320x180:r=10:d=4"])
+                .args(["-f", "lavfi", "-i"])
+                .arg(format!("sine=frequency={tone}:duration=4"))
+                .args(["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"])
+                .arg(&file);
+            crate::media::run(&mut cmd).unwrap();
+            let recording = Recording {
+                file: &file,
+                duration: media::probe(&file).unwrap().duration,
+                samples: &media::pcm_mono(&file, SAMPLE_RATE, None).unwrap(),
+            };
+            let key = heard_key(&recording, &opts).unwrap();
+            let kept = ws.projects().join(".sources").join(key);
+            words(said).save(&kept.join("transcript.json")).unwrap();
+            req.sources.push(file);
+        }
+        let report = edit(&ws, &req, &mut |_| {}, &mut |q| Ok(q.credits)).unwrap();
+        let project = ws.load_project(&report.projects[0]).unwrap().project;
+        let shown: Vec<_> = (project.main().items.iter())
+            .map(|item| project.asset(&item.clip().unwrap().asset).unwrap())
+            .map(|asset| asset.path.file_name().unwrap().to_owned())
+            .collect();
+        assert!(shown.contains(&"one.mp4".into()) && shown.contains(&"two.mp4".into()));
+        assert!(shown.is_sorted(), "{shown:?}");
+        let captions = project.track_of_kind(TrackKind::Captions).unwrap();
+        let said: Vec<String> = (project.tracks[captions].items.iter())
+            .filter_map(|item| match &item.body {
+                ItemBody::Caption(page) => Some(page.words.iter().map(|w| w.text.clone())),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(
+            said.join(" "),
+            "Open the first menu. Then press the second button."
+        );
+    }
+
+    #[test]
     fn a_recipe_that_cuts_speech_never_ends_without_a_word_check() {
         if crate::media::ffprobe().is_err() {
             return;

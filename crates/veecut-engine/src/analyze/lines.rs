@@ -283,8 +283,8 @@ pub fn stands_alone(text: &str) -> f64 {
         return 0.0;
     }
     if asks(text) {
-        let points = |word: &&str| ["it", "that", "this", "them", "those", "they"].contains(word);
-        let at = rest.iter().position(|word| points(&word));
+        let points = ["it", "that", "this", "them", "those", "they"];
+        let at = rest.iter().position(|word| points.contains(word));
         let topics = rest.iter().filter(|word| about(word)).count();
         if at.is_some_and(|at| at < 3) || topics < 2 || next == "about" {
             return 0.0;

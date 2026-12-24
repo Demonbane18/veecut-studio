@@ -101,7 +101,8 @@ pub(super) fn shorter(edit: &mut Edit) -> Result<Report> {
 fn shorter_talk(edit: &mut Edit, said: &Said, target: f64) -> Result<Vec<Span>> {
     let kind = edit.p.kind;
     let end = edit.length();
-    let most = target - MARGIN;
+    // "Under 60" also reads as less than 60 once it is rounded to whole seconds.
+    let most = target - 0.6;
     // Nobody misses a line that breaks off.
     let sentences = analyze::whole_sentences(&said.words);
     let strengths = analyze::strengths(&said.words, &sentences);

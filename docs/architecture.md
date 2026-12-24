@@ -1282,7 +1282,8 @@ that started it is gone.
 Studio and the evaluation harness share `agent::studio_prompt`. It names the ways in this order,
 and so do the MCP server's `instructions` and the skill: `do` with the user's own words, `cut-phrase`
 for spoken words (with optional `--occurrence`, and `transcript-search` to list matches), `ops` for
-anything else, with `status --json` and `schema`. The prompt also says that new clips of a long recording
+anything else, with `status --json` and `schema`. Each command in it names the project with `-p`: without that the
+project changed last would change. The prompt also says that new clips of a long recording
 are made with `edit --kind clips --about`, or an agent puts them one after another in the open project. The prompt asks for a short reply and forbids render
 or opening a video unless requested. A note can include the playhead, selected item IDs and
 a normalized region. If the user includes a check frame, the prompt gives its project-relative

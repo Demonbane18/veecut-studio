@@ -1209,6 +1209,16 @@ impl Ctx {
         Ok((dir, project))
     }
 
+    /// Which project a command changed, when nobody named one and there are several.
+    pub(crate) fn unnamed(&self, arg: &ProjectArg, dir: &Path) -> String {
+        let several = || self.ws.list_projects().is_ok_and(|all| all.len() > 1);
+        if arg.project.is_some() || !several() {
+            return String::new();
+        }
+        let slug = dir.file_name().unwrap_or_default().to_string_lossy();
+        format!("\nThis was {slug}, the project you worked on last.")
+    }
+
     /// Rejects a newer format before a command starts downloads or rendering.
     pub(crate) fn writable_project(&self, arg: &ProjectArg) -> Result<(PathBuf, Project)> {
         let dir = self.ws.resolve_project(arg.project.as_deref())?;
@@ -1995,8 +2005,9 @@ impl Ctx {
             .map_err(project_error)?;
         Ok(Out::new(
             format!(
-                "Cut phrase occurrence {}. Saved; `veecut undo` restores this change.",
-                cut.cut.occurrence
+                "Cut phrase occurrence {}. Saved; `veecut undo` restores this change.{}",
+                cut.cut.occurrence,
+                self.unnamed(&args.project, &dir)
             ),
             serde_json::to_value(&cut)?,
         ))
@@ -2096,7 +2107,8 @@ impl Ctx {
         }
         let _ = write!(
             text,
-            "Saved. Studio previews the change; `veecut frame` checks a still."
+            "Saved. Studio previews the change; `veecut frame` checks a still.{}",
+            self.unnamed(project, &dir)
         );
         Ok(Out::new(
             text,
@@ -2117,8 +2129,9 @@ impl Ctx {
         let word = if redo { "Redid" } else { "Undid" };
         Ok(Out::new(
             format!(
-                "{word} the last change; the project is {:.1} s long.",
-                p.duration()
+                "{word} the last change; the project is {:.1} s long.{}",
+                p.duration(),
+                self.unnamed(&args, &dir)
             ),
             json!({ "duration": p.duration() }),
         ))
@@ -4651,6 +4664,25 @@ pub(crate) mod tests {
         );
         let fix = again.json["covered_texts"][0]["fix"].clone();
         assert_eq!(run(json!([fix])).json["covered_texts"], json!([]));
+    }
+
+    #[test]
+    fn a_change_without_a_name_says_which_of_several_projects_it_was() {
+        let (_temp, ctx, dir) = speech_project();
+        let quieter = |volume: f64, project: ProjectArg| {
+            let op = json!({"op": "patch", "item": "clip-1", "patch": {"volume": volume}});
+            ctx.apply_ops(&op.to_string(), &project).unwrap().text
+        };
+        assert!(!quieter(0.5, ProjectArg::default()).contains("my-edit"));
+        ctx.ws.copy_project(&dir, "Other").unwrap();
+        let said = quieter(0.6, ProjectArg::default());
+        let changed = ctx.ws.resolve_project(None).unwrap();
+        let slug = changed.file_name().unwrap().to_str().unwrap();
+        assert!(said.contains(&format!("This was {slug}")), "{said}");
+        let named = ProjectArg {
+            project: Some("my-edit".into()),
+        };
+        assert!(!quieter(0.7, named).contains("This was"));
     }
 
     #[test]

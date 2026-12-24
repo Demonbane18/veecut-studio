@@ -96,6 +96,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - `veecut ops` says when a text lies over another text, and how to move it off. `veecut status` names pictures that hide other pictures.
 - A caption takes its new words as plain text in `veecut ops`: `{"words":"What it should say"}`.
 - An answer over MCP names the tool to call and not a command for a terminal.
+- With several projects in a workspace, `veecut do` and `veecut ops` without `-p` say which one they changed. Notes from Studio name theirs, so the agent changes the open one.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
 - Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.

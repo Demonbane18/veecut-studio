@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 
 use super::documentary::{black_at, past_opening};
 use super::speech::lay_explainer_visuals;
-use super::{Job, SAMPLE_RATE, add_captions, audio_track, first_audio, pcm, place_audio, text_sfx};
+use super::{Job, add_captions, audio_track, first_audio, pcm, place_audio, text_sfx};
 use crate::analyze;
 use crate::fix::Fix;
 use crate::generate::PictureLine;
@@ -552,7 +552,9 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                     let n = lyric_captions(&mut p, &l, total)?;
                     job.report.summary.push(format!("{n} timed lyric lines"));
                 }
-                None => match job.transcript(&dir, &p, &music_id, &samples, progress) {
+                None => match pcm(&p, &dir, &music_id)
+                    .and_then(|samples| job.transcript(&dir, &p, &music_id, &samples, progress))
+                {
                     Ok(t) if !t.words.is_empty() => {
                         if make_pictures {
                             let sentences = crate::generate::picture_sentences(&t);

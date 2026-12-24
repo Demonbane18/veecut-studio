@@ -67,7 +67,12 @@ fn score(file: &str, inputs: bool) -> (Vec<String>, f64, f64) {
             right += usize::from(expected != "-");
         } else {
             wrong.push(format!(
-                "{request}\n    wanted {expected}\n    found  {found}"
+                "{request}\n    wanted {expected}\n    found  {found}{}",
+                if std::env::var("SHOW").is_ok() {
+                    format!("   <<{}", super::super::understand::tokens(request, &scene))
+                } else {
+                    String::new()
+                }
             ));
         }
     }
@@ -91,19 +96,21 @@ fn requests_mean_what_people_say() {
 }
 
 /// Requests the dictionary was not written from. A miss costs an agent run; a wrong reading costs
-/// trust, so precision may not slip at all.
+/// trust, so precision may not slip.
 #[test]
 fn requests_other_people_wrote_are_read_or_left_alone() {
-    let (wrong, precision, recall) = score(include_str!("others.txt"), false);
-    println!(
-        "precision {precision:.3}, recall {recall:.3}\n{}",
-        wrong.join("\n")
-    );
-    assert!(
-        precision > 0.995 && recall > 0.85,
-        "precision {precision:.3}, recall {recall:.3}:\n{}",
-        wrong.join("\n")
-    );
+    for (name, text, right, understood) in [
+        ("others", include_str!("others.txt"), 0.995, 0.85),
+        ("newer", include_str!("newer.txt"), 0.985, 0.5),
+    ] {
+        let (wrong, precision, recall) = score(text, false);
+        let missed = wrong.join("\n");
+        println!("{name}: precision {precision:.3}, recall {recall:.3}\n{missed}");
+        assert!(
+            precision > right && recall > understood,
+            "{name}: precision {precision:.3}, recall {recall:.3}:\n{missed}"
+        );
+    }
 }
 
 // TEMPORARY

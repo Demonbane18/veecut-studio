@@ -152,6 +152,10 @@ add music | add_music
 add some background music | add_music
 add chill music | add_music bed=pads
 add chill music that gets quieter when I talk | add_music bed=pads
+add chill music, quieter while I talk | add_music bed=pads
+steady the shaky shots | steady
+fade between the pictures | transition kind=crossfade
+put blurred sides instead of cropping | fill_sides fill=blur
 put music under my voice | add_music
 lagyan ng music | add_music
 lagyan mo ng background music | add_music
@@ -534,6 +538,18 @@ put the "sample" clip after the "pauses" clip | -
 make the video faster | -
 zoom in on my face at 0:05 | -
 zoom in on her face | -
+zoom in closer on my face | crop_to part=face
+clean up the background hiss, my room is noisy | clean_voice
+it's waaay too dark, lighten it up | colors change=brighter
+make it brighter, my logo in the corner | -
+make it brighter, i want the captions bigger too | colors change=brighter ; caption_size size=bigger
+the clips should change right when the drums hit | cut_to_beat
+add a smooth fade between this clip and the next | transition kind=crossfade cuts=here
+pause at 0:24 | freeze at=24
+cut the pause at 0:24 | -
+show me where the beats are | beat_marks
+alisin mo yung ingay ng electric fan | clean_voice
+split screen, me on one half and drone.mp4 on the other | side_by_side file=asset-3
 add a voice over | -
 ayusin mo yung kulay | -
 gawin mong mas maganda | -

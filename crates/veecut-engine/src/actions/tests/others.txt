@@ -480,7 +480,7 @@ gawing 15 seconds, tapos square, tapos dilaw na malaking captions | make_shorter
 catchy start, and put my name Jhay Cruz on it | add_hook ; name_tag
 put drone.mp4 over some parts and use the editorial look | add_broll ; apply_style
 change my background to a beach in Siargao | -
-there's a rooster crowing behind me, take out that noise | -
+there's a rooster crowing behind me, take out that noise | clean_voice
 translate the captions to Bisaya | -
 only put music in the last 5 seconds | -
 cut the pauses except the first one | -
@@ -647,7 +647,7 @@ smooth my skin a little, i just got off night shift | -
 what time should i post this? | -
 don't touch the pause after "like that one", cut the rest | -
 draw an arrow pointing at my helmet | -
-make it black and white like an old film | -
+make it black and white like an old film | filter
 pwede bang palitan yung suot kong damit? | -
 put a countdown timer while students solve the problem | -
 music only at the end, when i stop talking | -

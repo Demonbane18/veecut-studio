@@ -390,6 +390,17 @@ fn side_by_side_gives_each_a_half_with_the_face_in_its_own() {
         };
         let again = desk.run("side_by_side file=drone.mp4 at=2 side=left");
         assert_eq!(count(&again.project), 1);
+        // Half is half, also where the face does not fit into what is left.
+        let below = desk.run("side_by_side file=drone.mp4 at=2 side=bottom");
+        let over = below.changed.iter().filter_map(|id| below.project.item(id));
+        let over = over.filter_map(Item::clip).find_map(|clip| clip.frame);
+        let half = Rect {
+            x: 0.0,
+            y: 0.5,
+            w: 1.0,
+            h: 0.5,
+        };
+        assert_eq!(over, Some(half), "{shape}");
     }
 }
 

@@ -1848,14 +1848,15 @@ fn mega_words(
                 );
                 if done.is_ok() {
                     out.push(format!(
-                        "Mega word \"{text}\" behind the speaker at {from:.1} s"
+                        "Put \"{text}\" large behind you at {}",
+                        super::clock(from)
                     ));
                 }
             }
-            Err(e) => job
-                .report
-                .review
-                .push(format!("Cut-out at {from:.1} s failed: {e:#}")),
+            Err(e) => job.report.review.push(format!(
+                "No large word behind you at {}: {e:#}.",
+                super::clock(from)
+            )),
         }
     }
     out

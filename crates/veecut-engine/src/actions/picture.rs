@@ -710,7 +710,10 @@ pub(super) fn keep_clear(edit: &mut Edit) -> Result<()> {
                 }
             }
             ItemBody::Clip(clip) if item.motion.is_none() => {
-                if let Some(frame) = clip.frame.filter(|frame| covers(*frame)) {
+                // Half of a split screen stays half, whoever talks in the other one.
+                let half = |frame: Rect| frame.w > 0.99 || frame.h > 0.99;
+                let frame = clip.frame.filter(|frame| covers(*frame) && !half(*frame));
+                if let Some(frame) = frame {
                     let aspect = frame.w * canvas.width as f32 / (frame.h * canvas.height as f32);
                     if let Some(frame) = beside(&busy, size, aspect, Side::Clear) {
                         ops::apply(

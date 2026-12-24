@@ -225,7 +225,8 @@ fn add_hook(
         hook(project, &text, 3.0, face)?;
         if job.req.hook.is_none() {
             job.report.review.push(format!(
-                "VeeCut chose \"{text}\" as the opening title. Check that it works."
+                "VeeCut chose \"{}\" as the opening title. Check that it works.",
+                text.replace('*', "")
             ));
         }
     } else {
@@ -729,11 +730,10 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
         punch_ins(&mut p, &t, Camera::for_kind(VideoKind::Clips));
         add_hook(job, &mut p, &t, face)?;
         job.report.summary.push(format!(
-            "Clip {}: {} ({:.0} s), score {:.2}: {}",
+            "Clip {}: {} ({:.0} s), {}",
             n + 1,
             m.title,
             p.duration(),
-            m.score,
             m.reason
         ));
         place_broll(job, &dir, &mut p, std::slice::from_ref(&t))?;
@@ -974,11 +974,12 @@ fn explainer_visual_reviews(p: &Project, visuals: &[String], shots: usize) -> Ve
         })
         .collect();
     if !cropped.is_empty() {
+        let which = match cropped.len() {
+            ..=3 => cropped.join(", "),
+            many => format!("{many} of {} pictures", visuals.len()),
+        };
         reviews.push((
-            format!(
-                "A lot is cut off {}. Check that nothing important is missing.",
-                cropped.join(", ")
-            ),
+            format!("A lot is cut off {which}. Check that nothing important is missing."),
             Fix::ShowWhole,
         ));
     }

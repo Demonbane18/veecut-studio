@@ -229,11 +229,20 @@ fn each(
     if tally.done == 0 && !failed.is_empty() {
         return Err(failed.remove(0).1);
     }
-    for (start, error) in failed.iter().take(3) {
-        edit.warnings.push(format!(
-            "The clip at {} stays as it is. {error}",
-            clock(*start)
-        ));
+    let mut reasons: Vec<(String, f64, usize)> = Vec::new();
+    for (start, error) in failed {
+        let why = error.to_string();
+        match reasons.iter_mut().find(|(known, ..)| *known == why) {
+            Some((_, _, clips)) => *clips += 1,
+            None => reasons.push((why, start, 1)),
+        }
+    }
+    for (why, first, clips) in reasons {
+        let first = clock(first);
+        edit.warnings.push(match clips {
+            1 => format!("The clip at {first} stays as it is. {why}"),
+            n => format!("{n} clips stay as they are, the first at {first}. {why}"),
+        });
     }
     Ok(tally)
 }

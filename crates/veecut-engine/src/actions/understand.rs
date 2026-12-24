@@ -251,6 +251,21 @@ fn lex(text: &str) -> Vec<Lexeme> {
     out
 }
 
+/// "waaay" and "sooo" as they are spelled.
+fn unstretched(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    let mut letters = word.chars().peekable();
+    while let Some(c) = letters.next() {
+        let mut long = 1;
+        while c.is_alphabetic() && letters.peek() == Some(&c) {
+            letters.next();
+            long += 1;
+        }
+        out.extend(std::iter::repeat_n(c, if long == 2 { 2 } else { 1 }));
+    }
+    out
+}
+
 fn push_word(out: &mut Vec<Lexeme>, raw: &str) {
     let mut push = |raw: &str, word: String| {
         out.push(Lexeme {
@@ -263,7 +278,7 @@ fn push_word(out: &mut Vec<Lexeme>, raw: &str) {
     let body = raw.trim_matches(outside);
     let body = body.strip_suffix(':').unwrap_or(body);
     if !body.is_empty() {
-        let lower = body.to_lowercase();
+        let lower = unstretched(&body.to_lowercase());
         // "30-second", "slow-mo" and "i-cut" are two words; "0:05-0:10" is a range.
         let dashed = lower.contains(['-', '–', '/']) && !lower.contains('.');
         if dashed {
@@ -287,7 +302,7 @@ fn push_word(out: &mut Vec<Lexeme>, raw: &str) {
     if raw.trim_matches(outside).ends_with(':') {
         push(":", ":".into());
     }
-    if tail.contains([',', ';', '.', '!', '…']) && !body.is_empty() {
+    if tail.contains([',', ';', '.', '!', '?', '…']) && !body.is_empty() {
         push(",", ",".into());
     }
 }
@@ -305,6 +320,11 @@ fn meaning(words: &[Lexeme]) -> (Option<String>, usize) {
         .collect();
     for n in (1..=plain.len()).rev() {
         if let Some(meaning) = dictionary.forms.get(&form(&plain[..n])) {
+            // "Ang ingay" is a complaint by itself; "ang ingay ng aircon" names the noise.
+            let longer = |k: &usize| dictionary.forms.contains_key(&form(&plain[1..=*k]));
+            if n > 1 && FILLING.contains(&plain[0]) && (n..plain.len()).any(|k| longer(&k)) {
+                return (None, 1);
+            }
             return (Some((*meaning).to_string()).filter(|m| m != "ASIDE"), n);
         }
     }
@@ -344,6 +364,7 @@ fn misspelled(word: &str) -> Option<&'static str> {
             .is_some_and(|r| words.contains_key(&stem(r)))
     };
     if long < 5
+        || RIGHT.contains(&word)
         || word.chars().any(|c| !c.is_alphabetic())
         || words.contains_key(&stem(word))
         || PREFIXES.iter().any(root)
@@ -427,14 +448,30 @@ pub fn understand(text: &str, scene: &Scene) -> Vec<Match> {
         let next = lexemes.get(i + 1).map_or("", |l| l.word.as_str());
         match lexemes[*i].word.as_str() {
             _ if lexemes[*i].quoted => false,
-            "so" => ["i", "that", "people", "they", "we", "everyone"].contains(&next),
+            "so" => [
+                "i", "that", "people", "ppl", "they", "we", "everyone", "my", "no", "the",
+            ]
+            .contains(&next),
             "para" => !["sa", "kay", "to", ""].contains(&next),
-            "kasi" | "dahil" | "since" | "cause" => !next.is_empty(),
+            "kasi" | "kase" | "kc" | "kasing" | "dahil" | "since" | "cause" => !next.is_empty(),
             _ => false,
         }
     };
-    match (2..lexemes.len()).find(purpose) {
-        Some(at) => reader.sentence(&lexemes[..at], asks),
+    let mut lexemes = lexemes;
+    if let Some(mut at) = (2..lexemes.len()).find(purpose) {
+        // "Kasi" stands inside its clause: "make it sharper, ang labo kasi".
+        if lexemes[at].word.starts_with('k') {
+            let pause = lexemes[..at].iter().rposition(|l| l.word == ",");
+            at = pause.filter(|at| *at > 0).unwrap_or(at);
+        }
+        lexemes = &lexemes[..at];
+        let found = reader.sentence(lexemes, asks);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    match reader.asked(lexemes) {
+        Some(asked) => reader.sentence(&asked, asks),
         None => Vec::new(),
     }
 }
@@ -490,7 +527,89 @@ pub fn nearest(text: &str, scene: &Scene, limit: usize) -> Vec<&'static Action> 
 
 const VERBS: [&str; 5] = ["REMOVE", "ADD", "MAKE", "USE", "HIDE"];
 
+/// Words that ask for something, so a part with one of them is no story.
+const WISHES: [&str; 25] = [
+    "mo",
+    "nyo",
+    "niyo",
+    "please",
+    "pls",
+    "plz",
+    "paki",
+    "can",
+    "could",
+    "want",
+    "wanna",
+    "need",
+    "should",
+    "must",
+    "gusto",
+    "gustong",
+    "sana",
+    "dapat",
+    "kailangan",
+    "lets",
+    "let's",
+    "let",
+    "only",
+    "until",
+    "till",
+];
+/// Words that tell how something is or was.
+const TELLS: [&str; 34] = [
+    "is", "are", "was", "were", "am", "im", "i'm", "ive", "i've", "its", "it's", "theres",
+    "there's", "thats", "that's", "looks", "look", "sounds", "sound", "feels", "has", "had",
+    "have", "got", "keeps", "goes", "did", "forgot", "filmed", "ako", "kasi", "kase", "yata", "eh",
+];
+
 impl Reader<'_> {
+    /// The words without the parts that only tell about the video: "clean up the hiss, my room is
+    /// noisy". Such a part asks for nothing and says nothing the rest does not. None without one.
+    fn asked(&self, lexemes: &[Lexeme]) -> Option<Vec<Lexeme>> {
+        let parts = || {
+            lexemes
+                .split(|l| l.word == "," && !l.quoted)
+                .filter(|p| !p.is_empty())
+        };
+        let known = |part: &[Lexeme]| -> Option<Clause> {
+            let mut clause = Clause::default();
+            self.collect(part, &mut clause)?;
+            clause
+                .meanings
+                .retain(|m| m.starts_with(char::is_uppercase));
+            Some(clause)
+        };
+        let tells = |part: &[Lexeme]| {
+            let has = |words: &[&str]| part.iter().any(|l| words.contains(&l.word.as_str()));
+            !part.iter().any(|l| l.quoted) && has(&TELLS) && !has(&WISHES)
+        };
+        let (mut kept, mut told) = (Vec::new(), Vec::new());
+        for part in parts() {
+            if tells(part) {
+                told.push(known(part)?);
+            } else {
+                kept.extend_from_slice(part);
+                kept.push(lexemes.iter().find(|l| l.word == ",").cloned()?);
+            }
+        }
+        kept.pop();
+        if told.is_empty() || kept.is_empty() {
+            return None;
+        }
+        let mut said = known(&kept)?.meanings;
+        // Night, film and winter only name a look beside the word filter.
+        said.extend(asks::TINTS.iter().map(|(word, _)| (*word).to_string()));
+        said.extend(["NIGHT", "STYLE", "TALKING", "BIT"].map(String::from));
+        let nothing_new = |story: &Clause| {
+            story.meanings.is_subset(&said)
+                && story
+                    .slots
+                    .iter()
+                    .all(|s| matches!(s, Slot::Here | Slot::This))
+        };
+        told.iter().all(nothing_new).then_some(kept)
+    }
+
     /// Everything one sentence asks for. `asks`: it opens like a yes or no question.
     fn sentence(&self, lexemes: &[Lexeme], asks: bool) -> Vec<Match> {
         // Where one request may end and the next begin. "1 minute and 30 seconds" is one time.
@@ -979,8 +1098,18 @@ impl Reader<'_> {
                 for part in [path.file_name(), path.file_stem()].into_iter().flatten() {
                     // As typed words: "my-photo.jpg" is lexed like that.
                     let name = part.to_string_lossy().to_lowercase();
-                    let lexed: Vec<String> = lex(&name).into_iter().map(|l| l.word).collect();
-                    found.push((lexed.join(" "), value.clone(), kind));
+                    let mut names = vec![name.clone()];
+                    // "The sunday drive song" is sunday-drive.mp3.
+                    if !name.contains('.') && name.contains(['-', '_']) {
+                        names.push(name.replace(['-', '_'], " "));
+                    }
+                    for name in names {
+                        let words: Vec<String> = lex(&name).into_iter().map(|l| l.word).collect();
+                        let name = words.join(" ");
+                        if !found.iter().any(|(n, v, _)| *n == name && *v == value) {
+                            found.push((name, value.clone(), kind));
+                        }
+                    }
                 }
             };
             let project = self.scene.project;
@@ -2008,4 +2137,42 @@ fn shown(scene: &Scene, text: &str) -> bool {
         .collect();
     let n = text.split_whitespace().count().max(1);
     !wanted.is_empty() && words.windows(n).any(|w| w.concat() == wanted)
+}
+
+// TEMPORARY
+#[cfg(test)]
+pub(super) fn tokens(text: &str, scene: &Scene) -> String {
+    let lexemes = corrected(lex(text), |_| false);
+    let reader = Reader {
+        scene,
+        said: OnceCell::new(),
+        styles: OnceCell::new(),
+        files: OnceCell::new(),
+    };
+    let mut out = String::new();
+    let mut i = 0;
+    while i < lexemes.len() {
+        let here = &lexemes[i..];
+        if here[0].quoted {
+            out += &format!(" “{}”", here[0].raw);
+            i += 1;
+            continue;
+        }
+        if let Some((slot, n)) = reader.time(here).or_else(|| reader.value(here)) {
+            out += &format!(" {slot:?}");
+            i += n;
+            continue;
+        }
+        let (m, n) = meaning(here);
+        let refused = n == 1 && REFUSED.contains(&here[0].word.as_str());
+        out += &match m {
+            None if here[0].word == "," => " ,".into(),
+            None if refused => format!(" !{}!", here[0].word),
+            None => String::new(),
+            Some(m) if refused => format!(" !{m}!"),
+            Some(m) => format!(" {m}"),
+        };
+        i += n;
+    }
+    out
 }

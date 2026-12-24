@@ -1690,7 +1690,8 @@ waits and asks again when the connection itself was gone. A title has to name th
 (charts, leaflets, awards), museum pieces for everyday things and unsafe titles are out, and short
 titles and upright pictures come first. `illustrate` downloads the best one for each place and lays it
 on an overlay track for that stretch only; what nobody found a picture for keeps its words on the
-background. The action `find_pictures` does the same for an edit that is there already; with a
+background. Once there are pictures, `below_pictures` puts the words below the middle and makes them
+a quarter smaller. The action `find_pictures` does the same for an edit that is there already; with a
 speaker on camera it leaves the first 3 s and 3 s between pictures to them. Nothing is searched for unless `find`
 or that action asks.
 

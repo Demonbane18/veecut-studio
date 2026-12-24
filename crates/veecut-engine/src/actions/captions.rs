@@ -198,6 +198,7 @@ fn in_place(now: &CaptionStyle, look: &CaptionStyle) -> CaptionStyle {
     };
     CaptionStyle {
         position,
+        fixed: now.fixed && position == now.position,
         ..look.clone()
     }
 }

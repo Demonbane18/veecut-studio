@@ -680,6 +680,10 @@
           "$ref": "#/$defs/Color",
           "default": "#FFFFFF"
         },
+        "fixed": {
+          "description": "The user chose `position` by hand: every page stays there, also over a face or a title.\nWithout it a page that would cover one moves to a free place.",
+          "type": "boolean"
+        },
         "font": {
           "description": "Font family name; see `veecut fonts` for the bundled ones.",
           "type": "string",

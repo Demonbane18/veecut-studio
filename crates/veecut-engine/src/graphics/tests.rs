@@ -931,6 +931,23 @@ fn large_face_moves_the_caption_off_mouth_and_chin_in_canvas_space() {
     );
 
     // The pixels agree with the report: painted inside the reported box, clear of the zone.
+#[test]
+fn captions_put_somewhere_by_hand_stay_there_and_are_drawn() {
+    // Between the eyes and the chin, where VeeCut would never leave them.
+    let mut project = face_project((0.25, 0.0, 0.50, 0.94), 9.0);
+    project.captions.position = 0.5;
+    project.captions.fixed = true;
+    project.tracks[3].items.push(page("cap-1", 1.0));
+    let mut graphics = Graphics::new();
+    let placed = graphics.caption_placement_at(&project, 1.3).unwrap();
+    let middle = placed.bounds.y + placed.bounds.h / 2.0;
+    assert!((middle - 0.5).abs() < 0.01, "{placed:?}");
+    assert_eq!((placed.face, placed.slot), (FaceFit::Kept, Slot::Requested));
+    let mut frame = Pixmap::new(270, 480).unwrap();
+    graphics.draw(&project, 1.3, &mut frame.as_mut());
+    assert!(painted_rows(&frame).is_some(), "it is hidden");
+}
+
     let mut frame = Pixmap::new(1080, 1920).unwrap();
     g.draw(&project, at, &mut frame.as_mut());
     let (first, last) = painted_rows(&frame).expect("the caption is drawn");

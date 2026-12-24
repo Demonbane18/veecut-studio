@@ -343,7 +343,8 @@ Captions (`/captions/...`, one style for every caption page):
 | --- | --- |
 | `/captions/mode` | `word_pop`, `highlight`, `pills`, `subtitle`, `reveal` (small words appear one by one in their final places as they are said; the documentary look), `off` |
 | `/captions/size` | fraction of the height; 0.035 small, 0.045 medium, 0.06 large |
-| `/captions/position` | vertical center as a fraction of the height; 0.25 upper third, 0.5 middle, 0.75 lower third |
+| `/captions/position` | vertical center as a fraction of the height; 0.25 upper third, 0.5 middle, 0.75 lower third. A page that would cover a face or a title moves to a free place |
+| `/captions/fixed` | `true` keeps every page at `position`, also over a face or a title: only when the user wants the captions exactly there |
 | `/captions/color` | text color, `#RRGGBB` |
 | `/captions/highlight` | color of the spoken word or key words and pills |
 | `/captions/stroke` | outline width as a fraction of the font size; 0 turns it off (default 0.12) |

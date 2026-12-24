@@ -617,6 +617,10 @@ pub struct CaptionStyle {
     /// (0.25 upper third, 0.5 middle, 0.75 lower third).
     #[serde(default = "default_caption_position")]
     pub position: f32,
+    /// The user chose `position` by hand: every page stays there, also over a face or a title.
+    /// Without it a page that would cover one moves to a free place.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed: bool,
     /// Most words shown at once (WordPop shows one regardless).
     #[serde(default = "default_caption_words")]
     pub max_words: u8,
@@ -664,6 +668,7 @@ impl Default for CaptionStyle {
             ink_on_light: false,
             uppercase: true,
             position: default_caption_position(),
+            fixed: false,
             max_words: default_caption_words(),
             max_chars: default_caption_chars(),
         }
@@ -2708,6 +2713,7 @@ impl Project {
         {
             return ANCHORED_NOTES_VERSION;
         }
+            || self.captions.fixed
         if self.style.is_some()
             || self
                 .tracks

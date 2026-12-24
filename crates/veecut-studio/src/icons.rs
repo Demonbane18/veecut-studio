@@ -287,6 +287,7 @@ icons! {
     TIMER "timer" '\u{e492}',
     TRANSLATE "translate" '\u{e4a2}',
     TRASH "trash" '\u{e4a6}',
+    TRAY "tray" '\u{e4aa}',
     UPLOAD_SIMPLE "upload-simple" '\u{e4c0}',
     USER "user" '\u{e4c2}',
     USER_FOCUS "user-focus" '\u{e6fc}',

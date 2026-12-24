@@ -744,19 +744,36 @@ pub(crate) fn card_grid(
     count: usize,
     shape: f32,
     reveal: Option<usize>,
-    mut card: impl FnMut(&mut Ui, usize),
+    card: impl FnMut(&mut Ui, usize),
 ) {
-    const GAP: Vec2 = vec2(8.0, 8.0);
+    const GAP: f32 = 8.0;
     const LEAST: f32 = 88.0;
     let room = ui.available_width();
-    let columns = (((room + GAP.x) / (LEAST + GAP.x)) as usize).clamp(2, 8);
-    let width = (room - GAP.x * (columns as f32 - 1.0)) / columns as f32;
-    let size = vec2(width, (width / shape).round() + LABEL);
-    let step = size + GAP;
+    let columns = (((room + GAP) / (LEAST + GAP)) as usize).clamp(2, 8);
+    let width = (room - GAP * (columns as f32 - 1.0)) / columns as f32;
+    let height = (width / shape).round() + LABEL;
+    cells(ui, count, columns, height, Vec2::splat(GAP), reveal, card);
+}
+
+/// Rows of `columns` cells, for cards of a size of their own. `cell` is called only for the ones
+/// in sight.
+pub(crate) fn cells(
+    ui: &mut Ui,
+    count: usize,
+    columns: usize,
+    height: f32,
+    gap: Vec2,
+    reveal: Option<usize>,
+    mut cell: impl FnMut(&mut Ui, usize),
+) {
+    let room = ui.available_width();
+    let width = (room - gap.x * (columns as f32 - 1.0)) / columns as f32;
+    let size = vec2(width, height);
+    let step = size + gap;
     let rows = count.div_ceil(columns);
-    let height = (rows as f32 * step.y - GAP.y).max(0.0);
+    let height = (rows as f32 * step.y - gap.y).max(0.0);
     let (all, _) = ui.allocate_exact_size(vec2(room, height), Sense::hover());
-    let cell = |index: usize| {
+    let place = |index: usize| {
         let at = vec2((index % columns) as f32, (index / columns) as f32);
         Rect::from_min_size(all.min + at * step, size)
     };
@@ -764,21 +781,24 @@ pub(crate) fn card_grid(
     let first = ((seen.top() - all.top()) / step.y).floor().max(0.0) as usize;
     let end = ((seen.bottom() - all.top()) / step.y).ceil().max(0.0) as usize;
     for index in first * columns..(end * columns).min(count) {
-        let mut ui = ui.new_child(UiBuilder::new().id_salt(index).max_rect(cell(index)));
-        card(&mut ui, index);
+        let mut ui = ui.new_child(UiBuilder::new().id_salt(index).max_rect(place(index)));
+        cell(&mut ui, index);
     }
     if let Some(index) = reveal.filter(|index| *index < count) {
-        ui.scroll_to_rect(cell(index), Some(Align::Center));
+        ui.scroll_to_rect(place(index), Some(Align::Center));
     }
 }
 
 /// The room for a card's name below its picture.
 const LABEL: f32 = 20.0;
+/// The same with a line [`Card::under`] the name.
+pub(crate) const LABELS: f32 = 38.0;
 
 /// A picture with a name. Click it to try or see it; its plus, or a double-click, adds it.
 #[must_use = "show it with `show`"]
 pub(crate) struct Card<'a> {
     name: &'a str,
+    under: &'a str,
     note: &'a str,
     detail: &'a str,
     selected: bool,
@@ -805,12 +825,19 @@ impl<'a> Card<'a> {
     pub fn new(name: &'a str) -> Self {
         Self {
             name,
+            under: "",
             note: "",
             detail: "",
             selected: false,
             busy: false,
             plus: true,
         }
+    }
+
+    /// A quieter line below the name, which is larger then.
+    pub fn under(mut self, under: &'a str) -> Self {
+        self.under = under;
+        self
     }
 
     /// A few letters on the picture: a length, a size to download.
@@ -849,7 +876,7 @@ impl<'a> Card<'a> {
             WidgetInfo::selected(Role::Button, ui.is_enabled(), self.selected, self.name)
         });
         let mut rect = all;
-        rect.max.y -= LABEL;
+        rect.max.y -= if self.under.is_empty() { LABEL } else { LABELS };
         // The plus is there for the pointer, and for the keyboard once it is on the card.
         let plus = card.id.with("plus");
         let near = card.contains_pointer() || card.has_focus();
@@ -880,14 +907,23 @@ impl<'a> Card<'a> {
                 .rect_stroke(rect, CARD_RADIUS, edge, StrokeKind::Inside);
         }
         ring(ui, &card, rect, CARD_RADIUS);
-        let name = Rect::from_min_max(pos2(all.left(), rect.bottom() + 3.0), all.max);
-        let ink = if self.selected || near {
-            theme::TEXT
+        let mut name = Rect::from_min_max(pos2(all.left(), rect.bottom() + 3.0), all.max);
+        let cut = if self.under.is_empty() {
+            let ink = if self.selected || near {
+                theme::TEXT
+            } else {
+                theme::TEXT_MUTED
+            };
+            let words = RichText::new(self.name).small();
+            line(ui, name, words, ink, Align::Min)
         } else {
-            theme::TEXT_MUTED
+            let under = name.split_top_bottom_at_fraction(0.54);
+            name = under.0;
+            let words = RichText::new(self.under).small();
+            line(ui, under.1, words, theme::TEXT_MUTED, Align::Min);
+            let words = RichText::new(self.name).text_style(TextStyle::Button);
+            line(ui, name, words, theme::TEXT, Align::Min)
         };
-        let words = RichText::new(self.name).small();
-        let cut = line(ui, name, words, ink, Align::Min);
 
         let mut add = card.double_clicked();
         if self.plus && near && !self.busy && ui.is_enabled() {
@@ -921,10 +957,21 @@ impl<'a> Card<'a> {
 
 /// Paints a picture over `rect`, cut to its shape, with the corners of a card.
 pub(crate) fn cover(ui: &Ui, rect: Rect, picture: &egui::TextureHandle) {
+    cover_at(ui, rect, picture, 0.5);
+}
+
+/// [`cover`] for footage: of a tall one it shows the upper half, where faces are.
+pub(crate) fn cover_face(ui: &Ui, rect: Rect, picture: &egui::TextureHandle) {
+    let size = picture.size_vec2();
+    let middle = if size.y > size.x { 0.36 } else { 0.5 };
+    cover_at(ui, rect, picture, middle);
+}
+
+fn cover_at(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, middle: f32) {
     let size = picture.size_vec2();
     let scale = (rect.width() / size.x).max(rect.height() / size.y);
     let seen = rect.size() / (size * scale);
-    let part = Rect::from_center_size(pos2(0.5, 0.5), seen);
+    let part = Rect::from_center_size(pos2(0.5, middle.max(seen.y / 2.0)), seen);
     let shape = egui::epaint::RectShape::filled(rect, CARD_RADIUS, theme::IMAGE_TINT);
     ui.painter().add(shape.with_texture(picture.id(), part));
 }

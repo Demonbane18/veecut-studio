@@ -248,7 +248,8 @@ impl Studio {
 
     pub(super) fn choices(&self, ctx: &egui::Context) -> Choices {
         let words = self.services.prompt.as_str();
-        if self.ask.list.folded || self.document.is_none() || self.picture.point {
+        let elsewhere = self.picture.point || self.ask.voice.busy();
+        if self.ask.list.folded || self.document.is_none() || elsewhere {
             return Choices::default();
         }
         if let Some((_, query)) = self.at_word(ctx) {

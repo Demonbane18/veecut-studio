@@ -25,6 +25,7 @@ use veecut_engine::{
 use crate::{changes::Changes, landing::Moments, playback, theme};
 
 const DIR: &str = ".veecut/notes";
+pub(crate) const GONE: &str = "This request is not in the list any more.";
 /// More than this many go, the oldest finished one first.
 const LIMIT: usize = 64;
 /// The time of a request about the whole video: nowhere on the ruler.
@@ -276,7 +277,7 @@ impl Note {
                     && section.until <= project.duration()
                     && self.revision.is_some()
                     && self.revision == revision(project),
-                "The edit changed. Mark the section again before sending this note."
+                "The edit changed. Mark the section again before you send this."
             );
         }
         Ok(())
@@ -449,7 +450,7 @@ impl Notes {
             Err(error) => return Err(error).context("reading saved notes"),
         };
         if notes.version != 1 {
-            bail!("this version of Studio cannot read the saved notes");
+            bail!("They were saved by a newer VeeCut.");
         }
         if notes.rows.iter().any(|note| {
             note.targets.len() != note.marker.items.len()
@@ -499,7 +500,9 @@ impl Notes {
 
     fn root(&self, dir: &Path) -> Result<PathBuf> {
         if self.storage_error {
-            bail!("saved notes could not be read; their files were not changed");
+            bail!(
+                "The earlier requests could not be read, so nothing new can be asked. Their files are as they were."
+            );
         }
         let root = dir.join(DIR);
         fs::create_dir_all(&root)?;
@@ -590,9 +593,9 @@ impl Notes {
         agent: AgentKind,
         model: Selection,
     ) -> Result<u64> {
-        let old = self.get(id).context("note no longer exists")?;
+        let old = self.get(id).context(GONE)?;
         if !matches!(old.state, State::Failed | State::Undone) {
-            bail!("only a failed note can be sent again");
+            bail!("Only a request that did not work can be sent again.");
         }
         let mut note = Note {
             agent: Some(agent),
@@ -703,7 +706,7 @@ impl Notes {
             .rows
             .iter()
             .position(|note| note.id == id)
-            .context("note no longer exists")?;
+            .context(GONE)?;
         let next = &mut self.rows[index];
         if !matches!(
             (next.state, state),
@@ -745,7 +748,7 @@ impl Notes {
         message: Option<String>,
         by: Option<(AgentKind, Selection)>,
     ) -> Result<()> {
-        let note = self.get_mut(id).context("note no longer exists")?;
+        let note = self.get_mut(id).context(GONE)?;
         if note.lengths.is_none() {
             note.read_changes(dir);
         }
@@ -767,9 +770,9 @@ impl Notes {
             .rows
             .iter()
             .position(|note| note.id == id)
-            .context("note no longer exists")?;
+            .context(GONE)?;
         if self.rows[index].state == State::Working {
-            bail!("stop the agent before removing this note");
+            bail!("Stop it before you remove it.");
         }
         // The index is saved first, so a failed save never leaves a row pointing at deleted files.
         let note = self.rows.remove(index);
@@ -777,7 +780,7 @@ impl Notes {
             self.rows.insert(index, note);
             return Err(error);
         }
-        purge(dir, &note).context("the note was removed, but its files could not be deleted")
+        purge(dir, &note).context("It was removed, but its files could not be deleted.")
     }
 }
 

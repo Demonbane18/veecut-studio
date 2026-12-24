@@ -618,7 +618,11 @@ impl Studio {
                     act = Some(Act::Forget(0));
                 }
             }
-            if !scope.is_empty() {
+            let whole = self.here().is_some_and(|steps| !mind::local(&steps));
+            if whole && !scope.is_empty() {
+                let words = egui::RichText::new("Whole video").color(theme::TEXT_MUTED);
+                ui.add(kit::chip((Icon::FILM_STRIP, words)).sense(egui::Sense::hover()));
+            } else if !scope.is_empty() {
                 let words = match scope.as_slice() {
                     [one] => doc
                         .project
@@ -661,7 +665,7 @@ impl Studio {
         if let Some(button) = circled {
             self.ask.circle ^= button.clicked();
             let draft = &mut self.note_draft;
-            kit::popover(&button, &mut self.ask.circle, 220.0, |ui| {
+            kit::popover_up(&button, &mut self.ask.circle, 220.0, |ui| {
                 draft.circle_ui(ui);
             });
         } else {
@@ -744,7 +748,7 @@ impl Studio {
         if who.clicked() {
             self.ask.who = !self.ask.who;
         }
-        kit::popover(&who, &mut self.ask.who, 280.0, |ui| {
+        kit::popover_up(&who, &mut self.ask.who, 280.0, |ui| {
             self.services.who_ui(ui, kind);
         });
     }

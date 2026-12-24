@@ -1031,6 +1031,26 @@ pub(crate) fn popover<R>(
     width: f32,
     body: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
+    popover_at(button, open, width, egui::RectAlign::BOTTOM_START, body)
+}
+
+/// A [`popover`] over `button`, for one at the lower edge of what it belongs to.
+pub(crate) fn popover_up<R>(
+    button: &Response,
+    open: &mut bool,
+    width: f32,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    popover_at(button, open, width, egui::RectAlign::TOP_END, body)
+}
+
+fn popover_at<R>(
+    button: &Response,
+    open: &mut bool,
+    width: f32,
+    align: egui::RectAlign,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
     // A choice in a menu inside it is not a click elsewhere.
     let close = if Popup::is_any_open(&button.ctx) {
         PopupCloseBehavior::IgnoreClicks
@@ -1041,6 +1061,7 @@ pub(crate) fn popover<R>(
     Popup::from_response(button)
         .open_bool(open)
         .close_behavior(close)
+        .align(align)
         .gap(6.0)
         .frame(egui::Frame::popup(&style).inner_margin(14))
         .show(|ui| {

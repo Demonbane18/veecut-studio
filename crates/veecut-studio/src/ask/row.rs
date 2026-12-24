@@ -448,6 +448,10 @@ impl Studio {
             return None;
         };
         let times = change.times.clone();
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let title = ui
+            .painter()
+            .layout_no_wrap(change.title.clone(), font, theme::TEXT);
         let note = change.note.and_then(|id| self.notes.get(id));
         let mut act = None;
         if let Some(note) = note {
@@ -484,7 +488,7 @@ impl Studio {
                 act = Some(Act::Play((first - 1.0).max(0.0)));
             }
             // The words come first; the places fill what is left beside them.
-            let room = ui.available_width() - 270.0;
+            let room = ui.available_width() - title.size().x.max(200.0) - 70.0;
             let shown = times.len().min(((room / 46.0).max(0.0) as usize).min(3));
             if shown > 0 && times.len() > shown {
                 ui.weak(format!("+{}", times.len() - shown));
@@ -509,7 +513,7 @@ impl Studio {
         if button.clicked() {
             self.ask.steps = !self.ask.steps;
         }
-        kit::popover(&button, &mut self.ask.steps, 320.0, |ui| {
+        kit::popover_up(&button, &mut self.ask.steps, 320.0, |ui| {
             self.services.run_ui(ui);
         });
     }

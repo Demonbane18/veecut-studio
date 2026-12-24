@@ -114,7 +114,7 @@ fn a_free_request_is_one_step_and_undo_gives_the_words_back() {
     ask(&mut rig, "make it square and bigger captions");
     assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
     assert!(rig.project().captions.size > original.captions.size);
-    assert!(title(&rig).contains("bigger"), "{}", title(&rig));
+    assert_eq!(title(&rig), "Now square");
     assert!(rig.studio.services.prompt.is_empty() && !rig.studio.ask.is_open());
     assert!(!rig.studio.services.agent_busy, "no agent took part");
 
@@ -130,7 +130,7 @@ fn a_free_request_is_one_step_and_undo_gives_the_words_back() {
     rig.frame(vec![key(egui::Key::Z, redo)]);
     rig.frame(vec![]);
     assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
-    assert!(rig.studio.services.prompt.is_empty() && title(&rig).contains("bigger"));
+    assert!(rig.studio.services.prompt.is_empty() && title(&rig) == "Now square");
     // And the timeline's own Undo is the same as the one beside the result.
     rig.frame(vec![key(egui::Key::Z, egui::Modifiers::COMMAND)]);
     assert_eq!(rig.studio.services.prompt, words);
@@ -301,10 +301,7 @@ fn everything_an_agent_saves_for_one_request_is_one_step() {
     until(&mut rig, "done", |studio| !studio.services.agent_busy);
     assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
     let (says, cost) = (title(&rig), rig.studio.notes.rows[0].cost);
-    assert_eq!(
-        (says.as_str(), cost),
-        ("Captions bigger, now square", Some(0.02))
-    );
+    assert_eq!((says.as_str(), cost), ("Now square", Some(0.02)));
     rig.click("Undo", false);
     assert_eq!(*rig.project(), original);
     assert_eq!(rig.studio.services.prompt, words);
@@ -413,6 +410,64 @@ fn a_thing_that_is_pointed_at_gets_a_name_in_the_words() {
     rig.studio.forget_thing(1);
     assert_eq!(rig.studio.services.prompt, "make clip 2");
     assert_eq!(rig.studio.note_draft.items(), ["clip-1"]);
+}
+
+#[test]
+fn a_free_edit_of_the_whole_video_says_so_though_a_clip_is_selected() {
+    let name = "a_free_edit_of_the_whole_video_says_so_though_a_clip_is_selected";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    rig.studio.selection = HashSet::from(["clip-1".to_owned()]);
+    for (words, whole) in [("make it square", true), ("make this funnier", false)] {
+        rig.studio.services.prompt.clear();
+        write(&mut rig, words);
+        until(&mut rig, "read", |studio| studio.ask.mind.settled());
+        assert_eq!(rig.sees("Whole video"), whole, "{words}");
+    }
+}
+
+/// `VEECUT_HOME=<dir> VEECUT_PLAY_PROJECT=<copy>/project.json cargo test -p veecut-studio
+/// real_requests -- --ignored --nocapture`
+#[test]
+#[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of an edited sample with captions"]
+fn real_requests_on_a_real_edit() {
+    let mut rig = Rig::on(std::env::var_os("VEECUT_PLAY_PROJECT").unwrap().into());
+    let mut edits = vec![rig.project().clone()];
+    let requests = [
+        "make it 30 seconds",
+        "gawing mas malaki ang captions",
+        "add music",
+        "gawing square",
+        "remove the captions and add an end card",
+    ];
+    for words in requests {
+        let start = Instant::now();
+        write(&mut rig, words);
+        rig.key(egui::Key::Enter);
+        until(&mut rig, words, |studio| {
+            studio.services.prompt.is_empty() && studio.ask.run.is_none()
+        });
+        let Some(Says::Did(change)) = &rig.studio.ask.says else {
+            panic!("{words}: {}", title(&rig));
+        };
+        let took = start.elapsed().as_secs_f64();
+        eprintln!(
+            "{words} -> {} ({}) in {took:.1} s",
+            change.title, change.detail
+        );
+        assert_ne!(rig.project(), edits.last().unwrap(), "{words}");
+        edits.push(rig.project().clone());
+        assert_eq!(steps(&rig), edits.len() - 1, "{words} is one step");
+    }
+    for words in requests.iter().rev() {
+        edits.pop();
+        rig.studio.undo(false);
+        assert_eq!(rig.project(), edits.last().unwrap(), "{words}");
+        assert_eq!(rig.studio.services.prompt, *words);
+        rig.studio.services.prompt.clear();
+    }
 }
 
 #[test]

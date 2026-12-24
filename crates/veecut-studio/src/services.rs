@@ -571,7 +571,7 @@ impl Services {
                     self.transcript.record(output);
                 }
                 Event::AgentDone(result, unavailable) => {
-                    let usage = self.agent_finished();
+                    self.agent_finished();
                     reload = true;
                     if let Some(error) = &unavailable {
                         self.ran(error.agent, error.kind == FailureKind::SignedOut);
@@ -586,18 +586,14 @@ impl Services {
                         Ok(()) => "Agent finished.".into(),
                         Err(error) => error,
                     };
-                    // The prompt box says what a request that went well did.
-                    if self.transcript.failed {
-                        self.notice = Some((format!("{result} {usage}"), true));
-                    }
+                    // The row over the prompt box says what came of it.
                     self.transcript.result = Some(result);
                 }
                 Event::AgentStopped => {
-                    let usage = self.agent_finished();
+                    self.agent_finished();
                     reload = true;
                     self.transcript.stopped = true;
                     self.transcript.result = Some("Agent stopped.".into());
-                    self.notice = Some((format!("Agent stopped. {usage}"), false));
                 }
                 Event::SkillsDone(result) => {
                     self.skills_busy = false;
@@ -765,7 +761,7 @@ impl Services {
     }
 
     /// Ends the run's bookkeeping and returns its time, tokens and cost.
-    fn agent_finished(&mut self) -> String {
+    fn agent_finished(&mut self) {
         self.agent_busy = false;
         self.refresh_due = true;
         self.agent_stop = None;
@@ -778,8 +774,7 @@ impl Services {
             seconds,
             self.transcript.kind,
         );
-        self.transcript.summary = Some(line.clone());
-        line
+        self.transcript.summary = Some(line);
     }
 
     /// The model and effort `kind` runs with now.

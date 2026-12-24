@@ -443,7 +443,7 @@ impl Studio {
         self.notes = match Notes::open(self.document.as_ref().expect("project just opened").dir()) {
             Ok(notes) => notes,
             Err(error) => {
-                self.notice(format!("Could not open saved notes: {error:#}"));
+                self.notice(format!("Could not open the earlier requests: {error:#}"));
                 Notes::unavailable()
             }
         };

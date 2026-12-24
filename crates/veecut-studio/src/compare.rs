@@ -301,7 +301,7 @@ impl Comparison {
             };
             if row == 0 {
                 for item in &edits.before.main().items {
-                    block(item.start, item.end(), theme::BG_HOVER);
+                    block(item.start, item.end(), theme::LINE_STRONG);
                 }
                 for &(from, to) in &edits.side.gone {
                     block(from, to, theme::BAD.gamma_multiply(0.7));
@@ -311,7 +311,7 @@ impl Comparison {
                     // From its middle: at its edges the footage may belong to a neighbour.
                     let middle = item.start + item.duration / 2.0;
                     let from = edits.side.back.follow(middle) - item.duration / 2.0;
-                    block(from.max(0.0), from + item.duration, theme::BG_HOVER);
+                    block(from.max(0.0), from + item.duration, theme::LINE_STRONG);
                 }
             }
         }

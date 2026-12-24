@@ -439,48 +439,10 @@ impl Studio {
                     );
                     return Ok(());
                 }
-                let (t, _) = self
-                    .browse
-                    .captions
-                    .speech
-                    .recording
-                    .as_ref()
-                    .expect("checked recording");
-                let track = if doc
-                    .project
-                    .main()
-                    .items
-                    .iter()
-                    .any(|it| it.clip().is_some_and(|c| c.asset == t.asset))
-                {
-                    TrackKind::Main
-                } else {
-                    TrackKind::Audio
-                };
-                let targets: HashSet<_> = doc
-                    .project
-                    .tracks
-                    .iter()
-                    .filter(|tr| !tr.hidden && tr.kind == track)
-                    .flat_map(|tr| &tr.items)
-                    .filter(|item| {
-                        item.start < to
-                            && item.end() > from
-                            && item.clip().is_some_and(|c| c.asset == t.asset)
-                    })
-                    .map(|item| item.id.clone())
-                    .collect();
-                anyhow::ensure!(
-                    !targets.is_empty(),
-                    "Show the recording’s track to pin this line."
-                );
-                self.services.prompt = format!(
-                    "Spoken line at {from:.3}–{to:.3} s: {}. ",
-                    json!(quote(t, r))
-                );
-                self.selection = targets;
+                // The words say it, whatever else is selected.
+                self.selection.clear();
                 self.seek(from);
-                self.begin_note(None, ctx);
+                self.attach(notes::What::Part { from, to }, ctx);
             }
         }
         Ok(())
@@ -631,8 +593,8 @@ mod tests {
         }
         studio.playback.stop();
         click(&mut studio, "Ask");
-        assert!(studio.services.prompt.contains("4.780–5.000"));
-        assert_eq!(studio.note_draft.items(), ["clip-2"]);
+        let (from, to) = studio.note_draft.part().unwrap();
+        assert!((from - 4.78).abs() < 1e-6 && (to - 5.0).abs() < 1e-6);
         assert!(studio.notes.rows.is_empty());
         click(&mut studio, "Cut…");
         assert_eq!(studio.document.as_ref().unwrap().project, before);

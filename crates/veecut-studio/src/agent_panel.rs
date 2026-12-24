@@ -58,8 +58,19 @@ pub(super) fn quiet_for(
 }
 
 /// What an agent does right now, for somebody who does not know its tools.
-fn plain_step(kind: agent::StepKind) -> &'static str {
-    match kind {
+fn plain_step(step: &StepRow) -> &str {
+    /// Labels of the engine that say more than their kind, in words anybody knows.
+    const CLEAR: [&str; 5] = [
+        "Cutting spoken words",
+        "Making the voice-over",
+        "Making media with Higgsfield",
+        "Waiting for Higgsfield",
+        "Searching the web",
+    ];
+    if CLEAR.contains(&step.label.as_str()) {
+        return &step.label;
+    }
+    match step.kind {
         agent::StepKind::Read => "Reading your edit",
         agent::StepKind::Search => "Looking for the right spot",
         agent::StepKind::Edit => "Changing the edit",
@@ -180,7 +191,7 @@ pub(super) fn sign_in_flag(status: &AgentStatus, signed_out: bool) -> Option<boo
 /// When a fallback agent starts and what it gets, for the toggles' hover text.
 const FALLBACK_HOVER: &str = "Off until you tick an agent. The next one starts only when the one \
     before could not work: not installed, signed out, at a limit, or without its model. It runs \
-    with its own saved model, which may cost money, and gets the note and any shared frame.";
+    with its own saved model, which may cost money, and gets the request and any shared picture.";
 
 /// The "If it can't run, try:" toggles for a run that starts with `first`: the saved chain in
 /// order, then the other connected agents, each with whether it is in the chain.
@@ -476,8 +487,8 @@ impl Services {
                 reason(*why),
                 to.label()
             ),
-            _ if self.transcript.rendering => plain_step(agent::StepKind::Render).into(),
-            (Some(step), _) => plain_step(step.kind).into(),
+            _ if self.transcript.rendering => "Making a test video".into(),
+            (Some(step), _) => plain_step(step).into(),
             (None, None) => String::new(),
         };
         RunLine {
@@ -650,7 +661,7 @@ impl Services {
 
     /// Makes `kind` the agent that gets the notes, here and in `veecut agent`.
     pub(super) fn send_notes_to(&mut self, kind: AgentKind) {
-        self.update_config("the agent that gets your notes", |config| {
+        self.update_config("who takes your requests", |config| {
             config.agent.default = Some(kind.name().into());
         });
     }

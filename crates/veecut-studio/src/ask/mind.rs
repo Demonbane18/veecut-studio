@@ -281,35 +281,44 @@ pub(in crate::app) fn plain_words(
 /// take it, so that nothing a person pointed at is dropped without a word.
 pub(in crate::app) fn fit(matches: &[Match], things: &[Thing]) -> Option<Vec<Step>> {
     let mut steps: Vec<Step> = matches.iter().map(Step::from).collect();
-    let (values, takes): (Vec<(&str, f64)>, &dyn Fn(&Step) -> bool) = match things {
-        [] => (vec![], &|_| true),
-        [thing] => match thing.what {
-            What::Item(_) | What::Moment(_) => (vec![], &|_| true),
-            What::Area { region: r, .. } => (
-                vec![
-                    ("x", f64::from(r.x)),
-                    ("y", f64::from(r.y)),
-                    ("w", f64::from(r.w)),
-                    ("h", f64::from(r.h)),
-                ],
-                &|step| step.action == "hide_this" && !step.inputs.contains_key("area"),
-            ),
-            What::Part { from, to } => (vec![("from", from), ("to", to)], &|step| {
-                let free = |id: &str| {
-                    let inputs = actions::find(&step.action).map_or(&[][..], |a| a.inputs);
-                    let moment =
-                        |kind: &InputKind| matches!(kind, InputKind::Seconds { default: None, .. });
-                    inputs.iter().any(|i| i.id == id && moment(&i.kind))
-                        && !step.inputs.contains_key(id)
-                };
-                free("from") && free("to")
-            }),
-        },
+    let thing = match things {
+        [] => return (!steps.is_empty()).then_some(steps),
+        [thing] => thing,
         _ => return None,
     };
-    let step = steps.iter_mut().find(|step| takes(step))?;
+    let step = steps.iter_mut().find(|step| takes(step, &thing.what))?;
+    let values = match thing.what {
+        What::Item(_) | What::Moment(_) => vec![],
+        What::Area { region: r, .. } => vec![
+            ("x", f64::from(r.x)),
+            ("y", f64::from(r.y)),
+            ("w", f64::from(r.w)),
+            ("h", f64::from(r.h)),
+        ],
+        What::Part { from, to } => vec![("from", from), ("to", to)],
+    };
     for (id, value) in values {
         step.inputs.insert(id.into(), format!("{value:.4}"));
     }
     Some(steps)
+}
+
+/// Whether any of `steps` is done to the selected clip only. The others are for the whole video.
+pub(in crate::app) fn local(steps: &[Step]) -> bool {
+    let part = What::Part { from: 0.0, to: 0.0 };
+    steps.iter().any(|step| takes(step, &part))
+}
+
+/// Whether `step` can be done to `what`, and was not told another place.
+fn takes(step: &Step, what: &What) -> bool {
+    let free = |id: &str| {
+        let inputs = actions::find(&step.action).map_or(&[][..], |a| a.inputs);
+        let moment = |kind: &InputKind| matches!(kind, InputKind::Seconds { default: None, .. });
+        inputs.iter().any(|i| i.id == id && moment(&i.kind)) && !step.inputs.contains_key(id)
+    };
+    match what {
+        What::Item(_) | What::Moment(_) => true,
+        What::Area { .. } => step.action == "hide_this" && !step.inputs.contains_key("area"),
+        What::Part { .. } => free("from") && free("to"),
+    }
 }

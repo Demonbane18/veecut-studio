@@ -82,10 +82,10 @@ pub(crate) fn between(before: &Project, after: &Project, dir: &Path) -> Changes 
     let mut lines = Vec::new();
     let mut times: Vec<f64> = Vec::new();
 
-    let gaps = gaps(before, after, &diff);
+    let (gaps, closed) = gaps(before, after, &diff);
     if !gaps.is_empty() {
         lines.extend(cut_lines(&gaps, &said(dir, before)));
-        times.extend(diff.seams.iter().map(|seam| seam.at));
+        times.extend(closed);
     }
     let longer = length(after) - length(before);
     if longer.abs() >= SAME {
@@ -102,8 +102,12 @@ pub(crate) fn between(before: &Project, after: &Project, dir: &Path) -> Changes 
                 continue;
             }
             let was = old.get(item.id.as_str()).map(|(_, was)| *was);
-            news.note(after, track, item, was);
-            seen.push(item.start);
+            if was.is_some() && reshaped(before, after) {
+                continue;
+            }
+            if news.note(after, track, item, was) {
+                seen.push(item.start);
+            }
         }
     }
     for track in &before.tracks {
@@ -163,7 +167,7 @@ pub(crate) fn side_by_side(before: &Project, after: &Project, dir: &Path) -> Sid
     let place = |item: &Item| (item.start, item.duration);
     let diff = Diff::new(before, after, 0.0, place);
     let back = diff.moments.back();
-    let gone = gaps(before, after, &diff);
+    let (gone, _) = gaps(before, after, &diff);
     let said = if gone.is_empty() {
         Vec::new()
     } else {
@@ -180,12 +184,19 @@ pub(crate) fn side_by_side(before: &Project, after: &Project, dir: &Path) -> Sid
     });
     let mut stops: Vec<Stop> = cuts.collect();
     let old: HashMap<&str, (&Track, &Item)> = items(before).collect();
+    let mut all = News::default();
     for (id, (track, item)) in items(after) {
         if !diff.changed.contains(id) || track.kind == TrackKind::Captions {
             continue;
         }
         let mut news = News::default();
         let was = old.get(id).map(|(_, was)| *was);
+        if was.is_some() && reshaped(before, after) {
+            continue;
+        }
+        if !all.note(after, track, item, was) {
+            continue;
+        }
         news.note(after, track, item, was);
         let mut lines = Vec::new();
         news.lines(&mut lines);
@@ -221,6 +232,10 @@ fn items(project: &Project) -> impl Iterator<Item = (&str, (&Track, &Item))> {
     tracks.flat_map(|track| track.items.iter().map(move |i| (i.id.as_str(), (track, i))))
 }
 
+fn reshaped(before: &Project, after: &Project) -> bool {
+    before.canvas.aspect_name() != after.canvas.aspect_name()
+}
+
 /// How long the picture lasts; music may run past it.
 fn length(project: &Project) -> f64 {
     let picture = project.main().items.last().map_or(0.0, Item::end);
@@ -231,20 +246,25 @@ fn length(project: &Project) -> f64 {
     }
 }
 
-/// The stretches of the old edit that were taken out of the main track.
-fn gaps(before: &Project, after: &Project, diff: &Diff) -> Vec<(f64, f64)> {
+/// A cut of some frames beside longer ones is trimming that nobody asks about.
+const TRIM: f64 = 0.15;
+
+/// The stretches of the old edit that were taken out of the main track, and where the new one
+/// closed each of them.
+fn gaps(before: &Project, after: &Project, diff: &Diff) -> (Vec<(f64, f64)>, Vec<f64>) {
     let end = |p: &Project| p.main().items.last().map_or(0.0, Item::end);
-    diff.seams
-        .iter()
+    let long = diff.seams.iter().any(|seam| seam.removed >= TRIM);
+    let seams = diff.seams.iter().filter(|s| !long || s.removed >= TRIM);
+    seams
         .map(|seam| {
             let to = if seam.at >= end(after) - 1e-6 {
                 end(before)
             } else {
                 last_before(&diff.moments, seam.at, end(before))
             };
-            (to - seam.removed, to)
+            ((to - seam.removed, to), seam.at)
         })
-        .collect()
+        .unzip()
 }
 
 /// The last moment of the old edit that is at `at` in the new one: where the footage goes on after
@@ -313,7 +333,8 @@ fn caption_lines(
         (true, true) => {}
     }
     let (a, b) = (&before.captions, &after.captions);
-    if a != b {
+    // In another shape they are laid out again; that is not what was asked for.
+    if a != b && !reshaped(before, after) {
         let mut how = Vec::new();
         if a.size != b.size {
             how.push(if b.size > a.size { "bigger" } else { "smaller" });
@@ -325,10 +346,20 @@ fn caption_lines(
         let same = CaptionStyle {
             size: a.size,
             position: a.position,
+            max_words: a.max_words,
+            max_chars: a.max_chars,
             ..b.clone()
         };
         if same != *a {
             how.push("in another style");
+        }
+        if how.is_empty() {
+            let more = (b.max_words, b.max_chars) > (a.max_words, a.max_chars);
+            how.push(if more {
+                "with longer lines"
+            } else {
+                "with shorter lines"
+            });
         }
         lines.push(format!("captions {}", how.join(" and ")));
     }
@@ -362,15 +393,20 @@ struct News {
 }
 
 impl News {
-    fn note(&mut self, project: &Project, track: &Track, item: &Item, was: Option<&Item>) {
+    /// False for a song that goes on: played again until the video ends, it is still one.
+    fn note(&mut self, project: &Project, track: &Track, item: &Item, was: Option<&Item>) -> bool {
         let name = thing(project, track, item);
         let Some(was) = was else {
-            self.came.push((name, title(project, item)));
-            return;
+            let new = (name, title(project, item));
+            if name == "music" && self.came.contains(&new) {
+                return false;
+            }
+            self.came.push(new);
+            return true;
         };
         let (Some(old), Some(new)) = (was.clip(), item.clip()) else {
             self.other.push((name, title(project, item)));
-            return;
+            return true;
         };
         let before = self.done.len();
         if new.speed != old.speed {
@@ -394,6 +430,7 @@ impl News {
         if self.done.len() == before {
             self.other.push((name, title(project, item)));
         }
+        true
     }
 
     fn lines(self, lines: &mut Vec<String>) {
@@ -458,9 +495,8 @@ fn title(project: &Project, item: &Item) -> String {
 
 /// What concerns the whole video: its shape, colors and sound.
 fn whole_lines(before: &Project, after: &Project, lines: &mut Vec<String>) {
-    let shape = after.canvas.aspect_name();
-    if before.canvas.aspect_name() != shape {
-        lines.push(match shape.as_str() {
+    if reshaped(before, after) {
+        lines.push(match after.canvas.aspect_name().as_str() {
             "9:16" => "now vertical".into(),
             "16:9" => "now wide".into(),
             "1:1" => "now square".into(),
@@ -653,6 +689,19 @@ mod tests {
         let canvas = json!(Canvas::square());
         assert_eq!(says(&[set("/canvas", canvas)]), "Now square");
         assert_eq!(says(&[]), "");
+        // A song that is played again until the video ends.
+        let track = edit.track_of_kind(TrackKind::Audio).unwrap();
+        let play = |n: u32| Op::AddItem {
+            track: edit.tracks[track].id.clone(),
+            item: Item::new(
+                format!("song-{n}"),
+                f64::from(n) * 6.0,
+                6.0,
+                ItemBody::Clip(Clip::new("song", 0.0)),
+            ),
+        };
+        let song = line(&edit, &[play(0), play(1)]);
+        assert_eq!(song, ("Music added".into(), vec![0.0]));
         let marker = Op::AddMarker {
             at: 1.0,
             note: "look".into(),

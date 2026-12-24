@@ -10,7 +10,7 @@ use super::*;
 use crate::{
     changes::{self, Changes},
     landing::Moments,
-    notes::{Note, Request, State as NoteState, Step, What},
+    notes::{GONE, Note, Request, State as NoteState, Step, What},
 };
 
 /// More places are named by how many there are.
@@ -627,11 +627,11 @@ impl Studio {
         self.save()?;
         let doc = self.document.as_mut().context("no project is open")?;
         if (self.epoch, doc.revision) != edit {
-            let note = self.notes.get(id).context("note no longer exists")?.clone();
+            let note = self.notes.get(id).context(GONE)?.clone();
             self.start_run(&note)?;
             return Ok(None);
         }
-        let note = self.notes.get(id).context("note no longer exists")?;
+        let note = self.notes.get(id).context(GONE)?;
         let first = note.steps.first();
         self.ask.last = first.and_then(|step| Some(actions::find(&step.action)?.group));
         self.ask.findings.extend(done.warnings.iter().cloned());
@@ -657,7 +657,7 @@ impl Studio {
         let doc = self.document.as_ref().context("no project is open")?;
         let lengths = [before.duration(), doc.project.duration()];
         let prints = [&before, &doc.project].map(notes::fingerprint);
-        let note = self.notes.get_mut(id).context("note no longer exists")?;
+        let note = self.notes.get_mut(id).context(GONE)?;
         note.lengths = Some(lengths);
         note.prints = prints[0].zip(prints[1]).map(|(a, b)| [a, b]);
         (note.changes, note.times) = (changes.lines, changes.times);
@@ -918,7 +918,7 @@ impl Studio {
         }
         self.save()?;
         let doc = self.document.as_ref().context("no project is open")?;
-        let note = self.notes.get(id).context("note no longer exists")?;
+        let note = self.notes.get(id).context(GONE)?;
         if !note.after(doc.dir()).is_file() {
             anyhow::bail!("This request did not run, so there is nothing to take back.");
         }
@@ -937,7 +937,7 @@ impl Studio {
     pub(super) fn take_back(&mut self, id: u64) -> Result<()> {
         self.save()?;
         let doc = self.document.as_mut().context("no project is open")?;
-        let note = self.notes.get(id).context("note no longer exists")?;
+        let note = self.notes.get(id).context(GONE)?;
         let before = Project::load(&note.before(doc.dir()))?;
         let whole = note.mixed == 0 && doc.undo.last() == Some(&before);
         if whole && doc.edits_since(&Project::load(&note.after(doc.dir()))?) == Some(0) {

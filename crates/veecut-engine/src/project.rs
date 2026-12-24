@@ -817,7 +817,9 @@ impl Item {
                             .iter()
                             .any(|&anim| anim as u8 > Anim::Wipe as u8)
                 }
-                ItemBody::Shape(shape) => shape.kind as u8 > ShapeKind::Line as u8,
+                ItemBody::Shape(shape) => {
+                    shape.kind as u8 > ShapeKind::Line as u8 || shape.anim.is_some()
+                }
                 ItemBody::Caption(_) | ItemBody::Adjust(_) => false,
             }
     }
@@ -1274,6 +1276,9 @@ pub struct Shape {
     /// Rectangle corner radius as a fraction of the canvas height.
     #[serde(default)]
     pub radius: f32,
+    /// How it comes in, leaves and moves while it is there. A wipe draws an outline along its way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anim: Option<Animate>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1296,6 +1301,8 @@ pub enum ShapeKind {
     Heart,
     /// A speech bubble with its tail at the lower left.
     Bubble,
+    /// A check mark.
+    Tick,
 }
 
 impl ShapeKind {
@@ -1308,6 +1315,7 @@ impl ShapeKind {
         Self::Triangle,
         Self::Heart,
         Self::Bubble,
+        Self::Tick,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1320,6 +1328,7 @@ impl ShapeKind {
             Self::Triangle => "Triangle",
             Self::Heart => "Heart",
             Self::Bubble => "Speech bubble",
+            Self::Tick => "Check mark",
         }
     }
 }
@@ -1799,6 +1808,19 @@ impl Default for Animate {
             seconds: 0.5,
             loop_seconds: 1.2,
         }
+    }
+}
+
+impl Animate {
+    /// Whether it has anything to do.
+    pub fn moves(&self) -> bool {
+        self.enter != Anim::None || self.exit != Anim::None || self.repeat != LoopAnim::None
+    }
+
+    fn validate(&self, at: &str, owner: &str) -> Result<()> {
+        in_range(at, owner, "anim/seconds", self.seconds as f32, 0.1..=3.0)?;
+        let round = self.loop_seconds as f32;
+        in_range(at, owner, "anim/loop_seconds", round, 0.2..=10.0)
     }
 }
 
@@ -3199,7 +3221,9 @@ impl Project {
                 {
                     bail!("at {at}/fill/gradient/angle: shape {id}: gradient angle must be finite");
                 }
-                Ok(())
+                shape
+                    .anim
+                    .map_or(Ok(()), |anim| anim.validate(at, &format!("shape {id}")))
             }
             (ItemBody::Adjust(adjust), TrackKind::Overlay) => validate_frame(at, id, adjust.frame),
             (ItemBody::Caption(c), TrackKind::Captions) => {
@@ -3267,9 +3291,8 @@ impl Project {
         if let Some(clean) = c.clean {
             check("clean", clean, 0.0..=1.0)?;
         }
-        if let Some(a) = &c.anim {
-            check("anim/seconds", a.seconds as f32, 0.1..=3.0)?;
-            check("anim/loop_seconds", a.loop_seconds as f32, 0.2..=10.0)?;
+        if let Some(anim) = &c.anim {
+            anim.validate(at, &clip)?;
         }
         Ok(())
     }

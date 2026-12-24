@@ -1966,6 +1966,17 @@
     "Shape": {
       "type": "object",
       "properties": {
+        "anim": {
+          "description": "How it comes in, leaves and moves while it is there. A wipe draws an outline along its way.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Animate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "fill": {
           "anyOf": [
             {
@@ -2055,6 +2066,11 @@
           "description": "A speech bubble with its tail at the lower left.",
           "type": "string",
           "const": "bubble"
+        },
+        {
+          "description": "A check mark.",
+          "type": "string",
+          "const": "tick"
         }
       ]
     },

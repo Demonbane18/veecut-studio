@@ -221,6 +221,7 @@ mod tests {
                     width: 0.01,
                 }),
                 radius: 0.0,
+                anim: None,
             }),
         );
         let mut project = Project::new("t", VideoKind::default(), Canvas::vertical());

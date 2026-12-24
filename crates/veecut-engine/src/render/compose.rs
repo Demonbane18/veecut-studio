@@ -10,8 +10,8 @@ use tiny_skia::{Color, Pixmap, Transform};
 
 use crate::graphics::{self, Animated, Graphics, transformed_region};
 use crate::project::{
-    Anim, Asset, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, Look, LoopAnim, Mask, Point,
-    Project, Rect, Text, TextPreset, TrackKind, TransitionKind,
+    Animate, Asset, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, Look, Mask, Point, Project,
+    Rect, Text, TextPreset, TrackKind, TransitionKind,
 };
 
 use super::backdrop::{Backdrops, Hole, Source};
@@ -208,6 +208,7 @@ pub(crate) fn render_at(
                     item,
                     shape,
                     math::pose_at(item, f.t - item.start),
+                    animation_at(item, shape.anim, f.t),
                     &mut scratch.rgba,
                     &mut scratch.wipe,
                     f.t,
@@ -370,13 +371,11 @@ fn moves(item: &Item) -> bool {
 
 /// Whether [`Clip::anim`] has anything to do.
 fn animates(clip: &Clip) -> bool {
-    clip.anim.is_some_and(|a| {
-        a.enter != Anim::None || a.exit != Anim::None || a.repeat != LoopAnim::None
-    })
+    clip.anim.is_some_and(|anim| anim.moves())
 }
 
-fn animation_at(item: &Item, clip: &Clip, t: f64) -> Option<Animated> {
-    let anim = clip.anim.filter(|_| animates(clip))?;
+fn animation_at(item: &Item, anim: Option<Animate>, t: f64) -> Option<Animated> {
+    let anim = anim.filter(Animate::moves)?;
     Some(graphics::animation(&anim, t - item.start, item.duration))
 }
 
@@ -385,8 +384,13 @@ const SLIDE: f32 = 0.25;
 
 /// `at` (layer pixels to canvas pixels) with an animation's move about the middle of the
 /// `w` x `h` layer.
-fn animate(at: Transform, (w, h): (u32, u32), canvas: (u32, u32), m: Animated) -> Transform {
-    let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
+pub(super) fn animate(
+    at: Transform,
+    (w, h): (f32, f32),
+    canvas: (u32, u32),
+    m: Animated,
+) -> Transform {
+    let (cx, cy) = (w * 0.5, h * 0.5);
     let about = Transform::from_translate(-cx, -cy)
         .post_scale(m.scale * m.scale_x, m.scale)
         .post_rotate(m.rotate % 360.0)
@@ -592,7 +596,7 @@ fn draw_composed(
     let fade = fade_gain(item, clip, f.t);
     let solid = opacity(clip) * extra;
     let content = content.unwrap_or(Rect::FULL);
-    let anim = animation_at(item, clip, f.t);
+    let anim = animation_at(item, clip.anim, f.t);
     let pose = (moves(item) || anim.is_some()).then(|| math::pose_at(item, f.t - item.start));
     let backdrop = f.project.canvas.backdrop.is_some();
     let whole = whole(content, big.w, big.h);
@@ -637,7 +641,7 @@ fn draw_composed(
                 .pre_scale(f.w as f32 / big.w as f32, f.h as f32 / big.h as f32);
             (shown, visible) = (pose.reveal, solid * pose.opacity);
             if let Some(m) = anim {
-                at = animate(at, (big.w, big.h), (f.w, f.h), m);
+                at = animate(at, (big.w as f32, big.h as f32), (f.w, f.h), m);
                 (shown, visible) = (shown.min(m.reveal), visible * m.alpha);
                 if m.blur > 0.0 {
                     let radius = m.blur * big.h as f32;
@@ -822,7 +826,7 @@ fn draw_overlay(
     if w < 1 || h < 1 {
         return Ok(());
     }
-    let anim = animation_at(item, clip, f.t);
+    let anim = animation_at(item, clip.anim, f.t);
     let custom = item.motion.is_some()
         || !item.effects.is_empty()
         || item.blend != Blend::Normal
@@ -856,7 +860,7 @@ fn draw_overlay(
         let mut shown = pose.map_or(1.0, |p| p.reveal);
         let mut visible = gain * pose.map_or(1.0, |p| p.opacity);
         if let Some(m) = anim {
-            at = animate(at, (w, h), (f.w, f.h), m);
+            at = animate(at, (w as f32, h as f32), (f.w, f.h), m);
             (shown, visible) = (shown.min(m.reveal), visible * m.alpha);
             if m.blur > 0.0 {
                 work.blur(a, w, h, m.blur * f.h as f32, alpha);

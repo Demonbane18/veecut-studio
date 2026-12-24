@@ -19,9 +19,11 @@ use crate::render::math::pose_at;
 mod carry;
 mod clock;
 mod cuts;
+mod place;
 
 pub(crate) use carry::speaks;
 pub use cuts::{EveryCut, every_cut};
+pub use place::{added, free_track, time_for};
 
 const EPS: f64 = 1e-6;
 
@@ -1443,6 +1445,7 @@ mod tests {
                     fill: None,
                     stroke: None,
                     radius: 0.0,
+                    anim: None,
                 }),
             ),
         }

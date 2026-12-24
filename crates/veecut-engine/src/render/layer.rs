@@ -7,7 +7,7 @@ use tiny_skia::{
     Shader, SpreadMode, Stroke, StrokeDash, Transform,
 };
 
-use crate::graphics::{Graphics, transformed_region};
+use crate::graphics::{Animated, Graphics, transformed_region};
 use crate::project::{self, Blend, Fill, Item, MaskShape, Motion, Shape, ShapeKind, ShapeMask};
 
 use super::fx;
@@ -258,13 +258,18 @@ pub(super) fn draw_shape(
     target: &mut Pixmap,
     item: &Item,
     shape: &Shape,
-    pose: Pose,
+    mut pose: Pose,
+    anim: Option<Animated>,
     img: &mut RgbaImage,
     wipe: &mut Option<Mask>,
     t: f64,
     fps: f64,
     gfx: &mut Graphics,
 ) {
+    if let Some(m) = anim {
+        pose.opacity *= m.alpha;
+        pose.reveal = pose.reveal.min(m.reveal);
+    }
     if pose.opacity == 0.0 || pose.reveal == 0.0 {
         return;
     }
@@ -276,7 +281,10 @@ pub(super) fn draw_shape(
         frame.w * cw as f32,
         frame.h * ch as f32,
     );
-    let transform = affine((x, y, w, h), (cw, ch), item.motion.as_ref(), pose);
+    let mut transform = affine((x, y, w, h), (cw, ch), item.motion.as_ref(), pose);
+    if let Some(m) = anim {
+        transform = super::compose::animate(transform, (w, h), (cw, ch), m);
+    }
     if !transform.is_finite() {
         return;
     }
@@ -385,6 +393,7 @@ fn raster_shape(
         ShapeKind::Triangle => polygon(&[(w * 0.5, 0.0), (w, h), (0.0, h)], radius),
         ShapeKind::Heart => heart(w, h),
         ShapeKind::Bubble => bubble(w, h, radius),
+        ShapeKind::Tick => polygon(&tick(w, h), radius),
     };
     let Some(path) = path else { return };
     let rule = FillRule::Winding;
@@ -487,6 +496,19 @@ fn star(w: f32, h: f32) -> [(f32, f32); 10] {
             (angle.sin() * r + 1.0) / 1.809 * h,
         )
     })
+}
+
+/// A check mark as thick as a fifth of its box.
+fn tick(w: f32, h: f32) -> [(f32, f32); 6] {
+    [
+        (0.0, 0.56),
+        (0.14, 0.41),
+        (0.37, 0.67),
+        (0.86, 0.06),
+        (1.0, 0.2),
+        (0.38, 0.97),
+    ]
+    .map(|(x, y)| (x * w, y * h))
 }
 
 /// A closed polygon, its corners rounded by about `radius`.

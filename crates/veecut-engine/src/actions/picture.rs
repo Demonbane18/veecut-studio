@@ -10,36 +10,14 @@ use crate::look;
 use crate::ops::{self, Op};
 use crate::project::{
     Adjust, AssetKind, AssetRole, Canvas, CaptionMode, Color, Effect, Fit, Fx, Item, ItemBody,
-    LookPreset, Project, Rect, Shape, ShapeKind, Stroke, Track, TrackKind, VideoKind,
+    LookPreset, Project, Rect, Shape, ShapeKind, Stroke, TrackKind, VideoKind,
 };
 use crate::recipes::{self, Camera, count};
 use crate::skills;
 
 /// An overlay track above the others with nothing on it between `from` and `to`.
 fn free_track(p: &mut Project, name: &str, from: f64, to: f64) -> Result<String> {
-    let free = |track: &&Track| {
-        track.kind == TrackKind::Overlay
-            && !track.hidden
-            && track
-                .items
-                .iter()
-                .all(|item| item.end() <= from + 0.001 || item.start >= to - 0.001)
-    };
-    let last = p
-        .tracks
-        .iter()
-        .rposition(|track| track.kind == TrackKind::Overlay && !track.items.is_empty());
-    if let Some(track) = p.tracks.iter().skip(last.unwrap_or(0)).find(free) {
-        return Ok(track.id.clone());
-    }
-    let done = ops::apply(
-        p,
-        &Op::AddTrack {
-            kind: TrackKind::Overlay,
-            name: Some(name.into()),
-        },
-    )?;
-    Ok(done.items[0].clone())
+    ops::free_track(p, TrackKind::Overlay, name, from, to)
 }
 
 /// Puts the black bars back above everything after a picture went on top of them.
@@ -483,6 +461,7 @@ pub(super) fn cinematic(edit: &mut Edit) -> Result<Report> {
                     width: bar,
                 }),
                 radius: 0.0,
+                anim: None,
             }),
         );
         ops::apply(&mut edit.p, &Op::AddItem { track, item })?;

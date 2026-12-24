@@ -46,6 +46,19 @@ impl super::Ask {
     }
 }
 
+/// A folder that goes away with VeeCut. Other accounts on this computer cannot look into it, as
+/// they can into the system's own one on Linux.
+pub(super) fn private_folder() -> Result<tempfile::TempDir> {
+    let mut folder = tempfile::Builder::new();
+    folder.prefix("veecut-said-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        folder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    (folder.tempdir()).context("There is no place for the recording")
+}
+
 /// The words in the recording `wav`, which goes away.
 pub(super) fn words_in(
     wav: &Path,
@@ -87,7 +100,15 @@ impl Studio {
         if self.playback.playing {
             self.toggle_play(ctx);
         }
-        let wav = std::env::temp_dir().join(format!("veecut-said-{}.wav", std::process::id()));
+        let there = |folder: &tempfile::TempDir| folder.path().is_dir();
+        if !self.ask.folder.as_ref().is_some_and(there) {
+            match private_folder() {
+                Ok(folder) => self.ask.folder = Some(folder),
+                Err(error) => return self.post_status(StatusKind::Warning, format!("{error:#}")),
+            }
+        }
+        let folder = self.ask.folder.as_ref().expect("it was made above");
+        let wav = folder.path().join("said.wav");
         self.ask.voice = Voice::Opening(Job::spawn(move |_| Recording::start(&wav, None)));
     }
 

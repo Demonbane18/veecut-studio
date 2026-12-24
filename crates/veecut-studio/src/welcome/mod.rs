@@ -445,6 +445,16 @@ impl Start {
         problems
     }
 
+    /// Says where the script goes, when a voice of a company reads it.
+    fn script_goes_to(&self) -> Option<String> {
+        let voices = self.voices.as_ref()?.1.result.as_ref()?.as_ref().ok()?;
+        let chosen = |voice: &&Voice| Some(&voice.id) == self.options.voice.as_ref();
+        // Nobody chose one: it is the first.
+        let voice = voices.iter().find(chosen).or(voices.first())?;
+        let company = voice.engine.company()?;
+        Some(format!("Your script goes to {company}."))
+    }
+
     /// The kind this is going to be. `None` while nothing says it.
     fn kind_now(&self) -> Option<VideoKind> {
         if let Some(kind) = self.kind.or(self.read.kind) {
@@ -713,6 +723,46 @@ pub(super) fn ago(elapsed: Duration) -> String {
 mod tests {
     use super::*;
     use crate::testing::Stage;
+    use veecut_engine::speak::{Engine, State};
+
+    #[test]
+    fn a_voice_that_costs_money_says_so_and_where_the_script_goes() {
+        let voice = |name: &str, engine: Engine, state| Voice {
+            id: name.to_lowercase(),
+            name: name.into(),
+            about: "Woman",
+            engine,
+            languages: vec!["English"],
+            state,
+            credit: None,
+        };
+        let voices = vec![
+            voice("Harper", Engine::Phonon, State::Ready),
+            voice("Kore", Engine::Gemini, State::Ready),
+            voice("Sarah", Engine::ElevenLabs, State::Ready),
+        ];
+        let words = |voice: &Voice| give::voice_words(voice).unwrap();
+        assert_eq!(words(&voices[0]), "Harper, woman");
+        assert_eq!(words(&voices[1]), "Kore, woman, Gemini, may cost");
+        assert_eq!(words(&voices[2]), "Sarah, woman, ElevenLabs, may cost");
+
+        let mut start = given(&[], VideoKind::Explainer);
+        let sent = |start: &mut Start, voices: &[Voice], chosen: Option<&str>| {
+            let voices = voices.to_vec();
+            let mut job = Job::spawn(move |_| Ok(voices));
+            while job.result.is_none() {
+                job.poll();
+            }
+            start.voices = Some((0, job));
+            start.options.voice = chosen.map(str::to_owned);
+            start.script_goes_to()
+        };
+        assert_eq!(sent(&mut start, &voices, None), None);
+        let to = |company: &str| Some(format!("Your script goes to {company}."));
+        assert_eq!(sent(&mut start, &voices, Some("kore")), to("Google"));
+        // The person saved one as the voice for every script.
+        assert_eq!(sent(&mut start, &voices[2..], None), to("ElevenLabs"));
+    }
 
     /// A box with files that were looked at: "talk.mp4" has sound, "walk.mp4" has none.
     fn given(names: &[&str], guess: VideoKind) -> Start {

@@ -22,7 +22,7 @@ pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
 pub use receipt::{open_notes, save_edit_receipt};
 #[cfg(test)]
 pub(crate) use scenery::lay as lay_scenery;
-pub(crate) use speech::{BELOW_PICTURE, Camera, punch_between, speed_label};
+pub(crate) use speech::{Camera, below_pictures, punch_between, speed_label};
 
 use std::path::{Path, PathBuf};
 

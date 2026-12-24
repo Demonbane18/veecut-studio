@@ -15,8 +15,8 @@ use crate::fix::Fix;
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, CaptionMode, Color, KenBurns, Point, Project, TextPreset,
-    TextStyle, VideoKind, Zoom,
+    Anim, AssetKind, AssetRole, CaptionMode, CaptionStyle, Color, KenBurns, Point, Project,
+    TextPreset, TextStyle, VideoKind, Zoom,
 };
 use crate::transcribe;
 use crate::transcript::Transcript;
@@ -920,7 +920,7 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
         if own == 0 && made.items.is_empty() {
             job.report.check(NO_PICTURES, Fix::Pictures);
         } else {
-            p.captions.position = BELOW_PICTURE;
+            below_pictures(&mut p.captions);
         }
     } else if visual_ids.is_empty() {
         // The words are the picture.
@@ -964,9 +964,12 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
 const NO_PICTURES: &str =
     "There are no pictures yet, so the captions carry the video. Add some for more to look at.";
 
-/// Where the large words of a faceless video stand when some of it has pictures: clear of the
-/// middle, where the thing is.
-pub(crate) const BELOW_PICTURE: f32 = 0.68;
+/// Makes room for pictures in a faceless video that had none: its large words go below the middle,
+/// where the thing is, and are a little smaller.
+pub(crate) fn below_pictures(captions: &mut CaptionStyle) {
+    captions.position = 0.68;
+    captions.size *= 0.75;
+}
 
 /// How the words look, and what is behind them, with a picture for all of it or not.
 fn explainer_picture_style(

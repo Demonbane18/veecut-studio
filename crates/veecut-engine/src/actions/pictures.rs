@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use super::{Edit, Report, cuts, nothing, picture};
 use crate::project::{AssetKind, Clip, Item, Project, TrackKind, VideoKind};
 use crate::recipes::finding::{self, Share};
-use crate::recipes::{BELOW_PICTURE, count};
+use crate::recipes::{below_pictures, count};
 use crate::stickers;
 
 /// Every picture and video people see, but no stickers.
@@ -93,7 +93,7 @@ pub(super) fn find(edit: &mut Edit) -> Result<Report> {
     // The words go out of the way of what there is to see now, unless somebody moved them.
     let captions = &mut edit.p.captions;
     if bare && captions.position == 0.5 && !captions.fixed {
-        captions.position = BELOW_PICTURE;
+        below_pictures(captions);
     }
     picture::raise_bars(&mut edit.p)?;
     edit.look_at = made

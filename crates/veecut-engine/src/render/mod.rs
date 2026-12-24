@@ -26,7 +26,7 @@ use tempfile::{PathPersistError, TempPath};
 use crate::fsutil::{self, untouched};
 use crate::graphics::Graphics;
 use crate::media::{self, ffmpeg};
-use crate::project::{Canvas, Project};
+use crate::project::{Canvas, Filter, Project};
 
 use compose::{Grade, Scratch};
 use decode::DecoderPool;
@@ -255,6 +255,27 @@ pub fn render_frame(
     height: u32,
 ) -> Result<tiny_skia::Pixmap> {
     scrub_frame(project, project_dir, t, width, height, false, false).map(|(frame, _)| frame)
+}
+
+/// Colours an RGBA picture `width` pixels wide as `filter` colours the video, for small previews
+/// of the filters. `cube` is the `.cube` file of a LUT filter. Alpha is left alone.
+pub fn filter_rgba(
+    rgba: &mut [u8],
+    width: u32,
+    filter: &Filter,
+    cube: Option<&Path>,
+) -> Result<()> {
+    let width = width as usize;
+    if width == 0 || !rgba.len().is_multiple_of(width * 4) {
+        bail!(
+            "a picture {width} pixels wide cannot be {} bytes",
+            rgba.len()
+        );
+    }
+    if let Some(lut) = grade_lut::Luts::default().get(None, Some(filter), cube)? {
+        lut.apply(rgba, width, (0..width, 0..rgba.len() / (width * 4)));
+    }
+    Ok(())
 }
 
 /// Where each item is on a frame, in canvas fractions, back to front.

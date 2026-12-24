@@ -668,6 +668,28 @@ fn parse_cube(text: &str) -> Result<Cube, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_small_picture_gets_the_colors_the_video_gets() {
+        let noir = Filter {
+            look: FilterLook::Noir,
+            amount: 1.0,
+        };
+        let mut px = [200u8, 40, 40, 128, 10, 220, 90, 255];
+        super::super::filter_rgba(&mut px, 2, &noir, None).unwrap();
+        let want = lut_of(FilterLook::Noir, 1.0);
+        assert_eq!(px[..3], want.map([200, 40, 40]));
+        assert_eq!(px[4..7], want.map([10, 220, 90]));
+        assert_eq!([px[3], px[7]], [128, 255], "alpha is left alone");
+        let off = Filter {
+            amount: 0.0,
+            ..noir.clone()
+        };
+        let mut same = [200u8, 40, 40, 128];
+        super::super::filter_rgba(&mut same, 1, &off, None).unwrap();
+        assert_eq!(same, [200, 40, 40, 128]);
+        assert!(super::super::filter_rgba(&mut same, 3, &noir, None).is_err());
+    }
+
     fn lut_of(look: FilterLook, amount: f32) -> Arc<ColorLut> {
         Luts::default()
             .get(None, Some(&Filter { look, amount }), None)

@@ -8,8 +8,8 @@ use veecut_engine::{
 };
 
 use super::{
-    AgentKind, AgentStatus, HashSet, Instant, ModelChoice, Project, Selection, Services, agent,
-    custom_model_id, egui, reason, usage_line,
+    AgentKind, AgentStatus, AgentTranscript, HashSet, Instant, ModelChoice, Project, Selection,
+    Services, agent, custom_model_id, egui, reason, usage_line,
 };
 use crate::{
     icons::Icon,
@@ -78,6 +78,57 @@ fn plain_step(step: &StepRow) -> &str {
         agent::StepKind::Render => "Making a test video",
         _ => "Working on it",
     }
+}
+
+impl AgentTranscript {
+    /// Why it stopped, from the last thing it said that is meant for a person: a line that names
+    /// an error, or else the last one.
+    pub(super) fn last_words(&self) -> Option<String> {
+        let log = self.log.iter().map(String::as_str);
+        let lines: Vec<String> = log
+            .map(without_colors)
+            .filter(|line| readable(line))
+            .collect();
+        let bad = |line: &&String| {
+            let line = line.to_lowercase();
+            ["error", "limit", "fail"]
+                .iter()
+                .any(|sign| line.contains(sign))
+        };
+        let line = lines.iter().rev().find(bad).or(lines.last()).cloned();
+        let answer = || {
+            self.answer
+                .lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| readable(line))
+        };
+        let line = line.or_else(|| answer().map(str::to_owned))?;
+        let plain = match line.split_once(':') {
+            Some((sign, rest)) if sign.trim().eq_ignore_ascii_case("error") => rest.trim(),
+            _ => &line,
+        };
+        Some(plain.chars().take(300).collect())
+    }
+}
+
+/// `line` without what colors it in a terminal.
+fn without_colors(line: &str) -> String {
+    let mut plain = String::new();
+    let mut parts = line.split('\u{1b}');
+    plain.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        let end = part.find(|c: char| c.is_ascii_alphabetic());
+        plain.push_str(end.map_or("", |end| &part[end + 1..]));
+    }
+    plain.trim().to_owned()
+}
+
+/// Neither an event for a program nor a step of a crash report.
+fn readable(line: &str) -> bool {
+    let line = line.trim();
+    let event = line.starts_with('{') || line.starts_with("at ") || line.starts_with("Node.js v");
+    !event && line.chars().any(char::is_alphabetic)
 }
 
 fn clock(seconds: u64) -> String {

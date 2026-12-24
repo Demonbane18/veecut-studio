@@ -45,7 +45,11 @@ pub(super) fn largest(
 ) -> Option<Rect> {
     let faces = detector.detect(&ImageData::new(gray, width, height));
     let area = |face: &&FaceInfo| face.bbox().width() * face.bbox().height();
-    let b = faces.iter().max_by_key(area)?.bbox();
+    place(faces.iter().max_by_key(area)?, (width, height))
+}
+
+fn place(face: &FaceInfo, (width, height): (u32, u32)) -> Option<Rect> {
+    let b = face.bbox();
     let (w, h) = (width as f32, height as f32);
     let (x0, y0) = ((b.x() as f32).max(0.0), (b.y() as f32).max(0.0));
     let x1 = (b.x() as f32 + b.width() as f32).min(w);
@@ -58,10 +62,37 @@ pub(super) fn largest(
     })
 }
 
+/// The faces of a still picture, all at second 0.
+fn still(path: &Path) -> Result<Vec<FaceSample>> {
+    // Smaller faces count too: a large word would cover the whole head.
+    const WIDTH: u32 = 640;
+    let picture = image::ImageReader::open(path)?.with_guessed_format()?;
+    // The width counts; a tall picture keeps its height.
+    let gray = (picture.decode()?).thumbnail(WIDTH, u32::MAX).to_luma8();
+    let size = gray.dimensions();
+    let faces = detector()?.detect(&ImageData::new(&gray, size.0, size.1));
+    let found = faces.iter().filter_map(|face| place(face, size));
+    Ok(found.map(|face| sample(0.0, face)).collect())
+}
+
+fn sample(t: f64, face: Rect) -> FaceSample {
+    FaceSample {
+        t: (t * 100.0).round() / 100.0,
+        x: round3(face.x),
+        y: round3(face.y),
+        w: round3(face.w),
+        h: round3(face.h),
+    }
+}
+
 /// The largest face about every half second of `range` (source seconds), as boxes normalized to
-/// the source picture. One ffmpeg pass decodes the range; frames with no face add nothing.
+/// the source picture. One ffmpeg pass decodes the range; frames with no face add nothing. Of a
+/// still picture every face.
 pub fn face_track(path: &Path, range: (f64, f64)) -> Result<Vec<FaceSample>> {
     let info = media::probe(path)?;
+    if info.kind == AssetKind::Image {
+        return still(path);
+    }
     if info.kind != AssetKind::Video || info.width == 0 || info.height == 0 {
         return Ok(Vec::new());
     }
@@ -102,13 +133,7 @@ pub fn face_track(path: &Path, range: (f64, f64)) -> Result<Vec<FaceSample>> {
         let t = start + f64::from(k) * step;
         k += 1;
         if let Some(face) = largest(detector.as_mut(), &buf, width, height) {
-            track.push(FaceSample {
-                t: (t * 100.0).round() / 100.0,
-                x: round3(face.x),
-                y: round3(face.y),
-                w: round3(face.w),
-                h: round3(face.h),
-            });
+            track.push(sample(t, face));
         }
     }
     drop(frames);

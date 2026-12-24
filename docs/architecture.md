@@ -171,7 +171,7 @@ executable, configuration home or spend ledger.
     `shock`, `black_card` and `mega` (they cut on hard), `fade` for the rest.
   - `CaptionMode::Reveal` keeps future words transparent even when `ink_on_light`
     switches white or near-white lettering to dark ink. Custom caption colours and
-    mixed-colour highlights keep the normal contrast guard instead of the light halo.
+    mixed-colour highlights keep their colours. Numbers never get its thin accent face.
   - `Project.sources: BTreeMap<asset id, Source>`: provenance and licence of found files
     (`url`, `title`, `author`, `license`, `license_url`, `credit`, `provider`, `flag`,
     `flag_reason`, `approved`, `retrieved`). `Source::blocks_final()` = flagged and not approved.
@@ -589,11 +589,18 @@ pub fn clear_frame(project: &Project, item: &Item, frame: Rect) -> Rect;
 Captions prefer one slot across the edit, clear of detected face boxes and on-screen text.
 With `captions.fixed`, which Studio sets when somebody picks a place or drags them, every page stays at
 `position` whatever is under it (`FaceFit::Kept`).
-An obstructed page tries the nearest free vertical band at its fitted size, then the largest
-size that fits, within one canvas pixel. Face/text fitting stops at 0.025 of the canvas height
+An obstructed page tries the nearest free vertical band at its size, first with the room for its
+shadow and then without, then the largest size that fits, on fewer lines where that helps, within one
+canvas pixel. Face/text fitting stops at 0.025 of the canvas height
 (or the existing fitted size if smaller). Already-clear pages keep their layout. If no band
-fits, the page stays hidden; recipe finalization then tries reframing and saves a Needs review
+fits, the page stays hidden; recipe finalization then tries reframing, with the face as far inside the
+picture as it was and at most 1.3 times as large, and saves a Needs review
 note if that still fails. Missing detections are unchecked, never clear.
+
+People in still pictures and in footage over the speaker count too. `recipes::faces` looks for them in
+the parts a video shows, each file once, before a recipe makes captions and in `Edit::find_faces`; an
+empty list in `faces` says that somebody looked. A page that has no room beside such a face stays at
+its size where it covers the least (`FaceFit::Kept`), and small faces move no caption.
 
 `add_text` without a `position`, and `add_clip` with only the size of its `frame`, choose their
 place when the op applies (`graphics/clear.rs`) and store it: the usual place, or the nearest one
@@ -603,9 +610,24 @@ they move aside only for a text that somebody put on them, or when no place is l
 size nobody chose gets up to 40 % smaller to find room. Studio's cards, `veecut do` and stickers use
 the same places (`clear_text`, `layers`).
 
-Every caption page is set in the size the style asks for and wraps at the safe width. A page gets
-smaller by itself when one of its words is wider than that, or when a face or text leaves it less
-room. Highlight mode reserves its accent color for the current spoken word. Reveal
+**Lines and sizes** (`graphics/wrap.rs`). Every caption page is set in the size the style asks for. Its
+letters keep to the safe width up to size 0.045 and use nearly the whole width from 0.055 on. A page
+gets smaller by itself only when one word is wider than that, or when a face or text leaves it less
+room. A page whose old lines (as many letters as `max_chars` and the old width hold) are at most three,
+without a word left over or two that fit side by side, keeps them, so older edits look the same. All
+others get as few lines as fit, about as wide as each other, that end between phrases. `Graphics::pieces`
+measures the words. `captions::settle` chooses the size for a whole edit where a recipe, a look or
+"bigger captions" makes new pages: the largest up to the one asked for at which all but one page in
+twenty are drawn in it, or at most 8% smaller, with pages of one line where faces leave little room. Long
+words take it down to 0.6 of what was asked for, faces to 0.75. A size that somebody sets stays as it is.
+
+**No box behind words** (`graphics/contrast.rs`). Unboxed words whose outline does not separate them
+from anything sample 64 points behind them. Where more than six are too close to the letters (3:1) they
+get an outline, dark or light. With `ink_on_light`, white words turn dark only where nothing dark is
+behind them either. Title, Quote, Counter and Kinetic have such an outline always, so they look the
+same in front of every shot.
+
+Highlight mode reserves its accent color for the current spoken word. Reveal
 mode shapes the full page once, holds its first baseline across clear pages, and shows each word
 in its final position.
 
@@ -820,9 +842,10 @@ pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item>;
 pub fn build_all(project: &Project, transcripts: &[Transcript]) -> Vec<Item>;
 /// Plan a single undoable batch from the reviewed `build` result, avoiding ID collisions.
 pub fn replacement_ops(project: &Project, items: Vec<Item>) -> Result<Vec<Op>>;
-/// Replaces the items on the first captions track with `build`.
+/// Replaces the items on the first captions track with `build`, all in one size (`settle`).
 pub fn apply(project: &mut Project, transcript: &Transcript) -> Result<usize>;
-/// The pages on the first captions track.
+/// The pages on the first captions track. `lyrics` (crate) makes them from the lines of a song: a
+/// line stays whole unless it has more than three rows, then its pages share its time.
 pub fn current(project: &Project) -> &[Item];
 /// Lines rebuilt pages up with the current ones by start time. A row is Same, Added, Removed,
 /// Retimed (other end) or Words (same edges: "Wording", "Word timing" or "Emphasis").
@@ -1738,7 +1761,7 @@ optional lyrics and a song without supplied footage.
 - Talking heads: punch-in switches prefer cuts and phrase boundaries and fall back to word gaps to
   meet the shot limit, never inside a word.
 - Tutorial: only transcript-word-free silence is sped up and muted; a silence cut never passes the
-  next word. Speed labels sit bottom centre.
+  next word. Speed labels sit top centre, away from the captions.
 - Retakes: review and cut cover only the repeated sentence (or one near segment within 12 s), at
   most 16 s; far repeats are review-only, and review text asks to listen before cutting.
 - Clips: windows skip a leading false start, end on a sentence and are sized by kept time after
@@ -1768,7 +1791,7 @@ optional lyrics and a song without supplied footage.
 - Explainer: glide starts at 1.06x and keeps focus endpoints inside 80% of the initial pan room, so
   the cover crop never clamps mid-shot. Crops discarding over 30% of a picture are named in review
   with a `fit: contain` patch. Headings attach to the shot where the narration says them (in order);
-  unmatched lines go to review. Voice-only edits use one large centered word on a slate background.
+  unmatched lines go to review. Voice-only edits show one to three large words in Anton, in one size, on a slate background.
   16:9 explainers default captions to 0.8. A sole narration video keeps picture and voice on the
   same source cuts. Every visual is probed before the project is created.
 
@@ -2058,7 +2081,7 @@ during playback. "This clip" means the selected clip, or else the main clip unde
   its letters are in the way of a head, weighs the other places and two smaller sizes
   (`off_the_heads`). Captions that look like none of the cards get one of their own, "Yours", which
   stays until the project closes. All looks but Subtitle have an outline of at least 0.08 or no
-  outline and dark ink on light, so the contrast guard never puts a box behind them.
+  outline and dark ink on light.
 - `words.rs` shows `actions::spoken`: the transcripts through the time map of the edit, and its pauses
   (`actions::measure` finds the real ones in the sound). It is read on a worker for each state of the
   project, and a cut waits until the words on screen are of the edit as it is. Only rows in sight are

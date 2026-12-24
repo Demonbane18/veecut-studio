@@ -9,10 +9,11 @@ use crate::captions;
 use crate::graphics::{self, FaceFit, Graphics};
 use crate::ops::{self, Op};
 use crate::project::{
-    Caption, CaptionMode, CaptionStyle, Clip, Color, Item, ItemBody, Project, Rect, Track,
-    TrackKind, Word,
+    Canvas, Caption, CaptionMode, CaptionStyle, Clip, Color, Item, ItemBody, Project, Rect, Track,
+    TrackKind, VideoKind, Word,
 };
 use crate::recipes::{self, count};
+use crate::render;
 use crate::style::{Placement, Spot};
 use crate::transcript::{Transcript, TranscriptWord};
 
@@ -331,18 +332,14 @@ fn in_place(now: &CaptionStyle, look: &CaptionStyle) -> CaptionStyle {
 pub(super) fn wear(p: &mut Project, look: &CaptionStyle) -> Result<()> {
     let before = p.captions.clone();
     let next = in_place(&before, look);
-    let regroup = next.mode != before.mode
-        || (next.max_words, next.max_chars) != (before.max_words, before.max_chars);
-    let path = "/captions".into();
-    ops::apply(
-        p,
-        &Op::Set {
-            path,
-            value: json!(next),
-        },
-    )?;
+    let lines = |s: &CaptionStyle| {
+        let font = (s.font.clone(), s.uppercase, s.size.to_bits());
+        (s.mode, s.max_words, s.max_chars, font)
+    };
+    let regroup = lines(&next) != lines(&before);
+    set_all(p, &next)?;
     if regroup {
-        repage(p)?;
+        settle(p)?;
     }
     off_the_heads(p)
 }
@@ -420,9 +417,7 @@ fn off_the_heads(p: &mut Project) -> Result<()> {
         }
     }
     if best.1 != now {
-        let value = json!(best.1);
-        let path = "/captions".into();
-        ops::apply(p, &Op::Set { path, value })?;
+        set_all(p, &best.1)?;
     }
     Ok(())
 }
@@ -624,13 +619,39 @@ fn look_at_page(edit: &mut Edit) {
         .map(|page| page.start + page.duration / 2.0);
 }
 
-/// Groups the words on the captions track into new pages for the caption settings. The words stay
-/// as they are, with every correction and time.
+/// Groups the words on the captions track into new pages for the caption settings.
 pub(super) fn repage(p: &mut Project) -> Result<()> {
+    let pages = regrouped(p, captions::ROWS)?;
+    replace(p, pages)
+}
+
+/// The same for new letters, all in one size: the largest up to the one of the settings that nearly
+/// every page has room for.
+pub(super) fn settle(p: &mut Project) -> Result<()> {
+    let (size, pages) = captions::settle(p, regrouped)?;
+    if size != p.captions.size {
+        let path = "/captions/size".into();
+        let value = json!(size);
+        ops::apply(p, &Op::Set { path, value })?;
+    }
+    replace(p, pages)
+}
+
+fn replace(p: &mut Project, pages: Vec<Item>) -> Result<()> {
+    if !pages.is_empty() {
+        let ops = captions::replacement_ops(p, pages)?;
+        ops::apply_all(p, &ops)?;
+    }
+    Ok(())
+}
+
+/// The words on the captions track in new pages for the caption settings, mostly of `rows` lines. The
+/// words stay as they are, with every correction and time.
+fn regrouped(p: &Project, rows: usize) -> Result<Vec<Item>> {
     let mut words = caption_words(p);
     words.sort_by(|a, b| a.start.total_cmp(&b.start));
     let Some(end) = words.last().map(|w| w.end.max(super::length(p)) + 1.0) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     // The page builder reads a recording through the cuts. Here the recording is the timeline
     // itself, so a page still ends where a clip does.
@@ -670,7 +691,7 @@ pub(super) fn repage(p: &mut Project) -> Result<()> {
             })
             .collect(),
     };
-    let mut pages = captions::build(&timeline, &spoken);
+    let mut pages = captions::build_in(&timeline, &spoken, rows);
     let placed: usize = pages
         .iter()
         .map(|page| page_words(page).map_or(0, <[Word]>::len))
@@ -686,8 +707,56 @@ pub(super) fn repage(p: &mut Project) -> Result<()> {
             }
         }
     }
-    let ops = captions::replacement_ops(p, pages)?;
-    ops::apply_all(p, &ops)?;
+    Ok(pages)
+}
+
+/// Captions in a new shape of the video. They keep their share of the height, as in any video of
+/// that shape, get new pages, and go under a picture that leaves room there.
+pub(super) fn in_new_shape(edit: &mut Edit, old: &Canvas) -> Result<()> {
+    if !shown(&edit.p) {
+        return Ok(());
+    }
+    let p = &edit.p;
+    let mut next = p.captions.clone();
+    let wide = |canvas: &Canvas| canvas.width > canvas.height;
+    let (was, is) = (wide(old), wide(&p.canvas));
+    if p.kind == VideoKind::Tutorial && was != is {
+        next.size *= if is {
+            captions::ON_A_SCREEN
+        } else {
+            1.0 / captions::ON_A_SCREEN
+        };
+        next.size = (next.size * 1000.0).round() / 1000.0;
+    }
+    let safe = graphics::safe_area(&p.canvas);
+    let floor = safe.y + safe.h;
+    let size = (p.canvas.width, p.canvas.height);
+    let bottom = |item: &Item| {
+        let clip = item.clip()?;
+        let asset = p
+            .asset(&clip.asset)
+            .filter(|a| a.width > 0 && a.height > 0)?;
+        let whole = (asset.width, asset.height);
+        let place = render::canvas_rect(clip, whole, size, 0.0, item.duration, Rect::FULL);
+        Some(place.y + place.h)
+    };
+    let bottom = p.main().items.iter().filter_map(bottom);
+    let bottom = bottom.fold(0.0, f32::max);
+    if !next.fixed && next.mode != CaptionMode::Subtitle {
+        if bottom > 0.5 && floor - bottom > 2.5 * next.size {
+            next.position = (bottom + floor) / 2.0;
+        } else if p.kind == VideoKind::Tutorial {
+            next.position = 0.88;
+        }
+    }
+    set_all(&mut edit.p, &next)?;
+    settle(&mut edit.p)
+}
+
+fn set_all(p: &mut Project, captions: &CaptionStyle) -> Result<()> {
+    let path = "/captions".into();
+    let value = json!(captions);
+    ops::apply(p, &Op::Set { path, value })?;
     Ok(())
 }
 
@@ -698,7 +767,7 @@ fn page_words(page: &Item) -> Option<&[Word]> {
     }
 }
 
-const SIZES: std::ops::RangeInclusive<f32> = 0.02..=0.12;
+const SIZES: std::ops::RangeInclusive<f32> = 0.02..=0.2;
 
 pub(super) fn size(edit: &mut Edit) -> Result<Report> {
     let bigger = edit.values.choice("size") == "bigger";
@@ -726,26 +795,18 @@ pub(super) fn size(edit: &mut Edit) -> Result<Report> {
     let before = drawn(&mut graphics, &edit.p);
     let steps = if exact { 100_000.0 } else { 1000.0 };
     set(edit, "size", json!((next * steps).round() / steps))?;
-    // Bigger letters need room, so a page shows fewer words instead of more lines.
-    let chars = f32::from(edit.p.captions.max_chars) * now / next;
-    set(
-        edit,
-        "max_chars",
-        json!(chars.clamp(8.0, 60.0).round() as u16),
-    )?;
-    repage(&mut edit.p)?;
-    if bigger {
-        while drawn(&mut graphics, &edit.p) < before * 1.15 && edit.p.captions.max_chars > 8 {
-            let chars = (edit.p.captions.max_chars * 4 / 5).max(8);
-            set(edit, "max_chars", json!(chars))?;
-            repage(&mut edit.p)?;
-        }
-        if drawn(&mut graphics, &edit.p) < before * 1.05 {
-            edit.warnings.push(
-                "The longest word already fills the width, so it holds the captions back. “Big yellow” uses narrower letters."
-                    .into(),
-            );
-        }
+    match exact {
+        true => repage(&mut edit.p)?,
+        false => settle(&mut edit.p)?,
+    }
+    // Letters that have no room to grow stay as they are drawn.
+    let least = 1.0 + (next / now - 1.0) * 0.3;
+    if bigger && drawn(&mut graphics, &edit.p) < before * least {
+        return nothing(if edit.p.captions.font == "Anton" {
+            "The captions have no room to get bigger."
+        } else {
+            "The captions have no room to get bigger. “Big yellow” has narrower letters."
+        });
     }
     look_at_page(edit);
     Ok((

@@ -352,13 +352,13 @@ Captions (`/captions/...`, one style for every caption page):
 | `/captions/stroke` | outline width as a fraction of the font size; 0 turns it off (default 0.12) |
 | `/captions/shadow` | `true` or `false` |
 | `/captions/boxed` | `true` puts every caption in one dark box with a thin light edge |
-| `/captions/ink_on_light` | `true` turns white or off-white captions into dark ink on light pictures. Custom colours and mixed highlights keep their colours and get a contrast backdrop when needed. |
+| `/captions/ink_on_light` | `true` turns white or off-white captions into dark ink on light pictures. Where something dark lies behind them too, they stay white with an outline. Custom colours and mixed highlights keep their colours. |
 | `/captions/uppercase` | `true` or `false` |
 | `/captions/font` | a family from `veecut fonts` |
 | `/captions/max_words` | most words on screen at once (default 3) |
 | `/captions/max_chars` | most characters per line (default 20) |
 
-After changing `max_words` or `max_chars`, run `veecut captions --rebuild` so the pages are grouped again. `veecut captions --mode pills` changes the mode in one step. Captions and hook text are readable on any footage through their outline. Text whose `stroke` is under 0.08, or whose color is close to the dark outline, gets a dark or light box behind it only where the footage would make it hard to read. VeeCut never changes the colors the user picked.
+After changing `max_words` or `max_chars`, run `veecut captions --rebuild` so the pages are grouped again. `veecut captions --mode pills` changes the mode in one step. Captions, `hook`, `title`, `quote`, `counter` and `kinetic` text are readable on any footage through their outline. Text whose `stroke` is under 0.08, or whose color is close to the dark outline, gets a dark or light outline where the footage would make it hard to read, never a box. VeeCut never changes the colors the user picked.
 
 Look (`/look/...`): `preset` is `natural`, `warm`, `cool`, `black_white`, `teal_orange`, `vivid` or `matte`. The adjustments `brightness`, `contrast`, `saturation` and `temperature` run from -1 to 1, and `vignette` from 0 to 1. They add to what the preset does. `/look/filter` puts a [filter](#more-clip-fields) on the whole edit.
 
@@ -412,7 +412,7 @@ Look up ids with `veecut status --json` and times with `veecut transcript --json
 | "Faster", "tighter", "bilisan mo" | Cut the pauses they mean with `cut_range`. For the whole video, also save a rule and run `veecut style set pace tight` so the next edit cuts every pause. Never speed up the voice. |
 | "Cut 0:05 to 0:07", "tanggalin mo yung 0:05 hanggang 0:07" | `{"op":"cut_range","from":5,"to":7}` |
 | "Cut the part where I say 'PHRASE'" | `veecut transcript-search "PHRASE" --json`, then `veecut cut-phrase "PHRASE"`. For repeated wording, ask which match and pass `--occurrence N`. |
-| "Bigger captions", "lakihan mo yung captions" | `{"op":"set","path":"/captions/size","value":0.06}`. A page with a word too long for the size gets smaller by itself; the result says how many did |
+| "Bigger captions", "lakihan mo yung captions" | `veecut do "bigger captions"`: every page gets bigger, in one size that the longest words still fit. For a size the user names, `{"op":"set","path":"/captions/size","value":0.06}`; a page with a word too long for it gets smaller by itself, and the result says how many did |
 | "Captions higher", "itaas mo yung captions" | `{"op":"set","path":"/captions/position","value":0.25}`. A smaller number is higher. |
 | "Captions cover my face" | Check the affected time with `veecut frame --at T`, which prints where that page is drawn. A lower requested position may be clamped by the safe area. Reduce caption size or words per page if needed; use an upper slot only when clear of both the face and hook. Check again before claiming the face is clear. |
 | "Change the hook" | Find the text item with preset `hook` and `{"op":"patch","item":"text-1","patch":{"text":"New *hook* line"}}`. |

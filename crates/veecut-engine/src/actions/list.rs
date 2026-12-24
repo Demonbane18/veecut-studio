@@ -377,7 +377,7 @@ pub(super) static ACTIONS: &[Action] = &[
                 "bigger",
             ),
             // A part of the height of the picture.
-            number("height", "Exact size", 0.02, 0.12, 0.045),
+            number("height", "Exact size", 0.02, 0.2, 0.045),
             WORDS_OF,
         ],
         kinds: &[],

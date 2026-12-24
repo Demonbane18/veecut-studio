@@ -5,17 +5,54 @@ use std::collections::HashSet;
 use anyhow::Result;
 
 use crate::analyze;
+use crate::graphics::{self, FaceFit, MAX_ROWS, Piece, Room, Rows};
 use crate::ops::{self, Op};
-use crate::project::{Caption, Item, ItemBody, Project, TrackKind, Word};
+use crate::project::{Caption, CaptionMode, Item, ItemBody, Project, TrackKind, Word};
 use crate::transcript::Transcript;
 use crate::voices;
 
+/// What is left of the size of captions over a recorded screen, where small things matter.
+pub(crate) const ON_A_SCREEN: f32 = 0.85;
 /// Prefer a page break after a pause longer than this.
 const PAUSE: f64 = 0.4;
 pub(crate) const MIN_PAGE: f64 = 0.6;
+/// The lines most pages have at the most.
+pub(crate) const ROWS: usize = MAX_ROWS - 1;
 
 pub(crate) fn word_lead(fps: f64) -> f64 {
     2.0 / fps.max(1.0)
+}
+
+/// How much a word belongs to the one after it, so that a page or a line had better not end there:
+/// most of all "of the" and "sa mga", then "and" or "is". 0 when it does not.
+pub(crate) fn leans(text: &str) -> usize {
+    const STRONGLY: &[&str] = &[
+        "a", "an", "the", "of", "my", "your", "our", "their", "his", "its", "very", "every", "ang",
+        "ng", "sa", "mga", "si", "ni", "kay", "yung", "'yung", "isang", "bawat", "kada",
+    ];
+    const WORDS: &[&str] = &[
+        "to", "in", "on", "at", "by", "for", "from", "with", "into", "than", "and", "or", "but",
+        "nor", "if", "as", "that", "which", "who", "is", "are", "was", "were", "be", "been", "am",
+        "can", "could", "will", "would", "should", "must", "may", "might", "i", "we", "they", "he",
+        "she", "it", "you", "i'm", "you're", "we're", "it's", "no", "not", "don't", "ay", "o",
+        "kung", "para", "pero", "kasi", "dahil", "nang", "hindi", "huwag", "wag", "'wag", "kapag",
+        "pag",
+    ];
+    let text = text.trim_start_matches(['"', '“', '(', '¿', '¡']);
+    if text.chars().count() > 6 {
+        return 0;
+    }
+    let text = text.to_lowercase().replace('’', "'");
+    match text.as_str() {
+        text if STRONGLY.contains(&text) => 3,
+        text if WORDS.contains(&text) => 1,
+        _ => 0,
+    }
+}
+
+/// Whether a phrase ends with this word.
+pub(crate) fn stops(text: &str) -> bool {
+    breaks_after(text)
 }
 
 /// A transcript word placed on the timeline.
@@ -194,12 +231,25 @@ fn phrase_break(words: &[Placed<'_>], i: usize) -> bool {
         || number_word() && measured())
 }
 
+/// How long people like a page of captions.
+#[derive(Clone, Copy)]
+struct Taste {
+    words: usize,
+    letters: usize,
+    rows: usize,
+    /// What it costs to read on over a comma or a pause.
+    pause: usize,
+    /// What another line costs.
+    row: usize,
+}
+
 /// Pick phrase boundaries with lookahead: a greedy split strands the last word or forces
-/// a fast page off screen. Length and cut preferences give way to complete readable phrases.
+/// a fast page off screen. Length and cut preferences give way to complete readable phrases, and
+/// those to [`MAX_ROWS`] lines of `pieces`. Without a `room`, a page shows one word at a time.
 fn page_ends(
     words: &[Placed<'_>],
-    max_words: usize,
-    max_chars: usize,
+    (pieces, room): (&[Piece], Option<Room>),
+    taste: Taste,
     end: f64,
     lead: f64,
 ) -> Vec<usize> {
@@ -223,12 +273,14 @@ fn page_ends(
         })
         .chain([true])
         .collect();
-    // Lexicographic costs: short pages, orphans, missed sentence boundaries, then style.
-    let mut scores = vec![[0usize; 4]; n + 1];
+    // Lexicographic costs: too many lines, a phrase cut in two, short pages, orphans, missed
+    // sentence boundaries, then style.
+    let mut scores = vec![[0usize; 6]; n + 1];
     let mut next = vec![n; n];
-    for i in (0..n).rev().filter(|&i| i == 0 || breakable[i - 1]) {
-        let mut best = [usize::MAX; 4];
+    for i in (0..n).rev() {
+        let mut best = [usize::MAX; 6];
         let (mut chars, mut sentences, mut missed) = (0, 0, 0);
+        let mut rows = Rows::default();
         for j in i..n {
             if j > i {
                 if restart(j) {
@@ -238,28 +290,41 @@ fn page_ends(
                 missed += usize::from(preferred[j - 1]);
             }
             chars += words[j].text.chars().count() + usize::from(j > i);
-            if !breakable[j] {
-                continue;
+            if let Some(room) = &room {
+                rows.add(&pieces[j], room);
+            }
+            let over = rows.fewest.saturating_sub(MAX_ROWS);
+            if over > 0 && j > i {
+                break;
             }
             let count = j + 1 - i;
             let next_word = words.get(j + 1);
             let stored = next_word.map_or(end, |w| w.start) - words[i].start;
             let visible = next_word.map_or(end, |w| on_screen(w.start)) - on_screen(words[i].start);
+            let alone = count == 1 && !words[i].single_sentence_word;
+            // "First," may stand alone, but not the last word of a phrase.
+            let opens = i == 0 || preferred[i - 1];
+            // A long word fills a line by itself.
+            let short = (room.as_ref()).is_none_or(|room| pieces[i].width < 0.6 * room.width);
             let cost = [
+                over,
+                usize::from(!breakable[j]),
                 usize::from(stored.min(visible) + 1e-9 < MIN_PAGE),
-                usize::from(count == 1 && !words[i].single_sentence_word),
+                usize::from(alone && short && !(preferred[j] && opens)),
                 sentences,
-                1 + 4 * missed
-                    + 3 * count.saturating_sub(max_words)
-                    + chars.saturating_sub(max_chars)
-                    + usize::from(!preferred[j]) * 2,
+                1 + taste.pause * missed
+                    + 3 * usize::from(alone)
+                    + 3 * count.saturating_sub(taste.words)
+                    + chars.saturating_sub(taste.letters)
+                    + taste.row * rows.usual.saturating_sub(taste.rows)
+                    + usize::from(!preferred[j]) * (2 + 3 * leans(words[j].text)),
             ];
             let score = std::array::from_fn(|k| cost[k] + scores[j + 1][k]);
             if score <= best {
                 best = score;
                 next[i] = j + 1;
             }
-            if count >= max_words + 4 && cost[0] == 0 {
+            if count >= taste.words.saturating_add(4) && cost[1..3] == [0, 0] {
                 break;
             }
         }
@@ -273,6 +338,11 @@ fn page_ends(
 /// A word is kept when its midpoint plays on the timeline. Prefer punctuation, pauses and
 /// clip boundaries, without bisecting names or quantities or stranding words.
 pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
+    build_in(project, transcript, ROWS)
+}
+
+/// The same with pages of mostly `rows` lines.
+pub(crate) fn build_in(project: &Project, transcript: &Transcript, rows: usize) -> Vec<Item> {
     let spans = voices::of(project, &transcript.asset);
     if spans.is_empty() {
         return Vec::new();
@@ -310,7 +380,58 @@ pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
         });
     });
     placed.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let taste = Taste {
+        words: usize::from(project.captions.max_words).max(2),
+        letters: usize::from(project.captions.max_chars).max(1) * 2,
+        rows,
+        pause: 4,
+        // Fewer than usual only where there is no room for them.
+        row: if rows < ROWS { 12 } else { 4 },
+    };
+    grouped(project, &placed, taste)
+}
 
+/// Pages for the lines of a song: from, to and the words. A line stays on one page unless that
+/// would have more than [`MAX_ROWS`] lines; then the pages follow each other inside its time.
+pub(crate) fn lyrics(project: &Project, lines: &[(f64, f64, &str)], rows: usize) -> Vec<Item> {
+    let mut placed = Vec::new();
+    for (i, &(from, to, text)) in lines.iter().enumerate() {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let step = (to - from) / words.len().max(1) as f64;
+        for (k, text) in words.iter().enumerate() {
+            let start = from + k as f64 * step;
+            placed.push(Placed {
+                text,
+                start,
+                end: start + 0.9 * step,
+                // Every line is a take of its own, and no page has words of two.
+                span: i,
+                source_word: k,
+                sentence: i,
+                single_sentence_word: words.len() == 1,
+                emphasis: false,
+            });
+        }
+    }
+    let taste = Taste {
+        words: usize::MAX,
+        letters: usize::MAX,
+        rows: rows + 1,
+        pause: 0,
+        row: 12,
+    };
+    let mut pages = grouped(project, &placed, taste);
+    let starts: Vec<f64> = pages.iter().skip(1).map(|page| page.start).collect();
+    for (i, page) in pages.iter_mut().enumerate() {
+        // Each stays until the next, or until its line is over.
+        let line = lines.iter().rev().find(|line| line.0 <= page.start + 1e-9);
+        let end = line.map_or(page.end(), |line| line.1);
+        page.duration = starts.get(i).map_or(end, |next| end.min(*next)) - page.start;
+    }
+    pages
+}
+
+fn grouped(project: &Project, placed: &[Placed<'_>], taste: Taste) -> Vec<Item> {
     if placed.is_empty() {
         return Vec::new();
     }
@@ -320,14 +441,14 @@ pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
         .filter(|t| t.kind != TrackKind::Captions)
         .flat_map(|t| &t.items)
         .map(Item::end)
-        .fold(0.0, f64::max);
-    let next = page_ends(
-        &placed,
-        usize::from(project.captions.max_words).max(2),
-        usize::from(project.captions.max_chars).max(1) * 2,
-        timeline_end,
-        word_lead(project.canvas.fps),
-    );
+        .fold(placed[placed.len() - 1].end, f64::max);
+    let style = &project.captions;
+    let words = placed.iter().map(|w| (w.text, w.emphasis));
+    let (pieces, space) = graphics::pieces(words, style);
+    let room =
+        (style.mode != CaptionMode::WordPop).then(|| graphics::room(style, &project.canvas, space));
+    let lead = word_lead(project.canvas.fps);
+    let next = page_ends(placed, (&pieces, room), taste, timeline_end, lead);
     let mut id = 0;
     let mut previous_end = 0.0_f64;
     let mut from = 0;
@@ -368,12 +489,16 @@ pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
 
 /// [`build`] for every recording in `transcripts`, as one caption track in timeline order.
 pub fn build_all(project: &Project, transcripts: &[Transcript]) -> Vec<Item> {
+    build_all_in(project, transcripts, ROWS)
+}
+
+fn build_all_in(project: &Project, transcripts: &[Transcript], rows: usize) -> Vec<Item> {
     if let [transcript] = transcripts {
-        return build(project, transcript);
+        return build_in(project, transcript, rows);
     }
     let mut pages: Vec<Item> = transcripts
         .iter()
-        .flat_map(|transcript| build(project, transcript))
+        .flat_map(|transcript| build_in(project, transcript, rows))
         .collect();
     pages.sort_by(|a, b| a.start.total_cmp(&b.start));
     let starts: Vec<f64> = pages.iter().skip(1).map(|page| page.start).collect();
@@ -388,13 +513,117 @@ pub fn build_all(project: &Project, transcripts: &[Transcript]) -> Vec<Item> {
 }
 
 /// Replaces the items on the first captions track with `build_all`, adding a captions track when
-/// the project has none. Returns the number of pages.
+/// the project has none, and sets them all in one size (see [`settle`]). Returns the number of pages.
 pub fn apply(project: &mut Project, transcripts: &[Transcript]) -> Result<usize> {
-    let items = build_all(project, transcripts);
+    let (size, items) = settle(project, |p, rows| Ok(build_all_in(p, transcripts, rows)))?;
     let count = items.len();
-    let changes = replacement_ops(project, items)?;
+    let mut changes = replacement_ops(project, items)?;
+    if size != project.captions.size {
+        changes.push(Op::Set {
+            path: "/captions/size".into(),
+            value: serde_json::json!(size),
+        });
+    }
     ops::apply_all(project, &changes)?;
     Ok(count)
+}
+
+/// Nobody sees that a page is a little smaller than the one before it.
+const ALIKE: f32 = 0.92;
+
+/// How many of so many pages may be smaller than that: about one in twenty.
+fn few(pages: usize) -> usize {
+    (pages + 10) / 20
+}
+
+/// The largest size up to the one the captions ask for at which nearly every page is drawn in it,
+/// and the pages for it. A long word would else make its own page smaller, and the captions jump
+/// from size to size. So would a face that leaves little room, where pages of one line help first.
+/// `pages` groups the words for the size of the project it is given, mostly in so many lines.
+pub(crate) fn settle(
+    project: &Project,
+    pages: impl Fn(&Project, usize) -> Result<Vec<Item>>,
+) -> Result<(f32, Vec<Item>)> {
+    /// What is left at the least of the size that was asked for, for long words and beside a face.
+    const LEAST: [f32; 2] = [0.6, 0.75];
+    /// Judged by the first minutes, so that it is as quick on an hour of talk.
+    const JUDGED: usize = 160;
+    let asked = project.captions.size;
+    let mut p = project.clone();
+    let mut made = pages(&p, ROWS)?;
+    if p.captions.mode == CaptionMode::Off {
+        return Ok((asked, made));
+    }
+    loop {
+        let (size, fits) = (p.captions.size, words_fit(&p, &made));
+        if fits >= size || size <= asked * LEAST[0] {
+            break;
+        }
+        p.captions.size = fits.max(asked * LEAST[0]);
+        made = pages(&p, ROWS)?;
+    }
+    let texts = p.tracks.iter().flat_map(|track| &track.items);
+    let texts = texts.filter(|item| matches!(item.body, ItemBody::Text(_)));
+    let clear = p.captions.fixed || p.faces.is_empty() && texts.count() == 0;
+    let Some(track) = p.track_of_kind(TrackKind::Captions).filter(|_| !clear) else {
+        return Ok((p.captions.size, made));
+    };
+    // What people mind: pages in another size, small letters, and lines that come and go fast.
+    let mut best: Option<(f32, f32, Vec<Item>)> = None;
+    let least = p.captions.size.min(asked * LEAST[1]);
+    while p.captions.size >= least {
+        let size = p.captions.size;
+        for rows in [ROWS, ROWS - 1] {
+            let made = pages(&p, rows)?;
+            let judged = made.len().clamp(1, JUDGED);
+            p.tracks[track].items = made[..made.len().min(JUDGED)].to_vec();
+            let drawn = graphics::placed_captions(&p);
+            let small = drawn.iter().filter(|page| {
+                page.face == FaceFit::Hidden
+                    || page.size < ALIKE * graphics::asked_size(&p.captions)
+            });
+            let small = small.count();
+            let fast = if rows < ROWS { 0.08 } else { 0.0 };
+            let cost = small as f32 / judged as f32 + (1.0 - size / asked) + fast;
+            if best.as_ref().is_none_or(|best| cost < best.0) {
+                best = Some((cost, size, made));
+            }
+            if small <= few(judged) {
+                let (_, size, made) = best.expect("one was just tried");
+                return Ok((size, made));
+            }
+        }
+        p.captions.size = (size * 0.93 * 1000.0).floor() / 1000.0;
+    }
+    let (_, size, made) = best.unwrap_or((0.0, p.captions.size, made));
+    Ok((size, made))
+}
+
+/// The largest size up to the asked one at which the words of nearly every page have room.
+fn words_fit(p: &Project, pages: &[Item]) -> f32 {
+    let style = &p.captions;
+    let mut widest: Vec<f32> = pages
+        .iter()
+        .filter_map(|page| match &page.body {
+            ItemBody::Caption(caption) => Some(caption),
+            _ => None,
+        })
+        .map(|caption| {
+            let words = caption.words.iter().map(|w| (w.text.as_str(), w.emphasis));
+            let (pieces, _) = graphics::pieces(words, style);
+            pieces.iter().map(Piece::needs).fold(0.0, f32::max)
+        })
+        .collect();
+    widest.sort_by(|a, b| b.total_cmp(a));
+    let Some(&width) = widest.get(few(widest.len())) else {
+        return style.size;
+    };
+    let size = graphics::largest(style, &p.canvas, width, ALIKE);
+    if size < style.size {
+        (size * 1000.0).floor() / 1000.0
+    } else {
+        size
+    }
 }
 
 /// Install the pages returned by `build` as one batch, without touching other tracks.
@@ -917,6 +1146,99 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].end() <= pair[1].start + 1e-9)
         );
+    }
+
+    /// Words said one after the other, `each` seconds long.
+    fn said(text: &str, each: f64) -> Transcript {
+        let words: Vec<(&str, f64, f64)> = text
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, word)| (word, i as f64 * each, (i as f64 + 0.95) * each))
+            .collect();
+        transcript(&words)
+    }
+
+    fn talk(seconds: f64) -> Project {
+        let mut p = project_with("a");
+        let clip = crate::project::Clip::new("a", 0.0);
+        let item = Item::new("clip-1", 0.0, seconds, ItemBody::Clip(clip));
+        p.main_mut().items.push(item);
+        p
+    }
+
+    /// The most lines on a page, which are 1.25 of their letters high.
+    fn most_rows(p: &Project) -> f32 {
+        let pages = crate::graphics::placed_captions(p);
+        let rows = pages.iter().map(|page| {
+            let around = 2.0 * (0.38 + p.captions.stroke);
+            (page.bounds.h / page.size - around) / 1.25
+        });
+        rows.fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn captions_have_one_size_and_end_with_a_phrase() {
+        let english = "The best outcome for the mission will be a comprehensive understanding of \
+            the thermosphere and how it responds to geomagnetic storms, and this is an \
+            unprecedented opportunity to look at the composition of the atmosphere, first of all \
+            put one bowl by the door and spend two minutes putting things back.";
+        let tagalog = "Alam mo ba na mag-ipon ang kailangan para makapagsimula ka, huwag mong \
+            i-check araw-araw ang pinakamahalagang bagay sa buhay mo kasi hindi ito nakakatulong, \
+            ilagay mo sa hiwalay na bank account para hindi mo magalaw ang pera.";
+        for (text, size) in [
+            (english, 0.045),
+            (tagalog, 0.045),
+            (english, 0.08),
+            (tagalog, 0.08),
+        ] {
+            let mut p = talk(20.0);
+            p.captions.size = size;
+            apply(&mut p, &[said(text, 0.33)]).unwrap();
+            let sizes: Vec<f32> = (crate::graphics::placed_captions(&p).iter())
+                .map(|page| page.size)
+                .collect();
+            let largest = sizes.iter().copied().fold(0.0, f32::max);
+            let small = sizes.iter().filter(|&&size| size < 0.9 * largest).count();
+            assert!(
+                small <= 1,
+                "{small} of {} pages at {size}: {sizes:?}",
+                sizes.len()
+            );
+            assert!(sizes.iter().all(|&s| s > 0.6 * largest), "{sizes:?}");
+            assert!(most_rows(&p) < 3.1, "{} rows at {size}", most_rows(&p));
+            let pages = pages(current(&p));
+            let cut = |page: &&String| {
+                let last = page.rsplit(' ').next().unwrap();
+                ["of", "the", "sa", "ng", "ang", "a", "an"].contains(&last)
+            };
+            assert_eq!(pages.iter().find(cut), None, "{pages:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_line_of_a_song_goes_on_on_another_page_in_its_time() {
+        let mut p = talk(20.0);
+        p.captions.size = 0.05;
+        let long = "And if you care to hear the Swanee River played in ragtime";
+        let lines = [
+            (1.0, 3.0, "Come on along"),
+            (3.0, 8.0, long),
+            (9.0, 11.0, "Honey"),
+        ];
+        let (size, items) = settle(&p, |p, rows| Ok(lyrics(p, &lines, rows))).unwrap();
+        p.captions.size = size;
+        let shown = pages(&items);
+        assert_eq!(
+            (shown[0].as_str(), shown[items.len() - 1].as_str()),
+            ("Come on along", "Honey")
+        );
+        assert!(shown.len() > 3, "{shown:?}");
+        assert_eq!(shown[1..shown.len() - 1].join(" "), long);
+        let (first, last) = (&items[1], &items[items.len() - 2]);
+        assert!((first.start - 3.0).abs() < 1e-6 && (last.end() - 8.0).abs() < 1e-6);
+        let track = p.track_of_kind(TrackKind::Captions).unwrap();
+        p.tracks[track].items = items;
+        assert!(most_rows(&p) < 3.1);
     }
 
     #[test]

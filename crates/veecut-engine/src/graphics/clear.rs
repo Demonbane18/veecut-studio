@@ -7,11 +7,12 @@ use serde::Serialize;
 use serde_json::json;
 use tiny_skia::Pixmap;
 
-use super::placement::{FaceFit, faces_between};
-use super::{Graphics, safe_area};
+use super::placement::{CaptionPlacement, FaceFit, faces_without};
+use super::{Graphics, Piece, safe_area};
 use crate::ops::Op;
 use crate::project::{
-    Canvas, Item, ItemBody, Point, Project, Rect, Text, TextPreset, TrackKind, VideoKind,
+    Canvas, CaptionStyle, Item, ItemBody, Point, Project, Rect, Text, TextPreset, TrackKind,
+    VideoKind,
 };
 
 /// Clear space around a face, as a fraction of the canvas.
@@ -36,20 +37,9 @@ pub(crate) fn overlap(a: Rect, b: Rect) -> f32 {
     w.max(0.0) * h.max(0.0)
 }
 
-/// The faces people see between `start` and `end`. None while footage other than `item` fills
-/// the canvas.
-pub(crate) fn faces(project: &Project, item: &str, (start, end): (f64, f64)) -> Vec<Rect> {
-    let cutaway = (project.tracks.iter())
-        .filter(|track| track.kind == TrackKind::Overlay && !track.hidden)
-        .flat_map(|track| &track.items)
-        .filter(|other| other.id != item && other.start <= start && other.end() >= end)
-        .filter_map(Item::clip)
-        .any(|clip| clip.frame.is_none() && !clip.cut_out());
-    if cutaway {
-        Vec::new()
-    } else {
-        faces_between(project, start, end)
-    }
+/// The faces people see between the seconds of `span`, as if `item` were not there.
+pub(crate) fn faces(project: &Project, item: &str, span: (f64, f64)) -> Vec<Rect> {
+    faces_without(project, span, item)
 }
 
 fn lies_on(place: Rect, faces: &[Rect]) -> bool {
@@ -113,7 +103,7 @@ fn around(a: Rect, b: Rect) -> Rect {
 
 /// What something new stays clear of.
 pub(crate) struct Taken {
-    /// The face, and with it the hair and the ears, which a detected face leaves out.
+    /// The face, and with it the hair, the ears and the neck, which a detected face leaves out.
     face: Option<(Rect, Rect)>,
     captions: Vec<Rect>,
     /// What it costs to lie on the captions.
@@ -142,7 +132,7 @@ impl Taken {
                     x: face.x - 0.1 * face.w,
                     y: face.y - 0.25 * face.h,
                     w: 1.2 * face.w,
-                    h: 1.3 * face.h,
+                    h: 1.65 * face.h,
                 };
                 (face, head)
             }),
@@ -233,6 +223,19 @@ fn ruler() -> MutexGuard<'static, Graphics> {
     RULER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The words of captions as lines see them, and the width of a space, both in sizes of the letters.
+pub(crate) fn pieces<'a>(
+    words: impl Iterator<Item = (&'a str, bool)>,
+    style: &CaptionStyle,
+) -> (Vec<Piece>, f32) {
+    ruler().pieces(words, style)
+}
+
+/// Where and how large the caption pages are drawn.
+pub(crate) fn placed_captions(project: &Project) -> Vec<CaptionPlacement> {
+    ruler().caption_placements(project)
+}
+
 /// A text as people see it once it has come in.
 struct Seen {
     /// The position that leaves it there.
@@ -304,6 +307,10 @@ pub fn clear_text(project: &Project, text: &mut Text, span: (f64, f64), resize: 
     if taken.cost(seen.frame, seen.moves) == 0.0 {
         return true;
     }
+    // In the middle only because nobody said where.
+    let safe = taken.safe;
+    let middle = seen.at.y > safe.y + 0.35 * safe.h && seen.at.y < safe.y + 0.65 * safe.h;
+    let anywhere = text.position.is_none() && middle && !faces.is_empty();
     // Plain letters have the whole width once they have a place.
     text.position.get_or_insert(seen.at);
     let mut best: Option<(f32, Text, Rect)> = None;
@@ -318,7 +325,12 @@ pub fn clear_text(project: &Project, text: &mut Text, span: (f64, f64), resize: 
         let Some(seen) = measure(&trial, canvas) else {
             return true;
         };
-        let (cost, place) = taken.place(seen.frame, seen.moves, ways);
+        let mut wanted = seen.frame;
+        if anywhere {
+            // Over the head, where a title belongs, rather than under the chin.
+            wanted.y = safe.y + 0.25 * safe.h - wanted.h / 2.0;
+        }
+        let (cost, place) = taken.place(wanted, seen.moves, ways);
         // Somewhat smaller where it belongs is better than large at the other end.
         let cost = cost + 0.6 * (1.0 - part);
         if best.as_ref().is_none_or(|best| cost < best.0) {
@@ -516,6 +528,23 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_title_goes_on_the_wall_over_the_head_and_not_on_the_neck() {
+        // Somebody who stands there, as in most interviews.
+        let face = rect(0.40, 0.33, 0.22, 0.12);
+        let mut graphics = Graphics::new();
+        for preset in ["title", "keyword", "quote", "card"] {
+            let mut p = talk(Canvas::vertical(), face);
+            say(&mut p, 0.72);
+            let id = run(
+                &mut p,
+                json!({"op": "add_text", "text": "Your title", "preset": preset, "start": 3.0, "duration": 3.0}),
+            );
+            let place = painted(&mut graphics, &p, &id, 4.5);
+            assert!(place.y + place.h < face.y, "{preset}: {place:?}");
         }
     }
 

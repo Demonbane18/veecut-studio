@@ -793,16 +793,8 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
             });
         }
     }
-    // Type is a fraction of the height; keep it about as large to read in the new shape.
-    if edit.p.captions.mode != CaptionMode::Subtitle {
-        let short = |c: &Canvas| c.width.min(c.height) as f32 / c.height as f32;
-        let size = edit.p.captions.size * (short(&edit.p.canvas) / short(&old)).sqrt();
-        ops.push(Op::Set {
-            path: "/captions/size".into(),
-            value: json!((size.clamp(0.02, 0.12) * 1000.0).round() / 1000.0),
-        });
-    }
     ops::apply_all(&mut edit.p, &ops)?;
+    super::captions::in_new_shape(edit, &old)?;
     let mut aimed = edit.p.clone();
     recipes::aim_clips_at_faces(&mut aimed);
     let ops: Vec<Op> = (aimed.main().items.iter().zip(&edit.p.main().items))

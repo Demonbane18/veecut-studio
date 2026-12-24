@@ -10,12 +10,14 @@ use super::{
     hook_from, lay_main, music_bed, pcm, place_audio, place_broll, text_sfx, track_face,
 };
 use crate::analyze::{self, CutReason};
+use crate::captions;
 use crate::fix::Fix;
+use crate::graphics;
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, CaptionMode, Color, KenBurns, Point, Project, TextPreset,
-    TextStyle, VideoKind, Zoom,
+    Anim, AssetKind, AssetRole, Canvas, CaptionMode, CaptionStyle, Color, KenBurns, Point, Project,
+    TextPreset, TextStyle, VideoKind, Zoom,
 };
 use crate::transcribe;
 use crate::transcript::Transcript;
@@ -314,9 +316,11 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
         }
     }
     if kind == VideoKind::Tutorial && p.captions.mode != CaptionMode::Off {
-        // The screen is the content: small, plain captions low in the frame.
+        // The screen is the content: plain captions low in the frame, a little smaller. They lie on
+        // small dark letters on white, so their outline is wide.
         p.captions.mode = CaptionMode::Highlight;
-        p.captions.size *= 0.72;
+        p.captions.size *= captions::ON_A_SCREEN;
+        p.captions.stroke = p.captions.stroke.max(0.18);
         p.captions.position = 0.88;
         p.captions.uppercase = false;
         p.captions.max_words = 10;
@@ -403,7 +407,7 @@ fn lay_tutorial(
                 start,
                 duration,
                 preset: TextPreset::Label,
-                position: Some(Point::new(0.5, 0.92)),
+                position: Some(speed_place(&p.canvas)),
                 style: Some(speed_label()),
                 anim_in: Some(Anim::Fade),
                 anim_out: Some(Anim::Fade),
@@ -412,6 +416,12 @@ fn lay_tutorial(
         )?;
     }
     Ok(())
+}
+
+/// Where "8× SPEED" stands: at the top, since a label among the captions would send all of them
+/// there.
+pub(crate) fn speed_place(canvas: &Canvas) -> Point {
+    Point::new(0.5, graphics::safe_area(canvas).y + 0.03)
 }
 
 /// How "8× SPEED" looks over a stretch that runs fast.
@@ -943,11 +953,18 @@ fn explainer_picture_style(p: &mut Project, has_visuals: bool) {
     if !has_visuals {
         // Clear blackdetect's 10% threshold even between caption pages.
         p.canvas.background = crate::project::Color::rgb(40, 48, 64);
-        p.captions.position = 0.5;
-        p.captions.size = p.captions.size.max(0.08);
-        p.captions.max_words = 1;
-        if matches!(p.captions.mode, CaptionMode::Off | CaptionMode::Subtitle) {
-            p.captions.mode = CaptionMode::Highlight;
+        // One to three big words. Narrow letters are the largest that fit; `captions::settle` finds
+        // the size at which the longest words still do.
+        let wide = p.canvas.width > p.canvas.height;
+        let c = &mut p.captions;
+        c.position = 0.5;
+        c.size = c.size.max(if wide { 0.17 } else { 0.11 });
+        c.max_words = 3;
+        if c.font == CaptionStyle::default().font {
+            c.font = "Anton".into();
+        }
+        if matches!(c.mode, CaptionMode::Off | CaptionMode::Subtitle) {
+            c.mode = CaptionMode::Highlight;
         }
     } else if p.canvas.width > p.canvas.height && p.captions.position < 0.4 {
         p.captions.position = 0.8;
@@ -1300,7 +1317,7 @@ mod tests {
         assert_eq!(pictures.last().unwrap().end(), 10.0);
         assert!(p.main().items.is_empty());
         assert_eq!(p.captions.position, 0.5);
-        assert_eq!(p.captions.max_words, 1);
+        assert_eq!(p.captions.max_words, 3);
         assert!(p.captions.size >= 0.08);
     }
 
@@ -1579,7 +1596,7 @@ mod tests {
         );
         assert_eq!(p.captions.position, 0.5);
         assert!(p.captions.size >= 0.08);
-        assert_eq!(p.captions.max_words, 1);
+        assert_eq!(p.captions.max_words, 3);
         assert_eq!(p.captions.mode, CaptionMode::Highlight);
     }
 
@@ -1871,7 +1888,7 @@ mod tests {
                 }
             })
             .unwrap();
-        assert_eq!(label.position, Some(Point::new(0.5, 0.92)));
+        assert_eq!(label.position, Some(speed_place(&p.canvas)));
     }
 
     #[test]

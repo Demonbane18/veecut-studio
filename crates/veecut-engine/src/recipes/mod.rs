@@ -8,6 +8,7 @@ mod beat;
 mod choose;
 mod documentary;
 mod edges;
+pub(crate) mod faces;
 mod listen;
 mod named;
 mod receipt;
@@ -21,7 +22,7 @@ pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub use named::{chosen_name, video_name};
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
 pub use receipt::{open_notes, save_edit_receipt};
-pub(crate) use speech::{Camera, punch_between, speed_label};
+pub(crate) use speech::{Camera, punch_between, speed_label, speed_place};
 
 use std::path::{Path, PathBuf};
 
@@ -1540,6 +1541,16 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
             count(report.hidden, "caption")
         ));
     }
+    let over = |page: &&graphics::CaptionPlacement| page.face == FaceFit::Kept;
+    let pages = graphics.caption_placements(project);
+    if let Some(page) = pages.iter().find(over)
+        && !project.captions.fixed
+    {
+        job.report.review.push(format!(
+            "The caption at {} lies on somebody's face, since that picture leaves no room.",
+            clock(page.start)
+        ));
+    }
     if report.gaps > 0 {
         let at = first(FaceFit::Unchecked)
             .map(|t| format!(", first at {}", clock(t)))
@@ -1552,6 +1563,25 @@ fn finalize_caption_placement(job: &mut Job, dir: &Path, project: &mut Project) 
     Ok(())
 }
 
+/// Looks for people in the pictures and in the footage over the speaker, and moves the titles that
+/// are there already off them. Captions keep clear of them by themselves.
+pub(crate) fn find_picture_faces(job: &mut Job, project: &mut Project) -> Result<()> {
+    let Some(dir) = job.report.started.last().cloned() else {
+        return Ok(());
+    };
+    let clips = faces::pictures(project);
+    faces::find(project, &dir, &clips, &mut || job.gate())?;
+    let texts = project.tracks.iter().flat_map(|track| &track.items);
+    let texts = texts.filter(|item| matches!(item.body, ItemBody::Text(_)));
+    let texts: Vec<String> = texts.map(|item| item.id.clone()).collect();
+    for covered in graphics::covered_faces(project, &texts) {
+        if let Some(fix) = covered.fix {
+            ops::apply(project, &fix)?;
+        }
+    }
+    Ok(())
+}
+
 /// Captions from the transcripts, unless the style turns them off.
 pub(crate) fn add_captions(
     job: &mut Job,
@@ -1560,6 +1590,11 @@ pub(crate) fn add_captions(
 ) -> Result<()> {
     if project.captions.mode == CaptionMode::Off {
         return Ok(());
+    }
+    find_picture_faces(job, project)?;
+    if project.canvas.width > project.canvas.height && project.captions.position < 0.4 {
+        // Under people and not beside their heads.
+        project.captions.position = 0.8;
     }
     let pages = captions::apply(project, transcripts)?;
     job.report

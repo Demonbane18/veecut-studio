@@ -31,6 +31,8 @@ struct Unit {
     leads: bool,
     /// How much something new begins with it, 0 to 1. A cut before it hurts that much less.
     begins: f64,
+    /// It answers a question, so it cannot be the first thing a viewer hears.
+    answers: bool,
     /// The video is not to be understood without it.
     stays: bool,
 }
@@ -368,6 +370,7 @@ fn lines(
                 } else {
                     line.begins
                 },
+                answers: line.answers,
                 stays: opening == Some(at)
                     || title.is_some_and(|(a, b)| from < b - 0.05 && to > a + 0.05),
             });
@@ -425,6 +428,8 @@ fn lines(
 fn choose(units: &[Unit], target: f64) -> Option<Vec<bool>> {
     /// A cut in the middle of a thought costs as much as this many seconds of a middling line.
     const CUT: f64 = 2.0;
+    /// Where the video begins nothing before it helps.
+    const START: f64 = 4.0;
     if units.is_empty() {
         return None;
     }
@@ -459,7 +464,12 @@ fn choose(units: &[Unit], target: f64) -> Option<Vec<bool>> {
                 let at = bin + size;
                 let alone = unit.follows && before == 0 && i > 0;
                 if at < bins && !alone {
-                    let begins = if before == 0 { cut } else { 0.0 };
+                    let begins = match (before, bin) {
+                        (1, _) => 0.0,
+                        (_, 0) if unit.answers => CUT * START,
+                        (_, 0) => cut * START,
+                        _ => cut,
+                    };
                     let value = value + (0.3 + unit.worth) * unit.len - begins;
                     if value > next[at][1] {
                         next[at][1] = value;
@@ -525,6 +535,7 @@ fn shorter_shots(edit: &mut Edit, target: f64) -> Result<Vec<Span>> {
                 follows: false,
                 leads: false,
                 begins: 1.0,
+                answers: false,
                 stays: false,
             }
         })
@@ -860,6 +871,7 @@ mod tests {
             follows,
             leads: false,
             begins: 1.0,
+            answers: false,
             stays,
         };
         let mut units = [

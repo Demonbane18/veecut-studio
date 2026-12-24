@@ -939,7 +939,8 @@ mod tests {
             screen.draw(vec![]);
         }
         let project = &screen.studio.document.as_ref().unwrap().project;
-        assert_eq!((project.name.as_str(), project.duration()), ("trip", 4.0));
+        // The song is longer than the clip and ends with it.
+        assert_eq!((project.name.as_str(), project.duration()), ("trip", 2.0));
         assert!(
             screen.studio.start.files.list.is_empty(),
             "the box is empty again"

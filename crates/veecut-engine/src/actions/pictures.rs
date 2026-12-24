@@ -105,6 +105,10 @@ pub(super) fn find(edit: &mut Edit) -> Result<Report> {
     edit.changed.extend(made.items);
     edit.warnings
         .push("Check that each picture fits what is said.".into());
+    if !made.warnings.is_empty() {
+        let line = "Some pictures could not be reached. Ask again in a few minutes for the rest.";
+        edit.warnings.push(line.into());
+    }
     Ok((
         format!("Added {pictures}"),
         Some(finding::named(&made.found)),

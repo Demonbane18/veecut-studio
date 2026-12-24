@@ -156,6 +156,11 @@ fn gone(error: &anyhow::Error) -> bool {
     error.contains("could not reach") || error.contains("was interrupted")
 }
 
+/// Whether an error says that a site took too long.
+fn slow(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains("did not answer in time")
+}
+
 /// Whether a file may be used without asking, and is large enough.
 fn usable(c: &Candidate) -> bool {
     !c.flag && (c.width == 0 || c.width.min(c.height) >= 480)
@@ -301,7 +306,8 @@ impl<'a> Finder<'a> {
                     self.articles = found.into_iter().collect();
                     return;
                 }
-                Err(error) if gone(&error) && again < TRIES => {}
+                // Everything hangs on this one, so a slow answer gets a second chance too.
+                Err(error) if again == 0 || gone(&error) && again < TRIES => {}
                 Err(error) => return self.warnings.push(format!("Wikipedia: {error:#}")),
             }
         }
@@ -423,7 +429,11 @@ impl<'a> Finder<'a> {
         for _ in 0..3 {
             let found = self.next(subject, progress)?;
             let mut fetched = footage::fetch(ws, &found.id);
-            if fetched.as_ref().is_err_and(gone) {
+            // The next file may be of another wallet, and there is none after the picture of an article.
+            if fetched
+                .as_ref()
+                .is_err_and(|error| gone(error) || slow(error))
+            {
                 std::thread::sleep(PAUSE);
                 fetched = footage::fetch(ws, &found.id);
             }

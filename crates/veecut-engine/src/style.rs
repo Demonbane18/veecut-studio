@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::graphics::Graphics;
 use crate::project::{Canvas, CaptionMode, Color, LookPreset, Project};
 
 /// The choices from style setup, saved as `my-style.toml`. Missing keys take their defaults.
@@ -307,5 +308,47 @@ mod tests {
         assert_eq!(project.captions.color, Color::rgb(255, 0, 0));
         let round: Style = toml::from_str(&toml::to_string_pretty(&style).unwrap()).unwrap();
         assert_eq!(round, style);
+    }
+
+    #[test]
+    fn a_setting_that_does_not_fit_changes_nothing_and_says_what_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("my-style.toml");
+        for (key, value) in [
+            ("pace", "tight"),
+            ("hook", "false"),
+            ("captions.size", "0.06"),
+            ("captions.position", "lower"),
+            ("captions.color", "#FFD400"),
+            ("captions.font", "anton"),
+        ] {
+            Style::set(&path, key, value).unwrap();
+        }
+        let style = Style::load(&path).unwrap();
+        assert_eq!((style.pace, style.hook), (Pace::Tight, false));
+        assert_eq!(style.captions.size, Size::Exact(0.06));
+        assert_eq!(style.captions.font, "anton");
+
+        let saved = std::fs::read(&path).unwrap();
+        for (key, value, fits) in [
+            ("format", "sideways", "use vertical, horizontal, both"),
+            ("pace", "quick", "use tight or natural"),
+            ("captions.mode", "loud", "word_pop, highlight"),
+            ("captions.uppercase", "maybe", "use true or false"),
+            ("captions.size", "big", "small, medium, large"),
+            // Past the edge of the picture: it would have been drawn at another size.
+            ("captions.size", "9", "from 0.01 to 0.2"),
+            ("captions.position", "2", "upper, middle, lower"),
+            ("captions.color", "blurple", "#FFD400"),
+            ("captions.font", "No Such Font", "veecut fonts"),
+            ("captions.sise", "0.06", "captions.size"),
+            ("captions", "Anton", "captions.font"),
+            ("sounds", "sfx", "sound"),
+        ] {
+            let error = Style::set(&path, key, value).unwrap_err().to_string();
+            assert!(error.contains(fits), "{error}");
+            assert!(!error.contains("TOML") && !error.contains('\n'), "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), saved, "{key} {value}");
+        }
     }
 }

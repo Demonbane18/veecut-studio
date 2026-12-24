@@ -81,6 +81,11 @@ fn font_fallback_and_cached_draw_are_deterministic() {
             "missing {family}"
         );
     }
+    // The list to choose from leaves out what the system hides, and names each font once.
+    let listed = g.font_families();
+    assert!(listed.iter().all(|name| !name.starts_with('.')));
+    assert!(listed.len() <= g.fonts.db().len());
+    assert!(g.has_font("montserrat") && !g.has_font("unknown family"));
     assert_eq!(g.family("unknown family"), "Montserrat");
     let mut p = Project::new("test", VideoKind::default(), Canvas::vertical());
     p.tracks[2]

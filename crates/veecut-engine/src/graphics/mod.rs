@@ -291,9 +291,15 @@ impl Graphics {
         }
     }
 
-    /// Usable bundled and system font family names, sorted without duplicates.
+    /// Bundled and system fonts to choose from, sorted: each by one name, without the ones the
+    /// system keeps for itself.
     pub fn font_families(&self) -> Vec<String> {
-        self.families.clone()
+        let names = self.fonts.db().faces().filter_map(|face| {
+            // The English name comes first.
+            let (name, _) = face.families.first()?;
+            (!name.starts_with('.')).then(|| name.clone())
+        });
+        names.collect::<BTreeSet<_>>().into_iter().collect()
     }
 
     fn family<'a>(&'a self, requested: &'a str) -> &'a str {

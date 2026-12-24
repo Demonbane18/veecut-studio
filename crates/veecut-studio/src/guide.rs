@@ -187,7 +187,7 @@ impl Studio {
         let doc = self.document.as_ref();
         let done = |note: &notes::Note| note.state == State::Done;
         Facts {
-            has_source: self.new_source.is_some() || doc.is_some(),
+            has_source: doc.is_some(),
             has_draft: doc.is_some_and(|doc| doc.project.duration() > 0.0),
             watched: self.guide.watched,
             playing: self.playback.playing,

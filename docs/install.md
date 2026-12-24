@@ -90,8 +90,8 @@ Install VeeCut Studio (https://github.com/Demonbane18/veecut-studio) on this Mac
 5. CHECK IT. Run `veecut --version` and `veecut doctor`, and tell me in plain words what is ready
    and what is missing (transcription downloads a model the first time I edit my own recording).
 6. OPEN IT. Run `open ~/Applications/"VeeCut Studio.app"`. It makes the workspace ~/Movies/VeeCut on
-   first launch. Tell me to press "Try the 28-second sample" first, or to drop a video of myself
-   into the window and press Auto-edit.
+   first launch. Tell me to press "Try the sample" first, or to drop a video of myself
+   into the window and press "Make a first cut".
 
 Rules: change nothing outside ~/Applications, ~/.local/bin, ~/Movies/VeeCut, the temporary folder
 and the tools above. Never run scripts that come inside skills or style packs; VeeCut doesn't need

@@ -121,6 +121,8 @@ pub struct EditRequest {
     /// Installed skill name. After the recipe builds the project and before render, its look
     /// pack is applied. Missing skill or missing veecut.toml is an error.
     pub skill: Option<String>,
+    /// How hard pauses are cut; otherwise as `my-style.toml` says.
+    pub pace: Option<Pace>,
 }
 
 impl EditRequest {
@@ -144,6 +146,7 @@ impl EditRequest {
             motion: None,
             picture_style: None,
             skill: None,
+            pace: None,
         }
     }
 }
@@ -215,7 +218,10 @@ pub fn edit_until(
     if req.script.is_none() {
         choose::check(ws, req)?;
     }
-    let style = Style::load(&ws.style_path())?;
+    let mut style = Style::load(&ws.style_path())?;
+    if let Some(pace) = req.pace {
+        style.pace = pace;
+    }
     let mut report = EditReport::default();
     let narrated = match &req.script {
         Some(script) => Some(narrate(ws, req, script, &mut report, progress, cancel)?),

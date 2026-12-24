@@ -98,6 +98,8 @@ VeeCut Studio's interface is set in [Inter](https://github.com/rsms/inter) 4.1 b
 
 Its icons are [Phosphor](https://github.com/phosphor-icons/web) 2.1.2, MIT, copyright 2020-2021 Phosphor Icons: the regular and fill fonts of the npm package `@phosphor-icons/web`, cut down to the icons Studio draws by `scripts/icons.py`, with the licence in `crates/veecut-studio/assets/fonts/Phosphor/LICENSE.txt`. Package SHA-256: `40e3096099ca818c047979cece6a3764944d5200c67b64092f7bcd8bcd1d2b08`.
 
+Deleted projects go to the system's Trash through the [trash](https://github.com/Byron/trash-rs) crate, MIT, copyright 2019 Artúr Barnabás Kovács.
+
 ## Face detection model
 
 `crates/veecut-engine/assets/models/seeta_fd_frontal_v1.0.bin` is the SeetaFace frontal face detection model, the same file that ships with the rustface crate. It is under the BSD 2-Clause license, copyright the Visual Information Processing and Learning (VIPL) group, Institute of Computing Technology, Chinese Academy of Sciences. The license text is in `assets/models/LICENSE-seetaface.txt`.

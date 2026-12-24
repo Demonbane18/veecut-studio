@@ -77,6 +77,20 @@ pub struct Spoken {
     pub review: Vec<String>,
 }
 
+/// The voices that can read this text, first the one it gets when nobody chooses.
+pub fn voices_for(text: &str) -> Vec<Voice> {
+    let language = text::language(text);
+    let name = voices::language_name(language);
+    let mut able = voices();
+    able.retain(|voice| voice.languages.contains(&name));
+    let first = voices::choose(None, language).ok();
+    let first = first.and_then(|first| able.iter().position(|voice| voice.id == first.voice.id));
+    if let Some(at) = first {
+        able[..=at].rotate_right(1);
+    }
+    able
+}
+
 /// Makes the voice-over, or finds it in the cache. Every sentence is checked and said again when
 /// it came out silent, far too long or, as far as a speech model that is here already can tell,
 /// with other words.

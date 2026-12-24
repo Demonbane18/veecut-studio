@@ -1,8 +1,10 @@
 //! Opt-in walk through a first edit with the app's own code, so the whole path is checked
-//! without desktop automation: the sample clip, Auto-edit, playing the draft, Export, and the
-//! exported video found again after the dialog closed. `VEECUT_STUDIO_FLOW=<empty folder>` in a
-//! workspace without projects starts it. Each step saves a screenshot there, playback is
-//! silent, and Studio exits with an error when a step fails.
+//! without desktop automation: the start screen, the sample clip, the first cut, playing the
+//! draft, Export, and the exported video found again after the dialog closed.
+//! `VEECUT_STUDIO_FLOW=<empty folder>` in a workspace without projects starts it. Each step saves
+//! a screenshot there, playback is silent, and Studio exits with an error when a step fails.
+//! `VEECUT_STUDIO_GIVE=<paths>` (separated like `PATH`) and `VEECUT_STUDIO_QUERY=<words>` go in
+//! the box instead of the sample; that walk ends with the draft open in the editor.
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{bail, ensure};
@@ -23,9 +25,13 @@ pub(crate) fn muted() -> bool {
 
 #[derive(Clone, Copy)]
 enum Step {
-    /// The sample clip is being made and checked.
-    Sample,
-    AutoEdit,
+    /// The start screen with nothing in its box.
+    Start,
+    /// What was given is being looked at, until the first cut can be made.
+    Box,
+    /// The first cut is on its way.
+    Making,
+    Draft,
     Starting,
     Watching,
     PreviewPart,
@@ -41,8 +47,10 @@ impl Step {
     /// The screenshot's name and what the step waits for, with how long it may take.
     fn about(self) -> (&'static str, &'static str, u64) {
         match self {
-            Self::Sample => ("10-ready.png", "the sample clip", 120),
-            Self::AutoEdit => ("11-draft.png", "Auto-edit", 300),
+            Self::Start => ("09-start.png", "the start screen", 60),
+            Self::Box => ("10-ready.png", "the files in the box", 120),
+            Self::Making => ("10b-working.png", "the first cut to start", 30),
+            Self::Draft => ("11-draft.png", "the first cut", 900),
             Self::Starting => ("11b-started.png", "the first moment of playback", 90),
             Self::Watching => ("12-playing.png", "playback", 120),
             Self::PreviewPart => ("12b-captions.png", "the caption preview", 30),
@@ -56,6 +64,8 @@ impl Step {
 
 pub(super) struct Flow {
     dir: PathBuf,
+    /// What goes in the box: files and words. Without any, the sample.
+    give: Option<(Vec<PathBuf>, String)>,
     step: Step,
     since: Instant,
     tx: mpsc::Sender<Result<()>>,
@@ -76,10 +86,18 @@ impl Flow {
         let dir = PathBuf::from(dir);
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating screenshot directory {}", dir.display()))?;
+        let files = std::env::var_os("VEECUT_STUDIO_GIVE");
+        let words = std::env::var("VEECUT_STUDIO_QUERY").ok();
+        let give = (files.is_some() || words.is_some()).then(|| {
+            let files = files.unwrap_or_default();
+            let files = std::env::split_paths(&files).filter(|path| path.is_absolute());
+            (files.collect(), words.unwrap_or_default())
+        });
         let (tx, rx) = mpsc::channel();
         Ok(Some(Self {
             dir,
-            step: Step::Sample,
+            give,
+            step: Step::Start,
             since: Instant::now(),
             tx,
             rx,
@@ -134,13 +152,7 @@ impl Studio {
             capture::shoot(ctx, flow.dir.join(shot), self.playhead, flow.tx.clone());
             flow.shooting = true;
         } else if flow.since.elapsed() >= Duration::from_secs(limit) {
-            bail!(
-                "{waiting_for} took more than {limit} seconds{}",
-                self.blocked(true)
-                    .filter(|_| matches!(flow.step, Step::Sample))
-                    .map(|reason| format!(": {reason}"))
-                    .unwrap_or_default()
-            );
+            bail!("{waiting_for} took more than {limit} seconds");
         }
         Ok(false)
     }
@@ -150,10 +162,13 @@ impl Studio {
         // A beat for the layout to settle after the state changed.
         let settled = waited >= Duration::from_millis(400);
         Ok(match step {
-            Step::Sample => self.chose_sample() && self.blocked(true).is_none(),
-            Step::AutoEdit => {
-                if let Some(error) = &self.auto_error {
-                    bail!("{error}");
+            Step::Start => settled && self.readiness.result.is_some(),
+            Step::Box => settled && self.first_cut_ready(),
+            // A short one can be done before anybody looks.
+            Step::Making => self.document.is_some() || waited >= Duration::from_millis(1500),
+            Step::Draft => {
+                if let Some(problem) = self.start.stopped_by() {
+                    bail!("{problem}");
                 }
                 let Some(doc) = &self.document else {
                     return Ok(false);
@@ -225,11 +240,22 @@ impl Studio {
     /// What a person does after the step's screen: the same calls the buttons make.
     fn flow_next(&mut self, flow: &mut Flow, ctx: &egui::Context) -> Result<bool> {
         match flow.step {
-            Step::Sample => {
-                self.start_auto_edit();
-                flow.go(Step::AutoEdit);
+            Step::Start => {
+                if let Some((files, words)) = &flow.give {
+                    self.start.give(files.clone());
+                    self.start.say(words.clone());
+                } else {
+                    self.use_sample();
+                }
+                flow.go(Step::Box);
             }
-            Step::AutoEdit => {
+            Step::Box => {
+                self.make_first_cut(false);
+                flow.go(Step::Making);
+            }
+            Step::Making => flow.go(Step::Draft),
+            Step::Draft if flow.give.is_some() => return Ok(true),
+            Step::Draft => {
                 self.guide_act(guide::Act::Play, ctx);
                 flow.go(Step::Starting);
             }

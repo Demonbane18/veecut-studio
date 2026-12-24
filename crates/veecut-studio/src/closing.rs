@@ -100,7 +100,7 @@ impl Studio {
     fn unfinished(&self) -> Option<Work> {
         if self.export.running {
             Some(Work::Export)
-        } else if self.auto.is_some() {
+        } else if self.start.working() {
             Some(Work::AutoEdit)
         } else if self.browse.captions.listening.is_some() {
             Some(Work::Listening)

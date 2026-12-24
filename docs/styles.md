@@ -30,7 +30,7 @@ Music and effects use verified built-in kit rules, not personal files or manual 
 
 ## Share a project with an older editor
 
-Recording where each style part came from saves project format 4. For the v0.2.0 pre-release, right-click the project on the welcome screen and choose **Copy for older editors**, or run `veecut copy --for-v3 -p SLUG`. The separate copy keeps the edit, including the base look and all styled items, but omits the history of each part. The original keeps everything. Opening a project or trying a style does not upgrade it.
+Recording where each style part came from saves project format 4. For the v0.2.0 pre-release, right-click the project on the first screen and choose **Copy for older editors**, or run `veecut copy --for-v3 -p SLUG`. The separate copy keeps the edit, including the base look and all styled items, but omits the history of each part. The original keeps everything. Opening a project or trying a style does not upgrade it.
 
 **Check the copy in the receiving editor before exporting.** The v0.2.0 pre-release can show later words too early in Reveal captions on bright footage. Export from the newer build if you need its rendering fixes.
 

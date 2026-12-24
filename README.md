@@ -6,7 +6,7 @@ VeeCut removes pauses and repeated takes, adds captions and punch-ins, then open
 
 ![VeeCut Studio with a finished draft open](docs/images/studio.png)
 
-**[Download](https://github.com/Demonbane18/veecut-studio/releases)** and press **Try the 28-second sample**.
+**[Download](https://github.com/Demonbane18/veecut-studio/releases)** and press **Try the sample**.
 
 Want help with changes? Connect Claude Code, Codex, OpenCode or another agent and ask in plain words. See what changed, then keep it or undo it.
 
@@ -18,7 +18,7 @@ Free and open source under the MIT licence.
 
 1. Install FFmpeg. On a Mac: `brew install ffmpeg`. On Windows: `winget install Gyan.FFmpeg`.
 2. Download the newest [release](https://github.com/Demonbane18/veecut-studio/releases), unzip it and open the app. [How to allow it on a Mac](docs/install.md#download-for-apple-silicon), and [how to start it on Windows](docs/install.md#windows).
-3. Press **Try the 28-second sample**, then **Auto-edit**. The sample needs no speech model and no internet.
+3. Press **Try the sample**, then **Make a first cut**. The sample needs no speech model and no internet.
 4. Play the draft. Check what VeeCut was unsure about under **Needs review**, and change what you want.
 5. Press **Export**. The video goes to the `outbox` folder of your workspace, which is `~/Movies/VeeCut` on a Mac.
 

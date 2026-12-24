@@ -163,7 +163,7 @@ impl Studio {
                 self.ask = ask::Ask::default();
                 self.menus = Menus::default();
                 self.refresh_projects();
-                self.inbox = inbox_files(&self.workspace);
+                self.start.refresh(&self.workspace);
             }
             Err(error) => self.notice(format!("Could not save the project: {error:#}")),
         }

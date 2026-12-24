@@ -17,6 +17,8 @@ whisper = ["veecut-engine/whisper"]
 anyhow.workspace = true
 # Copies a finished video as a file, to paste in a chat. egui already brings it in for text.
 arboard = { version = "3.7", default-features = false }
+# The days beside projects. Already in the lock file.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # `experimental` makes egui's style providers public: `theme.rs` sets button states in one place.
 eframe = { version = "0.37", features = ["experimental"] }
 hound = "3.5"
@@ -27,6 +29,8 @@ rodio = { version = "0.23", default-features = false, features = ["playback"] }
 serde.workspace = true
 serde_json.workspace = true
 tiny-skia = "0.12"
+# A deleted project goes to the system's bin, where a person can bring it back from.
+trash = "5"
 ureq = "3"
 veecut-engine = { path = "../veecut-engine", default-features = false }
 

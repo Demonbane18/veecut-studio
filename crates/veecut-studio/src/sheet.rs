@@ -248,6 +248,14 @@ impl Sheet {
                 self.card = index;
             }
         });
+        let gap = vec2(8.0, 8.0);
+        kit::cells(ui, 2, 2, 60.0 + kit::LABELS, gap, None, |ui, index| {
+            let card = Card::new(["Space weather", "Vlog"][index]);
+            let card = card.under(["Today", "clips and a song"][index]);
+            card.note(["1:09", ""][index])
+                .without_plus()
+                .show(ui, |_, _| {});
+        });
         kit::empty(
             ui,
             Icon::STICKER,

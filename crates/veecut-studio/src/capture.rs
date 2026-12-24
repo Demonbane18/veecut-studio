@@ -458,8 +458,15 @@ impl Studio {
                 self.document.is_none(),
                 "VEECUT_STUDIO_NEW_KIND needs Studio without a project"
             );
-            self.new_kind = VideoKind::from_slug(&kind)
-                .context("VEECUT_STUDIO_NEW_KIND must be a video kind such as explainer")?;
+            if kind != "auto" {
+                let kind = VideoKind::from_slug(&kind);
+                let kind = kind.context(
+                    "VEECUT_STUDIO_NEW_KIND must be auto or a video kind such as explainer",
+                )?;
+                self.start.choose(Some(kind));
+            }
+            self.start
+                .say(switch("VEECUT_STUDIO_QUERY").unwrap_or_default());
         }
         if let Some(place) = switch("VEECUT_STUDIO_TAB") {
             self.go_to(&place)?;

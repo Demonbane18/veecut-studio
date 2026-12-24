@@ -4,17 +4,19 @@
 
 ## Start an edit
 
-The welcome screen lists your projects and the files in `inbox/`. With no projects yet, it shows only what you need for the first one.
+The first screen asks **What are you making?** Everything goes in that one box.
 
-1. Drop in a recording, choose one, or press **Try the 28-second sample**. The sample needs no speech model and no network. `veecut sample` puts the same recording in `inbox/`.
-2. Pick the [kind of video](recipes.md). **More options** has the shape, a style, the spoken language and the project name. VeeCut detects the language, Taglish included. If a draft comes back in the wrong one, choose it here; the workspace remembers it.
-3. Press **Auto-edit**. It runs the recipe and opens the draft in the editor, without rendering a video. **Edit by hand instead** opens the whole recording without automatic cuts or captions.
+1. Drop in what you have: a recording, a folder of clips with a song, pictures, or a text file. Or paste a script, or type what you want, such as "make a vlog of our trip". English, Filipino and Taglish work. No recording yet? Press **Try the sample**. It needs no speech model and no internet.
+2. VeeCut works out the [kind of video](recipes.md) and shows it beside the button. Click it to choose another, or pick a kind from the pictures below. When something is missing, the box asks for it. The sliders icon has the shape, style, pace, spoken language, voice and name.
+3. Press **Make a first cut**. The draft opens in the editor, without rendering a video. **Edit by hand** opens your files on the timeline without cuts, and **Start empty** opens an empty timeline.
 
-A file without the picture or sound that kind needs is refused before Auto-edit starts. Cancel during Auto-edit keeps the chosen file.
+A pasted script is read aloud by a voice on your computer. The first time, VeeCut says how big the download is and asks. Without pictures of your own, press **Find free ones** and VeeCut searches the [free sources](recipes.md#found-footage-and-rights) for words of your script, or leave it and the captions carry the video.
 
-**First steps**, in the help menu (?) at the top right, walks a first edit in six steps, from adding a recording to the exported file. It opens after your first Auto-edit until you press **Don't open by itself** (`[studio] guide = false` in `~/.veecut/config.toml`).
+Your files stay where they are and are never changed. **Stop** keeps everything in the box, so you can try again. Anything else you asked for in the box waits in the prompt box of the editor; it is not sent until you press Enter. If VeeCut picks the wrong language, choose it under the sliders icon; the workspace remembers it.
 
-Need a second version, say a 16:9 cut of a 9:16 edit? Right-click a project on the welcome screen and choose **Make a copy**, or run `veecut copy --name "Wide version"`. The copy has the same edit and points at the same media; the original stays as it is. The same menu renames a project.
+**First steps**, in the help menu (?) at the top right, walks a first edit in six steps, from adding a recording to the exported file. It opens after your first cut until you press **Don't open by itself** (`[studio] guide = false` in `~/.veecut/config.toml`).
+
+Need a second version, say a 16:9 cut of a 9:16 edit? Point at a project, open its menu (the dots) and choose **Duplicate**, or run `veecut copy --name "Wide version"`. The copy has the same edit and points at the same media; the original stays as it is. The menu also renames a project, opens its folder and deletes it. **Delete** asks first and moves the edit to the Trash. Your recordings and exported videos stay.
 
 ## Check the first draft
 
@@ -204,7 +206,7 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_TAB=footage\|sources\|generate` | Opens a part of Media; `sources` is Rights |
 | `VEECUT_STUDIO_TAB=sounds`, `words\|speech`, `styles\|mixes\|look` | Opens a part of Audio, Captions or Looks; `speech` is Lines |
 | `VEECUT_STUDIO_TAB=ask\|guide\|preview` | Opens the prompt box, First steps or full screen |
-| `VEECUT_STUDIO_QUERY=<words>` | Searches `media`, `speech`, `styles` or `mixes`, runs the `footage` search (default `moon`), or fills the prompt of `generate` or `ask`. Captures wait for thumbnails. |
+| `VEECUT_STUDIO_QUERY=<words>` | Searches `media`, `speech`, `styles` or `mixes`, runs the `footage` search (default `moon`), or fills the prompt of `generate` or `ask`, or the box of the first screen. Captures wait for thumbnails. |
 | `VEECUT_STUDIO_SELECT=<item id>` | Selects that item, so the right card shows it |
 | `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there. With `speech` it selects the line at that time. |
 | `VEECUT_STUDIO_CLICK=<name>\|<name>` | Presses these controls one after another, by the names a screen reader says, such as `Help\|Shortcuts` |
@@ -215,8 +217,8 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_SOURCES=1` | With `footage`, opens the Sources list instead of searching |
 | `VEECUT_STUDIO_PART=captions` | With `styles`, compares one part across installed styles. Accepts any section name and an optional query. |
 | `VEECUT_STUDIO_HIGGSFIELD=connection\|quote\|finished` | With `generate` and Higgsfield connected: its readiness, a price check, or an existing job. It never creates a job or signs in. |
-| `VEECUT_STUDIO_NEW_KIND=explainer` | Without a project, captures the welcome screen for that kind |
-| `VEECUT_STUDIO_DIALOG=connections` | Opens Connections, over a project or, with `VEECUT_STUDIO_NEW_KIND`, the welcome screen. `VEECUT_STUDIO_CONNECT=claude` (or another agent, `higgsfield`, `pexels`, `groq`) opens the terms on that card. Nothing is connected. |
+| `VEECUT_STUDIO_NEW_KIND=auto\|explainer` | Without a project, captures the first screen, with no kind chosen or with that one |
+| `VEECUT_STUDIO_DIALOG=connections` | Opens Connections, over a project or, with `VEECUT_STUDIO_NEW_KIND`, the first screen. `VEECUT_STUDIO_CONNECT=claude` (or another agent, `higgsfield`, `pexels`, `groq`) opens the terms on that card. Nothing is connected. |
 | `VEECUT_STUDIO_DIALOG=versions\|shortcuts\|quit` | Opens that window; `quit` is the question before closing on a running export |
 | `VEECUT_STUDIO_DIALOG=rebuild` | Reviews caption pages without applying them |
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest request with saved before and after edits |
@@ -234,4 +236,4 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 
 </details>
 
-To check the whole first edit in one go, run `VEECUT_STUDIO_FLOW=<empty directory> veecut studio` in a fresh workspace. The editor makes the sample clip, runs Auto-edit, plays three seconds without sound, tries and applies just the Arcade captions, exports at the default quality, checks the file, closes the dialog and finds the video again. It saves a screenshot of each step and exits with an error if a step fails. It needs no network, speech model or agent account.
+To check the whole first edit in one go, run `VEECUT_STUDIO_FLOW=<empty directory> veecut studio` in a fresh workspace. The editor makes the sample clip and its first cut, plays three seconds without sound, tries and applies just the Arcade captions, exports at the default quality, checks the file, closes the dialog and finds the video again. It saves a screenshot of each step and exits with an error if a step fails. It needs no network, speech model or agent account. Set `VEECUT_STUDIO_GIVE=<paths>` (separated like `PATH`) or `VEECUT_STUDIO_QUERY=<words>` to put your own files or words in the box instead; the walk then ends when the draft is open.

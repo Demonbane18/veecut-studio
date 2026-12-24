@@ -23,6 +23,10 @@ pub(super) enum Command {
     Delete,
     Duplicate,
     Snap,
+    NudgeLeft,
+    NudgeRight,
+    NudgeUp,
+    NudgeDown,
     Copy,
     Paste,
     SelectAll,
@@ -49,6 +53,8 @@ pub(super) enum Command {
 const PLAIN: Modifiers = Modifiers::NONE;
 const CMD: Modifiers = Modifiers::COMMAND;
 const SHIFT: Modifiers = Modifiers::SHIFT;
+const ALT: Modifiers = Modifiers::ALT;
+const SHIFT_ALT: Modifiers = Modifiers { shift: true, ..ALT };
 const SHIFT_CMD: Modifiers = Modifiers { shift: true, ..CMD };
 type Binding = (Modifiers, Key);
 
@@ -114,6 +120,26 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
     ),
     ("Duplicate selection", Command::Duplicate, &[(CMD, Key::D)]),
     ("Magnet", Command::Snap, &[(PLAIN, Key::N)]),
+    (
+        "Nudge left",
+        Command::NudgeLeft,
+        &[(ALT, Key::ArrowLeft), (SHIFT_ALT, Key::ArrowLeft)],
+    ),
+    (
+        "Nudge right",
+        Command::NudgeRight,
+        &[(ALT, Key::ArrowRight), (SHIFT_ALT, Key::ArrowRight)],
+    ),
+    (
+        "Nudge up",
+        Command::NudgeUp,
+        &[(ALT, Key::ArrowUp), (SHIFT_ALT, Key::ArrowUp)],
+    ),
+    (
+        "Nudge down",
+        Command::NudgeDown,
+        &[(ALT, Key::ArrowDown), (SHIFT_ALT, Key::ArrowDown)],
+    ),
     ("Copy selection", Command::Copy, &[(CMD, Key::C)]),
     ("Paste at the playhead", Command::Paste, &[(CMD, Key::V)]),
     ("Select all items", Command::SelectAll, &[(CMD, Key::A)]),
@@ -363,6 +389,10 @@ impl Studio {
                     | Command::Undo
                     | Command::Redo
                     | Command::Snap
+                    | Command::NudgeLeft
+                    | Command::NudgeRight
+                    | Command::NudgeUp
+                    | Command::NudgeDown
                     | Command::ZoomIn
                     | Command::ZoomOut
                     | Command::Fit
@@ -414,6 +444,19 @@ impl Studio {
                 }
             }
             Command::Snap => self.timeline.snapping = !self.timeline.snapping,
+            Command::NudgeLeft | Command::NudgeRight | Command::NudgeUp | Command::NudgeDown => {
+                let step = if ctx.input(|input| input.modifiers.shift) {
+                    10.0
+                } else {
+                    1.0
+                };
+                match command {
+                    Command::NudgeLeft => self.nudge(-step, 0.0),
+                    Command::NudgeRight => self.nudge(step, 0.0),
+                    Command::NudgeUp => self.nudge(0.0, -step),
+                    _ => self.nudge(0.0, step),
+                }
+            }
             Command::Undo | Command::Redo => {
                 self.apply(inspector::take_draft(ctx));
                 self.undo(command == Command::Redo);

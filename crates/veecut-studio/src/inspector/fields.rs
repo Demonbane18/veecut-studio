@@ -77,6 +77,13 @@ pub(crate) fn take_draft(ctx: &egui::Context) -> Vec<Op> {
     gestures(ctx, |g| g.pending.take().map_or_else(Vec::new, |p| p.ops))
 }
 
+/// What is being dragged or typed right now, for the picture to show before it is done.
+pub(crate) fn draft(ctx: &egui::Context) -> Vec<Op> {
+    gestures(ctx, |g| {
+        g.pending.as_ref().map_or_else(Vec::new, |p| p.ops.clone())
+    })
+}
+
 /// Any control whose value is a draft for as long as it is held or typed in.
 pub(super) fn draft_widget<T: Clone + PartialEq + Send + Sync + 'static>(
     ui: &mut Ui,
@@ -126,7 +133,7 @@ pub(super) fn set(path: &str, value: Value) -> Op {
 }
 
 /// Merge patch that turns `old` into `new`; None when they are equal.
-pub(super) fn patch_op(old: &Item, new: &Item) -> Option<Op> {
+pub(crate) fn patch_op(old: &Item, new: &Item) -> Option<Op> {
     let (o, n) = (
         serde_json::to_value(old).ok()?,
         serde_json::to_value(new).ok()?,
@@ -333,14 +340,6 @@ pub(super) fn optional_rows<T>(
 pub(super) fn point(ui: &mut Ui, point: &mut Point) -> bool {
     slider(ui, "Across", &mut point.x, 0.0..=1.0, Unit::PERCENT, 0.5)
         | slider(ui, "Down", &mut point.y, 0.0..=1.0, Unit::PERCENT, 0.5)
-}
-
-pub(super) fn rect(ui: &mut Ui, rect: &mut Rect) -> bool {
-    let unit = Unit::PERCENT;
-    slider(ui, "Left", &mut rect.x, 0.0..=1.0, unit, 0.0)
-        | slider(ui, "Top", &mut rect.y, 0.0..=1.0, unit, 0.0)
-        | slider(ui, "Width", &mut rect.w, 0.01..=1.0, unit, 1.0)
-        | slider(ui, "Height", &mut rect.h, 0.01..=1.0, unit, 1.0)
 }
 
 #[cfg(test)]

@@ -744,17 +744,35 @@ pub(crate) fn card_grid(
     count: usize,
     shape: f32,
     reveal: Option<usize>,
+    card: impl FnMut(&mut Ui, usize),
+) {
+    grid(ui, count, shape, (88.0, 8.0), reveal, card);
+}
+
+/// The width of a tile's picture over its height.
+pub(crate) const TILE: f32 = 1.2;
+
+/// Small cards for the few choices of one setting, about four beside each other.
+pub(crate) fn tiles(ui: &mut Ui, count: usize, card: impl FnMut(&mut Ui, usize)) {
+    grid(ui, count, TILE, (60.0, 6.0), None, card);
+}
+
+/// Cards at least `least` wide with `gap` between them, only those in sight.
+fn grid(
+    ui: &mut Ui,
+    count: usize,
+    shape: f32,
+    (least, gap): (f32, f32),
+    reveal: Option<usize>,
     mut card: impl FnMut(&mut Ui, usize),
 ) {
-    const GAP: Vec2 = vec2(8.0, 8.0);
-    const LEAST: f32 = 88.0;
     let room = ui.available_width();
-    let columns = (((room + GAP.x) / (LEAST + GAP.x)) as usize).clamp(2, 8);
-    let width = (room - GAP.x * (columns as f32 - 1.0)) / columns as f32;
+    let columns = (((room + gap) / (least + gap)) as usize).clamp(2, 8);
+    let width = (room - gap * (columns as f32 - 1.0)) / columns as f32;
     let size = vec2(width, (width / shape).round() + LABEL);
-    let step = size + GAP;
+    let step = size + Vec2::splat(gap);
     let rows = count.div_ceil(columns);
-    let height = (rows as f32 * step.y - GAP.y).max(0.0);
+    let height = (rows as f32 * step.y - gap).max(0.0);
     let (all, _) = ui.allocate_exact_size(vec2(room, height), Sense::hover());
     let cell = |index: usize| {
         let at = vec2((index % columns) as f32, (index / columns) as f32);

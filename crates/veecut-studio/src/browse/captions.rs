@@ -63,7 +63,15 @@ impl Studio {
             if part == Part::Style
                 && let Some(doc) = &self.document
             {
-                let changes = inspector::captions(ui, &doc.project, doc.dir());
+                let keyed = Default::default();
+                let scene = inspector::Scene {
+                    project: &doc.project,
+                    dir: doc.dir(),
+                    playhead: self.playhead,
+                    size: self.still_size,
+                    keyed: &keyed,
+                };
+                let changes = inspector::captions(ui, &mut self.inspector, &scene);
                 self.apply(changes);
             }
         });

@@ -178,7 +178,6 @@ pub(crate) struct Studio {
     new_skill: Option<String>,
     footage: footage_panel::FootagePanel,
     doc_work: Option<documentary::Work>,
-    cutout: documentary::Cutout,
     source_reasons: HashMap<String, String>,
     /// Why the window is still open after a close request.
     closing: Option<closing::Closing>,
@@ -209,6 +208,7 @@ pub(crate) struct Studio {
     guide: guide::Guide,
     drops: drops::Drops,
     clip_tools: clip_tools::ClipTools,
+    inspector: inspector::Inspector,
 }
 
 impl Studio {
@@ -317,7 +317,6 @@ impl Studio {
             new_skill: None,
             footage: footage_panel::FootagePanel::default(),
             doc_work: None,
-            cutout: documentary::Cutout::default(),
             source_reasons: HashMap::new(),
             closing: None,
             quit_anyway: false,
@@ -337,6 +336,7 @@ impl Studio {
             guide: guide::Guide::load(),
             drops: drops::Drops::default(),
             clip_tools: clip_tools::ClipTools::default(),
+            inspector: inspector::Inspector::default(),
         };
         if let Some(path) = opts.project {
             let path = if path.is_absolute() || path.exists() {
@@ -410,6 +410,7 @@ impl Studio {
         self.epoch += 1;
         self.texture = None;
         self.picture = picture::Picture::default();
+        self.inspector = inspector::Inspector::default();
         self.preview_size = playback::preview_size(&project.canvas, 480);
         self.still_size = self.preview_size;
         let snapping = self.timeline.snapping;
@@ -506,11 +507,14 @@ impl Studio {
         let changed = if let Some(trim) = &self.timeline.trim {
             trim_picture(project, trim)
         } else {
-            self.picture.moving().and_then(|change| {
-                let mut project = project.clone();
-                ops::apply(&mut project, &change).ok()?;
-                Some((project, self.playhead))
-            })
+            let draft = self.picture.draft(project);
+            (!draft.is_empty())
+                .then(|| {
+                    let mut project = project.clone();
+                    ops::apply_all(&mut project, &draft).ok()?;
+                    Some((project, self.playhead))
+                })
+                .flatten()
         };
         let (project, at) = changed
             .as_ref()
@@ -686,6 +690,7 @@ impl Studio {
         self.poll_inbox_copy();
         self.poll_import();
         self.poll_clip_tools(ctx);
+        self.inspector.poll(ctx);
         self.note_draft.poll();
         let reload = self.services.poll(ctx, &self.workspace);
         if self
@@ -1200,6 +1205,8 @@ impl eframe::App for Studio {
                 && self.services.styles_ready()
                 && self.services.library_previews_ready()
                 && self.services.connections_ready()
+                && self.inspector.idle()
+                && self.picture.source.as_ref().is_none_or(picture::SourceView::ready)
                 && !self
                     .projects
                     .iter()

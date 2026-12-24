@@ -248,6 +248,17 @@ impl Sheet {
                 self.card = index;
             }
         });
+        let small = [Icon::PROHIBIT, Icon::STAR, Icon::HEART, Icon::CIRCLE];
+        kit::tiles(ui, small.len(), |ui, index| {
+            let name = ["None", "Star", "Heart", "Circle"][index];
+            let card = Card::new(name).selected(index == 1).without_plus();
+            let _ = card.show(ui, |ui, rect| {
+                let ink = theme::TEXT_MUTED;
+                small[index]
+                    .size(20.0)
+                    .paint(ui.painter(), rect.center(), ink);
+            });
+        });
         kit::empty(
             ui,
             Icon::STICKER,

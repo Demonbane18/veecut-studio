@@ -1,50 +1,169 @@
 //! Captions: the look all of them share, and the words and their times of one.
 use super::*;
+use veecut_engine::actions::caption_looks;
 
-/// The look of every caption.
-pub(crate) fn captions(ui: &mut Ui, project: &Project, dir: &Path) -> Vec<Op> {
+/// The look of every caption, in the browser.
+pub(crate) fn captions(ui: &mut Ui, state: &mut Inspector, scene: &Scene) -> Vec<Op> {
     let mut ops = Vec::new();
     ui.push_id("inspector_captions", |ui| {
-        let mut s = project.captions.clone();
-        let modes = CaptionMode::ALL.iter().copied();
-        let mut ch = pick(ui, "Mode", &mut s.mode, modes, CaptionMode::label);
-        if s.mode != CaptionMode::Off {
-            ch |= look(ui, project, dir, &mut s);
-        }
-        if ch {
-            ops.push(set("/captions", json!(s)));
-        }
+        style(ui, state, scene, None, &mut ops)
     });
     finish_form(ui, ops)
 }
 
-fn look(ui: &mut Ui, project: &Project, dir: &Path, s: &mut CaptionStyle) -> bool {
-    let height = project.canvas.height as f32;
-    let mut ch = false;
-    text::with_typography(project, dir, |fonts| {
-        ch |= kit::row(ui, "Font", |ui| {
-            text::font_menu(ui, &mut s.font, &fonts.families)
+/// The look of every caption, the ready ones shown with the words of `item`.
+pub(super) fn style(
+    ui: &mut Ui,
+    state: &mut Inspector,
+    scene: &Scene,
+    item: Option<&Caption>,
+    ops: &mut Vec<Op>,
+) {
+    let mut s = scene.project.captions.clone();
+    let mut ch = section(ui, "Styles", true, |ui| {
+        cards(ui, state, scene, item, &mut s)
+    });
+    let modes = CaptionMode::ALL.iter().copied();
+    ch |= pick(ui, "Mode", &mut s.mode, modes, CaptionMode::label);
+    if s.mode != CaptionMode::Off {
+        ch |= look(ui, state, scene, &mut s);
+    }
+    if ch {
+        ops.push(set("/captions", json!(s)));
+    }
+}
+
+/// The ready looks. Choosing one keeps where the captions stand.
+fn cards(
+    ui: &mut Ui,
+    state: &mut Inspector,
+    scene: &Scene,
+    item: Option<&Caption>,
+    style: &mut CaptionStyle,
+) -> bool {
+    let said = item.map(|caption| caption.words.as_slice()).or_else(|| {
+        let tracks = scene.project.tracks.iter();
+        let mut pages = tracks.flat_map(|track| &track.items);
+        pages.find_map(|item| match &item.body {
+            ItemBody::Caption(caption) => Some(caption.words.as_slice()),
+            _ => None,
+        })
+    });
+    let said = said.unwrap_or_default().iter().take(2);
+    let mut words: Vec<String> = said.map(|word| word.text.clone()).collect();
+    if words.is_empty() {
+        words = vec!["Your".into(), "words".into()];
+    }
+    let looks = caption_looks();
+    let same = |a: &CaptionStyle, b: &CaptionStyle| {
+        a.mode == b.mode && a.font == b.font && a.size == b.size && a.color == b.color
+    };
+    let mut chosen = None;
+    kit::tiles(ui, looks.len(), |ui, index| {
+        let (name, look) = &looks[index];
+        let strip = card(state, scene, name, look, &words);
+        let card = kit::Card::new(name)
+            .selected(same(look, style))
+            .without_plus();
+        let card = card.show(ui, |ui, rect| {
+            if let Some(strip) = strip {
+                strip.paint(ui, rect, false);
+            }
         });
+        if card.card.clicked() {
+            chosen = Some(look.clone());
+        }
+    });
+    let Some(look) = chosen else { return false };
+    // Only subtitles belong at the bottom; no other look moves the captions.
+    let position = if look.mode == CaptionMode::Subtitle {
+        look.position
+    } else if style.mode == CaptionMode::Subtitle {
+        CaptionStyle::default().position
+    } else {
+        style.position
+    };
+    *style = CaptionStyle { position, ..look };
+    true
+}
+
+/// The size of a card's picture, twice what is on screen.
+const CARD: (u32, u32) = (132, 108);
+
+fn card(
+    state: &mut Inspector,
+    scene: &Scene,
+    name: &str,
+    look: &CaptionStyle,
+    words: &[String],
+) -> Option<pictures::Strip> {
+    let mut project = text::blank(CARD);
+    // As large as the card allows, but still small, middling or large beside each other.
+    project.captions = CaptionStyle {
+        size: 0.14 + look.size * 1.6,
+        position: 0.5,
+        ..look.clone()
+    };
+    let words: Vec<String> = words.to_vec();
+    let about = ("captions", name, &words);
+    let page = Caption {
+        words: words
+            .iter()
+            .enumerate()
+            .map(|(index, word)| Word {
+                text: word.clone(),
+                start: index as f64,
+                end: index as f64 + 1.0,
+                emphasis: false,
+            })
+            .collect(),
+    };
+    let track = project
+        .tracks
+        .iter_mut()
+        .find(|track| track.kind == TrackKind::Captions)?;
+    let item = Item::new("page", 0.0, words.len() as f64, ItemBody::Caption(page));
+    track.items.push(item);
+    state.pictures.letters(
+        scene.project,
+        scene.dir,
+        about,
+        CARD,
+        move |graphics, picture| {
+            let (w, h) = picture.dimensions();
+            if let Some(mut target) = tiny_skia::PixmapMut::from_bytes(picture, w, h) {
+                graphics.draw(&project, 0.5, &mut target);
+            }
+        },
+    )
+}
+
+fn look(ui: &mut Ui, state: &mut Inspector, scene: &Scene, s: &mut CaptionStyle) -> bool {
+    let project = scene.project;
+    let height = project.canvas.height as f32;
+    let mut ch = kit::row(ui, "Font", |ui| {
+        text::font_menu(ui, state, scene, &mut s.font)
+    });
+    ch |= place(ui, &mut s.position);
+    text::with_typography(project, scene.dir, |fonts| {
         let places = fonts.graphics.caption_placements_iter(project);
-        ch |= place(ui, &mut s.position);
         place_status(ui, &project.captions, places);
     });
     ch |= size_slider(ui, "Size", &mut s.size, 0.01..=0.2, height);
     ch |= color(ui, "Color", &mut s.color);
     ch |= color(ui, "Highlight", &mut s.highlight);
+    ch |= slider(ui, "Outline", &mut s.stroke, 0.0..=0.5, Unit::PERCENT, 0.12);
     ch |= toggle(ui, "Shadow", &mut s.shadow);
     ch |= toggle(ui, "Capitals", &mut s.uppercase);
-    ch |= toggle(ui, "Dark text on light pictures", &mut s.ink_on_light);
     ch |= section(ui, "More", false, |ui| {
         let percent = Unit::PERCENT;
         let mut ch = slider(ui, "Height", &mut s.position, 0.0..=1.0, percent, 0.7);
-        ch |= slider(ui, "Outline", &mut s.stroke, 0.0..=0.5, percent, 0.0);
-        ch
-    });
-    ch |= section(ui, "For the next rebuild", false, |ui| {
+        ch |= toggle(ui, "Dark box", &mut s.boxed);
+        ch |= toggle(ui, "Dark text on light pictures", &mut s.ink_on_light);
         let count = Unit::new(1.0, 0, "");
-        let mut ch = drag(ui, "Words a page", &mut s.max_words, 1..=12, 0.1, count);
+        ch |= drag(ui, "Words a page", &mut s.max_words, 1..=12, 0.1, count);
         ch |= drag(ui, "Letters a line", &mut s.max_chars, 6..=60, 0.2, count);
+        ui.weak("Pages change when captions are made again.");
         ch
     });
     ch
@@ -127,38 +246,69 @@ fn place_status<'a>(
     }
 }
 
-/// One caption: its words in a line, and the times of each.
-pub(super) fn form(ui: &mut Ui, dur: f64, c: &mut Caption) -> bool {
-    let mut line = caption_line(&c.words);
+/// One caption: its words in a line, and each of them to mark and to time.
+pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, item: &mut Item) -> bool {
+    let (start, dur) = (item.start, item.duration);
+    let id = item.id.clone();
+    let ItemBody::Caption(c) = &mut item.body else {
+        return false;
+    };
+    let mut line = line(&c.words);
     let mut ch = draft_widget(ui, &mut line, |ui, line| {
         ui.add(
-            TextEdit::singleline(line)
+            TextEdit::multiline(line)
+                .desired_rows(2)
                 .desired_width(f32::INFINITY)
                 .hint_text("The words in this caption"),
         )
+        .accessible_name("Words")
     });
     if ch {
-        apply_caption_line(&mut c.words, &line, dur);
+        apply_line(&mut c.words, &line, dur);
     }
-    ch |= section(ui, "Words", false, |ui| {
-        let mut ch = false;
-        for (i, w) in c.words.iter_mut().enumerate() {
-            ui.push_id(i, |ui| {
-                ch |= draft_widget(ui, &mut w.text, |ui, text| {
-                    ui.add(TextEdit::singleline(text).desired_width(f32::INFINITY))
-                });
-                ch |= toggle(ui, "Highlight", &mut w.emphasis);
-                ch |= drag(ui, "Starts at", &mut w.start, 0.0..=dur, 0.01, TIME);
-                ch |= drag(ui, "Ends at", &mut w.end, 0.0..=dur, 0.01, TIME);
-                ui.add_space(8.0);
-            });
+    ui.add_space(4.0);
+    let now = scene.playhead - start;
+    let mut chosen = state
+        .word
+        .as_ref()
+        .filter(|(item, index)| *item == id && *index < c.words.len())
+        .map(|(_, index)| *index);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        for (index, word) in c.words.iter().enumerate() {
+            let said = (word.start..word.end).contains(&now);
+            let mut ink = egui::RichText::new(&word.text);
+            if word.emphasis {
+                ink = ink.color(content_color(scene.project.captions.highlight));
+            } else if said {
+                ink = ink.color(theme::ACCENT);
+            }
+            let chip = ui.add(kit::chip(ink).selected(chosen == Some(index)));
+            if chip.clicked() {
+                chosen = (chosen != Some(index)).then_some(index);
+                request_seek(ui.ctx(), start + word.start);
+            }
         }
-        ch
     });
+    state.word = chosen.map(|index| (id, index));
+    if let Some(word) = chosen.and_then(|index| c.words.get_mut(index)) {
+        ui.add_space(4.0);
+        ch |= toggle(ui, "Highlight", &mut word.emphasis);
+        let (from, to) = (word.start, word.end);
+        ch |= slider(
+            ui,
+            "Starts at",
+            &mut word.start,
+            0.0..=to.min(dur),
+            TIME,
+            from,
+        );
+        ch |= slider(ui, "Ends at", &mut word.end, from..=dur.max(from), TIME, to);
+    }
     ch
 }
 
-fn caption_line(words: &[Word]) -> String {
+pub(super) fn line(words: &[Word]) -> String {
     words
         .iter()
         .map(|word| word.text.as_str())
@@ -168,7 +318,7 @@ fn caption_line(words: &[Word]) -> String {
 
 /// Words typed over the old ones keep their times; another number of words shares the caption's
 /// time evenly.
-fn apply_caption_line(words: &mut Vec<Word>, line: &str, duration: f64) {
+pub(super) fn apply_line(words: &mut Vec<Word>, line: &str, duration: f64) {
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.is_empty() {
         return;
@@ -247,7 +397,7 @@ mod tests {
     #[test]
     fn caption_line_keeps_timings_when_the_word_count_stays() {
         let mut words = vec![word("Helo", 0.0, 0.4, false), word("world", 0.4, 0.9, true)];
-        apply_caption_line(&mut words, "Hello world", 0.9);
+        apply_line(&mut words, "Hello world", 0.9);
         assert_eq!(words[0].text, "Hello");
         assert_eq!(
             (words[0].start, words[0].end, words[0].emphasis),
@@ -255,14 +405,14 @@ mod tests {
         );
         assert_eq!(words[1].text, "world");
         assert!(words[1].emphasis);
-        apply_caption_line(&mut words, "   ", 0.9);
+        apply_line(&mut words, "   ", 0.9);
         assert_eq!(words.len(), 2);
     }
 
     #[test]
     fn caption_line_spreads_new_words_across_the_caption() {
         let mut words = vec![word("Hello", 0.0, 1.0, true)];
-        apply_caption_line(&mut words, "Hello there", 1.0);
+        apply_line(&mut words, "Hello there", 1.0);
         assert_eq!(words.len(), 2);
         assert_eq!(words[0].text, "Hello");
         assert!(words[0].emphasis);

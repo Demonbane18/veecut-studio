@@ -7,7 +7,7 @@
 //! field, `row.rs` says what is going on, `history.rs` has the earlier requests and `voice.rs` the
 //! microphone. `notes.rs` keeps the requests, `note_flow.rs` runs them and takes them back, and
 //! `agent_panel.rs` says which agent works and how.
-use veecut_engine::actions::Group;
+use veecut_engine::actions::{self, Group};
 
 use super::*;
 use crate::{

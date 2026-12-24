@@ -8,10 +8,10 @@ use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
-use rustface::ImageData;
+use rustface::{Detector, FaceInfo, ImageData};
 
 use crate::media;
-use crate::project::{AssetKind, FaceSample, Point};
+use crate::project::{AssetKind, FaceSample, Point, Rect};
 
 static MODEL: &[u8] = include_bytes!("../../assets/models/seeta_fd_frontal_v1.0.bin");
 
@@ -23,6 +23,40 @@ const STEP: f64 = 0.5;
 
 /// Most detection frames per recording; longer ones are sampled further apart.
 const MAX_FRAMES: f64 = 1200.0;
+
+/// The face detector, set up for pictures about [`DETECT_WIDTH`] wide.
+pub(super) fn detector() -> Result<Box<dyn Detector>> {
+    let model = rustface::read_model(MODEL)
+        .context("the bundled face model is damaged; reinstall VeeCut")?;
+    let mut detector = rustface::create_detector_with_model(model);
+    detector.set_min_face_size(24);
+    detector.set_score_thresh(2.0);
+    detector.set_pyramid_scale_factor(0.8);
+    detector.set_slide_window_step(4, 4);
+    Ok(detector)
+}
+
+/// The largest face in a gray picture, as fractions of it.
+pub(super) fn largest(
+    detector: &mut dyn Detector,
+    gray: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<Rect> {
+    let faces = detector.detect(&ImageData::new(gray, width, height));
+    let area = |face: &&FaceInfo| face.bbox().width() * face.bbox().height();
+    let b = faces.iter().max_by_key(area)?.bbox();
+    let (w, h) = (width as f32, height as f32);
+    let (x0, y0) = ((b.x() as f32).max(0.0), (b.y() as f32).max(0.0));
+    let x1 = (b.x() as f32 + b.width() as f32).min(w);
+    let y1 = (b.y() as f32 + b.height() as f32).min(h);
+    (x1 > x0 && y1 > y0).then(|| Rect {
+        x: x0 / w,
+        y: y0 / h,
+        w: (x1 - x0) / w,
+        h: (y1 - y0) / h,
+    })
+}
 
 /// The largest face about every half second of `range` (source seconds), as boxes normalized to
 /// the source picture. One ffmpeg pass decodes the range; frames with no face add nothing.
@@ -41,14 +75,7 @@ pub fn face_track(path: &Path, range: (f64, f64)) -> Result<Vec<FaceSample>> {
     let height =
         ((info.height as f64 * width as f64 / info.width as f64).round() as u32).max(2) & !1;
 
-    let model = rustface::read_model(MODEL)
-        .context("the bundled face model is damaged; reinstall VeeCut")?;
-    let mut detector = rustface::create_detector_with_model(model);
-    detector.set_min_face_size(24);
-    detector.set_score_thresh(2.0);
-    detector.set_pyramid_scale_factor(0.8);
-    detector.set_slide_window_step(4, 4);
-
+    let mut detector = detector()?;
     let mut cmd = media::ffmpeg_command()?;
     let len = end - start;
     let frames = media::Frames::From {
@@ -68,31 +95,19 @@ pub fn face_track(path: &Path, range: (f64, f64)) -> Result<Vec<FaceSample>> {
         .with_context(|| format!("starting ffmpeg to find faces in {}", path.display()))?;
     let mut frames = child.stdout.take().context("ffmpeg gave no output pipe")?;
 
-    let (w, h) = (width as f32, height as f32);
     let mut buf = vec![0u8; width as usize * height as usize];
     let mut track = Vec::new();
     let mut k = 0u32;
     while frames.read_exact(&mut buf).is_ok() {
         let t = start + f64::from(k) * step;
         k += 1;
-        let faces = detector.detect(&ImageData::new(&buf, width, height));
-        let Some(face) = faces
-            .iter()
-            .max_by_key(|f| f.bbox().width() * f.bbox().height())
-        else {
-            continue;
-        };
-        let b = face.bbox();
-        let (x0, y0) = ((b.x() as f32).max(0.0), (b.y() as f32).max(0.0));
-        let x1 = (b.x() as f32 + b.width() as f32).min(w);
-        let y1 = (b.y() as f32 + b.height() as f32).min(h);
-        if x1 > x0 && y1 > y0 {
+        if let Some(face) = largest(detector.as_mut(), &buf, width, height) {
             track.push(FaceSample {
                 t: (t * 100.0).round() / 100.0,
-                x: round3(x0 / w),
-                y: round3(y0 / h),
-                w: round3((x1 - x0) / w),
-                h: round3((y1 - y0) / h),
+                x: round3(face.x),
+                y: round3(face.y),
+                w: round3(face.w),
+                h: round3(face.h),
             });
         }
     }

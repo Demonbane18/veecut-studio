@@ -347,6 +347,23 @@ fn rate(s: Option<&str>) -> Option<f64> {
 }
 
 const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "bmp", "tiff"];
+const VIDEO_EXTENSIONS: [&str; 8] = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mpg"];
+const AUDIO_EXTENSIONS: [&str; 7] = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "aiff"];
+
+/// What a file is by its name, without opening it.
+pub fn kind_by_name(path: &Path) -> Option<AssetKind> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let is = |list: &[&str]| list.contains(&extension.as_str());
+    if is(&VIDEO_EXTENSIONS) {
+        Some(AssetKind::Video)
+    } else if is(&IMAGE_EXTENSIONS) {
+        Some(AssetKind::Image)
+    } else if is(&AUDIO_EXTENSIONS) {
+        Some(AssetKind::Audio)
+    } else {
+        None
+    }
+}
 
 pub fn probe(path: &Path) -> Result<MediaInfo> {
     probe_with(path, &[])

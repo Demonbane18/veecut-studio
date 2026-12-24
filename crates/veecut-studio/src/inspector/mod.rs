@@ -13,7 +13,7 @@ use std::{
 use eframe::egui::{self, DragValue, Id, Response, TextEdit, Ui, emath::Numeric};
 use serde_json::{Map, Value, json};
 use veecut_engine::{
-    graphics::{CaptionPlacement, FaceFit, Graphics, Slot},
+    graphics::{CaptionPlacement, FaceFit, Graphics, Slot, clear_frame},
     ops::Op,
     project::*,
     render::math::pose_at,

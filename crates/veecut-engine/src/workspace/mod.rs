@@ -1,5 +1,6 @@
 //! The user's editing folder: inbox, outbox, projects, style, rules, skills, history and undo.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -11,7 +12,9 @@ use sha2::{Digest, Sha256};
 use crate::fsutil;
 use crate::media;
 use crate::ops::{self, Op};
-use crate::project::{Access, Asset, AssetRole, Canvas, PROJECT_FILE, Project, VideoKind};
+use crate::project::{
+    Access, Asset, AssetKind, AssetRole, Canvas, PROJECT_FILE, Project, VideoKind,
+};
 use crate::style::{RULES_HEADER, Style};
 
 pub mod harness;
@@ -23,7 +26,6 @@ const MARKER: &str = ".veecut/workspace.toml";
 const HISTORY_KEEP: usize = 50;
 /// Sidecar file in each project folder whose lock lets one writer at a time touch the project.
 const PROJECT_LOCK: &str = ".project.lock";
-const VIDEO_EXTENSIONS: [&str; 8] = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mpg"];
 
 const GITIGNORE: &str = "inbox/\noutbox/\nprojects/*/.cache/\nprojects/*/.project.lock\n.env\nmy-sounds/\nfootage/\n.veecut/find/\n.veecut/skills.lock\n.veecut/agent-config/\n.veecut/higgsfield-jobs.json\n.veecut/higgsfield-jobs.lock\n.veecut/higgsfield-download.lock\n";
 
@@ -725,11 +727,7 @@ impl Workspace {
             .into_iter()
             .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .map(|e| e.path())
-            .filter(|p| {
-                p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
-            })
+            .filter(|p| media::kind_by_name(p) == Some(AssetKind::Video))
             .filter_map(|p| {
                 Some((
                     fs::metadata(&p)
@@ -742,6 +740,39 @@ impl Workspace {
             })
             .max_by(|a, b| a.0.cmp(&b.0))
             .map(|(_, p)| p)
+    }
+
+    /// Videos, pictures and sounds in `inbox/`, and in the folders right in it, that no project
+    /// uses yet, by name.
+    pub fn waiting(&self) -> Result<Vec<PathBuf>> {
+        let mut used = HashSet::new();
+        for (_, dir) in self.list_projects()? {
+            // A project that does not open uses nothing.
+            let Ok(Loaded { project, .. }) = self.load_project(&dir) else {
+                continue;
+            };
+            let files = project.assets.iter().map(|a| project.asset_path(&dir, a));
+            used.extend(files.filter_map(|file| fs::canonicalize(file).ok()));
+        }
+        let mut found = Vec::new();
+        for entry in read_dir_or_empty(&self.inbox())? {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(read_dir_or_empty(&path)?.iter().map(fs::DirEntry::path));
+            } else {
+                found.push(path);
+            }
+        }
+        found.retain(|path| {
+            let hidden = path
+                .file_name()
+                .is_none_or(|name| name.to_string_lossy().starts_with('.'));
+            !hidden
+                && media::kind_by_name(path).is_some()
+                && fs::canonicalize(path).is_ok_and(|file| !used.contains(&file))
+        });
+        found.sort();
+        Ok(found)
     }
 
     /// This project's drafts, section tests and named finals, in numeric order per group.
@@ -1156,8 +1187,6 @@ pub(crate) fn relative(from: &Path, to: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::AssetKind;
-
     #[test]
     fn project_selectors_accept_slugs_folders_and_project_files() {
         let tmp = tempfile::tempdir().unwrap();

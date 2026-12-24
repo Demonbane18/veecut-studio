@@ -68,7 +68,7 @@ impl Ctx {
             model: Some(config.transcribe.local_model).filter(|m| !m.is_empty()),
             ..Default::default()
         };
-        let r = qa::check_words(&project, &dir, &file, &opts, progress)?;
+        let r = qa::check_words(&project, &dir, &file, &opts, progress, &Default::default())?;
         let mut text = format!(
             "Words in {} ({}): {} of {} heard as written.",
             rel(&self.ws, &file),

@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use super::speech::{
     cut_summary, lay_voice, narration_cuts, note_reviews, set_focus, source_video, stem,
 };
-use super::{Job, add_captions, audio_files, track_face};
+use super::{Job, add_captions, audio_files, pcm, track_face};
 use crate::analyze;
 use crate::footage::{self, MediaKind, Provider, SearchOptions};
 use crate::generate::PictureLine;
@@ -1044,9 +1044,10 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         AssetRole::Source
     };
     let src = job.ws.add_asset(&mut p, &dir, &source, role)?;
-    let transcript = job.transcript(&dir, &p, &src, progress)?;
+    let samples = pcm(&p, &dir, &src)?;
+    let transcript = job.transcript(&dir, &p, &src, &samples, progress)?;
     progress("Planning cuts");
-    let plan = narration_cuts(job, &dir, &p, &transcript)?;
+    let plan = narration_cuts(job, &p, &transcript, &samples)?;
     if narrated {
         lay_voice(&mut p, &src, &plan.keep)?;
     } else {
@@ -1364,7 +1365,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             },
         )?;
     }
-    add_captions(job, &mut p, &transcript)?;
+    add_captions(job, &mut p, std::slice::from_ref(&transcript))?;
 
     // The bed: Editor V1 keeps it about 5.5 LU under the voice from frame 0, cuts it out under the
     // punchline and slams it back on the next line, and pulls it down under black cards.

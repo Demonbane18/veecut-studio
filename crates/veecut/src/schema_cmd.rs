@@ -14,7 +14,8 @@ use crate::commands::Out;
 
 const INTRO: &str = r#"Editor API operations. Send one, or an array applied together: [{"op":"cut_range","from":2,"to":3.5}]
 `?` marks an optional field. `=` gives its default, left out when it is null, 0 or false.
-Times are timeline seconds. Positions and sizes are fractions of the canvas.
+Times are timeline seconds; in an array, all of them mean the edit before the array.
+Positions and sizes are fractions of the canvas.
 "#;
 
 #[derive(Args, Deserialize, JsonSchema, Default)]
@@ -253,7 +254,7 @@ mod tests {
         assert!(cut.get("$defs").is_none(), "{cut}");
         let clip: Value = serde_json::from_str(&text(Some(" add_clip "))).unwrap();
         let used: Vec<_> = clip["$defs"].as_object().unwrap().keys().collect();
-        assert_eq!(used, ["Rect"]);
+        assert_eq!(used, ["Place"]);
         // Every reference resolves inside the answer, however deep.
         let item: Value = serde_json::from_str(&text(Some("add_item"))).unwrap();
         let mut names = Vec::new();

@@ -55,6 +55,57 @@ pub struct WordsReport {
     pub verdict: String,
 }
 
+impl WordsReport {
+    fn new(expected: usize, issues: Vec<WordIssue>, provider: String) -> Self {
+        let missing = issues.iter().filter(|i| i.missing).count();
+        WordsReport {
+            expected,
+            matched: expected - issues.len(),
+            missing,
+            changed: issues.len() - missing,
+            verdict: verdict(expected, &issues),
+            issues,
+            provider,
+        }
+    }
+
+    /// The missing words and where to listen for them, for the person. None when none is missing.
+    pub fn lost(&self) -> Option<String> {
+        const PLACES: usize = 5;
+        let mut places: Vec<(f64, f64, String)> = Vec::new();
+        for word in self.issues.iter().filter(|i| i.missing) {
+            match places.last_mut() {
+                // Neighbours: people look for a sentence, not for each of its words.
+                Some((_, last, said)) if word.at - *last < 1.0 => {
+                    *last = word.at;
+                    *said += &format!(" {}", word.expected);
+                }
+                _ => places.push((word.at, word.at, word.expected.clone())),
+            }
+        }
+        if places.is_empty() {
+            return None;
+        }
+        let mut text = format!(
+            "{} of {} words may be missing from the edit: ",
+            self.missing, self.expected
+        );
+        for (i, (at, _, said)) in places.iter().take(PLACES).enumerate() {
+            let and = if i == 0 { "" } else { ", " };
+            text += &format!(
+                "{and}\"{said}\" at {}:{:04.1}",
+                (at / 60.0) as u64,
+                at % 60.0
+            );
+        }
+        if places.len() > PLACES {
+            text += &format!(" and {} more places", places.len() - PLACES);
+        }
+        text += ". Listen there, and pull out the edge of the clip where a word is cut.";
+        Some(text)
+    }
+}
+
 /// A word with timeline times.
 #[derive(Clone)]
 struct Spoken {
@@ -74,13 +125,14 @@ struct Token {
 ///
 /// Expected words come from `transcript.json` and every `transcript-*.json` in `project_dir`,
 /// mapped through the cuts the way captions and phrase search map them. Without a language in
-/// `opts`, the main transcript's language is used.
+/// `opts`, the main transcript's language is used. `render` can also be just the edit's sound.
 pub fn check_words(
     project: &Project,
     project_dir: &Path,
     render: &Path,
     opts: &TranscribeOptions,
     progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
 ) -> Result<WordsReport> {
     if !render.is_file() {
         bail!(
@@ -109,7 +161,7 @@ pub fn check_words(
         opts.language = transcripts[0].language.clone();
     }
     progress("Transcribing the render to check its words");
-    let heard = transcribe::transcribe(render, "render", &opts, progress, &Stop::default())
+    let heard = transcribe::transcribe(render, "render", &opts, progress, cancel)
         .with_context(|| format!("transcribing {}", render.display()))?;
     let heard_words: Vec<Spoken> = heard
         .words
@@ -129,16 +181,7 @@ pub fn check_words(
         .map(|i| i.start)
         .collect();
     let issues = compare(&expected, &heard_words, &cuts, &sounds(project, &voices));
-    let missing = issues.iter().filter(|i| i.missing).count();
-    Ok(WordsReport {
-        expected: expected.len(),
-        matched: expected.len() - issues.len(),
-        missing,
-        changed: issues.len() - missing,
-        verdict: verdict(expected.len(), &issues),
-        issues,
-        provider: heard.provider,
-    })
+    Ok(WordsReport::new(expected.len(), issues, heard.provider))
 }
 
 /// `transcript.json` first, then every `transcript-*.json`, sorted by name.
@@ -245,8 +288,9 @@ fn tokens(words: &[Spoken]) -> Vec<Token> {
 }
 
 /// Lowercase letters and digits; numbers written in digits become spelled words, so "25",
-/// "twenty-five" and "Twenty five" all read `twenty five`. "50%" adds `percent`.
-fn norm(text: &str) -> Vec<String> {
+/// "twenty-five" and "Twenty five" all read `twenty five`. "50%" adds `percent`, and a web address
+/// reads the way it is said: "veecut.app" is `veecut dot app`.
+pub(crate) fn norm(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let dash = |c: char| matches!(c, '-' | '\u{2010}' | '\u{2011}' | '–' | '—' | '/');
     for piece in text.split(|c: char| c.is_whitespace() || dash(c)) {
@@ -271,13 +315,21 @@ fn norm(text: &str) -> Vec<String> {
                 digits(frac, &mut out);
             }
         } else {
-            let word: String = core
-                .chars()
-                .filter(|c| c.is_alphanumeric())
-                .flat_map(char::to_lowercase)
-                .collect();
-            if !word.is_empty() {
-                out.push(word);
+            // Initials such as "U.S." are one word; the parts of an address are longer.
+            let address =
+                core.contains('.') && core.split('.').all(|part| part.chars().count() > 1);
+            for (i, part) in core.split(|c| address && c == '.').enumerate() {
+                if i > 0 {
+                    out.push("dot".into());
+                }
+                let word: String = part
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect();
+                if !word.is_empty() {
+                    out.push(word);
+                }
             }
         }
         if piece.contains('%') {
@@ -547,6 +599,31 @@ mod tests {
     }
 
     #[test]
+    fn lost_words_are_named_as_phrases_with_their_times() {
+        let said = words(
+            "next you create an account on this page and then you confirm it",
+            60.0,
+        );
+        let report = |gone: &[usize]| {
+            let mut heard: Vec<Spoken> = said.clone();
+            heard[6].text = "that".into();
+            let mut i = 0;
+            heard.retain(|_| {
+                i += 1;
+                !gone.contains(&(i - 1))
+            });
+            let issues = compare(&said, &heard, &[], &[]);
+            WordsReport::new(said.len(), issues, "test".into())
+        };
+        // A word heard differently is the transcriber's guess, not a hole in the edit.
+        assert_eq!(report(&[]).lost(), None);
+        let lost = report(&[2, 3, 4, 11]).lost().unwrap();
+        assert!(lost.starts_with("4 of 13 words may be missing"), "{lost}");
+        assert!(lost.contains("\"create an account\" at 1:00.7"), "{lost}");
+        assert!(lost.contains("\"confirm\" at 1:03.7"), "{lost}");
+    }
+
+    #[test]
     fn a_substituted_word_near_a_cut_and_a_sound_is_flagged() {
         let said = words("and then Claude did.", 0.0);
         let mut heard = said.clone();
@@ -607,6 +684,14 @@ mod tests {
         let issues = compare(&words("about 25 people", 0.0), &heard, &[], &[]);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].heard.as_deref(), Some("26"));
+    }
+
+    #[test]
+    fn a_web_address_matches_how_it_is_said() {
+        let said = words("type commons dot wikimedia dot org in the U.S. now", 0.0);
+        let heard = words("type commons.wikimedia.org in the US now", 0.0);
+        assert!(compare(&said, &heard, &[], &[]).is_empty());
+        assert!(compare(&heard, &said, &[], &[]).is_empty());
     }
 
     #[test]

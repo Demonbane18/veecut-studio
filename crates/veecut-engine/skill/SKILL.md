@@ -42,7 +42,7 @@ The editor is already open and previews changes. Skip the first-time steps. Try 
 
 1. Read the rules first: `veecut rules`. They beat the style, and the style beats the recipe defaults.
 2. Pick the kind of video (table below) and open its file under the loaded skill's `workflows/` directory. Ask only the questions that file lists.
-3. Run the recipe: `veecut edit [FILE] --kind K --json`. FILE is a path or the name of a file in `inbox/`. Without FILE it edits the newest video in `inbox/`. Long recordings take minutes; wait for it.
+3. Run the recipe: `veecut edit [FILE] --kind K --json`. FILE is a path, the name of a file in `inbox/`, or a folder with recordings, music, a narration or text; several files are fine. Without FILE it edits the newest video in `inbox/`. Long recordings take minutes; wait for it.
 4. Read the result. `summary` says what the recipe did, `drafts` lists rendered files and `projects` lists project folders. Use the matching `project_slugs` entry with `-p` (MCP `project`) for follow-up edits, especially after making several clips. `review` lists decisions still needing a look. Review times say source or timeline; use `veecut transcript` to map source words to the edit. Studio keeps these items under Needs review until dismissed. Never dismiss them without checking or asking the user.
 5. If you can look at images, look before the user does: `veecut frames` saves a contact sheet, `veecut frame --at T` saves one frame. Both default to the project's `.cache/`; leave check images there, never in `inbox/` or `outbox/`. Check that captions stay off the mouth, the hook is readable and nothing is cut off at the edges.
 6. Outside Studio, open the returned draft path for the user: `open "PATH"` on macOS, `start "" "PATH"` on Windows, `xdg-open "PATH"` on Linux. Never guess a version number. With `--no-render` (MCP `no_render: true`) the timeline is saved but there is no new video to open.
@@ -68,7 +68,7 @@ The editor is already open and previews changes. Skip the first-time steps. Try 
 | A song with footage, or a lyric video | `music-video` | `workflows/music-video.md` |
 | A talk to camera to cut into a fast documentary with found footage ("documentary", "Editor V1 style", "found footage edit") | `documentary` | `workflows/documentary.md` |
 
-Without `--kind`, `veecut edit` uses `talking-head-short`, or `talking-head-long` when the style format is `horizontal`. If you cannot tell which kind fits, ask one short question with two or three of these choices.
+Without `--kind`, `veecut edit` chooses from the files (a screen recording is a tutorial, clips with a song a vlog) and says why; run it again with `--kind` when the user wants something else. When something is missing it names all of it before it starts, with a command that works. If you cannot tell which kind fits, ask one short question with two or three of these choices.
 
 For original faceless production, the explainer workflow covers factual script/beat planning,
 own narration, licensed visuals and `--motion hold|push|glide`. Read `reference/sourcing.md`

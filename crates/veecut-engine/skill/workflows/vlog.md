@@ -43,7 +43,7 @@ From the vlog recipe in [kmilo93sd/agent-video-editor](https://github.com/kmilo9
 - Under speech, music sits 18 to 25 dB under the voice and ducked. In montages without speech it can lead.
 - Cut music on its phrases and use the downbeats for the key cuts.
 - Music playing at the location (a café, a shop) can trigger copyright claims. Mute that clip or cover it.
-- People in the background did not agree to be filmed. Ask the user about identifiable bystanders, plates or personal data, since VeeCut cannot blur them; cut those shots if needed.
+- People in the background did not agree to be filmed. Ask the user about identifiable bystanders, plates or personal data. Cut those shots, or hide a still one with a blurred box: an adjustment layer with a `frame` and a `blur` effect (`add_item` in `reference/editor-api.md`). The box does not follow anyone who moves.
 
 From [znyupup/ai-video-editing-skill](https://github.com/znyupup/ai-video-editing-skill/blob/b6429ab550a64c595dc68d42c47cf2b489a50619/SKILL.md) (MIT), a travel vlog pipeline:
 

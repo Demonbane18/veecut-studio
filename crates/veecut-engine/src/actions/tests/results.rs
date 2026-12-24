@@ -157,7 +157,7 @@ fn pauses_go_after_changes_by_hand() {
         json!({ "op": "move", "item": second, "index": 0 }),
     );
     let words = desk.words();
-    crate::captions::apply(&mut desk.p, &words).unwrap();
+    crate::captions::apply(&mut desk.p, std::slice::from_ref(&words)).unwrap();
     desk.keep("add_title text=Day one at=7 seconds=3");
     let (before, order) = (length(&desk.p), spoken(&desk, &desk.p));
     let done = desk.keep("cut_pauses");
@@ -930,7 +930,7 @@ fn suggestions_are_instant_on_a_long_edit() {
             json!({ "op": "split", "at": f64::from(k) * 5.1, "track": main }),
         );
     }
-    crate::captions::apply(&mut desk.p, &words).unwrap();
+    crate::captions::apply(&mut desk.p, std::slice::from_ref(&words)).unwrap();
     let scene = desk.scene(100.0, &[]);
     measure(&scene, &Stop::default()).unwrap();
     let mut fastest = f64::MAX;

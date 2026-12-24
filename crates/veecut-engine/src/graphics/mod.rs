@@ -27,6 +27,7 @@
 //! DM Sans Bold and Light are fontTools 4.68 static instances (opsz=14, wght=700 and 300) of
 //! google/fonts/ofl/dmsans at 06bfe0d62a98375cb09c942fa18e68bd32cff057, with the upstream OFL text.
 
+mod clear;
 mod contrast;
 mod placement;
 mod raster;
@@ -54,9 +55,11 @@ use crate::project::{
 };
 use crate::render::layer::affine;
 use crate::render::math::{Pose, pose_at};
+pub use clear::{CoveredFace, clear_frame, covered_faces};
+pub(crate) use clear::{clear_text, place_picture};
 use placement::CaptionPlan;
 pub(crate) use placement::faces_between;
-pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_report};
+pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_news, caption_report};
 use raster::{ACCENT, DARK, Geometry, Layer, Span, Spec};
 use timing::{Motion, accents, active_caption, active_word, motion, repeat, spoken_word};
 pub(crate) use timing::{Motion as Animated, animation};
@@ -98,7 +101,18 @@ pub struct Graphics {
 impl Graphics {
     /// Loads bundled OFL faces and system fonts for non-Latin and emoji fallback.
     pub fn new() -> Self {
-        let mut fonts = FontSystem::new();
+        Self::with(FontSystem::new())
+    }
+
+    /// Only the bundled faces, which the presets use. Ready in a moment, to measure text with.
+    fn bundled() -> Self {
+        Self::with(FontSystem::new_with_locale_and_db(
+            "en-US".into(),
+            cosmic_text::fontdb::Database::new(),
+        ))
+    }
+
+    fn with(mut fonts: FontSystem) -> Self {
         // Prefer our exact bundled faces over different versions installed on the host.
         let bundled = [
             "Montserrat",
@@ -279,9 +293,22 @@ impl Graphics {
         }
     }
 
-    /// Usable bundled and system font family names, sorted without duplicates.
+    /// Bundled and system fonts to choose from, sorted: each by one name, without the ones the
+    /// system keeps for itself.
     pub fn font_families(&self) -> Vec<String> {
-        self.families.clone()
+        let names = self.fonts.db().faces().filter_map(|face| {
+            // The English name comes first.
+            let (name, _) = face.families.first()?;
+            (!name.starts_with('.')).then(|| name.clone())
+        });
+        names.collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// Whether text can be drawn in this font, by any of its names.
+    pub fn has_font(&self, name: &str) -> bool {
+        self.families
+            .iter()
+            .any(|own| own.eq_ignore_ascii_case(name))
     }
 
     fn family<'a>(&'a self, requested: &'a str) -> &'a str {
@@ -507,7 +534,7 @@ impl Graphics {
             width: safe.w * canvas.0 as f32 / 1.08 / pop,
             height: safe.h * canvas.1 as f32 / 1.08 / pop,
             // Only an unbreakable word or a page taller than the safe area can force a
-            // smaller size. Placement then applies that size to the entire caption track.
+            // smaller size, for the page it is on.
             max_lines: usize::MAX,
             align: Align::Center,
             stroke: if reveal { 0.0 } else { style.stroke },

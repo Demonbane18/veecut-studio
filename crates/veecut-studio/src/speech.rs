@@ -189,7 +189,7 @@ impl Speech {
         let field = ui.add(egui::TextEdit::singleline(&mut self.query)
             .id(id).desired_width(f32::INFINITY)
             .hint_text("Find spoken words"))
-            .on_hover_text("Whole words only. Enter goes to the next match, Shift+Enter to the previous one. Esc clears the search.");
+            .on_hover_text("Finds whole words, or the nearest ones. Enter goes to the next match, Shift+Enter to the previous one. Esc clears the search.");
         if field.changed() {
             self.search();
         }
@@ -275,6 +275,8 @@ impl Speech {
             });
         } else if self.query.trim().is_empty() {
             ui.weak("Pick a line to listen, ask or cut.");
+        } else if self.rows[0].near {
+            ui.label("Nobody says exactly that. These are the nearest words.");
         } else {
             ui.weak(format!(
                 "{} found · Enter steps through matches",

@@ -101,7 +101,8 @@ struct GenerateQuoteArgs {
 #[derive(Deserialize, JsonSchema)]
 struct OpsCallArgs {
     /// Operations to apply together, all or none, for example
-    /// [{"op":"cut_range","from":2.0,"to":3.5}]. Each one's fields go beside `op`.
+    /// [{"op":"cut_range","from":2.0,"to":3.5}]. Each one's fields go beside `op`. All times
+    /// mean the project before this list, so send every cut you planned together.
     #[schemars(schema_with = "ops_input")]
     ops: Value,
     #[serde(flatten)]
@@ -218,12 +219,12 @@ fn tools() -> &'static [Tool] {
         vec![
             Tool {
                 name: "status",
-                description: "What the current (or named) project holds: kind, length, tracks with item ids, assets, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. Start here.",
+                description: "What the current (or named) project holds: kind, length, tracks with item ids, times, volume and mute, assets, media waiting in inbox/ that no project uses, drafts, sections (range tests only), named finals, open notes, base_style and style_parts with source IDs, digests and installation state. Without a project it lists what waits in inbox/ and how to start. Start here.",
                 schema: input_schema::<ProjectArg>(),
             },
             Tool {
                 name: "edit",
-                description: "Edit recordings with a recipe (talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo, music-video, documentary). Renders to outbox/ unless no_render=true. Use a returned project_slugs entry as project for later calls. Without files it edits the newest video in inbox/. Explainer accepts audio or video narration, ordered B-roll, optional music and motion hold/push/glide (omit for recipe defaults). Documentary edits take B-roll files and find=true to search free, licence-tracked footage. For an explainer or documentary without a recording, pass the narration as script: VeeCut speaks it with the voice named in voice (see voices), and files and broll are its pictures. Takes minutes for long recordings.",
+                description: "Edit recordings with a recipe (talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo, music-video, documentary). Without kind it chooses from the files and says why. files can be a folder; music, narration, pictures and text in it get their part. What is missing is named at once, before any work. Renders to outbox/ unless no_render=true. Use a returned project_slugs entry as project for later calls. Without files it edits the newest video in inbox/. Explainer accepts audio or video narration, ordered B-roll, optional music and motion hold/push/glide (omit for recipe defaults). Documentary edits take B-roll files and find=true to search free, licence-tracked footage. For an explainer or documentary without a recording, pass the narration as script: VeeCut speaks it with the voice named in voice (see voices), and files and broll are its pictures. Takes minutes for long recordings.",
                 schema: input_schema::<EditArgs>(),
             },
             Tool {
@@ -238,12 +239,12 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "ops",
-                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. Times are timeline seconds. `schema` lists the operations and their fields.",
+                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. Times are timeline seconds of the project before the list, also after an earlier cut in it. `schema` lists the operations and their fields.",
                 schema: input_schema::<OpsCallArgs>(),
             },
             Tool {
                 name: "add",
-                description: "Bring files (B-roll footage, music, sound effects, images) into the project as assets; returns their ids for add_clip ops. Paths or names of files in inbox/.",
+                description: "Bring files (B-roll footage, music, sound effects, images) into the project as assets; returns their ids for add_clip ops. Music is laid at once: under the whole edit, faded, repeated to the end of the video and never past it, quieter while someone speaks, instead of the music there. Give a narration role=voice. Paths or names of files in inbox/.",
                 schema: input_schema::<AddArgs>(),
             },
             Tool {
@@ -283,12 +284,12 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "transcript_search",
-                description: "Find an exact spoken phrase on the kept timeline, ignoring case and punctuation. Returns every occurrence with word ids and source/timeline start and end times in seconds at millisecond precision. Use occurrence with cut_phrase when words repeat.",
+                description: "Find a spoken phrase on the kept timeline, ignoring case and punctuation. Returns every occurrence with word ids and source/timeline start and end times in seconds at millisecond precision. When nobody says exactly that, `near` lists the nearest spoken words (we've for we have, railcars for rail cars). Use occurrence with cut_phrase when words repeat.",
                 schema: input_schema::<TranscriptSearchArgs>(),
             },
             Tool {
                 name: "cut_phrase",
-                description: "Remove an exact spoken phrase through the Editor API and save one undo step. A repeated phrase needs occurrence (one-based, from transcript_search). Never uses fuzzy matching.",
+                description: "Remove an exact spoken phrase through the Editor API and save one undo step. A repeated phrase needs occurrence (one-based, from transcript_search). It cuts only words that are really spoken; when nobody says exactly that, the error names the nearest ones.",
                 schema: input_schema::<CutPhraseArgs>(),
             },
             Tool {
@@ -672,6 +673,13 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         }),
         "copy_project" => project_call(ws, args, Ctx::copy),
         "edit" => project_call(ws, args, |ctx, mut args: EditArgs| {
+            for file in &args.files {
+                let path = ctx.input_or_folder(file)?;
+                // A folder can hold texts, and text outside the workspace is not for agents.
+                if veecut_engine::media::kind_by_name(&path).is_none() {
+                    ctx.workspace_path(&path)?;
+                }
+            }
             args.copy = args.copy.map(|c| mcp_text(ctx, c)).transpose()?;
             args.script = args.script.map(|s| mcp_text(ctx, s)).transpose()?;
             ctx.edit(args, &mut progress)

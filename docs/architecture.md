@@ -84,7 +84,8 @@ executable, configuration home or spend ledger.
 
 - Times are seconds (f64) on the timeline; positions and sizes are fractions of the canvas.
 - `tracks[0]` is the magnetic main track: clips play back to back, `normalize()` recomputes
-  their starts, crossfades overlap the previous clip.
+  their starts, crossfades overlap the previous clip. A clip that changes places takes along what
+  most of lies on it (`ops/carry.rs`); music, and the words of a narration, stay.
 - Other tracks keep absolute starts. See [Primitives](#primitives) for visual track order.
 - Item bodies: `Clip` (an asset with its timing and treatment), `Text` (preset, style and
   position), `Caption` (words timed from item start), `Shape` and `Adjust`.
@@ -194,7 +195,10 @@ for JSON examples, parameter ranges and enum values.
 `cut_range`, `split`, `trim`, `move`, `delete`, `duplicate`, `add_clip`, `add_item`, `add_text`, `add_zoom`,
 `set_speed`, `patch` (JSON merge patch on an item), `set` (JSON pointer on the project), `add_marker`,
 `add_track`. `add_item` accepts a complete item and requires a new ID. `apply` and `apply_all`
-are atomic and validate after each op. The JSON schema comes
+are atomic and validate after each op. Every time in a batch means the project before the batch:
+`ops/clock.rs` keeps where each stretch of it plays now, by the cuts and trims so far and by the
+ids of the main clips, and moves the times of the next op along. `set`, and a `patch` of anything
+but `start`, are written as given, so looks can plan their ops one after another. The JSON schema comes
 from `schemars::schema_for!(Op)`. `crates/veecut/src/schema_cmd.rs` prints it for agents: one line
 per op (fields, types, what is required, its meaning) and one per type, under 8 KB, or the full
 JSON schema of one op with only the `$defs` it uses. Both are read from that schema. MCP returns
@@ -215,7 +219,9 @@ back to the first speed restores the edit when nothing had to be cut or split.
 Phrase edits use `Transcript::find_phrase(&Project, &str) -> Result<Vec<PhraseMatch>>` and
 `Transcript::cut_phrase(&mut Project, &str, Option<usize>) -> Result<PhraseCut>`.
 Search matches consecutive transcript words kept on the playing timeline, ignoring case
-and punctuation without substring or fuzzy matching. A removed intervening word breaks
+and punctuation without substring or fuzzy matching. `near_phrase` finds the nearest words when
+there are none: letters compared with contractions and numbers written out, one in five may differ
+(`transcript/near.rs`). Callers offer them and never cut one by themselves. A removed intervening word breaks
 the match; a cut between neighbouring words does not. Matches include 1-based occurrences,
 word IDs, sentence context and source/timeline start/end seconds rounded to milliseconds.
 `cut_phrase` requires one match or an explicit occurrence; missing and ambiguous matches
@@ -472,9 +478,16 @@ impl Graphics {
 }
 /// Area clear of platform buttons and captions for this canvas, normalized.
 pub fn safe_area(canvas: &Canvas) -> Rect;
-/// Totals and at most `limit` examples: safe-area clamps, fallback-slot pages, hidden pages,
-/// unchecked pages and detection gaps.
+/// Totals and at most `limit` examples: pages smaller than the style asks for, safe-area clamps,
+/// fallback-slot pages, hidden pages, unchecked pages and detection gaps.
 pub fn caption_report(graphics: &mut Graphics, project: &Project, limit: usize) -> CaptionReport;
+/// The same after an edit, with what it means in plain words, or `None` when the captions only
+/// went along with it.
+pub fn caption_news(graphics: &mut Graphics, before: &Project, after: &Project, limit: usize) -> Option<(CaptionReport, Vec<String>)>;
+/// Texts and pictures of `items` that lie on a detected face, each with the op that moves it off.
+pub fn covered_faces(project: &Project, items: &[String]) -> Vec<CoveredFace>;
+/// The nearest place for a picture of this size where `item` covers no face.
+pub fn clear_frame(project: &Project, item: &Item, frame: Rect) -> Rect;
 ```
 
 Captions prefer one slot across the edit, clear of detected face boxes and on-screen text.
@@ -484,8 +497,14 @@ size that fits, within one canvas pixel. Face/text fitting stops at 0.025 of the
 fits, the page stays hidden; recipe finalization then tries reframing and saves a Needs review
 note if that still fails. Missing detections are unchecked, never clear.
 
-Captions wrap at the same fitted font size across the edit unless an obstructed page needs the
-smaller fallback. Highlight mode reserves its accent color for the current spoken word. Reveal
+`add_text` without a `position`, and `add_clip` with only the size of its `frame`, choose their
+place when the op applies (`graphics/clear.rs`) and store it: the usual place, or the nearest one
+clear of the faces seen in that time. A text whose size nobody chose gets up to 40 % smaller when
+it has no room beside the face. Projects without face boxes keep the preset's place.
+
+Every caption page is set in the size the style asks for and wraps at the safe width. A page gets
+smaller by itself when one of its words is wider than that, or when a face or text leaves it less
+room. Highlight mode reserves its accent color for the current spoken word. Reveal
 mode shapes the full page once, holds its first baseline across clear pages, and shows each word
 in its final position.
 
@@ -2352,13 +2371,19 @@ veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] 
             [--clips N] [--no-render] [--find] [--motion hold|push|glide]
             [--generate-pictures [--picture-style TEXT] [--yes]]
                                       run the recipe for kind K on the files, or the newest inbox video;
-                                      defaults to talking-head-short (talking-head-long for horizontal style);
+                                      without K, recipes::choose looks at the files and says what it chose; a
+                                      folder stands for the media and text in it; what is missing is named
+                                      before any work, with a command that works;
                                       reports projects, matching project_slugs, drafts, summary and review;
                                       --no-render gives a preview command per timeline instead of a video
-veecut status                         kind, length, tracks, items, style sources, drafts, sections, finals, open notes, missing media
+veecut status                         kind, length, tracks, items with id, time, volume and mute, style sources, drafts,
+                                      sections, finals, open notes, missing media, and what waits in inbox/ unused;
+                                      without a project: what waits there and the command to start with
                                       are marked MISSING (`missing` ids in --json)
 veecut add FILE... [--role source|broll|music|sfx|voice|image|logo]
-                                      bring files into the project as assets; prints ids for add_clip
+                                      bring files into the project as assets; prints ids for add_clip.
+                                      Music is laid at once by recipes::set_music, as in Studio; add_clip
+                                      ends music where the rest of the edit ends
 veecut relink [--in DIR]... [--dry-run]
 veecut relink --asset ID --file FILE  find missing media by file name (default: under the workspace) and point
                                       the assets at it again, one undo step; a different kind of media, or one
@@ -2368,7 +2393,8 @@ veecut copy [--name NAME] [--for-v3]  copy the project to a new folder (for anot
                                       --for-v3 (MCP for_v3) omits style part history in the copy and returns
                                       a notice to check caption timing in the receiving editor
 veecut transcript [--srt|--vtt|--raw]   sentence source/timeline ranges to milliseconds; captions as SRT/VTT; raw words
-veecut transcript-search "PHRASE"     exact spoken-word matches with word timings and 1-based occurrences
+veecut transcript-search "PHRASE"     exact spoken-word matches with word timings and 1-based occurrences,
+                                      or the nearest words when nobody says exactly that
 veecut cut-phrase "PHRASE" [--occurrence N]
                                       remove one selected match; refuses ambiguous cuts
 veecut do ["REQUEST"] [--at TIME] [--item ID]... [--dry-run]

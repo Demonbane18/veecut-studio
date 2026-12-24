@@ -1,0 +1,281 @@
+//! A main clip that changes places takes along what belongs to it.
+
+use super::{EPS, slice, split_track_at};
+use crate::project::{AssetRole, Clip, Item, Project, Track, TrackKind, VideoKind};
+
+/// Whether people hear someone speak in this clip, as far as the project can tell: it is not
+/// muted, and no music, bed or effect.
+pub(crate) fn speaks(p: &Project, clip: &Clip) -> bool {
+    !clip.muted
+        && clip.volume > 0.0
+        && !clip.duck
+        && p.asset(&clip.asset).is_some_and(|asset| {
+            asset.has_audio && !matches!(asset.role, AssetRole::Music | AssetRole::Sfx)
+        })
+}
+
+/// Moves the main clip at `from` to position `to`. Every clip that changes its place takes along
+/// the captions, titles, overlays and sounds that belong to it, and the notes pinned there.
+pub(super) fn reorder(p: &mut Project, from: usize, to: usize) {
+    let clips = |p: &Project| -> Vec<(String, f64, f64)> {
+        let items = p.main().items.iter();
+        items.map(|i| (i.id.clone(), i.start, i.end())).collect()
+    };
+    let old = clips(p);
+    let clip = p.tracks[0].items.remove(from);
+    p.tracks[0].items.insert(to, clip);
+    p.normalize();
+    let new = clips(p);
+
+    // Where a voice of its own or a song tells the story, the pictures follow it: its words stay
+    // where they are heard. A montage has no such voice, but its titles are about the pictures.
+    let on_camera = (p.main().items.iter())
+        .filter_map(Item::clip)
+        .any(|clip| speaks(p, clip));
+    let told = matches!(
+        p.kind,
+        VideoKind::Explainer | VideoKind::Promo | VideoKind::MusicVideo | VideoKind::Documentary
+    );
+    let words = on_camera || !(told || p.kind == VideoKind::Vlog);
+    let titles = on_camera || !told;
+    let assets = p.assets.clone();
+    let belongs = |track: &Track, item: &Item| {
+        let role = |clip: &Clip| assets.iter().find(|a| a.id == clip.asset).map(|a| a.role);
+        match (track.kind, item.clip()) {
+            (TrackKind::Captions, _) => words,
+            (TrackKind::Text, _) => titles,
+            (TrackKind::Audio, Some(clip)) => match role(clip) {
+                Some(AssetRole::Sfx) => titles,
+                Some(AssetRole::Music) | None => false,
+                Some(_) => words && !clip.duck,
+            },
+            _ => true,
+        }
+    };
+
+    // Words that run over a cut stay with the clip they are said in.
+    let is_next = |a: &str, b: &str| new.windows(2).any(|w| w[0].0 == a && w[1].0 == b);
+    for pair in old.windows(2).filter(|w| !is_next(&w[0].0, &w[1].0)) {
+        for ti in 1..p.tracks.len() {
+            let track = &p.tracks[ti];
+            if matches!(track.kind, TrackKind::Captions | TrackKind::Audio)
+                && track.items.iter().any(|item| belongs(track, item))
+            {
+                split_track_at(p, ti, pair[1].1);
+            }
+        }
+    }
+
+    // How far the clip that most of `start..end` lies on moved. Something that runs over the
+    // whole of another clip belongs to neither.
+    let shift = |start: f64, end: f64| -> f64 {
+        let on = |clip: &(String, f64, f64)| end.min(clip.2) - start.max(clip.1);
+        let whole = |clip: &&(String, f64, f64)| on(clip) >= clip.2 - clip.1 - EPS;
+        let mut clips = old.iter().rev();
+        let owner = clips.find(|clip| on(clip) * 2.0 >= end - start - EPS);
+        match owner.and_then(|clip| Some((clip, new.iter().find(|now| now.0 == clip.0)?))) {
+            Some((clip, now)) if !old.iter().filter(whole).any(|other| other.0 != clip.0) => {
+                now.1 - clip.1
+            }
+            _ => 0.0,
+        }
+    };
+    let ends = |clips: &[(String, f64, f64)]| clips.last().map_or(0.0, |clip| clip.2);
+    let (old_end, new_end) = (ends(&old), ends(&new));
+    for track in p.tracks.iter_mut().skip(1) {
+        let goes: Vec<bool> = track
+            .items
+            .iter()
+            .map(|item| belongs(track, item))
+            .collect();
+        for (item, _) in track.items.iter_mut().zip(goes).filter(|(_, goes)| *goes) {
+            let ended_inside = item.end() <= old_end + EPS;
+            item.start += shift(item.start, item.end());
+            // What stood out over the edge of its clip has no room at the start or end of the edit.
+            let (start, mut end) = (item.start.max(0.0), item.end());
+            if ended_inside {
+                end = end.min(new_end);
+            }
+            if start > item.start || end < item.end() {
+                *item = slice(item, start, end);
+            }
+        }
+    }
+    for marker in p.markers.iter_mut().filter(|marker| marker.at >= 0.0) {
+        marker.at += shift(marker.at, marker.at);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::ops::tests::{caption_words, project};
+    use crate::ops::{Op, apply_all};
+    use crate::project::{Asset, AssetKind};
+
+    /// The usual edit: 10 s of source seconds 0 to 10 and then 20 to 30, a word each second and a
+    /// title at 15 s. On top: a picture over the second clip, a tick with the title, music.
+    fn edit() -> Project {
+        let mut p = project();
+        for (id, kind, role) in [
+            ("pic", AssetKind::Image, AssetRole::Broll),
+            ("tick", AssetKind::Audio, AssetRole::Sfx),
+            ("song", AssetKind::Audio, AssetRole::Music),
+            ("mic", AssetKind::Audio, AssetRole::Voice),
+        ] {
+            p.assets.push(Asset {
+                id: id.into(),
+                kind,
+                role,
+                ..p.assets[0].clone()
+            });
+        }
+        run(
+            &mut p,
+            json!([
+                {"op": "add_clip", "asset": "pic", "track": "broll", "start": 12.0, "duration": 3.0},
+                {"op": "add_clip", "asset": "tick", "track": "sfx", "start": 15.0, "duration": 0.5},
+                {"op": "add_clip", "asset": "song", "track": "music", "start": 0.0, "duration": 20.0},
+                {"op": "add_marker", "at": 16.0, "note": "here"},
+            ]),
+        );
+        p
+    }
+
+    fn run(p: &mut Project, ops: serde_json::Value) {
+        apply_all(p, &serde_json::from_value::<Vec<Op>>(ops).unwrap()).unwrap();
+    }
+
+    fn last_first(p: &mut Project) {
+        run(p, json!([{"op": "move", "item": "clip-2", "index": 0}]));
+    }
+
+    /// (start, duration) of the item that shows or plays `asset`.
+    fn of(p: &Project, asset: &str) -> (f64, f64) {
+        let mut items = p.tracks.iter().flat_map(|t| &t.items);
+        let item = items.find(|i| i.clip().is_some_and(|c| c.asset == asset));
+        item.map(|i| (i.start, i.duration)).unwrap()
+    }
+
+    #[test]
+    fn a_clip_takes_along_what_is_on_it() {
+        let mut p = edit();
+        last_first(&mut p);
+        // Every word is still over the second it was said in.
+        for (word, at) in caption_words(&p) {
+            let i: f64 = word[1..].parse().unwrap();
+            let said = if i < 10.0 { i + 10.0 } else { i - 10.0 };
+            assert!((at - said).abs() < EPS, "{word} is at {at}");
+        }
+        assert_eq!(caption_words(&p).len(), 20);
+        assert_eq!(p.item("text-1").unwrap().start, 5.0);
+        assert_eq!((of(&p, "pic"), of(&p, "tick")), ((2.0, 3.0), (5.0, 0.5)));
+        assert_eq!(p.markers[0].at, 6.0);
+        // The music plays on.
+        assert_eq!(of(&p, "song"), (0.0, 20.0));
+        assert_eq!(p.duration(), 20.0);
+    }
+
+    #[test]
+    fn a_recording_on_its_own_track_stays_in_step_with_the_cameras() {
+        let mut p = edit();
+        p.kind = VideoKind::Podcast;
+        run(
+            &mut p,
+            json!([
+                {"op": "patch", "item": "clip-1", "patch": {"muted": true}},
+                {"op": "patch", "item": "clip-2", "patch": {"muted": true}},
+                {"op": "add_track", "kind": "audio", "name": "Voice"},
+            ]),
+        );
+        let voice = p.tracks.last().unwrap().id.clone();
+        run(
+            &mut p,
+            json!([{"op": "add_clip", "asset": "mic", "track": voice, "start": 0.0, "duration": 20.0}]),
+        );
+        last_first(&mut p);
+        let track = p.tracks.iter().find(|t| t.id == voice).unwrap();
+        let heard: Vec<(f64, f64)> = (track.items.iter())
+            .map(|i| (i.start, i.clip().unwrap().src_in))
+            .collect();
+        assert_eq!(heard, [(0.0, 10.0), (10.0, 0.0)]);
+        assert_eq!(caption_words(&p)[0], ("w10".into(), 0.0));
+    }
+
+    #[test]
+    fn a_narration_keeps_its_words_while_the_pictures_change_places() {
+        let mut p = edit();
+        p.kind = VideoKind::Explainer;
+        run(
+            &mut p,
+            json!([
+                {"op": "patch", "item": "clip-1", "patch": {"muted": true}},
+                {"op": "patch", "item": "clip-2", "patch": {"volume": 0.0}},
+                {"op": "add_clip", "asset": "mic", "track": "music", "start": 0.0, "duration": 20.0},
+            ]),
+        );
+        let (words, title) = (caption_words(&p), p.item("text-1").unwrap().clone());
+        last_first(&mut p);
+        assert_eq!(caption_words(&p), words);
+        assert_eq!(p.item("text-1"), Some(&title));
+        assert_eq!((of(&p, "mic"), of(&p, "tick")), ((0.0, 20.0), (15.0, 0.5)));
+        assert_eq!(
+            of(&p, "pic"),
+            (2.0, 3.0),
+            "a picture on a clip is about the clip"
+        );
+    }
+
+    #[test]
+    fn what_runs_over_other_clips_stays_and_nothing_makes_the_video_longer() {
+        let mut p = edit();
+        run(
+            &mut p,
+            json!([
+                {"op": "add_clip", "asset": "a", "src_in": 40.0, "duration": 2.0},
+                {"op": "add_text", "text": "over all", "start": 0.0, "duration": 22.0},
+                {"op": "add_text", "text": "over two", "start": 14.0, "duration": 8.0},
+                {"op": "add_text", "text": "early", "start": 9.5, "duration": 2.0},
+                {"op": "add_text", "text": "late", "start": 8.0, "duration": 2.5},
+            ]),
+        );
+        last_first(&mut p);
+        let at = |id: &str| p.item(id).map(|i| (i.start, i.end())).unwrap();
+        assert_eq!(at("text-2"), (0.0, 22.0));
+        assert_eq!(at("text-3"), (14.0, 22.0));
+        assert_eq!(at("text-4"), (0.0, 1.5), "no room before the start");
+        run(
+            &mut p,
+            json!([{"op": "move", "item": "clip-1", "index": 2}]),
+        );
+        assert_eq!(
+            p.item("text-5").unwrap().end(),
+            22.0,
+            "no room after the end"
+        );
+        assert_eq!(p.duration(), 22.0);
+    }
+
+    #[test]
+    fn a_clip_that_leaves_or_joins_the_main_track_keeps_the_rest_together() {
+        let mut p = edit();
+        run(
+            &mut p,
+            json!([{"op": "move", "item": "clip-1", "track": "broll", "start": 14.0}]),
+        );
+        // Its time and its words are gone, and it lies where it was put: 4 s into the other clip.
+        assert_eq!(p.main().items.len(), 1);
+        assert_eq!(caption_words(&p)[0], ("w10".into(), 0.0));
+        assert_eq!(p.item("text-1").unwrap().start, 5.0);
+        assert_eq!(p.item("clip-1").unwrap().start, 4.0);
+        run(
+            &mut p,
+            json!([{"op": "move", "item": "clip-1", "track": "main", "index": 0}]),
+        );
+        assert_eq!(p.main().items[0].id, "clip-1");
+        assert_eq!(caption_words(&p)[0], ("w10".into(), 10.0));
+        assert_eq!(p.item("text-1").unwrap().start, 15.0);
+    }
+}

@@ -177,13 +177,14 @@ impl Rows {
         self.main = self.all.first().map_or(0.0, |main| main.top);
     }
 
-    /// Keeps the main row in `seen`, the heights that show. True when it is not where it lies.
-    pub fn hold_main(&mut self, seen: Rangef) -> bool {
+    /// Keeps the main row in `seen`, the heights that show. How far that is from where it lies:
+    /// less than nothing at the foot.
+    pub fn hold_main(&mut self, seen: Rangef) -> f32 {
         let Some(main) = self.all.first_mut() else {
-            return false;
+            return 0.0;
         };
         main.top = self.main.min(seen.max - main.height()).max(seen.min);
-        main.top != self.main
+        main.top - self.main
     }
 
     /// The heights at which a row is not behind the main one.

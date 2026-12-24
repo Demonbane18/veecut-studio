@@ -90,8 +90,8 @@ pub(crate) struct Timeline {
     scrubbing: bool,
     expanded_looks: HashSet<String>,
     rows: Rows,
-    /// The main row shows at the edge, with other rows going on behind it.
-    held: bool,
+    /// How far the main row is moved to stay in sight, with other rows going on behind it.
+    held: f32,
     clicked_note: Option<u64>,
     pub(crate) highlight_range: Option<(f64, f64)>,
     geometry: Option<Geometry>,
@@ -149,7 +149,7 @@ impl Default for Timeline {
             scrubbing: false,
             expanded_looks: HashSet::new(),
             rows: Rows::default(),
-            held: false,
+            held: 0.0,
             clicked_note: None,
             highlight_range: None,
             geometry: None,
@@ -1001,10 +1001,10 @@ impl Timeline {
                 }
             }
             if track.kind == TrackKind::Main {
-                if self.held {
+                if self.held != 0.0 {
                     // Rows go on behind it.
                     let whole = painter.with_clip_rect(g.panel);
-                    let edge = if row.top > 0.0 {
+                    let edge = if self.held < 0.0 {
                         top
                     } else {
                         top + row.height()

@@ -18,6 +18,7 @@ use crate::project::{
     LoopAnim, Point, Project, Rect, TextPreset, Track, TrackKind, Zoom,
 };
 use crate::render::canvas_rect;
+use crate::render::layer::affine;
 use crate::render::math::pose_at;
 
 /// A face detection speaks for this many source seconds on each side of it.
@@ -232,7 +233,7 @@ fn sample_clip_faces(
             return;
         };
         zone.seen = true;
-        let local = canvas_rect(
+        let mut local = canvas_rect(
             clip,
             (asset.width, asset.height),
             canvas,
@@ -245,6 +246,25 @@ fn sample_clip_faces(
                 h: s.h,
             },
         );
+        if item.motion.is_some() {
+            // Where the clip's own keys put the face.
+            let (w, h) = (canvas.0 as f32, canvas.1 as f32);
+            let at = affine(
+                (0.0, 0.0, w, h),
+                canvas,
+                item.motion.as_ref(),
+                pose_at(item, t - item.start),
+            );
+            let framed = Rect {
+                x: local.x * w,
+                y: local.y * h,
+                w: local.w * w,
+                h: local.h * h,
+            };
+            if let Some(moved) = transformed_region(framed, at) {
+                local = normalized(moved, canvas);
+            }
+        }
         zone.center_outside |= !(0.0..=1.0).contains(&(local.y + local.h / 2.0));
         let x0 = local.x.clamp(0.0, 1.0);
         let y0 = local.y.clamp(0.0, 1.0);
@@ -261,6 +281,12 @@ fn sample_clip_faces(
     };
     probe(from, nearest(faces, source(from)));
     probe(to.next_down(), nearest(faces, source(to.next_down())));
+    for key in item.motion.iter().flat_map(|m| &m.keys) {
+        let t = item.start + key.time(item.duration);
+        if t > from && t < to {
+            probe(t, nearest(faces, source(t)));
+        }
+    }
     for z in &clip.zooms {
         let ease = z.ease.clamp(0.0, z.duration * 0.5);
         for edge in [0.0, ease, z.duration - ease, z.duration] {

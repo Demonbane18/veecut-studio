@@ -344,6 +344,9 @@ fn lines(
         let asked = units.last().is_some_and(|unit: &Unit| unit.leads);
         let short = sentence.end_word - sentence.first < 5;
         let leads = line.leads || sentence.text.trim_end().ends_with(',') || (asked && short);
+        // "I am..." and then something else.
+        let broken = short && sentence.text.trim_end().ends_with(['…', ',']);
+        let broken = broken || short && sentence.text.trim_end().ends_with("...");
         let mut first = sentence.first;
         for i in sentence.first..sentence.end_word {
             let last = i + 1 == sentence.end_word;
@@ -362,7 +365,7 @@ fn lines(
                 from,
                 to,
                 len: (to - from - trimmed(trims, from, to)).max(0.1) + 0.2,
-                worth: line.score,
+                worth: if broken { -1.0 } else { line.score },
                 follows: line.follows || first > sentence.first,
                 leads: last && leads,
                 begins: if first > sentence.first {
@@ -426,7 +429,8 @@ fn lines(
 /// the middle of a thought, so whole thoughts stay together. `None` without units, or when those
 /// that stay do not fit.
 fn choose(units: &[Unit], target: f64) -> Option<Vec<bool>> {
-    /// A cut in the middle of a thought costs as much as this many seconds of a middling line.
+    /// What a cut in the middle of a thought costs, about four seconds of a middling line. Between
+    /// two thoughts it is a third of that.
     const CUT: f64 = 2.0;
     /// Where the video begins nothing before it helps.
     const START: f64 = 4.0;
@@ -444,7 +448,7 @@ fn choose(units: &[Unit], target: f64) -> Option<Vec<bool>> {
         let size = ((unit.len / step).round() as usize).max(1);
         let answers = i > 0 && units[i - 1].leads;
         let cut = if i > 0 {
-            CUT * (1.0 - unit.begins)
+            CUT * (1.3 - unit.begins)
         } else {
             0.0
         };

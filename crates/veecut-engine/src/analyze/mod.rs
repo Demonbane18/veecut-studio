@@ -13,7 +13,7 @@ pub use beats::{Beats, beats};
 pub use cuts::{CutPlan, CutReason, CutSettings, MIN_PIECE, Removal, plan_cuts};
 pub use face::{face_track, focus};
 pub use highlights::{Highlight, Strength, highlights, strengths};
-pub use lines::{stands_alone, whole_sentences};
+pub use lines::{question_in, stands_alone, whole_sentences};
 pub use looks::{Shows, shows, sounds_like_speech};
 
 use crate::transcript::TranscriptWord;

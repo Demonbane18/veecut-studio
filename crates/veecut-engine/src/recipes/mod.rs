@@ -1337,15 +1337,21 @@ pub(crate) fn can_open(text: &str) -> bool {
         && analyze::stands_alone(text) > 0.9
 }
 
-/// A complete sentence of at most ten words that can open the video, preferring the opener, then
-/// the strongest one. None when nothing qualifies: a mid-video fragment is worse than no hook.
+/// A complete sentence of at most ten words that can open the video, preferring the opener or the
+/// question in it, then the strongest one. None when nothing qualifies: a mid-video fragment is
+/// worse than no hook.
 pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
     // A pause inside a sentence would make two of it, and the second is a broken piece.
     let sentences = analyze::whole_sentences(transcript);
     let fits = |s: &&crate::transcript::Sentence| s.end_word - s.first <= 10 && can_open(&s.text);
     let first = sentences.first()?;
+    let said: Vec<&str> = (transcript.words[first.first..first.end_word].iter())
+        .map(|word| word.text.as_str())
+        .collect();
     let picked = if fits(&first) {
-        first
+        first.first..first.end_word
+    } else if let Some(asked) = analyze::question_in(&said, 10) {
+        first.first + asked.start..first.first + asked.end
     } else {
         // Further in only a strong line says more than none.
         const EARLY: usize = 3;
@@ -1359,28 +1365,40 @@ pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
                 best = Some((strength.score, line));
             }
         }
-        best?.1
+        let line = best?.1;
+        line.first..line.end_word
     };
-    let words = &transcript.words[picked.first..picked.end_word];
+    let asked = first.end_word > picked.start && first.text.trim_end().ends_with('?');
+    let words = &transcript.words[picked];
+    let last = words.len() - 1;
     let emphasis = analyze::emphasis(words);
     let mut marked = false;
-    let text: Vec<String> = words
-        .iter()
-        .zip(emphasis)
-        .map(|(w, e)| {
-            // A question without its mark is no question.
-            let clean = w.text.trim_matches(|c: char| ",.;:!".contains(c));
-            let clean = clean.to_string();
-            if e && !marked && !clean.is_empty() {
-                marked = true;
-                format!("*{clean}*")
-            } else {
-                clean
-            }
-        })
-        .filter(|w| !w.is_empty())
-        .collect();
-    (!text.is_empty()).then(|| (text.join(" "), words.last().map(|w| w.end).unwrap_or(3.0)))
+    let mut text = String::new();
+    for (at, (word, strong)) in words.iter().zip(emphasis).enumerate() {
+        let said = word.text.trim();
+        let core = said.trim_matches(|c: char| ",.;:!?".contains(c));
+        // A question without its mark is no question.
+        let mark = match said.rsplit_once(core).map_or("", |(_, mark)| mark) {
+            _ if at == last && (asked || said.ends_with('?')) => "?",
+            _ if at == last => "",
+            mark => mark,
+        };
+        if core.is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        if strong && !marked {
+            marked = true;
+            text.push_str(&format!("*{core}*{mark}"));
+        } else {
+            text.push_str(&format!("{core}{mark}"));
+        }
+    }
+    let mut letters = text.chars();
+    let start = letters.next()?.to_uppercase();
+    Some((start.chain(letters).collect(), words[last].end))
 }
 
 /// Finds the speaker's face over time in `range` of `source` and keeps the boxes in the project
@@ -1851,6 +1869,29 @@ mod tests {
         ] {
             assert!(!can_open(lost), "{lost}");
         }
+    }
+
+    #[test]
+    fn the_question_of_an_interview_is_the_title() {
+        let title = |text: &str| hook_from(&words(text)).map(|(text, _)| text.replace('*', ""));
+        let asked = "So Joanne, tell me, like, I have to think back, how did you decide to become \
+                     an engineer and your drive to be in this room? No, I was an oddity.";
+        let said = title(asked);
+        assert_eq!(
+            said.as_deref(),
+            Some("How did you decide to become an engineer?")
+        );
+        for lost in [
+            "If you had the chance to go to the moon, what would you do there first?",
+            "Okay, tell me what happened next, what did they say about it?",
+        ] {
+            assert_eq!(title(&format!("{lost} They laughed.")), None, "{lost}");
+        }
+        let whole = title("Well, yes. Stop buying gear, start making videos.");
+        assert_eq!(
+            whole.as_deref(),
+            Some("Stop buying gear, start making videos")
+        );
     }
 
     #[test]

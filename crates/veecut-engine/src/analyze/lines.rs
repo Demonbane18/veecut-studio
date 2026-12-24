@@ -12,11 +12,66 @@ const END: [char; 4] = ['.', '?', '!', '…'];
 /// A word that opens a line and leans on what was said before it: it goes on with that, or points
 /// at it.
 const LEANS: &[&str] = &[
-    "and", "but", "because", "or", "nor", "also", "then", "which", "who", "whose", "it", "its",
-    "it's", "they", "they're", "they've", "their", "he", "he's", "she", "she's", "his", "her",
-    "him", "them", "that", "that's", "this", "those", "these", "pero", "kasi", "dahil", "kaya",
-    "tapos", "saka", "sila", "siya", "nila", "niya", "ito", "iyon", "iyan", "yun", "yan", "'yun",
-    "'yan", "ganun", "ganoon",
+    "and",
+    "but",
+    "because",
+    "or",
+    "nor",
+    "also",
+    "then",
+    "which",
+    "who",
+    "whose",
+    "yet",
+    "plus",
+    "although",
+    "though",
+    "whereas",
+    "however",
+    "instead",
+    "therefore",
+    "otherwise",
+    "anyway",
+    "it",
+    "its",
+    "it's",
+    "they",
+    "they're",
+    "they've",
+    "their",
+    "he",
+    "he's",
+    "she",
+    "she's",
+    "his",
+    "her",
+    "him",
+    "them",
+    "that",
+    "that's",
+    "this",
+    "those",
+    "these",
+    "pero",
+    "kasi",
+    "dahil",
+    "kaya",
+    "tapos",
+    "saka",
+    "tsaka",
+    "sila",
+    "siya",
+    "nila",
+    "niya",
+    "ito",
+    "iyon",
+    "iyan",
+    "yun",
+    "yan",
+    "'yun",
+    "'yan",
+    "ganun",
+    "ganoon",
 ];
 /// These lean in Tagalog only: "At our plant in Utah" begins something in English.
 const LEANS_IN_TAGALOG: &[&str] = &["at", "o"];
@@ -241,6 +296,15 @@ pub fn stands_alone(text: &str) -> f64 {
     if word == next {
         worth -= 0.45;
     }
+    // "I wonder if they are going to shake": nobody knows who they are.
+    let opens = [
+        "i", "we", "you", "if", "when", "what", "as", "where", "how", "why", "once", "after",
+        "before", "while",
+    ];
+    let someone = ["they", "them", "they're", "he", "him", "she"];
+    if opens.contains(&word) && rest.iter().take(6).any(|word| someone.contains(word)) {
+        worth -= 0.45;
+    }
     // Who somebody is, is no reason to watch.
     let hello = ["i'm", "welcome", "hello", "hi", "kumusta", "kamusta"];
     if hello.contains(&word) || matches!((word, next), ("my", "name") | ("ako", "si")) {
@@ -260,29 +324,20 @@ fn reacts(tokens: &[String]) -> bool {
 /// `text` without what only leads up to it, as a name for what follows: "So the surface of Bennu
 /// was unexpected." is "The surface of Bennu was unexpected".
 pub(super) fn headline(text: &str, max: usize) -> String {
-    const ASKS: [&str; 13] = [
-        "how", "what", "why", "when", "where", "who", "which", "do", "does", "did", "is", "are",
-        "can",
-    ];
-    let said = tokens(text);
-    let mut skip = mild(&said);
-    if asks(text) && text.chars().count() > max {
-        // "Joanne, tell me, how did you become an engineer?" asks how.
-        let words = text.split_whitespace();
-        let words: Vec<&str> = words.filter(|word| !clean_token(word).is_empty()).collect();
-        let begins = |at: &usize| words[at - 1].ends_with(',') && ASKS.contains(&&*said[*at]);
-        skip = (skip.max(1)..words.len())
-            .rev()
-            .find(begins)
-            .unwrap_or(skip);
-    }
     let words = text
         .split_whitespace()
         .filter(|word| !clean_token(word).is_empty());
+    let words: Vec<&str> = words.collect();
+    let mut from = mild(&tokens(text));
+    if asks(text) && text.chars().count() > max {
+        from = question(&words).unwrap_or(from);
+    }
     let mut out = String::new();
-    for word in words.skip(skip) {
+    for word in &words[from..] {
         if !out.is_empty() && out.chars().count() + word.chars().count() + 1 > max {
-            return out.trim_end_matches([',', ';', ':', '.']).to_owned() + "…";
+            out.truncate(out.trim_end_matches([',', ';', ':', '.']).len());
+            out.push('…');
+            break;
         }
         if !out.is_empty() {
             out.push(' ');
@@ -292,6 +347,44 @@ pub(super) fn headline(text: &str, max: usize) -> String {
     let mut letters = out.trim_end_matches(['.', ',']).chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     first.chain(letters).collect()
+}
+
+/// Where the question begins in "Joanne, tell me, how did you become an engineer?".
+fn question(words: &[&str]) -> Option<usize> {
+    const ASKS: [&str; 13] = [
+        "how", "what", "why", "when", "where", "who", "which", "do", "does", "did", "is", "are",
+        "can",
+    ];
+    let begins = |at: &usize| {
+        words[at - 1].ends_with(',') && ASKS.contains(&clean_token(words[*at]).as_str())
+    };
+    (1..words.len()).rev().find(begins)
+}
+
+/// The question inside a long sentence that asks one, as word numbers, when it is short and makes
+/// sense alone: "how did you decide to become an engineer" of "So Joanne, tell me, how did you decide
+/// to become an engineer and what was it like?"
+pub fn question_in(words: &[&str], most: usize) -> Option<Range<usize>> {
+    /// What a question needs to say something.
+    const LEAST: usize = 5;
+    let last = words.last().filter(|word| asks(word));
+    let from = last.and_then(|_| question(words))?;
+    let word = |at: usize| clean_token(words[at]);
+    // "If you went to the moon, what would you do?" is not about what somebody does.
+    let needed = ["if", "when", "since", "because", "as", "after"];
+    if (0..from).any(|at| needed.contains(&word(at).as_str())) {
+        return None;
+    }
+    let goes_on = ["and", "or", "but", "so", "because", "if", "when"];
+    let stops =
+        |at: &usize| words[at - 1].ends_with([',', ';']) || goes_on.contains(&word(*at).as_str());
+    let to = (from + LEAST..words.len()).find(stops);
+    let to = to.unwrap_or(words.len());
+    let says = words[from..to].join(" ") + "?";
+    let mut letters = says.chars();
+    let first = letters.next()?.to_uppercase();
+    let says: String = first.chain(letters).collect();
+    (to - from <= most && stands_alone(&says) > 0.9).then_some(from..to)
 }
 
 /// One sentence of a [`Talk`].

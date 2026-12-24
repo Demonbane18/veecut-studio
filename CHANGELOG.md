@@ -15,6 +15,13 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Looks shows every filter on your own picture, with a strength slider, for the whole video or one clip. Import your own `.cube` color file from the same tab.
 - Run the pointer across a video in Media to look through it. A file's menu renames, shows, replaces or deletes it, and a missing one has Find on its card.
 - Import a whole folder, and sort or filter the files by kind, name or length.
+- Type or paste words in **Audio > AI voice** and a voice reads them on your timeline, with captions in your own words. Hear each voice first, without a download, or make one from twenty seconds of your own reading.
+- Record a voice-over in the editor while the picture plays: a count-in, how loud you are, then keep it or say it again. A take is never lost, also when VeeCut closes in the middle of it.
+- Search free music and sounds in the Audio tab, hear them before you add them, and move your cuts onto the beat of a song with one button.
+- Edit by the words in **Captions > Words**: cut what you select, take out the pauses one by one or all at once, and fix a word everywhere.
+- Six caption looks as moving cards with your own words in them. **Captions > Lines** lets you type over, split and join captions.
+- Import captions from `.srt` and `.vtt` files, also by dropping one on the window or with `veecut captions --import FILE`. A second language can go under the first as a smaller line (`--second`), and **Translate** asks your AI agent for one.
+- **Sound only** in Export saves an `.mp3`, `.m4a` or `.wav`.
 
 - Change a clip's speed and its length follows: `set_speed` in `veecut ops` and over MCP keeps the part of the video you chose, moves everything after it, and keeps captions, text and sounds on the picture they belong to.
 - Crop a clip to part of its picture, or mirror it left and right or upside down. Captions keep clear of faces after both.
@@ -63,6 +70,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Changed
 
+- A voice-over is one download with one count to 100%, and its file is named after the voice and its first words.
 - The first screen shows the ten kinds of video and your projects as pictures. The options sit behind one icon, and what your computer lacks shows only when your video needs it.
 - **Auto-edit** is now called **Make a first cut**. Files you drop stay where they are instead of being copied to `inbox/`.
 - The editor has a new look, with icons, cards you can look at before you add them, and fewer words. A plus on every card puts it at the playhead.

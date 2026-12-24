@@ -182,11 +182,11 @@ Each request is one step to undo. When it does not understand all of a request i
 
 ## Cutting a phrase
 
-In Studio, open **Captions > Find speech** (Cmd+Shift+F on a Mac, Ctrl+Shift+F elsewhere). Browse the lines left in the edit, or search for whole words. For multiple recordings, pick one above the search field. Select a line or press Enter to go through matches; Shift+Enter goes back. The blue band on the timeline shows the exact part you chose.
+In Studio, open **Captions > Words** (Cmd+Shift+F on a Mac, Ctrl+Shift+F elsewhere). It shows everything that is said in the edit as text. Search for words and press Enter to go through the matches, Shift+Enter to go back, or drag over words to select them. The blue band on the timeline shows the exact part you chose.
 
-- **Play line** includes a little sound on either side and stops automatically.
-- **Cut** shows the time you'll remove from every track. Confirm with **Cut this part**. Undo brings it back. To change only the lettering, use **Caption settings** instead.
-- **Ask agent** pins the recording and quotes that line at its timeline time. Type your request and check it before sending. Nothing is sent when you select the line.
+- **Play** includes a little sound on either side and stops automatically.
+- **Cut** takes the words out of every track, and the message says how much shorter the edit is. Undo brings them back. To change only the lettering, use **Fix** instead.
+- **Ask** quotes the words and their time in the prompt box. Type your request and check it before sending. Nothing is sent when you select words.
 
 From the terminal, search the project's first transcript:
 

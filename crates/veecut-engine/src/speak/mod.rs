@@ -30,11 +30,12 @@ use crate::ops::{self, Op};
 use crate::project::{AssetRole, Item, Project, Source, TrackKind};
 use crate::recipes;
 use crate::transcript::{Transcript, TranscriptWord};
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, slugify};
 use record::{Booth, Studio, Take, record};
+pub use text::LANGUAGES;
 use text::{Cut, Line};
 use voices::Chosen;
-pub use voices::{Engine, NeedsDownload, State, Voice, size, voices};
+pub use voices::{Engine, NeedsDownload, Sample, State, Voice, size, voices};
 
 /// How the transcript of a voice-over names its provider, before the voice's id.
 pub(crate) const PROVIDER: &str = "voice:";
@@ -45,6 +46,9 @@ pub struct Speak {
     pub text: String,
     /// The name or id of a voice. Without one, the saved voice or the best one for the language.
     pub voice: Option<String>,
+    /// The code of the language it is read in, one of [`LANGUAGES`]. Without one, the language the
+    /// words are in.
+    pub language: Option<String>,
     /// 1 is the voice's own pace; 0.5 to 2.
     pub speed: f64,
     /// The person agreed to download what the voice needs. Without it a missing file is a
@@ -57,10 +61,26 @@ impl Speak {
         Speak {
             text: text.into(),
             voice: None,
+            language: None,
             speed: 1.0,
             download: false,
         }
     }
+
+    fn language(&self) -> Result<&'static str> {
+        let Some(code) = &self.language else {
+            return Ok(language(&self.text));
+        };
+        let known = LANGUAGES.iter().find(|known| known.0 == code);
+        Ok(known
+            .with_context(|| format!("no voice reads the language {code:?}"))?
+            .0)
+    }
+}
+
+/// The code of the language a script is in, one of [`LANGUAGES`], as far as its words tell.
+pub fn language(script: &str) -> &'static str {
+    text::language(script)
 }
 
 /// A finished voice-over.
@@ -79,7 +99,11 @@ pub struct Spoken {
 
 /// The voices that can read this text, first the one it gets when nobody chooses.
 pub fn voices_for(text: &str) -> Vec<Voice> {
-    let language = text::language(text);
+    voices_in(text::language(text))
+}
+
+/// The voices that can read the language with this code, first the one it gets when nobody chooses.
+pub fn voices_in(language: &str) -> Vec<Voice> {
     let name = voices::language_name(language);
     let mut able = voices();
     able.retain(|voice| voice.languages.contains(&name));
@@ -106,7 +130,7 @@ pub fn speak(request: &Speak, progress: &mut dyn FnMut(&str), cancel: &Stop) -> 
         request.text.len() <= LONGEST,
         "this script is too long for one voice-over; split it"
     );
-    let language = text::language(&request.text);
+    let language = request.language()?;
     let chosen = voices::choose(request.voice.as_deref(), language)?;
     let cache = Cache::open(&config::home().join("speech"), &chosen)?;
     let mut booth = |progress: &mut dyn FnMut(&str)| -> Result<Box<dyn Booth + '_>> {
@@ -529,13 +553,15 @@ pub(crate) fn words_of(recording: &Path, id: &str) -> Option<Transcript> {
 
 /// Copies a voice-over into the workspace's footage, with its words and where it came from.
 pub(crate) fn save_footage(ws: &Workspace, spoken: &Spoken) -> Result<PathBuf> {
-    let name = spoken
-        .wav
-        .file_name()
-        .context("the voice-over has no name")?;
-    let file = ws
-        .footage()
-        .join(format!("voice-{}", name.to_string_lossy()));
+    let of = spoken.wav.file_stem().and_then(|name| name.to_str());
+    let of = of.context("the voice-over has no name")?;
+    // Who says what, for the timeline and the folder, and enough of the digest to tell two apart.
+    let said = spoken.transcript.words.iter().take(4);
+    let said: Vec<_> = said.map(|word| word.text.as_str()).collect();
+    let name = slugify(&format!("{} {}", spoken.voice.name, said.join(" ")));
+    let digest = of.rsplit('-').next().unwrap_or(of);
+    let digest: String = digest.chars().take(8).collect();
+    let file = ws.footage().join(format!("{name}-{digest}.wav"));
     std::fs::create_dir_all(ws.footage())?;
     if !file.is_file() {
         std::fs::copy(&spoken.wav, &file).with_context(|| format!("saving {}", file.display()))?;

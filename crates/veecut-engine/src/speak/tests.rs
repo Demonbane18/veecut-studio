@@ -335,7 +335,12 @@ fn a_voice_over_is_one_step_on_the_timeline_that_undo_takes_back() {
     assert_eq!((clip.id.as_str(), clip.start), (id.as_str(), 2.0));
     let asset = after.asset(&clip.clip().unwrap().asset).unwrap();
     assert_eq!(asset.role, AssetRole::Voice);
-    assert!(ws.footage().join(asset.path.file_name().unwrap()).is_file());
+    let name = asset.path.file_name().unwrap().to_str().unwrap();
+    assert!(ws.footage().join(name).is_file());
+    assert!(
+        name.contains("-these-words-go-on-"),
+        "{name} says what it is"
+    );
     // The music under it dips.
     let music = |project: &Project| -> Vec<Clip> {
         let music = project.tracks.iter().find(|t| t.name == "Music").unwrap();
@@ -372,4 +377,35 @@ fn a_voice_over_is_one_step_on_the_timeline_that_undo_takes_back() {
     let pages = captions::current(&both);
     assert_eq!(&pages[..first.len()], &first[..]);
     assert_eq!(pages.len(), 2 * first.len());
+}
+
+/// The person hears a voice before anything is downloaded.
+#[test]
+fn every_voice_on_this_computer_has_a_sample_to_choose_it_by() {
+    let local = |voice: &Voice| voice.engine.key().is_none() && voice.name != "My voice";
+    let voices = voices();
+    assert!(voices.iter().any(local));
+    for voice in voices.iter().filter(|voice| local(voice)) {
+        let Some(Sample::Bundled(sound)) = voice.sample() else {
+            panic!("{} has no sample", voice.name);
+        };
+        // An Ogg file of some seconds, small enough to come along.
+        assert!(sound.starts_with(b"OggS"), "{}", voice.name);
+        assert!((5_000..40_000).contains(&sound.len()), "{}", voice.name);
+    }
+    let cloud = voices.iter().find(|voice| voice.engine == Engine::Gemini);
+    assert_eq!(cloud.and_then(Voice::sample), None);
+}
+
+#[test]
+fn a_script_is_read_in_the_language_somebody_chose() {
+    let mut request = Speak::new("Kumusta kayong lahat, ito ang bago kong video.");
+    assert_eq!(request.language().unwrap(), "tl");
+    request.language = Some("en".into());
+    assert_eq!(request.language().unwrap(), "en");
+    request.language = Some("xx".into());
+    assert!(request.language().is_err());
+    assert_eq!(voices_for(&request.text), voices_in("tl"));
+    let english = voices_in("en");
+    assert!(english.len() > voices_in("tl").len());
 }

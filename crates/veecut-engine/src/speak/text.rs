@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 /// The languages VeeCut's voices speak, by ISO 639-1 code.
-pub(super) const LANGUAGES: [(&str, &str); 9] = [
+pub const LANGUAGES: [(&str, &str); 9] = [
     ("en", "English"),
     ("tl", "Filipino"),
     ("es", "Spanish"),

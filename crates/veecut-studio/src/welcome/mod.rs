@@ -743,8 +743,8 @@ mod tests {
         ];
         let words = |voice: &Voice| give::voice_words(voice).unwrap();
         assert_eq!(words(&voices[0]), "Harper, woman");
-        assert_eq!(words(&voices[1]), "Kore, woman, Gemini, may cost");
-        assert_eq!(words(&voices[2]), "Sarah, woman, ElevenLabs, may cost");
+        assert_eq!(words(&voices[1]), "Kore (Gemini, may cost), woman");
+        assert_eq!(words(&voices[2]), "Sarah (ElevenLabs, may cost), woman");
 
         let mut start = given(&[], VideoKind::Explainer);
         let sent = |start: &mut Start, voices: &[Voice], chosen: Option<&str>| {

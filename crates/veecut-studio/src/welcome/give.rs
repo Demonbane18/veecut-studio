@@ -516,7 +516,8 @@ impl Studio {
             options.voice = voice.map(str::to_owned);
         }
         if let Some(sent) = self.start.script_goes_to() {
-            kit::row(ui, "", |ui| ui.weak(sent));
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            kit::row(ui, "", |ui| ui.with_layout(left, |ui| ui.weak(sent)));
         }
     }
 
@@ -769,19 +770,16 @@ enum Tile {
 
 /// A voice in the list, with what it needs or costs. `None` for one that waits for a key.
 pub(super) fn voice_words(voice: &Voice) -> Option<String> {
-    let more = match voice.state {
-        speak::State::Download { bytes } => format!(", {}", speak::size(bytes)),
+    let (name, about) = (&voice.name, voice.about.to_lowercase());
+    Some(match voice.state {
+        speak::State::Download { bytes } => format!("{name}, {about}, {}", speak::size(bytes)),
         speak::State::NeedsKey { .. } => return None,
+        // Up front, where a narrow list does not cut it off.
         speak::State::Ready if voice.engine.key().is_some() => {
-            format!(", {:?}, may cost", voice.engine)
+            format!("{name} ({:?}, may cost), {about}", voice.engine)
         }
-        speak::State::Ready => String::new(),
-    };
-    Some(format!(
-        "{}, {}{more}",
-        voice.name,
-        voice.about.to_lowercase()
-    ))
+        speak::State::Ready => format!("{name}, {about}"),
+    })
 }
 
 fn icon_of(what: InboxKind) -> Icon {

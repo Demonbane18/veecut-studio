@@ -4071,7 +4071,8 @@ pub(crate) mod tests {
         let trip = ctx.ws.inbox().join("our trip");
         std::fs::create_dir_all(&trip).unwrap();
         std::fs::write(trip.join("a.jpg"), "x").unwrap();
-        assert_eq!(status().json["next"], "veecut edit \"inbox/our trip\"");
+        let next = format!("veecut edit {}", recipes::quoted("inbox/our trip"));
+        assert_eq!(status().json["next"], next);
         std::fs::write(ctx.ws.inbox().join("talk.mp4"), "x").unwrap();
         assert_eq!(status().json["next"], "veecut edit inbox/talk.mp4");
         assert!(status().text.contains("talk.mp4") && status().text.contains("our trip/ (1 file)"));

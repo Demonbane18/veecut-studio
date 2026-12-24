@@ -292,6 +292,10 @@ impl FrameStream { pub fn new(project: &Project, project_dir: &Path, from: f64, 
 impl Iterator for FrameStream { type Item = Result<(f64, tiny_skia::Pixmap)>; }
 /// The project's mixed audio as 48 kHz stereo 16-bit WAV.
 pub fn mix_audio(project: &Project, project_dir: &Path, out_wav: &Path, range: Option<(f64, f64)>, normalize: bool) -> Result<()>;
+/// The sound alone, as .mp3, .m4a or .wav: the mix and loudness a video of the same range gets. An
+/// .m4a holds the same samples as that video's sound.
+pub fn export_sound(project: &Project, project_dir: &Path, out: &Path, range: Option<(f64, f64)>, replace_existing: bool,
+                    progress: &mut dyn FnMut(&Progress) -> bool) -> Result<ExportReport>;
 pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f64)>) -> Result<PreviewMix>;
 /// The runs, in order, that leave the preview mix in `dir/mix.wav`: ffmpeg, and first the clean-up of voices.
 impl PreviewMix { pub fn commands(self, dir: &Path) -> Result<Vec<Command>>; }
@@ -436,7 +440,7 @@ What a clip's sound can go through, beside the mix.
   away, and kept as `.cache/clean-<recording>-<first piece>-<end piece>.pcm` (raw 16-bit stereo,
   11.5 MB a minute). A file that covers a clip is used whatever its name says beyond that, so
   trimming and another amount cost nothing. Files nobody played for two weeks go when the next one
-  is made. It takes about 0.4 s for a minute on an M4 Mac mini.
+  is made. It takes about 0.4 s for a minute on an M6 Mac mini.
 - A preview starts it as a child of its own (`__clean-voice`, answered by `sound::serve`, the second
   call in every `main`) before ffmpeg, so Stop ends it and nothing waits for it on the UI thread. A
   program that does not call `serve`, such as a test, cleans up before the mix starts.

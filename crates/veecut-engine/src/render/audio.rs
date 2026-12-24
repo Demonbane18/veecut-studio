@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::media::{self, ffmpeg};
 use crate::project::{AssetKind, AssetRole, AudioMix, Clip, Item, Project, TrackKind, VoiceFx};
@@ -801,12 +801,17 @@ fn limiter_chain(limit_db: f32) -> String {
     )
 }
 
-/// If AAC pushed the file over `ceiling_db`, limit the mix lower and remux until it fits.
-/// Returns the finished file's loudness, or None when it could not be measured.
-pub(crate) fn fit_true_peak(mp4: &Path, wav: &Path, ceiling_db: f32) -> Result<Option<Loudness>> {
+/// If AAC or MP3 pushed `file` over `ceiling_db`, have `redo` write it again with its mix limited
+/// to a lower level, until it fits. Returns the finished file's loudness, or None when it could
+/// not be measured.
+pub(crate) fn fit_true_peak(
+    file: &Path,
+    ceiling_db: f32,
+    redo: impl Fn(f32) -> Result<()>,
+) -> Result<Option<Loudness>> {
     let mut limit_db = ceiling_db - 1.0;
     for _ in 0..3 {
-        let measured = file_loudness(mp4);
+        let measured = file_loudness(file);
         let Some(tp) = measured.and_then(|l| l.true_peak_db) else {
             return Ok(measured);
         };
@@ -814,9 +819,9 @@ pub(crate) fn fit_true_peak(mp4: &Path, wav: &Path, ceiling_db: f32) -> Result<O
             return Ok(measured);
         }
         limit_db -= (tp - ceiling_db) + 0.5;
-        remux_limited(mp4, wav, limit_db)?;
+        redo(limit_db)?;
     }
-    let measured = file_loudness(mp4);
+    let measured = file_loudness(file);
     if let Some(tp) = measured.and_then(|l| l.true_peak_db)
         && tp > ceiling_db + 0.1
     {
@@ -857,7 +862,39 @@ pub(crate) fn add_sound(video: &Path, wav: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn remux_limited(mp4: &Path, wav: &Path, limit_db: f32) -> Result<()> {
+/// Writes the finished mix `wav` as an `extension` file, no louder than `ceiling_db` when it is
+/// played. An M4A holds the same samples as the sound of a video.
+pub(crate) fn write_sound(
+    wav: &Path,
+    out: &Path,
+    extension: &str,
+    ceiling_db: f32,
+) -> Result<Option<Loudness>> {
+    let codec: &[&str] = match extension {
+        "m4a" => &["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
+        "mp3" => &["-c:a", "libmp3lame", "-b:a", "192k"],
+        _ => &["-c:a", "pcm_s16le"],
+    };
+    let write = |limit_db: Option<f32>| -> Result<()> {
+        let mut cmd = media::ffmpeg_command()?;
+        cmd.args(["-y", "-f", "wav", "-i"]).arg(wav);
+        if let Some(limit_db) = limit_db {
+            cmd.args(["-af", &limiter_chain(limit_db)]);
+        }
+        cmd.args(codec).arg(out);
+        media::run(&mut cmd).map_err(|error| match extension {
+            "mp3" if format!("{error:#}").contains("libmp3lame") => {
+                anyhow!("this ffmpeg cannot write MP3; choose a name ending in .m4a or .wav")
+            }
+            _ => error.context("saving the sound"),
+        })?;
+        Ok(())
+    };
+    write(None)?;
+    fit_true_peak(out, ceiling_db, |limit_db| write(Some(limit_db)))
+}
+
+pub(crate) fn remux_limited(mp4: &Path, wav: &Path, limit_db: f32) -> Result<()> {
     let tmp = tempfile::Builder::new()
         .suffix(".mp4")
         .tempfile()
@@ -1032,7 +1069,8 @@ mod tests {
         crate::media::run(&mut cmd).unwrap();
         let before = crate::qa::check(&mp4).unwrap().true_peak_db.unwrap();
         let ceiling = before - 1.5;
-        let measured = super::fit_true_peak(&mp4, &wav, ceiling).unwrap();
+        let redo = |limit| super::remux_limited(&mp4, &wav, limit);
+        let measured = super::fit_true_peak(&mp4, ceiling, redo).unwrap();
         let after = crate::qa::check(&mp4).unwrap();
         // The audio-only measurement is the full check's, so a caller can reuse it.
         assert!(measured.is_some());
@@ -1460,7 +1498,7 @@ mod preview_tests {
         // How loud each 5 ms are.
         let shape = |mix: &[f32]| -> Vec<f32> {
             let power = |w: &[f32]| (w.iter().map(|s| s * s).sum::<f32>() / 240.0).sqrt();
-            mix.chunks_exact(240).map(power).collect()
+            mix.as_chunks::<240>().0.iter().map(|w| power(w)).collect()
         };
         for speed in [1.0, 1.5] {
             let plain = said(None, speed);
@@ -1488,6 +1526,92 @@ mod preview_tests {
                 assert!(change.abs() < 3.0, "{voice:?} is {change} dB louder");
             }
         }
+    }
+
+    #[test]
+    fn a_sound_file_is_the_sound_of_the_video() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = hissing(dir.path());
+        // The recording has no picture for the main track.
+        project.assets[0].role = AssetRole::Voice;
+        let talk = project.tracks[0].items.remove(0);
+        project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "sfx")
+            .unwrap()
+            .items
+            .push(talk);
+        (project.canvas.width, project.canvas.height) = (64, 64);
+        project.canvas.fps = 10.0;
+        project.item_mut("talk").unwrap().clip_mut().unwrap().clean = Some(0.7);
+        let song = "0.3*sin(2*PI*330*t)";
+        sound(
+            &mut project,
+            dir.path(),
+            "song",
+            song,
+            9.0,
+            AssetRole::Music,
+        );
+        place(&mut project, "music", "bed", "song", 0.0, 0.0, 8.0);
+        // Not a whole number of frames: a video ends with its last one.
+        let range = Some((1.0, 6.04));
+        let video = dir.path().join("video.mp4");
+        let options = crate::render::RenderOptions {
+            range,
+            ..crate::render::RenderOptions::for_canvas(
+                &project.canvas,
+                crate::render::Quality::Draft,
+            )
+        };
+        let made = crate::render::export(&project, dir.path(), &video, &options, &mut |_| true);
+        let made = made.unwrap();
+        let heard = |path: &Path| media::pcm(path, 48_000, 2, None).unwrap();
+        for extension in crate::render::SOUND_FILES {
+            let out = dir.path().join(format!("sound.{extension}"));
+            let save = |replace| {
+                let mut on = |_: &crate::render::Progress| true;
+                crate::render::export_sound(&project, dir.path(), &out, range, replace, &mut on)
+            };
+            let report = save(false).unwrap();
+            assert_eq!(report.duration, made.duration);
+            let (file, of_video) = (report.loudness.unwrap(), made.loudness.unwrap());
+            let off = file.integrated_lufs.unwrap() - of_video.integrated_lufs.unwrap();
+            assert!(off.abs() <= 0.2, "{extension} is {off} LU louder");
+            assert!(file.true_peak_db.unwrap() <= -0.9, "{extension}: {file:?}");
+            let (sound, video) = (heard(&out), heard(&video));
+            assert!(sound.len().abs_diff(video.len()) < 2 * 2_400, "{extension}");
+            if extension == "m4a" {
+                let same = sound.iter().zip(&video).all(|(a, b)| a == b);
+                assert!(same, "the same encoder got another mix");
+            }
+            // A file that is there stays, unless it may be replaced.
+            assert!(
+                save(false)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("already exists")
+            );
+            save(true).unwrap();
+        }
+        let wrong = crate::render::export_sound(
+            &project,
+            dir.path(),
+            &dir.path().join("sound.flac"),
+            None,
+            false,
+            &mut |_| true,
+        );
+        assert!(
+            wrong
+                .unwrap_err()
+                .to_string()
+                .contains(".mp3, .m4a or .wav")
+        );
     }
 
     /// A recorder that opens its microphone late: the click 1 s into the recording is there in

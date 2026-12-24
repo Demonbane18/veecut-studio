@@ -1,6 +1,5 @@
-//! Source framing, camera moves and cut timing on a selected visual clip.
+//! How a clip fills the picture, the camera's move over it, and how it begins.
 use super::*;
-use crate::theme;
 use veecut_engine::render::math::cover_crop;
 
 /// Base crop in source fractions, before any camera move or punch-in.
@@ -56,22 +55,15 @@ fn crop_picker(
     if lost < 0.03 {
         return false;
     }
-    let fit = ui
-        .horizontal_wrapped(|ui| {
-            ui.label(
-                egui::RichText::new(format!("Crops {:.0}%", lost * 100.0)).color(if lost > 0.3 {
-                    WARN
-                } else {
-                    theme::TEXT_MUTED
-                }),
-            );
-            ui.small_button("Fit whole shot")
-                .on_hover_text(
-                    "Show the full source with bars. Clears this clip's camera move and zooms.",
-                )
-                .clicked()
-        })
-        .inner;
+    let color = if lost > 0.3 { WARN } else { theme::TEXT_MUTED };
+    let fit = kit::row(ui, "Crop", |ui| {
+        let whole = ui.button("Show all").on_hover_ui(|ui| {
+            ui.label("The whole shot, with bars");
+            ui.weak("Takes away its camera move and zooms");
+        });
+        ui.colored_label(color, format!("{:.0}%", lost * 100.0));
+        whole.clicked()
+    });
     if fit {
         c.fit = Fit::Contain;
         c.ken_burns = None;
@@ -108,10 +100,9 @@ fn crop_picker(
         egui::Stroke::new(2.0, theme::ACCENT),
         egui::StrokeKind::Inside,
     );
-    ui.small("Click the subject to reframe.");
     let response = response
         .on_hover_cursor(egui::CursorIcon::Crosshair)
-        .on_hover_text("Base crop, before zooms and motion");
+        .on_hover_text("Click what to keep in view");
     if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {
@@ -142,62 +133,68 @@ fn reverse(kb: &mut KenBurns) {
     kb.phase = [1.0 - kb.phase[1], 1.0 - kb.phase[0]];
 }
 
+/// Not one of the moves there is a name for.
+const OWN: usize = usize::MAX;
+
 fn movement(ui: &mut Ui, c: &mut Clip, region: Rect) -> bool {
-    let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.menu_button("Camera move", |ui| {
-            let push = |from_scale, to_scale| KenBurns {
-                from_scale,
-                to_scale,
-                from_focus: None,
-                to_focus: None,
-                smooth: true,
-                phase: [0.0, 1.0],
-            };
-            for (name, value) in [
-                ("Still", None),
-                ("Push in", Some(push(1.0, 1.12))),
-                ("Pull back", Some(push(1.12, 1.0))),
-                ("Pan left", Some(pan(region, -1.0, 0.0))),
-                ("Pan right", Some(pan(region, 1.0, 0.0))),
-                ("Tilt up", Some(pan(region, 0.0, -1.0))),
-                ("Tilt down", Some(pan(region, 0.0, 1.0))),
-            ] {
-                if ui.button(name).clicked() {
-                    c.ken_burns = value;
-                    changed = true;
-                    ui.close();
-                }
-            }
-        });
-        if let Some(kb) = &mut c.ken_burns {
-            if ui.button("Reverse").clicked() {
-                reverse(kb);
-                changed = true;
-            }
-        } else {
-            ui.weak("Still");
-        }
-    });
-    if let Some(kb) = &mut c.ken_burns {
-        ui.horizontal_wrapped(|ui| {
-            changed |= ui.checkbox(&mut kb.smooth, "Ease in and out").changed();
-            ui.small(format!("{:.2}x to {:.2}x", kb.from_scale, kb.to_scale));
-        });
-        changed |= section(ui, "Fine-tune move", false, |ui| {
-            let mut edit = drag(ui, "Start scale", &mut kb.from_scale, 1.0..=4.0, 0.005, "x");
-            edit |= drag(ui, "End scale", &mut kb.to_scale, 1.0..=4.0, 0.005, "x");
-            let base = c.focus.unwrap_or(Point::CENTER);
-            edit |= optional(ui, "Start focus", &mut kb.from_focus, base, point);
-            edit |= optional(ui, "End focus", &mut kb.to_focus, base, point);
-            if kb.phase != [0.0, 1.0] && ui.button("Use full move on this trim").clicked() {
-                kb.phase = [0.0, 1.0];
-                edit = true;
-            }
-            edit
-        });
+    let push = |from_scale, to_scale| KenBurns {
+        from_scale,
+        to_scale,
+        from_focus: None,
+        to_focus: None,
+        smooth: true,
+        phase: [0.0, 1.0],
+    };
+    let moves = [
+        ("Still", None),
+        ("Push in", Some(push(1.0, 1.12))),
+        ("Pull back", Some(push(1.12, 1.0))),
+        ("Pan left", Some(pan(region, -1.0, 0.0))),
+        ("Pan right", Some(pan(region, 1.0, 0.0))),
+        ("Tilt up", Some(pan(region, 0.0, -1.0))),
+        ("Tilt down", Some(pan(region, 0.0, 1.0))),
+    ];
+    let now = moves.iter().position(|(_, value)| *value == c.ken_burns);
+    let mut choice = now.unwrap_or(OWN);
+    let own = now.is_none().then_some(OWN);
+    let mut changed = pick(
+        ui,
+        "Camera",
+        &mut choice,
+        (0..moves.len()).chain(own),
+        |at| moves.get(at).map_or("Own", |(name, _)| name),
+    );
+    if changed && let Some((_, value)) = moves.into_iter().nth(choice) {
+        c.ken_burns = value;
     }
-    changed
+    let Some(kb) = &mut c.ken_burns else {
+        return changed;
+    };
+    let mut turn = false;
+    let back = |ui: &mut Ui| {
+        let icon = Icon::ARROWS_HORIZONTAL;
+        turn = ui.add(kit::icon_button(icon, "Reverse")).clicked();
+    };
+    changed |= kit::section(ui, "Move", false, back, |ui| {
+        let scales = 1.0..=4.0;
+        let unit = Unit::PERCENT;
+        let mut edit = slider(ui, "From", &mut kb.from_scale, scales.clone(), unit, 1.0);
+        edit |= slider(ui, "To", &mut kb.to_scale, scales, unit, 1.12);
+        edit |= toggle(ui, "Smooth", &mut kb.smooth);
+        let base = c.focus.unwrap_or(Point::CENTER);
+        edit |= optional_rows(ui, "Aim at the start", &mut kb.from_focus, base, point);
+        edit |= optional_rows(ui, "Aim at the end", &mut kb.to_focus, base, point);
+        if kb.phase != [0.0, 1.0] && ui.button("Fit the move to this trim").clicked() {
+            kb.phase = [0.0, 1.0];
+            edit = true;
+        }
+        edit
+    })
+    .unwrap_or(false);
+    if turn {
+        reverse(kb);
+    }
+    changed || turn
 }
 
 fn transition_limit(kind: TransitionKind, track: &Track, item: &Item) -> Option<f64> {
@@ -226,26 +223,21 @@ fn transition_limit(kind: TransitionKind, track: &Track, item: &Item) -> Option<
 }
 
 fn cut(ui: &mut Ui, track: &Track, item: &Item, clip: &mut Clip, fps: f64) -> bool {
-    let mut choice = clip.transition.as_ref().map(|tr| tr.kind);
-    let mut changed = ui
-        .horizontal_wrapped(|ui| {
-            ui.label(if track.kind == TrackKind::Main {
-                "Transition"
-            } else {
-                "Entrance"
-            });
-            let options = std::iter::once(None).chain(
-                TransitionKind::ALL
-                    .iter()
-                    .copied()
-                    .filter(|&kind| transition_limit(kind, track, item).is_some())
-                    .map(Some),
-            );
-            combo(ui, "transition", &mut choice, options, |value| {
-                value.map_or("None", TransitionKind::label)
-            })
-        })
-        .inner;
+    let now = clip.transition.as_ref().map(|tr| tr.kind);
+    let mut choice = now;
+    let label = if track.kind == TrackKind::Main {
+        "Transition"
+    } else {
+        "Entrance"
+    };
+    let kinds = TransitionKind::ALL
+        .iter()
+        .copied()
+        .filter(|&kind| now == Some(kind) || transition_limit(kind, track, item).is_some());
+    let options = std::iter::once(None).chain(kinds.map(Some));
+    let mut changed = pick(ui, label, &mut choice, options, |value| {
+        value.map_or("None", TransitionKind::label)
+    });
     if changed {
         clip.transition = choice.map(|kind| Transition {
             kind,
@@ -260,24 +252,35 @@ fn cut(ui: &mut Ui, track: &Track, item: &Item, clip: &mut Clip, fps: f64) -> bo
         if let Some(limit) = transition_limit(tr.kind, track, item) {
             let max_frames = (limit * fps + 1e-7).floor().max(1.0) as u32;
             let mut frames = (tr.duration.min(limit) * fps).round().max(1.0) as u32;
-            ui.horizontal_wrapped(|ui| {
-                if dv(ui, &mut frames, 1..=max_frames, 0.2, " frames") {
+            kit::row(ui, "Length", |ui| {
+                if ui.add(kit::icon_button(Icon::PLAY, "Play it")).clicked() {
+                    request_play(ui.ctx(), (item.start - tr.duration.max(0.5)).max(0.0));
+                }
+                let unit = Unit::new(1.0, 0, " fr");
+                if number(ui, &mut frames, 1..=max_frames, 0.2, unit) {
                     tr.duration = (f64::from(frames) / fps).min(limit);
                     changed = true;
                 }
-                ui.weak(format!("{:.3} s", tr.duration.min(limit)));
-                if ui.button("Play cut").clicked() {
-                    request_play(ui.ctx(), (item.start - tr.duration.max(0.5)).max(0.0));
-                }
             });
         } else {
-            ui.weak("This transition needs a preceding shot.");
+            ui.weak("Needs a shot before it.");
         }
     }
     changed
 }
 
-pub(super) fn controls(
+fn transition_default(kind: TransitionKind, fps: f64, duration: f64) -> f64 {
+    let seconds = match kind {
+        TransitionKind::Crossfade | TransitionKind::Dip => 0.5,
+        TransitionKind::Flash => 1.0 / fps,
+        TransitionKind::Negative | TransitionKind::Glitch | TransitionKind::Whip => 4.0 / fps,
+        TransitionKind::Tiles | TransitionKind::Focus => 9.0 / fps,
+        TransitionKind::Pixelate => 0.4,
+    };
+    seconds.min(duration)
+}
+
+pub(super) fn form(
     ui: &mut Ui,
     project: &Project,
     track: &Track,
@@ -291,7 +294,13 @@ pub(super) fn controls(
     } else {
         Rect::FULL
     };
-    let mut changed = pick(ui, "fit", "Fit", &mut c.fit, Fit::ALL, Fit::label);
+    let mut changed = kit::row(ui, "Fit", |ui| {
+        kit::segments(
+            ui,
+            &mut c.fit,
+            &[(Fit::Cover, "Fill"), (Fit::Contain, "Whole")],
+        )
+    });
     changed |= crop_picker(ui, c, asset, &project.canvas, frame, thumbnail);
     let region = if c.fit == Fit::Cover {
         crop(
@@ -359,7 +368,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    patch = item_inspector(
+                    patch = item_form(
                         ui,
                         &project,
                         project.main(),
@@ -413,6 +422,25 @@ mod tests {
         assert_eq!(move_.to_scale, old.from_scale);
         reverse(&mut move_);
         assert_eq!(old, move_);
+    }
+
+    #[test]
+    fn transition_defaults_use_project_frames_and_fit_clip() {
+        for fps in [24.0, 60.0] {
+            for &kind in TransitionKind::ALL {
+                let expected = match kind {
+                    TransitionKind::Crossfade | TransitionKind::Dip => 0.5,
+                    TransitionKind::Flash => 1.0 / fps,
+                    TransitionKind::Negative | TransitionKind::Glitch | TransitionKind::Whip => {
+                        4.0 / fps
+                    }
+                    TransitionKind::Tiles | TransitionKind::Focus => 9.0 / fps,
+                    TransitionKind::Pixelate => 0.4,
+                };
+                assert_eq!(transition_default(kind, fps, 2.0), expected);
+                assert_eq!(transition_default(kind, fps, 0.01), 0.01);
+            }
+        }
     }
 
     #[test]

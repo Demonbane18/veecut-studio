@@ -23,7 +23,7 @@ impl Studio {
             Part::Music => scroll(&mut room, "music", |ui| {
                 self.music_ui(ui);
                 if let Some(doc) = &self.document {
-                    let changes = inspector::audio(ui, &doc.project);
+                    let changes = inspector::mix(ui, &doc.project);
                     self.apply(changes);
                 }
             }),

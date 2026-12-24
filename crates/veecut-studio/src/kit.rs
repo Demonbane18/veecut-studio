@@ -269,13 +269,24 @@ pub(crate) fn icon_tabs<T: Copy + PartialEq>(
     *current != before
 }
 
-/// A few short choices side by side: "Small", "Medium", "Large".
+/// A few short choices side by side: "Small", "Medium", "Large". They stand closer together where
+/// there is little room.
 pub(crate) fn segments<T: Copy + PartialEq>(
     ui: &mut Ui,
     current: &mut T,
     all: &[(T, &str)],
 ) -> bool {
     let before = *current;
+    let font = TextStyle::Button.resolve(ui.style());
+    let long = |word: &str| {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(word.into(), font.clone(), theme::TEXT);
+        galley.size().x
+    };
+    let words: f32 = all.iter().map(|(_, word)| long(word) + 2.0).sum();
+    let spare = (ui.available_width() - 4.0 - words) / all.len() as f32;
+    let pad = (spare / 2.0).floor().clamp(3.0, 10.0);
     egui::Frame::new()
         .fill(theme::BG_RAISED)
         .corner_radius(theme::RADIUS)
@@ -284,7 +295,7 @@ pub(crate) fn segments<T: Copy + PartialEq>(
             // Left to right also at the right end of a row.
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                ui.spacing_mut().button_padding = vec2(10.0, 3.0);
+                ui.spacing_mut().button_padding = vec2(pad, 3.0);
                 for (value, word) in all {
                     let on = *value == *current;
                     let choice = Button::selectable(on, *word).with_class(theme::QUIET);
@@ -322,7 +333,7 @@ fn row_from<R>(
     control: impl FnOnce(&mut Ui, &Response) -> R,
 ) -> R {
     let room = ui.available_width();
-    let names = (room * 0.32).clamp(56.0, 92.0);
+    let names = (room * 0.34).clamp(56.0, 92.0);
     ui.allocate_ui_with_layout(
         vec2(room, ROW),
         Layout::left_to_right(Align::Center),
@@ -402,14 +413,14 @@ impl Unit {
         }
     }
 
-    fn show(self, value: f64) -> String {
+    pub fn show(self, value: f64) -> String {
         let shown = value * self.scale;
         let half = 0.5 / 10_f64.powi(self.decimals as i32);
         let shown = if shown.abs() < half { 0.0 } else { shown };
         format!("{shown:.*}{}", self.decimals, self.suffix)
     }
 
-    fn read(self, words: &str) -> Option<f64> {
+    pub fn read(self, words: &str) -> Option<f64> {
         let number = words.trim().trim_end_matches(self.suffix.trim()).trim_end();
         let number: f64 = number.replace(',', ".").parse().ok()?;
         Some(number / self.scale)
@@ -445,6 +456,7 @@ pub(crate) fn slider_row<N: Numeric>(
                     vec2(BOX, 26.0),
                     egui::DragValue::new(value)
                         .range(range)
+                        .clamp_existing_to_range(false)
                         .speed(speed.max(unit.step() / 4.0))
                         .custom_formatter(move |value, _| unit.show(value))
                         .custom_parser(move |words| unit.read(words)),
@@ -491,8 +503,12 @@ pub(crate) fn slider<N: Numeric>(
                 state.bg_fill = Color32::TRANSPARENT;
                 state.fg_stroke = Stroke::NONE;
             }
-            let slider = egui::Slider::new(value, range.clone()).show_value(false);
-            ui.add(slider.step_by(unit.step()))
+            // A value between two steps stays as it is until someone moves it.
+            let slider = egui::Slider::new(value, range.clone())
+                .show_value(false)
+                .clamping(egui::SliderClamping::Edits)
+                .step_by(unit.step());
+            ui.add(slider)
         })
         .inner
         .interact(Sense::click());
@@ -522,17 +538,10 @@ pub(crate) fn slider<N: Numeric>(
 /// A name and a switch. The whole row flips it.
 pub(crate) fn toggle_row(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
     let size = vec2(ui.available_width(), ROW);
-    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
-    if response.clicked() {
-        *on = !*on;
-        response.mark_changed();
-    }
-    response.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), *on, name));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let track =
         Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(32.0, 18.0));
-    let at = ui.ctx().animate_bool_responsive(response.id, *on);
-    let color = theme::RAIL.lerp_to_gamma(theme::FILL, at);
-    let knob = egui::lerp(track.left() + 9.0..=track.right() - 9.0, at);
+    let response = flip(ui, response, track, name, on);
     let mut names = rect;
     names.max.x = track.left() - 8.0;
     let ink = if response.hovered() {
@@ -540,14 +549,33 @@ pub(crate) fn toggle_row(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
     } else {
         theme::TEXT_MUTED
     };
-    let cut = line(ui, names, name, ink, Align::Min);
+    if line(ui, names, name, ink, Align::Min) {
+        response.on_hover_text(name)
+    } else {
+        response
+    }
+}
+
+/// The switch of [`toggle_row`] alone, for a [`row`] with more in it.
+pub(crate) fn switch(ui: &mut Ui, name: &str, on: &mut bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 26.0), Sense::click());
+    let track = Rect::from_center_size(rect.center(), vec2(32.0, 18.0));
+    flip(ui, response, track, name, on)
+}
+
+fn flip(ui: &Ui, mut response: Response, track: Rect, name: &str, on: &mut bool) -> Response {
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), *on, name));
+    let at = ui.ctx().animate_bool_responsive(response.id, *on);
+    let color = theme::RAIL.lerp_to_gamma(theme::FILL, at);
+    let knob = egui::lerp(track.left() + 9.0..=track.right() - 9.0, at);
     let painter = ui.painter();
     painter.rect_filled(track, 9, color);
-    painter.circle_filled(pos2(knob, rect.center().y), 7.0, Color32::WHITE);
+    painter.circle_filled(pos2(knob, track.center().y), 7.0, Color32::WHITE);
     ring(ui, &response, track.expand(3.0), 12);
-    if cut {
-        response = response.on_hover_text(name);
-    }
     response
 }
 

@@ -191,7 +191,8 @@ fn stickers_keep_off_the_face_and_off_each_other() {
     let mut spoken = before.clone();
     spoken.captions.position = 0.5;
     let track = spoken.track_of_kind(TrackKind::Captions).unwrap();
-    let words = crate::project::Caption { words: vec![] };
+    let word = json!({ "words": [{ "text": "Hello", "start": 0.0, "end": 4.0 }] });
+    let words = serde_json::from_value(word).unwrap();
     let caption = Item::new("cap-1", 0.0, 5.0, ItemBody::Caption(words));
     spoken.tracks[track].items.push(caption);
     let words = Rect {

@@ -27,7 +27,7 @@ pub struct StickerArgs {
     repeat: LoopAnim,
     /// List only the stickers these words find.
     #[arg(long, value_name = "WORDS", conflicts_with = "name")]
-    find: Option<String>,
+    pub find: Option<String>,
     #[command(flatten)]
     pub project: ProjectArg,
 }
@@ -148,7 +148,7 @@ mod tests {
         assert!(dir.join("stickers/Red heart.webp").is_file());
         ctx.ws.undo(&dir).unwrap();
         assert_eq!(load().tracks, before.tracks);
-        let error = ctx.sticker(args("chris")).unwrap_err().to_string();
+        let error = ctx.sticker(args("chris")).err().unwrap().to_string();
         assert!(error.contains("Christmas tree"), "{error}");
         assert_eq!(load().tracks, before.tracks);
     }

@@ -51,6 +51,8 @@ pub(super) struct Ask {
     pub(super) mind: mind::Mind,
     /// The request VeeCut is doing itself.
     pub(super) run: Option<note_flow::Run>,
+    /// When the words changed last, until it is known who can do them.
+    pub(super) unsure: Option<Instant>,
     /// Send was pressed. It goes out as soon as the words are understood.
     pub(super) sending: bool,
     /// The items the words are about: the selection as it was when the first letter was typed.
@@ -76,6 +78,8 @@ pub(super) struct Ask {
     folder: Option<tempfile::TempDir>,
     /// It was too narrow for words on the buttons of the row.
     narrow: bool,
+    /// How many next steps the list shows.
+    rows: usize,
     /// What its buttons open.
     who: bool,
     circle: bool,
@@ -103,11 +107,12 @@ impl Ask {
     /// Opens it without the keyboard, to show what is waiting in it.
     pub(super) fn show(&mut self) {
         self.open = true;
+        self.unsure = Some(Instant::now());
     }
 
     /// Opens it with the cursor in it.
     pub(super) fn edit(&mut self) {
-        self.open = true;
+        self.show();
         self.focus = true;
     }
 
@@ -140,8 +145,7 @@ impl Ask {
 
     /// Folds the box, list and all, and gives the keyboard back.
     pub(super) fn close(&mut self, ctx: &egui::Context) {
-        self.open = false;
-        self.list = list::List::default();
+        self.fold();
         let before = self.before.take();
         ctx.memory_mut(|memory| {
             memory.surrender_focus(note_field());
@@ -149,6 +153,16 @@ impl Ask {
                 memory.request_focus(id);
             }
         });
+    }
+
+    /// Folds the box and its list. What it says of words nobody sent goes with them.
+    fn fold(&mut self) {
+        self.open = false;
+        self.unsure = None;
+        self.list = list::List::default();
+        if matches!(self.says, Some(Says::NeedsAgent)) {
+            self.says = None;
+        }
     }
 
     /// An edit was made here. What a request did stays on show, with the way back; what another
@@ -163,7 +177,7 @@ impl Ask {
 
     /// Everything a picture of it shows is there.
     pub(super) fn ready(&self) -> bool {
-        self.mind.ready() && !self.sending && self.run.is_none()
+        self.mind.ready() && !self.sending && self.run.is_none() && self.unsure.is_none()
     }
 
     /// The words and what they point at went out, or were taken away.
@@ -239,9 +253,12 @@ impl Studio {
         items
     }
 
-    /// The room the box keeps at the bottom of the player.
+    /// The room the box keeps at the bottom of the player. What it says while somebody types lies
+    /// over the picture, like its list: the picture must not jump then.
     pub(super) fn ask_height(&self) -> f32 {
-        REST + self.row_height().map_or(0.0, |row| row + GAP)
+        let typing = self.ask.open && matches!(self.ask.says, Some(Says::NeedsAgent));
+        let row = self.row_height().filter(|_| !typing);
+        REST + row.map_or(0.0, |row| row + GAP)
     }
 
     /// What VeeCut itself is doing, in a few words.
@@ -262,6 +279,9 @@ impl Studio {
         let ctx = ui.ctx().clone();
         let width = slot.width().min(WIDTH);
         self.ask.narrow = width < 480.0;
+        // Most of the picture stays in sight above the list, which begins over the open box.
+        let room = slot.bottom() - 80.0 - (ctx.content_rect().top() + 46.0);
+        self.ask.rows = ((room * 0.45 / list::ROW) as usize).clamp(2, 4);
         let slot = egui::Rect::from_center_size(slot.center(), egui::vec2(width, slot.height()));
         let mut act = None;
         if self.ask.focus {
@@ -307,6 +327,7 @@ impl Studio {
                 act = act.take().or(done);
             });
         });
+        let mut whole = box_rect;
         // Over the box, however tall that is now.
         let mut top = box_rect.left_top() - egui::vec2(0.0, GAP);
         if self.row_height().is_some() {
@@ -315,8 +336,8 @@ impl Studio {
                 act = self.row_ui(ui).map(Act::Run).or(act.take());
             });
             top.y = rect.top() - GAP;
+            whole = whole.union(rect);
         }
-        let mut list_rect = None;
         let mut clicked = None;
         if let Some(choices) = choices.filter(|choices| self.ask.open && !choices.is_empty()) {
             // From the top bar down to the box, so that no row is out of the window.
@@ -324,7 +345,7 @@ impl Studio {
             let rect = above(&ctx, "ask_list", top, egui::UiKind::Menu, |ui| {
                 clicked = self.list_ui(ui, &choices, width, most);
             });
-            list_rect = Some(rect);
+            whole = whole.union(rect);
         }
         if let Some(pick) = picked.or(clicked) {
             self.take_pick(pick, &ctx);
@@ -343,19 +364,15 @@ impl Studio {
         }
         let elsewhere = ctx.input(|input| {
             let at = input.pointer.interact_pos();
-            let list: egui::Rect = list_rect.unwrap_or(box_rect);
-            // The row between them is part of it.
-            let inside = |at| list.union(box_rect).contains(at);
-            input.pointer.any_pressed() && at.is_some_and(|at| !inside(at))
+            input.pointer.any_pressed() && at.is_some_and(|at| !whole.contains(at))
         });
         if elsewhere
             && !self.ask.panel_open()
             && !self.ask.voice.busy()
             && !egui::Popup::is_any_open(&ctx)
         {
-            self.ask.open = false;
+            self.ask.fold();
             self.ask.before = None;
-            self.ask.list = list::List::default();
         }
     }
 
@@ -525,6 +542,7 @@ impl Studio {
     /// The letters changed. With the first one the request stops following the selection.
     fn typed(&mut self, was_empty: bool) {
         self.ask.sending = false;
+        self.ask.unsure = Some(Instant::now());
         self.ask.list.typed();
         if matches!(
             self.ask.says,
@@ -593,7 +611,13 @@ impl Studio {
             ([], [one]) => match doc.project.find(one) {
                 Some((track, item)) => {
                     let track = &doc.project.tracks[track];
-                    let kind = notes::kind(track, &track.items[item]);
+                    let item = &track.items[item];
+                    let sticker = veecut_engine::stickers::is_sticker(&doc.project, item);
+                    let kind = if sticker {
+                        "sticker"
+                    } else {
+                        notes::kind(track, item)
+                    };
                     format!("What should change in this {kind}?")
                 }
                 None => "What should change?".into(),
@@ -741,6 +765,7 @@ impl Studio {
     fn who_button(&mut self, ui: &mut egui::Ui) {
         let Some(kind) = self.services.agent else {
             if self.reader() == Some(Reader::VeeCut) && !self.ask.narrow {
+                ui.add_space(7.0);
                 ui.small(egui::RichText::new("Free, on this computer").color(theme::TEXT_MUTED));
             }
             return;

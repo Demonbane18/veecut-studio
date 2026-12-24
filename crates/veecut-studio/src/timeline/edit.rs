@@ -802,39 +802,40 @@ pub(crate) fn playing<'a>(
     })
 }
 
-/// Plays the selected clips at `speed`. A layer that gets longer than its place moves to a free
-/// track.
-pub(crate) fn speed(project: &Project, selection: &HashSet<String>, speed: f64) -> Result<Edit> {
-    let clips: Vec<(String, f64, f64)> = playing(project, selection)
-        .filter(|(_, _, clip)| (clip.speed - speed).abs() > 1e-9)
-        .map(|(_, item, clip)| {
-            (
-                item.id.clone(),
-                item.start,
-                clip.src_len(item.duration) / speed,
-            )
-        })
-        .collect();
-    worked(project, |p| {
-        for (id, start, long) in clips {
-            let Some((t, _)) = p.find(&id) else { continue };
-            let moving = HashSet::from([id.clone()]);
-            let start = p.item(&id).map_or(start, |item| item.start);
-            let span = (start, start + long);
-            if t > 0 && taken(&p.tracks[t], span, &moving) {
-                let track = make_room(p, p.tracks[t].kind, Some(t), span, &moving)?;
-                let op = Op::Move {
-                    item: id.clone(),
-                    start: Some(start),
-                    track: Some(track),
-                    index: None,
-                };
-                ops::apply(p, &op)?;
+/// The same changes, but a layer that gets slower and has no room for it on its track moves to
+/// one that has.
+pub(crate) fn with_room(project: &Project, changes: Vec<Op>) -> Vec<Op> {
+    if !(changes.iter()).any(|change| matches!(change, Op::SetSpeed { .. })) {
+        return changes;
+    }
+    let edit = worked(project, |p| {
+        for change in &changes {
+            if let Op::SetSpeed { item: id, speed } = change
+                && let Some((track, index)) = p.find(id).filter(|(track, _)| *track > 0)
+                && let item = &p.tracks[track].items[index]
+                && let Some(clip) = item.clip()
+            {
+                let start = item.start;
+                let span = (start, start + clip.src_len(item.duration) / speed);
+                let moving = HashSet::from([id.clone()]);
+                if taken(&p.tracks[track], span, &moving) {
+                    let kind = p.tracks[track].kind;
+                    let track = make_room(p, kind, Some(track), span, &moving)?;
+                    let to = Op::Move {
+                        item: id.clone(),
+                        start: Some(start),
+                        track: Some(track),
+                        index: None,
+                    };
+                    ops::apply(p, &to)?;
+                }
             }
-            ops::apply(p, &Op::SetSpeed { item: id, speed })?;
+            ops::apply(p, change)?;
         }
-        Ok(selection.clone())
-    })
+        Ok(HashSet::new())
+    });
+    // What cannot be done says so where it is applied.
+    edit.map_or(changes, |edit| edit.ops)
 }
 
 /// What a marker of one's own says. Nobody has to deal with it.

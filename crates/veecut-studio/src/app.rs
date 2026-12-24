@@ -80,10 +80,11 @@ mod tools;
 #[path = "versions.rs"]
 mod versions;
 #[path = "welcome/mod.rs"]
-mod welcome;
+pub(crate) mod welcome;
 
 use ask::note_field;
 use bars::Menus;
+pub(crate) use browse::audio::sound_name;
 use browse::{Browse, Tab, captions, looks, media};
 use capture::Capture;
 use document::{Document, mtime};
@@ -91,11 +92,12 @@ use export::Export;
 use side_panel::PanelSize;
 use toasts::{Notices, StatusKind};
 pub(crate) use welcome::ago;
-use welcome::{Job, ProjectCard, Readiness, Start, Thumbnail, project_cards};
+use welcome::{Job, ProjectCard, Readiness, Start, Thumbnail, on_card, project_cards};
 
 // Unpinned auto-edit records stay off the timeline and survive ripple cuts: review notes for a
 // person to check, and summary lines saying what the recipe did.
 pub(crate) const AUTO_REVIEW_AT: f64 = -1.0;
+#[cfg(test)]
 pub(crate) const AUTO_REVIEW_PREFIX: &str = "Auto-edit review: ";
 pub(crate) const AUTO_SUMMARY_PREFIX: &str = "Auto-edit summary: ";
 
@@ -108,7 +110,7 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 const RELOAD_EVERY: Duration = Duration::from_millis(500);
 
 type CardJob = (PathBuf, Option<SystemTime>);
-type CardResult = (PathBuf, Option<SystemTime>, Option<tiny_skia::Pixmap>);
+type CardResult = (PathBuf, Option<SystemTime>, Option<egui::ColorImage>);
 
 type WaveJob = (u64, String, PathBuf);
 type WaveResult = (u64, String, Result<Vec<f32>, String>);
@@ -129,7 +131,11 @@ pub(crate) struct Studio {
     expanded_preview: bool,
     safe_guide: bool,
     timeline: Timeline,
+    /// The height the timeline's card was given, and the room there was then.
+    timeline_size: Option<(f32, f32)>,
     playhead: f64,
+    /// Where a finished draft greets with a picture. Play starts at the beginning from there.
+    greets: Option<f64>,
     timecode: String,
     playback: Playback,
     /// An agent's edit interrupted playback; go on from the playhead.
@@ -182,7 +188,6 @@ pub(crate) struct Studio {
     guide: guide::Guide,
     drops: drops::Drops,
     clip_tools: clip_tools::ClipTools,
-    tools: tools::Tools,
     songs: timeline::beats::Reader,
     inspector: inspector::Inspector,
 }
@@ -228,6 +233,7 @@ impl Studio {
                     let [width, height] = playback::preview_size(&project.canvas, 480);
                     render::render_frame(&project, &path, project.duration() / 3.0, width, height)
                         .ok()
+                        .map(on_card)
                 })();
                 if card_results.send((path, modified, thumbnail)).is_err() {
                     break;
@@ -251,7 +257,9 @@ impl Studio {
             expanded_preview: false,
             safe_guide: false,
             timeline: Timeline::default(),
+            timeline_size: None,
             playhead: 0.0,
+            greets: None,
             timecode: String::new(),
             playback: Playback::new(),
             resume: false,
@@ -296,7 +304,6 @@ impl Studio {
             guide: guide::Guide::load(),
             drops: drops::Drops::default(),
             clip_tools: clip_tools::ClipTools::default(),
-            tools: tools::Tools::default(),
             songs,
             inspector: inspector::Inspector::default(),
         };
@@ -379,6 +386,8 @@ impl Studio {
         self.timeline = Timeline::default();
         self.timeline.snapping = snapping;
         self.timeline.fit_zoom();
+        self.timeline_size = None;
+        self.greets = None;
         self.ask = ask::Ask::default();
         self.menus = Menus::default();
         // A first cut comes with what to do next.
@@ -635,7 +644,8 @@ impl Studio {
             if duration <= 0.0 {
                 return;
             }
-            if self.playhead >= duration {
+            let greets = self.greets.take() == Some(self.playhead);
+            if greets || self.playhead >= duration {
                 self.playhead = 0.0;
             }
             self.timeline.reveal(self.playhead);
@@ -748,7 +758,7 @@ impl Studio {
                 card.thumbnail = image.map_or(Thumbnail::Unavailable, |image| {
                     Thumbnail::Ready(ctx.load_texture(
                         "project thumbnail",
-                        pixmap_image(&image),
+                        image,
                         egui::TextureOptions::LINEAR,
                     ))
                 });
@@ -894,13 +904,35 @@ impl Studio {
             bottom: 4,
         };
         let room = ui.available_height();
-        let tall = Timeline::height(&doc.project) + tools::HEIGHT + f32::from(margin.bottom + gap);
-        egui::Panel::bottom(egui::Id::unique(("timeline", &doc.path)))
-            // As tall as its tracks, and never so tall that the picture is not the larger one.
-            .default_size(tall.clamp(room * 0.3, room * 0.38).max(140.0))
+        let most = (room * 0.61).min(room - 270.0).max(140.0);
+        let panel = egui::Id::unique(("timeline", &doc.path));
+        let id = ui.scope_id().with_salt(egui::IdSalt::new(panel));
+        let own = egui::PanelState::load(ui.ctx(), id).map(|panel| panel.size().y);
+        // The size it was given, until somebody drags its edge. It is worked out again when the
+        // room changes: the text size arrives after the first frame, and windows are resized.
+        let given = self.timeline_size.filter(|(_, given)| {
+            let own = own.unwrap_or(*given);
+            (own - given).abs() < 1.0
+        });
+        let size = match given {
+            Some((before, size)) if (before - room).abs() < 1.0 => size,
+            _ => {
+                let tall = Timeline::height(&doc.project) + tools::HEIGHT;
+                // As tall as its tracks, and never so tall that the picture is not the larger one.
+                let tall = tall + f32::from(margin.bottom + gap);
+                tall.clamp(room * 0.3, room * 0.38).clamp(140.0, most)
+            }
+        };
+        if given.is_some() || own.is_none() {
+            if own.is_some_and(|own| (own - size).abs() >= 1.0) {
+                ui.data_mut(|data| data.remove::<egui::PanelState>(id));
+            }
+            self.timeline_size = Some((room, size));
+        }
+        egui::Panel::bottom(panel)
+            .default_size(size)
             .min_size(140.0)
-            // A text zoom can shrink the viewport after the initial sizing pass.
-            .max_size((room * 0.61).min(room - 270.0).max(140.0))
+            .max_size(most)
             .resizable(true)
             .show_separator_line(false)
             .frame(theme::card(margin).outer_margin(egui::Margin {
@@ -1039,6 +1071,7 @@ impl eframe::App for Studio {
             if self.document.is_some() {
                 let (browser, inspector) = side_panel::columns(ui.available_width());
                 self.browser(ui, browser);
+                let inspector = inspector.beside_player(ui.available_width());
                 self.inspector(ui, inspector);
             }
         }
@@ -1089,7 +1122,7 @@ impl eframe::App for Studio {
                     .as_ref()
                     .is_some_and(|(_, names)| !names.is_empty())
                 || ((self.browse.tab != Tab::Media
-                    || self.browse.media.part != media::Part::Footage
+                    || self.browse.media.part != media::Part::Stock
                     || self.footage.ready())
                     && (!self.services.higgsfield_connected()
                         || self.services.generate.capture_ready())
@@ -1125,7 +1158,7 @@ impl eframe::App for Studio {
                 && self.ask.ready()
                 // The start screen shows what the readiness check found.
                 && self.readiness.result.is_some()
-                && (self.document.is_some() || !self.start.looking());
+                && (self.document.is_some() || self.start.settled());
             // A drop capture waits for what the drop started: an import, a look at the files
             // given to the start screen, and a preview of the result.
             let settled = !self.drops.importing()
@@ -1223,10 +1256,12 @@ pub(crate) fn filename(path: &Path) -> String {
         .into_owned()
 }
 
-/// Files that VeeCut keeps for itself: where a person is in a video, and the stickers, which have a
-/// tab of their own.
+/// Files that VeeCut keeps for itself: where a person is in a video, and the stickers and sounds
+/// that come with it, which have tabs of their own.
 fn own_business(asset: &Asset) -> bool {
-    asset.role == AssetRole::Mask || veecut_engine::stickers::is_picture(asset)
+    asset.role == AssetRole::Mask
+        || veecut_engine::stickers::is_picture(asset)
+        || browse::audio::own_sound(&asset.path).is_some()
 }
 
 /// What a file of the project is called. That a sticker is one is nobody's business.

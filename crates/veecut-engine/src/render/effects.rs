@@ -106,7 +106,7 @@ pub(super) fn draw(
 }
 
 /// The value given, or for 0 the default the effect's list of settings names.
-fn or_default(effect: &Effect, field: ParamField, value: f32) -> f32 {
+pub(super) fn or_default(effect: &Effect, field: ParamField, value: f32) -> f32 {
     if value > 0.0 {
         return value;
     }

@@ -10,10 +10,10 @@ pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, item: &mut
     let Some(clip) = item.clip_mut() else {
         return false;
     };
-    let mut changed = section(ui, "Filter", true, |ui| {
+    let mut changed = tune(ui, &mut clip.tune);
+    changed |= section(ui, "Filter", clip.filter.is_some(), |ui| {
         filter(ui, state, scene.project, &mut clip.filter, own)
     });
-    changed |= tune(ui, &mut clip.tune);
     changed |= section(ui, "Treatment", clip.grade.is_some(), |ui| {
         grade(ui, &mut clip.grade, height)
     });

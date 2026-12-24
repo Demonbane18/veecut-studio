@@ -22,6 +22,7 @@ use super::grade_key;
 use super::grade_lut::{ColorLut, Luts};
 use super::layer::{self, Placed};
 use super::math::{self, channel_curves, color_unchanged, separable};
+use super::skin::Faces;
 use super::transitions::{self, Join};
 
 pub(crate) struct Grade {
@@ -214,16 +215,20 @@ pub(crate) fn render_at(
                     fps,
                     gfx,
                 ),
-                ItemBody::Adjust(adjust) => layer::adjust(
-                    &mut pixmap,
-                    item,
-                    frame_px(adjust.frame, f.w, f.h),
-                    math::pose_at(item, f.t - item.start).opacity,
-                    &mut scratch.rgba,
-                    f.t,
-                    fps,
-                    gfx,
-                ),
+                ItemBody::Adjust(adjust) => {
+                    let frame = frame_px(adjust.frame, f.w, f.h);
+                    layer::adjust(
+                        &mut pixmap,
+                        item,
+                        frame,
+                        math::pose_at(item, f.t - item.start).opacity,
+                        &Faces::on_canvas(project, item, f.t, (f.w, f.h), frame),
+                        &mut scratch.rgba,
+                        f.t,
+                        fps,
+                        gfx,
+                    )
+                }
                 ItemBody::Text(text) if text.preset != TextPreset::Mega => {
                     draw_overlay_text(&mut pixmap, &f, gfx, item, text, &mut scratch.rgba);
                 }
@@ -657,6 +662,7 @@ fn draw_composed(
                 radius: 0.0,
                 canvas_h: big.h,
                 banded: true,
+                faces: Faces::on_clip(f.project, item, clip, f.t, (big.w, big.h)),
             };
             let fps = f.project.canvas.fps.max(1.0);
             layer::draw_clip(target, item, &mut img, placed, alpha, f.t, fps);
@@ -878,6 +884,7 @@ fn draw_overlay(
                 radius,
                 canvas_h: f.h,
                 banded: anim.is_some(),
+                faces: Faces::on_clip(f.project, item, clip, f.t, (w, h)),
             };
             let fps = f.project.canvas.fps.max(1.0);
             layer::draw_clip(pixmap, item, &mut img, placed, alpha, f.t, fps);
@@ -1866,6 +1873,97 @@ mod tests {
             height: img.height(),
             fps: 0.0,
             has_audio: false,
+        }
+    }
+
+    /// Two patches of skin with the same spots; the project knows a face on the left one only.
+    #[test]
+    fn smooth_skin_follows_the_face_through_what_is_done_to_the_clip() {
+        use crate::project::{Adjust, Effect, FaceSample, Fx, Zoom};
+        let dir = tempfile::tempdir().unwrap();
+        let shot = RgbaImage::from_fn(480, 360, |x, y| {
+            if (170..310).contains(&x) {
+                return image::Rgba([20, 40, 80, 255]);
+            }
+            // Soft spots, ten pixels from one to the next.
+            let wave = |v: u32| (v as f32 * 0.2 * std::f32::consts::PI).sin();
+            let spot = 1.0 + 0.08 * wave(x) * wave(y);
+            let [r, g, b] = [174.0, 121.0, 89.0].map(|c: f32| (c * spot) as u8);
+            image::Rgba([r, g, b, 255])
+        });
+        let skin = |amount: f32| Effect {
+            fx: Fx::SmoothSkin,
+            amount,
+            size: 0.0,
+            speed: 0.0,
+            color: None,
+            seed: 0,
+        };
+        let mut p = still(dir.path(), (480, 360), &shot);
+        let face = FaceSample {
+            t: 0.0,
+            x: 0.06,
+            y: 0.3,
+            w: 0.225,
+            h: 0.3,
+        };
+        p.faces.insert("still".into(), vec![face]);
+        // How uneven the picture is around `x`, half way down.
+        let uneven = |frame: &Pixmap, x: u32| {
+            let side = (x - 30..x + 30).map(|x| f32::from(rgb(frame, x, 183)[1]));
+            let mean = side.clone().sum::<f32>() / 60.0;
+            side.map(|v| (v - mean).abs()).sum::<f32>() / 60.0
+        };
+        type Change = fn(&mut Clip);
+        let cases: [(&str, Change, u32, u32); 3] = [
+            ("as it is", |_| {}, 80, 400),
+            ("mirrored", |c| c.flip_x = true, 400, 80),
+            (
+                "zoomed",
+                |c| {
+                    c.zooms.push(Zoom {
+                        at: 0.0,
+                        duration: 2.0,
+                        scale: 1.2,
+                        focus: None,
+                        ease: 0.0,
+                    })
+                },
+                48,
+                432,
+            ),
+        ];
+        for (name, change, near, far) in cases {
+            let mut p = p.clone();
+            edit(&mut p, change);
+            let plain = frame(&p, dir.path(), 0.5);
+            let mut own = p.clone();
+            own.main_mut().items[0].effects.push(skin(1.0));
+            let mut whole = p.clone();
+            let mut over = Item::new("fx", 0.0, 2.0, ItemBody::Adjust(Adjust::default()));
+            over.effects.push(skin(1.0));
+            let top = (whole.tracks.iter()).position(|t| t.kind == TrackKind::Overlay);
+            whole.tracks[top.unwrap()].items.push(over);
+            for (way, p) in [("on the clip", own), ("over the picture", whole)] {
+                p.validate().unwrap();
+                let seen = frame(&p, dir.path(), 0.5);
+                let (before, after) = (uneven(&plain, near), uneven(&seen, near));
+                assert!(
+                    after < 0.6 * before,
+                    "{name}, {way}: {before} became {after}"
+                );
+                assert_eq!(
+                    uneven(&plain, far),
+                    uneven(&seen, far),
+                    "{name}, {way}: the other patch"
+                );
+                let (_, stream) = super::super::FrameStream::new(&p, dir.path(), 0.0, 480, 360)
+                    .unwrap()
+                    .nth(15)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(seen.data(), stream.data(), "{name}, {way}: the export");
+            }
         }
     }
 

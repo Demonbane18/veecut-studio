@@ -28,17 +28,20 @@ struct Tools {
     frame: Option<(Footage, RgbaImage)>,
 }
 
-/// A frame of a file, by its millisecond.
+/// A frame of a file, by its millisecond, and the part of it the cards show.
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub(super) struct Footage {
     path: PathBuf,
     still: bool,
     at: i64,
+    /// Left, top, width and height in thousandths of the file.
+    part: [u16; 4],
 }
 
 impl Footage {
-    /// What `clip` shows in the middle of its first two seconds. One moment for the whole clip,
-    /// so that the cards do not change under the pointer while the playhead moves.
+    /// What `clip` shows in the middle of its first two seconds, in the shape of a card around the
+    /// person in it. One moment for the whole clip, so that the cards do not change under the
+    /// pointer while the playhead moves.
     pub fn of(scene: &Scene, item: &Item, clip: &Clip) -> Option<Self> {
         let asset = scene.project.asset(&clip.asset)?;
         let still = match asset.kind {
@@ -47,21 +50,58 @@ impl Footage {
             AssetKind::Audio | AssetKind::Lut => return None,
         };
         let at = clip.src_in + item.duration.min(2.0) * 0.5 * clip.speed;
+        let kind = scene
+            .find(&item.id)
+            .map_or(TrackKind::Main, |found| found.0);
+        let seen = crop::window(scene.project, kind, clip);
+        // Nobody was looked for: the head of somebody who stands is over the middle.
+        let head = Point::new(crop::center(seen).x, seen.y + seen.h * 0.38);
+        let middle = crop::subject(scene.project, clip, at).unwrap_or(head);
+        let part = card_part(seen, middle, asset);
         Some(Self {
             path: scene.project.asset_path(scene.dir, asset),
             still,
             at: if still { 0 } else { (at * 1000.0) as i64 },
+            part: part.map(|side| (side * 1000.0).round() as u16),
         })
     }
 
-    fn read(&self) -> anyhow::Result<RgbaImage> {
-        if self.still {
-            let file = image::ImageReader::open(&self.path)?.with_guessed_format()?;
-            Ok(file.decode()?.thumbnail(240, 240).to_rgba8())
-        } else {
-            media::frame_rgba(&self.path, self.at as f64 / 1000.0, 240)
+    /// The same frame from edge to edge.
+    pub fn whole(self) -> Self {
+        Self {
+            part: [0, 0, 1000, 1000],
+            ..self
         }
     }
+
+    fn read(&self) -> anyhow::Result<RgbaImage> {
+        let whole = if self.still {
+            let file = image::ImageReader::open(&self.path)?.with_guessed_format()?;
+            file.decode()?.thumbnail(480, 480).to_rgba8()
+        } else {
+            media::frame_rgba(&self.path, self.at as f64 / 1000.0, 480)?
+        };
+        let (w, h) = whole.dimensions();
+        let part = |of: u16, side: u32| u32::from(of) * side / 1000;
+        let [x, y, wide, tall] = self.part;
+        let (wide, tall) = (part(wide, w).max(2), part(tall, h).max(2));
+        let cut = image::imageops::crop_imm(&whole, part(x, w), part(y, h), wide, tall);
+        Ok(cut.to_image())
+    }
+}
+
+/// The largest part of `room` in the shape of a card with `head` in it, and what is
+/// under it: left, top, width and height.
+fn card_part(room: Rect, head: Point, asset: &Asset) -> [f32; 4] {
+    let shape = kit::TILE * asset.height.max(1) as f32 / asset.width.max(1) as f32;
+    let w = (room.h * shape).min(room.w);
+    let h = (w / shape).min(room.h);
+    let within = |at: f32, from: f32, room: f32, side: f32| {
+        (at - side / 2.0).clamp(from, from + (room - side).max(0.0))
+    };
+    let x = within(head.x, room.x, room.w, w);
+    let y = within(head.y + h * 0.12, room.y, room.h, h);
+    [x, y, w, h]
 }
 
 impl Tools {
@@ -288,4 +328,42 @@ fn key(of: impl std::hash::Hash) -> u64 {
     let mut hash = DefaultHasher::new();
     of.hash(&mut hash);
     hash.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_shows_the_person_and_stays_inside_the_crop() {
+        let project = place::tests::project();
+        let photo = &project.assets[0];
+        let inside = |[x, y, w, h]: [f32; 4], at: Point| {
+            (x..=x + w).contains(&at.x) && (y..=y + h).contains(&at.y)
+        };
+        let left = Rect {
+            w: 0.5,
+            ..Rect::FULL
+        };
+        let tall = Rect {
+            x: 0.56,
+            w: 0.316,
+            ..Rect::FULL
+        };
+        for (room, face) in [
+            (Rect::FULL, Point::new(0.85, 0.3)),
+            (Rect::FULL, Point::new(0.5, 0.5)),
+            (left, Point::new(0.1, 0.9)),
+            // What a tall video shows of a wide one: her, close, and not the wall beside her.
+            (tall, Point::new(0.72, 0.3)),
+        ] {
+            let part = card_part(room, face, photo);
+            assert!(inside(part, face), "{part:?}");
+            let [x, y, w, h] = part;
+            assert!(x >= room.x && x + w <= room.x + room.w + 1e-6, "{part:?}");
+            assert!(y >= room.y && y + h <= room.y + room.h + 1e-6, "{part:?}");
+            let shape = w * photo.width as f32 / (h * photo.height as f32);
+            assert!((shape - kit::TILE).abs() < 0.01, "{shape}");
+        }
+    }
 }

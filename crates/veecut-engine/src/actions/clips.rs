@@ -6,14 +6,14 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 
-use super::{Edit, NothingToDo, Report, captions, clock, nothing, seconds, sound};
+use super::{Edit, NothingToDo, Report, clock, nothing, seconds, sound};
 use crate::analyze::Beats;
 use crate::derive::{self, Curve, Job, Made, Strength};
 use crate::ops::{self, Op};
 use crate::project::{
     Asset, AssetKind, AssetRole, Clip, Item, TrackKind, Transition, TransitionKind,
 };
-use crate::recipes::{self, count};
+use crate::recipes::count;
 
 /// The clips an action works on.
 pub(super) struct Chosen {
@@ -318,36 +318,11 @@ pub(super) fn reverse(edit: &mut Edit) -> Result<Report> {
     let tally = each(edit, "Turning the clip round", &[id], |job, p, id| {
         derive::reverse(job, p, id, sound)
     })?;
-    recaption(edit, from, to)?;
     edit.look_at = Some(from);
     Ok((
         tally.said,
         Some(format!("{} to {}", clock(from), clock(to))),
     ))
-}
-
-/// Writes the captions between two moments again, from what is heard there now. Nobody can read
-/// along with a clip that plays backwards.
-fn recaption(edit: &mut Edit, from: f64, to: f64) -> Result<()> {
-    if !captions::shown(&edit.p) {
-        return Ok(());
-    }
-    let inside = |page: &Item| {
-        let middle = page.start + page.duration / 2.0;
-        middle > from && middle < to
-    };
-    let mut pages = crate::captions::current(&edit.p).to_vec();
-    pages.retain(|page| !inside(page));
-    let heard = recipes::heard(edit.scene.dir(), &edit.p).unwrap_or_default();
-    let new = crate::captions::build_all(&edit.p, &heard);
-    pages.extend(new.into_iter().filter(inside));
-    pages.sort_by(|a, b| a.start.total_cmp(&b.start));
-    for (i, page) in pages.iter_mut().enumerate() {
-        page.id = format!("cap-{}", i + 1);
-    }
-    let changes = crate::captions::replacement_ops(&edit.p, pages)?;
-    ops::apply_all(&mut edit.p, &changes)?;
-    Ok(())
 }
 
 pub(super) fn ramp(edit: &mut Edit) -> Result<Report> {
@@ -375,7 +350,7 @@ pub(super) fn steady(edit: &mut Edit) -> Result<Report> {
     if ids.is_empty() {
         return nothing("There is no video here, only still pictures.");
     }
-    let doing = "Steadying the picture";
+    let doing = "Stabilizing the picture";
     let tally = each(edit, doing, &ids, |job, p, id| {
         derive::steady(job, p, id, strength)
     })?;
@@ -383,7 +358,7 @@ pub(super) fn steady(edit: &mut Edit) -> Result<Report> {
         if off {
             format!("Put {n} back as filmed")
         } else {
-            format!("Steadied {n}")
+            format!("Stabilized {n}")
         }
     })
 }

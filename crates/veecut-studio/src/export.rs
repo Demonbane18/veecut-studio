@@ -32,7 +32,7 @@ type Place = (&'static str, fn() -> Canvas);
 
 /// Where people post, with the shape a video has there.
 const PLACES: [Place; 4] = [
-    ("TikTok, Reels", Canvas::vertical),
+    ("TikTok and Reels", Canvas::vertical),
     ("YouTube", Canvas::landscape),
     ("Feed", Canvas::portrait),
     ("Square", Canvas::square),
@@ -57,11 +57,20 @@ enum Level {
 }
 
 impl Level {
-    const ALL: [(Self, &str); 3] = [
-        (Self::Draft, "Quick draft"),
-        (Self::Best, "Best quality"),
-        (Self::Uhd, "Sharp 4K"),
-    ];
+    /// What there is to choose from for a video of `canvas`, the best one with the number people
+    /// know it by. Without 4K when that has no more pixels.
+    fn choices(canvas: &Canvas) -> Vec<(Self, String)> {
+        let short = canvas.width.min(canvas.height);
+        let best = match short {
+            2160.. => "Best 4K".into(),
+            _ => format!("Best {short}p"),
+        };
+        let mut choices = vec![(Self::Draft, "Quick draft".into()), (Self::Best, best)];
+        if Self::Uhd.size(canvas) != [canvas.width, canvas.height] {
+            choices.push((Self::Uhd, "Sharp 4K".into()));
+        }
+        choices
+    }
 
     fn quality(self) -> Quality {
         match self {
@@ -101,6 +110,18 @@ impl Save {
         captions: false,
         cover: false,
         sound: false,
+    };
+
+    const CAPTIONS: Self = Self {
+        video: false,
+        captions: true,
+        ..Self::VIDEO
+    };
+
+    const COVER: Self = Self {
+        video: false,
+        cover: true,
+        ..Self::VIDEO
     };
 
     /// Whether something is saved that every file of the edit goes into, and its rights with it.
@@ -196,6 +217,10 @@ pub(super) struct Export {
     receipt: bool,
     /// The revision of the edit that was exported last.
     exported: u64,
+    /// How loud the video was before Make it louder, while and after that runs.
+    quiet: Option<f32>,
+    /// The size, quality and files of the last export, to make the same again.
+    made: (Option<[u32; 2]>, Level, Save),
     bytes: u64,
     /// How the last file's size compares to what was expected. The same footage goes on like that.
     weight: f64,
@@ -240,6 +265,8 @@ impl Default for Export {
             check: None,
             receipt: false,
             exported: 0,
+            quiet: None,
+            made: (None, Level::Best, Save::VIDEO),
             bytes: 0,
             weight: 1.0,
             live: None,
@@ -406,6 +433,8 @@ impl Export {
         self.beside.clear();
         self.beside_problem = None;
         self.live = None;
+        self.quiet = None;
+        self.made = (self.preset, self.level, self.save);
         self.copied = false;
         self.check = Some(Check::Running(check));
         self.problem = None;
@@ -545,26 +574,39 @@ impl Studio {
         }
     }
 
-    /// `outbox/<project>-v<n>.mp4`, the next draft name not yet taken. Captions or a cover saved
-    /// without a video hold their number too.
+    /// `outbox/<the project's name>.mp4`, with a number when that is taken, also by captions or a
+    /// cover saved without a video.
     fn next_export_path(&self, doc: &Document) -> Result<PathBuf, String> {
-        let slug = doc
-            .dir()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("edit");
-        let mut path = self
-            .workspace
-            .next_draft_path(slug)
-            .map_err(|error| format!("{error:#}"))?;
-        while BESIDE.iter().any(|end| path.with_extension(end).exists()) {
-            let stem = path.file_stem().and_then(|stem| stem.to_str());
-            let Some((_, ExportName::Draft(n))) = stem.and_then(ExportName::from_stem) else {
-                break;
-            };
-            path.set_file_name(format!("{slug}-v{}.mp4", n + 1));
+        let outbox = self.workspace.outbox();
+        // An outbox nobody can read is said before anything is made for it.
+        match std::fs::read_dir(&outbox) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", outbox.display()));
+            }
+            _ => {}
         }
-        Ok(path)
+        let slug = filename(doc.dir());
+        let name = match file_name_of(&doc.project.name) {
+            name if name.is_empty() => slug,
+            name => name,
+        };
+        let numbered = |n: u32| match n {
+            1 => name.clone(),
+            n => format!("{name} {n}"),
+        };
+        let free = |stem: &String| {
+            let mut ends = BESIDE.iter().chain(&["mp4"]);
+            // A project called "talk-v2" does not take the name of another one's second draft.
+            ExportName::from_stem(stem).is_none()
+                && !ends.any(|end| {
+                    outbox
+                        .join(format!("{stem}.{end}"))
+                        .symlink_metadata()
+                        .is_ok()
+                })
+        };
+        let stem = (1..).map(numbered).find(free).expect("numbers go on");
+        Ok(outbox.join(format!("{stem}.mp4")))
     }
 
     pub(super) fn export_dialog(&mut self, ctx: &egui::Context) {
@@ -695,8 +737,6 @@ impl Studio {
                         Some("Check the rights first.")
                     } else if !blockers.is_empty() {
                         Some("Check the rights first, or choose Quick draft.")
-                    } else if !(save.whole() || save.captions || save.cover) {
-                        Some("Choose what to save first.")
                     } else {
                         None
                     };
@@ -724,6 +764,10 @@ impl Studio {
                 self.apply(inspector::take_draft(ctx));
                 self.hand_off();
             }
+            Some(Act::Only(save)) => {
+                self.export.save = save;
+                start = true;
+            }
             Some(Act::Review) => self.review_export(),
             Some(Act::Find) => {
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
@@ -738,6 +782,10 @@ impl Studio {
         }
         if start && let Err(problem) = self.start_export(ctx) {
             self.export.problem = Some(problem);
+        }
+        // The form itself is always for a video or its sound.
+        if !self.export.running && !self.export.save.whole() {
+            self.export.save = Save::VIDEO;
         }
     }
 
@@ -801,17 +849,31 @@ impl Studio {
         if let Some(size) = picked {
             self.export.preset = (size != own).then_some(size);
         }
-        if !self.export.save.video {
+        ui.add_space(2.0);
+        let save = &mut self.export.save;
+        kit::row(ui, "Save", |ui| {
+            let kinds = [(false, "Video"), (true, "Sound")];
+            if kit::segments(ui, &mut save.sound, &kinds) {
+                save.video = !save.sound;
+            }
+        });
+        if save.sound {
+            kit::row(ui, "File", |ui| {
+                kit::segments(ui, &mut self.export.sound_file, &SOUND_FILES);
+            });
             return;
         }
         let output = self.export.output_canvas(project);
-        let uhd = Level::Uhd.size(&output) != [output.width, output.height];
-        if !uhd && self.export.level == Level::Uhd {
+        let levels = Level::choices(&output);
+        if levels.iter().all(|(level, _)| *level != self.export.level) {
             self.export.level = Level::Best;
         }
+        let levels: Vec<_> = levels
+            .iter()
+            .map(|(level, name)| (*level, &name[..]))
+            .collect();
         kit::row(ui, "Quality", |ui| {
-            let levels = if uhd { 3 } else { 2 };
-            kit::segments(ui, &mut self.export.level, &Level::ALL[..levels]);
+            kit::segments(ui, &mut self.export.level, &levels);
         });
     }
 
@@ -836,22 +898,6 @@ impl Studio {
         });
         ui.separator();
         let save = &mut self.export.save;
-        if kit::toggle_row(ui, "Video", &mut save.video).changed() && save.video {
-            save.sound = false;
-        }
-        let row = kit::toggle_row(ui, "Sound only", &mut save.sound)
-            .on_hover_text("For a podcast, or to use under another video");
-        if save.sound {
-            // The video has the sound in it.
-            save.video = false;
-            let mut place = row.rect;
-            place.max.x -= 44.0;
-            place.min.x = place.max.x - 152.0;
-            ui.place(place, |ui: &mut egui::Ui| {
-                kit::segments(ui, &mut self.export.sound_file, &SOUND_FILES);
-                ui.response()
-            });
-        }
         if self
             .document
             .as_ref()
@@ -951,6 +997,14 @@ impl Studio {
             let earlier = Icon::CLOCK_COUNTER_CLOCKWISE;
             if kit::menu_row(ui, earlier, "Earlier exports", "").clicked() {
                 act = Some(Act::Earlier);
+            }
+            if has_captions(&doc.project)
+                && kit::menu_row(ui, Icon::SUBTITLES, "Only the captions", "").clicked()
+            {
+                act = Some(Act::Only(Save::CAPTIONS));
+            }
+            if kit::menu_row(ui, Icon::IMAGE, "Only the cover", "").clicked() {
+                act = Some(Act::Only(Save::COVER));
             }
             let other = kit::menu_row(ui, Icon::SHARE_NETWORK, "Resolve or Final Cut", "");
             let other = other.on_hover_text("Cuts, layers and sound as FCPXML, captions as SRT");
@@ -1089,18 +1143,19 @@ impl Studio {
         }
     }
 
-    /// The picture as it will be exported, `height` tall.
+    /// The picture as it will be exported, `height` tall, or why there is none.
     fn shot_ui(&mut self, ui: &mut egui::Ui, canvas: &Canvas, height: f32) {
         let size = egui::vec2(ui.available_width(), height);
         let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         ui.painter()
             .rect_filled(rect, theme::CARD_RADIUS, theme::BG_APP);
         let guide = self.safe_guide;
+        let missing = missing_words(&self.missing_media());
         let cover = self.export.section.is_none() && self.export.save.cover;
         let shot = self.shot(ui.ctx(), canvas, self.export.at);
         if let Some(error) = shot.and_then(|shot| shot.error.as_ref()) {
-            let words = egui::RichText::new(error).color(theme::WARN);
-            ui.put(rect.shrink(12.0), egui::Label::new(words).wrap());
+            let words = missing.unwrap_or("This moment could not be drawn".into());
+            no_picture(ui, rect, &words).on_hover_text(error);
         } else if let Some(texture) = shot.and_then(|shot| shot.texture.as_ref()) {
             let picture = paint_texture(ui, rect, texture);
             if guide {
@@ -1122,7 +1177,11 @@ impl Studio {
             let guide = kit::icon_button(Icon::FRAME_CORNERS, "Safe area")
                 .keys(keys(ui.ctx(), Command::SafeArea));
             self.safe_guide ^= ui.add(guide.on(self.safe_guide)).clicked();
-            ui.monospace(crate::timeline::fine_clock(self.export.at));
+            kit::clock(
+                ui,
+                &crate::timeline::fine_clock(self.export.at),
+                theme::TEXT,
+            );
             let unit = Unit::new(1.0, 2, " s");
             let room = ui.available_width();
             let moment = kit::slider(ui, &mut self.export.at, 0.0..=end, unit, room);
@@ -1163,7 +1222,9 @@ impl Studio {
                 .map_err(|error| format!("{error:#}"))?;
         }
         let (out, beside) = if range.is_some() {
-            let next = self.next_export_path(doc)?;
+            let slug = filename(doc.dir());
+            let next = self.workspace.next_draft_path(&slug);
+            let next = next.map_err(|error| format!("{error:#}"))?;
             let mut stem = next.file_stem().expect("numbered draft").to_owned();
             stem.push("-section.mp4");
             let path = next.with_file_name(stem);
@@ -1330,6 +1391,13 @@ impl Studio {
         }
         let stopped = self.export.cancel.load(Ordering::Relaxed);
         self.export.finished(result);
+        if let Some(Ok(video)) = &self.export.result
+            && self.export.test_range.is_none()
+            && let Some(dir) = self.export.project.parent()
+        {
+            // Without the note it is only missing from the earlier exports.
+            let _ = self.workspace.note_export(dir, video);
+        }
         match &self.export.result {
             Some(Err(_)) if stopped => {
                 self.post_status(StatusKind::Status, "Export stopped.");
@@ -1379,11 +1447,49 @@ enum Act {
     Earlier,
     Part,
     HandOff,
+    /// These files alone, at once.
+    Only(Save),
     /// The list of what is left to check.
     Review,
     /// The folder missing files are in.
     Find,
     Allow(String),
+}
+
+/// "greer.mp4 is missing"
+fn missing_words(missing: &[String]) -> Option<String> {
+    match missing {
+        [] => None,
+        [name] => Some(format!("{name} is missing")),
+        more => Some(format!("{} files are missing", more.len())),
+    }
+}
+
+/// In place of a picture: a sign, and under it why there is none.
+fn no_picture(ui: &mut egui::Ui, rect: egui::Rect, words: &str) -> egui::Response {
+    let sign = rect.center() - egui::vec2(0.0, 16.0);
+    let icon = Icon::WARNING.size(22.0).filled(true);
+    icon.paint(ui.painter(), sign, theme::WARN);
+    let line = egui::Rect::from_center_size(
+        rect.center() + egui::vec2(0.0, 12.0),
+        egui::vec2(rect.width() - 24.0, 20.0),
+    );
+    kit::line(ui, line, words, theme::TEXT, egui::Align::Center);
+    let shown = ui.interact(rect, ui.scope_id().with("no picture"), egui::Sense::hover());
+    shown.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, words));
+    shown
+}
+
+/// `name` as a file can be called on every system. Empty when nothing of it is left.
+fn file_name_of(name: &str) -> String {
+    let sign = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+    let clean: String = name
+        .chars()
+        .map(|c| if sign(c) { ' ' } else { c })
+        .collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = clean.trim_matches('.').chars().take(80).collect();
+    short.trim().to_owned()
 }
 
 /// What is still open in the edit: its words, and a button with what it does.
@@ -1393,15 +1499,7 @@ fn checks(
     unfinished: usize,
 ) -> Vec<(String, &'static str, Act)> {
     let mut rows = Vec::new();
-    match missing {
-        [] => {}
-        [name] => rows.push((format!("{name} is missing"), "Find", Act::Find)),
-        more => rows.push((
-            format!("{} files are missing", more.len()),
-            "Find",
-            Act::Find,
-        )),
-    }
+    rows.extend(missing_words(missing).map(|words| (words, "Find", Act::Find)));
     if reviews > 0 {
         let notes = if reviews == 1 { "note" } else { "notes" };
         rows.push((format!("{reviews} {notes} to check"), "Look", Act::Review));
@@ -1566,7 +1664,7 @@ mod tests {
         };
         assert_eq!(
             names(Canvas::landscape()),
-            ["TikTok, Reels", "YouTube", "Feed", "Square"]
+            ["TikTok and Reels", "YouTube", "Feed", "Square"]
         );
         let own = places(&canvas(720, 1280));
         assert_eq!((own.len(), own[0]), (5, ("Same as project", [720, 1280])));
@@ -1749,7 +1847,18 @@ mod tests {
             for _ in 0..3 {
                 rig.frame(vec![]);
             }
-            let part = testing::find(&rig.parts, name);
+            // The window covers buttons that are called the same.
+            let layer = rig.ctx.memory(|memory| memory.top_modal_layer());
+            let on_top: Vec<egui::Rect> = rig.ctx.viewport(|viewport| {
+                let widgets = &viewport.prev_pass.widgets;
+                let all = layer.into_iter().flat_map(|it| widgets.get_layer(it));
+                all.map(|widget| widget.rect).collect()
+            });
+            let part = rig
+                .parts
+                .iter()
+                .find(|part| part.name == name && part.focusable && on_top.contains(&part.rect));
+            let part = part.or_else(|| testing::find(&rig.parts, name));
             let part = part.unwrap_or_else(|| {
                 let names: Vec<_> = rig.parts.iter().map(|part| &part.name).collect();
                 panic!("nothing is called {name}: {names:?}")
@@ -1790,32 +1899,37 @@ mod tests {
             let kind = VideoKind::default();
             let (dir, _) = ws.create_project("Talk", kind, Canvas::square()).unwrap();
             ws.save_project(&dir, &captioned()).unwrap();
-            let slug = filename(&dir);
             let mut rig = Rig::on(dir.join(PROJECT_FILE));
             // The smallest window at Large text.
             rig.size = egui::vec2(738.0, 492.0);
+            // Files are called what the project is called now, as far as a file can be.
+            let name = Op::Set {
+                path: "/name".into(),
+                value: json!("Q&A: day 1/2"),
+            };
+            assert!(rig.studio.apply(vec![name]));
             rig.studio.open_export();
             press(&mut rig, "Feed");
             assert_eq!(rig.studio.export.preset, Some([1080, 1350]));
-            press(&mut rig, "Video");
-            rig.frame(vec![]);
-            let export = testing::find(&rig.parts, "Export").unwrap();
-            assert!(!export.enabled, "nothing to save");
             press(&mut rig, "Captions file");
             press(&mut rig, "VTT");
-            press(&mut rig, "Cover picture");
-            press(&mut rig, "Export");
-            until(&mut rig, "the files", |studio| studio.export.receipt);
-            assert_eq!(
-                names(&ws.outbox()),
-                [format!("{slug}-v1.jpg"), format!("{slug}-v1.vtt")]
-            );
-            let cover = image::open(ws.outbox().join(format!("{slug}-v1.jpg"))).unwrap();
+            press(&mut rig, "Captions file");
+            press(&mut rig, "More");
+            press(&mut rig, "Only the captions");
+            until(&mut rig, "the captions", |studio| studio.export.receipt);
+            assert_eq!(names(&ws.outbox()), ["Q&A day 1 2.vtt"]);
+            // The next one gets a number of its own, and the form is for a video again.
+            press(&mut rig, "Export another");
+            assert_eq!(rig.studio.export.name, "Q&A day 1 2 2");
+            press(&mut rig, "Feed");
+            assert_eq!(rig.studio.export.save, Save::VIDEO);
+            press(&mut rig, "More");
+            press(&mut rig, "Only the cover");
+            until(&mut rig, "the cover", |studio| studio.export.receipt);
+            let cover = image::open(ws.outbox().join("Q&A day 1 2 2.jpg")).unwrap();
             assert_eq!((cover.width(), cover.height()), (1080, 1350));
             assert!(rig.studio.guide.exported.is_none(), "that was no video");
-            // The next ones get a number of their own.
             press(&mut rig, "Export another");
-            assert_eq!(rig.studio.export.name, format!("{slug}-v2"));
             for (name, problem) in [("", "Type a name"), ("one/two", "cannot have /")] {
                 rig.studio.export.name = name.into();
                 let error = rig.studio.start_export(&rig.ctx.clone()).unwrap_err();
@@ -1847,10 +1961,9 @@ mod tests {
             let asset = ws.add_asset(&mut project, &dir, &clip, role).unwrap();
             ops::apply(&mut project, &add_clip(asset, 0.0)).unwrap();
             ws.save_project(&dir, &project).unwrap();
-            let slug = filename(&dir);
             let mut rig = Rig::on(dir.join(PROJECT_FILE));
             rig.studio.open_export();
-            press(&mut rig, "Sound only");
+            press(&mut rig, "Sound");
             let save = rig.studio.export.save;
             assert!(save.sound && !save.video, "one or the other");
             for (kind, ending) in [("MP3", "mp3"), ("WAV", "wav")] {
@@ -1868,14 +1981,68 @@ mod tests {
                 assert!(rig.sees("Play"));
                 press(&mut rig, "Export another");
             }
-            assert_eq!(
-                names(&ws.outbox()),
-                [format!("{slug}-v1.mp3"), format!("{slug}-v2.wav")]
-            );
+            assert_eq!(names(&ws.outbox()), ["Podcast 2.wav", "Podcast.mp3"]);
             assert!(rig.studio.guide.exported.is_none(), "that was no video");
             // With the video there is no second file for its sound.
             press(&mut rig, "Video");
             assert!(!rig.studio.export.save.sound);
+        }
+
+        #[test]
+        fn a_quiet_video_gets_louder_with_one_press_and_stays_so() {
+            let name = "a_quiet_video_gets_louder_with_one_press_and_stays_so";
+            if !testing::with_ffmpeg(module_path!(), name, &[]) {
+                return;
+            }
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let ws = Workspace::init(&home.join("videos")).unwrap();
+            let canvas = Canvas::new(128, 72);
+            let (dir, mut project) = ws
+                .create_project("Hush", VideoKind::default(), canvas)
+                .unwrap();
+            let clip = ws.inbox().join("talk.mp4");
+            let made = std::process::Command::new(veecut_engine::media::ffmpeg().unwrap())
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=gray:s=128x72:d=3",
+                ])
+                .args(["-f", "lavfi", "-i", "sine=f=220:d=3", "-pix_fmt", "yuv420p"])
+                .arg(&clip)
+                .status();
+            assert!(made.unwrap().success());
+            let role = AssetRole::Source;
+            let asset = ws.add_asset(&mut project, &dir, &clip, role).unwrap();
+            ops::apply(&mut project, &add_clip(asset, 0.0)).unwrap();
+            project.audio.target_lufs = -20.0;
+            ws.save_project(&dir, &project).unwrap();
+            let mut rig = Rig::on(dir.join(PROJECT_FILE));
+            rig.studio.open_export();
+            press(&mut rig, "Export");
+            let checked = |studio: &Studio| studio.export.outcome().is_some();
+            until(&mut rig, "the first video", checked);
+            press(&mut rig, "Make it louder");
+            until(&mut rig, "the second video", |studio| {
+                studio.export.running || checked(studio)
+            });
+            until(&mut rig, "its check", checked);
+            rig.frame(vec![]);
+            let (video, report) = rig.studio.export.outcome().unwrap().unwrap();
+            assert!((report.integrated_lufs.unwrap() + 14.0).abs() < 1.0);
+            assert_eq!(filename(video), "Hush 2.mp4");
+            assert!(
+                rig.parts
+                    .iter()
+                    .any(|part| { part.name.ends_with("% louder than before") })
+            );
+            assert!(!rig.sees("Make it louder"));
+            // The next export is as loud, and both are among the earlier ones.
+            assert_eq!(rig.project().audio.target_lufs, -14.0);
+            let exports = ws.project_exports(&filename(&dir)).unwrap();
+            assert_eq!(exports.len(), 2);
         }
 
         /// Exercise actual egui input and the async renderer, without touching the open project.
@@ -2034,7 +2201,7 @@ mod tests {
             std::fs::write(&taken, b"another writer").unwrap();
             rig.studio.open_export_history();
             press(&mut rig, "Back");
-            assert!(rig.studio.export.name.ends_with("-v2"));
+            assert!(rig.studio.export.name.ends_with(" 2"));
             assert_eq!(std::fs::read(taken).unwrap(), b"another writer");
         }
 
@@ -2046,8 +2213,8 @@ mod tests {
             rig.studio.seek(5.0);
             rig.studio.open_export();
             for (place, quality, captions, size) in [
-                ("YouTube", "Best quality", "SRT", (1920, 1080)),
-                ("TikTok, Reels", "Sharp 4K", "VTT", (2160, 3840)),
+                ("YouTube", "Best 1080p", "SRT", (1920, 1080)),
+                ("TikTok and Reels", "Sharp 4K", "VTT", (2160, 3840)),
             ] {
                 press(&mut rig, place);
                 press(&mut rig, quality);
@@ -2129,7 +2296,7 @@ mod tests {
             press(&mut rig, "Quick draft");
             rig.frame(vec![]);
             assert!(testing::find(&rig.parts, "Export").unwrap().enabled);
-            press(&mut rig, "Best quality");
+            press(&mut rig, "Best 1080p");
             press(&mut rig, "Allow");
             rig.frame(vec![]);
             assert!(testing::find(&rig.parts, "Export").unwrap().enabled);

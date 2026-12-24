@@ -654,7 +654,7 @@ impl Studio {
                                 let dot = egui::Vec2::splat(12.0);
                                 let (dot, _) = ui.allocate_exact_size(dot, egui::Sense::hover());
                                 ui.painter().circle_filled(dot.center(), 5.0, theme::HOT);
-                                ui.monospace(clock(mic.seconds()));
+                                kit::clock(ui, &clock(mic.seconds()), theme::TEXT);
                                 stop = ui.add(kit::quiet((Icon::STOP, "Stop"))).clicked();
                             });
                         });

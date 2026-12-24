@@ -21,12 +21,19 @@ pub(super) fn style(
 ) {
     let mut s = scene.project.captions.clone();
     let mut ch = item.is_some_and(|item| {
-        section(ui, "Styles", true, |ui| {
+        // One caption is selected, and what is chosen here goes to every one.
+        section(ui, "All captions", true, |ui| {
             cards(ui, state, scene, item, &mut s)
         })
     });
+    // Hiding them is what the eye on their track is for.
+    let now = s.mode;
     let modes = CaptionMode::ALL.iter().copied();
-    ch |= pick(ui, "Mode", &mut s.mode, modes, CaptionMode::label);
+    let modes = modes.filter(|mode| *mode != CaptionMode::Off || now == CaptionMode::Off);
+    ch |= pick(ui, "Animation", &mut s.mode, modes, |mode| match mode {
+        CaptionMode::Off => "Hidden",
+        mode => mode.label(),
+    });
     if s.mode != CaptionMode::Off {
         ch |= look(ui, state, scene, &mut s, item.is_none());
     }
@@ -77,7 +84,11 @@ fn cards(
     } else {
         style.position
     };
-    *style = CaptionStyle { position, ..look };
+    *style = CaptionStyle {
+        position,
+        fixed: style.fixed && position == style.position,
+        ..look
+    };
     true
 }
 
@@ -144,15 +155,21 @@ fn look(
     let mut ch = kit::row(ui, "Font", |ui| {
         text::font_menu(ui, state, scene, &mut s.font)
     });
-    ch |= place(ui, &mut s.position);
-    text::with_typography(project, scene.dir, |fonts| {
-        let places = fonts.graphics.caption_placements_iter(project);
-        place_status(ui, &project.captions, places);
-    });
-    ch |= size_slider(ui, "Size", &mut s.size, 0.01..=0.2, height);
     ch |= color(ui, "Color", &mut s.color);
     if s.boxed || matches!(s.mode, CaptionMode::Highlight | CaptionMode::Pills) {
         ch |= color(ui, "Highlight", &mut s.highlight);
+    }
+    ch |= size_slider(ui, "Size", &mut s.size, 0.01..=0.2, height);
+    ch |= place(ui, &project.canvas, s);
+    let hidden = text::with_typography(project, scene.dir, |fonts| {
+        let pages = fonts.graphics.caption_placements_iter(project);
+        pages.filter(|page| page.face == FaceFit::Hidden).count()
+    });
+    if hidden > 0 {
+        let pages = if hidden == 1 { "page" } else { "pages" };
+        let words = format!("{hidden} {pages} hidden to keep faces and text clear");
+        let words = egui::RichText::new(words).small().color(WARN);
+        ui.add(egui::Label::new(words).wrap());
     }
     // Words that come one by one have a soft shadow of their own and no outline.
     if s.mode != CaptionMode::Reveal {
@@ -161,8 +178,12 @@ fn look(
     }
     ch |= toggle(ui, "Capitals", &mut s.uppercase);
     ch |= section(ui, "More", false, |ui| {
-        let percent = Unit::PERCENT;
-        let mut ch = slider(ui, "Height", &mut s.position, 0.0..=1.0, percent, 0.7);
+        let mut at = caption_height(scene);
+        let usual = usual_height(&project.canvas, s.mode);
+        let mut ch = slider(ui, "Height", &mut at, 0.0..=1.0, Unit::PERCENT, usual);
+        if ch {
+            (s.position, s.fixed) = (at, true);
+        }
         ch |= toggle(ui, "Dark box", &mut s.boxed);
         ch |= toggle(ui, "Dark text on light pictures", &mut s.ink_on_light);
         // How the words are split into pages concerns all of them, so it is with the browser.
@@ -176,81 +197,59 @@ fn look(
     ch
 }
 
-fn spot_label(spot: Spot) -> &'static str {
-    match spot {
-        Spot::Upper => "Upper",
-        Spot::Middle => "Middle",
-        Spot::Lower => "Lower",
+/// Where captions go when nobody chose a place, before they make room for a face: clear of what
+/// phone apps cover, and low on a wide video.
+fn usual_height(canvas: &Canvas, mode: CaptionMode) -> f32 {
+    if mode == CaptionMode::Subtitle {
+        CaptionStyle::default().position
+    } else if canvas.width > canvas.height {
+        0.8
+    } else {
+        Placement::Named(Spot::Upper).fraction()
     }
 }
 
-/// The named place at `y`, if it is one.
-fn spot_at(y: f32) -> Option<Spot> {
-    [Spot::Upper, Spot::Middle, Spot::Lower]
-        .into_iter()
-        .find(|spot| (Placement::Named(*spot).fraction() - y).abs() < 0.001)
-}
-
-fn place(ui: &mut Ui, y: &mut f32) -> bool {
-    kit::row(ui, "Place", |ui| {
-        let mut spot = spot_at(*y);
-        let spots = [Spot::Upper, Spot::Middle, Spot::Lower];
-        let spots = spots.map(|spot| (Some(spot), spot_label(spot)));
-        let changed = kit::segments(ui, &mut spot, &spots);
-        if let Some(spot) = spot.filter(|_| changed) {
-            *y = Placement::Named(spot).fraction();
-        }
-        changed
+/// The middle of the captions as they stand at the playhead, or else on their first page.
+pub(crate) fn caption_height(scene: &Scene) -> f32 {
+    let project = scene.project;
+    if project.captions.fixed {
+        return project.captions.position;
+    }
+    text::with_typography(project, scene.dir, |fonts| {
+        let pages = fonts.graphics.caption_placements_iter(project);
+        let away = |page: &CaptionPlacement| {
+            let now = (page.start..page.end).contains(&scene.playhead);
+            if now { -1.0 } else { page.start }
+        };
+        let page = pages.min_by(|a, b| away(a).total_cmp(&away(b)));
+        page.map_or(project.captions.position, |page| {
+            page.bounds.y + page.bounds.h / 2.0
+        })
     })
 }
 
-/// Says how many pages are smaller so that they fit, and how many stand elsewhere or are gone so as
-/// not to cover a face or other text.
-fn place_status<'a>(
-    ui: &mut Ui,
-    style: &CaptionStyle,
-    placements: impl Iterator<Item = &'a CaptionPlacement>,
-) {
-    let name = |y: f32| spot_at(y).map_or("Custom", spot_label);
-    let mut drawn = None;
-    let (mut pages, mut smaller, mut moved, mut hidden) = (0, 0, 0, 0);
-    for page in placements {
-        pages += 1;
-        smaller += usize::from(page.smaller(style));
-        if page.face == FaceFit::Hidden {
-            hidden += 1;
-            continue;
-        }
-        moved += usize::from(page.slot != Slot::Requested);
-        drawn.get_or_insert(match page.slot {
-            Slot::Upper => "Upper",
-            Slot::Lower => "Lower",
-            Slot::Requested if page.clamped && page.requested < 0.5 => "Upper",
-            Slot::Requested if page.clamped => "Lower",
-            Slot::Requested if style.mode == CaptionMode::Subtitle && style.position == 0.70 => {
-                "Lower"
-            }
-            Slot::Requested => name(page.requested),
-        });
+/// A place by name, where every page then stands, or VeeCut's own choice, which keeps each page
+/// clear of faces and titles.
+fn place(ui: &mut Ui, canvas: &Canvas, s: &mut CaptionStyle) -> bool {
+    let at = |spot| Some(Placement::Named(spot).fraction());
+    let all = [
+        (None, "Auto"),
+        (at(Spot::Upper), "Upper"),
+        (at(Spot::Middle), "Middle"),
+        (at(Spot::Lower), "Lower"),
+    ];
+    let mut now = s.fixed.then_some(s.position);
+    if let Some(y) = &mut now {
+        // From a file or a drag it is a hair beside the name.
+        let named = all.iter().filter_map(|(at, _)| *at);
+        *y = (named.into_iter().find(|at| (at - *y).abs() < 0.001)).unwrap_or(*y);
     }
-    let note = |ui: &mut Ui, words: String, color| {
-        ui.add(egui::Label::new(egui::RichText::new(words).small().color(color)).wrap());
-    };
-    if smaller > 0 {
-        let words = format!("Smaller on {smaller} of {pages} pages so the words fit");
-        note(ui, words, theme::TEXT_MUTED);
+    if !choices(ui, "Place", &mut now, &all) {
+        return false;
     }
-    if moved > 0
-        && let Some(drawn) = drawn
-    {
-        let words = format!("{drawn} on {moved} of {pages} pages, away from faces and text");
-        note(ui, words, theme::TEXT_MUTED);
-    }
-    if hidden > 0 {
-        let pages = if hidden == 1 { "page" } else { "pages" };
-        let words = format!("{hidden} {pages} hidden to keep faces and text clear");
-        note(ui, words, WARN);
-    }
+    s.position = now.unwrap_or_else(|| usual_height(canvas, s.mode));
+    s.fixed = now.is_some();
+    true
 }
 
 /// One caption: its words in a line, and each of them to mark and to time.
@@ -358,44 +357,6 @@ pub(super) fn apply_line(words: &mut Vec<Word>, line: &str, duration: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn caption_places_report_moved_and_hidden_pages_separately() {
-        let moved = CaptionPlacement {
-            item: "moved".into(),
-            start: 0.0,
-            end: 1.0,
-            requested: 0.25,
-            bounds: Rect {
-                x: 0.1,
-                y: 0.75,
-                w: 0.8,
-                h: 0.1,
-            },
-            size: 0.045,
-            slot: Slot::Lower,
-            clamped: false,
-            face: FaceFit::Moved,
-            face_gaps: false,
-        };
-        let hidden = CaptionPlacement {
-            item: "hidden".into(),
-            start: 1.0,
-            end: 2.0,
-            face: FaceFit::Hidden,
-            ..moved.clone()
-        };
-        let style = CaptionStyle {
-            position: 0.25,
-            ..CaptionStyle::default()
-        };
-        let mut stage = crate::testing::Stage::new([300.0, 200.0]);
-        stage.frame(vec![], |ui| {
-            place_status(ui, &style, [&moved, &hidden].into_iter());
-        });
-        stage.part("Lower on 1 of 2 pages, away from faces and text");
-        stage.part("1 page hidden to keep faces and text clear");
-    }
 
     fn word(text: &str, start: f64, end: f64, emphasis: bool) -> Word {
         Word {

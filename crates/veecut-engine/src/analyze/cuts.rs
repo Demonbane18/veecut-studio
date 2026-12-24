@@ -39,6 +39,11 @@ const FILLER_QUIET: f64 = 0.1;
 const TOLERANCE: f64 = 0.05;
 /// How far a pause found in the audio may reach past the transcript's word edges.
 const SLACK: f64 = 0.15;
+/// Sound this long between two words is something to hear, though nobody talks: a street, a song, a
+/// line the transcript missed.
+const MIN_SOUND: f64 = 1.0;
+/// Such a sound goes on through moments of quiet shorter than this.
+const DIP: f64 = 0.15;
 /// A high-confidence retake is cut on its own only when the later take starts within this many
 /// seconds; further apart it may be a callback, so it goes to review.
 const RETAKE_GAP: f64 = 12.0;
@@ -82,6 +87,9 @@ pub struct CutSettings {
     /// Remove stutters, retakes and false starts. Only high-confidence ones are cut; the others
     /// come back as removals flagged for review.
     pub remove_retakes: bool,
+    /// Between words, sound that lasts a second or more stays, and only the quiet beside it goes. In
+    /// a raw take that is a truck or a chair; in an edit it is there to be heard.
+    pub keep_sounds: bool,
 }
 
 impl Default for CutSettings {
@@ -98,6 +106,7 @@ impl CutSettings {
             pad: 0.08,
             remove_fillers: true,
             remove_retakes: true,
+            keep_sounds: false,
         }
     }
 
@@ -272,8 +281,15 @@ pub fn plan_cuts(
             quiet_runs(&db, hop, DIGITAL_SILENCE_DB, MIN_DIGITAL_SILENCE),
         )
     };
+    let spans = spans(&words);
+    let mut until = f64::NEG_INFINITY;
+    let ends = spans.iter().map(|&(_, end)| {
+        until = until.max(end);
+        until
+    });
     Planner {
-        spans: spans(&words),
+        ends: ends.collect(),
+        spans,
         words,
         duration,
         settings,
@@ -348,6 +364,8 @@ struct Planner<'a> {
     words: Vec<&'a TranscriptWord>,
     /// The time each word keeps, see [`spans`].
     spans: Vec<(f64, f64)>,
+    /// When each word and all before it have ended. Two people can talk at once.
+    ends: Vec<f64>,
     duration: f64,
     settings: &'a CutSettings,
     quiet: Option<Vec<(f64, f64)>>,
@@ -408,6 +426,13 @@ impl Planner<'_> {
             // An earlier word can extend beyond the previous one when timestamps overlap.
             for &(_, end) in &self.spans[p.unwrap_or(0)..range.end] {
                 speech_end = speech_end.max(end);
+            }
+            if range.is_empty() && self.settings.keep_sounds {
+                let sounds = self.sounds(p.map_or(0.0, |i| self.ends[i]), n);
+                if !sounds.is_empty() {
+                    removed.extend(self.beside(p, &sounds, n));
+                    continue;
+                }
             }
             let digital = if range.is_empty()
                 && p.is_some()
@@ -482,6 +507,56 @@ impl Planner<'_> {
         CutPlan { keep, removed }
     }
 
+    /// What is heard for [`MIN_SOUND`] or longer from `lo` to word `n`, when the audio tells.
+    fn sounds(&self, lo: f64, n: Option<usize>) -> Vec<(f64, f64)> {
+        let hi = n.map_or(self.duration, |i| self.spans[i].0);
+        let Some(quiet) = self.quiet.as_ref().filter(|_| hi - lo >= MIN_SOUND) else {
+            return Vec::new();
+        };
+        let mut sounds: Vec<(f64, f64)> = Vec::new();
+        let mut from = lo;
+        let first = quiet.partition_point(|(_, end)| *end <= lo);
+        let inside = quiet[first..].iter().take_while(|(start, _)| *start < hi);
+        for &(start, end) in inside.chain([&(hi, hi)]) {
+            match sounds.last_mut() {
+                Some(last) if from - last.1 < DIP => last.1 = start,
+                _ if start > from => sounds.push((from, start)),
+                _ => {}
+            }
+            from = end;
+        }
+        sounds.retain(|(start, end)| end - start >= MIN_SOUND);
+        sounds
+    }
+
+    /// The cuts between word `p`, the `sounds` after it and word `n`: each quiet stretch comes down
+    /// to a breath, like any pause.
+    fn beside(&self, p: Option<usize>, sounds: &[(f64, f64)], n: Option<usize>) -> Vec<Removal> {
+        let starts =
+            std::iter::once(p.map(|i| self.ends[i])).chain(sounds.iter().map(|s| Some(s.1)));
+        let ends = (sounds.iter().map(|s| Some(s.0))).chain([n.map(|i| self.spans[i].0)]);
+        (starts.zip(ends))
+            .filter_map(|(after, before)| {
+                let (lo, hi) = (after.unwrap_or(0.0), before.unwrap_or(self.duration));
+                let pause = hi - lo;
+                if after.is_some() && before.is_some() && pause < self.settings.min_silence {
+                    return None;
+                }
+                let breath: f64 = if pause >= 2.0 { 0.24 } else { 0.20 };
+                let start = after.map_or(0.0, |t| t + (0.55 * breath).max(self.settings.pad));
+                let end = before.map_or(self.duration, |t| t - 0.45 * breath);
+                (end - start >= MIN_CUT).then(|| Removal {
+                    start,
+                    end,
+                    reason: CutReason::Silence,
+                    text: String::new(),
+                    review: false,
+                    note: format!("{pause:.2} s of quiet beside a sound trimmed to a breath"),
+                })
+            })
+            .collect()
+    }
+
     fn text(&self, range: Range<usize>) -> String {
         self.words[range]
             .iter()
@@ -538,7 +613,7 @@ impl Planner<'_> {
         n: Option<usize>,
     ) -> Option<(f64, f64, f64)> {
         let w = &self.spans;
-        let lo = p.map_or(0.0, |i| w[i].1);
+        let lo = p.map_or(0.0, |i| self.ends[i]);
         let hi = n.map_or(self.duration, |i| w[i].0);
         let (left_hi, right_lo) = if removed.is_empty() {
             (hi, lo)
@@ -574,7 +649,9 @@ impl Planner<'_> {
                     Some((a, b)) => (a, if removed.is_empty() { f64::INFINITY } else { b }),
                     None => (lo, left_hi),
                 };
-                (from + keep).max(w[i].1 + self.settings.pad).min(limit)
+                (from + keep)
+                    .max(self.ends[i] + self.settings.pad)
+                    .min(limit)
             }
         };
         let end = match n {
@@ -919,6 +996,34 @@ mod tests {
         assert!(
             cut(&tight, 6.0, 6.2),
             "tight style trims the 0.4 s pause too"
+        );
+    }
+
+    #[test]
+    fn sound_without_talk_stays_in_a_finished_edit() {
+        let words = [
+            ("Look", 0.3, 0.7),
+            ("here.", 0.75, 1.2),
+            ("Nice.", 9.5, 9.9),
+        ];
+        let (t, mut pcm) = take(&words, 10.2);
+        // A street from 3 to 8 seconds, much quieter than the voice.
+        let street = &mut pcm[3 * SR as usize..8 * SR as usize];
+        for (i, sample) in street.iter_mut().enumerate() {
+            *sample = 0.05 * (i as f32 * 0.3).sin();
+        }
+        let raw = plan_cuts(&t, &pcm, SR, &CutSettings::natural());
+        assert!(cut(&raw, 3.0, 8.0), "of a raw take only the talk is used");
+        let settings = CutSettings {
+            keep_sounds: true,
+            ..CutSettings::natural()
+        };
+        let plan = plan_cuts(&t, &pcm, SR, &settings);
+        assert!(kept(&plan, 3.05, 7.95), "{:?}", plan.removed);
+        assert!(
+            cut(&plan, 1.6, 2.6) && cut(&plan, 8.4, 9.2),
+            "{:?}",
+            plan.removed
         );
     }
 

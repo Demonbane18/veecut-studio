@@ -271,6 +271,18 @@ pub(super) fn pick<T: Copy + PartialEq>(
     kit::choice_row(ui, label, value, &options).changed()
 }
 
+/// A name, and under it a few choices that are too wide to stand beside it.
+pub(super) fn choices<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut T,
+    all: &[(T, &str)],
+) -> bool {
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(label).color(theme::TEXT_MUTED));
+    kit::segments(ui, value, all)
+}
+
 pub(super) fn color(ui: &mut Ui, label: &str, color: &mut Color) -> bool {
     draft_color(ui, color, |ui, swatch| {
         kit::color_row(ui, label, swatch).changed()

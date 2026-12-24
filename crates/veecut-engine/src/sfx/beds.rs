@@ -56,9 +56,9 @@ impl Bed {
 
     pub fn label(self) -> &'static str {
         match self {
-            Bed::Pads => "Soft pads",
-            Bed::Plucks => "Gentle plucks",
-            Bed::Beat => "Light beat",
+            Bed::Pads => "Calm",
+            Bed::Plucks => "Gentle",
+            Bed::Beat => "Upbeat",
         }
     }
 

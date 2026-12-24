@@ -83,6 +83,12 @@ def main(arguments):
         only = subset.Subsetter(options)
         only.populate(unicodes=[codes[name] for name in names])
         only.subset(font)
+        # Phosphor's boxes begin at zero, whatever is drawn in them. Saving measures the boxes, and
+        # the metrics have to agree, or renderers move every icon to the left, by up to four pixels.
+        glyphs = font["glyf"]
+        for name, (advance, _) in font["hmtx"].metrics.items():
+            glyphs[name].recalcBounds(glyphs)
+            font["hmtx"][name] = advance, getattr(glyphs[name], "xMin", 0)
         font.save(folder / output)
     print(f"{len(names)} icons, {sum((folder / f).stat().st_size for f in FONTS.values())} bytes")
 

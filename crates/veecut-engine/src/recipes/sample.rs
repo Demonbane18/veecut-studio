@@ -21,6 +21,8 @@ use crate::workspace::Workspace;
 
 /// File name of the sample recording in the inbox.
 pub const SAMPLE_NAME: &str = "veecut-sample.mp4";
+/// What an edit of it is called.
+pub const SAMPLE_TITLE: &str = "VeeCut sample";
 
 /// The voice: Kokoro-82M, voice `af_heart`, as AAC in M4A.
 const VOICE: &[u8] = include_bytes!("../../assets/sample/voice.m4a");

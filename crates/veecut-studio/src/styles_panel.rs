@@ -25,7 +25,6 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StyleFilter {
     ForThisVideo,
-    Mixes,
     All,
     TalkingHead,
     Faceless,
@@ -45,11 +44,10 @@ impl StyleFilter {
         (Self::AnyVideo, "Any video"),
     ];
 
-    fn includes(self, kinds: &[VideoKind], current: VideoKind, mix: bool) -> bool {
+    fn includes(self, kinds: &[VideoKind], current: VideoKind) -> bool {
         use VideoKind::*;
         match self {
-            Self::ForThisVideo => kinds.contains(&current) || (mix && kinds.is_empty()),
-            Self::Mixes => mix,
+            Self::ForThisVideo => kinds.contains(&current),
             Self::All => true,
             Self::TalkingHead => kinds.iter().any(|kind| {
                 matches!(
@@ -272,6 +270,8 @@ pub(super) struct StyleRows {
     kind: VideoKind,
     applied: Option<String>,
     items: Vec<usize>,
+    /// How many of them, from the first on, the person saved from an edit of their own.
+    mine: usize,
     cursor: usize,
 }
 
@@ -287,8 +287,9 @@ impl StyleRows {
             let included = match services.style_part {
                 Some(part) => card.sections.contains(&part),
                 None => {
-                    (!card.available() && card.kinds.is_empty() && filter != StyleFilter::Mixes)
-                        || filter.includes(&card.kinds, project.kind, card.is_mix())
+                    card.is_mix()
+                        || !card.available() && card.kinds.is_empty()
+                        || filter.includes(&card.kinds, project.kind)
                 }
             };
             if included
@@ -303,15 +304,22 @@ impl StyleRows {
             let skill = &services.my_skills[i];
             let card = &services.style_cards[&skill.name];
             (
+                Reverse(services.style_part.is_none() && card.is_mix()),
                 Reverse(applied == Some(skill.name.as_str())),
                 Reverse(card.kinds.contains(&project.kind)),
                 Reverse(card.installed),
                 i,
             )
         });
+        // One part is compared across all of them.
+        let mine = items.iter().take_while(|&&i| {
+            let card = &services.style_cards[&services.my_skills[i].name];
+            services.style_part.is_none() && card.is_mix()
+        });
         Self {
             kind: project.kind,
             applied: applied.map(str::to_owned),
+            mine: mine.count(),
             items,
             cursor: 0,
         }
@@ -934,7 +942,8 @@ impl Services {
                 let ratio = f64::from(asset.width.max(1)) / f64::from(asset.height.max(1));
                 PreviewSource::File {
                     path: dir.join(&asset.path),
-                    at: (asset.duration / 3.0).min(2.0),
+                    // Past titles and slates, as on the start screen.
+                    at: asset.duration / 3.0,
                     width: (144.0 * ratio.clamp(0.0, 1.0)).round() as u32,
                 }
             })
@@ -1036,23 +1045,11 @@ impl Services {
         self.style_rows = None;
     }
 
-    pub(crate) fn set_style_search(&mut self, query: String, mixes: bool) {
+    pub(crate) fn set_style_search(&mut self, query: String) {
         self.style_part = None;
         self.style_query = query;
-        self.style_filter = if mixes {
-            StyleFilter::Mixes
-        } else {
-            StyleFilter::All
-        };
+        self.style_filter = StyleFilter::All;
         self.style_rows = None;
-    }
-
-    /// The person's own mixes, or every style.
-    pub(crate) fn show_mixes(&mut self, mixes: bool) {
-        self.set_style_search(String::new(), mixes);
-        if !mixes {
-            self.style_filter = StyleFilter::ForThisVideo;
-        }
     }
 
     pub(crate) fn clear_style_search(&mut self) {
@@ -1135,13 +1132,8 @@ impl Services {
         let picked = ui
             .horizontal_wrapped(|ui| {
                 let part = self.part_sources_ui(ui, ws, project);
-                let mixes = self.style_filter == StyleFilter::Mixes && self.style_part.is_none();
-                let save = mixes
-                    && ui
-                        .add_enabled(!self.skills_busy, egui::Button::new(save_look::TITLE))
-                        .clicked();
                 let more = ui.add(kit::icon_button(Icon::DOTS_THREE, "Style library"));
-                let (mut save_as, mut manage) = (save, false);
+                let (mut save_as, mut manage) = (false, false);
                 kit::menu(&more, |ui| {
                     ui.add_enabled_ui(!self.skills_busy, |ui| {
                         save_as |= kit::menu_row(ui, Icon::PLUS, save_look::TITLE, "").clicked();
@@ -1207,14 +1199,9 @@ impl Services {
                 }
                 return None;
             }
-            let mixes = self.style_filter == StyleFilter::Mixes;
-            if mixes && self.style_query.is_empty() {
-                kit::empty(ui, Icon::PALETTE, "No looks of your own yet", None);
-                return None;
-            }
             let icon = Icon::MAGNIFYING_GLASS;
             if kit::empty(ui, icon, "Nothing by that name", Some("Show all")) {
-                self.set_style_search(String::new(), mixes);
+                self.set_style_search(String::new());
             }
             return None;
         }
@@ -1240,7 +1227,7 @@ impl Services {
             Some(part) => StyleAction::Section(skill.name.clone(), skill.dir.clone(), part),
             None => StyleAction::Apply(skill.name.clone(), skill.dir.clone()),
         };
-        kit::card_grid_from(ui, 128.0, count, shape, reveal, |ui, row| {
+        let mut style_card = |ui: &mut egui::Ui, row: usize| {
             let skill = &skills[rows.items[row]];
             let card = &style_cards[&skill.name];
             let is_applied = applied == Some(skill.name.as_str());
@@ -1254,8 +1241,6 @@ impl Services {
                 }
             } else if let Some(part) = only {
                 card.part_detail(part)
-            } else if card.is_mix() {
-                "Mix"
             } else if card.is_new(now) {
                 "New"
             } else {
@@ -1338,9 +1323,33 @@ impl Services {
                 });
                 card.info(ui, skill, only);
             });
+        };
+        let mine = rows.mine;
+        let mut save = false;
+        if mine > 0 {
+            ui.horizontal(|ui| {
+                ui.heading("Mine");
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(right, |ui| {
+                    let tool = kit::icon_button(Icon::PLUS, save_look::TITLE);
+                    save = ui.add_enabled(ready, tool).clicked();
+                });
+            });
+            ui.push_id("mine", |ui| {
+                let reveal = reveal.filter(|row| *row < mine);
+                kit::card_grid_from(ui, 128.0, mine, shape, reveal, &mut style_card);
+            });
+            ui.add_space(8.0);
+            ui.heading("Styles");
+        }
+        let reveal = reveal.and_then(|row| row.checked_sub(mine));
+        kit::card_grid_from(ui, 128.0, count - mine, shape, reveal, |ui, row| {
+            style_card(ui, mine + row)
         });
-        if only.is_none() && self.style_filter != StyleFilter::Mixes && self.style_query.is_empty()
-        {
+        if save {
+            self.open_save_look(ws, &shot);
+        }
+        if only.is_none() && self.style_query.is_empty() {
             self.missing_looks(ui, ws, shape);
         }
         action
@@ -1882,21 +1891,11 @@ mod tests {
 
     #[test]
     fn packs_without_kinds_are_any_video_not_suited_to_current_kind() {
-        assert!(!StyleFilter::ForThisVideo.includes(&[], VideoKind::Explainer, false));
-        assert!(StyleFilter::AnyVideo.includes(&[], VideoKind::Explainer, false));
-        assert!(StyleFilter::ForThisVideo.includes(
-            &[VideoKind::Explainer],
-            VideoKind::Explainer,
-            false
-        ));
-        assert!(StyleFilter::TalkingHead.includes(
-            &[VideoKind::Documentary],
-            VideoKind::Explainer,
-            false
-        ));
-        assert!(StyleFilter::ForThisVideo.includes(&[], VideoKind::Explainer, true));
-        assert!(StyleFilter::Mixes.includes(&[], VideoKind::Explainer, true));
-        assert!(!StyleFilter::Mixes.includes(&[], VideoKind::Explainer, false));
+        let now = VideoKind::Explainer;
+        assert!(!StyleFilter::ForThisVideo.includes(&[], now));
+        assert!(StyleFilter::AnyVideo.includes(&[], now));
+        assert!(StyleFilter::ForThisVideo.includes(&[now], now));
+        assert!(StyleFilter::TalkingHead.includes(&[VideoKind::Documentary], now));
         assert_eq!(style_title("veecut-editorial"), "Editorial");
     }
 

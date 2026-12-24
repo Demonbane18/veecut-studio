@@ -7,8 +7,13 @@ use std::ops::RangeInclusive;
 use eframe::egui::{
     self, Align, Align2, Button, Color32, Id, IntoAtoms, Layout, Popup, PopupCloseBehavior, Rect,
     Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui,
-    UiBuilder, Vec2, Widget, WidgetInfo, WidgetText, class::HasClasses as _,
-    collapsing_header::CollapsingState, emath::Numeric, pos2, vec2,
+    UiBuilder, Vec2, Widget, WidgetInfo, WidgetText,
+    class::HasClasses as _,
+    collapsing_header::CollapsingState,
+    emath::Numeric,
+    pos2,
+    text::{LayoutJob, TextFormat},
+    vec2,
 };
 
 use crate::{
@@ -30,6 +35,7 @@ pub(crate) struct Tool<'a> {
     keys: String,
     on: Option<bool>,
     side: f32,
+    picture: Option<egui::Image<'static>>,
 }
 
 /// A tool of a toolbar. `ui.add_enabled(fits, …)` dims one that does not fit the selection.
@@ -40,6 +46,7 @@ pub(crate) fn tool(icon: Icon, name: &str) -> Tool<'_> {
         keys: String::new(),
         on: None,
         side: ROW,
+        picture: None,
     }
 }
 
@@ -59,6 +66,12 @@ impl Tool<'_> {
         self
     }
 
+    /// Shows a picture in place of its icon.
+    pub fn picture(mut self, picture: egui::Image<'static>) -> Self {
+        self.picture = Some(picture);
+        self
+    }
+
     /// A switch, lit while it is on.
     pub fn on(mut self, on: bool) -> Self {
         self.on = Some(on);
@@ -74,10 +87,16 @@ impl Widget for Tool<'_> {
         } else {
             self.icon
         };
-        let button = Button::selectable(lit, icon)
-            .min_size(Vec2::splat(self.side))
-            .with_class(theme::TOOL);
-        let response = ui.add(button);
+        let button = match &self.picture {
+            Some(_) => Button::selectable(lit, ""),
+            None => Button::selectable(lit, icon),
+        };
+        let button = button.min_size(Vec2::splat(self.side));
+        let response = ui.add(button.with_class(theme::TOOL));
+        if let Some(picture) = self.picture {
+            let size = picture.size().unwrap_or(Vec2::splat(self.side));
+            picture.paint_at(ui, Rect::from_center_size(response.rect.center(), size));
+        }
         response.widget_info(|| match self.on {
             Some(on) => WidgetInfo::selected(Role::Button, ui.is_enabled(), on, self.name),
             None => WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.name),
@@ -187,12 +206,12 @@ pub(crate) fn tabs<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, all: &[(T,
     let gaps = 2.0 * (all.len() as f32 - 1.0);
     let room = (ui.available_width() - words - gaps) / (2.0 * all.len() as f32);
     // Large text in a narrow panel takes a second row. Cut off words cannot be pressed.
-    let wrap = room < 3.0;
+    let wrap = room < 2.0;
     let layout = Layout::left_to_right(Align::Center).with_main_wrap(wrap);
     let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
     ui.allocate_ui_with_layout(size, layout, |ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(2.0);
-        ui.spacing_mut().button_padding.x = room.floor().clamp(3.0, 10.0);
+        ui.spacing_mut().button_padding.x = room.floor().clamp(2.0, 10.0);
         for (value, word) in all {
             let on = *value == *current;
             let tab = ui.add(Button::selectable(on, *word).with_class(theme::QUIET));
@@ -231,7 +250,7 @@ pub(crate) fn icon_tabs<T: Copy + PartialEq>(
         .collect();
     let total = ui.available_width();
     let spare = (total - widths.iter().sum::<f32>()) / all.len() as f32;
-    let words = spare >= 8.0;
+    let words = spare >= 6.0;
     let height = if words { 50.0 } else { 38.0 };
     let (bar, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
     let mut left = bar.left();
@@ -382,6 +401,42 @@ pub(crate) fn line(
     let elided = galley.elided;
     ui.painter().galley(place.min, galley, color);
     elided
+}
+
+/// `words` with every digit in a cell as wide as a zero, so that a running clock stands still.
+pub(crate) fn digits(
+    ctx: &egui::Context,
+    words: &str,
+    font: egui::FontId,
+    color: Color32,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let format = TextFormat::simple(font.clone(), color);
+    ctx.fonts_mut(|fonts| {
+        let cell = fonts.glyph_width(&font, '0');
+        // What the cell before leaves at its right.
+        let mut left = 0.0;
+        for letter in words.chars() {
+            let spare = if letter.is_ascii_digit() {
+                (cell - fonts.glyph_width(&font, letter)) / 2.0
+            } else {
+                0.0
+            };
+            job.append(
+                letter.encode_utf8(&mut [0; 4]),
+                left + spare,
+                format.clone(),
+            );
+            left = spare;
+        }
+    });
+    job
+}
+
+/// A time that people watch go by.
+pub(crate) fn clock(ui: &mut Ui, time: &str, color: Color32) -> Response {
+    let font = TextStyle::Body.resolve(ui.style());
+    ui.label(digits(ui.ctx(), time, font, color))
 }
 
 /// A line and a quieter one under it, each cut to the room there is and whole in a tooltip.
@@ -785,9 +840,13 @@ pub(crate) const TILE: f32 = 1.2;
 pub(crate) fn tiles(ui: &mut Ui, count: usize, card: impl FnMut(&mut Ui, usize)) {
     const GAP: f32 = 6.0;
     let room = ui.available_width();
-    let columns = (((room + GAP) / (60.0 + GAP)) as usize).clamp(2, 8);
-    let width = (room - GAP * (columns as f32 - 1.0)) / columns as f32;
-    let height = (width / TILE).round() + LABEL;
+    let mut columns = (((room + GAP) / (60.0 + GAP)) as usize).clamp(2, 8);
+    let width = |columns: usize| (room - GAP * (columns as f32 - 1.0)) / columns as f32;
+    // A last one closes up with the others rather than stand alone in a second row.
+    if count == columns + 1 && width(count) >= 46.0 {
+        columns = count;
+    }
+    let height = (width(columns) / TILE).round() + LABEL;
     cells(ui, count, columns, height, Vec2::splat(GAP), None, card);
 }
 
@@ -1144,29 +1203,35 @@ pub(crate) fn tick(ui: &mut Ui, icon: Icon, word: &str, on: &mut bool) -> Respon
 
 /// Paints a picture over `rect`, cut to its shape, with the corners of a card.
 pub(crate) fn cover(ui: &Ui, rect: Rect, picture: &egui::TextureHandle) {
-    cover_at(ui, rect, picture, WHOLE, 0.5);
+    cover_at(ui, rect, picture, WHOLE, MIDDLE);
+}
+
+/// [`cover`] with the point `at` of the picture, in fractions of it, as near the middle as it goes.
+pub(crate) fn cover_around(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, at: Vec2) {
+    cover_at(ui, rect, picture, WHOLE, at);
 }
 
 /// [`cover`] with the part `from` of a picture, in fractions of it: one picture of a sheet.
 pub(crate) fn cover_part(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, from: Rect) {
-    cover_at(ui, rect, picture, from, 0.5);
+    cover_at(ui, rect, picture, from, MIDDLE);
 }
 
 /// [`cover`] for footage: of a tall one it shows the upper half, where faces are.
 pub(crate) fn cover_face(ui: &Ui, rect: Rect, picture: &egui::TextureHandle) {
     let size = picture.size_vec2();
     let middle = if size.y > size.x { 0.36 } else { 0.5 };
-    cover_at(ui, rect, picture, WHOLE, middle);
+    cover_at(ui, rect, picture, WHOLE, vec2(0.5, middle));
 }
 
+const MIDDLE: Vec2 = Vec2::splat(0.5);
 const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
-/// `middle` is the height in `from` that comes to the middle of `rect`.
-fn cover_at(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, from: Rect, middle: f32) {
+/// `middle` is the point in `from` that comes to the middle of `rect`, if the picture reaches.
+fn cover_at(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, from: Rect, middle: Vec2) {
     let size = picture.size_vec2() * from.size();
     let scale = (rect.width() / size.x).max(rect.height() / size.y);
     let seen = rect.size() / (size * scale);
-    let center = vec2(0.5, middle.max(seen.y / 2.0));
+    let center = middle.max(seen / 2.0).min(Vec2::splat(1.0) - seen / 2.0);
     let part = Rect::from_center_size(from.min + center * from.size(), seen * from.size());
     let shape = egui::epaint::RectShape::filled(rect, CARD_RADIUS, theme::IMAGE_TINT);
     ui.painter().add(shape.with_texture(picture.id(), part));
@@ -1357,6 +1422,11 @@ impl<'a> SoundRow<'a> {
 /// Paints how loud something is over time as bars across `rect`, the part that was heard
 /// brighter.
 pub(crate) fn wave(ui: &Ui, rect: Rect, levels: &[f32], heard: Option<f32>) {
+    wave_in(ui, rect, levels, heard, theme::RAIL);
+}
+
+/// [`wave`] with bars of another colour, for a picture of a sound.
+pub(crate) fn wave_in(ui: &Ui, rect: Rect, levels: &[f32], heard: Option<f32>, color: Color32) {
     const STEP: f32 = 4.0;
     let bars = (rect.width() / STEP) as usize;
     if bars == 0 || levels.is_empty() {
@@ -1376,7 +1446,7 @@ pub(crate) fn wave(ui: &Ui, rect: Rect, levels: &[f32], heard: Option<f32>) {
         let ink = if heard.is_some_and(|heard| (bar as f32) < heard * bars as f32) {
             theme::ACCENT
         } else {
-            theme::RAIL
+            color
         };
         let bar = Rect::from_center_size(center, vec2(2.0, height));
         ui.painter().rect_filled(bar, 1, ink);

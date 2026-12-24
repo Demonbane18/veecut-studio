@@ -39,7 +39,14 @@ impl Part {
                 Fx::Fisheye,
                 Fx::Mosaic,
             ],
-            Self::Focus => &[Fx::Vignette, Fx::Bars, Fx::Blur, Fx::Mosaic, Fx::Sharpen],
+            Self::Focus => &[
+                Fx::SmoothSkin,
+                Fx::Vignette,
+                Fx::Bars,
+                Fx::Blur,
+                Fx::Mosaic,
+                Fx::Sharpen,
+            ],
         }
     }
 }

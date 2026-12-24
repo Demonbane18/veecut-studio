@@ -69,7 +69,10 @@ impl Studio {
                 }
                 let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
                 let cropping = self.picture.source.is_some();
-                if cropping {
+                if duration <= 0.0 && self.style_trial.is_none() {
+                    self.browse.picture = None;
+                    self.empty_stage(ui, rect);
+                } else if cropping {
                     let size = egui::vec2(rect.width(), CONTROLS);
                     let row = egui::Rect::from_min_size(rect.left_bottom(), size);
                     self.footage(ui, rect, row);
@@ -102,7 +105,9 @@ impl Studio {
                     if pointing {
                         self.circle(ui, &response, picture);
                     } else {
-                        self.pick(ui, &response, picture);
+                        let mut bar = rect.translate(egui::vec2(0.0, rect.height()));
+                        bar.set_height(CONTROLS + ask);
+                        self.pick(ui, &response, picture, bar);
                     }
                     if !self.playback.playing
                         && self.style_trial.is_none()
@@ -180,14 +185,19 @@ impl Studio {
                 }
                 let size = egui::vec2(ui.available_width(), CONTROLS);
                 let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                // The open prompt box lies over them.
-                if !cropping && (self.expanded_preview || !self.ask.is_open()) {
+                // The open prompt box lies over them, and the words of a title stand there while
+                // they are typed.
+                let typing = self.picture.typed_in();
+                if !cropping && typing.is_none() && (self.expanded_preview || !self.ask.is_open()) {
                     self.controls(ui, row, duration, fps);
                 }
                 if !self.expanded_preview {
                     let size = egui::vec2(ui.available_width(), ask);
                     let (slot, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    self.ask_box(ui, slot);
+                    // Several lines need its place too.
+                    if typing.is_none_or(|field| field.bottom() <= slot.top()) {
+                        self.ask_box(ui, slot);
+                    }
                 }
             });
     }
@@ -242,7 +252,7 @@ impl Studio {
         }
         // In a narrow player the inspector still has the shape and the prompt box the pointing.
         if row.width() >= 300.0 {
-            self.shape_menu(&mut right);
+            self.shape_menu(&mut right, row.width() >= 560.0);
         }
         if !narrow {
             self.point_tool(&mut right);
@@ -272,26 +282,20 @@ impl Studio {
     }
 
     /// The shape of the video, and the edges that phone apps cover.
-    fn shape_menu(&mut self, ui: &mut egui::Ui) {
+    fn shape_menu(&mut self, ui: &mut egui::Ui, wide: bool) {
         let Some(doc) = &self.document else { return };
         let shape = doc.project.canvas.aspect_name();
         let caret = Icon::CARET_DOWN.size(12.0);
-        let button = ui.add(egui::Button::new((shape.as_str(), caret)));
+        let words = if wide {
+            crate::shapes::name(&shape)
+        } else {
+            &shape
+        };
+        let button = ui.add(egui::Button::new((words, caret)));
         button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Video shape"));
         let mut chosen = None;
         kit::menu(&button, |ui| {
-            for (icon, aspect, words) in [
-                (Icon::DEVICE_MOBILE, "9:16", "Tall, for phones"),
-                (Icon::MONITOR, "16:9", "Wide"),
-                (Icon::RECTANGLE, "4:5", "Portrait post"),
-                (Icon::SQUARE, "1:1", "Square"),
-            ] {
-                let on = aspect == shape;
-                let icon = if on { icon.tint(theme::ACCENT) } else { icon };
-                if kit::menu_row(ui, icon.filled(on), words, aspect).clicked() && !on {
-                    chosen = Some(aspect);
-                }
-            }
+            chosen = crate::shapes::rows(ui, &shape);
             ui.separator();
             let on = self.safe_guide;
             let icon = if on {
@@ -334,12 +338,19 @@ impl Studio {
         if !typing {
             self.timecode = crate::timeline::fine_clock(self.playhead);
         }
+        let mut write = |ui: &egui::Ui, words: &dyn egui::TextBuffer, _: f32| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let job = kit::digits(ui.ctx(), words.as_str(), font, theme::TEXT);
+            ui.fonts_mut(|fonts| fonts.layout_job(job))
+        };
+        let words = write(ui, &self.timecode, 0.0).size().x;
         let mut field = egui::TextEdit::singleline(&mut self.timecode)
             .id(id)
-            .font(egui::TextStyle::Monospace)
+            .layouter(&mut write)
             .margin(egui::Margin::symmetric(6, 4))
             .align(egui::Align2::LEFT_CENTER)
-            .desired_width(54.0);
+            // Its margins count, and the cursor stands behind the last digit.
+            .desired_width(words.max(48.0) + 14.0);
         if !typing {
             // At rest it reads as words, not as a field.
             field = field.frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 4)));
@@ -357,11 +368,7 @@ impl Studio {
         }
         if let Some(end) = end {
             let end = format!("/ {}", crate::timeline::fine_clock(end));
-            ui.label(
-                egui::RichText::new(end)
-                    .monospace()
-                    .color(theme::TEXT_MUTED),
-            );
+            kit::clock(ui, &end, theme::TEXT_MUTED);
         }
     }
 }
@@ -713,8 +720,7 @@ mod tests {
             frame(s, vec![event(true), event(false)]);
         };
         wait_ready(&mut studio);
-        studio.browse.looks.part = looks::Part::Mixes;
-        studio.services.show_mixes(true);
+        studio.browse.looks.part = looks::Part::Styles;
         frame(&mut studio, vec![]);
         let click = |s: &mut Studio, label: &str| {
             let output = frame(s, vec![]);
@@ -804,7 +810,7 @@ mod tests {
         assert!(studio.document.as_ref().unwrap().undo.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
-        // Entering a part leaves Mixes without carrying a prior trial or its search.
+        // Entering a part leaves the styles without carrying a prior trial or its search.
         click(&mut studio, "Parts");
         frame(&mut studio, vec![]);
         click(&mut studio, "Canvas");

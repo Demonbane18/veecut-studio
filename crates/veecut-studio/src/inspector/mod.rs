@@ -18,15 +18,16 @@ use eframe::egui::{self, DragValue, Id, Response, TextEdit, Ui, emath::Numeric};
 use serde_json::{Map, Value, json};
 use veecut_engine::{
     derive::{Curve, Strength},
-    graphics::{CaptionPlacement, FaceFit, Graphics, Slot},
+    graphics::{CaptionPlacement, FaceFit, Graphics},
     ops::Op,
     project::*,
     render::math::pose_at,
+    stickers,
     style::{Placement, Spot},
 };
 
 use crate::{
-    app::{AUTO_REVIEW_AT, AUTO_REVIEW_PREFIX, AUTO_SUMMARY_PREFIX},
+    app::{AUTO_REVIEW_AT, AUTO_SUMMARY_PREFIX},
     icons::Icon,
     kit::{self, Unit},
     theme::{self, WARN, content_color},
@@ -53,7 +54,9 @@ mod sound;
 mod speed;
 mod text;
 
-pub(crate) use caption::captions;
+pub(crate) use backdrop::show_background;
+pub(crate) use caption::{caption_height, captions};
+pub(crate) use crop::subject;
 pub(crate) use effects::usual_effect;
 use fields::*;
 pub(crate) use fields::{draft, finish_frame, patch_op, take_draft};
@@ -64,8 +67,6 @@ pub(crate) use project::{adjust, strength};
 #[cfg(test)]
 pub(crate) use review::summary;
 pub(crate) use review::{Checked, check_row, needs_review, pending_reviews, receipt, time_in};
-pub(crate) use sound::mix;
-pub(crate) use speed::curve_picture;
 pub(crate) use text::text_position;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Hash)]
@@ -128,6 +129,8 @@ pub(crate) enum Wish {
     Backdrop,
     /// Choose a `.cube` file for the filter.
     Lut,
+    /// Move the cuts onto the beat of the music.
+    Beat,
     /// Play from one moment to another.
     Play(f64, f64),
 }
@@ -136,6 +139,11 @@ impl Inspector {
     /// Takes in the small pictures that were drawn since the last frame.
     pub fn poll(&mut self, ctx: &egui::Context) {
         self.pictures.poll(ctx);
+    }
+
+    /// The Speed tool: goes to that tab.
+    pub fn show_speed(&mut self) {
+        self.tab = Tab::Speed;
     }
 
     /// All cards have their pictures.
@@ -175,8 +183,6 @@ pub(crate) fn show(
     ui.push_id("inspector", |ui| {
         let mut chosen = chosen(scene.project, selection);
         let Some((kind, item)) = chosen.next() else {
-            ui.heading("Project");
-            ui.add_space(4.0);
             scroll(ui, "project", |ui| {
                 project::form(ui, state, scene, &mut ops)
             });
@@ -269,6 +275,9 @@ fn tabs(scene: &Scene, kind: TrackKind, item: &Item) -> &'static [(Tab, &'static
     ];
     match &item.body {
         ItemBody::Clip(_) if kind == TrackKind::Audio => SOUND,
+        ItemBody::Clip(_) if stickers::is_sticker(scene.project, item) => {
+            &[(Tab::Video, "Sticker"), (Tab::Motion, "Motion")]
+        }
         ItemBody::Clip(clip) => {
             let asset = scene.project.asset(&clip.asset);
             match asset.map(|asset| (asset.kind, asset.has_audio)) {
@@ -297,7 +306,11 @@ fn item_form(
     item: &Item,
     ops: &mut Vec<Op>,
 ) {
-    let all = tabs(scene, kind, item);
+    let mut all = tabs(scene, kind, item);
+    if state.many && matches!(item.body, ItemBody::Caption(_)) {
+        // Every caption has words of its own; the look is one for all.
+        all = &all[1..];
+    }
     let mut tab = state.tab;
     if !all.iter().any(|(known, _)| *known == tab) {
         tab = all[0].0;
@@ -306,7 +319,7 @@ fn item_form(
         state.tab = tab;
     }
     ui.separator();
-    let height = scene.project.canvas.height as f32;
+    let canvas = &scene.project.canvas;
     let mut edited = item.clone();
     let next = &mut edited;
     scroll(ui, tab, |ui| {
@@ -321,16 +334,25 @@ fn item_form(
             Tab::Style => style(ui, state, scene, kind, next, ops),
             Tab::Shape => {
                 let mut changed = false;
-                if let ItemBody::Shape(shape) = &mut next.body {
-                    changed |= shape::form(ui, shape, height);
+                let mut placed = true;
+                match &mut next.body {
+                    ItemBody::Shape(shape) => {
+                        changed |= shape::form(ui, shape, canvas.height as f32);
+                    }
+                    ItemBody::Adjust(all) => {
+                        placed = all.frame.is_some();
+                        changed |= effects::list(ui, &mut next.effects, canvas);
+                    }
+                    _ => {}
                 }
-                if !state.many {
+                if placed && !state.many {
                     changed |= size::form(ui, state, scene, kind, next);
                 }
                 if matches!(next.body, ItemBody::Shape(_)) {
                     changed |= effects::blend(ui, &mut next.blend);
+                    changed |= effects::form(ui, &mut next.effects, canvas);
                 }
-                changed | effects::form(ui, &mut next.effects)
+                changed
             }
         };
         if changed {
@@ -373,7 +395,7 @@ fn style(
             // Words behind a person are part of the picture under them.
             if kind == TrackKind::Overlay && text.preset != TextPreset::Mega {
                 changed |= effects::blend(ui, &mut item.blend);
-                changed |= effects::form(ui, &mut item.effects);
+                changed |= effects::form(ui, &mut item.effects, &scene.project.canvas);
             }
             changed
         }
@@ -396,7 +418,11 @@ fn motion(
 ) -> bool {
     let mut changed = moves::form(ui, state, scene, item);
     ui.add_space(4.0);
-    if item.clip().is_some() {
+    if matches!(&item.body, ItemBody::Adjust(all) if all.frame.is_none()) && !state.many {
+        // An effect over the whole video has no size or place, only this.
+        changed |= size::opacity(ui, scene, kind, item);
+    }
+    if item.clip().is_some() && !stickers::is_sticker(scene.project, item) {
         changed |= camera::movement(ui, state, scene, kind, item);
         if !state.many {
             changed |= camera::zooms(ui, state, scene, item);
@@ -593,6 +619,18 @@ mod tests {
             self
         }
 
+        /// Clicks the middle of a slider, not its name or the number beside it.
+        fn slide(&mut self, name: &str) {
+            self.frame(vec![]);
+            self.frame(vec![]);
+            let is =
+                |part: &&crate::testing::Part| part.name == name && part.role == egui::Role::Slider;
+            let rail = self.stage.parts.iter().find(is).unwrap().rect;
+            for event in crate::testing::click_at(rail.center()) {
+                self.frame(vec![event]);
+            }
+        }
+
         fn sees(&self, name: &str) -> bool {
             crate::testing::find(&self.stage.parts, name).is_some()
         }
@@ -670,6 +708,203 @@ mod tests {
         assert_eq!(desk.steps, 1);
     }
 
+    #[test]
+    fn a_background_shows_beside_every_clip_and_goes_again() {
+        let mut desk = Desk::new(&[]);
+        let mut second = desk.item("base").clone();
+        (second.id, second.start) = ("second".into(), 6.0);
+        second.clip_mut().unwrap().focus = Some(Point::new(0.7, 0.4));
+        desk.project.main_mut().items.push(second);
+        let before = desk.project.clone();
+        let fits = |desk: &Desk| ["base", "second"].map(|id| desk.item(id).clip().unwrap().fit);
+        desk.click("Blur");
+        assert_eq!((fits(&desk), desk.steps), ([Fit::Contain; 2], 1));
+        // Without one they fill the video again, around what they were framed around.
+        desk.click("None");
+        assert_eq!((&desk.project.tracks, desk.steps), (&before.tracks, 2));
+        assert_eq!(desk.project.canvas, before.canvas);
+
+        // Footage in the shape of the video leaves no room, so nothing is offered.
+        let photo = &mut desk.project.assets[0];
+        (photo.width, photo.height) = (900, 1600);
+        desk.frame(vec![]);
+        desk.frame(vec![]);
+        assert!(!desk.sees("Blur"));
+    }
+
+    #[test]
+    fn a_picture_chosen_for_the_background_shows_beside_the_clips() {
+        let mut project = place::tests::project();
+        let asset = project.assets[0].id.clone();
+        project.canvas.backdrop = Some(Backdrop::Image { asset });
+        show_background(&mut project, "");
+        assert_eq!(
+            project.item("base").unwrap().clip().unwrap().fit,
+            Fit::Contain
+        );
+        // A picture over the video is not what hides it.
+        assert_eq!(project.item("pip").unwrap().clip().unwrap().fit, Fit::Cover);
+    }
+
+    /// The desk with a caption while a face fills the upper half of the picture.
+    fn captioned() -> Desk {
+        let mut desk = Desk::new(&["page"]);
+        let words = ["Magandang", "umaga"].map(|text| Word {
+            text: text.into(),
+            start: 0.0,
+            end: 2.0,
+            emphasis: false,
+        });
+        let page = ItemBody::Caption(Caption {
+            words: words.into(),
+        });
+        let track = desk.project.track_of_kind(TrackKind::Captions).unwrap();
+        let track = &mut desk.project.tracks[track];
+        track.items.push(Item::new("page", 0.0, 2.0, page));
+        desk.project.captions.position = 0.25;
+        let photo = &mut desk.project.assets[0];
+        (photo.kind, photo.duration) = (AssetKind::Video, 60.0);
+        let faces = (0..8).map(|n| FaceSample {
+            t: f64::from(n),
+            x: 0.4,
+            y: 0.05,
+            w: 0.2,
+            h: 0.45,
+        });
+        desk.project.faces.insert("photo".into(), faces.collect());
+        if let Some(text) = desk.project.track_of_kind(TrackKind::Text) {
+            desk.project.tracks[text].items.clear();
+        }
+        desk
+    }
+
+    fn drawn(project: &Project) -> f32 {
+        let page = Graphics::new().caption_placement_at(project, 1.0).unwrap();
+        page.bounds.y + page.bounds.h / 2.0
+    }
+
+    #[test]
+    fn captions_stand_where_the_card_says() {
+        let mut desk = captioned();
+        assert!(drawn(&desk.project) > 0.5, "off the face by themselves");
+        desk.click("Style").click("Upper");
+        assert!((drawn(&desk.project) - 0.25).abs() < 0.01);
+        assert!(!desk.sees("1 page hidden to keep faces and text clear"));
+        // What a look changes is not the place somebody chose.
+        desk.click("Clean");
+        assert!((drawn(&desk.project) - 0.25).abs() < 0.01);
+        desk.click("Lower");
+        assert!((drawn(&desk.project) - 0.75).abs() < 0.01);
+        desk.click("Auto");
+        assert!(drawn(&desk.project) > 0.5);
+        assert_eq!(desk.steps, 4);
+    }
+
+    #[test]
+    fn a_title_turns_red_beside_its_words() {
+        let mut desk = Desk::new(&["title"]);
+        desk.click("Red");
+        let ItemBody::Text(text) = &desk.item("title").body else {
+            unreachable!()
+        };
+        let red = text.style.color.unwrap();
+        assert!(red.r > 200 && red.g < 100, "{red:?}");
+        assert_eq!(desk.steps, 1);
+    }
+
+    #[test]
+    fn several_titles_take_a_colour_and_keep_their_words() {
+        let mut desk = Desk::new(&["title", "other"]);
+        let mut other = desk.item("title").clone();
+        (other.id, other.start) = ("other".into(), 6.0);
+        if let ItemBody::Text(text) = &mut other.body {
+            text.text = "Goodbye".into();
+        }
+        let track = desk.project.track_of_kind(TrackKind::Text).unwrap();
+        desk.project.tracks[track].items.push(other);
+        desk.click("Red");
+        assert!(!desk.sees("Words") && !desk.sees("Rotate") && !desk.sees("Top left"));
+        let dressed = |id| match &desk.item(id).body {
+            ItemBody::Text(text) => (text.text.clone(), text.style.color),
+            _ => unreachable!(),
+        };
+        let (first, second) = (dressed("title"), dressed("other"));
+        assert!(first.1.is_some() && first.1 == second.1);
+        assert_eq!((first.0.as_str(), second.0.as_str()), ("Hello", "Goodbye"));
+    }
+
+    #[test]
+    fn a_sticker_moves_with_one_click_and_has_no_settings_of_a_video() {
+        let mut desk = Desk::new(&["pip"]);
+        let mut picture = desk.project.assets[0].clone();
+        (picture.id, picture.path) = ("fire".into(), "stickers/fire.png".into());
+        desk.project.assets.push(picture);
+        let pip = desk.project.item_mut("pip").unwrap();
+        pip.clip_mut().unwrap().asset = "fire".into();
+        desk.click("Wiggle");
+        let repeat = |desk: &Desk| stickers::repeat(desk.item("pip"));
+        assert_eq!((repeat(&desk), desk.steps), (LoopAnim::Wiggle, 1));
+        assert!(desk.sees("Scale") && desk.sees("Mirror"));
+        for name in ["Fit", "Corners", "Background", "Shape", "Color", "Speed"] {
+            assert!(!desk.sees(name), "{name}");
+        }
+        desk.click("Still");
+        assert_eq!(repeat(&desk), LoopAnim::None);
+        assert_eq!(desk.item("pip").clip().unwrap().anim, None);
+    }
+
+    #[test]
+    fn smooth_skin_has_one_place_and_leaves_the_other_effects_alone() {
+        let mut desk = Desk::new(&["base"]);
+        let grain = usual_effect(Fx::Grain);
+        desk.project.item_mut("base").unwrap().effects = vec![grain.clone()];
+        desk.slide("Smooth skin");
+        let [skin, other] = desk.item("base").effects.as_slice() else {
+            panic!("{:?}", desk.item("base").effects);
+        };
+        assert_eq!((skin.fx, other), (Fx::SmoothSkin, &grain));
+        assert!((0.3..0.7).contains(&skin.amount), "{}", skin.amount);
+        assert_eq!(desk.steps, 1);
+        // It is not listed a second time among the effects: one strength, which is the grain's.
+        desk.frame(vec![]);
+        let is = |part: &&crate::testing::Part| {
+            part.name == "Strength" && part.role == egui::Role::Slider
+        };
+        assert_eq!(desk.stage.parts.iter().filter(is).count(), 1);
+    }
+
+    #[test]
+    fn a_song_is_cut_to_and_a_voice_is_cleaned() {
+        let mut desk = Desk::new(&["tune"]);
+        let mut song = desk.project.assets[0].clone();
+        (song.id, song.path) = ("song".into(), "song.m4a".into());
+        (song.kind, song.duration) = (AssetKind::Audio, 60.0);
+        song.role = AssetRole::Music;
+        desk.project.assets.push(song);
+        let track = desk.project.track_of_kind(TrackKind::Audio).unwrap();
+        let clip = ItemBody::Clip(Clip::new("song", 0.0));
+        let item = Item::new("tune", 0.0, 6.0, clip);
+        desk.project.tracks[track].items.push(item);
+        let mut second = desk.item("base").clone();
+        (second.id, second.start) = ("second".into(), 6.0);
+        desk.project.main_mut().items.push(second);
+        desk.click("Cut to the beat");
+        assert_eq!(desk.state.wish.take(), Some(Wish::Beat));
+        assert!(!desk.sees("Clean voice") && !desk.sees("Robot"));
+
+        desk.project.assets[1].role = AssetRole::Voice;
+        desk.click("Robot");
+        assert!(desk.item("tune").clip().unwrap().voice.is_some());
+        assert!(desk.sees("Clean voice") && !desk.sees("Cut to the beat"));
+
+        // What music does while somebody speaks is said once, for the whole video.
+        let clip = desk.project.item_mut("tune").unwrap().clip_mut();
+        clip.unwrap().duck = true;
+        desk.selection.clear();
+        desk.click("Same");
+        assert_eq!(desk.project.audio.duck_db, 0.0);
+    }
+
     /// Longer than the usual way in of a title.
     const TEXT_SHORT: f64 = 0.3;
 
@@ -710,16 +945,7 @@ mod tests {
     #[test]
     fn sliders_change_what_they_are_called() {
         let mut desk = Desk::new(&["base"]);
-        desk.frame(vec![]);
-        desk.frame(vec![]);
-        // The slider, not the number beside it.
-        let is = |part: &&crate::testing::Part| {
-            part.name == "Opacity" && part.role == egui::Role::Slider
-        };
-        let rail = desk.stage.parts.iter().find(is).unwrap().rect;
-        for event in crate::testing::click_at(rail.center()) {
-            desk.frame(vec![event]);
-        }
+        desk.slide("Opacity");
         let clip = desk.item("base").clip().unwrap();
         assert!((clip.opacity - 0.5).abs() < 0.1, "{}", clip.opacity);
         assert_eq!(desk.steps, 1);
@@ -782,6 +1008,7 @@ mod tests {
         // One clip alone can hand its colour to the others too, and nothing else of it.
         desk.selection = HashSet::from(["pip".into()]);
         desk.click("Color")
+            .click("Filter")
             .click("Noir")
             .click("Apply to all clips");
         let filter = |id| desk.item(id).clip().unwrap().filter.clone();

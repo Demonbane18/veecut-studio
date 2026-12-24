@@ -85,6 +85,7 @@ const TRANSITIONS: Names = &[
     ("LEAK", "light_leak"),
     ("MOSAIC", "pixelate"),
     ("ZOOM", "zoom_in"),
+    ("ZOOMOUT", "zoom_out"),
     ("HIDE", "blur"),
 ];
 const VOICES: Names = &[
@@ -273,6 +274,7 @@ pub(super) fn inputs(
         }
         "filter" => filter(ask, this, selected),
         "colors" => colors(ask, this, selected),
+        "smooth_skin" => smooth_skin(ask, this, selected),
         "effect" => effect(ask, scene.at),
         "mirror" => {
             let over = ask.take("UPSIDEDOWN");
@@ -351,7 +353,7 @@ pub(super) fn inputs(
         "steady" => {
             let shaky = ask.take("STEADY") | (ask.has("REMOVE") && ask.take("SHAKE"));
             ask.skip(&[
-                "MAKE", "ADD", "REMOVE", "LESS", "FIX", "BROLL", "kuha", "camera",
+                "MAKE", "ADD", "REMOVE", "LESS", "FIX", "BROLL", "PICTURE", "kuha", "camera",
             ]);
             ask.strength();
             ask.clips(this, selected);
@@ -365,17 +367,19 @@ pub(super) fn inputs(
         }
         "cut_to_beat" => {
             let on = ask.take("ONBEAT");
-            let song = ask.take("BEAT") | ask.take("MUSIC") | playing(ask, project) | on;
-            let song = song | ask.take("WHEREBEAT");
+            let beat = ask.take("BEAT") | ask.take("WHEREBEAT") | on;
+            let song = ask.take("MUSIC") | playing(ask, project) | beat;
             let sync = ask.take("SYNC") | on;
+            // "Trim the video to match the song" is about how long it is.
             let cuts = ask.take("REMOVE")
+                | (beat && ask.take("TRIM"))
                 | ask.take("shots")
                 | ask.take("clip")
                 | ask.take("clips")
                 | ask.take("EACHCUT")
                 | ask.take("TRANSITION");
             let whole = ask.take("CUTTOBEAT");
-            ask.skip(&["MAKE", "ALL"]);
+            ask.skip(&["MAKE", "ALL", "TO"]);
             whole || (song && sync && cuts)
         }
         "beat_marks" => {
@@ -462,8 +466,15 @@ fn clean_voice(ask: &mut Ask, this: bool, selected: bool) -> bool {
     let clearer = ask.take("CLEARER");
     ask.skip(&["MAKE", "ADD", "LESS", "SMALL", "REMOVE", "FIX", "ALL"]);
     if noise {
-        // "Remove the background noise when I talk"
-        ask.skip(&["TALKING", "MUTE", "behind", "background"]);
+        // "Remove the noise in the background when I talk", "there's too much noise"
+        ask.skip(&[
+            "TALKING",
+            "MUTE",
+            "behind",
+            "BACKGROUND",
+            "TOOMANY",
+            "QUIETER",
+        ]);
     }
     ask.strength();
     ask.clips(this, selected);
@@ -624,6 +635,28 @@ fn colors(ask: &mut Ask, this: bool, selected: bool) -> bool {
     ask.strength();
     ask.clips(this, selected);
     true
+}
+
+fn smooth_skin(ask: &mut Ask, this: bool, selected: bool) -> bool {
+    let whose = ask.take("SKIN") | ask.take("FACE") | ask.take("ONFACE");
+    let fits = if ask.take("PIMPLE") {
+        ask.skip(&["REMOVE", "HIDE", "FIX", "TOOMANY", "ALL"]);
+        true
+    } else {
+        if ask.take("REMOVE") | ask.take("NOEFFECT") {
+            ask.set("strength", "off".into());
+        }
+        ask.take("RETOUCH") | (ask.take("SMOOTH") && whose)
+    };
+    ask.skip(&["MAKE", "ADD", "USE", "FIX", "STYLE", "EFFECT", "FILTER"]);
+    let light = ask.take("LESS") | ask.take("BIT") | ask.take("LIGHT") | ask.take("MINIMAL");
+    if ask.take("STRONG") | ask.take("MORE") {
+        ask.set("strength", "strong".into());
+    } else if light {
+        ask.set("strength", "light".into());
+    }
+    ask.clips(this, selected);
+    fits
 }
 
 fn effect(ask: &mut Ask, here: f64) -> bool {

@@ -4,7 +4,10 @@
 //! `VEECUT_STUDIO_FLOW=<empty folder>` in a workspace without projects starts it. Each step saves
 //! a screenshot there, playback is silent, and Studio exits with an error when a step fails.
 //! `VEECUT_STUDIO_GIVE=<paths>` (separated like `PATH`) and `VEECUT_STUDIO_QUERY=<words>` go in
-//! the box instead of the sample; that walk ends with the draft open in the editor.
+//! the box instead of the sample, as the kind in `VEECUT_STUDIO_NEW_KIND`; that walk ends with the
+//! draft open in the editor. `VEECUT_STUDIO_ASK=<request|request>` goes on from there: it types each
+//! request, says what came of it, and exports.
+use std::collections::VecDeque;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{bail, ensure};
@@ -32,6 +35,8 @@ enum Step {
     /// The first cut is on its way.
     Making,
     Draft,
+    /// A request was sent.
+    Asked,
     Starting,
     Watching,
     PreviewPart,
@@ -51,6 +56,7 @@ impl Step {
             Self::Box => ("10-ready.png", "the files in the box", 120),
             Self::Making => ("10b-working.png", "the first cut to start", 30),
             Self::Draft => ("11-draft.png", "the first cut", 900),
+            Self::Asked => ("asked.png", "the request", 900),
             Self::Starting => ("11b-started.png", "the first moment of playback", 90),
             Self::Watching => ("12-playing.png", "playback", 120),
             Self::PreviewPart => ("12b-captions.png", "the caption preview", 30),
@@ -66,6 +72,12 @@ pub(super) struct Flow {
     dir: PathBuf,
     /// What goes in the box: files and words. Without any, the sample.
     give: Option<(Vec<PathBuf>, String)>,
+    kind: Option<VideoKind>,
+    /// What is still to be asked of the draft. None ends the walk there.
+    asks: Option<VecDeque<String>>,
+    asked: usize,
+    /// How many requests did not end in a change.
+    refused: usize,
     step: Step,
     since: Instant,
     tx: mpsc::Sender<Result<()>>,
@@ -93,10 +105,24 @@ impl Flow {
             let files = std::env::split_paths(&files).filter(|path| path.is_absolute());
             (files.collect(), words.unwrap_or_default())
         });
+        let kind = std::env::var("VEECUT_STUDIO_NEW_KIND").ok();
+        let kind = kind.map(|kind| {
+            VideoKind::from_slug(&kind)
+                .with_context(|| format!("VEECUT_STUDIO_NEW_KIND: there is no kind {kind:?}"))
+        });
+        let asks = std::env::var("VEECUT_STUDIO_ASK").ok();
+        let words = |asks: String| {
+            let asks = asks.split('|').map(str::trim).filter(|ask| !ask.is_empty());
+            asks.map(str::to_owned).collect()
+        };
         let (tx, rx) = mpsc::channel();
         Ok(Some(Self {
             dir,
             give,
+            kind: kind.transpose()?,
+            asks: asks.map(words),
+            asked: 0,
+            refused: 0,
             step: Step::Start,
             since: Instant::now(),
             tx,
@@ -149,6 +175,10 @@ impl Studio {
             };
         }
         if self.flow_ready(flow.step, flow.since.elapsed())? {
+            let shot = match flow.step {
+                Step::Asked => format!("11-asked-{}.png", flow.asked),
+                _ => shot.to_owned(),
+            };
             capture::shoot(ctx, flow.dir.join(shot), self.playhead, flow.tx.clone());
             flow.shooting = true;
         } else if flow.since.elapsed() >= Duration::from_secs(limit) {
@@ -192,6 +222,15 @@ impl Studio {
                     "the draft opened without First steps on \"Play the draft\""
                 );
                 true
+            }
+            Step::Asked => {
+                settled
+                    && !self.ask.sending
+                    && self.ask.run.is_none()
+                    && !self.services.agent_busy
+                    && self.notes.waiting().next().is_none()
+                    && self.texture_generation == Some(self.playback.generation())
+                    && self.preview_due.is_none()
             }
             Step::Starting => self.playback.playing && self.playhead >= 0.15,
             Step::Watching => self.playhead >= 3.5 && self.services.styles_ready(),
@@ -244,6 +283,9 @@ impl Studio {
                 if let Some((files, words)) = &flow.give {
                     self.start.give(files.clone());
                     self.start.say(words.clone());
+                    if flow.kind.is_some() {
+                        self.start.choose(flow.kind);
+                    }
                 } else {
                     self.use_sample();
                 }
@@ -254,7 +296,16 @@ impl Studio {
                 flow.go(Step::Making);
             }
             Step::Making => flow.go(Step::Draft),
-            Step::Draft if flow.give.is_some() => return Ok(true),
+            Step::Draft if flow.give.is_some() => match &flow.asks {
+                None => return Ok(true),
+                Some(_) => self.flow_ask(flow, ctx)?,
+            },
+            Step::Asked => {
+                let (done, said) = self.came_of_it();
+                eprintln!("  {}: {said}", if done { "done" } else { "NOT DONE" });
+                flow.refused += usize::from(!done);
+                self.flow_ask(flow, ctx)?;
+            }
             Step::Draft => {
                 self.guide_act(guide::Act::Play, ctx);
                 flow.go(Step::Starting);
@@ -293,13 +344,16 @@ impl Studio {
                         .is_some_and(|doc| doc.project.captions == expected),
                     "the applied captions did not match the preview"
                 );
-                self.open_export();
-                ensure!(self.export.open, "Export did not open");
-                flow.go(Step::ExportForm);
+                self.flow_export(flow)?;
             }
             Step::ExportForm => {
                 self.start_export(ctx).map_err(anyhow::Error::msg)?;
                 flow.go(Step::Exporting);
+            }
+            Step::Exporting if flow.asks.is_some() => {
+                let (asked, refused) = (flow.asked, flow.refused);
+                ensure!(refused == 0, "{refused} of {asked} requests were not done");
+                return Ok(true);
             }
             Step::Exporting => {
                 ensure!(
@@ -317,5 +371,42 @@ impl Studio {
             Step::Found => return Ok(true),
         }
         Ok(false)
+    }
+
+    /// Types the next request and sends it. After the last one comes the export.
+    fn flow_ask(&mut self, flow: &mut Flow, ctx: &egui::Context) -> Result<()> {
+        let Some(words) = flow.asks.as_mut().and_then(VecDeque::pop_front) else {
+            return self.flow_export(flow);
+        };
+        flow.asked += 1;
+        eprintln!("asked {}: {words}", flow.asked);
+        self.ask.says = None;
+        self.services.prompt = words;
+        self.send(ctx);
+        flow.go(Step::Asked);
+        Ok(())
+    }
+
+    /// Whether the request changed something, and what the box says about it.
+    fn came_of_it(&self) -> (bool, String) {
+        use ask::Says;
+        match &self.ask.says {
+            Some(Says::Did(change)) => (true, format!("{}. {}", change.title, change.detail)),
+            Some(Says::Failed(id)) => {
+                let why = self.notes.get(*id).and_then(notes::Note::sentence);
+                (false, why.unwrap_or_else(|| "it failed".into()))
+            }
+            Some(Says::NeedsAgent) => (false, "it needs an agent".into()),
+            Some(Says::CannotRun(why)) => (false, why.clone()),
+            Some(Says::Model(..) | Says::VoiceModel(_)) => (false, "it needs a download".into()),
+            Some(Says::GoBack(..)) | None => (false, "nothing was said".into()),
+        }
+    }
+
+    fn flow_export(&mut self, flow: &mut Flow) -> Result<()> {
+        self.open_export();
+        ensure!(self.export.open, "Export did not open");
+        flow.go(Step::ExportForm);
+        Ok(())
     }
 }

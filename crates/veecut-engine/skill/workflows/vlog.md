@@ -67,6 +67,7 @@ From [znyupup/ai-video-editing-skill](https://github.com/znyupup/ai-video-editin
 | "Longer video" | More footage. Run the edit again with the extra files. |
 | "Add a title card for each place" | `{"op":"add_text","text":"Day 2: *Cloud 9*","start":14.0,"duration":2.5,"preset":"title"}` |
 | "Blur the background" | `veecut do "blur the background"` for every shot with a face in it, or `veecut do blur_background from=0:14 to=0:20` for one part |
+| "Smooth my skin", "pakinisin ang balat ko" | `veecut do "smooth my skin"`. `veecut do smooth_skin strength=light`, `medium`, `strong` or `off` sets how much, and `clips=this` keeps it to one clip |
 | "Warmer colors" | `{"op":"set","path":"/look/preset","value":"warm"}` |
 | "Music fades too early" | `patch` the music item's `fade_out`, for example `{"fade_out":3.0}` |
 

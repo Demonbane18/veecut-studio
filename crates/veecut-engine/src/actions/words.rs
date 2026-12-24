@@ -8,10 +8,14 @@ use crate::project::Color;
 pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("REMOVE", &[
         "remove", "cut", "cut out", "delete", "take out", "take off", "take away", "get rid of",
-        "trim", "trim out", "erase", "drop", "clear", "kill", "eliminate", "clean out", "edit out",
-        "tanggalin", "tanggalan", "tanggal", "alisin", "alisan", "alis", "burahin", "putulin",
-        "gupitin", "bawasan", "kaltasin", "no more", "snip", "scrap", "ditch", "lose",
-        "ayoko na ng", "ayaw ko na ng", "take them out", "take it out", "clean up",
+        "erase", "drop", "kill", "eliminate", "edit out", "tanggalin", "tanggalan", "tanggal",
+        "alisin", "alisan", "alis", "burahin", "putulin", "no more", "scrap", "ditch", "lose",
+        "ayoko na ng", "ayaw ko na ng", "take them out", "take it out",
+    ]),
+    // Takes pauses out, but only makes music shorter and captions tidier.
+    ("TRIM", &[
+        "trim", "trim out", "clear", "clear out", "clean out", "clean up", "snip", "gupitin",
+        "bawasan", "kaltasin", "kaltasan",
     ]),
     ("ADD", &[
         "add", "ad", "put", "insert", "include", "give", "place", "show", "display", "add in",
@@ -37,8 +41,9 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ]),
     ("TIGHT", &[
         "tight", "tighter", "tighten", "tighten up", "snappy", "snappier", "fast paced",
-        "faster paced", "faster pace", "jump cut", "sikipan", "higpitan",
+        "faster paced", "faster pace", "sikipan", "higpitan",
     ]),
+    ("JUMPCUT", &["jump cut"]),
     ("PUNCHY", &["punchy", "punchier", "more punchy", "more energetic"]),
     ("RETAKE", &[
         "retake", "repeat", "repeated take", "repeated line", "repeated part", "double take",
@@ -87,6 +92,27 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("COLOR", &["color", "colour", "kulay"]),
     ("TEXT", &["text", "word", "letter"]),
     ("MINIMAL", &["minimal", "minimalist", "subtle", "nothing fancy"]),
+    // Only the captions have these.
+    ("FIRSTLOOK", &[
+        "white and yellow", "yellow and white", "default style", "default look", "original style",
+        "usual style",
+    ]),
+    ("HYPE", &["hype", "hyped", "neon green", "lime green"]),
+    ("CANDY", &["candy", "girly", "kikay"]),
+    ("HANDWRITTEN", &[
+        "handwritten", "hand written", "handwriting", "cursive", "script font", "brush font",
+        "sulat kamay", "parang sulat kamay",
+    ]),
+    ("ELEGANT", &["elegant", "classy", "serif", "serif font", "wedding style", "sosyal"]),
+    ("STORYTIME", &[
+        "storytime", "story time", "typewriter", "appear as i say them",
+        "appear as i speak", "appear as i talk", "appear word by word", "appear one by one",
+        "show up as i say them", "show up as i talk", "build up as i talk",
+        "lumalabas habang nagsasalita ako",
+    ]),
+    ("ARCADE", &[
+        "arcade", "gaming", "gamer", "game", "video game", "pixel font", "8 bit", "8bit",
+    ]),
     ("SUBTITLESTYLE", &[
         "subtitle style", "movie subtitle", "netflix style", "netflix", "like a movie subtitle",
         "like movie subtitle", "normal subtitle", "regular subtitle",
@@ -133,20 +159,28 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "would be great", "sana", "if you can", "if possible", "kung pwede", "kung kaya", "ha",
         "somewhere", "kahit saan", "theme", "them", "a little something", "on screen",
         "on the screen", "sa screen", "on my phone", "sa phone", "sa phone ko", "may konting",
-        "too many", "so many", "there are too many", "ang daming", "ang dami", "over some part",
-        "over some parts", "before export", "before i export", "before exporting", "way",
-        "i don't like it", "i dont like it", "the whole time", "all the time", "when i move",
+        "over some part", "over some parts", "before export", "before i export",
+        "before exporting", "way", "the whole time", "all the time", "when i move",
         "when i move around", "while i move", "kahit gumagalaw ako", "kahit gumalaw ako", "so bad",
         "can't see my face", "cant see my face", "can't see me", "cant see me",
         "di makita ang mukha ko", "di makita mukha ko", "can't hear myself", "cant hear myself",
-        "ang pangit", "ang panget", "looks ugly", "for me", "to be honest", "tbh",
+        "for me", "to be honest", "tbh",
         "kahit konti lang", "if that's ok", "or something", "or somethin", "nothing else",
         "nothing else in the frame", "for a funny effect", "for a cool effect", "for effect",
         "for fun", "for a skit", "for my skit", "for my podcast", "for my store", "for my shop",
         "for my class", "like a reaction", "like a reaction video", "parang reaction",
         "parang reaction video", "gusto ko makita", "gusto ko lang makita", "para makita ko",
-        "way too", "on both sides ng video", "pang podcast", "pang podcast ko", "pang ringtone",
+        "on both sides ng video", "pang podcast", "pang podcast ko", "pang ringtone",
         "pang ringtone ko", "pang benta", "with captions please",
+    ]),
+    // As little to do as an aside, and with only a thing beside it no wish to have more of that.
+    ("DISLIKE", &[
+        "i don't like it", "i dont like it", "ang pangit", "ang panget", "looks ugly",
+    ]),
+    ("TOOMANY", &[
+        "too many", "way too many", "so many", "there are too many", "ang daming", "ang dami",
+        "andaming", "sobrang daming", "sobrang dami", "masyadong marami", "masyadong maraming",
+        "masyadong madami", "masyadong madaming",
     ]),
     ("PLATFORM", &[
         "for facebook", "for fb", "for fb post", "for a fb post", "for instagram", "for ig",
@@ -195,6 +229,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "punch in", "punchin", "punch zoom", "zoom", "zoom in", "zoom cut", "jump zoom",
         "auto zoom", "zoom effect", "zoom ins", "punch ins",
     ]),
+    ("ZOOMOUT", &["zoom out", "zoom it out", "zoom back out"]),
     ("SLOW", &[
         "slow", "slower", "slow down", "slow it down", "slow this down", "slow motion", "slow mo",
         "slowmo", "in slow motion", "in slow mo", "bagalan", "pabagalin", "mabagal", "mas mabagal",
@@ -231,7 +266,9 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("SHORT", &[
         "short", "shorter", "shorten", "cut down", "trim down", "cut it down", "trim it down",
         "cut this down", "trim this down", "get it down", "bring it down", "get this down",
-        "bring this down", "keep it", "too long", "masyadong mahaba", "ang haba", "condense",
+        "bring this down", "keep it short", "keep it under", "keep it to", "keep it within",
+        "keep this short", "keep this under", "keep this to", "keep the video short",
+        "keep the video under", "too long", "masyadong mahaba", "ang haba", "condense",
         "paikliin", "iklian", "maikli", "mas maikli", "paiksiin", "iksian", "tighten down",
     ]),
     ("VERSION", &["version", "cut version", "format", "mode", "size video"]),
@@ -319,7 +356,11 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "much", "sobra", "sobrang", "todo", "full on",
     ]),
     ("LIGHT", &["light", "slight", "gentle", "mild", "kaunting", "konting"]),
-    ("SMOOTH", &["smooth", "smoother", "smoothly", "seamless", "clean cut", "swabe"]),
+    ("SMOOTH", &[
+        "smooth", "smoother", "smoothly", "seamless", "clean cut", "swabe", "more smooth", "smooth out",
+        "even out", "makinis", "mas makinis", "pakinisin", "pakinis", "pakinisan", "kinisin",
+        "i smooth",
+    ]),
 
     // Sound.
     ("VOICE", &[
@@ -447,8 +488,8 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ]),
     ("UNDERWATER", &["underwater", "under water", "ilalim ng tubig", "nasa ilalim ng tubig"]),
     ("PADS", &["pads", "soft pads", "ambient", "ambient pads"]),
-    ("PLUCKS", &["plucks", "gentle plucks", "plucked guitar"]),
-    ("LIGHTBEAT", &["light beat", "soft beat", "chill beat"]),
+    ("PLUCKS", &["plucks", "gentle", "gentle plucks", "plucked guitar"]),
+    ("LIGHTBEAT", &["light beat", "soft beat", "chill beat", "upbeat"]),
 
     // Clips and time.
     ("FREEZE", &[
@@ -543,7 +584,10 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
     ("CUTTOBEAT", &[
         "cut to the beat", "cut to beat", "cut it to the beat", "cut on the beat", "cut on beat",
         "cut with the beat", "cut to the music", "cut to the song", "cut to music",
-        "cut with the music", "cut it to the music", "cut sa beat", "cut sa music",
+        "cut with the music", "cut it to the music", "cut it to the song", "cut the video to the beat",
+        "cut the video to the music", "cut the video to the song", "cut the clip to the music",
+        "cut the clip to the song", "cut everything to the beat", "cut everything to the music",
+        "cut everything to the song", "cut sa beat", "cut sa music",
         "cut sa tugtog", "putol sa beat", "putol sa tugtog", "putol sa music", "putol sa kanta",
         "cut sa kanta", "cut sa beat ng music", "cut hit the beat", "cut land on the beat",
         "cut in time with the music", "clips change on the beat", "change on the beat",
@@ -650,6 +694,15 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "shake", "shaking", "screen shake", "earthquake", "alugin", "paalugin", "yugyugin",
         "shake the screen", "shake the camera", "shake the video", "shake the picture", "shake it",
         "paalugin yung screen", "alugin yung screen", "alugin ang screen",
+    ]),
+    ("SKIN", &["skin", "balat", "kutis"]),
+    ("RETOUCH", &[
+        "retouch", "touch up", "beautify", "beauty filter", "beauty mode", "beauty effect", "airbrush",
+        "i retouch",
+    ]),
+    ("PIMPLE", &[
+        "pimple", "acne", "zit", "blemish", "breakout", "dark spot", "tigyawat", "taghiyawat",
+        "oily skin", "oily face", "shiny skin", "shiny face",
     ]),
     ("GLITCH", &["glitch", "glitchy", "glitch out", "rgb split", "chromatic aberration"]),
     ("GRAIN", &["grain", "film grain", "grainy"]),
@@ -763,16 +816,16 @@ pub(super) const FILLING: &[&str] = &[
     "stuff", "gonna", "gotta", "kinda", "thanks", "thank", "salamat", "&", "+", ",", ".", "veecut",
     // Tagalog
     "ang", "ng", "sa", "yung", "'yung", "iyong", "mga", "mo", "ko", "ako", "naman", "nga", "po",
-    "lang", "na", "pa", "ba", "kasi", "para", "at", "ito", "'to", "pwede", "pwedeng", "puwede",
-    "puwedeng", "paki", "pakiusap", "gusto", "gustong", "nito", "niyan", "yan", "'yan", "iyan",
-    "natin", "siya", "tapos", "saka", "nang", "may", "akong", "kong", "din", "rin", "i", "mong",
+    "lang", "na", "pa", "ba", "kasi", "para", "at", "ito", "'to", "itong", "etong", "tong",
+    "'tong", "pwede", "pwedeng", "puwede", "puwedeng", "paki", "pakiusap", "gusto", "gustong",
+    "nito", "niyan", "yan", "'yan", "iyan", "natin", "siya", "tapos", "saka", "nang", "may", "akong", "kong", "din", "rin", "i", "mong",
     "tol", "boss", "lods", "bes", "nyo", "niyo", "kayo", "sana", "bang", "nung", "nong", "nitong",
     "tsaka", "tska", "tas", "pala", "muna", "nalang", "talaga", "masyado", "tayo", "kami", "ulit",
     "parang", "yun", "yon", "ung", "nun", "eh", "ha", "lagi", "nandyan", "andyan", "dyan", "diyan",
-    "ganyan", "ganun", "nyang", "niyang", "aking",
+    "ganyan", "ganun", "nyang", "niyang", "aking", "kailangan", "kailangang",
     // Typed the way people talk.
     "lol", "haha", "hahaha", "hahahaha", "hehe", "thx", "ty", "tnx", "u", "r", "ur", "im", "i'm",
-    "ill", "nmn", "ppl", "lng", "huhu", "sorry", "yata", "teh", "da", "ma", "mag", "nag", "feel", "dapat", "should", "way", "hala", "theres", "there's", "thats", "that's", "maybe", "always", "bro", "dude", "guys",
+    "ill", "nmn", "ppl", "lng", "huhu", "sorry", "yata", "teh", "da", "ma", "mag", "nag", "feel", "dapat", "should", "way", "hala", "theres", "there's", "thats", "that's", "maybe", "always", "bro", "dude", "guys", "must",
 ];
 
 /// Small words that may stand inside a longer form: "ibalik mo na lang sa umpisa".
@@ -792,7 +845,92 @@ pub(super) const PREFIXES: &[&str] = &[
 pub(super) const RIGHT: &[&str] = &[
     "sunday", "store", "stores", "reaction", "reactions", "drowning", "likot", "malikot", "stay",
     "brown", "horse", "house", "class", "price", "prices", "names", "shirt", "short", "shorts",
+    "taong", "ilong",
 ];
+
+/// What people do to an edit. A sentence with one of them asks for it, unless it only tells what was
+/// done; see `understand::mood`.
+#[rustfmt::skip]
+pub(super) const DEEDS: &[&str] = &[
+    "REMOVE", "TRIM", "ADD", "MAKE", "USE", "HIDE", "ENDWITH", "SAVE", "READ", "FIX", "DETACH",
+    "FREEZE", "REVERSE", "FOLLOW", "SYNC", "CUTTOBEAT", "MARK", "MUTE", "MUTESOUND", "UNMUTE",
+    "MIRROR", "CROP", "CROPOUT", "STARTOVER", "CHECK", "DENOISE", "CLEANVOICE", "FILL",
+    "SHARPAGAIN", "ONLYSHOW",
+];
+
+/// Things that are put into an edit. "Yung music" is the music that is there already.
+#[rustfmt::skip]
+pub(super) const ADDED: &[&str] = &[
+    "CAPTION", "MUSIC", "SOUND", "HOOK", "TITLE", "STICKER", "NAMETAG", "ENDCARD", "PICTURE",
+    "BROLL", "ZOOM", "TRANSITION", "EFFECT", "FILTER",
+];
+
+/// Small words that ask for what stands beside them.
+#[rustfmt::skip]
+pub(super) const WISHES: &[&str] = &[
+    "please", "pls", "plz", "paki", "pakiusap", "can", "could", "would", "i'd", "want", "wanna",
+    "need", "needs", "should", "must", "get", "gotta", "gonna", "gusto", "gustong", "sana", "dapat",
+    "kailangan", "kailangang", "pwede", "pwedeng", "puwede", "puwedeng", "lets", "let's",
+];
+
+/// Small words that tell how something is, and a video that has something.
+#[rustfmt::skip]
+pub(super) const TELLS: &[&str] = &[
+    "is", "are", "r", "im", "i'm", "its", "it's", "theres", "there's", "thats", "that's", "have",
+    "may", "andyan", "nandyan", "yata",
+];
+
+/// How something is, in the words people also ask for it with. "Malakas yung music" does not want
+/// it louder.
+#[rustfmt::skip]
+pub(super) const STATES: &[&str] = &[
+    "big", "large", "huge", "small", "tiny", "short", "loud", "quiet", "soft", "calm", "dark",
+    "bright", "warm", "cold", "slow", "fast", "sharp", "tight", "blurry", "clear", "clean", "malaki",
+    "maliit", "maikli", "malakas", "tahimik", "madilim", "maliwanag", "mainit", "malamig",
+    "mabagal", "mabilis", "makulay", "matingkad", "malabo", "malinaw", "malinis", "malalim",
+    "matinis",
+];
+
+/// How something is that nobody wants it to be, so that telling it asks to mend it.
+#[rustfmt::skip]
+pub(super) const FAULTS: &[&str] = &[
+    "shaky", "wobbly", "maalog", "magalaw", "nanginginig", "noisy", "maingay", "mahina", "maputla",
+    "namumutla",
+];
+
+/// Meanings that say how something is or should be. "Too" before one of them asks for less of it.
+#[rustfmt::skip]
+pub(super) const QUALITIES: &[&str] = &[
+    "BIG", "SMALL", "SHORT", "TIGHT", "SLOW", "FAST", "CALM", "CLEAN", "MINIMAL", "WORDPOP",
+    "CINEMATIC", "LOUDER", "QUIETER", "CLEARER", "BRIGHT", "DARK", "WARM", "COOL", "VIVID", "DULL",
+    "CONTRAST", "SHARP", "VINTAGE", "NOIR", "PASTEL", "FADED", "MOODY", "ROSY", "PEACH", "MINT",
+    "ARCTIC", "GLITCH", "GRAIN", "GLOW", "FLICKER", "MOSAIC", "NEON", "DUST", "ROBOT", "DEEP",
+    "HIGHVOICE", "ECHO",
+];
+
+/// Openers of a longer form that says something is wrong: "too dark", "ang liit", "can't hear".
+#[rustfmt::skip]
+pub(super) const COMPLAINS: &[&str] = &[
+    "too", "way", "so", "super", "there", "ang", "sobrang", "masyadong", "medyo", "can't", "cant",
+    "can", "hard", "hindi", "di", "looks", "less", "not", "it's", "its", "is", "malakas",
+];
+
+/// What stands before one certain thing in Tagalog, and after what is told about it.
+#[rustfmt::skip]
+pub(super) const DEFINITE: &[&str] = &[
+    "yung", "'yung", "iyong", "ung", "yun", "yon", "ang", "itong", "etong", "tong",
+];
+
+/// Small Tagalog words that may stand between others and change nothing.
+#[rustfmt::skip]
+pub(super) const SOFTENERS: &[&str] = &[
+    "ko", "namin", "natin", "niya", "nila", "na", "naman", "nga", "pala", "po", "lang", "pa", "din",
+    "rin", "talaga", "kasi",
+];
+
+/// What people start a sentence with before they say what they want.
+#[rustfmt::skip]
+pub(super) const OPENERS: &[&str] = &["hey", "hi", "ok", "okay", "so", "and", "also", "then", ","];
 
 /// A request with one of these asks for less, more or something else than the words around it.
 #[rustfmt::skip]

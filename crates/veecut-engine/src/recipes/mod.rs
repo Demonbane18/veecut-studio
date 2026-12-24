@@ -13,11 +13,11 @@ mod receipt;
 pub mod sample;
 mod speech;
 pub use choose::{Missing, Need, choose, quoted, quoted_path};
-pub use listen::{heard, listen, unheard};
-pub(crate) use listen::{listen_downloads, speakers};
-pub use receipt::save_edit_receipt;
+pub use listen::{NobodySpeaks, heard, listen, unheard};
+pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
-pub(crate) use speech::{Camera, punch_between};
+pub use receipt::{open_notes, save_edit_receipt};
+pub(crate) use speech::{Camera, punch_between, speed_label};
 
 use std::path::{Path, PathBuf};
 
@@ -494,6 +494,9 @@ impl Job<'_> {
                     .first()
                     .or(self.req.voice.as_ref())
                     .or(self.req.music.as_ref())?;
+                if first.ends_with(sample::SAMPLE_NAME) {
+                    return Some(sample::SAMPLE_TITLE.into());
+                }
                 Some(
                     first
                         .file_stem()?
@@ -598,16 +601,6 @@ impl Job<'_> {
         self.gate()?;
         self.ws.save_project(dir, project)?;
         self.report.projects.push(dir.to_path_buf());
-        let length = project.duration();
-        self.report.summary.push(format!(
-            "{}: {} at {}x{}, {:.1} s, {} clips on the main track",
-            project.name,
-            project.kind.label(),
-            project.canvas.width,
-            project.canvas.height,
-            length,
-            project.main().items.len()
-        ));
         if !self.req.render {
             return self.check_words(dir, project, None, progress);
         }
@@ -1229,7 +1222,7 @@ pub(crate) fn hook(
         anim_out: Anim::Fade,
         ..Default::default()
     };
-    graphics::clear_text(project, &mut text, (0.0, duration));
+    graphics::clear_text(project, &mut text, (0.0, duration), true);
     ops::apply(
         project,
         &Op::AddText {

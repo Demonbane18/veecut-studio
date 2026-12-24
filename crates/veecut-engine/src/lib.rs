@@ -32,6 +32,7 @@ pub mod style;
 pub mod subtitles;
 pub mod transcribe;
 pub mod transcript;
+mod voices;
 pub mod workspace;
 
 pub use ops::{Applied, Op, apply, apply_all};

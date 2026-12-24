@@ -6,7 +6,7 @@ use super::*;
 const MAIN: RangeInclusive<f32> = 0.1..=4.0;
 const OVER: RangeInclusive<f32> = 0.05..=2.0;
 /// The height of letters, as a fraction of the picture's.
-const LETTERS: RangeInclusive<f32> = 0.01..=0.3;
+pub(super) const LETTERS: RangeInclusive<f32> = 0.01..=0.3;
 
 pub(super) fn form(
     ui: &mut Ui,
@@ -31,16 +31,10 @@ pub(super) fn form(
         let diamond = kit::icon_button(Icon::DIAMOND, "Keyframe").on(on_key);
         key = ui.add_enabled(inside, diamond).clicked();
     };
-    let whole = matches!(&item.body, ItemBody::Adjust(all) if all.frame.is_none());
     kit::section(ui, "Size and place", true, actions, |ui| {
-        if !whole {
-            sliders(ui, scene, kind, item);
-        }
-        let mut opacity = scene.opacity(item);
-        if slider(ui, "Opacity", &mut opacity, 0.0..=1.0, Unit::PERCENT, 1.0) {
-            *item = scene.changed(kind, item, Change::Opacity(opacity));
-        }
-        if !whole && let Some(place) = scene.place(kind, item) {
+        sliders(ui, scene, kind, item);
+        opacity(ui, scene, kind, item);
+        if let Some(place) = scene.place(kind, item) {
             spot(ui, scene, kind, item, place);
             // A title has the grid of places instead.
             if !matches!(item.body, ItemBody::Text(_)) {
@@ -62,6 +56,15 @@ pub(super) fn form(
         }
     }
     *item != before
+}
+
+pub(super) fn opacity(ui: &mut Ui, scene: &Scene, kind: TrackKind, item: &mut Item) -> bool {
+    let mut opacity = scene.opacity(item);
+    let changed = slider(ui, "Opacity", &mut opacity, 0.0..=1.0, Unit::PERCENT, 1.0);
+    if changed {
+        *item = scene.changed(kind, item, Change::Opacity(opacity));
+    }
+    changed
 }
 
 fn sliders(ui: &mut Ui, scene: &Scene, kind: TrackKind, item: &mut Item) {

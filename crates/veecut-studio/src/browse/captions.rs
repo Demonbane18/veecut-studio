@@ -125,7 +125,7 @@ impl Studio {
             return;
         }
         let mut listen = false;
-        let words = "Somebody speaks without captions";
+        let words = "Not every clip has captions";
         kit::finding(ui, kit::Tone::Plain, words, |ui| {
             listen = ui.button("Add them").clicked();
         });
@@ -507,5 +507,30 @@ mod tests {
             pages[0] > pages[1],
             "a few words at a time, or a line of them: {pages:?}"
         );
+    }
+
+    #[test]
+    fn a_look_of_their_own_has_a_card_to_come_back_to() {
+        let name = "a_look_of_their_own_has_a_card_to_come_back_to";
+        if !testing::with_ffmpeg(module_path!(), name, &[]) {
+            return;
+        }
+        let mut rig = captioned();
+        rig.frame(vec![]);
+        // The look a first cut comes with is one of the cards.
+        assert!(rig.sees("White and yellow") && !rig.sees("Yours"));
+        rig.studio.apply(vec![Op::Set {
+            path: "/captions/font".into(),
+            value: json!("Bangers"),
+        }]);
+        rig.frame(vec![]);
+        assert!(rig.sees("Yours"));
+        let own = rig.project().captions.clone();
+        rig.click("Karaoke", false);
+        assert_ne!(rig.project().captions.font, own.font);
+        rig.frame(vec![]);
+        rig.click("Yours", false);
+        let now = &rig.project().captions;
+        assert_eq!((&now.font, now.mode), (&own.font, own.mode));
     }
 }

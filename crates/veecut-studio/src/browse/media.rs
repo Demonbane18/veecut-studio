@@ -1,5 +1,5 @@
-//! Media: the project's files, free footage to find, pictures to generate, and the rights of what
-//! was found.
+//! Media: the project's files, free stock footage to find, pictures to generate, and the credits of
+//! what was found.
 use std::{collections::HashMap, sync::mpsc};
 
 use veecut_engine::strip::{self, Strip};
@@ -7,10 +7,10 @@ use veecut_engine::strip::{self, Strip};
 use super::*;
 use crate::services::{Card, KeyService};
 
+mod credits;
 mod files;
-mod rights;
 
-pub(in crate::app) use files::Job;
+pub(in crate::app) use files::{Done, Job, in_order};
 
 /// The id of the search field over the files.
 pub(in crate::app) const SEARCH: &str = "media_file_search";
@@ -19,9 +19,9 @@ pub(in crate::app) const SEARCH: &str = "media_file_search";
 pub(in crate::app) enum Part {
     #[default]
     Files,
-    Footage,
+    Stock,
     Generate,
-    Rights,
+    Credits,
 }
 
 #[derive(Default)]
@@ -183,30 +183,35 @@ fn generated_prompt<'a>(project: &'a Project, asset: &Asset) -> Option<&'a str> 
 impl Studio {
     pub(super) fn media(&mut self, ui: &mut egui::Ui) {
         self.file_ask(ui.ctx());
-        let flagged = self.document.as_ref().map_or(0, |doc| {
-            let sources = doc.project.sources.values();
-            sources.filter(|source| source.blocks_final()).count()
-        });
-        let rights = match flagged {
-            0 => "Rights".to_owned(),
-            count => format!("Rights ({count})"),
-        };
-        let all = [
+        let mut all = vec![
             (Part::Files, "Files"),
-            (Part::Footage, "Footage"),
+            (Part::Stock, "Stock"),
             (Part::Generate, "Generate"),
-            (Part::Rights, rights.as_str()),
         ];
+        // Whom to name, and what to look at first, once something was found.
+        let credits = self.document.as_ref().and_then(|doc| {
+            let sources = &doc.project.sources;
+            let flagged = sources.values().filter(|source| source.blocks_final());
+            match (sources.len(), flagged.count()) {
+                (0, _) => None,
+                (_, 0) => Some("Credits".to_owned()),
+                (_, count) => Some(format!("Credits ({count})")),
+            }
+        });
+        match &credits {
+            Some(credits) => all.push((Part::Credits, credits)),
+            // An undo took the last of them away.
+            None if self.browse.media.part == Part::Credits => {
+                self.browse.media.part = Part::Files;
+            }
+            None => {}
+        }
         let mut room = parts(ui, &mut self.browse.media.part, &all);
         match self.browse.media.part {
             Part::Files => self.files(&mut room),
-            Part::Footage => scroll(&mut room, "footage", |ui| self.find_footage(ui)),
+            Part::Stock => scroll(&mut room, "stock", |ui| self.find_footage(ui)),
             Part::Generate => self.generate(&mut room),
-            Part::Rights => {
-                if scroll(&mut room, "rights", |ui| self.rights(ui)) {
-                    self.browse.media.part = Part::Footage;
-                }
-            }
+            Part::Credits => scroll(&mut room, "credits", |ui| self.credits(ui)),
         }
     }
 
@@ -279,9 +284,12 @@ impl Studio {
             .document
             .as_ref()
             .is_none_or(|doc| doc.project.assets.iter().all(own_business));
+        let nothing = |doc: &Document| doc.project.duration() <= 0.0;
         if none {
-            let words = "Drop videos, pictures or music here";
-            import = kit::empty(ui, Icon::FILM_STRIP, words, Some("Import"));
+            // The first step is in the middle, where the picture will be.
+            let begins = self.document.as_ref().is_some_and(nothing);
+            let words = "Your files show up here";
+            import = kit::empty(ui, Icon::FILM_STRIP, words, (!begins).then_some("Import"));
             ui.vertical_centered(|ui| {
                 folder = ui.add(kit::quiet("Import a folder")).clicked();
             });
@@ -351,6 +359,7 @@ impl Studio {
         let (mut add, mut act) = (None, None);
         let busy = self.browse.job.as_ref().and_then(|job| job.asset.clone());
         let (epoch, services, missing) = (self.epoch, &mut self.services, &self.missing);
+        let audio = &mut self.browse.audio;
         let Media {
             filter,
             selected,
@@ -418,8 +427,22 @@ impl Studio {
                                 let ws = &self.workspace;
                                 services.file_preview(ui, area, ws, epoch, doc.dir(), asset)
                             };
+                        let wave = if asset.kind == AssetKind::Audio && !missing {
+                            audio.levels(&project.asset_path(doc.dir(), asset))
+                        } else {
+                            &[]
+                        };
                         match picture {
-                            Some(picture) => kit::cover(ui, area, &picture),
+                            Some(picture) => match face(project, asset) {
+                                Some(face) => kit::cover_around(ui, area, &picture, face),
+                                None => kit::cover_face(ui, area, &picture),
+                            },
+                            None if !wave.is_empty() => {
+                                ui.painter().rect_filled(area, 8, theme::TRACK_SOUND);
+                                let room = area.shrink2(egui::vec2(8.0, area.height() * 0.22));
+                                let ink = egui::Color32::from_white_alpha(190);
+                                kit::wave_in(ui, room, wave, None, ink);
+                            }
                             None => {
                                 let (icon, color) = match asset.kind {
                                     _ if missing => (Icon::WARNING, theme::WARN),
@@ -484,6 +507,14 @@ impl Studio {
             self.file_act(ui.ctx(), act);
         }
     }
+}
+
+/// Where somebody's face is in the picture that stands for a video, if VeeCut looked for it.
+fn face(project: &Project, asset: &Asset) -> Option<egui::Vec2> {
+    let faces = project.faces.get(&asset.id)?;
+    let far = |t: f64| (t - asset.duration / 3.0).abs();
+    let face = faces.iter().min_by(|a, b| far(a.t).total_cmp(&far(b.t)))?;
+    Some(egui::vec2(face.x + face.w / 2.0, face.y + face.h / 2.0))
 }
 
 /// The small menu that narrows and orders the list. True when the person changed it.
@@ -553,6 +584,8 @@ fn media_length(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tests::Rig;
+    use veecut_engine::project::PROJECT_FILE;
 
     #[test]
     fn file_search_follows_renames_and_newly_imported_pictures() {
@@ -604,6 +637,54 @@ mod tests {
         project.assets.clear();
         filter.update(&project, 2, false);
         assert!(filter.matches.is_empty());
+    }
+
+    #[test]
+    fn credits_are_there_while_something_was_found() {
+        let name = "credits_are_there_while_something_was_found";
+        if !crate::services::isolated(module_path!(), name) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let ws = Workspace::init(&home.join("videos")).unwrap();
+        let (dir, mut project) = ws
+            .create_project("Found", VideoKind::default(), Canvas::vertical())
+            .unwrap();
+        image::RgbImage::new(9, 9)
+            .save(dir.join("dawn.png"))
+            .unwrap();
+        project.assets.push(Asset {
+            id: "asset-1".into(),
+            path: "dawn.png".into(),
+            kind: AssetKind::Image,
+            role: AssetRole::Image,
+            width: 9,
+            height: 9,
+            fps: 0.0,
+            duration: 0.0,
+            has_audio: false,
+        });
+        ws.save_project(&dir, &project).unwrap();
+        let mut rig = Rig::on(dir.join(PROJECT_FILE));
+        rig.frame(vec![]);
+        assert!(rig.sees("Stock") && !rig.sees("Credits"));
+        let source = Source {
+            title: "Harbour at dawn".into(),
+            provider: "NASA".into(),
+            license: "Public domain".into(),
+            ..Default::default()
+        };
+        rig.studio.apply(vec![Op::Set {
+            path: "/sources".into(),
+            value: json!({ "asset-1": source }),
+        }]);
+        rig.frame(vec![]);
+        rig.click("Credits", false);
+        rig.frame(vec![]);
+        assert!(rig.sees("Harbour at dawn"));
+        rig.studio.undo(false);
+        rig.frame(vec![]);
+        assert!(!rig.sees("Credits") && rig.sees("dawn.png"));
     }
 
     #[test]

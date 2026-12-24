@@ -11,6 +11,7 @@ use super::{Job, Made, Shot, TimeMap, Tool, made};
 use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{AssetRole, Clip, Item, ItemBody, Project, TrackKind};
+use crate::render;
 
 /// Samples a second of every mix.
 pub(super) const RATE: u32 = 48_000;
@@ -234,11 +235,14 @@ pub fn sound(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
     clip.volume = shot.clip.volume;
     clip.clean = shot.clip.clean;
     clip.voice = shot.clip.voice;
-    let (before, after) = overlaps(project, &shot);
+    let (before, after, echo) = match shot.track {
+        0 => render::overlaps(&project.main().items, shot.index),
+        _ => (0.0, 0.0, 0.0),
+    };
     clip.fade_in = shot.clip.fade_in.max(before);
     clip.fade_out = shot.clip.fade_out.max(after);
     let id = next.new_id("clip");
-    let (start, duration) = (shot.item.start, shot.item.duration);
+    let (start, duration) = (shot.item.start, shot.item.duration - echo);
     let track = free_track(&mut next, start, start + duration)?;
     let mut patches = vec![Op::AddItem {
         track,
@@ -257,24 +261,6 @@ pub fn sound(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
         moved: TimeMap::default(),
         project: next,
     })
-}
-
-/// How long a main-track clip crossfades with the one before it and the one after it.
-fn overlaps(p: &Project, shot: &Shot) -> (f64, f64) {
-    if shot.track != 0 {
-        return (0.0, 0.0);
-    }
-    let items = &p.main().items;
-    let shared = |a: Option<&Item>, b: Option<&Item>| match (a, b) {
-        (Some(a), Some(b)) => (a.end() - b.start).max(0.0),
-        _ => 0.0,
-    };
-    let i = shot.index;
-    let before = i.checked_sub(1).and_then(|i| items.get(i));
-    (
-        shared(before, items.get(i)),
-        shared(items.get(i), items.get(i + 1)),
-    )
 }
 
 /// The track detached sounds go on: one named for them with room there, else a new one.

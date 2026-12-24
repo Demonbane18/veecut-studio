@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::generate::Stop;
 use crate::project::{Project, TrackKind};
+use crate::recipes;
 use crate::transcribe::{self, TranscribeOptions};
-use crate::transcript::Transcript;
 
 /// A main-track cut this close to a word may have clipped it (seconds).
 const NEAR_CUT: f64 = 0.25;
@@ -121,10 +121,10 @@ struct Token {
     at: f64,
 }
 
-/// Transcribes `render` and compares it with every transcript word kept on the timeline.
+/// Transcribes `render` and compares it with every transcript word heard on the timeline.
 ///
-/// Expected words come from `transcript.json` and every `transcript-*.json` in `project_dir`,
-/// mapped through the cuts the way captions and phrase search map them. Without a language in
+/// Expected words are those of [`recipes::heard`], mapped through the cuts the way captions and
+/// phrase search map them. Without a language in
 /// `opts`, the main transcript's language is used. `render` can also be just the edit's sound.
 pub fn check_words(
     project: &Project,
@@ -140,7 +140,10 @@ pub fn check_words(
             render.display()
         );
     }
-    let transcripts = transcripts(project_dir)?;
+    let transcripts = recipes::heard(project_dir, project)?;
+    if transcripts.is_empty() {
+        bail!("VeeCut has not listened to this edit yet, so it has no words to compare");
+    }
     let mut expected: Vec<Spoken> = transcripts
         .iter()
         .flat_map(|t| t.placed_words(project))
@@ -180,15 +183,6 @@ pub fn check_words(
         .collect();
     let issues = compare(&expected, &heard_words, &cuts, &sounds(project, &voices));
     Ok(WordsReport::new(expected.len(), issues, heard.provider))
-}
-
-/// `transcript.json` first, then every `transcript-*.json`, sorted by name.
-fn transcripts(dir: &Path) -> Result<Vec<Transcript>> {
-    let paths = Transcript::paths(dir)?;
-    if paths.is_empty() {
-        bail!("VeeCut has not listened to this edit yet, so it has no words to compare");
-    }
-    paths.iter().map(|p| Transcript::load(p)).collect()
 }
 
 /// (start, item id) of every clip the render mixes in on top of the voices: music, sound effects

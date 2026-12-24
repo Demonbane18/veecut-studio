@@ -1,15 +1,17 @@
 //! What the pointer does on the preview picture. A click pauses or selects. A drag moves what is
 //! selected or under the pointer, its corners scale it, the handle below it turns it, and the
-//! sides of a frame make it wider or taller. A double-click types the words in place. Circling a
+//! sides of a frame make it wider or taller. A double-click opens the words in the row under the
+//! picture, and the picture follows the keys. Circling a
 //! spot for the agent is `note_flow.rs`, while Point is on; the crop and the eyedropper look at
 //! the footage itself, in `source_view.rs`.
 use egui::{CursorIcon, Pos2, Stroke, Vec2, vec2};
-use veecut_engine::render::ItemBoxes;
+use veecut_engine::{graphics, render::ItemBoxes};
 
 use super::*;
 use crate::{
     icons::Icon,
     inspector::{Change, Place, Scene},
+    kit,
 };
 
 #[path = "source_view.rs"]
@@ -25,8 +27,8 @@ const KNOB: f32 = 5.0;
 const REACH: f32 = 13.0;
 /// How far below the box the handle that turns it hangs.
 const TURN: f32 = 24.0;
-/// How far from the words of a title the field stands that they are typed in.
-const BESIDE: f32 = 10.0;
+/// The field that words are typed in, under the picture: its width and the height of one line.
+const FIELD: Vec2 = egui::vec2(440.0, 32.0);
 /// How far the `VEECUT_STUDIO_PICTURE=drag` capture drags: off the centre line, but still held.
 const DEMO: Vec2 = egui::vec2(5.0, -90.0);
 
@@ -48,6 +50,8 @@ pub(super) struct Picture {
     pub(super) source: Option<SourceView>,
     /// The last nudge, so that a row of them is one step to undo.
     nudged: Option<Nudged>,
+    /// The texts that VeeCut found a place for, as they were before it did.
+    placed: HashMap<String, Text>,
 }
 
 /// The pointer went down on the picture and is still down.
@@ -86,6 +90,8 @@ struct Held {
 
 struct Typing {
     item: String,
+    /// The words as they were, and as they are now.
+    before: String,
     words: String,
     /// The field has not had the keyboard yet.
     fresh: bool,
@@ -121,13 +127,13 @@ pub(super) struct Asked {
 }
 
 impl Desk<'_> {
-    /// The one selected item, when it is on screen now.
+    /// The one selected item, when it is on screen now. A sound never is.
     fn chosen(&self) -> Option<(TrackKind, &Item)> {
         let mut ids = self.selection.iter();
         let (id, None) = (ids.next()?, ids.next()) else {
             return None;
         };
-        let (kind, item) = self.scene.find(id)?;
+        let (kind, item) = self.scene.find(id).filter(|(kind, _)| kind.is_visual())?;
         let now = self.scene.playhead;
         (now >= item.start - 1e-6 && now <= item.end() + 1e-6).then_some((kind, item))
     }
@@ -277,13 +283,58 @@ impl Picture {
     /// What letting go would do to the edit, to draw the picture with meanwhile.
     pub(super) fn draft(&self, project: &Project) -> Vec<Op> {
         if let Some(typing) = &self.typing {
-            return typing.change(project).into_iter().collect();
+            return self.keep_clear(project, typing.change(project).into_iter().collect());
         }
         let held = self.press.as_ref().and_then(|press| press.held.as_ref());
         match held {
             Some(held) => held.change.iter().cloned().collect(),
-            None => self.fields.clone(),
+            None => self.keep_clear(project, self.fields.clone()),
         }
+    }
+
+    /// Remembers that `id` came as `text` and that VeeCut found its place.
+    pub(super) fn found_place(&mut self, id: &str, text: &Text) {
+        self.placed.insert(id.to_owned(), text.clone());
+    }
+
+    /// New words take more room or less. A text that VeeCut found a place for gets one again, so
+    /// that it keeps off the face and the captions, until somebody moves it or gives it a size.
+    pub(super) fn keep_clear(&self, project: &Project, mut changes: Vec<Op>) -> Vec<Op> {
+        for change in &mut changes {
+            let Op::Patch { item: id, patch } = change else {
+                continue;
+            };
+            let (Some(came), Some(words)) = (self.placed.get(id), patch.get("text")) else {
+                continue;
+            };
+            let (Some(words), Some((track, index))) = (words.as_str(), project.find(id)) else {
+                continue;
+            };
+            let mut rest = project.clone();
+            let item = rest.tracks[track].items.remove(index);
+            let ItemBody::Text(now) = &item.body else {
+                continue;
+            };
+            let place = |words: &str| {
+                let mut text = now.clone();
+                text.text = words.to_owned();
+                (text.position, text.style.size) = (came.position, came.style.size);
+                graphics::clear_text(&rest, &mut text, (item.start, item.end()), true);
+                (text.position, text.style.size)
+            };
+            if place(&now.text) != (now.position, now.style.size) || item.motion.is_some() {
+                continue;
+            }
+            let (position, size) = place(words);
+            patch["position"] = json!(position);
+            patch["style"]["size"] = json!(size);
+        }
+        changes
+    }
+
+    /// Where the words are being typed.
+    pub(super) fn typed_in(&self) -> Option<egui::Rect> {
+        self.typing.as_ref().map(|typing| typing.field)
     }
 
     pub(super) fn dragging(&self) -> bool {
@@ -341,12 +392,14 @@ impl Picture {
     }
 
     /// The pointer on the paused or playing picture. `response` is of everything around the
-    /// picture too, where the handles of a large item go.
+    /// picture too, where the handles of a large item go, and `bar` the room under it, where words
+    /// are typed.
     pub(super) fn work(
         &mut self,
         ui: &mut egui::Ui,
         response: &egui::Response,
         picture: egui::Rect,
+        bar: egui::Rect,
         desk: &Desk,
     ) -> Asked {
         let mut asked = Asked::default();
@@ -365,7 +418,7 @@ impl Picture {
             if desk.playing || pressed && !inside(self.typing.as_ref().unwrap().field) {
                 asked.changes.extend(self.finish_typing(desk.scene.project));
             } else {
-                self.type_words(ui, picture, desk, &mut asked);
+                self.type_words(ui, picture, bar, desk, &mut asked);
                 return asked;
             }
         }
@@ -537,13 +590,17 @@ impl Picture {
         if let ItemBody::Caption(_) = item.body {
             // Captions move together: one style places and sizes them all.
             let style = &desk.scene.project.captions;
-            let (path, now, to) = if press.grip == Grip::Body {
-                let (dy, line) = slid(style.position, by.y / size.y, None, size.y);
+            let mut next = style.clone();
+            let (now, to) = if press.grip == Grip::Body {
+                // From where they are drawn, which may not be where the style asks for.
+                let now = inspector::caption_height(&desk.scene);
+                let (dy, line) = slid(now, by.y / size.y, None, size.y);
                 lines[1] = line;
-                ("/captions/position", style.position, style.position + dy)
+                (next.position, next.fixed) = (now + dy, true);
+                (now, now + dy)
             } else {
-                let to = (style.size * grown()).clamp(0.015, 0.2);
-                ("/captions/size", style.size, to)
+                next.size = (style.size * grown()).clamp(0.015, 0.2);
+                (style.size, next.size)
             };
             let mut place = was;
             if press.grip == Grip::Body {
@@ -553,8 +610,8 @@ impl Picture {
                 place.height *= to / now;
             }
             let change = (to != now).then(|| Op::Set {
-                path: path.into(),
-                value: json!(to),
+                path: "/captions".into(),
+                value: json!(next),
             });
             return Some(Held {
                 change,
@@ -665,21 +722,25 @@ impl Picture {
         self.press.as_ref().map(|press| press.at + DEMO)
     }
 
-    /// Puts the cursor in the words of a title or a caption, on the picture.
+    /// Puts the cursor in the words of a title or a caption, under the picture.
     pub(super) fn type_in(&mut self, project: &Project, id: &str) {
         let words = project.item(id).and_then(inspector::words);
         self.typing = words.map(|words| Typing {
             item: id.to_owned(),
+            before: words.clone(),
             words,
             fresh: true,
             field: egui::Rect::NOTHING,
         });
     }
 
+    /// The words stay on the picture in their own look and follow the keys. The field is in the row
+    /// under it, so that nothing lies on the person.
     fn type_words(
         &mut self,
         ui: &mut egui::Ui,
         picture: egui::Rect,
+        bar: egui::Rect,
         desk: &Desk,
         asked: &mut Asked,
     ) {
@@ -694,55 +755,51 @@ impl Picture {
             self.typing = None;
             return;
         }
-        // The words stay on the picture in their own look and follow the keys. The field is a
-        // small one beside them, on the side away from the middle, where faces are.
-        let room = ui.clip_rect().shrink(8.0);
-        let mut words = egui::Rect::from_center_size(picture.center(), Vec2::ZERO);
-        if let Some(place) = &place {
-            outline(ui.painter(), place, picture, 1.5);
-            words = egui::Rect::from_points(&place.corners(picture));
+        if let Some(place) = place.filter(|_| typing.words == typing.before) {
+            outline(ui.painter(), &place, picture, 1.5);
         }
-        let mut size = vec2(200.0, 16.0);
-        for line in typing.words.split('\n') {
-            let long = line.chars().count() as f32 * 8.0;
-            size.x = (long + 44.0).clamp(size.x, 340.0);
-            size.y += (long / 300.0).ceil().max(1.0) * 20.0;
-        }
-        size = size.min(room.size());
-        let mut tops = [words.bottom() + BESIDE, words.top() - BESIDE - size.y];
-        if words.center().y < picture.center().y {
-            tops.reverse();
-        }
-        let fits = |top: &f32| *top >= room.top() && *top + size.y <= room.bottom();
-        let top = tops.into_iter().find(fits).unwrap_or(tops[0]);
-        let last = (room.max - size).max(room.min);
-        let corner = egui::pos2(words.center().x - size.x / 2.0, top).clamp(room.min, last);
-        let field = egui::Rect::from_min_size(corner, size);
+        let id = egui::Id::unique("words on the picture");
         let before = typing.words.clone();
-        let edit = egui::TextEdit::multiline(&mut typing.words)
-            .id(egui::Id::unique("words on the picture"))
-            .align(egui::Align2::CENTER_CENTER)
-            .margin(egui::Margin::symmetric(10, 6))
-            .desired_rows(1);
-        let back = ui.painter().add(egui::Shape::Noop);
-        let shown = ui.place(field, edit).accessible_name("Words");
-        let shadow = ui.visuals().popup_shadow.as_shape(shown.rect, 7);
-        let fill = egui::Shape::rect_filled(shown.rect, 7, theme::BG_FLOAT);
-        ui.painter()
-            .set(back, egui::Shape::Vec(vec![shadow.into(), fill]));
+        let mut done = false;
+        let width = FIELD.x.min(bar.width());
+        let row = egui::Rect::from_center_size(
+            egui::pos2(bar.center().x, bar.top() + super::preview::CONTROLS / 2.0),
+            vec2(width, FIELD.y),
+        );
+        let layout = egui::Layout::right_to_left(egui::Align::Min);
+        let place = egui::UiBuilder::new().max_rect(row).layout(layout);
+        let ui = &mut ui.new_child(place);
+        ui.spacing_mut().interact_size.y = FIELD.y;
+        done |= ui.add(kit::filled("Done")).clicked();
+        // A second line needs more height, and there is no more than the room under the picture.
+        let most = bar.bottom() - row.top();
+        let shown = ui.scope(|ui| {
+            ui.set_max_height(most);
+            egui::ScrollArea::vertical()
+                .max_height(most)
+                .show(ui, |ui| {
+                    let edit = egui::TextEdit::multiline(&mut typing.words)
+                        .id(id)
+                        .margin(egui::Margin::symmetric(10, 7))
+                        .desired_width(ui.available_width())
+                        .desired_rows(1);
+                    ui.add(edit).accessible_name("Words")
+                })
+                .inner
+        });
+        let words = shown.inner;
         if std::mem::take(&mut typing.fresh) {
-            shown.request_focus();
+            words.request_focus();
             let end = egui::text::CCursor::new(typing.words.chars().count());
-            let mut state =
-                egui::text_edit::TextEditState::load(ui.ctx(), shown.id).unwrap_or_default();
+            let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
             let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
             state.cursor.set_char_range(Some(all));
-            state.store(ui.ctx(), shown.id);
+            state.store(ui.ctx(), id);
         }
-        typing.field = shown.rect;
+        typing.field = row.union(words.rect);
         asked.redraw |= typing.words != before;
-        let done = ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter));
-        if done || shown.lost_focus() {
+        done |= ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter));
+        if done || words.lost_focus() {
             asked.changes.extend(self.finish_typing(desk.scene.project));
         }
     }
@@ -848,6 +905,7 @@ impl Studio {
         ui: &mut egui::Ui,
         response: &egui::Response,
         picture: egui::Rect,
+        bar: egui::Rect,
     ) {
         let current = self.preview_current();
         let Some(doc) = &self.document else { return };
@@ -865,7 +923,7 @@ impl Studio {
             free: self.style_trial.is_none() && doc.locked.is_none(),
             playing: self.playback.playing,
         };
-        let asked = self.picture.work(ui, response, picture, &desk);
+        let asked = self.picture.work(ui, response, picture, bar, &desk);
         if asked.deselect {
             self.selection.clear();
         }
@@ -918,7 +976,7 @@ impl Studio {
             size: self.still_size,
             keyed: &self.inspector.keyed,
         };
-        let Some((kind, item)) = scene.find(&id) else {
+        let Some((kind, item)) = scene.find(&id).filter(|(kind, _)| kind.is_visual()) else {
             return;
         };
         let locked = scene.project.find(&id).map(|(t, _)| t);
@@ -926,10 +984,12 @@ impl Studio {
             return;
         }
         let change = if let ItemBody::Caption(_) = item.body {
-            let to = (scene.project.captions.position + dy).clamp(0.0, 1.0);
+            let mut style = scene.project.captions.clone();
+            style.position = (inspector::caption_height(&scene) + dy).clamp(0.0, 1.0);
+            style.fixed = true;
             Some(Op::Set {
-                path: "/captions/position".into(),
-                value: json!(to),
+                path: "/captions".into(),
+                value: json!(style),
             })
         } else if scene.place(kind, item).is_some() {
             let next = scene.changed(kind, item, Change::Move(dx, dy));
@@ -1176,7 +1236,7 @@ mod tests {
                     free: true,
                     playing: false,
                 };
-                asked = picture.work(ui, &response, Self::drawn(), &desk);
+                asked = picture.work(ui, &response, Self::drawn(), ROOM, &desk);
             });
             if let Some(id) = asked.select {
                 self.selection = HashSet::from([id]);
@@ -1243,6 +1303,22 @@ mod tests {
         assert!(close(now.width, was.width - 0.1) && close(now.height, was.height));
         let left = |place: &Place| place.center.x - place.width / 2.0;
         assert!(close(left(&now), left(&was)) && close(now.center.y, was.center.y));
+    }
+
+    #[test]
+    fn a_song_has_nothing_to_take_on_the_picture() {
+        let mut table = Table::new("song");
+        let song = ItemBody::Clip(Clip::new("photo", 0.0));
+        let track = table.project.track_of_kind(TrackKind::Audio).unwrap();
+        let song = Item::new("song", 0.0, 6.0, song);
+        table.project.tracks[track].items.push(song);
+        let was = table.project.clone();
+        // Where the corners and the turn handle of the whole picture would be.
+        let picture = Table::drawn();
+        table.drag(picture.left_top(), vec2(80.0, 80.0));
+        table.selection = HashSet::from(["song".to_owned()]);
+        table.drag(picture.center_bottom() + vec2(0.0, TURN), vec2(90.0, -90.0));
+        assert_eq!((table.steps, table.project), (0, was));
     }
 
     #[test]
@@ -1366,20 +1442,17 @@ mod tests {
         // Twice on a title puts the cursor in its words; the next click ends the typing and
         // still selects what it landed on.
         let at = editor.spot("title");
-        let controls = crate::testing::find(&editor.rig.parts, "Play")
-            .unwrap()
-            .rect;
+        let before = editor.picture();
         editor.drag(at, Vec2::ZERO);
         editor.drag(at, Vec2::ZERO);
         editor.rig.frame(vec![]);
         editor.rig.frame(vec![]);
         assert!(editor.typing());
-        let play = |editor: &Editor| {
-            crate::testing::find(&editor.rig.parts, "Play")
-                .unwrap()
-                .rect
-        };
-        assert_eq!(play(&editor), controls, "the field pushes nothing away");
+        // The field is under the picture, where the controls were, and moves nothing.
+        assert_eq!(editor.picture(), before);
+        let field = editor.rig.studio.picture.typed_in().unwrap();
+        assert!(field.top() >= before.bottom(), "{field:?} on {before:?}");
+        assert!(!editor.rig.sees("Play") && editor.rig.sees("Done"));
         editor.rig.frame(vec![egui::Event::Text("Kumusta".into())]);
         let pip = editor.spot("pip");
         editor.drag(pip, Vec2::ZERO);
@@ -1390,6 +1463,26 @@ mod tests {
         );
         assert_eq!((editor.selected(), editor.steps()), (vec!["pip"], 1));
         assert!(!editor.typing());
+
+        // Done ends it too, also with several lines.
+        editor.rig.settle();
+        let at = editor.spot("title");
+        editor.drag(at, Vec2::ZERO);
+        editor.drag(at, Vec2::ZERO);
+        editor.rig.frame(vec![]);
+        editor.rig.frame(vec![]);
+        for words in ["Isa", "Dalawa", "Tatlo"] {
+            editor.rig.frame(vec![egui::Event::Text(words.into())]);
+            editor.rig.key(Key::Enter);
+        }
+        editor.rig.frame(vec![]);
+        let field = editor.rig.studio.picture.typed_in().unwrap();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, editor.rig.size);
+        assert!(field.top() >= editor.picture().bottom() && screen.contains_rect(field));
+        editor.rig.click("Done", false);
+        editor.rig.frame(vec![]);
+        assert_eq!(editor.title().text, "Isa\nDalawa\nTatlo\n");
+        assert!(!editor.typing() && editor.rig.sees("Play"));
     }
 
     #[test]
@@ -1499,10 +1592,15 @@ mod tests {
             return;
         }
         let mut editor = Editor::new();
+        // A finished draft greets in its middle, and is watched from its start.
+        editor.rig.studio.seek(3.0);
+        editor.rig.studio.greets = Some(3.0);
+        editor.rig.settle();
         let at = editor.spot("title");
         assert!(editor.rig.studio.picture.boxes.is_some());
         let picture = editor.picture();
         editor.rig.key(Key::Space);
+        assert!(editor.rig.studio.playhead < 1.0);
         // What it waits for shows over the picture, and is no obstacle to the click below.
         let shapes = editor.rig.frame(vec![]);
         let wait = shapes.iter().find(|shape| {
@@ -1576,11 +1674,19 @@ mod tests {
         }
         let mut editor = Editor::new();
         let size = editor.picture().size();
-        let was = editor.rig.project().captions.position;
+        // From where they are drawn, which is clear of the title, to where they are let go.
+        let drawn = |editor: &Editor| {
+            let at = editor.rig.studio.playhead;
+            let mut graphics = veecut_engine::graphics::Graphics::new();
+            let page = graphics.caption_placement_at(editor.rig.project(), at);
+            let page = page.unwrap().bounds;
+            page.y + page.h / 2.0
+        };
+        let was = drawn(&editor);
         let at = editor.spot("caption");
         editor.drag(at, vec2(0.0, -60.0));
-        let now = editor.rig.project().captions.position;
-        assert!((now - was + 60.0 / size.y).abs() < 1e-3, "{was} {now}");
+        let now = drawn(&editor);
+        assert!((now - was + 60.0 / size.y).abs() < 2e-3, "{was} {now}");
         assert_eq!((editor.steps(), editor.selected()), (1, vec!["caption"]));
 
         // The keyboard moves the title by pixels of the video, a row of presses as one step.

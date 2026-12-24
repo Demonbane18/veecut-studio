@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use veecut_engine::{
-    actions::{self, Action, Group, InputKind, Match, Scene, Suggestion},
+    actions::{self, Group, InputKind, Match, Scene, Suggestion},
     generate::Stop,
 };
 
@@ -41,8 +41,6 @@ pub(in crate::app) struct Answer {
     pub matches: Vec<Match>,
     /// What VeeCut could do of a longer request.
     pub part: Vec<Match>,
-    /// The simple edits that sound most like the words.
-    pub near: Vec<&'static Action>,
 }
 
 pub(in crate::app) struct Mind {
@@ -106,7 +104,6 @@ impl Default for Mind {
                     answer.matches = actions::understand(words, &scene);
                     if answer.matches.is_empty() {
                         answer.part = part(words, &scene);
-                        answer.near = actions::nearest(words, &scene, 3);
                     }
                 }
                 answer.about = question.about;

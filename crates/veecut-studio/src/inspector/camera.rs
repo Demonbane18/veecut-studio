@@ -93,7 +93,7 @@ pub(super) fn movement(
     item: &mut Item,
 ) -> bool {
     let own = item.clip().and_then(|clip| Footage::of(scene, item, clip));
-    let strip = own.and_then(|own| state.pictures.footage(own));
+    let strip = own.and_then(|own| state.pictures.footage(own.whole()));
     let Some(clip) = item.clip_mut() else {
         return false;
     };

@@ -982,8 +982,20 @@ fn time_ms(t: f64) -> String {
     format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
 }
 
+/// The words the edit was made from. After starting over, `transcript.json` can be of a newer draft
+/// than the one undo went back to.
+fn first_words(dir: &Path, project: &Project) -> Result<Transcript> {
+    match recipes::heard(dir, project)
+        .ok()
+        .and_then(|words| words.into_iter().next())
+    {
+        Some(words) => Ok(words),
+        None => Transcript::load(&dir.join("transcript.json")),
+    }
+}
+
 fn project_transcript(dir: &Path, project: &Project) -> Result<Transcript> {
-    let transcript = Transcript::load(&dir.join("transcript.json"))
+    let transcript = first_words(dir, project)
         .context("cannot read transcript.json; select a speech project, for example --project projects/my-edit/project.json")?;
     if project.asset(&transcript.asset).is_none() {
         bail!(
@@ -1589,12 +1601,13 @@ impl Ctx {
             let (label, files) = match version {
                 ExportName::Draft(_) => ("draft", &mut drafts),
                 ExportName::Section(_) => ("section", &mut sections),
-                ExportName::Final => ("final", &mut finals),
+                ExportName::Final | ExportName::Named(_) => ("final", &mut finals),
             };
             let _ = writeln!(text, "  {label} {path}");
             files.push(path);
         }
-        for m in p.markers.iter().filter(|m| !m.done) {
+        let settled = |note: &str| veecut_engine::fix::settled(note, &p);
+        for m in p.markers.iter().filter(|m| !m.done && !settled(&m.note)) {
             let _ = writeln!(text, "  note at {}: {}", time(m.at), m.note);
         }
         let (line, waiting) = self.waiting()?;
@@ -1666,7 +1679,7 @@ impl Ctx {
             };
             return Ok(Out::new(text.clone(), json!({ "text": text })));
         }
-        let t = Transcript::load(&dir.join("transcript.json"))
+        let t = first_words(&dir, &p)
             .context("this project has no transcript; `veecut captions --rebuild` needs one too")?;
         if args.raw {
             return Ok(Out::new(
@@ -4575,15 +4588,16 @@ pub(crate) mod tests {
             }))
             .contains("--rebuild")
         );
+        // Without words for the recording VeeCut listens to it, and its file is gone here.
         let path = dir.join("transcript.json");
         let mut t = Transcript::load(&path).unwrap();
         t.asset = "other".into();
         t.save(&path).unwrap();
-        assert!(error(rebuild(true)).contains("\"other\""));
+        assert!(error(rebuild(true)).contains("speech.mp4"));
         t.asset = "speech".into();
         t.words.clear();
         t.save(&path).unwrap();
-        assert!(error(rebuild(false)).contains("no transcribed words"));
+        assert!(error(rebuild(false)).contains("speech.mp4"));
         assert_eq!(std::fs::read(&file).unwrap(), before);
     }
 

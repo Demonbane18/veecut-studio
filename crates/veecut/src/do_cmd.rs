@@ -12,14 +12,15 @@ use veecut_engine::actions::{
 use veecut_engine::generate::Stop;
 use veecut_engine::project::{Access, PROJECT_FILE, Project};
 use veecut_engine::recipes::quoted;
+use veecut_engine::speak::size;
 use veecut_engine::workspace::ReadOnly;
 
 use crate::commands::{Ctx, Out, ProjectArg, project_error};
 
 #[derive(Args, Default)]
 pub struct DoArgs {
-    /// What to do in your own words ("cut the pauses and add captions"), or an action with its
-    /// inputs (cut_pauses pace=tight). Without it: the best next steps for this edit.
+    /// What to do in your own words ("cut the pauses and add captions") or an action
+    /// (cut_pauses), either with inputs (pace=tight). Without it: the best next steps for this edit.
     #[arg(value_name = "REQUEST")]
     pub request: Vec<String>,
     /// Every action with its inputs.
@@ -28,7 +29,8 @@ pub struct DoArgs {
     /// Say what would change, and save nothing.
     #[arg(long)]
     pub dry_run: bool,
-    /// Agree to the download a voice needs. Without it VeeCut says how big it is and stops.
+    /// Agree to the download a voice needs, or listening with --dry-run. Without it VeeCut says how
+    /// big it is and stops.
     #[arg(long)]
     pub download: bool,
     /// The moment "here" means, for example 0:05.
@@ -41,10 +43,81 @@ pub struct DoArgs {
     pub project: ProjectArg,
 }
 
-/// What to do: words to read, or one named action.
-pub enum Ask {
-    Words(String),
-    Named { action: String, inputs: Inputs },
+/// What to do.
+#[derive(Default)]
+pub struct Ask {
+    /// Words to read, or the id of an action.
+    pub words: String,
+    /// What was given beside them as `name=value`.
+    pub inputs: Inputs,
+}
+
+impl Ask {
+    /// Takes every `name=value` out of what was typed, as one argument or as several.
+    pub fn read(typed: &[String]) -> Ask {
+        let mut ask = Ask::default();
+        let mut words = Vec::new();
+        for argument in typed {
+            let argument = argument.replace(['“', '”'], "\"");
+            // The shell hands over text="Day 2" as one argument, `text=Day 2`: the value goes on
+            // up to the next input there is.
+            let whole = pair(&argument).is_some();
+            let mut last: Option<(&str, usize)> = None;
+            let mut give = |id: &str, value: &str| {
+                ask.inputs.insert(id.into(), unquoted(value.trim()).into());
+            };
+            let (mut end, mut quote, mut before) = (0, None, ' ');
+            for token in argument.split_inclusive(|c: char| {
+                match quote {
+                    Some(open) if open == c => quote = None,
+                    // Elsewhere it is an apostrophe.
+                    None if c == '"' || c == '\'' && before == '=' => quote = Some(c),
+                    _ => {}
+                }
+                before = c;
+                c.is_whitespace() && quote.is_none()
+            }) {
+                let start = end;
+                end += token.len();
+                match pair(token) {
+                    Some((id, value)) if !whole => give(id, value),
+                    Some((id, _)) if start == 0 || is_input(id) => {
+                        if let Some((id, from)) = last.replace((id, start + id.len() + 1)) {
+                            give(id, &argument[from..start]);
+                        }
+                    }
+                    _ if whole => {}
+                    _ => words.push(token.trim().to_string()),
+                }
+            }
+            if let Some((id, from)) = last {
+                give(id, &argument[from..]);
+            }
+        }
+        words.retain(|word| !word.is_empty());
+        ask.words = words.join(" ");
+        ask
+    }
+}
+
+/// `value` without the quotes around it.
+fn unquoted(value: &str) -> &str {
+    let inside = |quote: char| value.strip_prefix(quote)?.strip_suffix(quote);
+    inside('"').or_else(|| inside('\'')).unwrap_or(value)
+}
+
+/// "from" and "16" of "from=16".
+fn pair(token: &str) -> Option<(&str, &str)> {
+    let (id, value) = token.split_once('=')?;
+    let named = id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+    named.then_some((id, value))
+}
+
+/// Whether any action has an input called `id`.
+fn is_input(id: &str) -> bool {
+    let mut inputs = actions::all().iter().flat_map(|action| action.inputs);
+    inputs.any(|input| input.id == id)
 }
 
 /// Where the person is looking, and whether to save.
@@ -71,27 +144,10 @@ impl Ctx {
             dry_run: args.dry_run,
             download: args.download,
         };
-        let Some(first) = args.request.first() else {
+        if args.request.is_empty() {
             return self.next_steps(&args.project, &place);
-        };
-        let ask = if actions::find(first).is_some() {
-            let mut inputs = Inputs::new();
-            for pair in &args.request[1..] {
-                let (id, value) = pair.split_once('=').with_context(|| {
-                    format!(
-                        "{pair:?} is not an input; write them as name=value, for example pace=tight"
-                    )
-                })?;
-                inputs.insert(id.to_string(), value.to_string());
-            }
-            Ask::Named {
-                action: first.clone(),
-                inputs,
-            }
-        } else {
-            Ask::Words(args.request.join(" "))
-        };
-        self.do_it(&args.project, &ask, &place, progress)
+        }
+        self.do_it(&args.project, &Ask::read(&args.request), &place, progress)
     }
 
     fn next_steps(&self, project: &ProjectArg, place: &Place) -> Result<Out> {
@@ -177,27 +233,37 @@ impl Ctx {
             at: place.at,
             selection: &place.items,
         };
-        let mut steps = match ask {
-            Ask::Words(text) => {
-                let steps = actions::understand(text, &scene);
-                if steps.is_empty() {
-                    bail!(not_understood(text, &scene));
-                }
-                steps
-            }
-            Ask::Named { action, inputs } => {
-                let known = actions::find(action).with_context(|| {
-                    format!("There is no action {action:?}; `veecut do --list` shows them.")
-                })?;
-                vec![Match {
-                    action: known.id,
-                    inputs: inputs.clone(),
-                    text: known.name.to_string(),
-                }]
-            }
+        let mut steps = match actions::find(&ask.words) {
+            Some(action) => vec![Match {
+                action: action.id,
+                inputs: ask.inputs.clone(),
+                text: action.name.to_string(),
+            }],
+            None if ask.words.is_empty() => bail!(
+                "Say what to do as well, for example: veecut do \"blur the background\" from=0:05 to=0:10"
+            ),
+            None => actions::understand_with(&ask.words, &ask.inputs, &scene)?,
         };
+        if steps.is_empty() {
+            // "cut_pauses tight"
+            if let Some((action, more)) = ask.words.split_once(' ')
+                && actions::find(action).is_some()
+            {
+                bail!("{more:?} is not an input; write them as name=value, for example pace=tight");
+            }
+            bail!(not_understood(&ask.words, &scene));
+        }
         if place.dry_run && steps.iter().any(|step| step.action == "save_sound") {
             bail!("Saving the sound writes a file, so there is nothing to try out first.");
+        }
+        if place.dry_run
+            && !place.download
+            && let Some(bytes) = actions::download_first(&steps, &scene)
+        {
+            bail!(
+                "Trying this out needs the speech model first, one download of about {}. If that is fine, run it again with --download (download=true over MCP).",
+                size(bytes)
+            );
         }
         if place.download {
             for step in &mut steps {
@@ -236,7 +302,7 @@ fn report(done: &Done, steps: &[Match], changed: bool, dry_run: bool) -> Out {
         let _ = write!(text, " ({})", done.detail);
     }
     text.push('.');
-    for warning in &done.warnings {
+    for warning in done.warnings.iter().chain(&done.skipped) {
         let _ = write!(text, "\n{warning}");
     }
     if dry_run {
@@ -254,7 +320,7 @@ fn report(done: &Done, steps: &[Match], changed: bool, dry_run: bool) -> Out {
             "dry_run": dry_run,
             "title": done.title,
             "detail": done.detail,
-            "warnings": done.warnings,
+            "warnings": done.warnings.iter().chain(&done.skipped).collect::<Vec<_>>(),
             "items": done.changed.iter().take(20).collect::<Vec<_>>(),
             "look_at": done.look_at.map(|t| (t * 100.0).round() / 100.0),
             "duration": (done.project.duration() * 100.0).round() / 100.0,
@@ -445,6 +511,60 @@ mod tests {
         let out = run(&["caption_style", "style=clean"]).unwrap();
         assert_eq!(out.json["changed"], false);
         assert_eq!(ctx.ws.snapshots(&dir).unwrap().len(), saved);
+    }
+
+    #[test]
+    fn inputs_go_with_words_as_they_go_with_an_action() {
+        let (_temp, ctx, _dir) = speech_project();
+        let run = |request: &[&str]| {
+            let try_out = DoArgs {
+                dry_run: true,
+                ..args(request)
+            };
+            ctx.do_command(try_out, &mut |_| {})
+        };
+        let steps = |request: &[&str]| match run(request) {
+            Ok(out) => out.json["actions"].clone(),
+            Err(error) => panic!("{request:?}: {error:#}"),
+        };
+        for request in [
+            &["mute", "from=2", "to=0:04"][..],
+            &["mute the video", "from=2", "to=0:04"],
+            &["mute the video from=2 to=0:04"],
+            &["mute", "the", "video", "from=2", "to=0:04"],
+            &["from=2 to=0:04", "mute the video"],
+            // What is given that way wins.
+            &["mute the video from 0:01 to 0:03", "from=2", "to=0:04"],
+        ] {
+            let steps = steps(request);
+            assert_eq!(steps[0]["action"], "mute", "{request:?}");
+            assert_eq!(steps[0]["inputs"]["from"], "2", "{request:?}");
+            assert_eq!(steps[0]["inputs"]["to"], "0:04", "{request:?}");
+        }
+        for request in [
+            &["add a title", "text=Day 2", "at=0:05"][..],
+            &["add a title text='Day 2' at=0:05"],
+            &["add a title at=0:05 text=\"Day 2\""],
+            &["add_title", "text=Day 2 at=0:05"],
+        ] {
+            let inputs = json!({ "text": "Day 2", "at": "0:05" });
+            assert_eq!(steps(request)[0]["inputs"], inputs, "{request:?}");
+        }
+        // It goes to the one action that has it.
+        let both = steps(&["add a title \"Hi\" and mute the video", "of=voice"]);
+        assert_eq!(both[0]["inputs"], json!({ "text": "Hi" }));
+        assert_eq!(both[1]["inputs"]["of"], "voice");
+        for (request, says) in [
+            (
+                &["add a title \"Hi\" and add a fire sticker", "at=2"][..],
+                "Add sticker",
+            ),
+            (&["mute the video", "pace=tight"], "It takes: of"),
+            (&["from=2", "to=4"], "what to do"),
+        ] {
+            let error = format!("{:#}", run(request).err().unwrap());
+            assert!(error.contains(says), "{request:?}: {error}");
+        }
     }
 
     #[test]

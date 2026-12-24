@@ -17,7 +17,7 @@ const NAMES: [(Sound, &str, &str); 19] = [
     (Sound::Riser, "Riser", "build up tension suspense"),
     (Sound::Shimmer, "Sparkle", "shine magic glitter ding"),
     (Sound::Coin, "Coin", "game money kaching reward"),
-    (Sound::SubBoom, "Deep boom", "bass drop low"),
+    (Sound::SubBoom, "Boom", "deep bass drop low"),
     (Sound::Glitch, "Glitch", "error digital broken"),
     (Sound::Blip, "Blip", "game beep text"),
     (Sound::Tick, "Tick", "clock small click"),
@@ -30,7 +30,7 @@ const NAMES: [(Sound, &str, &str); 19] = [
     (Sound::PaneClick, "Soft click", "tile small tap"),
 ];
 
-fn name(sound: Sound) -> &'static str {
+pub(super) fn name(sound: Sound) -> &'static str {
     let known = NAMES.iter().find(|(known, ..)| *known == sound);
     known.map_or("Sound", |(_, name, _)| name)
 }
@@ -96,6 +96,10 @@ impl Studio {
                 }
             } else if let Some(sound) = self.found_ui(ui, Part::Sounds) {
                 self.add_found_sound(sound);
+            } else if !shown && self.browse.audio.sounds.finder.empty_handed() {
+                // What needs no internet stays.
+                ui.add_space(8.0);
+                self.kit_ui(ui, "");
             }
         });
     }
@@ -245,7 +249,7 @@ mod tests {
             found.map(|(_, name, _)| *name).collect()
         };
         assert_eq!(shown("swoosh"), ["Whoosh"]);
-        assert_eq!(shown("BOOM"), ["Impact", "Big hit", "Deep boom"]);
+        assert_eq!(shown("BOOM"), ["Impact", "Big hit", "Boom"]);
         assert_eq!(shown("big h"), ["Big hit"]);
         assert_eq!(shown("").len(), NAMES.len());
         assert!(shown("ocean").is_empty());

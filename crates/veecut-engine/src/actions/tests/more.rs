@@ -191,6 +191,38 @@ fn an_effect_stays_in_its_part_and_removing_effects_keeps_what_hides_something()
 }
 
 #[test]
+fn smooth_skin_goes_on_the_speaker_once_and_comes_off_again() {
+    let mut desk = three();
+    desk.keep("picture_here file=drone.mp4 at=2 seconds=2");
+    let before = desk.p.clone();
+    let strengths = |p: &Project| -> Vec<Option<f32>> {
+        let items = p.tracks.iter().flat_map(|t| &t.items);
+        let clips = items.filter(|item| item.clip().is_some());
+        let shown = clips.filter(|item| p.asset(&item.clip().unwrap().asset).unwrap().width > 0);
+        shown.map(crate::look::skin).collect()
+    };
+    // The card in the Effects tab puts it over the whole picture.
+    let over = json!({ "id": "over", "start": 5, "duration": 5, "type": "adjust",
+        "effects": [{ "fx": "smooth_skin", "amount": 0.5 }] });
+    apply(
+        &mut desk.p,
+        json!({ "op": "add_item", "track": "broll", "item": over }),
+    );
+    desk.keep("smooth_skin");
+    assert!(desk.p.item("over").is_none(), "it is there twice");
+    let (speaker, picture) = (Some(0.5), None);
+    assert_eq!(strengths(&desk.p), [speaker, speaker, speaker, picture]);
+    nothing(&desk, "smooth_skin");
+    desk.keep("smooth_skin strength=light clips=this");
+    assert_eq!(strengths(&desk.p), [Some(0.3), speaker, speaker, picture]);
+    desk.keep("effect effect=vhs");
+    desk.keep("smooth_skin strength=off");
+    assert_eq!(strengths(&desk.p), [None; 4]);
+    nothing(&desk, "smooth_skin strength=off");
+    assert_eq!(desk.p.main().items, before.main().items);
+}
+
+#[test]
 fn a_transition_goes_on_every_cut_or_one_and_moves_nothing() {
     let mut desk = desk();
     let one = nothing(&desk, "transition");
@@ -428,11 +460,13 @@ fn say(desk: &Desk, at: f64, inputs: &str, text: &str) -> Result<Done> {
     edit.p.validate()?;
     Ok(Done {
         project: edit.p,
+        parts: vec![title.clone()],
         title,
         detail: detail.unwrap_or_default(),
         changed: edit.changed,
         look_at: edit.look_at,
         warnings: edit.warnings,
+        skipped: Vec::new(),
         transcripts: edit.transcripts,
     })
 }
@@ -726,6 +760,7 @@ fn every_one_of_them_is_one_step_to_undo() {
         "filter look=golden",
         "colors change=warmer",
         "effect effect=grain",
+        "smooth_skin",
         "mirror",
         "crop_to part=closer",
         "corner_picture file=earth.jpg",
@@ -755,6 +790,47 @@ fn every_one_of_them_is_one_step_to_undo() {
             "{ask}"
         );
     }
+}
+
+#[test]
+fn a_recording_that_was_added_later_is_listened_to_before_anything_is_cut() {
+    let mut desk = desk();
+    let dir = desk.file.parent().unwrap().to_path_buf();
+    let file = desk.ws.inbox().join("later.mp4");
+    std::fs::copy(desk.ws.inbox().join(sample::SAMPLE_NAME), &file).unwrap();
+    let id = desk
+        .ws
+        .add_asset(&mut desk.p, &dir, &file, AssetRole::Source)
+        .unwrap();
+    let end = length(&desk.p);
+    apply(
+        &mut desk.p,
+        json!({ "op": "add_clip", "asset": id, "duration": 9.0 }),
+    );
+    assert!(crate::recipes::unheard(&dir, &desk.p).unwrap());
+
+    let shown = |p: &Project| {
+        let pages = crate::captions::current(p).iter();
+        pages.filter(|page| page.start > end).count()
+    };
+    assert_eq!(shown(&desk.p), 0);
+    let done = desk.run("add_captions");
+    assert!(shown(&done.project) > 1, "the new recording has captions");
+    let first = |p: &Project| crate::captions::current(p)[0].body.clone();
+    assert_eq!(first(&done.project), first(&desk.p), "the others stay");
+    // A second time there is nothing left to do.
+    desk.p = done.project;
+    assert!(desk.refuses("add_captions").contains("already there"));
+
+    // Nothing said in it goes when the video gets shorter by its pauses alone.
+    std::fs::remove_file(dir.join(format!("transcript-{id}.json"))).unwrap();
+    let words = |p: &Project| {
+        let heard = crate::recipes::heard(&dir, p).unwrap();
+        heard.iter().map(|t| t.placed_words(p).len()).sum::<usize>()
+    };
+    let done = desk.run("cut_pauses");
+    assert_eq!(words(&done.project), words(&desk.p));
+    assert!(dir.join(format!("transcript-{id}.json")).is_file());
 }
 
 #[test]

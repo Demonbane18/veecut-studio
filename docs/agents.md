@@ -180,6 +180,7 @@ veecut do                                  # what would help this edit most
 veecut do "cut the pauses and make it 30 seconds"
 veecut do "lagyan ng music tapos lakihan ang captions"
 veecut do cut_pauses pace=tight            # the same by name; veecut do --list shows them all
+veecut do "blur the background" from=0:16 to=0:26    # inputs go with both
 ```
 
 Each request is one step to undo. When it does not understand all of a request it changes nothing and names the closest actions; `veecut agent` can try the rest. Agents reach the same through the MCP tools `do` and `actions`.

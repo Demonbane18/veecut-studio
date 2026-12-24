@@ -246,8 +246,11 @@ fn lay_out(
     /// How long a picture stays.
     const STILL: f64 = 4.0;
     let (dir, mut project) = ws.create_project(name, kind, canvas)?;
-    let mut fill = || -> Result<()> {
-        for (path, what) in files {
+    // Sounds come last, once the pictures say how long the video is.
+    let sound = |file: &&(PathBuf, InboxKind)| file.1 == InboxKind::Audio;
+    let (sounds, pictures): (Vec<_>, Vec<_>) = files.iter().partition(sound);
+    let fill = || -> Result<()> {
+        for (path, what) in pictures.into_iter().chain(sounds) {
             let role = match what {
                 InboxKind::Video => AssetRole::Source,
                 InboxKind::Image => AssetRole::Image,
@@ -283,6 +286,19 @@ fn lay_out(
     Ok(dir)
 }
 
+/// The moment of a finished draft to look at first. Many begin black, with a title card or a fade,
+/// so it is where somebody begins to speak.
+fn greeting(project: &Project) -> f64 {
+    let fade = project.main().items.first();
+    let fade = fade.and_then(|item| Some(item.clip()?.fade_in));
+    let pages = (project.tracks.iter()).filter(|track| track.kind == TrackKind::Captions);
+    let first = pages.filter_map(|track| track.items.first());
+    // The words have come in by then.
+    let spoken = first.map(|page| page.start + (page.duration / 2.0).min(0.3));
+    let spoken = spoken.min_by(f64::total_cmp);
+    spoken.unwrap_or(0.0).max(fade.unwrap_or(0.0))
+}
+
 impl Studio {
     /// Runs the recipe for what is in the box on a worker thread; `poll_work` opens the result.
     /// `download`: the person agreed to get the voice.
@@ -295,6 +311,8 @@ impl Studio {
         let ws = self.workspace.clone();
         self.start.error = None;
         self.start.more = false;
+        self.start.voices_open = false;
+        self.browse.audio.player.stop();
         self.new_projects.clear();
         let job = Job::spawn_cancellable(move |progress, cancel| {
             let kind = request.kind;
@@ -397,7 +415,7 @@ impl Studio {
                         work.job.cancel();
                     }
                     let clock = short_duration(work.job.started.elapsed().as_secs_f64());
-                    ui.weak(egui::RichText::new(clock).monospace());
+                    kit::clock(ui, &clock, theme::TEXT_MUTED);
                 });
             });
         });
@@ -464,10 +482,9 @@ impl Studio {
                     && let Some(doc) = &self.document
                 {
                     let line = result_line(&doc.project);
-                    // A video that fades in would greet with a black picture.
-                    let fade = doc.project.main().items.first();
-                    let fade = fade.and_then(|item| Some(item.clip()?.fade_in));
-                    self.seek(fade.unwrap_or(0.0));
+                    let at = greeting(&doc.project);
+                    self.seek(at);
+                    self.greets = Some(self.playhead);
                     self.say_done("Your first cut is ready", line);
                     if let Some(wish) = wish {
                         self.services.prompt = wish;
@@ -486,6 +503,25 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_greets_with_somebody_speaking() {
+        let mut project = Project::new("Greeting", VideoKind::default(), Canvas::vertical());
+        assert_eq!(greeting(&project), 0.0);
+        let mut card = Clip::new("film", 0.0);
+        card.fade_in = 0.5;
+        let card = Item::new("card", 0.0, 9.0, ItemBody::Clip(card));
+        project.main_mut().items.push(card);
+        assert_eq!(greeting(&project), 0.5);
+        let pages = project.track_of_kind(TrackKind::Captions).unwrap();
+        for start in [4.0, 6.0] {
+            let page = ItemBody::Caption(Caption { words: Vec::new() });
+            let page = Item::new(format!("page-{start}"), start, 2.0, page);
+            project.tracks[pages].items.push(page);
+        }
+        let at = greeting(&project);
+        assert!(at > 4.0 && at < 6.0, "{at}");
+    }
 
     #[test]
     fn waiting_says_what_happens_and_not_how() {

@@ -5,7 +5,7 @@ use anyhow::Result;
 use serde_json::Value;
 
 use super::{Applied, EPS, Op, applied, apply_checked};
-use crate::project::Project;
+use crate::project::{Item, Project};
 
 /// Times are read and written with three decimals, so nearer than this is the same moment.
 const NEAR: f64 = 1e-3;
@@ -47,22 +47,39 @@ pub(super) struct Clock(Vec<Stretch>);
 struct MainClip {
     id: String,
     start: f64,
+    /// Up to the next clip. While two clips crossfade, the later one counts.
     end: f64,
     speed: f64,
 }
 
 fn main_clips(p: &Project) -> Vec<MainClip> {
-    let clips = p.main().items.iter();
-    clips
-        .filter_map(|item| {
+    let items = &p.main().items;
+    (0..items.len())
+        .filter_map(|i| {
             Some(MainClip {
-                id: item.id.clone(),
-                start: item.start,
-                end: item.end(),
-                speed: item.clip()?.speed,
+                id: items[i].id.clone(),
+                start: items[i].start,
+                end: cut_at(items, i),
+                speed: items[i].clip()?.speed,
             })
         })
         .collect()
+}
+
+/// Where main clip `i` ends, or the next one starts over its end.
+fn cut_at(items: &[Item], i: usize) -> f64 {
+    let end = items[i].end();
+    items.get(i + 1).map_or(end, |next| next.start.min(end))
+}
+
+/// The start of an item, where it is cut and where it ends. The last two differ for a clip that
+/// crossfades into the next one.
+fn edges(p: &Project, id: &str) -> Option<(f64, f64, f64)> {
+    let (ti, ii) = p.find(id)?;
+    let items = &p.tracks[ti].items;
+    let end = items[ii].end();
+    let cut = if ti == 0 { cut_at(items, ii) } else { end };
+    Some((items[ii].start, cut, end))
 }
 
 impl Clock {
@@ -109,11 +126,17 @@ impl Clock {
             // These leave time alone, or write a value as it is given.
             Op::Split { .. } | Op::Patch { .. } | Op::Set { .. } => {}
             Op::CutRange { from, to } => self.shift(*from, from - to),
-            Op::Trim { item, start, end } => {
-                if let Some(clip) = old.iter().find(|clip| clip.id == *item) {
-                    let (start, end) = (start.unwrap_or(clip.start), end.unwrap_or(clip.end));
-                    self.shift(end.min(clip.end), end - clip.end);
-                    self.shift(clip.start, clip.start - start);
+            Op::Trim { item, start, .. } => {
+                let of = |clips: &[MainClip]| {
+                    let clip = clips.iter().find(|clip| clip.id == *item)?;
+                    Some((clip.start, clip.end - clip.start))
+                };
+                if let (Some((at, was)), Some((_, is))) = (of(&old), of(&main_clips(p))) {
+                    let start = start.unwrap_or(at);
+                    // What it got longer or shorter by at its end.
+                    let more = is - was + start - at;
+                    self.shift(at + was + more.min(0.0), more);
+                    self.shift(at, at - start);
                 }
             }
             _ => self.rearrange(&old, &main_clips(p)),
@@ -136,11 +159,9 @@ impl Clock {
         }
         let mut moves = Vec::with_capacity(old.len() + 1);
         let mut end = 0.0_f64;
-        for (i, clip) in old.iter().enumerate() {
-            // While two clips crossfade, the later one counts.
-            let to = old.get(i + 1).map_or(clip.end, |next| next.start);
+        for clip in old {
             if let Some(now) = new.iter().find(|now| now.id == clip.id) {
-                moves.push((clip.start, to, now.start, clip.speed / now.speed));
+                moves.push((clip.start, clip.end, now.start, clip.speed / now.speed));
                 end = end.max(now.end);
             }
         }
@@ -205,20 +226,34 @@ impl Clock {
         match &mut op {
             Op::Split { at, .. } | Op::AddZoom { at, .. } => *at = self.at(*at),
             Op::Trim { item, start, end } => {
-                let (Some(old), Some(new)) = (before.item(item), now.item(item)) else {
+                let (Some((s, e, last)), Some((s_now, e_now, last_now))) =
+                    (edges(before, item), edges(now, item))
+                else {
                     return vec![op];
                 };
-                let ((s, e), (s_now, e_now)) = ((old.start, old.end()), (new.start, new.end()));
                 let near = |a: f64, b: f64| (a - b).abs() < NEAR;
                 let whole =
                     matches!(self.ranges(s, e)[..], [(a, b)] if near(a, s_now) && near(b, e_now));
+                // Past the cut a clip only goes on under the next one.
+                let cut = |t: f64| if t > last { t - last + e } else { t.min(e) };
                 if !whole && now.main().items.iter().any(|i| i.id == *item) {
-                    let (start, end) = (start.unwrap_or(s), end.unwrap_or(e));
+                    let (start, end) = (start.unwrap_or(s), end.map_or(e, cut));
                     return self.trim_pieces(item, (s, e), (start, end), now);
+                }
+                if end.is_some_and(|t| t > e + EPS) && last > e + EPS {
+                    *start = start.map(|t| t + s_now - s);
+                    *end = end.map(|t| {
+                        if t < last {
+                            (t - e + e_now).min(last_now)
+                        } else {
+                            t - last + last_now
+                        }
+                    });
+                    return vec![op];
                 }
                 let at = |t: f64| {
                     // Outside the edges it had, a trim brings back more of the item.
-                    if t <= s + NEAR || near(old.duration, new.duration) {
+                    if t <= s + NEAR || near(e - s, e_now - s_now) {
                         t + s_now - s
                     } else if t >= e - NEAR {
                         t + e_now - e

@@ -14,16 +14,19 @@ pub(super) fn words_form(
     let ItemBody::Text(text) = &mut item.body else {
         return false;
     };
-    let mut changed = draft_widget(ui, &mut text.text, |ui, words| {
-        ui.add(
-            TextEdit::multiline(words)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text("*Accent* a word with asterisks"),
-        )
-        .accessible_name("Words")
-    });
-    ui.add_space(4.0);
+    let mut changed = false;
+    if !state.many {
+        changed |= draft_widget(ui, &mut text.text, |ui, words| {
+            ui.add(
+                TextEdit::multiline(words)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("*Accent* a word with asterisks"),
+            )
+            .accessible_name("Words")
+        });
+        ui.add_space(4.0);
+    }
     let used = letters(text);
     changed |= kit::row(ui, "Font", |ui| {
         let mut font = used.font.clone();
@@ -33,6 +36,29 @@ pub(super) fn words_form(
         }
         picked
     });
+    let mut ink = used.color;
+    if color(ui, "Color", &mut ink) {
+        text.style.color = Some(ink);
+        changed = true;
+    }
+    // A meter is only bars.
+    if text.preset != TextPreset::Meter {
+        let mut stroke = used.stroke;
+        if slider(ui, "Outline", &mut stroke, 0.0..=0.3, Unit::PERCENT, 0.0) {
+            text.style.stroke = Some(stroke);
+            dress_plain(text);
+            changed = true;
+        }
+    }
+    if state.many {
+        // Their words and places are their own, their size is not.
+        let height = scene.project.canvas.height as f32;
+        let mut size = Graphics::text_size(text, &scene.project.canvas);
+        if size_slider(ui, "Size", &mut size, size::LETTERS, height) {
+            text.style.size = Some(size);
+            changed = true;
+        }
+    }
     changed |= kit::row(ui, "Letters", |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         let mut changed = false;
@@ -68,9 +94,20 @@ pub(super) fn words_form(
         text.style.tracking = (spacing != 0.0).then_some(spacing);
         changed = true;
     }
+    if state.many {
+        return changed;
+    }
     ui.add_space(4.0);
     changed |= size::form(ui, state, scene, kind, item);
     changed | spots(ui, scene, kind, item)
+}
+
+/// Plain letters show an outline and a background only once their shadow is spoken of.
+fn dress_plain(text: &mut Text) {
+    let s = &mut text.style;
+    if text.preset == TextPreset::Plain && (s.stroke.is_some() || s.background.is_some()) {
+        s.shadow.get_or_insert(false);
+    }
 }
 
 /// Nine places to put a title with one click, all clear of what phone apps cover.
@@ -133,6 +170,8 @@ fn spots(ui: &mut Ui, scene: &Scene, kind: TrackKind, item: &mut Item) -> bool {
 /// What the letters are now: the title's own choice, or else that of its preset.
 struct Letters {
     font: String,
+    color: Color,
+    stroke: f32,
     uppercase: bool,
     weight: u16,
     align: Align,
@@ -142,6 +181,8 @@ fn letters(text: &Text) -> Letters {
     let usual = preset(text.preset);
     Letters {
         font: text.style.font.clone().unwrap_or(usual.font),
+        color: text.style.color.unwrap_or(usual.color),
+        stroke: text.style.stroke.unwrap_or(usual.stroke),
         uppercase: text.style.uppercase.unwrap_or(usual.uppercase),
         weight: text.style.weight.unwrap_or(usual.weight),
         align: text.style.align.unwrap_or(usual.align),
@@ -152,13 +193,16 @@ fn preset(preset: TextPreset) -> Letters {
     let style = Graphics::preset_style(preset);
     Letters {
         font: style.font.unwrap_or_default(),
+        color: style.color.unwrap_or(Color::WHITE),
+        stroke: style.stroke.unwrap_or_default(),
         uppercase: style.uppercase.unwrap_or_default(),
         weight: style.weight.unwrap_or(400),
         align: style.align.unwrap_or_default(),
     }
 }
 
-/// How the words are dressed: ready styles, then each part of one.
+/// How the words are dressed: ready styles, then what only some of them have. The colour of the
+/// letters and their outline are with the words.
 pub(super) fn style_form(
     ui: &mut Ui,
     state: &mut Inspector,
@@ -174,13 +218,8 @@ pub(super) fn style_form(
     let usual = Graphics::preset_style(text.preset);
     let kind = text.preset;
     let s = &mut text.style;
-    let own = kit::section(ui, "Colors", true, again, |ui| {
+    let own = kit::section(ui, "More", true, again, |ui| {
         let mut changed = false;
-        let mut ink = s.color.or(usual.color).unwrap_or(Color::WHITE);
-        if color(ui, "Color", &mut ink) {
-            s.color = Some(ink);
-            changed = true;
-        }
         let mut accent = s.accent.or(usual.accent).unwrap_or(Color::YELLOW);
         if color(ui, "Accent", &mut accent) {
             s.accent = Some(accent);
@@ -189,11 +228,6 @@ pub(super) fn style_form(
         // A meter is only bars, and a marker has its band for a background.
         if kind == TextPreset::Meter {
             return changed;
-        }
-        let mut stroke = s.stroke.or(usual.stroke).unwrap_or(0.0);
-        if slider(ui, "Outline", &mut stroke, 0.0..=0.3, Unit::PERCENT, 0.0) {
-            s.stroke = Some(stroke);
-            changed = true;
         }
         let mut shadow = s.shadow.or(usual.shadow).unwrap_or(false);
         if toggle(ui, "Shadow", &mut shadow) {
@@ -206,14 +240,11 @@ pub(super) fn style_form(
         changed
     });
     changed |= own == Some(true);
-    if reset && *s != TextStyle::default() {
-        *s = TextStyle::default();
+    if reset && *s != kind.new_style() {
+        *s = kind.new_style();
         changed = true;
     }
-    // Plain letters show an outline and a background once their shadow is spoken of.
-    if kind == TextPreset::Plain && (s.stroke.is_some() || s.background.is_some()) {
-        s.shadow.get_or_insert(false);
-    }
+    dress_plain(text);
     changed
 }
 
@@ -246,6 +277,9 @@ fn cards(ui: &mut Ui, state: &mut Inspector, scene: &Scene, text: &mut Text) -> 
     let own = sample_words(&text.text);
     let mut chosen = None;
     let all = TextPreset::ALL;
+    // Edits from before name tags lost their box still have it, which is not what the card shows.
+    let old = text.style.background.is_none() && text.preset.new_style().background.is_some();
+    let now = (!old).then_some(text.preset);
     kit::tiles(ui, all.len(), |ui, index| {
         let preset = all[index];
         // A meter shows how much, not words.
@@ -256,7 +290,7 @@ fn cards(ui: &mut Ui, state: &mut Inspector, scene: &Scene, text: &mut Text) -> 
         };
         let strip = preset_card(&mut state.pictures, scene, preset, words);
         let card = kit::Card::new(preset.label())
-            .selected(preset == text.preset)
+            .selected(now == Some(preset))
             .without_plus();
         let card = card.show(ui, |ui, rect| {
             if let Some(strip) = strip {
@@ -267,12 +301,12 @@ fn cards(ui: &mut Ui, state: &mut Inspector, scene: &Scene, text: &mut Text) -> 
             chosen = Some(preset);
         }
     });
-    if let Some(preset) = chosen.filter(|preset| *preset != text.preset) {
+    if let Some(preset) = chosen.filter(|preset| now != Some(*preset)) {
         text.preset = preset;
         // The look of the style, not of the one before it. The font stays when it was chosen.
         text.style = TextStyle {
             font: text.style.font.take(),
-            ..TextStyle::default()
+            ..preset.new_style()
         };
         return true;
     }
@@ -314,7 +348,7 @@ fn preset_card(
         style: TextStyle {
             // Letters as large on every card, whatever the style's usual size is.
             size: (preset != TextPreset::Meter).then_some(0.24),
-            ..TextStyle::default()
+            ..preset.new_style()
         },
         anim_in: Anim::None,
         anim_out: Anim::None,

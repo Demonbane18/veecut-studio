@@ -138,9 +138,15 @@ The files these make go to `media/` in the project's folder. The project needs t
 `veecut sticker fire --at 5` puts a sticker on the video for three seconds, clear of the face, the captions and other stickers. Names work in English and Tagalog. `--for 4` sets how long it stays, and `--loop pulse`, `float`, `wiggle`, `spin`, `blink` or `shake` what it keeps doing. A picture file of your own works in place of a name. `veecut sticker` lists the built-in ones, and `veecut sticker --find heart` searches them.
 ## Blur or replace the background
 
-`veecut do "blur the background"` softens what is behind you in the whole video. `strength=soft`, `medium`, `strong` or `off` sets how much, `from=0:05 to=0:10` keeps it to a part. `veecut do remove_background file=beach.jpg` puts a picture behind you, and `color=#FFFFFF` a color.
+`veecut do "blur the background"` softens what is behind you in the whole video. `strength=soft`, `medium`, `strong` or `off` sets how much, and `from=0:05 to=0:10` after it keeps it to a part. `veecut do remove_background file=beach.jpg` puts a picture behind you, and `color=#FFFFFF` a color.
 
 Cuts, speed, crops and mirroring keep working, because nothing is copied to another track. VeeCut says how long it will take before it starts. Another strength afterwards is instant. Clips without a person stay as they are, unless you select one.
+
+## Smooth skin
+
+`veecut do "smooth my skin"`, or "pakinisin ang balat ko", makes blotches, pimples and shine weaker in the clips that show you. Pores, eyes, lips, hair and the rest of the picture stay as they are. `veecut do smooth_skin strength=light`, `medium`, `strong` or `off` sets how much, and `clips=this` keeps it to one clip.
+
+VeeCut looks for your face first, so a wall or a table in the colour of your skin is left alone. Where it finds none it goes by colour, and tells you to check.
 
 ## Cut-out and the mega word
 

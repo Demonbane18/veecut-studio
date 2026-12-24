@@ -11,6 +11,21 @@ pub(super) struct PanelSize {
     pub range: std::ops::RangeInclusive<f32>,
 }
 
+impl PanelSize {
+    /// No wider than what is left of `room` beside the player.
+    pub fn beside_player(self, room: f32) -> Self {
+        let (least, most) = self.range.into_inner();
+        let most = most.min(room - PLAYER).max(least);
+        Self {
+            default: self.default.min(most),
+            range: least..=most,
+        }
+    }
+}
+
+/// The least width of the player.
+const PLAYER: f32 = 270.0;
+
 /// How a window of `width` is shared: the browser, then the inspector. The player gets the rest,
 /// whatever the other two are dragged to at least enough for its controls.
 pub(super) fn columns(width: f32) -> (PanelSize, PanelSize) {
@@ -21,7 +36,7 @@ pub(super) fn columns(width: f32) -> (PanelSize, PanelSize) {
     } else {
         (320.0, 250.0)
     };
-    let spare = (width - browser - inspector - 2.0 * gaps - 270.0).max(0.0);
+    let spare = (width - browser - inspector - 2.0 * gaps - PLAYER).max(0.0);
     let size = |least: f32, usual: f32, most: f32| PanelSize {
         default: usual.max(least) + gaps,
         range: least + gaps..=(least + spare).min(most) + gaps,
@@ -96,8 +111,12 @@ impl Studio {
             Wish::Backdrop => {
                 let dialog = rfd::FileDialog::new().add_filter("Picture", PICTURES);
                 if let Some(file) = dialog.pick_file() {
-                    self.use_backdrop(file);
+                    self.use_backdrop(file, one);
                 }
+                return;
+            }
+            Wish::Beat => {
+                self.cut_to_the_beat();
                 return;
             }
             Wish::Lut => {
@@ -137,22 +156,27 @@ impl Studio {
 
     /// What several selected items can do together. What they have in common is set below it.
     fn group_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading(format!("{} items", self.selection.len()));
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            use shortcuts::Command;
-            for (icon, word, command) in [
-                (Icon::COPY, "Duplicate", Command::Duplicate),
-                (Icon::TRASH, "Delete", Command::Delete),
-            ] {
-                if ui.button((icon, word)).clicked() {
-                    self.run_command(command, ui.ctx());
-                }
+        use shortcuts::Command;
+        let project = self.document.as_ref().map(|doc| &doc.project);
+        let apart = project
+            .is_some_and(|project| crate::timeline::edit::can_group(project, &self.selection));
+        let (icon, word, command) = if apart {
+            (Icon::LINK, "Group", Command::Group)
+        } else {
+            (Icon::LINK_BREAK, "Ungroup", Command::Ungroup)
+        };
+        let title = format!("{} items", self.selection.len());
+        // The button first: its width is not up to the title.
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), right, |ui| {
+            if ui.button((icon, word)).clicked() {
+                self.run_command(command, ui.ctx());
             }
-            if ui.button((Icon::CHAT_CIRCLE_DOTS, "Ask")).clicked() {
-                self.ask_selection(ui.ctx());
-            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.heading(title);
+            });
         });
+        ui.add_space(4.0);
     }
 
     /// How much waits for a look: notes of the first cut, what VeeCut found since, and requests
@@ -165,21 +189,25 @@ impl Studio {
         })
     }
 
-    pub(super) fn review_ui(&mut self, ui: &mut egui::Ui) {
+    /// True once a press here led somewhere else.
+    pub(super) fn review_ui(&mut self, ui: &mut egui::Ui) -> bool {
         if self.export.resume && ui.add(kit::filled("Back to export")).clicked() {
             self.open_export();
-            return;
+            return true;
         }
-        let Some(doc) = &self.document else { return };
+        let Some(doc) = &self.document else {
+            return false;
+        };
         let mut changes = Vec::new();
         let mut act = None;
         let mut fine = None;
+        let mut way_out = None;
         kit::scroll(ui, "review", 400.0, |ui| {
             if self.to_check() == 0 {
                 ui.weak("Nothing left to check.");
                 return;
             }
-            inspector::needs_review(ui, &doc.project, &mut changes);
+            way_out = inspector::needs_review(ui, &doc.project, &mut changes);
             for (index, words) in self.ask.findings.iter().enumerate() {
                 let at = inspector::time_in(words).filter(|at| *at < doc.project.duration());
                 let row = ui.push_id(("finding", index), |ui| inspector::check_row(ui, words, at));
@@ -223,6 +251,26 @@ impl Studio {
         self.apply(changes);
         if let Some(act) = act {
             self.note_action(act);
+        }
+        if let Some(fix) = &way_out {
+            self.take_way_out(fix);
+        }
+        way_out.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_player_keeps_its_room_whatever_the_cards_are_dragged_to() {
+        for width in [738.0, 835.0, 960.0, 1280.0, 1440.0] {
+            let (browser, inspector) = columns(width);
+            let left = width - browser.range.end();
+            let inspector = inspector.beside_player(left);
+            assert!(left - inspector.range.end() > PLAYER - 0.1, "{width}");
+            assert!(inspector.range.contains(&inspector.default), "{width}");
         }
     }
 }

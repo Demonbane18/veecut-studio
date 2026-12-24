@@ -1,47 +1,62 @@
-//! The effects on an item over the video, and how it mixes with what is under it.
+//! The effects on an item over the video, and how it blends with what is under it.
 use super::*;
 
 /// As many as one item can have.
 const MOST: usize = 8;
 
-pub(super) fn form(ui: &mut Ui, effects: &mut Vec<Effect>) -> bool {
-    section(ui, "Effects", !effects.is_empty(), |ui| {
-        let mut changed = false;
-        let mut remove = None;
-        for (index, effect) in effects.iter_mut().enumerate() {
-            ui.push_id(index, |ui| {
-                let away = |ui: &mut Ui| {
-                    if ui.add(kit::icon_button(Icon::TRASH, "Remove")).clicked() {
-                        remove = Some(index);
-                    }
-                };
-                changed |= kit::section(ui, effect.fx.label(), true, away, |ui| {
-                    let mut edit = false;
-                    for param in effect.fx.params() {
-                        edit |= field(ui, effect, param);
-                    }
-                    edit
-                })
-                .unwrap_or(false);
-            });
-        }
-        if let Some(index) = remove {
-            effects.remove(index);
-            changed = true;
-        }
-        ui.add_enabled_ui(effects.len() < MOST, |ui| {
-            ui.menu_button((Icon::PLUS, "Add effect"), |ui| {
-                for &fx in Fx::ALL {
-                    if ui.button(fx.label()).clicked() {
-                        effects.push(usual_effect(fx));
-                        changed = true;
-                        ui.close();
-                    }
+/// Those on a clip, a title or a shape. Smooth skin has a slider of its own there.
+pub(super) fn form(ui: &mut Ui, effects: &mut Vec<Effect>, canvas: &Canvas) -> bool {
+    let is_skin = |effect: &Effect| effect.fx == Fx::SmoothSkin;
+    let skin = effects
+        .iter()
+        .position(is_skin)
+        .map(|at| effects.remove(at));
+    let changed = section(ui, "Effects", !effects.is_empty(), |ui| {
+        list(ui, effects, canvas)
+    });
+    if let Some(skin) = skin.filter(|_| !effects.iter().any(is_skin)) {
+        effects.insert(0, skin);
+    }
+    changed
+}
+
+/// Each effect under its own name, and a way to add one.
+pub(super) fn list(ui: &mut Ui, effects: &mut Vec<Effect>, canvas: &Canvas) -> bool {
+    let mut changed = false;
+    let mut remove = None;
+    for (index, effect) in effects.iter_mut().enumerate() {
+        ui.push_id(index, |ui| {
+            let away = |ui: &mut Ui| {
+                if ui.add(kit::icon_button(Icon::TRASH, "Remove")).clicked() {
+                    remove = Some(index);
                 }
-            });
+            };
+            changed |= kit::section(ui, effect.fx.label(), true, away, |ui| {
+                let mut edit = false;
+                for param in effect.fx.params() {
+                    edit |= field(ui, effect, param, canvas);
+                }
+                edit
+            })
+            .unwrap_or(false);
         });
-        changed
-    })
+    }
+    if let Some(index) = remove {
+        effects.remove(index);
+        changed = true;
+    }
+    ui.add_enabled_ui(effects.len() < MOST, |ui| {
+        ui.menu_button((Icon::PLUS, "Add effect"), |ui| {
+            for &fx in Fx::ALL {
+                if ui.button(fx.label()).clicked() {
+                    effects.push(usual_effect(fx));
+                    changed = true;
+                    ui.close();
+                }
+            }
+        });
+    });
+    changed
 }
 
 /// An effect as it starts out.
@@ -67,36 +82,52 @@ pub(crate) fn usual_effect(fx: Fx) -> Effect {
     effect
 }
 
-fn field(ui: &mut Ui, effect: &mut Effect, param: &Param) -> bool {
-    let label = param.label;
-    let start = match param.default {
+fn field(ui: &mut Ui, effect: &mut Effect, param: &Param, canvas: &Canvas) -> bool {
+    let usual = match param.default {
         ParamValue::Color(start) => {
             let start = start.unwrap_or(Color::WHITE);
-            return optional(ui, label, &mut effect.color, start, color_button);
+            return optional(ui, "Color", &mut effect.color, start, color_button);
         }
-        ParamValue::Number(start) => start,
+        ParamValue::Number(usual) => usual as f32,
     };
-    let (min, max) = param.range.expect("numeric effect parameter has a range");
-    let value = match param.field {
-        ParamField::Amount => &mut effect.amount,
-        ParamField::Size => &mut effect.size,
-        ParamField::Speed => &mut effect.speed,
-        ParamField::Seed => {
-            let range = min as u32..=max as u32;
-            let unit = Unit::new(1.0, 0, "");
-            return slider(ui, label, &mut effect.seed, range, unit, start as u32);
+    let most = param.range.map_or(1.0, |(_, most)| most as f32);
+    match param.field {
+        ParamField::Amount => {
+            let amount = &mut effect.amount;
+            slider(ui, "Strength", amount, 0.0..=most, Unit::PERCENT, usual)
         }
+        ParamField::Size => {
+            let unit = pixels(canvas.height as f32);
+            or_usual(ui, "Size", &mut effect.size, usual, most, unit)
+        }
+        ParamField::Speed => {
+            // Without a speed of its own the pattern changes with every frame, which is the most.
+            let frames = canvas.fps as f32;
+            let (usual, most) = if usual > 0.0 {
+                (usual, most)
+            } else {
+                (frames, frames)
+            };
+            let times = Unit::new(1.0 / f64::from(usual), 2, "x");
+            or_usual(ui, "Speed", &mut effect.speed, usual, most, times)
+        }
+        ParamField::Seed => kit::row(ui, "Pattern", |ui| {
+            let another = ui.button("Another").clicked();
+            effect.seed = effect.seed.wrapping_add(u32::from(another));
+            another
+        }),
         ParamField::Color => unreachable!("color effect parameter has a color default"),
-    };
-    let unit = Unit::new(1.0, if max > 20.0 { 0 } else { 2 }, "");
-    slider(
-        ui,
-        label,
-        value,
-        min as f32..=max as f32,
-        unit,
-        start as f32,
-    )
+    }
+}
+
+/// A slider for a value that is 0 where the effect has its usual one, and shows that.
+fn or_usual(ui: &mut Ui, label: &str, value: &mut f32, usual: f32, most: f32, unit: Unit) -> bool {
+    let mut shown = if *value > 0.0 { *value } else { usual };
+    let changed = slider(ui, label, &mut shown, usual * 0.1..=most, unit, usual);
+    if changed {
+        *value = shown;
+    }
+    changed
 }
 
 pub(super) fn blend(ui: &mut Ui, blend: &mut Blend) -> bool {
@@ -106,6 +137,7 @@ pub(super) fn blend(ui: &mut Ui, blend: &mut Blend) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Stage;
 
     #[test]
     fn every_effect_on_the_menu_uses_its_declared_defaults() {
@@ -132,6 +164,39 @@ mod tests {
                     (a, b) => assert_eq!(a, b, "{}", param.label),
                 }
             }
+        }
+    }
+
+    /// The numbers beside the sliders, as they are shown.
+    fn numbers(stage: &Stage) -> Vec<String> {
+        let boxes = stage.parts.iter();
+        let boxes = boxes.filter(|part| part.role == egui::Role::SpinButton);
+        boxes.map(|part| part.value.clone()).collect()
+    }
+
+    #[test]
+    fn an_effect_shows_the_size_and_speed_it_really_has() {
+        let canvas = Canvas::vertical();
+        for &fx in Fx::ALL {
+            // As it is when nobody said how large or how fast.
+            let mut plain = usual_effect(fx);
+            (plain.size, plain.speed) = (0.0, 0.0);
+            let [plain, usual] = [plain, usual_effect(fx)].map(|effect| {
+                let mut effects = vec![effect];
+                let mut stage = Stage::new([300.0, 400.0]);
+                stage.settle(|ui| {
+                    list(ui, &mut effects, &canvas);
+                });
+                assert_eq!(effects, [effect], "looking changes nothing");
+                numbers(&stage)
+            });
+            for number in &plain {
+                assert!(
+                    !number.starts_with("0.00") && number != "0 px",
+                    "{fx:?} {number}"
+                );
+            }
+            assert_eq!(plain, usual, "{fx:?}");
         }
     }
 }

@@ -117,6 +117,8 @@ enum Screen {
 enum Place {
     /// At the playhead, on the track the engine picks.
     Playhead,
+    /// Several into an edit with nothing in it, one after another.
+    InOrder,
     /// At `at` seconds on track `track`, or on the engine's pick when `track` is none. `name` is
     /// the receiving track when it is known before the drop, and `moves` says whether the clips
     /// after it move along.
@@ -273,9 +275,15 @@ impl Plan {
                         (Place::At { at, .. }, _) => {
                             format!("Add {file} as a picture at {}", short_duration(*at))
                         }
-                        (Place::Playhead, Kind::Audio) => format!("Add {file} as music"),
-                        (Place::Playhead, Kind::Picture) => format!("Add {file} as a picture"),
-                        (Place::Playhead, _) => format!("Add {file} at the playhead"),
+                        (Place::Playhead | Place::InOrder, Kind::Audio) => {
+                            format!("Add {file} as music")
+                        }
+                        (Place::Playhead | Place::InOrder, Kind::Picture) => {
+                            format!("Add {file} as a picture")
+                        }
+                        (Place::Playhead | Place::InOrder, _) => {
+                            format!("Add {file} at the playhead")
+                        }
                     }
                 }
                 ([_], None) if skipped.is_empty() => "Drop to add to Files".into(),
@@ -460,13 +468,13 @@ impl Studio {
         self.drop_files(ctx, paths, target);
     }
 
-    /// The first file of an empty edit: it goes on the timeline.
-    pub(super) fn add_first(&mut self, ctx: &egui::Context, path: PathBuf) {
+    /// The first files of an empty edit: they go on the timeline.
+    pub(super) fn add_first(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         let target = Target {
             zone: Zone::Timeline,
             spot: None,
         };
-        self.drop_files(ctx, vec![path], target);
+        self.drop_files(ctx, paths, target);
     }
 
     fn drop_files(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, target: Target) {
@@ -533,6 +541,8 @@ impl Studio {
         } else {
             Screen::Start
         };
+        let nothing = |doc: &Document| doc.project.duration() <= 0.0;
+        let begins = target.zone != Zone::Files && self.document.as_ref().is_some_and(nothing);
         match resolve(files, screen, target) {
             // ponytail: one batch at a time; queue batches if people drop again before the last
             // one lands.
@@ -549,6 +559,15 @@ impl Studio {
             Plan::Open(_) if self.services.agent_busy => {
                 Plan::Wait("Stop the agent or wait for this note to finish.")
             }
+            Plan::Import {
+                files,
+                place: None,
+                skipped,
+            } if begins => Plan::Import {
+                files,
+                place: Some(Place::InOrder),
+                skipped,
+            },
             plan => plan,
         }
     }
@@ -685,7 +704,7 @@ impl Studio {
     fn start_import(&mut self, ctx: &egui::Context, files: Files, place: Option<Place>) {
         let Some(doc) = &self.document else { return };
         let place = place.map(|place| match place {
-            Place::Playhead => (None, self.playhead),
+            Place::Playhead | Place::InOrder => (None, self.playhead),
             Place::At { track, at, .. } => (
                 track
                     .and_then(|index| doc.project.tracks.get(index))
@@ -802,6 +821,11 @@ impl Studio {
                 changes.push(op);
                 true
             }
+            (Some(_), [_, ..]) => {
+                let files = &next.assets[next.assets.len() - added.len()..];
+                changes.extend(media::in_order(&next, files));
+                true
+            }
             _ => false,
         };
         self.apply(changes);
@@ -837,6 +861,7 @@ impl Studio {
                         format!("Added {name} to Files.")
                     }
                 }
+                _ if placed => format!("Added {} files to the video.", added.len()),
                 _ => format!("Added {} files to Files.", added.len()),
             }),
             _ => None,

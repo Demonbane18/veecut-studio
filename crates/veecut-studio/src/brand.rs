@@ -1,4 +1,4 @@
-//! VeeCut's own mark: the icon in the Dock or the taskbar, and the name on the first screen.
+//! VeeCut's own mark: the icon in the Dock or the taskbar, the name on the first screen, and the way home.
 //! `scripts/brand.py` makes the pictures in `assets/brand/` from the SVGs beside them.
 use eframe::egui::{self, IconData, TextureHandle, TextureOptions};
 
@@ -20,23 +20,32 @@ pub fn icon() -> IconData {
 
 /// The mark with the name beside it.
 pub fn name(ui: &mut egui::Ui, height: f32) -> egui::Response {
-    let id = egui::Id::unique("brand name");
+    let word = include_bytes!("../assets/brand/word.png");
+    ui.add(picture(ui, "brand name", word, height).alt_text("VeeCut"))
+}
+
+/// The mark alone.
+pub fn mark(ui: &egui::Ui, height: f32) -> egui::Image<'static> {
+    let mark = include_bytes!("../assets/brand/mark.png");
+    picture(ui, "brand mark", mark, height)
+}
+
+fn picture(ui: &egui::Ui, what: &str, png: &[u8], height: f32) -> egui::Image<'static> {
+    let id = egui::Id::unique(what);
     let known = ui.data(|data| data.get_temp::<TextureHandle>(id));
     let texture = known.unwrap_or_else(|| {
-        let picture = include_bytes!("../assets/brand/word.png");
-        let picture = image::load_from_memory(picture).expect("the name is a picture");
+        let picture = image::load_from_memory(png).expect("the brand's own picture");
         let picture = picture.into_rgba8();
         let size = [picture.width() as usize, picture.height() as usize];
         let picture = egui::ColorImage::from_rgba_unmultiplied(size, &picture);
         // It is three times as large, so that it is sharp on every screen.
         let smooth = TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
-        let texture = ui.ctx().load_texture("brand name", picture, smooth);
+        let texture = ui.ctx().load_texture(what, picture, smooth);
         ui.data_mut(|data| data.insert_temp(id, texture.clone()));
         texture
     });
     let size = texture.size_vec2();
-    let shown = (texture.id(), size * (height / size.y));
-    ui.add(egui::Image::new(shown).alt_text("VeeCut"))
+    egui::Image::new((texture.id(), size * (height / size.y)))
 }
 
 #[cfg(test)]

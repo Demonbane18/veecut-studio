@@ -244,8 +244,13 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
             {
                 continue;
             }
+            let (overlap_in, overlap_out, echo) = if main {
+                overlaps(&track.items, i)
+            } else {
+                (0.0, 0.0, 0.0)
+            };
             let hear_start = item.start.max(start);
-            let hear_end = item.end().min(end);
+            let hear_end = (item.end() - echo).min(end);
             if hear_end - hear_start < 1e-4 {
                 continue;
             }
@@ -257,13 +262,14 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
             let voice = main
                 || asset.role == AssetRole::Voice
                 || (track.kind == TrackKind::Overlay && asset.role == AssetRole::Source);
-            let (overlap_in, overlap_out) = if main {
-                overlaps(&track.items, i)
-            } else {
-                (0.0, 0.0)
-            };
-            let (fade_in, fade_out_st, fade_out) =
-                window_fades(item, clip, local, hear_dur, overlap_in, overlap_out);
+            let (fade_in, fade_out_st, fade_out) = window_fades(
+                item.duration - echo,
+                clip,
+                local,
+                hear_dur,
+                overlap_in,
+                overlap_out,
+            );
             let path = project.asset_path(dir, asset);
             let Some(file) = path.metadata().ok().filter(|m| m.is_file()) else {
                 bail!(
@@ -306,22 +312,31 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
     Ok(out)
 }
 
-fn overlaps(items: &[Item], i: usize) -> (f64, f64) {
-    let item = &items[i];
-    let inn = if i > 0 {
-        (items[i - 1].end() - item.start).max(0.0)
-    } else {
-        0.0
+/// How long the sound of a main-track clip blends with the clip before it and the one after it,
+/// and how many of its last seconds are not heard. Where the next clip begins with what this one
+/// still plays, the sound blends only until there: its first word would be heard twice.
+pub(crate) fn overlaps(items: &[Item], i: usize) -> (f64, f64, f64) {
+    let shared = |before: &Item, after: &Item| {
+        let picture = (before.end() - after.start).max(0.0);
+        let sound = (before.clip().zip(after.clip()))
+            .filter(|(a, b)| a.asset == b.asset)
+            .map(|(a, b)| (b.src_in - a.src_out(after.start - before.start)) / a.speed)
+            // Nothing was left out where a clip was only split.
+            .filter(|left_out| *left_out > 0.001 && *left_out < picture)
+            .map_or(picture, |left_out| left_out.max(0.01));
+        (picture, sound)
     };
-    let out = items
+    let before = i
+        .checked_sub(1)
+        .map_or(0.0, |b| shared(&items[b], &items[i]).1);
+    let (picture, sound) = items
         .get(i + 1)
-        .map(|n| (item.end() - n.start).max(0.0))
-        .unwrap_or(0.0);
-    (inn, out)
+        .map_or((0.0, 0.0), |n| shared(&items[i], n));
+    (before, sound, picture - sound)
 }
 
 fn window_fades(
-    item: &Item,
+    duration: f64,
     clip: &Clip,
     local: f64,
     hear_dur: f64,
@@ -334,7 +349,7 @@ fn window_fades(
     if fade_out_len <= 1e-6 {
         return (in_d, 0.0, 0.0);
     }
-    let out_start = item.duration - fade_out_len - local;
+    let out_start = duration - fade_out_len - local;
     if out_start >= hear_dur {
         (in_d, 0.0, 0.0)
     } else if out_start <= 0.0 {
@@ -759,19 +774,18 @@ fn apply_loudnorm(src: &Path, dst: &Path, m: &Measured, target: f32, tp: f32) ->
     Ok(())
 }
 
-/// Gain that moves loudness toward `target_i` without crossing `ceiling`.
-/// Zero when the file is already within 0.4 LU, or when the peak has no room.
-fn makeup_db(measured_i: f64, measured_tp: f64, target_i: f32, ceiling: f32) -> f64 {
+/// Gain that moves loudness to `target_i`, and whether peaks have to be held under `ceiling` then.
+/// Zero when the file is already within 0.4 LU.
+fn makeup_db(measured_i: f64, measured_tp: f64, target_i: f32, ceiling: f32) -> (f64, bool) {
+    /// A few hard consonants can be held back by this much and nobody hears it. More would.
+    const HELD: f64 = 4.0;
     let gap = target_i as f64 - measured_i;
     if gap <= 0.4 {
-        return 0.0;
+        return (0.0, false);
     }
     // 0.4 dB under the ceiling so the encode is not sitting on the limit.
-    let room = (ceiling as f64 - 0.4) - measured_tp;
-    if room < 0.15 {
-        return 0.0;
-    }
-    gap.min(room)
+    let room = ((ceiling as f64 - 0.4) - measured_tp).max(0.0);
+    (gap.min(room + HELD), gap > room)
 }
 
 fn makeup_shortfall(wav: &Path, target: f32, ceiling: f32) -> Result<()> {
@@ -780,23 +794,18 @@ fn makeup_shortfall(wav: &Path, target: f32, ceiling: f32) -> Result<()> {
         // Too little sound to measure (see `Measured::measured`): the level stays as it is.
         return Ok(());
     }
-    let gain = makeup_db(m.i, m.tp, target, ceiling);
+    let (gain, held) = makeup_db(m.i, m.tp, target, ceiling);
     if gain < 0.15 {
         return Ok(());
+    }
+    let mut filter = format!("volume={gain:.3}dB");
+    if held {
+        filter = format!("{filter},{}", limiter_chain(ceiling - 1.0));
     }
     let tmp = tempfile::NamedTempFile::new().context("creating a temp wav for makeup gain")?;
     let mut cmd = media::ffmpeg_command()?;
     cmd.args(["-y", "-f", "wav", "-i"]).arg(wav);
-    cmd.args([
-        "-af",
-        &format!("volume={gain:.3}dB"),
-        "-f",
-        "wav",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-    ]);
+    cmd.args(["-af", &filter, "-f", "wav", "-ar", "48000", "-ac", "2"]);
     cmd.arg(tmp.path());
     media::run(&mut cmd).with_context(|| format!("raising {} by {gain:.1} dB", wav.display()))?;
     std::fs::copy(tmp.path(), wav).with_context(|| format!("replacing {}", wav.display()))?;
@@ -1020,14 +1029,16 @@ mod tests {
     }
 
     #[test]
-    fn makeup_uses_unused_peak_room_and_leaves_speech() {
+    fn makeup_reaches_the_target_and_holds_peaks_that_are_in_the_way() {
         // Vlog: -15.8 LUFS, -3.9 dBTP, ceiling -1. 1.8 dB of gain still fits.
-        let gain = makeup_db(-15.8, -3.9, -14.0, -1.0);
-        assert!((gain - 1.8).abs() < 0.05, "{gain}");
+        let (gain, held) = makeup_db(-15.8, -3.9, -14.0, -1.0);
+        assert!((gain - 1.8).abs() < 0.05 && !held, "{gain}");
         // Speech already on target. Do not touch it.
-        assert_eq!(makeup_db(-14.1, -3.2, -14.0, -1.0), 0.0);
-        // Peak already against the ceiling. Stay quieter.
-        assert_eq!(makeup_db(-18.0, -1.2, -14.0, -1.0), 0.0);
+        assert_eq!(makeup_db(-14.1, -3.2, -14.0, -1.0), (0.0, false));
+        // One loud consonant no longer keeps the whole video quiet, within reason.
+        let (gain, held) = makeup_db(-15.8, -1.4, -14.0, -1.0);
+        assert!((gain - 1.8).abs() < 0.05 && held, "{gain}");
+        assert_eq!(makeup_db(-30.0, -1.4, -14.0, -1.0), (4.0, true));
     }
 
     #[test]

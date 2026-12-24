@@ -1,11 +1,11 @@
 //! How items, cut marks and the ruler look.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2,
 };
-use veecut_engine::project::*;
+use veecut_engine::{project::*, stickers};
 
 use super::{
     Geometry, RULER,
@@ -72,6 +72,7 @@ pub(super) fn color(item: &Item, kind: TrackKind, project: &Project) -> Color32 
         (_, TrackKind::Captions | TrackKind::Text) => TRACK_CAPTION,
         (_, TrackKind::Audio) if role() == Some(AssetRole::Voice) => TRACK_VOICE,
         (_, TrackKind::Audio) => TRACK_SOUND,
+        _ if stickers::is_sticker(project, item) => TRACK_STICKER,
         (_, TrackKind::Main | TrackKind::Overlay) => TRACK_CLIP,
     }
 }
@@ -82,6 +83,12 @@ pub(super) fn sounds(project: &Project, item: &Item) -> bool {
     asset.is_some_and(|asset| {
         asset.kind == AssetKind::Audio || (asset.kind == AssetKind::Video && asset.has_audio)
     })
+}
+
+/// Whether an item has the dots that fade it in and out. A sticker comes and goes in ways of its
+/// own.
+pub(super) fn fades(project: &Project, item: &Item) -> bool {
+    item.clip().is_some() && !stickers::is_sticker(project, item)
 }
 
 /// The body of an item in its box: a sliver of the card shows between two of them.
@@ -106,6 +113,7 @@ pub(super) fn item(
     let rect = body(rect);
     painter.rect_filled(rect, ITEM_RADIUS, color);
     let heard = sounds(project, item);
+    let sticker = stickers::is_sticker(project, item);
     let sound = if kind == TrackKind::Audio {
         rect.shrink2(Vec2::new(4.0, 3.0))
     } else {
@@ -119,7 +127,20 @@ pub(super) fn item(
         .filter(|_| matches!(kind, TrackKind::Main | TrackKind::Overlay))
         .filter(|_| rect.width() >= PICTURE_FROM)
         .and_then(|clip| Some((clip, ink.pictures.get(&clip.asset)?)));
-    if let Some((clip, pictures)) = shown {
+    // A sticker shows once, before its name.
+    let mut name_from = rect.left();
+    if let Some((clip, pictures)) = shown.filter(|_| sticker) {
+        let side = rect.height() - 6.0;
+        let asset = project.asset(&clip.asset);
+        let shape = asset.map_or(1.0, |asset| {
+            asset.width.max(1) as f32 / asset.height.max(1) as f32
+        });
+        let at = rect.min + Vec2::splat(3.0);
+        let once = Rect::from_min_size(at, Vec2::new((side * shape).floor() - 0.5, side));
+        let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+        pictures.paint(&inside, once, clip.src_in, 0.0);
+        name_from = once.right();
+    } else if let Some((clip, pictures)) = shown {
         let bottom = if heard {
             sound.top() - 1.0
         } else {
@@ -143,6 +164,7 @@ pub(super) fn item(
     }
     if let Some(clip) = item.clip()
         && rect.width() >= DETAIL_FROM
+        && !sticker
     {
         paint_fades(painter, rect, item, clip, lit, pps);
         if kind == TrackKind::Audio
@@ -154,10 +176,11 @@ pub(super) fn item(
     // Keep the label in view while panning a long clip. At Fit, most cuts in a long
     // recording are too narrow for a word; don't look up or lay out their text.
     let view = clipped.clip_rect();
-    if shown.is_none() && view.width() >= LABEL_FROM {
+    let left = view.left().max(name_from);
+    if (shown.is_none() || sticker) && view.right() - left >= LABEL_FROM {
         let words = item_label(item, project, kind);
         let galley = clipped.layout_no_wrap(words, FontId::proportional(11.5), Color32::WHITE);
-        let at = Pos2::new(view.left() + 5.0, rect.center().y - galley.size().y / 2.0);
+        let at = Pos2::new(left + 5.0, rect.center().y - galley.size().y / 2.0);
         if heard {
             let back = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(4.0, 1.0));
             clipped.rect_filled(back, 4, color.gamma_multiply(0.85));
@@ -200,7 +223,7 @@ pub(super) fn item(
         let handle = Stroke::new(3.0, Color32::WHITE);
         painter.vline(x, middle - reach..=middle + reach, handle);
     }
-    if item.clip().is_some() && rect.width() >= super::hand::FADE_FROM {
+    if fades(project, item) && rect.width() >= super::hand::FADE_FROM {
         for (grab, at) in fade_at(rect, item, lit.fades, pps) {
             let radius = if lit.hovered == Some(grab) { 5.5 } else { 4.0 };
             painter.circle(at, radius, Color32::WHITE, Stroke::new(1.5, BG_PANEL));
@@ -446,11 +469,7 @@ pub(super) fn seams(
             continue;
         }
         painter.vline(x, row.clone(), Stroke::new(3.0, OK));
-        let label = painter.layout_no_wrap(
-            format!("-{:.1} s", seam.removed),
-            FontId::monospace(11.0),
-            OK,
-        );
+        let label = numbers(painter, &format!("-{:.1} s", seam.removed), 11.0, OK);
         let size = label.size() + Vec2::new(8.0, 2.0);
         let left = (x - size.x * 0.5).clamp(view.min, (view.max - size.x).max(view.min));
         if left >= free {
@@ -486,17 +505,14 @@ pub(super) fn ruler(
         if x > area.right() {
             continue;
         }
-        let label = painter.layout_no_wrap(
-            // Zoomed in past one-second ticks the labels stay in the m:ss form used everywhere
-            // else, with hundredths, instead of switching to frame timecode.
-            if frames {
-                fine_clock(time)
-            } else {
-                format_clock(time)
-            },
-            FontId::monospace(11.0),
-            TEXT_MUTED,
-        );
+        // Zoomed in past one-second ticks the labels stay in the m:ss form used everywhere else,
+        // with hundredths, instead of switching to frame timecode.
+        let clock = if frames {
+            fine_clock(time)
+        } else {
+            format_clock(time)
+        };
+        let label = numbers(painter, &clock, 11.0, TEXT_MUTED);
         // A label at the right edge moves left of its tick instead of being cut off.
         let left = (x + 4.0).min(area.right() - label.size().x - 4.0);
         painter.galley(Pos2::new(left, area.top() + 5.0), label, TEXT_MUTED);
@@ -547,6 +563,12 @@ pub(super) fn ruler(
     }
 }
 
+/// Words with numbers that change while people look at them.
+fn numbers(painter: &egui::Painter, words: &str, size: f32, color: Color32) -> Arc<egui::Galley> {
+    let font = FontId::proportional(size);
+    painter.layout_job(kit::digits(painter.ctx(), words, font, color))
+}
+
 /// The time that `x` is held at while something is dragged.
 pub(super) fn guide(painter: &egui::Painter, x: f32, width: f32, color: Color32) {
     let view = painter.clip_rect();
@@ -555,7 +577,7 @@ pub(super) fn guide(painter: &egui::Painter, x: f32, width: f32, color: Color32)
 
 /// Names what letting go would do, above the dragged item and never cut off by its size.
 pub(super) fn label(painter: &egui::Painter, view: Rect, item: Rect, text: String) {
-    let galley = painter.layout_no_wrap(text, FontId::monospace(12.0), TEXT);
+    let galley = numbers(painter, &text, 12.0, TEXT);
     let size = galley.size() + Vec2::new(12.0, 6.0);
     let min = Pos2::new(
         item.left().min(view.right() - size.x).max(view.left()),

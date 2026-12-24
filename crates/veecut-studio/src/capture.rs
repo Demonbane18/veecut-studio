@@ -242,6 +242,9 @@ pub(crate) struct Part {
     pub name: String,
     #[cfg(test)]
     pub role: Role,
+    /// What a number box or a field holds.
+    #[cfg(test)]
+    pub value: String,
     pub rect: egui::Rect,
     pub enabled: bool,
     pub focusable: bool,
@@ -271,6 +274,8 @@ pub(crate) fn parts(output: &egui::FullOutput) -> Vec<Part> {
                 name: name.unwrap_or_default(),
                 #[cfg(test)]
                 role: node.role(),
+                #[cfg(test)]
+                value: node.value().unwrap_or_default().to_owned(),
                 rect: egui::Rect::from_min_max(
                     egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
                     egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
@@ -585,10 +590,10 @@ impl Studio {
         match place {
             "media" => self.browse.media.filter.query = words,
             "footage" => {
-                self.browse.media.part = media::Part::Footage;
+                self.browse.media.part = media::Part::Stock;
                 self.footage.search(query.unwrap_or("moon".into()));
             }
-            "sources" => self.browse.media.part = media::Part::Rights,
+            "sources" => self.browse.media.part = media::Part::Credits,
             "generate" => {
                 self.browse.media.part = media::Part::Generate;
                 self.services.generate.capture = Some(GenerateShot::from_env()?);
@@ -603,11 +608,10 @@ impl Studio {
                 self.browse.tab = Tab::Captions;
                 self.browse.captions.go_to(place, words);
             }
-            "filters" | "lut" | "look" => {
+            "filters" | "look" => {
                 self.browse.tab = Tab::Looks;
                 self.browse.looks.part = match place {
                     "filters" => looks::Part::Filters,
-                    "lut" => looks::Part::Lut,
                     _ => looks::Part::Adjust,
                 };
             }
@@ -621,13 +625,8 @@ impl Studio {
                     )?;
                     self.services.browse_part(Some(section), words);
                 } else if !words.is_empty() {
-                    self.services.set_style_search(words, false);
+                    self.services.set_style_search(words);
                 }
-            }
-            "mixes" => {
-                self.browse.tab = Tab::Looks;
-                self.browse.looks.part = looks::Part::Mixes;
-                self.services.set_style_search(words, true);
             }
             "ask" | "agent" => {
                 self.services.prompt = words;

@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::graphics::{self, Graphics};
-use crate::project::{CaptionMode, Item, ItemBody, Rect, TextPreset, TrackKind};
+use crate::project::{CaptionMode, Item, ItemBody, Rect, TextPreset, TrackKind, Zoom};
 use crate::recipes::{self, EditRequest};
+use crate::transcript::TranscriptWord;
 
 fn plain(word: &str) -> String {
     word.chars()
@@ -321,6 +322,13 @@ fn captions_come_go_and_change_their_look() {
         "bold_pop",
         "subtitle",
         "minimal",
+        "hype",
+        "candy",
+        "handwritten",
+        "elegant",
+        "storytime",
+        "arcade",
+        "white_yellow",
     ] {
         let before = desk.p.captions.clone();
         desk.keep(&format!("caption_style style={style}"));
@@ -440,11 +448,7 @@ fn text_stays_off_the_face() {
 fn music_fits_the_edit_and_gives_way_to_the_voice() {
     let mut desk = desk();
     let main = length(&desk.p);
-    for ask in [
-        "add_music",
-        "add_music file=sunday-drive.mp3",
-        "add_music file=asset-4",
-    ] {
+    for ask in ["add_music", "add_music file=sunday-drive.mp3"] {
         let done = desk.keep(ask);
         let beds: Vec<&Item> = sound::beds(&desk.p).collect();
         let end = beds.iter().map(|bed| bed.end()).fold(0.0, f64::max);
@@ -453,16 +457,14 @@ fn music_fits_the_edit_and_gives_way_to_the_voice() {
         assert!(desk.p.duration() <= main + 0.01);
         assert!(beds.iter().all(|bed| bed.clip().unwrap().duck));
         // The same file does not pile up in Files.
-        assert_eq!(
-            desk.p.assets.len(),
-            if ask == "add_music" {
-                5
-            } else {
-                4 + usize::from(desk.p.asset("asset-5").is_some())
-            }
-        );
+        assert_eq!(desk.p.assets.len(), 5);
+        // What gave way to the song is named.
+        assert!(done.title.contains("calm"), "{}", done.title);
+        assert_eq!(done.title.contains("sunday drive"), ask != "add_music");
     }
     assert!(sound::beds(&desk.p).all(|bed| bed.clip().unwrap().asset == "asset-4"));
+    let same = desk.try_at(0.0, "add_music file=asset-4").unwrap_err();
+    assert!(same.is::<NothingToDo>(), "{same}");
     desk.keep("remove_music");
     assert!(sound::beds(&desk.p).next().is_none());
     assert!(
@@ -493,6 +495,24 @@ fn sounds_land_with_the_text() {
             .unwrap_err()
             .is::<NothingToDo>()
     );
+}
+
+#[test]
+fn captions_stay_where_they_are_when_something_is_asked_for() {
+    let mut desk = desk();
+    let mut graphics = Graphics::new();
+    let captions = graphics.caption_placements(&desk.p);
+    for ask in [
+        "add_hook text=Stop leaving pauses in",
+        "add_title text=A much longer title about editing at=5 seconds=2",
+        "name_tag name=Ana Reyes role=Creator",
+        "end_card text=Follow for part 2",
+        "add_sticker sticker=apoy at=1 seconds=2",
+        "add_sticker sticker=new at=5 seconds=2",
+    ] {
+        desk.keep(ask);
+        assert!(graphics.caption_placements(&desk.p) == captions, "{ask}");
+    }
 }
 
 #[test]
@@ -698,6 +718,29 @@ fn punch_ins_zoom_on_the_face_between_words() {
 }
 
 #[test]
+fn punch_ins_leave_zooms_made_by_hand_alone() {
+    let mut desk = desk();
+    let clip = desk.p.main().items[0].id.clone();
+    let own = json!([{ "at": 6.0, "duration": 3.0, "scale": 1.4 }]);
+    apply(
+        &mut desk.p,
+        json!({ "op": "patch", "item": clip, "patch": { "zooms": own } }),
+    );
+    let mut counts = Vec::new();
+    // The second time the stronger ones take the place of VeeCut's own.
+    for ask in ["punch_ins", "punch_ins strength=strong"] {
+        desk.keep(ask);
+        let zooms = &desk.p.main().items[0].clip().unwrap().zooms;
+        let own = |z: &&Zoom| (z.at, z.duration, z.scale) == (6.0, 3.0, 1.4);
+        assert_eq!(zooms.iter().filter(own).count(), 1, "{ask}: {zooms:?}");
+        let apart = |pair: &[Zoom]| pair[0].at + pair[0].duration < pair[1].at + 0.001;
+        assert!(zooms.windows(2).all(apart), "{ask}: {zooms:?}");
+        counts.push(zooms.len());
+    }
+    assert!(counts[0] > 1 && counts[0] == counts[1], "{counts:?}");
+}
+
+#[test]
 fn styles_apply_by_their_short_name() {
     let desk = desk();
     let done = desk.run("apply_style style=arcade");
@@ -713,6 +756,8 @@ fn styles_apply_by_their_short_name() {
 #[test]
 fn starting_over_brings_back_the_recipes_draft() {
     let desk = desk();
+    let error = desk.refuses("start_over");
+    assert!(error.contains("no first draft"), "{error}");
     let source = desk
         .p
         .asset_path(desk.file.parent().unwrap(), &desk.p.assets[0]);
@@ -740,6 +785,8 @@ fn starting_over_brings_back_the_recipes_draft() {
             .unwrap_err()
             .is::<NothingToDo>()
     );
+    made.keep("caption_style color=#FFE100");
+    assert_eq!(made.run("start_over").project.tracks, draft.tracks);
     for ask in [
         "remove_captions",
         "add_title text=Oops",
@@ -761,10 +808,19 @@ fn starting_over_brings_back_the_recipes_draft() {
     corrected.save(&words).unwrap();
     let again = made.run("start_over");
     assert_eq!(projects(), before);
-    // A try leaves the corrections alone. The draft's own words come once it is saved.
+    // A try leaves the corrections alone. The draft's own words come once it is saved, and the
+    // edit that Undo goes back to still has the corrected ones.
     assert_eq!(made.words(), corrected);
     again.keep_words(&dir).unwrap();
-    assert_eq!(made.words(), heard);
+    let words = |p: &Project| -> Vec<Vec<TranscriptWord>> {
+        let heard = recipes::heard(&dir, p).unwrap();
+        heard
+            .into_iter()
+            .map(|transcript| transcript.words)
+            .collect()
+    };
+    assert_eq!(words(&again.project), [heard.words]);
+    assert_eq!(words(&made.p), [corrected.words]);
     assert_eq!(length(&again.project), length(&draft));
     assert_eq!(text(&again.project), text(&draft));
 }
@@ -836,12 +892,19 @@ fn several_requests_are_one_change_or_none() {
     let done = ask("cut the pauses, big yellow captions, add an end card").unwrap();
     assert!(length(&done.project) < length(&desk.p) - 4.0);
     assert_eq!(done.project.captions.font, "Anton");
+    // Every part is named, the cut first, however it was asked.
+    let all = ask("add an end card, big yellow captions and cut the pauses").unwrap();
+    let first: Vec<&str> = (all.parts.iter())
+        .map(|part| part.split(' ').next().unwrap())
+        .collect();
+    assert_eq!((first[0], first.len()), ("Cut", 3), "{:?}", all.parts);
     let end = texts(&done.project, TextPreset::Cta)[0].end();
     assert!((end - length(&done.project)).abs() < 0.05);
     on_the_words(&desk, &done.project);
     // What is there already is told, not an error.
     let done = ask("add captions and add music").unwrap();
-    assert!(done.warnings.iter().any(|w| w.contains("captions")));
+    assert!(done.skipped.iter().any(|w| w.contains("captions")));
+    assert_eq!(done.parts.len(), 1, "{:?}", done.parts);
     assert!(sound::beds(&done.project).next().is_some());
     assert!(
         ask("add captions and remove the music")

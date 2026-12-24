@@ -312,7 +312,7 @@ replace my background with a beach | -
 leave the long pause after "like that one", cut the rest | -
 how long is this video now? | -
 translate the captions to Japanese | -
-make my skin smoother | -
+make my skin smoother | smooth_skin
 captions only on the last sentence | -
 there's an electric fan humming, clean up the audio | clean_voice
 put a title on it | -
@@ -486,7 +486,7 @@ only put music in the last 5 seconds | -
 cut the pauses except the first one | -
 how much does this app cost? | -
 pagandahin mo naman | -
-make my skin look smoother | -
+make my skin look smoother | smooth_skin
 add a dancing carabao in the corner | -
 blur my little brother's face whenever he walks by | -
 post this to my TikTok at 7pm | -
@@ -643,7 +643,7 @@ show earth.jpg at 0:03 and speed up 0:20 to 0:24 | picture_here ; speed_up
 translate my subtitles to Bisaya | -
 can you make my voice deeper? | voice_effect
 parang may kulang, ikaw na bahala | -
-smooth my skin a little, i just got off night shift | -
+smooth my skin a little, i just got off night shift | smooth_skin
 what time should i post this? | -
 don't touch the pause after "like that one", cut the rest | -
 draw an arrow pointing at my helmet | -

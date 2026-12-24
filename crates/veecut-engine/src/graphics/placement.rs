@@ -54,6 +54,8 @@ pub enum FaceFit {
     Moved,
     /// No clear band fits at a readable size. Reframe the shot or move the text.
     Hidden,
+    /// It lies on a face or other text, where the user put the captions (`captions.fixed`).
+    Kept,
 }
 
 /// One caption page as laid out: the box `Graphics::draw` fills (fractions of the canvas) and
@@ -560,7 +562,7 @@ impl Graphics {
     /// Calls `f` with the text boxes to avoid between timeline seconds `a` and `b`.
     /// Legacy animations use a padded box; keyed items use their transformed screen bounds.
     #[allow(clippy::too_many_arguments)]
-    fn text_boxes(
+    pub(super) fn text_boxes(
         &mut self,
         project: &Project,
         a: f64,
@@ -759,26 +761,30 @@ impl Graphics {
         let upper = safe.y + above;
         let lower = (safe.y + safe.h - below).max(upper);
         let home = requested.clamp(upper, lower);
-        let (slot, anchor) = [
+        let places = [
             (Slot::Requested, home),
             (Slot::Lower, lower),
             (Slot::Upper, upper),
-        ]
-        .into_iter()
-        .min_by_key(|&(_, y)| {
-            drafts
-                .iter()
-                .filter(|p| p.blocked(p.bounds(mode, y, safe, w, h, pop)))
-                .count()
-        })
-        .unwrap();
+        ];
+        // Where the user put them is the only place there is.
+        let places = &places[..if style.fixed { 1 } else { 3 }];
+        let (slot, anchor) = places
+            .iter()
+            .copied()
+            .min_by_key(|&(_, y)| {
+                drafts
+                    .iter()
+                    .filter(|p| p.blocked(p.bounds(mode, y, safe, w, h, pop)))
+                    .count()
+            })
+            .unwrap();
 
         let pages = drafts
             .into_iter()
             .map(|mut page| {
                 let (mut slot, mut anchor) = (slot, anchor);
                 let mut bounds = page.bounds(mode, anchor, safe, w, h, pop);
-                if page.blocked(bounds) {
+                if page.blocked(bounds) && !style.fixed {
                     let mut fit = page.clear_anchor(mode, anchor, safe, w, h, pop);
                     let own = page.size;
                     let minimum = own.min(MIN_FIT_SIZE * h as f32);
@@ -806,7 +812,11 @@ impl Graphics {
                     bounds = page.bounds(mode, anchor, safe, w, h, pop);
                 }
                 let face = if page.blocked(bounds) {
-                    FaceFit::Hidden
+                    if style.fixed {
+                        FaceFit::Kept
+                    } else {
+                        FaceFit::Hidden
+                    }
                 } else if page.zone.seen {
                     if slot == Slot::Requested {
                         FaceFit::Clear

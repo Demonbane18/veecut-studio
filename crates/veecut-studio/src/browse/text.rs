@@ -97,6 +97,13 @@ fn styles() -> Vec<(Part, Style)> {
         "Name tag",
         "Ana Cruz\nReporter",
         Preset::LowerThird,
+        &|t| t.style = t.preset.new_style(),
+    );
+    add(
+        Basic,
+        "Name in a box",
+        "Ana Cruz\nReporter",
+        Preset::LowerThird,
         &as_is,
     );
     add(Basic, "Quote", "So good.", Preset::Quote, &as_is);
@@ -159,12 +166,15 @@ fn styles() -> Vec<(Part, Style)> {
     add(Titles, "Shock", "What", Preset::Shock, &as_is);
     add(
         Titles,
-        "Black screen",
+        "On black",
         "Later that day",
         Preset::BlackCard,
         &as_is,
     );
     add(Titles, "Behind you", "Big", Preset::Mega, &as_is);
+    add(Titles, "End card", "Follow for more", Preset::Cta, &|t| {
+        t.style = t.preset.new_style();
+    });
 
     let moves: [(&str, &str, Color, Anim, LoopAnim); 14] = [
         (
@@ -322,6 +332,16 @@ fn styles() -> Vec<(Part, Style)> {
         }
     }
     all
+}
+
+impl Studio {
+    /// Puts the Hook title at the start of the video, ready to type in.
+    pub(in crate::app) fn add_opening_title(&mut self) {
+        let hook = STYLES.iter().find(|(_, style)| style.name == "Hook");
+        let Some((_, hook)) = hook else { return };
+        self.seek(0.0);
+        self.put(&Thing::Text(Box::new(hook.item())), "Hook", true);
+    }
 }
 
 fn file() -> PathBuf {

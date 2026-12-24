@@ -1,4 +1,4 @@
-//! How the picture looks: a ready-made filter, brighter and its friends, and effects.
+//! How the picture looks: a ready-made filter, brighter and its friends, smooth skin and effects.
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -6,6 +6,7 @@ use serde_json::json;
 use super::clips::Chosen;
 use super::picture::{free_track, raise_bars};
 use super::{Edit, Report, clock, list, nothing};
+use crate::look;
 use crate::ops::{self, Op};
 use crate::project::{
     Adjust, Asset, AssetRole, Clip, Effect, Filter, FilterLook, Fx, Item, ItemBody, TrackKind, Tune,
@@ -99,7 +100,7 @@ pub(super) fn filter(edit: &mut Edit) -> Result<Report> {
     Ok((
         match filter {
             None => "Took the filter off".into(),
-            Some(filter) => format!("{} filter", filter.look.label()),
+            Some(filter) => filter.look.words(),
         },
         Some(place),
     ))
@@ -171,6 +172,63 @@ pub(super) fn change(edit: &mut Edit) -> Result<Report> {
         },
         Some(place),
     ))
+}
+
+pub(super) fn smooth_skin(edit: &mut Edit) -> Result<Report> {
+    let amount = match edit.values.choice("strength") {
+        "light" => 0.3,
+        "strong" => 0.8,
+        "off" => 0.0,
+        _ => 0.5,
+    };
+    let mut chosen = edit.pictures();
+    if amount > 0.0 {
+        edit.find_faces_on(&chosen.ids)?;
+    }
+    let known = |id: &String| {
+        let clip = edit.p.item(id).and_then(Item::clip);
+        clip.and_then(|clip| edit.p.faces.get(&clip.asset))
+            .is_some_and(|faces| !faces.is_empty())
+    };
+    let somebody = chosen.ids.iter().any(known);
+    if somebody && chosen.whole && amount > 0.0 {
+        // The wood and sand in the other pictures stay as they are.
+        chosen.ids.retain(known);
+    }
+    let items = chosen.ids.iter().filter_map(|id| edit.p.item(id));
+    let mut ops: Vec<Op> = items
+        .flat_map(|item| look::set_skin(item, amount))
+        .collect();
+    if chosen.whole {
+        // Twice over would be too much.
+        for item in effect_layers(edit).filter(|item| look::skin(item).is_some()) {
+            if item.effects.len() == 1 {
+                let item = item.id.clone();
+                ops.push(Op::Delete { item });
+            } else {
+                ops.extend(look::set_skin(item, 0.0));
+            }
+        }
+    }
+    if ops.is_empty() {
+        return nothing(match amount {
+            0.0 => "There is no smooth skin to take off.",
+            _ => "The skin is that smooth already.",
+        });
+    }
+    ops::apply_all(&mut edit.p, &ops)?;
+    if amount > 0.0 && !somebody {
+        let why = "VeeCut found no face there, so check that only skin got smoother.";
+        edit.warnings.push(why.into());
+    }
+    let place = edit.place(&chosen);
+    edit.look_at = Some(start(edit, &chosen));
+    edit.changed = if chosen.whole { Vec::new() } else { chosen.ids };
+    let title = match amount {
+        0.0 => "Took smooth skin off",
+        _ => "Smooth skin",
+    };
+    Ok((title.into(), Some(place)))
 }
 
 /// The effects one name stands for, at `by` of their full strength.

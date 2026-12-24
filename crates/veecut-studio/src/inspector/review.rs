@@ -1,5 +1,7 @@
 //! What a first cut left for a person: what it did, and what it was unsure about. Both are
 //! markers without a time, which `recipes::save_edit_receipt` writes.
+use veecut_engine::{fix::Fix, recipes};
+
 use super::*;
 
 /// The lines Auto-edit stored with the project about what it did, the cuts first.
@@ -30,11 +32,10 @@ pub(crate) fn receipt(ui: &mut Ui, project: &Project) {
     );
 }
 
-/// Auto-edit review notes nobody has dismissed yet, with their marker index.
-pub(crate) fn pending_reviews(project: &Project) -> impl Iterator<Item = (usize, &Marker)> {
-    project.markers.iter().enumerate().filter(|(_, marker)| {
-        marker.at == AUTO_REVIEW_AT && !marker.done && marker.note.starts_with(AUTO_REVIEW_PREFIX)
-    })
+/// Notes of the first cut that nobody ticked off and nothing in the edit settled since, with their
+/// marker index.
+pub(crate) fn pending_reviews(project: &Project) -> impl Iterator<Item = (usize, &str)> {
+    recipes::open_notes(project)
 }
 
 /// What a person does about one thing to check.
@@ -45,21 +46,65 @@ pub(crate) enum Checked {
     Look,
 }
 
+/// The button that helps with a note. The other ways out are for the command line, or need more
+/// than one press.
+fn help_button(fix: &Fix) -> Option<&'static str> {
+    match fix {
+        Fix::OpeningTitle => Some("Add a title"),
+        Fix::Pictures => Some("Find pictures"),
+        Fix::Music => Some("Add music"),
+        Fix::ShowWhole => Some("Show all of it"),
+        _ => None,
+    }
+}
+
 /// One thing to check: a tick to be done with it, its words, and the time it is about, to jump
 /// there.
 pub(crate) fn check_row(ui: &mut Ui, words: &str, at: Option<f64>) -> Option<Checked> {
+    helped_row(ui, words, at, None).0
+}
+
+/// [`check_row`] with a button that does something about it. Whether that was pressed comes second.
+fn helped_row(
+    ui: &mut Ui,
+    words: &str,
+    at: Option<f64>,
+    help: Option<&str>,
+) -> (Option<Checked>, bool) {
     let mut act = None;
+    let mut helped = false;
+    let mut below = None;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if ui.add(kit::icon_button(Icon::CIRCLE, "Fine")).clicked() {
             act = Some(Checked::Fine);
         }
-        let room = ui.available_width() - if at.is_some() { 56.0 } else { 0.0 };
+        let mut room = ui.available_width() - if at.is_some() { 56.0 } else { 0.0 };
+        if let Some(help) = help {
+            let long = |words: &str, style: egui::TextStyle| {
+                let font = style.resolve(ui.style());
+                let words = ui.painter().layout_no_wrap(words.into(), font, theme::TEXT);
+                words.size().x
+            };
+            let button = long(help, egui::TextStyle::Button) + 34.0;
+            if long(words, egui::TextStyle::Body) + button < room {
+                room -= button;
+            } else {
+                below = Some(help);
+            }
+        }
         ui.vertical(|ui| {
             ui.set_width(room);
             ui.add_space(5.0);
             ui.add(egui::Label::new(words).wrap());
+            if let Some(help) = below {
+                ui.add_space(4.0);
+                helped = ui.add(kit::filled(help)).clicked();
+            }
         });
+        if let Some(help) = help.filter(|_| below.is_none()) {
+            helped = ui.add(kit::filled(help)).clicked();
+        }
         if let Some(at) = at {
             let clock = egui::RichText::new(crate::timeline::format_clock(at));
             let time = ui.add(kit::quiet(clock.color(theme::ACCENT)));
@@ -68,23 +113,48 @@ pub(crate) fn check_row(ui: &mut Ui, words: &str, at: Option<f64>) -> Option<Che
             }
         }
     });
-    act
+    (act, helped)
 }
 
-pub(crate) fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
+/// The notes to check. Gives what helps with one when its button was pressed.
+pub(crate) fn needs_review(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) -> Option<Fix> {
     let duration = project.duration();
-    for (index, marker) in pending_reviews(project) {
-        let note = marker.note.trim_start_matches(AUTO_REVIEW_PREFIX);
-        let at = time_in(note).filter(|&at| at < duration);
+    let mut way_out = None;
+    for (index, note) in pending_reviews(project) {
+        let at = time_in(note)
+            .or_else(|| time_heard(note, project))
+            // A title that was chosen stands at the start.
+            .or_else(|| note.contains("as the opening title").then_some(0.0))
+            .filter(|&at| at < duration);
         let words = crate::timeline::strip_emphasis(note);
-        match ui
-            .push_id(("auto_review", index), |ui| check_row(ui, &words, at))
-            .inner
-        {
+        let fix = veecut_engine::fix::of_line(note);
+        let help = fix.as_ref().and_then(help_button);
+        let row = ui.push_id(("auto_review", index), |ui| {
+            helped_row(ui, &words, at, help)
+        });
+        if row.inner.1 {
+            way_out = fix;
+        }
+        match row.inner.0 {
             Some(Checked::Fine) => ops.push(set(&format!("/markers/{index}/done"), json!(true))),
             Some(Checked::Look) => request_play(ui.ctx(), at.unwrap_or(0.0)),
             None => {}
         }
+    }
+    way_out
+}
+
+/// Where the edit plays "0:12 of the recording", when it was made from one recording.
+fn time_heard(note: &str, project: &Project) -> Option<f64> {
+    let (before, _) = note.split_once(" of the recording")?;
+    let (at, _) = clock(before.rsplit(' ').next()?)?;
+    let clips = project.main().items.iter().filter_map(Item::clip);
+    let mut recordings: Vec<&str> = clips.map(|clip| clip.asset.as_str()).collect();
+    recordings.sort_unstable();
+    recordings.dedup();
+    match recordings.as_slice() {
+        [one] => project.source_to_timeline(one, at),
+        _ => None,
     }
 }
 

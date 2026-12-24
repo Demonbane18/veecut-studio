@@ -17,19 +17,7 @@ pub(super) struct Values<'a> {
 pub fn check(action: &Action, inputs: &Inputs) -> Result<()> {
     for (id, value) in inputs {
         let Some(input) = action.inputs.iter().find(|input| input.id == id) else {
-            if action.inputs.is_empty() {
-                bail!("{} takes no inputs, so {id:?} does not fit.", action.name);
-            }
-            bail!(
-                "{} has no input {id:?}. It takes: {}.",
-                action.name,
-                action
-                    .inputs
-                    .iter()
-                    .map(|input| input.id)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
+            bail!(unknown(action, id));
         };
         check_value(input, value)?;
     }
@@ -47,6 +35,19 @@ pub fn check(action: &Action, inputs: &Inputs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Why `action` does not take an input called `id`, and what it does take.
+pub(super) fn unknown(action: &Action, id: &str) -> String {
+    let ids: Vec<&str> = action.inputs.iter().map(|input| input.id).collect();
+    match ids.as_slice() {
+        [] => format!("{} takes no inputs, so {id:?} does not fit.", action.name),
+        ids => format!(
+            "{} has no input {id:?}. It takes: {}.",
+            action.name,
+            ids.join(", ")
+        ),
+    }
 }
 
 fn example(input: &Input) -> String {

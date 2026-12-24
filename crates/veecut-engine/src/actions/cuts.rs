@@ -10,7 +10,7 @@ use crate::ops::{self, Op};
 use crate::project::{
     Anim, AssetKind, AssetRole, Item, Point, Project, TextPreset, TrackKind, VideoKind,
 };
-use crate::recipes::count;
+use crate::recipes::{self, count, speed_label};
 use crate::transcript::TranscriptWord;
 
 /// A cut that saves less than this is a splice for nothing, and running the action again would
@@ -89,7 +89,7 @@ pub(super) fn pauses(edit: &mut Edit) -> Result<Report> {
     }
     let n = cuts.len();
     let spans = merged(cuts);
-    edit.reshape(&spans)?;
+    edit.reshape(&spans, true)?;
     edit.look_at = spans.first().map(|s| moved(&spans, s.from) - 1.0);
     Ok((format!("Cut {}", count(n, "pause")), None))
 }
@@ -141,7 +141,7 @@ pub(super) fn retakes(edit: &mut Edit) -> Result<Report> {
             .flat_map(|r| said.voiced(r.start, r.end))
             .collect(),
     );
-    edit.reshape(&spans)?;
+    edit.reshape(&spans, false)?;
     edit.look_at = spans.first().map(|s| moved(&spans, s.from) - 1.0);
     for r in left.iter().take(3) {
         edit.warnings.push(format!(
@@ -211,7 +211,7 @@ pub(super) fn phrase(edit: &mut Edit) -> Result<Report> {
             .map(|&(a, b)| with_gap(&said.words.words, a, b, end))
             .collect(),
     );
-    edit.reshape(&spans)?;
+    edit.reshape(&spans, false)?;
     edit.look_at = spans.first().map(|s| moved(&spans, s.from) - 1.0);
     let times = match chosen.len() {
         1 => String::new(),
@@ -247,16 +247,20 @@ pub(super) fn shorter(edit: &mut Edit) -> Result<Report> {
     if now <= target * 1.05 {
         return nothing(format!("It is already {} long.", seconds(now)));
     }
-    let said = if crate::recipes::speakers(&edit.p).is_empty() {
+    let said = if recipes::speakers(&edit.p).is_empty() {
         None
     } else {
-        Some(edit.said()?)
+        match edit.said() {
+            // Shots with only the wind in them are shots.
+            Err(error) if error.is::<recipes::NobodySpeaks>() => None,
+            said => Some(said?),
+        }
     };
     let spans = match &said {
         Some(said) if said.words.words.len() >= 8 => shorter_talk(edit, said, target)?,
         _ => shorter_shots(edit, target)?,
     };
-    edit.reshape(&spans)?;
+    edit.reshape(&spans, false)?;
     let after = edit.length();
     if (after - target).abs() > target * 0.05 {
         edit.warnings.push(format!(
@@ -434,6 +438,17 @@ fn lines(said: &Said, trims: &[Span], clauses: bool) -> Vec<Unit> {
             first = i + 1;
         }
     }
+    // Lines that two people say at the same time stay or go together.
+    units.sort_by(|a, b| a.from.total_cmp(&b.from));
+    units.dedup_by(|next, unit| {
+        let together = next.from < unit.to - 0.05;
+        if together {
+            unit.to = unit.to.max(next.to);
+            unit.len = (unit.to - unit.from - trimmed(trims, unit.from, unit.to)).max(0.1) + 0.2;
+            unit.worth = unit.worth.max(next.worth);
+        }
+        together
+    });
     units
 }
 
@@ -617,11 +632,8 @@ fn change_speed(edit: &mut Edit, by: f64, verb: &str) -> Result<Report> {
     if speeds.iter().any(|s| !(0.1..=16.0).contains(s)) {
         bail!("That part would play faster or slower than VeeCut can.");
     }
-    edit.reshape(&[Span {
-        from,
-        to,
-        change: Change::Speed { by, mute: false },
-    }])?;
+    let change = Change::Speed { by, mute: false };
+    edit.reshape(&[Span { from, to, change }], false)?;
     let new_to = from + (to - from) / by;
     edit.changed = edit
         .p
@@ -692,7 +704,7 @@ pub(super) fn speed_silence(edit: &mut Edit) -> Result<Report> {
             },
         })
         .collect();
-    edit.reshape(&spans)?;
+    edit.reshape(&spans, false)?;
     for span in &spans {
         let Change::Speed { by, .. } = span.change else {
             continue;
@@ -706,7 +718,7 @@ pub(super) fn speed_silence(edit: &mut Edit) -> Result<Report> {
                 duration: (span.to - span.from) / by,
                 preset: TextPreset::Label,
                 position: Some(Point::new(0.5, 0.92)),
-                style: None,
+                style: Some(speed_label()),
                 anim_in: Some(Anim::Fade),
                 anim_out: Some(Anim::Fade),
                 track: None,

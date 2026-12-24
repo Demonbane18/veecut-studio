@@ -71,6 +71,13 @@ pub(crate) struct Timeline {
     scroll_x: f32,
     /// Where to scroll the rows to, while something is dragged past them.
     scroll_y: Option<f32>,
+    /// How far they are scrolled, and the way to a row that has to be seen.
+    scrolled: f32,
+    rising: Option<Pan>,
+    /// What was selected when this was last drawn. Anything else was selected elsewhere.
+    known: HashSet<String>,
+    /// What a request or an agent just laid over the video.
+    arrived: HashSet<String>,
     /// The height the tracks were last drawn in.
     tall: f32,
     gesture: Option<hand::Gesture>,
@@ -125,6 +132,10 @@ impl Default for Timeline {
             snapping: true,
             scroll_x: 0.0,
             scroll_y: None,
+            scrolled: 0.0,
+            rising: None,
+            known: HashSet::new(),
+            arrived: HashSet::new(),
             tall: 0.0,
             gesture: None,
             boxing: None,
@@ -284,6 +295,46 @@ impl Timeline {
         }
     }
 
+    /// Something was selected on the picture or in a panel, or an edit just added it: goes to the
+    /// nearest row that shows some of it, and to its time when `along`.
+    fn reveal_items(&mut self, project: &Project, ids: &HashSet<String>, along: bool) {
+        let Some(g) = self.geometry else { return };
+        let mut chosen = edit::chosen(project, ids).peekable();
+        if chosen.peek().is_none() {
+            return;
+        }
+        let (view, now) = (self.tall - RULER, self.scrolled);
+        let (mut nearest, mut first, mut seen) = (f32::INFINITY, f64::INFINITY, false);
+        for (track, item) in chosen {
+            let index = project.track_index(&track.id);
+            if let Some(row) = index.and_then(|index| self.rows.get(index)) {
+                let (top, foot) = row.span(track, &item.id);
+                let most = rows::comes_first(top);
+                // The scrollbar may lie over the last points.
+                let least = (TOP + foot + 6.0 - view).min(most);
+                let by = now.clamp(least, most) - now;
+                if by.abs() < nearest.abs() {
+                    nearest = by;
+                }
+            }
+            let left = self.panning.as_ref().map_or(self.scroll_x, |pan| pan.to);
+            let from = time_to_x(item.start, -left, g.pps);
+            let to = time_to_x(item.end(), -left, g.pps);
+            seen |= to > 0.0 && from < g.tracks.width();
+            first = first.min(item.start);
+        }
+        if nearest.is_finite() && nearest.abs() > 0.5 {
+            self.rising = Some(Pan {
+                from: now,
+                to: now + nearest,
+                since: Instant::now(),
+            });
+        }
+        if along && !seen {
+            self.reveal(first);
+        }
+    }
+
     /// Playback moved the playhead. When it runs out of the view the view turns the page; a
     /// playhead someone scrolled away from stays where it is until the next Play or seek.
     pub(crate) fn follow(&mut self, before: f64, now: f64) {
@@ -408,19 +459,19 @@ impl Timeline {
         let down = edge_speed(pos.y, g.tracks.y_range()) * 0.5;
         let to = (offset + down * dt).clamp(0.0, most);
         if held && !self.scrubbing && (to - offset).abs() > 0.1 {
-            self.scroll_y = Some(to);
+            (self.scroll_y, self.rising) = (Some(to), None);
             ui.request_repaint();
         }
     }
 
-    /// The height that shows every track.
+    /// The height that shows every track, and the first title somebody adds.
     pub fn height(project: &Project) -> f32 {
         let rows = rows::ordered_tracks(project).map(|(_, track)| {
-            let (base, look) = rows::collapsed_row(track);
+            let (base, look) = rows::collapsed_row(project, track);
             base + if look.is_some() { rows::LOOK_LANE } else { 0.0 }
         });
         // With room for the horizontal scrollbar when zoomed in.
-        RULER + TOP + rows.sum::<f32>() + 14.0
+        RULER + TOP + rows.sum::<f32>() + rows::row_height(TrackKind::Text) + 14.0
     }
 
     /// The edit changed from `old` to `new`: items glide from where they were drawn to where they
@@ -447,6 +498,15 @@ impl Timeline {
             }
         }
         if by_agent {
+            let landed = self.landing.iter();
+            let over = new
+                .tracks
+                .iter()
+                .filter(|track| !matches!(track.kind, TrackKind::Main | TrackKind::Captions));
+            let over = over.flat_map(|track| &track.items);
+            self.arrived = (over.filter(|item| landed.clone().any(|l| l.is_fresh(item))))
+                .map(|item| item.id.clone())
+                .collect();
             self.marks.retain(|id| new.find(id).is_some());
             self.marks.extend(diff.changed);
             for seam in &mut self.seams {
@@ -583,7 +643,29 @@ impl Timeline {
             self.tall = area.height();
             let main = self.rows.get(0).map_or(0.0, |row| row.top + row.height());
             let over = RULER + TOP + main - area.height();
-            self.scroll_y = (over > 0.0).then_some(over);
+            // Beginning with a whole row, where there is something under it to scroll to.
+            self.scroll_y = (over > 0.0).then(|| self.rows.whole_after(over));
+            // From there on to what is selected.
+            self.scrolled = self.scroll_y.unwrap_or(self.scrolled);
+            self.known.clear();
+        }
+        let drawn = self.geometry.is_some();
+        let arrived = std::mem::take(&mut self.arrived);
+        if self.gesture.is_none() && !arrived.is_empty() {
+            // Its time is for the request to go to: somebody may be at work elsewhere.
+            self.reveal_items(project, &arrived, false);
+        }
+        if *selection != self.known {
+            self.reveal_items(project, selection, true);
+        }
+        let turned = ui.input(|i| i.smooth_scroll_delta().y != 0.0);
+        self.rising = self.rising.take().filter(|_| !turned);
+        if let Some(rise) = &self.rising {
+            let t = theme::glide(ui.ctx(), rise.since, theme::STANDARD);
+            self.scroll_y = Some(emath::lerp(rise.from..=rise.to, t));
+            if t == 1.0 {
+                self.rising = None;
+            }
         }
         let mut scroll = egui::ScrollArea::both()
             .id_salt("timeline-scroll")
@@ -630,7 +712,10 @@ impl Timeline {
             );
         });
         let offset = scroll.state.clamped_offset();
-        self.scroll_x = offset.x;
+        (self.scroll_x, self.scrolled) = (offset.x, offset.y);
+        if drawn && *selection != self.known {
+            self.known.clone_from(selection);
+        }
         self.landing = settle.map(|(landing, _)| landing);
         self.edge_scroll(ui, height - RULER, offset.y);
         changes
@@ -1047,6 +1132,7 @@ pub(crate) fn shortcut_name(modifiers: egui::Modifiers, key: egui::Key, mac: boo
         Key::Equals => "+",
         Key::Minus => "-",
         Key::Slash => "/",
+        Key::Period => ".",
         Key::Questionmark => "?",
         Key::Backspace if mac => "⌫",
         Key::Delete if mac => "⌦",
@@ -1093,12 +1179,20 @@ pub(crate) fn strip_emphasis(text: &str) -> String {
 }
 
 fn file_name(project: &Project, clip: &Clip) -> String {
-    project
-        .asset(&clip.asset)
-        .and_then(|asset| asset.path.file_name())
-        .and_then(|name| name.to_str())
-        .unwrap_or(&clip.asset)
-        .to_string()
+    let asset = project.asset(&clip.asset);
+    // A song is called what it is called in Audio.
+    asset.map_or_else(
+        || clip.asset.clone(),
+        |asset| match asset.kind {
+            AssetKind::Audio => crate::app::sound_name(project, asset),
+            _ => crate::app::asset_name(asset),
+        },
+    )
+}
+
+/// Words on one line, as they are read.
+fn on_one_line(words: &str) -> String {
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn caption_words_under(project: &Project, start: f64, end: f64) -> Option<String> {
@@ -1136,17 +1230,17 @@ fn caption_words_under(project: &Project, start: f64, end: f64) -> Option<String
 
 pub(crate) fn item_label(item: &Item, project: &Project, kind: TrackKind) -> String {
     match &item.body {
-        ItemBody::Text(text) => strip_emphasis(&text.text),
+        ItemBody::Text(text) => on_one_line(&strip_emphasis(&text.text)),
         ItemBody::Caption(caption) => {
             let words: Vec<&str> = caption.words.iter().map(|word| word.text.trim()).collect();
-            let label = strip_emphasis(&words.join(" "));
+            let label = on_one_line(&strip_emphasis(&words.join(" ")));
             if label.is_empty() {
                 "Caption".into()
             } else {
                 label
             }
         }
-        ItemBody::Shape(_) => "Shape".into(),
+        ItemBody::Shape(shape) => shape.kind.label().into(),
         ItemBody::Adjust(_) => {
             let first = item.effects.first();
             first

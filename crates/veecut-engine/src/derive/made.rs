@@ -85,6 +85,15 @@ impl Tool {
         }
     }
 
+    /// Whether a moment of the made file is as far from its start as it was in the part it was made
+    /// from, so what is said in one is said in the other.
+    pub(crate) fn keeps_time(&self) -> bool {
+        matches!(
+            self,
+            Tool::Sound | Tool::Steady { .. } | Tool::Follow { .. }
+        )
+    }
+
     fn extension(&self, shows: bool) -> &'static str {
         match self {
             Tool::Freeze { .. } => "png",

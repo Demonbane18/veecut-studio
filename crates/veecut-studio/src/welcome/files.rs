@@ -132,7 +132,7 @@ impl Files {
                         .retain(|file| !file.seen().is_some_and(|seen| seen.sample));
                     if self.list.is_empty() {
                         let first = files.first();
-                        self.name = name.or_else(|| first.map(|(path, _)| title(path.file_stem())));
+                        self.name = name.or_else(|| first.map(|(path, _)| file_title(path)));
                     }
                     for (path, what) in files {
                         if self.paths().all(|known| *known != path) {
@@ -155,6 +155,15 @@ impl Files {
             }
         }
         (words, problems)
+    }
+}
+
+/// What a project of the file at `path` is called.
+fn file_title(path: &Path) -> String {
+    if path.ends_with(sample::SAMPLE_NAME) {
+        sample::SAMPLE_TITLE.into()
+    } else {
+        title(path.file_stem())
     }
 }
 

@@ -24,6 +24,19 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
+    /// As many lines as a title has room for, and what is left for the line under it.
+    pub fn title(lines: &[String]) -> (String, String) {
+        /// Letters beside Undo and Compare over the prompt box.
+        const ROOM: usize = 44;
+        let mut long = 0;
+        let fits = lines.iter().take_while(|line| {
+            long += line.chars().count() + 2;
+            long <= ROOM + 2
+        });
+        let (title, rest) = lines.split_at(fits.count().max(1).min(lines.len()));
+        (sentence(&title.join(", ")), sentence(&rest.join(", ")))
+    }
+
     /// The first few as one sentence, without its full stop. Empty when nothing changed.
     pub fn sentence(lines: &[String]) -> String {
         const MOST: usize = 3;
@@ -31,14 +44,36 @@ impl Changes {
         if lines.len() > MOST {
             words.push_str(&format!(" and {} more", lines.len() - MOST));
         }
-        let mut letters = words.chars();
-        match letters.next() {
-            // A file keeps its name as it is.
-            Some(first) if !words.split(' ').next().is_some_and(|w| w.contains('.')) => {
-                first.to_uppercase().chain(letters).collect()
-            }
-            _ => words,
+        sentence(&words)
+    }
+}
+
+fn sentence(words: &str) -> String {
+    let mut letters = words.chars();
+    match letters.next() {
+        // A file keeps its name as it is.
+        Some(first) if !words.split(' ').next().is_some_and(|w| w.contains('.')) => {
+            first.to_uppercase().chain(letters).collect()
         }
+        _ => words.into(),
+    }
+}
+
+/// `words` as a part of a sentence: "Bigger captions" goes on as "bigger captions", "VHS effect"
+/// and "B-roll" stay.
+pub(crate) fn go_on(words: &str) -> String {
+    let mut letters = words.chars();
+    let first = letters.next();
+    match first {
+        Some(first)
+            if letters
+                .clone()
+                .next()
+                .is_some_and(|c| c.is_lowercase() || c == ' ') =>
+        {
+            first.to_lowercase().chain(letters).collect()
+        }
+        _ => words.into(),
     }
 }
 
@@ -93,6 +128,7 @@ pub(crate) fn between(before: &Project, after: &Project, dir: &Path) -> Changes 
         lines.push(format!("{} {word}", seconds(longer.abs())));
     }
 
+    whole_lines(before, after, &mut lines);
     let mut seen: Vec<f64> = Vec::new();
     caption_lines(before, after, &old, &mut lines, &mut seen);
     let mut news = News::default();
@@ -121,7 +157,7 @@ pub(crate) fn between(before: &Project, after: &Project, dir: &Path) -> Changes 
         }
     }
     news.lines(&mut lines);
-    whole_lines(before, after, &mut lines);
+    sound_lines(before, after, &mut lines);
     if times.is_empty() {
         times = seen;
     }
@@ -204,18 +240,20 @@ pub(crate) fn side_by_side(before: &Project, after: &Project, dir: &Path) -> Sid
         let shown = item.start + (item.duration / 2.0).min(0.7);
         stops.push(Stop {
             at: back.follow(shown),
-            what: lines.join(", "),
+            what: sentence(&lines.join(", ")),
         });
     }
     let (mut lines, mut seen) = (Vec::new(), Vec::new());
+    whole_lines(before, after, &mut lines);
     caption_lines(before, after, &old, &mut lines, &mut seen);
-    if let Some(line) = lines.first() {
-        // One look at the captions stands for all of them.
+    sound_lines(before, after, &mut lines);
+    if !lines.is_empty() {
+        // One look at the whole video and its captions stands for all of them.
         let first = seen.first().copied();
         let page = captions::current(after).first().map(|page| page.start);
         stops.push(Stop {
             at: back.follow(first.or(page).unwrap_or(0.0) + 0.3),
-            what: line.clone(),
+            what: sentence(&lines.join(", ")),
         });
     }
     stops.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -336,22 +374,25 @@ fn caption_lines(
     // In another shape they are laid out again; that is not what was asked for.
     if a != b && !reshaped(before, after) {
         let mut how = Vec::new();
-        if a.size != b.size {
-            how.push(if b.size > a.size { "bigger" } else { "smaller" });
-        }
-        if a.position != b.position {
-            let up = b.position < a.position;
-            how.push(if up { "moved up" } else { "moved down" });
-        }
         let same = CaptionStyle {
             size: a.size,
             position: a.position,
+            fixed: a.fixed,
             max_words: a.max_words,
             max_chars: a.max_chars,
             ..b.clone()
         };
         if same != *a {
             how.push("in another style");
+        }
+        if a.size != b.size {
+            how.push(if b.size > a.size { "bigger" } else { "smaller" });
+        }
+        if a.position != b.position {
+            let up = b.position < a.position;
+            how.push(if up { "moved up" } else { "moved down" });
+        } else if a.fixed != b.fixed {
+            how.push("moved");
         }
         if how.is_empty() {
             let more = (b.max_words, b.max_chars) > (a.max_words, a.max_chars);
@@ -492,7 +533,7 @@ fn title(project: &Project, item: &Item) -> String {
     }
 }
 
-/// What concerns the whole video: its shape, colors and sound.
+/// What concerns the whole picture: its shape, colors and background.
 fn whole_lines(before: &Project, after: &Project, lines: &mut Vec<String>) {
     if reshaped(before, after) {
         lines.push(match after.canvas.aspect_name().as_str() {
@@ -502,14 +543,26 @@ fn whole_lines(before: &Project, after: &Project, lines: &mut Vec<String>) {
             other => format!("now {other}"),
         });
     }
-    if before.canvas.background != after.canvas.background {
-        lines.push("another background".into());
-    }
     if before.style != after.style || before.style_parts != after.style_parts {
         lines.push("another style".into());
     } else if before.look != after.look {
-        lines.push("other colors".into());
+        let filter = &after.look.filter;
+        lines.push(match filter {
+            Some(filter) if before.look.filter.as_ref() != Some(filter) => {
+                go_on(&filter.look.words())
+            }
+            None if before.look.filter.is_some() => "filter off".into(),
+            _ => "other colors".into(),
+        });
     }
+    let behind = |p: &Project| (p.canvas.background, p.canvas.backdrop.clone());
+    if behind(before) != behind(after) {
+        lines.push("another background".into());
+    }
+}
+
+/// How the whole video sounds, and which tracks are seen and heard.
+fn sound_lines(before: &Project, after: &Project, lines: &mut Vec<String>) {
     let (a, b) = (&before.audio, &after.audio);
     if a.duck_db != b.duck_db {
         let quieter = b.duck_db > a.duck_db;
@@ -675,7 +728,7 @@ mod tests {
                 set("/captions/position", json!(0.5)),
                 set("/captions/color", json!("#FFE100"))
             ]),
-            "Captions moved up and in another style"
+            "Captions in another style and moved up"
         );
         assert_eq!(
             says(&[set("/captions/mode", json!("off"))]),
@@ -706,6 +759,46 @@ mod tests {
             note: "look".into(),
         };
         assert_eq!(says(&[marker]), "", "a note is no change to the video");
+    }
+
+    #[test]
+    fn a_change_to_the_whole_video_is_named_before_the_captions_also_side_by_side() {
+        let edit = edit();
+        let look = json!({ "filter": { "look": "noir", "amount": 0.8 } });
+        let ops = [
+            set("/captions/color", json!("#FFE100")),
+            set("/captions/size", json!(0.04)),
+            set("/look", look),
+        ];
+        let both = "black and white, captions in another style and smaller";
+        assert_eq!(line(&edit, &ops).0.to_lowercase(), both);
+        let mut after = edit.clone();
+        ops::apply_all(&mut after, &ops).unwrap();
+        let side = side_by_side(&edit, &after, Path::new("/nowhere"));
+        let stops: Vec<&str> = side.stops.iter().map(|stop| stop.what.as_str()).collect();
+        assert_eq!(
+            stops,
+            ["Black and white, captions in another style and smaller"]
+        );
+    }
+
+    #[test]
+    fn what_a_title_has_no_room_for_goes_on_under_it() {
+        let lines = |words: &[&str]| -> Vec<String> {
+            words.iter().map(|word| (*word).to_owned()).collect()
+        };
+        let few = lines(&["black and white", "big yellow captions"]);
+        let title = "Black and white, big yellow captions".to_owned();
+        assert_eq!(Changes::title(&few), (title.clone(), String::new()));
+        let more = lines(&[
+            "black and white",
+            "big yellow captions",
+            "added an end card",
+        ]);
+        assert_eq!(Changes::title(&more), (title, "Added an end card".into()));
+        let long = lines(&["put a-very-long-file-name-of-a-picture.png in the top left corner"]);
+        assert!(Changes::title(&long).0.ends_with("corner"));
+        assert_eq!(Changes::title(&[]), Default::default());
     }
 
     fn hook(edit: &Project) -> String {

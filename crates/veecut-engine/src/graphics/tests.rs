@@ -170,6 +170,34 @@ fn plain_text_draws_only_glyphs() {
 }
 
 #[test]
+fn a_box_that_is_taken_away_leaves_nothing_of_itself() {
+    let mut graphics = Graphics::new();
+    let project = Project::new("box", VideoKind::Explainer, Canvas::landscape());
+    // How much of the area around the words is painted: all of it with a box.
+    let mut filled = |preset: TextPreset, style: TextStyle| {
+        let mut item = sample(preset, "Hi there");
+        if let ItemBody::Text(text) = &mut item.body {
+            text.style = style;
+        }
+        let frame = draw_single_text(&mut graphics, &project, &item, 2.0);
+        let (w, h) = ink_size(&frame);
+        frame.pixels().filter(|p| p[3] > 16).count() as f32 / (w * h) as f32
+    };
+    for preset in [
+        TextPreset::Card,
+        TextPreset::Callout,
+        TextPreset::Cta,
+        TextPreset::LowerThird,
+    ] {
+        let (with, without) = (
+            filled(preset, TextStyle::default()),
+            filled(preset, TextStyle::unboxed()),
+        );
+        assert!(without < with * 0.8, "{preset:?}: {with} {without}");
+    }
+}
+
+#[test]
 fn a_shadow_can_be_taken_off_a_title_and_dresses_plain_text() {
     let mut graphics = Graphics::new();
     let project = Project::new("shadow", VideoKind::Explainer, Canvas::landscape());
@@ -901,6 +929,23 @@ fn a_face_filling_both_slots_is_reported_instead_of_covering_the_face() {
     project.tracks[3].items.push(page("cap-1", 1.0));
     let placed = Graphics::new().caption_placement_at(&project, 1.3).unwrap();
     assert_eq!(placed.face, FaceFit::Hidden, "{placed:?}");
+}
+
+#[test]
+fn captions_put_somewhere_by_hand_stay_there_and_are_drawn() {
+    // Between the eyes and the chin, where VeeCut would never leave them.
+    let mut project = face_project((0.25, 0.0, 0.50, 0.94), 9.0);
+    project.captions.position = 0.5;
+    project.captions.fixed = true;
+    project.tracks[3].items.push(page("cap-1", 1.0));
+    let mut graphics = Graphics::new();
+    let placed = graphics.caption_placement_at(&project, 1.3).unwrap();
+    let middle = placed.bounds.y + placed.bounds.h / 2.0;
+    assert!((middle - 0.5).abs() < 0.01, "{placed:?}");
+    assert_eq!((placed.face, placed.slot), (FaceFit::Kept, Slot::Requested));
+    let mut frame = Pixmap::new(270, 480).unwrap();
+    graphics.draw(&project, 1.3, &mut frame.as_mut());
+    assert!(painted_rows(&frame).is_some(), "it is hidden");
 }
 
 #[test]

@@ -43,9 +43,7 @@ fn sorted(expected: &str) -> String {
 
 /// How well the table in `file` is read: every wrong line, then precision and recall. Without
 /// `inputs` only the actions count.
-fn score(file: &str, inputs: bool) -> (Vec<String>, f64, f64) {
-    let desk = desk();
-    let scene = desk.scene(4.0, &[]);
+fn score(file: &str, inputs: bool, scene: &Scene) -> (Vec<String>, f64, f64) {
     let (mut wrong, mut acted, mut right, mut wanted) = (Vec::new(), 0, 0, 0);
     for line in file
         .lines()
@@ -53,7 +51,7 @@ fn score(file: &str, inputs: bool) -> (Vec<String>, f64, f64) {
     {
         let (request, expected) = line.rsplit_once(" | ").unwrap();
         let expected = sorted(expected.trim());
-        let mut found = written(&understand(request.trim(), &scene));
+        let mut found = written(&understand(request.trim(), scene));
         if !inputs {
             let ids: Vec<&str> = found
                 .split(" ; ")
@@ -80,14 +78,25 @@ fn score(file: &str, inputs: bool) -> (Vec<String>, f64, f64) {
 
 #[test]
 fn requests_mean_what_people_say() {
-    let (wrong, precision, recall) = score(include_str!("requests.txt"), true);
-    println!("precision {precision:.3}, recall {recall:.3}");
-    assert!(
-        wrong.is_empty(),
-        "{} wrong:\n{}",
-        wrong.len(),
-        wrong.join("\n")
-    );
+    let plain = desk();
+    let mut three = desk();
+    for t in [9.0, 18.0] {
+        apply(&mut three.p, json!({ "op": "split", "at": t }));
+    }
+    let picked = [three.p.main().items[1].id.clone()];
+    for (file, scene) in [
+        (include_str!("requests.txt"), plain.scene(4.0, &[])),
+        (include_str!("picked.txt"), three.scene(4.0, &picked)),
+    ] {
+        let (wrong, precision, recall) = score(file, true, &scene);
+        println!("precision {precision:.3}, recall {recall:.3}");
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
 }
 
 /// Requests the dictionary was not written from. A miss costs an agent run; a wrong reading costs
@@ -98,7 +107,7 @@ fn requests_other_people_wrote_are_read_or_left_alone() {
         ("others", include_str!("others.txt"), 0.995, 0.85),
         ("newer", include_str!("newer.txt"), 0.985, 0.5),
     ] {
-        let (wrong, precision, recall) = score(text, false);
+        let (wrong, precision, recall) = score(text, false, &desk().scene(4.0, &[]));
         let missed = wrong.join("\n");
         println!("{name}: precision {precision:.3}, recall {recall:.3}\n{missed}");
         assert!(

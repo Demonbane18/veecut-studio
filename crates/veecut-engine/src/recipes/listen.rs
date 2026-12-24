@@ -1,42 +1,78 @@
 //! Words for an edit made by hand: a transcript of every recording people hear in it.
 
 use super::*;
-use crate::project::Item;
+use crate::derive;
 use crate::transcribe::NoSpeech;
+use crate::voices;
 
-/// The recordings that carry the speech of `project`, in timeline order: clips with sound on the
-/// main track or, when none is heard there, voices on the audio tracks (narration over
-/// pictures). Music, ducked beds and sound effects do not count.
+/// The recordings that carry the speech of `project`: those people hear, whichever track they are
+/// on, the main track first. Music, ducked beds and sound effects do not count.
 pub(crate) fn speakers(project: &Project) -> Vec<&Asset> {
-    let main = voices_on(project, TrackKind::Main);
-    if main.is_empty() {
-        voices_on(project, TrackKind::Audio)
-    } else {
-        main
-    }
-}
-
-/// The recordings heard on the tracks of one kind, without music and sound effects.
-fn voices_on(project: &Project, kind: TrackKind) -> Vec<&Asset> {
     let mut found: Vec<&Asset> = Vec::new();
-    let clips = project
-        .tracks
-        .iter()
-        .filter(|track| track.kind == kind && !track.muted)
-        .flat_map(|track| track.items.iter().filter_map(Item::clip))
-        .filter(|clip| ops::speaks(project, clip));
-    for asset in clips.filter_map(|clip| project.asset(&clip.asset)) {
-        if !found.iter().any(|known| known.id == asset.id) {
-            found.push(asset);
+    for voice in voices::all(project) {
+        if !found.iter().any(|known| known.id == voice.asset) {
+            found.extend(project.asset(&voice.asset));
         }
     }
     found
 }
 
-/// Words VeeCut spoke itself. They count next to the people on the main track, whose sound would
-/// otherwise be the only one with captions.
-fn is_voice_over(words: &Transcript) -> bool {
-    words.provider.starts_with(speak::PROVIDER)
+/// [`listen`] heard no one speak in the whole edit.
+#[derive(Debug)]
+pub struct NobodySpeaks;
+
+impl std::fmt::Display for NobodySpeaks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "VeeCut heard no speech in this edit. Captions need a clip with someone talking.",
+        )
+    }
+}
+
+impl std::error::Error for NobodySpeaks {}
+
+/// The saved words of a recording, none when nobody speaks in it, or `None` when VeeCut has not
+/// listened to it. A file that a clip tool made from a recording has the words of its part.
+fn words_of(
+    dir: &Path,
+    project: &Project,
+    asset: &Asset,
+    saved: &[Transcript],
+) -> Option<Transcript> {
+    if let Some(own) = saved.iter().find(|t| t.asset == asset.id) {
+        return Some(own.clone());
+    }
+    let made = derive::made_from(project, dir, &asset.id).filter(|made| made.tool.keeps_time())?;
+    let mut words = match project.asset(&made.asset) {
+        Some(source) => words_of(dir, project, source, saved)?,
+        None => saved.iter().find(|t| t.asset == made.asset)?.clone(),
+    };
+    words.words.retain(|w| {
+        let middle = (w.start + w.end) / 2.0;
+        middle >= made.from && middle < made.to
+    });
+    for word in &mut words.words {
+        word.start = word.start.max(made.from) - made.from;
+        word.end = word.end.min(made.to) - made.from;
+    }
+    words.asset.clone_from(&asset.id);
+    words.duration = made.to - made.from;
+    Some(words)
+}
+
+/// What [`listen`] has to hear: the recordings VeeCut has not listened to. When it has listened to
+/// all of them and heard no one, they get another chance.
+fn todo<'p>(dir: &Path, project: &'p Project, saved: &[Transcript]) -> Vec<&'p Asset> {
+    let speakers = speakers(project);
+    let known = |asset: &&Asset| words_of(dir, project, asset, saved);
+    let new: Vec<&Asset> = (speakers.iter().copied())
+        .filter(|asset| known(asset).is_none())
+        .collect();
+    let speaks = |asset: &&Asset| known(asset).is_some_and(|t| !t.words.is_empty());
+    if new.is_empty() && !speakers.iter().any(speaks) {
+        return speakers;
+    }
+    new
 }
 
 /// Transcribes every recording heard in the edit and saves the words in its folder `dir`, where
@@ -50,87 +86,100 @@ pub fn listen(
     progress: &mut dyn FnMut(&str),
 ) -> Result<Vec<Transcript>> {
     let opts = transcribe_options(style_language(&Style::load(&ws.style_path())?))?;
-    let mut heard = Vec::new();
-    for asset in speakers(project) {
-        let path = transcript_path(dir, &asset.id);
-        if let Ok(saved) = Transcript::load(&path)
-            && saved.asset == asset.id
-        {
-            heard.push(saved);
-            continue;
-        }
+    let paths = Transcript::paths(dir)?;
+    let mut saved: Vec<Transcript> = (paths.iter())
+        .filter_map(|path| Transcript::load(path).ok())
+        .collect();
+    for asset in todo(dir, project, &saved) {
         gate(cancel)?;
         let recording = Recording {
             file: &project.asset_path(dir, asset),
             duration: asset.duration,
             samples: &pcm(project, dir, &asset.id)?,
         };
-        match hear(ws, &recording, &asset.id, &opts, cancel, progress) {
-            Ok(transcript) => {
-                transcript.save(&path)?;
-                heard.push(transcript);
+        let words = match hear(ws, &recording, &asset.id, &opts, cancel, progress) {
+            Ok(words) => {
+                words.save(&transcript_path(dir, &asset.id))?;
+                words
             }
-            Err(error) if error.is::<NoSpeech>() => {}
+            Err(error) if error.is::<NoSpeech>() => no_words(dir, asset)?,
             Err(error) => return Err(error),
-        }
+        };
+        saved.retain(|known| known.asset != asset.id);
+        saved.push(words);
     }
-    let known = |heard: &[Transcript], asset: &Asset| heard.iter().any(|t| t.asset == asset.id);
-    for asset in voices_on(project, TrackKind::Audio) {
-        if !known(&heard, asset)
-            && let Ok(words) = Transcript::load(&transcript_path(dir, &asset.id))
-            && is_voice_over(&words)
-        {
-            heard.push(words);
-        }
-    }
+    let mut heard: Vec<Transcript> = (speakers(project).into_iter())
+        .filter_map(|asset| words_of(dir, project, asset, &saved))
+        .collect();
+    heard.retain(|words| !words.words.is_empty());
     if heard.is_empty() {
-        bail!("VeeCut heard no speech in this edit. Captions need a clip with someone talking.");
+        bail!(NobodySpeaks);
     }
     Ok(heard)
+}
+
+/// Notes that VeeCut listened to a recording and nobody speaks in it, so that it does not listen
+/// again each time somebody asks for the words.
+pub(crate) fn no_words(dir: &Path, asset: &Asset) -> Result<Transcript> {
+    let words = Transcript {
+        asset: asset.id.clone(),
+        provider: String::new(),
+        language: None,
+        duration: asset.duration,
+        words: Vec::new(),
+    };
+    // `transcript.json` is for a recording with words.
+    words.save(&dir.join(format!("transcript-{}.json", asset.id)))?;
+    Ok(words)
 }
 
 /// Bytes [`listen`] would download first: the speech model, unless it is here, Groq listens, or
 /// the recordings bring their own words.
 pub(crate) fn listen_downloads(dir: &Path, project: &Project) -> Option<u64> {
-    let unknown = |asset: &&Asset| {
-        !transcript_path(dir, &asset.id).is_file()
-            && sample::transcript(&project.asset_path(dir, asset), &asset.id).is_none()
-    };
-    speakers(project).iter().find(|asset| unknown(asset))?;
+    let saved = saved(dir).unwrap_or_default();
+    let unknown =
+        |asset: &Asset| sample::transcript(&project.asset_path(dir, asset), &asset.id).is_none();
+    let mut todo = todo(dir, project, &saved).into_iter();
+    todo.find(|asset| unknown(asset))?;
     crate::transcribe::download_size(&transcribe_options(None).ok()?)
 }
 
-/// The saved words the captions of an edit come from: those of the recording that was
-/// transcribed first, then those of the others heard on the timeline. Empty when VeeCut has not
-/// listened to this edit yet; see [`unheard`].
-pub fn heard(dir: &Path, project: &Project) -> Result<Vec<Transcript>> {
-    let speakers = speakers(project);
-    let under = voices_on(project, TrackKind::Audio);
-    let main = dir.join("transcript.json");
-    let mut words = Vec::new();
-    for path in Transcript::paths(dir)? {
-        let transcript = Transcript::load(&path)?;
-        if (path == main && project.asset(&transcript.asset).is_some())
-            || speakers.iter().any(|asset| asset.id == transcript.asset)
-            || (is_voice_over(&transcript)
-                && under.iter().any(|asset| asset.id == transcript.asset))
-        {
-            words.push(transcript);
-        }
-    }
-    Ok(words)
+fn saved(dir: &Path) -> Result<Vec<Transcript>> {
+    let paths = Transcript::paths(dir)?;
+    paths.iter().map(|path| Transcript::load(path)).collect()
 }
 
-/// Whether VeeCut has to [`listen`] before it can caption an edit: it has no words yet, or only
-/// those of its own voice-overs while other people speak.
+/// The saved words the captions of an edit come from: those of every recording people hear in it.
+/// When VeeCut has the words of none of them, those of the recording that was transcribed first,
+/// which may play without its sound. Empty when VeeCut has not listened to this edit yet; see
+/// [`unheard`].
+pub fn heard(dir: &Path, project: &Project) -> Result<Vec<Transcript>> {
+    Ok(known(dir, project)?.0)
+}
+
+/// [`heard`], and the ids of the recordings people hear that VeeCut has not listened to.
+pub(crate) fn known(dir: &Path, project: &Project) -> Result<(Vec<Transcript>, Vec<String>)> {
+    let saved = saved(dir)?;
+    let (mut words, mut unknown) = (Vec::new(), Vec::new());
+    for asset in speakers(project) {
+        match words_of(dir, project, asset, &saved) {
+            Some(heard) if !heard.words.is_empty() => words.push(heard),
+            Some(_) => {}
+            None => unknown.push(asset.id.clone()),
+        }
+    }
+    if words.is_empty() {
+        let first = saved.into_iter().next();
+        words.extend(first.filter(|t| !t.words.is_empty() && project.asset(&t.asset).is_some()));
+    }
+    Ok((words, unknown))
+}
+
+/// Whether VeeCut has to [`listen`] before it can caption an edit: it has no words yet, or somebody
+/// may speak in a recording it has not listened to.
 pub fn unheard(dir: &Path, project: &Project) -> Result<bool> {
-    let saved = Transcript::paths(dir)?
-        .iter()
-        .map(|path| Transcript::load(path))
-        .collect::<Result<Vec<_>>>()?;
-    let missing = |asset: &&Asset| !saved.iter().any(|words| words.asset == asset.id);
-    Ok(saved.is_empty()
-        || (saved.iter().all(is_voice_over) && speakers(project).iter().any(missing)))
+    let (words, unknown) = known(dir, project)?;
+    Ok(words.is_empty() || !unknown.is_empty())
 }
 
 #[cfg(test)]

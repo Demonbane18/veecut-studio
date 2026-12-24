@@ -245,7 +245,7 @@ pub fn sample(
         track.items.push(Item::new(id, 0.0, 4.0, body));
     };
     let clip = Clip::new("person", 0.0);
-    add(TrackKind::Main, "clip", ItemBody::Clip(clip));
+    add(TrackKind::Main, "clip-1", ItemBody::Clip(clip));
     let hook = Text {
         text: "Wait for it".into(),
         preset: TextPreset::Hook,
@@ -256,7 +256,7 @@ pub fn sample(
         anim_loop: LoopAnim::default(),
         anim_secs: None,
     };
-    add(TrackKind::Text, "text", ItemBody::Text(hook));
+    add(TrackKind::Text, "text-1", ItemBody::Text(hook));
     let words = ["This", "is", "your", "video"].into_iter().enumerate();
     let words = words.map(|(index, text)| Word {
         text: text.into(),
@@ -267,7 +267,7 @@ pub fn sample(
     let caption = Caption {
         words: words.collect(),
     };
-    add(TrackKind::Captions, "caption", ItemBody::Caption(caption));
+    add(TrackKind::Captions, "cap-1", ItemBody::Caption(caption));
     let project = thumbnail_project(ws, &project, dir.path(), skill_dir, pack, None)?;
     crate::render::render_frame(&project, dir.path(), 1.1, size.0, size.1)
 }

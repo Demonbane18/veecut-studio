@@ -167,6 +167,19 @@ When OpenCode reports an exhausted free allowance or an unavailable model, VeeCu
 
 </details>
 
+## Simple edits without an agent
+
+`veecut do` makes common changes by itself, in English or Taglish, with no agent, sign-in or internet:
+
+```sh
+veecut do                                  # what would help this edit most
+veecut do "cut the pauses and make it 30 seconds"
+veecut do "lagyan ng music tapos lakihan ang captions"
+veecut do cut_pauses pace=tight            # the same by name; veecut do --list shows them all
+```
+
+Each request is one step to undo. When it does not understand all of a request it changes nothing and names the closest actions; `veecut agent` can try the rest. Agents reach the same through the MCP tools `do` and `actions`.
+
 ## Cutting a phrase
 
 In Studio, open **Captions > Find speech** (Cmd+Shift+F on a Mac, Ctrl+Shift+F elsewhere). Browse the lines left in the edit, or search for whole words. For multiple recordings, pick one above the search field. Select a line or press Enter to go through matches; Shift+Enter goes back. The blue band on the timeline shows the exact part you chose.

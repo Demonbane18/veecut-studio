@@ -155,7 +155,7 @@ impl Studio {
         // Loops are music, and one of the four clicks stands for all.
         let sounds: Vec<_> = files
             .iter()
-            .filter(|sound| !matches!(sound.sound, Sound::Chiptune | Sound::ForestNight))
+            .filter(|sound| !sound.sound.is_bed())
             .filter(|sound| seen.insert(sound.sound))
             .collect();
         let (mut hear, mut add) = (None, None);

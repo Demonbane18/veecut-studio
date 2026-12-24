@@ -1,0 +1,660 @@
+# Requests written by two language models that saw a description of the actions, not the reader's
+# words. Only which actions they mean is compared.
+
+cut the dead air | cut_pauses
+remove the long gaps between sentences | cut_pauses
+get rid of the repeated lines | cut_retakes
+take out the ums and uhs | cut_retakes
+remove the part where i say 'sample recording' | cut_phrase
+delete the words 'VeeCut Studio' | cut_phrase
+make this under 15 seconds | make_shorter
+trim it down to 20 sec | make_shorter
+add captions | add_captions
+put subtitles on the video | add_captions
+make the captions big and yellow | caption_style
+captions in karaoke style pls | caption_style
+make the text red | caption_style
+make the captions bigger | caption_size
+smaller captions na | caption_size
+it heard 'VeeCut' as 'Vee Cat', fix that | -
+change 'Studio' to 'Studios' in the captions | fix_word
+remove all the captions | remove_captions
+delete subtitles | remove_captions
+add a hook at the start | add_hook
+put a title on top | -
+add a name tag with my name at the bottom | -
+end with an end card | end_card
+add background music | add_music
+remove the music | remove_music
+add a whoosh sound when the title appears | add_sounds
+show earth.jpg at the start | picture_here
+put earth.jpg on the left side while I say 'sample recording' | picture_here
+add the drone footage over the intro | -
+blur the sign in the background | -
+make it look cinematic | cinematic
+apply the arcade look | apply_style
+zoom in while I talk | punch_ins
+slow mo from 0:05 to 0:08 | slow_motion
+speed up 0:20 to 0:25 | speed_up
+speed through the silences | speed_silence
+make it 9:16 for tiktok | change_shape
+square video please | change_shape
+start over from scratch | start_over
+check if my video has problems | check_video
+cut the pauses and add captions | cut_pauses ; add_captions
+remove the ums, then make it 9:16 | cut_retakes ; change_shape
+add captions in bold pop and put earth.jpg at the start | caption_style ; picture_here
+make it cinematic and zoom in when i talk | cinematic ; punch_ins
+cut the repeated line, then put music on and remove the ums | cut_retakes ; add_music
+gawin mong 9:16 yung video | change_shape
+tanggalin yung mga pause | cut_pauses
+lagyan ng captions | add_captions
+gawing malaki ang captions | caption_size
+tanggalin yung 'sample recording' na part | cut_phrase
+ilagay yung earth.jpg sa gitna | -
+lagyan ng background music | add_music
+tanggalin ang musika | remove_music
+gawing 15 seconds lang | make_shorter
+i-cut yung mga ulit na linya | cut_retakes
+palitan yung font ng captions, gawing clean | caption_style
+lagay mo yung drone.mp4 sa simula | picture_here
+i-zoom in habang nagsasalita ako | punch_ins
+gawing slow mo ang 0:10 hanggang 0:12 | slow_motion
+lagyan ng title at end card | -
+tanggalin ang pauses tapos lagyan ng captions na yellow | cut_pauses ; caption_style
+ilagay ang sunday-drive.mp3 bilang background | add_music
+ayusin yung mispelled na word sa captions | -
+alisin ang mga captions | remove_captions
+cut ang mga ums tsaka gawing 1:1 | cut_retakes ; change_shape
+gawing mas maliit yung captions konti | caption_size
+make the intro more exciting | -
+can you make the speaker sound more confident | -
+change the color grading to warm sunset | -
+add a countdown timer in the corner | -
+make the background blurry everywhere except my face | -
+add a laugh track after the joke | -
+reverse the clip at 0:10 | -
+make my voice deeper | -
+remove the second half of the video | -
+put a flying logo animation at the end | -
+don't cut anything, just add captions | add_captions
+is there a way to export it as a gif | -
+add a split screen with drone.mp4 on the bottom | -
+make the video look like an old film | -
+remove the background noise | -
+add a transition between the sentences | -
+change the thumbnail to a frame where I'm smiling | -
+make the words pop in as I say them | caption_style
+add a vignette around the edges | -
+make the pause after 'sample recording' a bit shorter, not totally gone | -
+can you write a catchy caption for my video | -
+add a green screen background of earth.jpg | -
+remove the part about VeeCut but keep the rest | -
+cut the ums, add music, and make it 4:5 | cut_retakes ; add_music ; change_shape
+gawing sunny ang color ng video | -
+ilagay ang emoji sa bawat sentence | -
+pwede bang alisin yung background ingay | -
+mag-add ng sound effect sa dulo | -
+get rid of the dead air | cut_pauses
+theres a long gap after the first sentence, take it out | -
+i repeated myself somewhere, keep only the good one | cut_retakes
+remove my umms and mistakes pls | cut_retakes
+take out the part where i say "like that one" | cut_phrase
+get this down to 15 secs | make_shorter
+too long, 20 seconds max | make_shorter
+put subtitles on it | add_captions
+can the words light up as i say them, karaoke style | caption_style
+make the text yellow and chunky | caption_style
+cant read the captions on my phone, make them larger | caption_size
+it says vcut but its spelled VeeCut | -
+no more subtitles pls | remove_captions
+need something catchy in the first 3 seconds so ppl dont scroll | add_hook
+put "How I Edit Faster" as the title at the top | add_title
+show my name at the bottom, Jessa Ramos, content creator | name_tag
+finish with a follow me for more screen | end_card
+use sunday-drive as background msuic | add_music
+kill the song | remove_music
+some whooshes and pops would be nice | add_sounds
+show earth.jpg on the right when i say VeeCut Studio | picture_here
+use my drone clip over the talking somewhere | add_broll
+blur the bottom left corner, my address is showing | hide_this
+make it look like a movie | cinematic
+try the skylight look | apply_style
+zoom in on me now and then while im talking | punch_ins
+slowmo from 5 to 8 sec | slow_motion
+make 0:10 to 0:16 go 2x | speed_up
+i need this vertical for tiktok | change_shape
+undo everything, back to the original | start_over
+tanggalin mo yung mga patay na oras | cut_pauses
+paki alis yung inulit kong linya | cut_retakes
+lagyan mo ng caption | add_captions
+ang liit ng text, pakilakihan naman | caption_size
+gawin mong 10 seconds lang | make_shorter
+pa-square naman for fb post | change_shape
+lagay mo yung earth.jpg sa 0:12 | picture_here
+wag na pala yung music, paki tanggal | remove_music
+bilisan mo lang yung mga tahimik na part, wag i-cut | speed_silence
+pacheck kung ok na to bago ko i-post | check_video
+ulitin natin sa umpisa, ayoko ng mga binago | start_over
+palitan mo ng kulay pink yung captions | caption_style
+cut the silences then add subs | cut_pauses ; add_captions
+make it 9:16, put captions and throw in sunday-drive.mp3 | change_shape ; add_captions ; add_music
+remove the line i said twice and trim it to 15s | cut_retakes ; make_shorter
+title that says VeeCut Demo tapos end screen na may subscribe | add_title ; end_card
+alisin yung mga ahh at yung mahahabang pause | cut_retakes ; cut_pauses
+minimal na captions tsaka liitan mo konti | caption_style ; caption_size
+zoom zoom effect plus sound fx pls | punch_ins ; add_sounds
+editorial style, then use drone.mp4 as cutaway | apply_style ; add_broll
+make it go viral | -
+idk it just feels boring, do something | -
+swap my background for a beach | -
+theres an electric fan noise behind me, clean it up | -
+captions only on the second sentence | -
+dont touch the pauses, i like them | -
+why is the ending so sudden? | -
+translate what im saying to bisaya and dub it | -
+have the earth spin around my head while i talk | -
+make it rain money when i say VeeCut Studio | -
+move the last sentence to the start | -
+lower the music only when im talking | -
+smooth my skin a bit and brigthen my eyes | -
+paputiin mo naman ako ng konti hehe | -
+pwede bang parang vlog ni cong tv ang dating | -
+ano mas bagay dito, may music o wala? | -
+gawin mong black and white yung unang 5 seconds lang | -
+wag mo galawin yung simula, yung dulo lang ayusin mo | -
+lagyan mo ng sumasayaw na pusa sa gilid ko | -
+kill the dead air between sentences | cut_pauses
+take out the parts where I stumble or say um | cut_retakes
+remove the word 'basically' everywhere | cut_phrase
+make this under 20 seconds | make_shorter
+put captions on the video pls | add_captions
+captions bigger | caption_size
+the word 'VeeCut' got heard as 'V cut', fix it | -
+get rid of all the captions | remove_captions
+add a title that says My First Vlog | add_title
+put a name tag that says Jules Reyes | name_tag
+add an end card at the bottom | -
+put sunday-drive.mp3 behind the whole thing | add_music
+drop the background music | remove_music
+add a whoosh sound when the title shows | add_sounds
+show earth.jpg on the right side while I say the planet part | -
+cover roll with drone.mp4 for the middle bit | -
+blur the top left corner | hide_this
+zoom in a little while I talk | punch_ins
+slow it down from 10 to 14 seconds | slow_motion
+speed up 20 to 25 seconds | speed_up
+speed through the silent parts | speed_silence
+make it vertical for tiktok | change_shape
+check if anything is wrong with the video | check_video
+remove the pauses and the repeated lines then add captions | cut_pauses ; cut_retakes ; add_captions
+cut the word 'sample' and make it square | cut_phrase ; change_shape
+add a title Studio Tips and then add a hook | add_title ; add_hook
+make captions karaoke style and bigger | caption_style ; caption_size
+cut retakes, then make it shorter to 15 seconds | cut_retakes ; make_shorter
+put earth.jpg up at 5 seconds and add drone.mp4 after | -
+remove music and add a cinematic look | remove_music ; cinematic
+change to 4:5 and use the graphite style | change_shape ; apply_style
+speed up the silences and remove um's | speed_silence ; cut_retakes
+make the captions minimal and add an end card | caption_style ; end_card
+make it look better overall | -
+can you make the ending more dramatic | -
+remove the last 3 seconds | -
+cut the part about the long pauses out but keep the sentence about the recording | -
+make the voice sound deeper | -
+add a funny meme sound every time I say sample | -
+put a sticker of a cat on the corner | -
+make the background blue | -
+don't cut the pauses at all | -
+can you add subtitles in Spanish | -
+reverse the first clip | -
+add a countdown timer at the start | -
+make it look like a 90s VHS tape | -
+which part is the best to post on IG | -
+crop out my left hand | -
+add a lower third with my channel link | -
+smooth the audio and lower the background noise | -
+make the video loop three times | -
+change the speed of the whole video to 1.5x | -
+do not remove the sentence about the recording | -
+make the intro scarier | -
+add a green screen effect behind me | -
+put a heart emoji everywhere I say love | -
+show the captions only on the second half | -
+make the color warmer | -
+add a voice over saying thanks for watching | -
+turn my talking into a podcast format | -
+gawing mas maikli yung video | make_shorter
+lagyan ng captions na malaki at dilaw | caption_style
+ilagay ang earth.jpg sa kaliwa habang sinasabi ko ang planeta | -
+tanggalin yung inulit kong linya | cut_retakes
+lagyan ng title na Vlog Ko | add_title
+lagyan ng background music yung sunday-drive.mp3 | add_music
+gawing vertical para sa tiktok | change_shape
+i-blur yung kanang gilid | hide_this
+tanggalin yung salitang 'sample' | cut_phrase
+ayusin mo yung ganda ng video | -
+pwede bang gawing mas nakakatawa yung intro | -
+lagyan ng sound effect na nakakatawa | -
+ano yung pinakamagandang part para i-post | -
+gawing kulay sepia | -
+wag mong tanggalin yung mga pause | -
+palakihin mo yung boses ko | -
+lagyan ng emoji yung captions | -
+gawing parang pelikula pero masaya | -
+start ulit tayo | start_over
+put captoins on it | add_captions
+make the titel say Hello World | add_title
+speed up 3 to 6 secnds | speed_up
+cut the pauses and remove the word like | cut_pauses ; cut_phrase
+show drone.mp4 at 0:12 and blur the bottom side | picture_here ; hide_this
+remove pauses, add captions, make them bold pop | cut_pauses ; add_captions ; caption_style
+make it square and add a title Hi There, and put sunday-drive.mp3 as music | change_shape ; add_title ; add_music
+make the pauses shorter and add a fun sound at the end | -
+make the video 30 seconds and add a hook and name tag Ana | make_shorter ; add_hook ; name_tag
+do the cinematic thing and make it 16:9 | cinematic ; change_shape
+can you remove the stuff I said twice and also the ums, then caption it subtitle style | cut_retakes ; caption_style
+get rid of all the dead air | cut_pauses
+I repeat myself in there, keep just the good take | cut_retakes
+take out where I say "like that one" | cut_phrase
+get this down to 15 seconds | make_shorter
+I want the subs in light blue | caption_style
+can't read the text on my phone, make it larger | caption_size
+it's spelled ViiCut, not VeeCut | fix_word
+no more subtitles please | remove_captions
+start with something that grabs people right away | add_hook
+put "My First Vlog" as the heading | add_title
+show who I am: Carla Reyes, Food Vlogger | name_tag
+finish with a follow me screen | end_card
+play sunday-drive.mp3 underneath | add_music
+throw in some whooshes and pops | add_sounds
+earth.jpg on screen at 5 seconds | picture_here
+use my drone clip over some of the talking | add_broll
+blur the bottom left corner | hide_this
+give it the graphite look | apply_style
+zoom in now and then while I'm talking | punch_ins
+slow mo from 0:04 to 0:07 | slow_motion
+2x from 10 to 16 sec | speed_up
+don't cut the quiet bits, just fast forward through them | speed_silence
+vertical for tiktok pls | change_shape
+square version for my ig feed | change_shape
+scrap all my edits, back to the original | start_over
+anything wrong with this before I post it? | check_video
+tanggalin mo yung mga patlang na walang nagsasalita | cut_pauses
+paalis naman ng mga um at mali ko | cut_retakes
+paikliin mo to 20 seconds lang | make_shorter
+lagyan mo ng subtitle yung video ko | add_captions
+gawin mong minimal lang yung itsura ng captions | caption_style
+ang laki masyado ng text, paliitan naman | caption_size
+lagyan ng pamagat na "Tips sa Pag-edit" | add_title
+ilagay mo pangalan ko, Jun Santos | name_tag
+ayoko na ng tugtog, paki-alis | remove_music
+pakita mo yung earth.jpg pag sinabi kong "sample recording" | picture_here
+takpan mo yung kanang gilid, may address kasi | hide_this
+pabagalin mo from 8 to 11 seconds | slow_motion
+gawin mong pang-YouTube, yung pahiga | change_shape
+remove the akward silences | cut_pauses
+make the captoins bold pop | caption_style
+add backgroud music, the sunday drive one | add_music
+chnage it to 4:5 | change_shape
+trim the silences and put sunday-drive.mp3 behind it | cut_pauses ; add_music
+clean white captions, a bit smaller too | caption_style ; caption_size
+make it 9:16, zoom in on me while I talk, and add a strong opening | change_shape ; punch_ins ; add_hook
+cut my mistakes then get it under 20 secs | cut_retakes ; make_shorter
+title it "VeeCut Tips" and add a thanks for watching at the end | add_title ; end_card
+movie look plus some drone footage | cinematic ; add_broll
+blur the top right corner and lose the captions | hide_this ; remove_captions
+skylight style, sound effects, and widescreen | apply_style ; add_sounds ; change_shape
+earth.jpg on the left at 3s, then speed up 12 to 18s | picture_here ; speed_up
+start fresh, then just take out the pauses | start_over ; cut_pauses
+remove the pauses but only in the second half | -
+replace my background with a beach | -
+leave the long pause after "like that one", cut the rest | -
+how long is this video now? | -
+translate the captions to Japanese | -
+make my skin smoother | -
+captions only on the last sentence | -
+there's an electric fan humming, clean up the audio | -
+put a title on it | -
+blur the guy walking behind me | -
+have the earth spin around my head | -
+idk it just feels boring | -
+fade to black at the end | -
+play the whole thing backwards | -
+move the last line to the beginning | -
+can you post this to my facebook page? | -
+music only during the intro, then nothing | -
+make an AI version of me say hello | -
+gawin mong nakakatawa | -
+palitan mo ng pula yung damit ko | -
+wag mong galawin yung simula, yung dulo lang ang ayusin | -
+pwede ba lagyan ng boses ng babae na nagna-narrate? | -
+ang dilim ng mukha ko, paliwanagin mo naman | -
+cut the long pauses please | cut_pauses
+remove the ums and the repeated lines | cut_retakes
+can you make captions big and yellow | caption_style
+take out the word 'sample' everywhere | cut_phrase
+put a hook at the start | add_hook
+add a title that says VeeCut Studio Demo | add_title
+put a name tag saying Ana Reyes | name_tag
+add an end card at the end | end_card
+add sunday-drive.mp3 as background music | add_music
+show earth.jpg at 5 seconds on the right side | picture_here
+put drone.mp4 in as b-roll when they say pauses | -
+zoom in while talking | punch_ins
+slow motion from 10 to 14 seconds | slow_motion
+speed up the part from 20s to the end | speed_up
+speed up the silences | speed_silence
+switch to 9:16 for tiktok | change_shape
+start over, undo everything | start_over
+check if the video is ok before export | check_video
+pa-caption naman in karaoke style | caption_style
+tanggalin ang mga pause | cut_pauses
+alisin yung mga 'uh' at 'um' | cut_retakes
+gawin mong 30 seconds lang | make_shorter
+gawing mas malaki ang captions | caption_size
+palitan ang 'VeeCut' ng 'VeeKat' sa captions | fix_word
+lagyan ng title na Sunday Vlog | add_title
+ilagay ang earth.jpg sa kaliwa habang nagsasalita sila ng 'recording' | picture_here
+i-blur ang gitna ng frame | hide_this
+gawing 1:1 ang video | change_shape
+palitan ng graphite style | apply_style
+slow mo mula 3 hanggang 6 segundo | slow_motion
+bilisan ang silence | speed_silence
+ilagay ang sunday-drive.mp3 na music | add_music
+ayusin ang video, i-check mo muna | -
+gawing subtitle style ang captions | caption_style
+make captions minimal and smaller | caption_style ; caption_size
+add a hook, then make it under 20 seconds | add_hook ; make_shorter
+remove retakes and put the skylight look | cut_retakes ; apply_style
+add a title saying Lesson 1 and an end card | add_title ; end_card
+put drone.mp4 as b-roll and blur the bottom right | add_broll ; hide_this
+make it 4:5 and add music | change_shape ; add_music
+cut pauses, then make it shorter | cut_pauses ; make_shorter
+add punch ins and a whoosh sound | punch_ins ; add_sounds
+make the captions bold pop and bigger | caption_style
+Make the intro more dramatic with a slow zoom and dark tones | -
+Can you remove just the last sentence? | -
+don't cut the pause after 'like that one' | -
+make the voice sound like a robot | -
+add a meme GIF of a dancing cat | -
+make my face look younger | -
+reduce background noise | -
+put a QR code in the corner | -
+make it sound more confident | -
+can you add a subscribe button animation | -
+remove the background behind me | -
+is the audio too loud? | -
+make the color warmer like sunset | -
+add a split screen with drone footage | -
+reverse the clip from 5 to 8 seconds | -
+make the voice in Tagalog | -
+add a fake crowd cheering | -
+ilagay ang logo ko sa ibabang kanan | -
+gawing black and white ang video | -
+ano yung pinaka mahabang pause? | -
+hindi ko gusto yung captions, ayusin mo naman | -
+zoom out sa dulo | -
+add a green screen effect | -
+make a thumbnail from frame 12 | -
+put a gif of a clapping hand | -
+make the video loop | -
+add chapter markers | -
+make the text font Comic Sans | -
+cut out the part where I say long pauses | cut_phrase
+remove the 'like that one' part | cut_phrase
+make captions bigger and yellow | caption_style
+change title to Ana's Vlog | -
+put the drone footage between the two sentences | -
+add a name tag Mark Lim and a hook | name_tag ; add_hook
+make captions clean, then add a title | -
+speed up silence and add music | speed_silence ; add_music
+sayang, hindi mo na-caption yung last line, pa-add | -
+make the rest of the video in slow mo | -
+cut retakes and fix the word recrding to recording | -
+too many long gaps between my sentences, take them out | cut_pauses
+I repeat myself in there, keep just one take | cut_retakes
+clean up my ums and flubs | cut_retakes
+delete the words "this is the sample recording" | cut_phrase
+needs to fit in 20 sec | make_shorter
+make the words on screen yellow and huge | caption_style
+I want the text to light up word by word like karaoke | caption_style
+plain simple subs please, nothing fancy | caption_style
+turn the captions green | caption_style
+my students at the back can't read the captions, make them larger | caption_size
+captions are way too big, shrink them a bit | caption_size
+it's spelled VeeCut not V Cut | -
+the caption says "paws" but I said "pauses" | fix_word
+give it a strong opening that grabs people | add_hook
+put a heading that says Lesson 1: Fractions | add_title
+show "Git Basics in 5 Steps" as the title | add_title
+put my name on screen, Teacher Liza Ramos | name_tag
+lower third with Marco Dizon, Web Developer | name_tag
+use sunday-drive.mp3 in the background | add_music
+some chill background music would be nice | add_music
+kill the music | remove_music
+show earth.jpg at 5 seconds | picture_here
+pop up earth.jpg on the left when I say VeeCut Studio | picture_here
+use my drone.mp4 as cutaway footage | add_broll
+blur the bottom right corner, my address is showing | hide_this
+my API key is on the left side, cover it up | hide_this
+give me the arcade look | apply_style
+try the skylight theme on this | apply_style
+zoom in on me now and then while I'm talking | punch_ins
+slowmo from 0:08 to 0:11 | slow_motion
+play seconds 10 to 16 at double speed | speed_up
+don't cut the silent bits, just fast forward through them | speed_silence
+square version for my FB page | change_shape
+undo everything, I want the original back | start_over
+can you look it over for problems before I post | check_video
+paki tanggal yung mga tahimik na part | cut_pauses
+ang daming patay na oras, putulin mo nga | cut_pauses
+nadoble yung sinabi ko, isa lang itira mo | cut_retakes
+alisin mo yung "sometimes you say a line twice" | cut_phrase
+paiksiin mo to 10 seconds lang | make_shorter
+gawin mong pula yung captions | caption_style
+lakihan mo naman yung text sa baba, di mabasa ni nanay | caption_size
+mali yung spelling, dapat "VeeCut" hindi "Bikat" | fix_word
+wag na lagyan ng subtitle, tanggalin mo na | remove_captions
+lagyan mo ng title na Murang Ulam Ideas | add_title
+lagay mo name ko, Aling Nena ng Nena's Store | name_tag
+pa-add ng tugtog na masaya | -
+ang ingay ng music, alisin na lang | remove_music
+pakita mo yung earth.jpg sa kanan at 12 seconds | picture_here
+i-blur mo yung taas na kaliwa, kita yung plaka | hide_this
+pang YouTube to, gawin mong pahiga | change_shape
+bagalan mo yung 3 to 6 seconds | slow_motion
+balik mo na lang sa umpisa, ayoko na ng edits | start_over
+remove the akward silnces | cut_pauses
+make the captoins biger | caption_size
+ad backround music pls | add_music
+chnage it to 4:5 for instgram | change_shape
+cut the silences and add some lofi music | cut_pauses ; add_music
+trim my mistakes, then make it 9:16 | cut_retakes ; change_shape
+bold pop captions, and make them smaller | caption_style ; caption_size
+title it Ranked Grind Day 3, sound effects too, and zoom in while I talk | add_title ; add_sounds ; punch_ins
+tanggalin yung mga pause tapos lagyan ng follow me sa dulo | cut_pauses ; end_card
+film look plus sunday-drive.mp3 underneath | cinematic ; add_music
+take off the captions and blur the top right corner | remove_captions ; hide_this
+gawing 15 seconds, tapos square, tapos dilaw na malaking captions | make_shorter ; change_shape ; caption_style
+catchy start, and put my name Jhay Cruz on it | add_hook ; name_tag
+put drone.mp4 over some parts and use the editorial look | add_broll ; apply_style
+change my background to a beach in Siargao | -
+there's a rooster crowing behind me, take out that noise | -
+translate the captions to Bisaya | -
+only put music in the last 5 seconds | -
+cut the pauses except the first one | -
+how much does this app cost? | -
+pagandahin mo naman | -
+make my skin look smoother | -
+add a dancing carabao in the corner | -
+blur my little brother's face whenever he walks by | -
+post this to my TikTok at 7pm | -
+make it feel more like me | -
+palitan mo yung boses ko ng boses babae | -
+show captions only when I say VeeCut Studio | -
+why does my video look so dark? | -
+add a health bar that drops every time I mess up | -
+move the captions to the top of the screen | -
+split screen, me on one side and my code on the other | -
+don't touch the middle part, just fix the rest | -
+lagyan mo ng presyo yung bawat paninda na hawak ko | -
+make confetti explode when I say hi | -
+remove the silences in this video | cut_pauses
+tanggalin yung mga pause sa video | cut_pauses
+get rid of the dead air between sentences | cut_pauses
+remove the retakes, the line he said twice | cut_retakes
+take out the ums and mistakes | cut_retakes
+may inulit na linya, tanggalin mo | cut_retakes
+clean up the repeated sentences and the filler words | cut_retakes
+cut out the phrase 'this is the sample recording' | cut_phrase
+remove the word VeeCut from the video | cut_phrase
+make this 15 seconds | make_shorter
+trim it down to under a minute for reels | make_shorter
+make the captions big yellow | caption_style
+change captions to karaoke style | caption_style
+captions in a clean minimal look | caption_style
+make the text bolder and poppy | caption_style
+smaller captions pls, they cover his face | caption_size
+it says VeeCut Studio but it should be VeeCut Studios | fix_word
+the caption says recurd, fix it to record | -
+delete all the captions | remove_captions
+tanggalin na yung captions | remove_captions
+add a title that says Welcome to VeeCut | add_title
+add a name tag that says Juan dela Cruz | name_tag
+put an end card at the end | end_card
+show earth.jpg when he says the planet | -
+show this picture at the side while he talks | -
+put drone.mp4 over the part where he mentions pauses | add_broll
+add my drone footage as b-roll | add_broll
+hide the middle of the frame | hide_this
+apply the arcade style | apply_style
+use the skylight look | apply_style
+zoom in while he talks | punch_ins
+speed up the part where he says long pauses | speed_up
+change to square 1:1 | change_shape
+check the video for problems | check_video
+remove the pauses and make captions big yellow | cut_pauses ; caption_style
+cut the retakes then make it 9:16 | cut_retakes ; change_shape
+add captions and a title that says Sample Recording | add_captions ; add_title
+tanggalin ang pauses tapos gawing square | cut_pauses ; change_shape
+fix recurd to record and make captions smaller | -
+add music and a name tag that says Maria Santos | add_music ; name_tag
+remove the retakes, then make it cinematic | cut_retakes ; cinematic
+speed up the pauses and add an end card | speed_silence ; end_card
+add a hook and captions in karaoke style | add_hook ; caption_style
+make the video 4:5 and remove the filler words | change_shape ; cut_retakes
+make the video shorter and add captions | make_shorter ; add_captions
+ilagay mo yung earth.jpg habang sinasabi yung planet | -
+make the captions green | caption_style
+apply graphite style and make it 1:1 | apply_style ; change_shape
+add a fade between the clips | -
+can you make the voice sound more like a podcast | -
+make it funnier | -
+remove the background noise from the aircon | -
+is the audio too quiet? | -
+add a meme sticker of a dog at 0:10 | -
+make the thumbnail | -
+replace the pictures in the video with my logo | -
+don't cut the part where he says VeeCut | -
+put a pink border around the frame | -
+can you export it as gif | -
+make the color warmer like a sunset | -
+add a countdown timer on the screen | -
+remove the person in the background | -
+make it sound like he is whispering | -
+hide his face with a emoji | -
+add a voiceover saying thanks for watching | -
+make the second half go in reverse | -
+how long is the video now? | -
+what does cinematic mean, will it change my colors? | -
+add a watermark with my church logo | -
+make a 3 second intro with a drum roll | -
+turn my speech into a song | -
+add a scrolling ticker at the bottom | -
+add a split screen with the drone clip | -
+zoom out the picture slowly from the start to the end of the video | -
+make the loudest part quieter | -
+cut the part where he sounds tired | -
+fade the captions in one letter at a time | -
+add a poll sticker asking if the pauses are annoying | -
+make the captions say something funny instead | -
+put my store's promo code on screen for the last 5 seconds | -
+reduce the noise and make captions big | -
+remove the pauses, the retakes and make it shorter | cut_pauses ; cut_retakes ; make_shorter
+Gawing 9:16 tapos add captions | change_shape ; add_captions
+i repeated a line, keep just one of them | cut_retakes
+trim this down to 15 seconds | make_shorter
+can the words on screen be yellow and really big style | caption_style
+my lola can't read the subtitles, make them larger | caption_size
+it should say VCut, not VeeCut | fix_word
+i don't want subtitles anymore | remove_captions
+give me an opening that makes people stop scrolling | add_hook
+put "5 Tips for the Nursing Boards" as the heading | add_title
+show who i am: Carla Reyes, RN | name_tag
+play sunday-drive.mp3 under my voice | add_music
+kill the background song | remove_music
+some whooshes and pops would be fun | add_sounds
+show earth.jpg when i say "long pauses" | picture_here
+use my drone clip as b-roll | add_broll
+blur the bottom left corner, my plate number is there | hide_this
+make it feel like a movie | cinematic
+try the arcade look | apply_style
+slow-mo from 0:05 to 0:08 | slow_motion
+play 10s to 14s at double speed | speed_up
+fast forward through the quiet bits instead of cutting them | speed_silence
+square please, it's for our bakery's fb page | change_shape
+look it over for problems before i post | check_video
+text that lights up word by word like videoke | caption_style
+lose all my ums and flubs | cut_retakes
+earth.jpg on the left side at 0:12 | picture_here
+widescreen for youtube | change_shape
+subtitles are eating the whole screen, shrink them | caption_size
+go with the editorial theme | apply_style
+paki tanggal yung mga patlang na walang nagsasalita | cut_pauses
+gawin mong 20 seconds lang | make_shorter
+lagyan ng tugtog, yung sunday-drive | add_music
+pakilakihan naman yung subtitles | caption_size
+gawing green yung kulay ng captions | caption_style
+lagay mo sa taas "Misa ng Kabataan, Linggo 9AM" na pamagat | add_title
+pakita mo pangalan ko, Kuya Jomar, Math Tutor | name_tag
+i-blur mo yung kanang gilid, may mga bata dun | hide_this
+pa-slowmo ng 0:15 hanggang 0:18 | slow_motion
+pang reels sana, yung patayo | change_shape
+ibalik mo na lang sa umpisa, ulitin natin lahat | start_over
+tanggalin yung sinabi kong "sample recording" | cut_phrase
+lagyan mo ng pang-hatak sa simula para di i-skip | add_hook
+ipasok mo yung kuha ng drone ko habang nagsasalita ako | add_broll
+pa-check nga kung ok na to bago ko i-upload | check_video
+wag na lagyan ng music, alisin mo na | remove_music
+make the subtitels smaller | caption_size
+ad sound efects pls | add_sounds
+make it cinimatic | cinematic
+cut the gaps and the line i said twice, then make it vertical | cut_pauses ; cut_retakes ; change_shape
+music plus a thanks for watching screen at the end | add_music ; end_card
+15 seconds max and 9:16, it's for my moto page | make_shorter ; change_shape
+title "Ube Pandesal, 60 pesos" then put sunday-drive.mp3 behind it | add_title ; add_music
+tanggal ums tapos lagyan ng zoom zoom habang nagsasalita | cut_retakes ; punch_ins
+clean looking subtitles, a bit smaller too | caption_style ; caption_size
+blur the top right corner and show my name as Sir Dan | hide_this ; name_tag
+graphite look, sound effects, and a catchy start | apply_style ; add_sounds ; add_hook
+alisin ang captions tapos gawing square | remove_captions ; change_shape
+show earth.jpg at 0:03 and speed up 0:20 to 0:24 | picture_here ; speed_up
+translate my subtitles to Bisaya | -
+can you make my voice deeper? | -
+parang may kulang, ikaw na bahala | -
+smooth my skin a little, i just got off night shift | -
+what time should i post this? | -
+don't touch the pause after "like that one", cut the rest | -
+draw an arrow pointing at my helmet | -
+make it black and white like an old film | -
+pwede bang palitan yung suot kong damit? | -
+put a countdown timer while students solve the problem | -
+music only at the end, when i stop talking | -
+how much is the paid version? | -
+write me a caption and hashtags for instagram | -
+blur the face of the guy walking behind me and follow him | -
+flip the video, the text on my shirt is backwards | -
+yung vibe na parang teleserye pag may nahuli | -
+put our church logo spinning in the corner | -
+it's too dark, brighten my face | -

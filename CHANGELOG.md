@@ -25,6 +25,11 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 ### Fixed
 
 - An edit handed to DaVinci Resolve or Final Cut Pro no longer plays the sound of clips over the main track, which is silent in VeeCut.
+- Simple edits without an agent: `veecut do "cut the pauses and add captions"` understands plain English and Taglish, `veecut do` suggests what to improve next with real numbers, and `veecut do --list` shows all 28 actions. Each request is one step to undo.
+- Agents get the same as the MCP tools `do` and `actions`, so a common change takes one call instead of five to thirteen. MCP clients also list ten ready requests.
+- Make an edit a length you choose. VeeCut keeps the strongest whole sentences, in order.
+- Six caption looks by name, and fixing a misheard word everywhere it shows.
+- A quiet music bed in the built-in sounds, for when you have no music of your own.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24
 

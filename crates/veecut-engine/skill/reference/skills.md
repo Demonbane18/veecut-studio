@@ -59,7 +59,7 @@ Every TransitionKind: `crossfade`, `dip`, `flash`, `negative`, `glitch`, `tiles`
 
 Every Anim: `none`, `fade`, `pop`, `slide_up`, `slide_down`, `slide_left`, `slide_right`, `typewriter`, `wipe`. Omitted animations use each preset's defaults: `none` for `shock`, `black_card`, `mega`, `marker`, `meter`; `fade` otherwise.
 
-Every kit slug: `click`, `tick`, `pane_click`, `swish`, `glitch`, `riser`, `sub_tone`, `sub_boom`, `impact`, `hit`, `outro`, `chiptune`, `coin`, `blip`, `tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out`, `twig_snap`. Slugs use underscores, unlike some WAV filenames. See `reference/sound.md` for levels, timing and voice safety. Keep cues sparse when words become hard to hear.
+Every kit slug: `click`, `tick`, `pane_click`, `swish`, `glitch`, `riser`, `sub_tone`, `sub_boom`, `impact`, `hit`, `outro`, `chiptune`, `coin`, `blip`, `tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out`, `twig_snap`, `calm`. Slugs use underscores, unlike some WAV filenames. See `reference/sound.md` for levels, timing and voice safety. Keep cues sparse when words become hard to hear.
 
 ## Schema 2 templates
 

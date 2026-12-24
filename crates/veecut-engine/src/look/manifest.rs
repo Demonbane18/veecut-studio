@@ -121,6 +121,7 @@ pub const CAPS: &[&str] = &[
     "anim.blur",
     "anim.bounce",
     "anim.flip",
+    "kit.calm",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

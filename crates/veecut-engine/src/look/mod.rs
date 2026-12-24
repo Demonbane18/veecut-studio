@@ -2191,7 +2191,7 @@ cut = "kit:blip"
 music = "kit:chiptune"
 [templates.beat]
 span = 0.5
-sound = { ref = ["kit:tonal_pop", "kit:shimmer", "kit:forest_night", "kit:heart_thud", "kit:breath_in", "kit:breath_out", "kit:twig_snap"] }
+sound = { ref = ["kit:tonal_pop", "kit:shimmer", "kit:forest_night", "kit:heart_thud", "kit:breath_in", "kit:breath_out", "kit:twig_snap", "kit:calm"] }
 [[templates.beat.layers]]
 type = "shape"
 kind = "rect"

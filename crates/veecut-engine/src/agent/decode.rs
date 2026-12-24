@@ -210,6 +210,8 @@ pub(super) fn describe_veecut(action: &str, input: &str) -> Option<StepDescripti
     use StepKind::*;
     let (kind, running, done) = match action {
         "ops" => (Edit, "Running veecut ops", "Ran veecut ops"),
+        "do" => (Edit, "Making the change", "Made the change"),
+        "actions" => (Read, "Looking for next steps", "Looked for next steps"),
         "cut-phrase" | "cut_phrase" => (Edit, "Cutting spoken words", "Cut spoken words"),
         "transcript-search" | "transcript_search" => {
             (Read, "Searching the transcript", "Searched the transcript")

@@ -121,7 +121,7 @@ The cut-out runs MODNet (Apache-2.0) in Rust with tract. The first cut-out downl
 
 ## The sound kit
 
-VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veecut sfx` lists the files, including clicks, film cues, a chiptune loop, Graphite's `tonal_pop` and `shimmer`, and Eyeshine's `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap`. In Studio, the Audio tab plays them and adds them at the playhead.
+VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veecut sfx` lists the files, including clicks, film cues, a chiptune loop, `calm` (a quiet music bed for talking), Graphite's `tonal_pop` and `shimmer`, and Eyeshine's `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap`. In Studio, the Audio tab plays them and adds them at the playhead.
 
 The documentary edit places each hit 8 ms after its picture change at a fixed level under your voice (clicks 4.5 dB under). Other recipes use your files from `my-sounds/sfx/` when text lands, or the kit's tick when that folder is empty.
 

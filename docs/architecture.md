@@ -628,6 +628,41 @@ pub fn to_srt(project: &Project) -> String;
 pub fn to_vtt(project: &Project) -> String;
 ```
 
+### `actions`
+
+One list of everything simple VeeCut can do to an edit, for Studio, `veecut do` and MCP.
+
+```rust
+pub fn all() -> &'static [Action];              // id, name, icon, group, words, inputs, kinds
+pub fn find(id: &str) -> Option<&'static Action>;
+pub struct Scene<'a> { ws, project, file, at, selection }   // the edit and where the person is in it
+pub fn measure(scene: &Scene, stop: &Stop) -> Result<()>;   // decodes; loudness kept in the project's .cache/
+pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion>;      // pure; saved words and loudness only
+pub fn understand(text: &str, scene: &Scene) -> Vec<Match>;          // empty = not fully understood
+pub fn nearest(text: &str, scene: &Scene, limit: usize) -> Vec<&'static Action>;
+pub fn run(id: &str, inputs: &Inputs, scene: &Scene, progress, stop: &Stop) -> Result<Done>;
+pub fn run_all(steps: &[Match], scene: &Scene, progress, stop: &Stop) -> Result<Done>;
+```
+
+- `run` works on a copy, only through `ops`, and never writes `project.json`: the caller saves
+  `Done::project` as one undo step with `save_project_if`. An edit that is already so returns the
+  error `NothingToDo`. `check_video` returns the project unchanged.
+- Inputs are text (`BTreeMap<String, String>`) checked against the action's `InputKind` first.
+- Cuts are planned on the words as they are on the timeline (`said.rs`), so they hold after changes
+  by hand. `timemap.rs` applies them: picture and voice are cut or retimed together; captions keep
+  every word on its sound, titles are not split, music plays on.
+- `make_shorter` picks whole sentences by `analyze::strengths` with a knapsack, so the result is
+  within a twentieth of the length asked for whenever the sentences allow it.
+- Text and pictures are placed by `place.rs` with the same boxes the renderer draws
+  (`Graphics::text_box`, `graphics::faces_between`).
+- `understand` reads each word into a meaning or a value (time, file, place, colour, quoted or
+  spoken text) and needs a use for all of them. One word without a use and the request goes to an
+  agent, so it does too little rather than the wrong thing. `actions/tests/*.txt` hold the requests
+  it is measured on.
+- `suggest` must stay under 10 ms on a ten-minute edit. Call `measure` first, off the UI thread.
+
+A new action is one entry in `list.rs` and one arm in `run`.
+
 ### `handoff`
 
 ```rust
@@ -1432,12 +1467,13 @@ pub fn used_assets(project: &Project) -> BTreeSet<&str>;
 pub enum Sound {
     Click, Tick, PaneClick, Swish, Glitch, Riser, SubTone, SubBoom, Impact, Hit, Outro,
     Chiptune, Coin, Blip, TonalPop, Shimmer, ForestNight, HeartThud, BreathIn, BreathOut, TwigSnap,
+    Calm,
 }
 impl Sound { pub fn role(self) -> &'static str; }
 /// `transient` = seconds to the hit (the file's loudest sample); `level` = loudest 50 ms, K-weighted, LUFS scale.
 pub struct KitSound { pub name: String, pub sound: Sound, pub path: PathBuf, pub transient: f64, pub duration: f64, pub level: f32 }
 pub fn kit_dir(ws: &Workspace) -> PathBuf;   // <ws>/.veecut/sfx/v{KIT_VERSION}/
-pub fn kit(ws: &Workspace) -> Result<Vec<KitSound>>;   // 24 deterministic 48 kHz mono WAVs (four clicks and one per other sound); missing files written
+pub fn kit(ws: &Workspace) -> Result<Vec<KitSound>>;   // 25 deterministic 48 kHz mono WAVs (four clicks and one per other sound); missing files written
 pub fn regenerate(ws: &Workspace) -> Result<Vec<KitSound>>;   // writes every file again
 // KIT_VERSION = 3 (folder vN), PEAK_DB = -3 dBFS sample peak, LAG = 0.008 s, DEFAULT_VOICE_LUFS = -20.
 // The synthesized samples and levels are made once per process (LazyLock), so repeated kit() calls
@@ -1448,7 +1484,7 @@ pub struct Cue { pub at: f64 /* the picture change it belongs to */, pub sound: 
 /// closer than a frame merge, the four click variants rotate, and each sound's loudest 50 ms sits a
 /// fixed distance under the voice (clicks 4.5 dB, panes 9, swish/glitch/tick 5.5, riser/impact/hit
 /// 1.5, outro 8, sub boom 15, sub tone 18, coin 5.5, blip 6, chiptune 18, tonal pop 12,
-/// shimmer/forest night 24, heartbeat 15, breaths 16, twig snap 11), capped at a -1 dBFS sample peak.
+/// shimmer/forest night 24, heartbeat 15, breaths 16, twig snap 11, calm 20), capped at a -1 dBFS sample peak.
 /// Returns the number placed.
 pub fn place(ws: &Workspace, project: &mut Project, project_dir: &Path, cues: &[Cue], voice_lufs: Option<f32>) -> Result<usize>;
 pub fn loudness(path: &Path, range: Option<(f64, f64)>) -> Result<f32>;   // integrated LUFS (ebur128); under 400 ms reads -70
@@ -2327,6 +2363,9 @@ veecut transcript [--srt|--vtt|--raw]   sentence source/timeline ranges to milli
 veecut transcript-search "PHRASE"     exact spoken-word matches with word timings and 1-based occurrences
 veecut cut-phrase "PHRASE" [--occurrence N]
                                       remove one selected match; refuses ambiguous cuts
+veecut do ["REQUEST"] [--at TIME] [--item ID]... [--dry-run]
+veecut do ACTION [INPUT=VALUE]...     simple edits without an agent, one undo step; without a request, the best next
+                                      steps for this edit; --list shows every action (see `actions`)
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds
 veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
                                       schema; --json without OP is the full JSON schema
@@ -2417,7 +2456,7 @@ veecut studio                         open the desktop editor
 veecut fonts                          list caption and text fonts
 ```
 
-MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the workspace only), `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
+MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the workspace only), `edit`, `do`, `actions`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
 `transcript_search`, `cut_phrase`, `captions`, `voices`, `say`, `note`, `undo`, `redo`, `skills_search`,
 `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
 `fetch_footage`, `sources`, `cutout`, `verify_words`, `higgsfield_status`, `generate_models`,
@@ -2425,7 +2464,10 @@ MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the 
 and the quoted `credits` the person accepted; `wait_seconds` defaults to 120 and must be 1
 through 600. `add_to_project`
 imports the result and optional `at` places it on B-roll. All generation tools confine start
-media to the workspace. No MCP tool installs, adds, updates or removes a skill: outside content
+media to the workspace. `do` takes `request` (plain words) or `action` with `inputs`, plus `at` and
+`dry_run`; a request it does not fully understand is an error that names the three closest actions
+and changes nothing. `actions` returns the suggestions with real numbers, then the actions for this
+kind of video. `prompts/list` and `prompts/get` offer ten starting requests. No MCP tool installs, adds, updates or removes a skill: outside content
 stays a human action. `skills_new` with `from_project: true` accepts `only` as a
 nonempty array of unique section names. Creation reports `parts_only` and `sections`.
 `skills_installed` and `skills list --installed --json` also show `parts_only` and `sections`

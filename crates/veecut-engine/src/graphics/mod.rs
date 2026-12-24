@@ -55,6 +55,7 @@ use crate::project::{
 use crate::render::layer::affine;
 use crate::render::math::{Pose, pose_at};
 use placement::CaptionPlan;
+pub(crate) use placement::faces_between;
 pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_report};
 use raster::{ACCENT, DARK, Geometry, Layer, Span, Spec};
 use timing::{Motion, accents, active_caption, active_word, motion, repeat, spoken_word};
@@ -674,19 +675,49 @@ impl Graphics {
         let ItemBody::Text(text) = &item.body else {
             return None;
         };
-        let safe = safe_area(canvas);
-        let place = match text.preset {
-            TextPreset::Callout => return Some(callout_point(text, safe)),
-            TextPreset::Meter => meter_box(text, safe),
-            _ if text.text.trim().is_empty() => return None,
-            _ => {
-                let defaults = Preset::for_kind(text.preset, safe);
-                let layer = self.text_layer(item, text, &defaults, safe, w, h, false)?;
-                let (position, bounds) = text_place(text, &defaults, safe);
-                layer_box(layer.width, layer.height, w, h, position, bounds, 1.0)
-            }
-        };
+        if text.preset == TextPreset::Callout {
+            return Some(callout_point(text, safe_area(canvas)));
+        }
+        let place = self.text_box(canvas, item, (w, h))?;
         Some(Point::new(place.x + place.w / 2.0, place.y + place.h / 2.0))
+    }
+
+    /// The box a text item fills once its entrance is over, in fractions of the canvas. None when
+    /// it has no words to draw.
+    pub(crate) fn text_box(
+        &mut self,
+        canvas: &Canvas,
+        item: &Item,
+        (w, h): (u32, u32),
+    ) -> Option<Rect> {
+        let ItemBody::Text(text) = &item.body else {
+            return None;
+        };
+        let safe = safe_area(canvas);
+        if text.preset == TextPreset::Meter {
+            return Some(meter_box(text, safe));
+        }
+        if text.text.trim().is_empty() {
+            return None;
+        }
+        let defaults = Preset::for_kind(text.preset, safe);
+        let layer = self.text_layer(item, text, &defaults, safe, w, h, false)?;
+        let (position, bounds) = text_place(text, &defaults, safe);
+        Some(layer_box(
+            layer.width,
+            layer.height,
+            w,
+            h,
+            position,
+            bounds,
+            1.0,
+        ))
+    }
+
+    /// The type size a text item is set in, as a fraction of the canvas height.
+    pub(crate) fn text_size(text: &Text, canvas: &Canvas) -> f32 {
+        let usual = Preset::for_kind(text.preset, safe_area(canvas)).size;
+        text.style.size.unwrap_or(usual)
     }
 
     pub(crate) fn draw_text_item_in(

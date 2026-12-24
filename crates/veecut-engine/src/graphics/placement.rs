@@ -205,6 +205,12 @@ fn face_zone(project: &Project, a: f64, b: f64) -> Zone {
     zone
 }
 
+/// Where detected faces are on the canvas between timeline seconds `a` and `b`. Empty when no face
+/// data covers that stretch, which is not the same as no face.
+pub(crate) fn faces_between(project: &Project, a: f64, b: f64) -> Vec<Rect> {
+    face_zone(project, a, b).faces
+}
+
 fn sample_clip_faces(
     project: &Project,
     item: &Item,

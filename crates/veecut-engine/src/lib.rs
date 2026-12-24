@@ -1,6 +1,7 @@
 //! VeeCut Studio's engine. Everything except the desktop UI and the command line lives here, so
 //! the CLI, the MCP server, the desktop editor and tests all drive the same code.
 
+pub mod actions;
 pub mod agent;
 pub mod analyze;
 pub mod captions;

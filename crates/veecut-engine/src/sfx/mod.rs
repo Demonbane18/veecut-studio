@@ -82,6 +82,8 @@ pub enum Sound {
     BreathOut,
     /// 0.3 s dry twig crack.
     TwigSnap,
+    /// 22.9 s seamless warm chords with soft plucks: a quiet music bed for talking.
+    Calm,
 }
 
 impl Sound {
@@ -109,6 +111,7 @@ impl Sound {
             Sound::BreathIn => "a creature drawing breath close by",
             Sound::BreathOut => "a creature breathing out close by",
             Sound::TwigSnap => "a twig breaking out of sight",
+            Sound::Calm => "a loopable calm music bed under a voice",
         }
     }
 
@@ -132,7 +135,13 @@ impl Sound {
             Sound::HeartThud => -15.0,
             Sound::BreathIn | Sound::BreathOut => -16.0,
             Sound::TwigSnap => -11.0,
+            Sound::Calm => -20.0,
         }
+    }
+
+    /// A loop that plays under a whole video, not a cue.
+    pub fn is_bed(self) -> bool {
+        matches!(self, Sound::Chiptune | Sound::ForestNight | Sound::Calm)
     }
 
     fn is_click(self) -> bool {
@@ -516,7 +525,7 @@ mod tests {
             first == read(&regenerate(&ws).unwrap()),
             "regenerating changed the kit"
         );
-        assert_eq!(entries.len(), 24);
+        assert_eq!(entries.len(), 25);
         for (m, (entry, bytes)) in synth::all(PEAK_DB)
             .into_iter()
             .zip(entries.iter().zip(first))
@@ -532,6 +541,7 @@ mod tests {
             "breath_in",
             "breath_out",
             "twig_snap",
+            "calm",
         ] {
             let sound = serde_json::from_value::<Sound>(json!(slug)).unwrap();
             assert!(entries.iter().any(|k| k.name == slug && k.sound == sound));
@@ -550,7 +560,7 @@ mod tests {
                 });
             let measured = at as f64 / synth::RATE as f64;
             // Beds are cued from their start rather than the loudest sample.
-            if matches!(m.sound, Sound::Chiptune | Sound::ForestNight) {
+            if m.sound.is_bed() {
                 assert_eq!(m.transient, 0.0);
             } else {
                 assert!(
@@ -561,7 +571,7 @@ mod tests {
                 );
             }
             assert!((20.0 * peak.log10() - PEAK_DB).abs() < 0.01, "{}", m.name);
-            if m.sound != Sound::ForestNight {
+            if !matches!(m.sound, Sound::ForestNight | Sound::Calm) {
                 assert!(m.samples[0].abs() < 1e-3 && m.samples.last().unwrap().abs() < 1e-3);
             }
         }
@@ -616,8 +626,13 @@ mod tests {
     }
 
     #[test]
-    fn forest_night_wraps_without_a_click_or_gap() {
-        let x = samples(Sound::ForestNight);
+    fn sustained_beds_wrap_without_a_click_or_gap() {
+        for sound in [Sound::ForestNight, Sound::Calm] {
+            wraps(samples(sound));
+        }
+    }
+
+    fn wraps(x: &[f32]) {
         let rate = synth::RATE as usize;
         assert!((20 * rate..=30 * rate).contains(&x.len()));
         let window = rate / 20;

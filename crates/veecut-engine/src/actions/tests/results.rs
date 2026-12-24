@@ -1,0 +1,944 @@
+//! What each action leaves on the timeline.
+
+use super::*;
+use crate::graphics::{self, Graphics};
+use crate::project::{CaptionMode, Item, ItemBody, Rect, TextPreset, TrackKind};
+use crate::recipes::{self, EditRequest};
+
+fn plain(word: &str) -> String {
+    word.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Every caption word with its timeline start.
+fn shown(p: &Project) -> Vec<(String, f64)> {
+    let mut words: Vec<(String, f64)> = crate::captions::current(p)
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Caption(page) => Some(
+                page.words
+                    .iter()
+                    .map(|w| (w.text.clone(), item.start + w.start))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    words.sort_by(|a, b| a.1.total_cmp(&b.1));
+    words
+}
+
+fn text(p: &Project) -> String {
+    let words: Vec<String> = shown(p).iter().map(|w| plain(&w.0)).collect();
+    words.join(" ")
+}
+
+/// What the main track plays at `t`: the asset and its second.
+fn source(p: &Project, t: f64) -> Option<(String, f64)> {
+    let (_, item) = p.main_at(t)?;
+    let clip = item.clip()?;
+    Some((
+        clip.asset.clone(),
+        clip.src_in + (t - item.start) * clip.speed,
+    ))
+}
+
+/// Every caption word is on screen when the recording says it.
+fn on_the_words(desk: &Desk, p: &Project) {
+    let heard = desk.words();
+    let shown = shown(p);
+    assert!(!shown.is_empty());
+    for (word, at) in shown {
+        let (_, from) =
+            source(p, at + 0.02).unwrap_or_else(|| panic!("{word} at {at} plays nothing"));
+        let near = heard
+            .words
+            .iter()
+            .any(|w| plain(&w.text) == plain(&word) && (w.start - from).abs() < 0.15);
+        assert!(
+            near,
+            "{word} shows at {at:.2}, where {from:.2} of the recording plays"
+        );
+    }
+}
+
+/// The words the main track still plays whole, in order.
+fn spoken(desk: &Desk, p: &Project) -> String {
+    let heard = desk.words();
+    let mut words = Vec::new();
+    for item in &p.main().items {
+        let clip = item.clip().unwrap();
+        let (a, b) = (clip.src_in, clip.src_out(item.duration));
+        let inside = heard.words.iter().filter(|w| {
+            let middle = (w.start + w.end) / 2.0;
+            (a..b).contains(&middle)
+        });
+        words.extend(inside.map(|w| plain(&w.text)));
+    }
+    words.join(" ")
+}
+
+fn texts(p: &Project, preset: TextPreset) -> Vec<&Item> {
+    p.tracks
+        .iter()
+        .flat_map(|t| &t.items)
+        .filter(|item| matches!(&item.body, ItemBody::Text(t) if t.preset == preset))
+        .collect()
+}
+
+fn overlap(a: Rect, b: Rect) -> f32 {
+    let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+    let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    w.max(0.0) * h.max(0.0)
+}
+
+/// Nothing `item` shows lies on the speaker's face.
+fn off_the_face(p: &Project, item: &Item) {
+    let size = (p.canvas.width, p.canvas.height);
+    let place = match &item.body {
+        ItemBody::Clip(clip) => clip.frame.expect("a frame"),
+        _ => Graphics::new().text_box(&p.canvas, item, size).unwrap(),
+    };
+    let faces = graphics::faces_between(p, item.start, item.end());
+    assert!(!faces.is_empty(), "no face known at {}", item.start);
+    for face in faces {
+        assert!(overlap(place, face) < 1e-4, "{place:?} covers {face:?}");
+    }
+    assert!(
+        place.x >= 0.0
+            && place.y >= 0.0
+            && place.x + place.w <= 1.001
+            && place.y + place.h <= 1.001,
+        "{place:?} leaves the picture"
+    );
+}
+
+#[test]
+fn cutting_pauses_keeps_every_word_and_says_what_it_saves() {
+    let desk = desk();
+    let scene = desk.scene(0.0, &[]);
+    measure(&scene, &Stop::default()).unwrap();
+    let offered = suggest(&scene, 20)
+        .into_iter()
+        .find(|s| s.action == "cut_pauses")
+        .unwrap();
+    let before = spoken(&desk, &desk.p);
+    let done = desk.run("cut_pauses");
+    assert_eq!(offered.text, done.title);
+    let saved = length(&desk.p) - length(&done.project);
+    assert!(saved > 4.0, "{saved}");
+    assert_eq!(offered.detail, format!("saves {}", seconds(saved)));
+    assert_eq!(spoken(&desk, &done.project), before);
+    assert_eq!(text(&done.project), text(&desk.p));
+    on_the_words(&desk, &done.project);
+    // Nothing is left to cut, and that changes nothing.
+    let mut again = desk;
+    again.p = done.project;
+    let error = again.try_at(0.0, "cut_pauses pace=natural").unwrap_err();
+    assert!(error.is::<NothingToDo>(), "{error:#}");
+}
+
+#[test]
+fn pauses_go_after_changes_by_hand() {
+    let mut desk = desk();
+    // The second sentence first, the rest of the recording in between, and a title over a pause.
+    for op in [
+        json!({ "op": "split", "at": 6.9 }),
+        json!({ "op": "split", "at": 11.0 }),
+    ] {
+        apply(&mut desk.p, op);
+    }
+    let second = desk.p.main().items[1].id.clone();
+    apply(
+        &mut desk.p,
+        json!({ "op": "move", "item": second, "index": 0 }),
+    );
+    let words = desk.words();
+    crate::captions::apply(&mut desk.p, &words).unwrap();
+    desk.keep("add_title text=Day one at=7 seconds=3");
+    let (before, order) = (length(&desk.p), spoken(&desk, &desk.p));
+    let done = desk.keep("cut_pauses");
+    assert!(length(&done.project) < before - 3.0);
+    assert_eq!(spoken(&desk, &desk.p), order);
+    assert!(order.starts_with("when you record yourself"), "{order}");
+    on_the_words(&desk, &desk.p);
+    let title = texts(&desk.p, TextPreset::Title);
+    assert_eq!(title.len(), 1, "a cut under it splits the title");
+    assert!(title[0].duration >= 2.0, "{}", title[0].duration);
+}
+
+#[test]
+fn text_survives_what_is_cut_under_it() {
+    let mut desk = desk();
+    desk.keep("add_title text=Welcome at=0 seconds=3");
+    desk.keep("name_tag name=Ana Reyes at=7.5");
+    desk.keep("add_title text=Step one at=15");
+    desk.keep("cut_phrase phrase=when you record yourself you leave long pauses like that one");
+    desk.keep("cut_phrase phrase=hi this is the sample recording for");
+    let tag = texts(&desk.p, TextPreset::LowerThird);
+    assert_eq!(tag.len(), 1, "the name went with the line");
+    assert!(tag[0].duration >= 2.0);
+    let mut items: Vec<&Item> = desk
+        .p
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Text)
+        .flat_map(|t| &t.items)
+        .collect();
+    items.sort_by(|a, b| a.start.total_cmp(&b.start));
+    assert_eq!(items.len(), 3);
+    for pair in items.windows(2) {
+        assert!(pair[0].end() <= pair[1].start + 0.01, "{pair:?}");
+    }
+}
+
+#[test]
+fn a_line_said_twice_is_heard_once() {
+    let desk = desk();
+    let line = "and sometimes you say a line twice";
+    assert_eq!(spoken(&desk, &desk.p).matches(line).count(), 2);
+    let done = desk.run("cut_retakes");
+    assert_eq!(done.title, "Cut 1 retake");
+    assert_eq!(spoken(&desk, &done.project).matches(line).count(), 1);
+    assert_eq!(text(&done.project).matches(line).count(), 1);
+    on_the_words(&desk, &done.project);
+}
+
+#[test]
+fn a_phrase_goes_where_it_was_meant() {
+    let desk = desk();
+    let line = "phrase=and sometimes you say a line twice";
+    let which = desk.refuses(&format!("cut_phrase {line}"));
+    assert!(
+        which.contains("2 times") && which.contains("0:11"),
+        "{which}"
+    );
+    // The playhead on one of them is an answer too.
+    let there = desk.try_at(15.0, &format!("cut_phrase {line}")).unwrap();
+    let last = desk.run(&format!("cut_phrase {line} which=last"));
+    assert_eq!(there.project, last.project);
+    assert!((source(&last.project, 11.6).unwrap().1 - 11.6).abs() < 0.5);
+    let all = desk.run(&format!("cut_phrase {line} which=all"));
+    assert!(!text(&all.project).contains("twice"));
+    on_the_words(&desk, &all.project);
+    let missing = desk.refuses("cut_phrase phrase=buy my course");
+    assert!(missing.contains("buy my course"), "{missing}");
+}
+
+#[test]
+fn a_shorter_edit_is_whole_sentences_in_order() {
+    let desk = desk();
+    for target in [20.0, 15.0, 10.0] {
+        let done = desk.run(&format!("make_shorter length={target}"));
+        let after = length(&done.project);
+        assert!((after - target).abs() <= target * 0.05, "{target}: {after}");
+        on_the_words(&desk, &done.project);
+        let (whole, kept) = (spoken(&desk, &desk.p), spoken(&desk, &done.project));
+        // In order: each kept word is found after the one before it.
+        let mut rest = whole.split(' ');
+        assert!(kept.split(' ').all(|w| rest.any(|r| r == w)), "{kept}");
+        let heard = desk.words();
+        for sentence in heard.sentences() {
+            let words: Vec<String> = heard.words[sentence.first..sentence.end_word]
+                .iter()
+                .map(|w| plain(&w.text))
+                .collect();
+            let first = format!("{} {}", words[0], words[1]);
+            let line = words.join(" ");
+            assert!(
+                !kept.contains(&line[..line.len() / 2])
+                    || kept.contains(&line)
+                    || !kept.contains(&first),
+                "{target}: “{line}” was cut short in “{kept}”"
+            );
+        }
+    }
+    let long = desk.try_at(0.0, "make_shorter length=60").unwrap_err();
+    assert!(long.is::<NothingToDo>());
+}
+
+#[test]
+fn a_new_speed_keeps_captions_on_the_words() {
+    let desk = desk();
+    let slow = desk.run("slow_motion phrase=you leave long pauses");
+    assert!((length(&slow.project) - length(&desk.p) - 1.16).abs() < 0.1);
+    assert_eq!(
+        slow.project.main_at(9.0).unwrap().1.clip().unwrap().speed,
+        0.5
+    );
+    on_the_words(&desk, &slow.project);
+    let fast = desk.run("speed_up from=11 to=14 speed=3");
+    assert!((length(&desk.p) - length(&fast.project) - 2.0).abs() < 0.05);
+    on_the_words(&desk, &fast.project);
+    assert_eq!(text(&fast.project), text(&desk.p));
+    // Fast-forwarded silence keeps the words at their own speed, unlike a cut.
+    let silence = desk.run("speed_silence");
+    assert!(length(&silence.project) < length(&desk.p) - 1.0);
+    on_the_words(&desk, &silence.project);
+    for (word, at) in shown(&silence.project) {
+        let speed = silence.project.main_at(at).unwrap().1.clip().unwrap().speed;
+        assert!(speed == 1.0 || at < 1.0, "{word} plays at {speed}×");
+    }
+}
+
+#[test]
+fn a_speed_change_leaves_the_music_alone() {
+    let mut desk = desk();
+    desk.keep("add_music file=sunday-drive.mp3");
+    desk.keep("slow_motion from=5 to=7");
+    let main = length(&desk.p);
+    let mut at = 0.0;
+    for bed in sound::beds(&desk.p) {
+        assert!((bed.start - at).abs() < 0.05, "the music stops at {at}");
+        assert_eq!(bed.clip().unwrap().speed, 1.0);
+        at = bed.end();
+    }
+    assert!((at - main).abs() < 0.05, "music to {at}, picture to {main}");
+}
+
+#[test]
+fn captions_come_go_and_change_their_look() {
+    let mut desk = desk();
+    let words = text(&desk.p);
+    assert!(
+        desk.try_at(0.0, "add_captions")
+            .unwrap_err()
+            .is::<NothingToDo>()
+    );
+    let look = desk.p.captions.clone();
+    desk.keep("remove_captions");
+    assert!(shown(&desk.p).is_empty());
+    desk.keep("add_captions");
+    assert_eq!(text(&desk.p), words);
+    assert_eq!(desk.p.captions, look);
+    for style in [
+        "big_yellow",
+        "clean",
+        "karaoke",
+        "bold_pop",
+        "subtitle",
+        "minimal",
+    ] {
+        let before = desk.p.captions.clone();
+        desk.keep(&format!("caption_style style={style}"));
+        assert_ne!(desk.p.captions, before, "{style}");
+        assert_eq!(text(&desk.p), words, "{style}");
+        on_the_words(&desk, &desk.p);
+        for page in crate::captions::current(&desk.p) {
+            if let ItemBody::Caption(page) = &page.body {
+                let (n, most) = (page.words.len(), desk.p.captions.max_words);
+                // One more than asked keeps a last word from standing alone.
+                assert!(n <= usize::from(most) + 1, "{style}: {n} words of {most}");
+            }
+        }
+        assert!(
+            desk.try_at(0.0, &format!("caption_style style={style}"))
+                .is_err()
+        );
+    }
+    // A colour alone keeps the look.
+    desk.keep("caption_style style=karaoke");
+    let font = desk.p.captions.font.clone();
+    desk.keep("caption_style color=#FF6FB5");
+    assert_eq!(desk.p.captions.font, font);
+    assert_eq!(desk.p.captions.mode, CaptionMode::Highlight);
+    assert_eq!(desk.p.captions.color.to_string(), "#FF6FB5");
+    // The size people see, not only the number.
+    let mut graphics = Graphics::new();
+    let drawn = |p: &Project, g: &mut Graphics| captions::drawn(g, p);
+    let small = drawn(&desk.p, &mut graphics);
+    desk.keep("caption_size size=bigger");
+    let big = drawn(&desk.p, &mut graphics);
+    assert!(big > small * 1.08, "{small} → {big}");
+    desk.keep("caption_size size=smaller");
+    assert!(drawn(&desk.p, &mut graphics) < big * 0.95);
+}
+
+#[test]
+fn a_misheard_word_is_fixed_everywhere_it_shows() {
+    let mut desk = desk();
+    desk.keep("add_title text=The sample, explained");
+    let done = desk.run("fix_word wrong=sample right=demo");
+    assert!(!text(&done.project).contains("sample"));
+    assert!(text(&done.project).contains("this is the demo recording"));
+    let title = texts(&done.project, TextPreset::Title)[0].body.clone();
+    assert!(matches!(title, ItemBody::Text(t) if t.text == "The demo, explained"));
+    on_time(&desk.p, &done.project);
+    // Punctuation and capitals belong to the place, not to the word.
+    let done = desk.run("fix_word wrong=twice right=two times");
+    assert!(shown(&done.project).iter().any(|(w, _)| w == "times."));
+    let error = desk.refuses("fix_word wrong=samples right=demo");
+    assert!(error.contains("sample"), "{error}");
+}
+
+/// The words before and after a fix show at the same moments.
+fn on_time(before: &Project, after: &Project) {
+    let starts =
+        |p: &Project| -> Vec<i64> { shown(p).iter().map(|w| (w.1 * 1000.0) as i64).collect() };
+    assert_eq!(starts(before), starts(after));
+}
+
+#[test]
+fn text_stays_off_the_face() {
+    let mut desk = desk();
+    desk.keep("add_hook text=Stop leaving pauses in");
+    desk.keep("add_title text=A much longer title about editing at=5 seconds=2");
+    desk.keep("name_tag name=Ana Reyes role=Creator");
+    desk.keep("end_card text=Follow for part 2");
+    let shown: Vec<Item> = [
+        TextPreset::Hook,
+        TextPreset::Title,
+        TextPreset::LowerThird,
+        TextPreset::Cta,
+    ]
+    .into_iter()
+    .flat_map(|preset| {
+        texts(&desk.p, preset)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>()
+    })
+    .collect();
+    assert_eq!(shown.len(), 4);
+    for item in &shown {
+        off_the_face(&desk.p, item);
+        assert!(item.end() <= length(&desk.p) + 0.01);
+    }
+    // No two of them share the screen, or they share no place.
+    let mut graphics = Graphics::new();
+    let size = (desk.p.canvas.width, desk.p.canvas.height);
+    for (i, a) in shown.iter().enumerate() {
+        for b in &shown[i + 1..] {
+            if a.start < b.end() - 0.01 && b.start < a.end() - 0.01 {
+                let place =
+                    |item, g: &mut Graphics| g.text_box(&desk.p.canvas, item, size).unwrap();
+                assert!(overlap(place(a, &mut graphics), place(b, &mut graphics)) < 0.002);
+            }
+        }
+    }
+    // A second hook or end card stands in for the first.
+    desk.keep("add_hook text=Save hours on every video");
+    desk.keep("end_card");
+    assert_eq!(texts(&desk.p, TextPreset::Hook).len(), 1);
+    assert_eq!(texts(&desk.p, TextPreset::Cta).len(), 1);
+    // By itself the hook is something the speaker says.
+    let own = desk.run("add_hook");
+    let ItemBody::Text(hook) = &texts(&own.project, TextPreset::Hook)[0].body else {
+        unreachable!()
+    };
+    let words = spoken(&desk, &desk.p);
+    let hook: Vec<String> = hook.text.split_whitespace().map(plain).collect();
+    assert!(words.contains(&hook.join(" ")), "{hook:?}");
+}
+
+#[test]
+fn music_fits_the_edit_and_gives_way_to_the_voice() {
+    let mut desk = desk();
+    let main = length(&desk.p);
+    for ask in [
+        "add_music",
+        "add_music file=sunday-drive.mp3",
+        "add_music file=asset-4",
+    ] {
+        let done = desk.keep(ask);
+        let beds: Vec<&Item> = sound::beds(&desk.p).collect();
+        let end = beds.iter().map(|bed| bed.end()).fold(0.0, f64::max);
+        assert!((end - main).abs() < 0.05, "{ask}: {end} of {main}");
+        assert_eq!(length(&done.project), main);
+        assert!(desk.p.duration() <= main + 0.01);
+        assert!(beds.iter().all(|bed| bed.clip().unwrap().duck));
+        // The same file does not pile up in Files.
+        assert_eq!(
+            desk.p.assets.len(),
+            if ask == "add_music" {
+                5
+            } else {
+                4 + usize::from(desk.p.asset("asset-5").is_some())
+            }
+        );
+    }
+    assert!(sound::beds(&desk.p).all(|bed| bed.clip().unwrap().asset == "asset-4"));
+    desk.keep("remove_music");
+    assert!(sound::beds(&desk.p).next().is_none());
+    assert!(
+        desk.try_at(0.0, "remove_music")
+            .unwrap_err()
+            .is::<NothingToDo>()
+    );
+    let error = desk.refuses("add_music file=earth.jpg");
+    assert!(error.contains("sound file"), "{error}");
+}
+
+#[test]
+fn sounds_land_with_the_text() {
+    let mut desk = desk();
+    let error = desk.refuses("add_sounds");
+    assert!(error.contains("title"), "{error}");
+    desk.keep("add_title text=Day one at=5");
+    let done = desk.keep("add_sounds");
+    let starts: Vec<f64> = done
+        .changed
+        .iter()
+        .map(|id| desk.p.item(id).unwrap().start)
+        .collect();
+    assert_eq!(starts.len(), 1);
+    assert!((starts[0] - 5.0).abs() < 0.2, "{starts:?}");
+    assert!(
+        desk.try_at(0.0, "add_sounds")
+            .unwrap_err()
+            .is::<NothingToDo>()
+    );
+}
+
+#[test]
+fn a_picture_shows_beside_the_face_while_the_words_are_said() {
+    let desk = desk();
+    let done = desk.run("picture_here file=earth.jpg phrase=you leave long pauses");
+    let item = done.project.item(&done.changed[0]).unwrap();
+    off_the_face(&done.project, item);
+    assert!(
+        item.start <= 8.36 && item.end() >= 9.52,
+        "{} to {}",
+        item.start,
+        item.end()
+    );
+    let frame = item.clip().unwrap().frame.unwrap();
+    // As large as the room allows, in its own shape.
+    let shape = frame.w * 1080.0 / (frame.h * 1920.0);
+    assert!((shape - 1200.0 / 900.0).abs() < 0.02, "{shape}");
+    assert!(frame.w > 0.3, "{frame:?}");
+    // Captions make room for it, or stay where they are.
+    for page in Graphics::new().caption_placements(&done.project) {
+        if page.start < item.end() && page.end > item.start {
+            assert!(overlap(page.bounds, frame) < 0.002, "{page:?}");
+        }
+    }
+    let mut wide = desk;
+    wide.p.canvas = Canvas::from_aspect("16:9").unwrap();
+    for (side, left) in [("left", true), ("right", false)] {
+        let done = wide.run(&format!(
+            "picture_here file=earth.jpg at=5 seconds=2 side={side}"
+        ));
+        let item = done.project.item(&done.changed[0]).unwrap();
+        off_the_face(&done.project, item);
+        let frame = item.clip().unwrap().frame.unwrap();
+        assert_eq!(frame.x + frame.w / 2.0 < 0.5, left, "{side}: {frame:?}");
+        assert_eq!((item.start, item.duration), (5.0, 2.0));
+    }
+    let error = wide.refuses("picture_here file=moon.jpg");
+    assert!(
+        error.contains("moon.jpg") && error.contains("inbox"),
+        "{error}"
+    );
+}
+
+#[test]
+fn b_roll_covers_lines_and_leaves_the_voice() {
+    let desk = desk();
+    let done = desk.run("add_broll");
+    assert_eq!(done.title, "Added 2 B-roll shots");
+    for id in &done.changed {
+        let item = done.project.item(id).unwrap();
+        assert!(item.start >= 3.0 && item.end() < length(&desk.p));
+        assert!(item.duration <= 3.01);
+        assert!(item.clip().unwrap().muted || item.clip().unwrap().volume == 0.0);
+    }
+    assert_eq!(done.project.main(), desk.p.main());
+    let mut full = desk;
+    full.p = done.project;
+    let error = full.refuses("add_broll");
+    assert!(error.contains("Files"), "{error}");
+}
+
+#[test]
+fn a_spot_is_hidden_for_as_long_as_asked() {
+    let desk = desk();
+    let done = desk.run("hide_this area=top_right from=2 to=4");
+    let item = done.project.item(&done.changed[0]).unwrap();
+    assert_eq!((item.start, item.duration), (2.0, 2.0));
+    let ItemBody::Adjust(adjust) = &item.body else {
+        panic!("not a blur")
+    };
+    let frame = adjust.frame.unwrap();
+    assert!(frame.x > 0.5 && frame.y == 0.0);
+    let whole = desk.run("hide_this x=0.1 y=0.2 w=0.3 h=0.1");
+    let item = whole.project.item(&whole.changed[0]).unwrap();
+    assert!((item.duration - length(&desk.p)).abs() < 0.01);
+    assert!(desk.refuses("hide_this x=0.1").contains("x, y, w and h"));
+}
+
+#[test]
+fn the_cinematic_bars_stay_on_top_and_come_once() {
+    let mut desk = desk();
+    desk.keep("cinematic");
+    let bars = |p: &Project| -> Vec<usize> {
+        p.tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.items.iter().any(|i| matches!(i.body, ItemBody::Shape(_))))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    assert_eq!(bars(&desk.p).len(), 1);
+    assert!(
+        desk.try_at(0.0, "cinematic")
+            .unwrap_err()
+            .is::<NothingToDo>()
+    );
+    desk.keep("add_broll");
+    desk.keep("picture_here file=earth.jpg at=4 side=full");
+    let top = bars(&desk.p);
+    assert_eq!(top.len(), 1);
+    let above = desk.p.tracks[top[0] + 1..]
+        .iter()
+        .filter(|t| t.kind == TrackKind::Overlay)
+        .any(|t| !t.items.is_empty());
+    assert!(!above, "something covers the bars");
+    desk.keep("cinematic strength=soft bars=off");
+    assert!(bars(&desk.p).is_empty());
+}
+
+#[test]
+fn a_new_shape_keeps_the_face_and_clears_it() {
+    let mut desk = desk();
+    desk.keep("add_title text=Day one at=3");
+    desk.keep("picture_here file=earth.jpg at=9 seconds=2");
+    let words = text(&desk.p);
+    for (shape, size) in [
+        ("16:9", (1920, 1080)),
+        ("1:1", (1080, 1080)),
+        ("4:5", (1080, 1350)),
+        ("9:16", (1080, 1920)),
+    ] {
+        desk.keep(&format!("change_shape shape={shape}"));
+        assert_eq!((desk.p.canvas.width, desk.p.canvas.height), size);
+        assert_eq!(text(&desk.p), words);
+        let face = graphics::faces_between(&desk.p, 5.0, 6.0)[0];
+        assert!(face.x > 0.0 && face.x + face.w < 1.0, "{shape}: {face:?}");
+        off_the_face(&desk.p, texts(&desk.p, TextPreset::Title)[0]);
+        let picture = desk
+            .p
+            .tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .find(|i| i.clip().is_some_and(|c| c.asset == "asset-2"));
+        off_the_face(&desk.p, picture.unwrap());
+    }
+}
+
+#[test]
+fn punch_ins_zoom_on_the_face_between_words() {
+    let desk = desk();
+    let done = desk.run("punch_ins");
+    let zooms: Vec<_> = done
+        .project
+        .main()
+        .items
+        .iter()
+        .flat_map(|item| {
+            let clip = item.clip().unwrap();
+            clip.zooms.iter().map(move |z| (item.start + z.at, z.focus))
+        })
+        .collect();
+    assert!(zooms.len() >= 2, "{zooms:?}");
+    let words = desk.words().words;
+    for (at, focus) in zooms {
+        assert!(focus.is_some_and(|f| (f.x - 0.5).abs() < 0.1));
+        let inside = words
+            .iter()
+            .any(|w| w.start + 0.05 < at && at < w.end - 0.05);
+        assert!(!inside, "a zoom starts inside a word at {at}");
+    }
+    assert_eq!(length(&done.project), length(&desk.p));
+}
+
+#[test]
+fn styles_apply_by_their_short_name() {
+    let desk = desk();
+    let done = desk.run("apply_style style=arcade");
+    assert_eq!(text(&done.project), text(&desk.p));
+    assert_ne!(done.project.captions, desk.p.captions);
+    let error = desk.refuses("apply_style style=vaporwave");
+    assert!(
+        error.contains("arcade") && error.contains("skylight"),
+        "{error}"
+    );
+}
+
+#[test]
+fn starting_over_brings_back_the_recipes_draft() {
+    let desk = desk();
+    let source = desk
+        .p
+        .asset_path(desk.file.parent().unwrap(), &desk.p.assets[0]);
+    let report = recipes::edit(
+        &desk.ws,
+        &EditRequest {
+            sources: vec![source],
+            render: false,
+            ..EditRequest::new(VideoKind::TalkingHeadShort)
+        },
+        &mut |_| {},
+        &mut |_| unreachable!(),
+    )
+    .unwrap();
+    let dir = report.projects[0].clone();
+    let file = dir.join(PROJECT_FILE);
+    let draft = Project::load(&file).unwrap();
+    let mut made = Desk {
+        file,
+        p: draft.clone(),
+        ..desk
+    };
+    assert!(
+        made.try_at(0.0, "start_over")
+            .unwrap_err()
+            .is::<NothingToDo>()
+    );
+    for ask in [
+        "remove_captions",
+        "add_title text=Oops",
+        "speed_up from=2 to=4",
+    ] {
+        made.keep(ask);
+        made.ws.save_project(&dir, &made.p).unwrap();
+    }
+    let done = made.run("start_over");
+    assert_eq!(done.project.tracks, draft.tracks);
+    // Without the saved versions the recipe runs again, and leaves no second project behind.
+    std::fs::remove_dir_all(dir.join(".history")).unwrap();
+    let projects = || std::fs::read_dir(made.ws.projects()).unwrap().count();
+    let before = projects();
+    let again = made.run("start_over");
+    assert_eq!(projects(), before);
+    assert_eq!(length(&again.project), length(&draft));
+    assert_eq!(text(&again.project), text(&draft));
+}
+
+#[test]
+fn the_check_names_what_a_viewer_would_see() {
+    let mut desk = desk();
+    let done = desk.run("check_video");
+    assert_eq!(done.project, desk.p);
+    assert!(
+        done.warnings.iter().all(|w| !w.contains("face")),
+        "{:?}",
+        done.warnings
+    );
+    // A title on the face, and a cut through a word.
+    apply(
+        &mut desk.p,
+        json!({
+            "op": "add_text", "text": "Right on the face", "start": 5.0, "duration": 2.0,
+            "position": { "x": 0.5, "y": 0.45 }
+        }),
+    );
+    apply(
+        &mut desk.p,
+        json!({ "op": "cut_range", "from": 2.05, "to": 2.45 }),
+    );
+    let found = desk.run("check_video").warnings.join(" ");
+    assert!(found.contains("covers the face at 0:05"), "{found}");
+    assert!(found.contains("cut goes through"), "{found}");
+}
+
+#[test]
+fn bad_inputs_are_named_and_change_nothing() {
+    let desk = desk();
+    for (ask, says) in [
+        ("cut_silence", "cut_pauses"),
+        ("cut_pauses speed=fast", "pace"),
+        ("cut_pauses pace=fast", "natural"),
+        ("cut_phrase", "words"),
+        ("make_shorter length=soon", "5 to 3600"),
+        ("make_shorter length=0.2", "5 to 3600"),
+        ("slow_motion speed=3", "0.9"),
+        ("speed_up from=90 to=95", "0:28"),
+        ("add_title", "text"),
+        ("add_title text=Late at=5:00", "past the end"),
+        ("name_tag role=Chef", "name"),
+        ("picture_here", "file"),
+        ("caption_style color=greenish", "#"),
+        ("change_shape shape=round", "9:16"),
+    ] {
+        let error = desk.refuses(ask);
+        assert!(error.to_lowercase().contains(says), "{ask}: {error}");
+    }
+    let empty = Project::new("Empty", VideoKind::TalkingHeadShort, Canvas::vertical());
+    let empty = Desk { p: empty, ..desk };
+    assert!(empty.refuses("add_music").contains("video first"));
+    assert!(suggest(&empty.scene(0.0, &[]), 6).is_empty());
+}
+
+#[test]
+fn several_requests_are_one_change_or_none() {
+    let desk = desk();
+    let scene = desk.scene(0.0, &[]);
+    let ask = |text: &str| {
+        let steps = understand(text, &scene);
+        assert!(steps.len() > 1, "{text}: {steps:?}");
+        run_all(&steps, &scene, &mut |_| {}, &Stop::default())
+    };
+    let done = ask("cut the pauses, big yellow captions, add an end card").unwrap();
+    assert!(length(&done.project) < length(&desk.p) - 4.0);
+    assert_eq!(done.project.captions.font, "Anton");
+    let end = texts(&done.project, TextPreset::Cta)[0].end();
+    assert!((end - length(&done.project)).abs() < 0.05);
+    on_the_words(&desk, &done.project);
+    // What is there already is told, not an error.
+    let done = ask("add captions and add music").unwrap();
+    assert!(done.warnings.iter().any(|w| w.contains("captions")));
+    assert!(sound::beds(&done.project).next().is_some());
+    assert!(
+        ask("add captions and remove the music")
+            .unwrap_err()
+            .is::<NothingToDo>()
+    );
+    let stop = Stop::default();
+    stop.stop();
+    let steps = understand("cut the pauses", &scene);
+    assert!(run_all(&steps, &scene, &mut |_| {}, &stop).is_err());
+}
+
+/// Edits in different states: nothing on them, finished, wide, another kind.
+fn states() -> Vec<(&'static str, Desk)> {
+    let mut bare = desk();
+    bare.keep("remove_captions");
+    let mut finished = desk();
+    for ask in [
+        "cut_retakes",
+        "cut_pauses pace=tight",
+        "caption_style style=clean",
+        "add_hook",
+        "add_title text=Day one at=6",
+        "add_sounds",
+        "end_card",
+        "add_music",
+        "add_broll",
+        "punch_ins",
+        "cinematic",
+    ] {
+        finished.keep(ask);
+    }
+    let mut out = vec![
+        ("bare", bare),
+        ("captioned", desk()),
+        ("finished", finished),
+    ];
+    for (name, kind) in [
+        ("podcast", VideoKind::Podcast),
+        ("tutorial", VideoKind::Tutorial),
+        ("vlog", VideoKind::Vlog),
+        ("explainer", VideoKind::Explainer),
+        ("music video", VideoKind::MusicVideo),
+    ] {
+        let mut desk = desk();
+        desk.p.kind = kind;
+        desk.p.canvas = Canvas::from_aspect("16:9").unwrap();
+        out.push((name, desk));
+    }
+    out
+}
+
+#[test]
+fn every_suggestion_changes_the_edit() {
+    for (name, desk) in states() {
+        let first = desk.p.main().items[0].id.clone();
+        for selection in [vec![], vec![first]] {
+            let scene = desk.scene(8.5, &selection);
+            measure(&scene, &Stop::default()).unwrap();
+            let next = suggest(&scene, 50);
+            assert!(next.len() >= 3, "{name}: {next:?}");
+            for s in next.iter().filter(|s| s.action != "check_video") {
+                let done = run(s.action, &s.inputs, &scene, &mut |_| {}, &Stop::default())
+                    .unwrap_or_else(|e| panic!("{name}: {s:?}: {e:#}"));
+                assert_ne!(done.project, desk.p, "{name}: {s:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn suggestions_follow_the_edit() {
+    // Pauses in a song are music.
+    let mut song = desk();
+    song.p.kind = VideoKind::MusicVideo;
+    let scene = song.scene(0.0, &[]);
+    measure(&scene, &Stop::default()).unwrap();
+    assert!(
+        suggest(&scene, 50)
+            .iter()
+            .all(|s| !s.action.starts_with("cut_"))
+    );
+
+    let first = |desk: &Desk| -> Vec<&'static str> {
+        let scene = desk.scene(0.0, &[]);
+        measure(&scene, &Stop::default()).unwrap();
+        suggest(&scene, 3).iter().map(|s| s.action).collect()
+    };
+    let states = states();
+    let of = |name: &str| first(&states.iter().find(|s| s.0 == name).unwrap().1);
+    assert!(of("bare").contains(&"add_captions"));
+    assert!(of("captioned").contains(&"cut_pauses"));
+    assert!(
+        !of("finished")
+            .iter()
+            .any(|a| ["cut_pauses", "add_music", "add_captions"].contains(a))
+    );
+    assert!(of("tutorial").contains(&"speed_silence"));
+    // A selected caption is what the person is working on.
+    let desk = desk();
+    let page = vec![crate::captions::current(&desk.p)[0].id.clone()];
+    assert_eq!(
+        suggest(&desk.scene(8.5, &page), 1)[0].action,
+        "caption_size"
+    );
+}
+
+/// Ten minutes of talk in 120 shots with captions.
+#[test]
+fn suggestions_are_instant_on_a_long_edit() {
+    let mut desk = desk();
+    let mut words = desk.words();
+    let (one, length) = (words.words.clone(), words.duration);
+    words.words = (0..22)
+        .flat_map(|k| {
+            let by = f64::from(k) * length;
+            one.iter().cloned().map(move |mut w| {
+                (w.start, w.end) = (w.start + by, w.end + by);
+                w
+            })
+        })
+        .collect();
+    words.duration = length * 22.0;
+    words
+        .save(&desk.file.with_file_name("transcript.json"))
+        .unwrap();
+    desk.p.assets[0].duration = words.duration;
+    let clip = desk.p.main().items[0].id.clone();
+    apply(
+        &mut desk.p,
+        json!({ "op": "trim", "item": clip, "end": words.duration }),
+    );
+    let main = desk.p.main().id.clone();
+    for k in 1..120 {
+        apply(
+            &mut desk.p,
+            json!({ "op": "split", "at": f64::from(k) * 5.1, "track": main }),
+        );
+    }
+    crate::captions::apply(&mut desk.p, &words).unwrap();
+    let scene = desk.scene(100.0, &[]);
+    measure(&scene, &Stop::default()).unwrap();
+    let mut fastest = f64::MAX;
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        assert!(!suggest(&scene, 6).is_empty());
+        fastest = fastest.min(start.elapsed().as_secs_f64());
+    }
+    println!("suggest on 10 minutes: {:.1} ms", fastest * 1000.0);
+    assert!(fastest < 0.05, "{fastest} s");
+}

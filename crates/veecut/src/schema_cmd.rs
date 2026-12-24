@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use veecut_engine::ops::Op;
 
 use crate::commands::Out;
+use crate::list_cmd::{Names, names};
 
 const INTRO: &str = r#"Editor API operations. Send one, or an array applied together: [{"op":"cut_range","from":2,"to":3.5}]
 `?` marks an optional field. `=` gives its default, left out when it is null, 0 or false.
@@ -22,11 +23,18 @@ Times are timeline seconds. Positions and sizes are fractions of the canvas.
 pub struct SchemaArgs {
     /// One operation, for example add_clip, for its full JSON schema. Omit to list them all.
     pub op: Option<String>,
+    /// Instead of the operations, the names of one kind with a line about each.
+    // On the command line this is `veecut list`.
+    #[arg(skip)]
+    pub names: Option<Names>,
 }
 
 /// Every operation and type on one line each, or one operation's JSON schema. The JSON result is
 /// the full schema, or the same operation.
 pub fn schema(args: SchemaArgs) -> Result<Out> {
+    if let Some(what) = args.names {
+        return names(what);
+    }
     // `Out` writes f32 defaults as short decimals, so the text is made from its JSON.
     let mut out = Out::new("", serde_json::to_value(schemars::schema_for!(Op))?);
     match args.op {
@@ -209,7 +217,7 @@ mod tests {
 
     fn text(op: Option<&str>) -> String {
         let op = op.map(str::to_owned);
-        schema(SchemaArgs { op }).unwrap().text
+        schema(SchemaArgs { op, names: None }).unwrap().text
     }
 
     #[test]
@@ -264,6 +272,7 @@ mod tests {
         }
         let error = schema(SchemaArgs {
             op: Some("cut".into()),
+            names: None,
         })
         .err()
         .unwrap()

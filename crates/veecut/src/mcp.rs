@@ -198,7 +198,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "schema",
-                description: "Every Editor API operation with its fields and types, one line each. Pass op only when you need the full JSON schema of that one.",
+                description: "Every Editor API operation with its fields and types, one line each. Pass op only when you need the full JSON schema of that one. Pass names (transitions, effects, filters, animations, shapes or fonts) to list what you can use, with one line about each; never guess a name.",
                 schema: input_schema::<SchemaArgs>(),
             },
             Tool {

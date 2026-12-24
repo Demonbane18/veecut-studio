@@ -9,7 +9,7 @@ veecut ops --file ops.json                           ops from a file (best on Wi
 veecut ops -                                         ops from standard input
 ```
 
-`veecut schema` lists every op with its fields and types on one short page, and `veecut schema OP` prints the full JSON schema of one. `veecut undo` restores the project as it was before the last change, and `veecut redo` brings it back.
+`veecut schema` lists every op with its fields and types on one short page, and `veecut schema OP` prints the full JSON schema of one. `veecut list transitions` (or `effects`, `filters`, `animations`, `shapes`, `fonts`) prints the names you can use with one line about each. `veecut undo` restores the project as it was before the last change, and `veecut redo` brings it back.
 
 This file is long. For one change, search it for the op's name, or for the user's words in [Notes and the ops that fix them](#notes-and-the-ops-that-fix-them).
 
@@ -162,7 +162,7 @@ Any item can have a `group`: items with the same name move, duplicate and delete
 
 #### Effects
 
-`effects` is an array of up to eight objects, run in order. Each takes an `fx` slug. `amount` defaults to `1` (range `0` to `1`); `size`, `speed` and `seed` default to `0`. Sizes are fractions of canvas height; `speed` is in updates per second (up to `120`, with `0` using the effect's default). `seed` is an unsigned 32-bit integer for reproducible variation. Optional `color` is `#RRGGBB` or `#RRGGBBAA`.
+`effects` is an array of up to eight objects, run in order. Each takes an `fx` slug. `amount` defaults to `1` (range `0` to `1`); `size`, `speed` and `seed` default to `0`. Sizes are fractions of canvas height; `speed` is in updates per second (up to `120`, with `0` using the effect's default). `seed` is an unsigned 32-bit integer for reproducible variation. Optional `color` is `#RRGGBB` or `#RRGGBBAA`. `veecut list effects` prints the names with their settings.
 
 | `fx` | Parameters |
 | --- | --- |
@@ -244,7 +244,7 @@ A JSON merge patch on one item: the fields you give replace the old ones, and a 
 
 Clip fields: `asset` and `src_in` (swap the file under a clip), `speed` (the clip covers `duration * speed` seconds of source), `volume`, `muted`, `opacity`, `fit` (`cover` fills and crops around `focus`, `contain` shows the whole picture), `focus` (`{"x":..,"y":..}`), `zooms`, `frame`, `radius`, `fade_in`, `fade_out` (seconds), `transition`, `ken_burns` (`{"from_scale":1.0,"to_scale":1.1}` plus optional `from_focus` and `to_focus`), `duck`, `grade`, `mask` and [the ones below](#more-clip-fields). `null` removes an optional field: `{"grade":null}`, `{"transition":null}`.
 
-`transition` is how a clip comes in: `{"kind":"negative","duration":0.133}`. On the main track it plays from the previous clip; on an overlay track it is how the clip enters over the picture below. Only `crossfade` overlaps two main clips; the other kinds are cut effects and `duration` is the effect's length. Lengths are frames divided by the fps. The cut-effect lengths below, down to `whip`, are NextPhase Editor V1's measurements at 30 fps. From `fade_white` on, the cut is in the middle of the length, and the clip that is not playing is held still there; between clips too short for it, the transition is shortened:
+`transition` is how a clip comes in: `{"kind":"negative","duration":0.133}`. On the main track it plays from the previous clip; on an overlay track it is how the clip enters over the picture below. Only `crossfade` overlaps two main clips; the other kinds are cut effects and `duration` is the effect's length. Lengths are frames divided by the fps. The cut-effect lengths below, down to `whip`, are NextPhase Editor V1's measurements at 30 fps. From `fade_white` on, the cut is in the middle of the length, and the clip that is not playing is held still there; between clips too short for it, the transition is shortened. `veecut list transitions` prints this list:
 
 | Kind | What it does | Usual length |
 | --- | --- | --- |

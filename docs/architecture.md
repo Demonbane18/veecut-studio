@@ -2274,6 +2274,8 @@ veecut cut-phrase "PHRASE" [--occurrence N]
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds
 veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
                                       schema; --json without OP is the full JSON schema
+veecut list KIND                      names to use in an edit with a line about each: transitions, effects,
+                                      filters, animations, shapes or fonts (MCP: `schema` with `names`)
 veecut undo / veecut redo
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       draft to outbox/<slug>-v<n>.mp4, final to outbox/<slug>-final.mp4

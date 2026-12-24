@@ -482,9 +482,13 @@ What a clip's sound can go through, beside the mix.
   11.5 MB a minute). A file that covers a clip is used whatever its name says beyond that, so
   trimming and another amount cost nothing. Files nobody played for two weeks go when the next one
   is made. It takes about 0.4 s for a minute on an M6 Mac mini.
+- A piece that begins after the end of the recording ends the file, whatever length the project gives
+  the clip: 5.8 MB a piece would fill a disk. The mix pads what is missing with silence.
 - A preview starts it as a child of its own (`__clean-voice`, answered by `sound::serve`, the second
   call in every `main`) before ffmpeg, so Stop ends it and nothing waits for it on the UI thread. A
-  program that does not call `serve`, such as a test, cleans up before the mix starts.
+  program that does not call `serve`, such as a test, cleans up before the mix starts. Anybody can
+  type that command too, so the child refuses inside an agent run and writes only files with these
+  names right in a `.cache` folder.
 - `voice_cleanup` stays the project's default. RNNoise is made for speech: it took a cheering crowd
   at a rocket launch down by 18 dB, where the old filter takes 0.1. A person chooses it per clip.
 - **Voices** (`voice.rs`). `Clip.voice` as ffmpeg filters that every build has. Deep and High shift
@@ -498,7 +502,8 @@ What a clip's sound can go through, beside the mix.
   perfect silence. `headphones` says whether the voice would be recorded together with the video;
   it is for a warning, never a refusal. `next_file` and `place` put a take in the project's
   `media/` folder and on its voice track. Studio's Info.plist has the text macOS shows when it asks.
-  Agents cannot record: `veecut record` refuses inside an agent run and is no MCP tool.
+  Agents cannot record: `veecut record` refuses inside an agent run and without a terminal, and is no
+  MCP tool.
 
 ### `graphics`
 
@@ -635,6 +640,15 @@ sentences take the English rules, with every Filipino word kept out of them ("1 
 and pesos are rewritten first, because those rules do not know them. The models want whole words in
 lower case, so capitals of five letters and more are lowered, and "i-" before an English verb is
 written "ee-" for ZONOS3-Mini, which reads it as the English letter otherwise.
+
+`speak` is where an agent is stopped, so every way to a voice-over has the same rules. In an agent run
+it refuses a voice of a service with a key (`voices::refuse_paid` names a free one) unless
+`[voices] agents_may_pay` is on, also when the person saved that voice for every script. An agent that
+VeeCut started has nobody to ask, so its `download` counts for nothing and it gets `NeedsDownload`;
+the agent of an outside MCP client can ask its person.
+
+Requests to a voice follow no redirect, because ureq would take `x-goog-api-key` and `xi-api-key`
+along, and the ones to the server on this computer ignore proxy settings (`speak::client`).
 
 Lines are cached in `speech/` by voice, model and text, so a script with one new sentence has that
 one said. Models and programs come from pinned addresses through `download.rs`, which transcription
@@ -784,6 +798,9 @@ pub fn run_all(steps: &[Match], scene: &Scene, progress, stop: &Stop) -> Result<
 - `run` works on a copy, only through `ops`, and never writes `project.json`: the caller saves
   `Done::project` as one undo step with `save_project_if`. An edit that is already so returns the
   error `NothingToDo`. `check_video` returns the project unchanged.
+- `start_over` can bring new transcripts. They travel in `Done::transcripts`, where later steps of the
+  same request read them, and `Done::keep_words` writes them once the project is saved. A dry run, a
+  failed save or Stop leaves a person's corrected words alone.
 - Inputs are text (`BTreeMap<String, String>`) checked against the action's `InputKind` first.
 - Cuts are planned on the words as they are on the timeline (`said.rs`), so they hold after changes
   by hand. `timemap.rs` applies them: picture and voice are cut or retimed together; captions keep
@@ -1007,7 +1024,9 @@ impl Workspace {
     pub fn next_draft_path(&self, slug: &str) -> Result<PathBuf>;   // outbox/<slug>-v<n>.mp4
     pub fn project_exports(&self, slug: &str) -> Result<Vec<(ExportName, PathBuf)>>; // Draft(u64) or Final
     pub fn check_output(&self, path: &Path) -> Result<()>;  // refuses output onto the workspace's own files
+    pub fn check_words(&self, path: &Path) -> Result<()>;   // whether a script, lines or lyrics may come from there
 }
+pub fn read_words(path: &Path) -> Result<String>; // the words of a text file, after the same check
 // workspace::harness
 pub fn check(ws: &Workspace) -> Vec<Wiring>;   // each maintained agent file: present, current, outdated, customised, missing, invalid, unreadable
 pub fn summary(wiring: &[Wiring]) -> String;    // the section `connect` and `doctor` print
@@ -1029,6 +1048,7 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // [agent] fallback = ["codex", "opencode"]; Config.agent.fallback_for(first) is the chain: known names in order, without `first`, no repeats.
 // [higgsfield] connected = true lets Studio start the Higgsfield CLI.
 // [speak] voice = "Ximena": the voice of a script that names none, in the languages it speaks.
+// [voices] agents_may_pay = true lets agents use the voices of a service with the person's key (default false).
 // [studio] guide = false keeps Studio's First steps from opening by itself (Config.studio.guide, default true).
 // [studio] reduce_motion = true | false overrides the system's setting (Config.studio.reduce_motion).
 // [studio] text_size = "small" | "medium" | "large" (TextSize::zoom: 1.0, 1.15, 1.3); Settings in the top bar saves it.
@@ -1082,7 +1102,9 @@ pub enum Output {
 pub fn run(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
 pub fn run_with_fallback(ws: &Workspace, kind: AgentKind, prompt: &str, selection: &Selection, fallback: &[AgentKind], stop: &Stop, on_output: &mut dyn FnMut(Output)) -> Result<Outcome>;
 pub fn sign_in(kind: AgentKind) -> Result<std::process::ExitStatus>; // the CLI's own sign-in in this terminal; AgentKind::sign_in_command() names it
-pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN"; // "1" in every agent `run` starts
+pub const AGENT_RUN_ENV: &str = "VEECUT_AGENT_RUN"; // "1" in every agent `run` starts, "mcp" in `veecut mcp` of any other
+pub fn in_agent_run() -> bool;       // either of them
+pub fn started_by_veecut() -> bool;  // "1": nobody can answer its questions
 pub struct NoteAnnotation<'a> { pub region: Option<Rect>, pub frame_path: Option<&'a Path> }
 pub fn studio_prompt(
     project: &Path,
@@ -1181,8 +1203,10 @@ runs out, the error is the last started agent's. Fallback is off until `[agent] 
 lists agents; unknown names in it are ignored. `veecut-eval` calls `run`, so an evaluation
 always measures the named agent.
 
-Every agent `run` starts has `VEECUT_AGENT_RUN=1`. `veecut mcp` sets it for itself, since only
-agents call it and some pass their MCP servers no environment. With it set:
+Every agent `run` starts has `VEECUT_AGENT_RUN=1`, and so has the `veecut mcp` that VeeCut registers
+for a run of Claude, Codex or an ACP agent, because some agents pass their MCP servers no environment.
+A `veecut mcp` without it was started by the person's own agent and sets `mcp` for itself, since only
+agents call it. `veecut studio` takes it off: a person sits at the window. With either value:
 
 - `veecut agent` and `veecut connect` refuse to run.
 - `veecut skills install`, `add`, `update` and `remove` refuse, and a catalog refresh never
@@ -1191,8 +1215,12 @@ agents call it and some pass their MCP servers no environment. With it set:
 - Higgsfield needs `[higgsfield] connected = true`, and paid jobs `agents_may_spend = true` too.
   Once connected, price checks and `veecut generate wait`, which costs nothing, stay open. A
   `--image` must be inside the workspace, as over MCP.
-- The `--out` of `frame`, `frames` and `render` and an `edit --copy` text file must be inside the
-  workspace after following links, as over MCP.
+- The `--out` of `frame`, `frames`, `render`, `say` and `music`, `render --audio` and the text files of
+  `say`, `edit --script` and `edit --copy` must be inside the workspace after following links, as over
+  MCP.
+- A voice that costs money needs `[voices] agents_may_pay = true`. With the value `1`, no voice is
+  downloaded either.
+- `veecut record` and `veecut voices --my-voice` refuse.
 
 This stops a mistaken or misled agent, not a hostile one: a command line can unset the variable.
 
@@ -1334,11 +1362,22 @@ The editor, the CLI and agents write the same files, so every save follows these
   server. [harnesses.md](harnesses.md) lists which agent reads which file and what was checked
   against the real CLI.
 - **Outputs.** `Workspace::check_output` is the one guard for a file a command writes at a
-  path the caller chose (`frame`, `frames` and `render`, from the CLI or MCP). After following
-  links it refuses `inbox/`, `.veecut/`, the skill roots, any project's `project.json`,
+  path the caller chose (`frame`, `frames`, `render`, `render --audio`, `say --out` and
+  `music --out`), asked before the file is made. After following links it refuses `inbox/`,
+  `.veecut/`, the skill roots, a file that is in `my-sounds/` already, any project's `project.json`,
   transcripts and history, `my-style.toml`, `my-rules.md`, `skills.lock.json`, `.env`,
   `.gitignore`, the agent files above, any file a project uses as an asset, an existing
   folder, and a link whose target is missing.
+- **Words.** `workspace::read_words` is the one reader of a script, lines or lyrics from a text file:
+  `say`, `edit --script`, `edit --copy`, the texts in a folder and Studio's start screen. Words end up
+  on the screen, at an agent's company and at the company of a voice, so it refuses hidden files (and,
+  in a workspace, anything in a hidden folder), also behind a link, and a link in a workspace that
+  leads out of it. A folder that a person linked to another disk stays usable. `Workspace::check_words`
+  also holds an agent to its workspace. A new way to read words from a path goes through these two.
+- **Commands to paste.** `recipes::quoted` and `quoted_path` write every argument of a command VeeCut
+  suggests, for the shell of this system. File names and spoken words can come from somebody else.
+- **Files a project names.** `fsutil::read_up_to` reads `.cube` files and fonts: regular files only,
+  and no more than a limit.
 
 Callers: short CLI and MCP edits (`ops`, `cut-phrase`, `captions`, `note`, `sources`) run inside
 `edit_project`, so they always apply to the current project. Long ones (`add`, `skills apply`,
@@ -1586,6 +1625,7 @@ pub fn contact_sheet(candidates: &[Candidate], out: &Path) -> Result<()>;   // n
 pub struct Fetched { pub path: PathBuf, pub source: Source, pub candidate: Candidate }
 /// Into <ws>/footage/<provider>-<id>.<ext> through a .part file, within the caps, ffprobe-checked as the
 /// expected kind, with <file>.source.json beside it. An earlier download of the same id is reused.
+/// Over https only, redirects included: a provider's http:// address is asked for as https://.
 pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched>;
 /// Adds a fetched file to a project as an asset and records its source through ops.
 pub fn add_to_project(ws: &Workspace, project: &mut Project, project_dir: &Path, fetched: &Fetched, role: AssetRole) -> Result<String>;
@@ -1848,7 +1888,10 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   search from nine projects on. The menu (the dots, or a right-click) has Show in folder, Rename (a
   `/name` set through `edit_project`, so it is one undo step in that project), Duplicate
   (`copy_project`, the copy is marked New), Copy for older editors when `style_parts` has entries,
-  and Delete, which asks and then moves the folder to the system's Trash (`trash` crate).
+  and Delete, which asks and then moves the folder to the system's Trash (`trash` crate). It is
+  pinned to 5.4.2, which its author calls the final release. It has no known hole, does one small
+  thing that a person asked for, and a folder of VeeCut's own would be a second bin nobody empties.
+  Replace it when a system changes its Trash or an advisory names it.
 - **Start screen.** One box, "What are you making?". `files.rs` reads what is dropped or chosen on a
   worker: folders one level deep, streams and length of each file, a picture of it; a text file
   becomes the words. Files are used where they are; `inbox/` has its own icon. `words.rs` tells a
@@ -1859,7 +1902,8 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   waits for them. What this computer lacks (ffmpeg from `media`, speech to text from
   `transcribe::status`) is one line with one button, only when the video needs it. Downloads, uploads
   and searches are said in the box before anything starts. A voice that is not here yet comes back
-  as `NeedsDownload`, and a dialog asks with its size.
+  as `NeedsDownload`, and a dialog asks with its size. A voice of a service says "may cost" in the
+  list, and a line under it and in the box says who gets the script.
 - **First cut.** The box shows a picture of the recording, one plain step (`run::plain`), how far the
   latest `NN%` or `N of M` line is, the time, and Stop. Stop sets the `generate::Stop` that
   `edit_until` reads; everything in the box stays, so it can start again. A stopped run deletes
@@ -1897,7 +1941,7 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
     A test holds them to requests `understand` does not match.
   - `ask/row.rs` is the row above the field: the run with Stop, then `Says` (a result, a failure or
     a question) until it is closed or something else is sent. `ask/history.rs` is the drawer.
-  - `ask/voice.rs` records a WAV, reads it with `transcribe::transcribe_if_ready` and types the
+  - `ask/voice.rs` records a WAV in a folder only this account can open, reads it with `transcribe::transcribe_if_ready` and types the
     words. It never sends them.
 - **Messages.** `toasts.rs` draws them over the lower left of the player. One goes after six seconds,
   an error stays in full until it is closed.
@@ -2565,7 +2609,7 @@ subcommand. Without `--workspace`, an existing folder or `project.json` path dis
 owning workspace, even from outside a workspace. An explicit `--workspace DIR` is
 authoritative; MCP stays rooted in its server workspace. Both reject project paths outside
 the selected workspace, including symlink escapes. Rooted MCP also confines what it writes
-(`frame`/`frames`/`render` `out`) and text files it reads (`edit` `copy`) to the workspace; MCP
+(`frame`/`frames`/`render` `out`) and text files it reads (`edit` `copy` and `script`, `say` `text`) to the workspace; MCP
 `ops` takes JSON only. It is declared as a required array of objects with a string `op`, a form every
 client's argument check accepts (OpenCode refuses what a tool does not declare); one object or a
 JSON string works too. Every output path of `frame`, `frames` and `render` passes
@@ -2640,7 +2684,8 @@ veecut list KIND                      names to use in an edit with a line about 
                                       filters, animations, shapes or fonts (MCP: `schema` with `names`)
 veecut undo / veecut redo
 veecut record [--seconds N] [--at T] [--microphone NAME] | --list
-                                      a voice-over from the microphone after a count of three; people only
+                                      a voice-over from the microphone after a count of three; people only,
+                                      in a terminal
 veecut music [pads|plucks|beat] [--seconds N --out FILE.wav]
                                       built-in music under the whole edit, or in a file; without a name the list
 veecut render --audio FILE [--range A-B]   the sound alone as .mp3, .m4a or .wav

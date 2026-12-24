@@ -147,7 +147,7 @@ executable, configuration home or spend ledger.
     main and overlay clips: on main it is from the previous clip, on an overlay it is how the
     clip enters over what is below. Only crossfade overlaps main clips; the rest are cut effects
     whose `duration` is the effect length (30 fps: flash 1 frame, negative 4, glitch 4, tiles 9,
-    focus 9, whip 4).
+    focus 9, whip 4). `TransitionKind::usual_length(fps)` has the length of every kind.
   - `Clip.mask: Option<Mask>` (`asset`, `offset`, `outline`): a mask video the size of the
     clip's asset, brightness = opacity, framed exactly like the clip, mask time = clip source
     time − `offset`; `outline` draws a white sticker edge (fraction of canvas height).
@@ -2316,6 +2316,33 @@ Graphics V3 (see CREDITS.md); the code is new.
   the safe area, and caption placement avoids its whole footprint. Spanning the project makes it
   a story progress bar.
 - Marker and Meter default to no entrance or exit animation.
+
+#### Transitions, effects and their cards
+
+- `render/transitions.rs` holds what a cut looks like. `on_layer` changes the entering clip's own
+  picture, `on_frame` the finished frame. The kinds that show both clips (`TransitionKind::joins`)
+  are a `Join`: `draw_join` in `compose.rs` draws each clip as a whole frame and `Join::draw` mixes
+  them. The cut is in the middle of the transition. The clip that is not playing yet, or no
+  longer, is held on its frame nearest to the cut, so its decoder keeps running and only the next
+  one opens early. At progress 0 and 1 the bytes are the clips' own.
+- `join` shortens a transition to the room the two clips have, so neighbours never overlap. On an
+  overlay track the clip comes in alone inside its own frame, over the overlay that ended there
+  (`held_under`). The first main clip comes in from the empty picture.
+- Zooms, the spin and the shake are one `Camera` seen at two times; the difference is the motion
+  blur (`Work::smear`: a picture averaged with itself a half, a quarter, an eighth of the way back).
+  Pictures seen from afar go on mirrored past their edges.
+- `render/effects.rs` draws the effects since format 5; `fx.rs` has the older ones and the tools
+  both share. Moving effects go by the frame's time and repeat every `1 / speed` seconds (`dust`:
+  48 changes). Settings left at 0 take the default in `Fx::params`.
+- `ops::every_cut(&Project, Option<&Transition>) -> EveryCut { ops, cuts, skipped }` puts one
+  transition on every main cut, or takes all away, as patches for one `apply_all`. It uses at most
+  half of the shorter clip, leaves out cuts where less than half the length would fit, and spaces
+  flashing kinds at least 0.4 s apart. A crossfade lengthens the clip before it by the blend, so
+  nothing on the timeline moves; a cut whose file has no more to show is left out.
+- `render::Gallery` draws cards of 12 small frames (`Sample::{Effect, Transition, Text, TextLoop,
+  Filter}`) through `render_at`, about 5 ms each. Keep one per worker thread; `STILL` is the frame
+  to show at rest and `SECONDS` the length of a round. The pictures are drawn in code, or the first
+  is a frame of the person's edit.
 - Press Start 2P (OFL, from upstream Google Fonts) is embedded and preferred over an installed copy.
 - Kit sounds `chiptune` (a seamless 27.4 s loop, 16 bars at 140 BPM), `coin` (0.25 s, 988 to
   1319 Hz) and `blip` (a 45 ms pip). Kit v3 adds `tonal_pop` and `shimmer` for Graphite,
@@ -2403,6 +2430,8 @@ veecut do ACTION [INPUT=VALUE]...     simple edits without an agent, one undo st
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds
 veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
                                       schema; --json without OP is the full JSON schema
+veecut list KIND                      names to use in an edit with a line about each: transitions, effects,
+                                      filters, animations, shapes or fonts (MCP: `schema` with `names`)
 veecut undo / veecut redo
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       draft to outbox/<slug>-v<n>.mp4, final to outbox/<slug>-final.mp4

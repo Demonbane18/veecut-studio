@@ -90,6 +90,7 @@ These habits keep small models on track, and they work for big ones too.
 - Put the ops for one note in one JSON array so they apply together.
 - On Windows, quoting JSON on the command line is fragile. Write the ops to a file and run `veecut ops --file ops.json`.
 - `veecut schema` lists every op with its fields and types on one short page. `veecut schema OP` prints the full JSON schema of one op; you rarely need it.
+- `veecut list transitions|effects|filters|animations|shapes|fonts` prints the names you can use, with one line about each. Never guess a name. Over MCP, pass `names` to `schema`.
 - `set` paths follow `veecut status --json`: `/captions/size`, `/captions/position` (smaller is higher), `/look/preset`, `/audio/duck_db`, `/tracks/N/muted`.
 
 ## Found footage, sound and cut-outs

@@ -9,7 +9,7 @@ veecut ops --file ops.json                           ops from a file (best on Wi
 veecut ops -                                         ops from standard input
 ```
 
-`veecut schema` lists every op with its fields and types on one short page, and `veecut schema OP` prints the full JSON schema of one. `veecut undo` restores the project as it was before the last change, and `veecut redo` brings it back.
+`veecut schema` lists every op with its fields and types on one short page, and `veecut schema OP` prints the full JSON schema of one. `veecut list transitions` (or `effects`, `filters`, `animations`, `shapes`, `fonts`) prints the names you can use with one line about each. `veecut undo` restores the project as it was before the last change, and `veecut redo` brings it back.
 
 This file is long. For one change, search it for the op's name, or for the user's words in [Notes and the ops that fix them](#notes-and-the-ops-that-fix-them).
 
@@ -167,7 +167,7 @@ Any item can have a `group`: items with the same name move, duplicate and delete
 
 #### Effects
 
-`effects` is an array of up to eight objects, run in order. Each takes an `fx` slug. `amount` defaults to `1` (range `0` to `1`); `size`, `speed` and `seed` default to `0`. Sizes are fractions of canvas height; `speed` is in updates per second (up to `120`, with `0` using the effect's default). `seed` is an unsigned 32-bit integer for reproducible variation. Optional `color` is `#RRGGBB` or `#RRGGBBAA`.
+`effects` is an array of up to eight objects, run in order. Each takes an `fx` slug. `amount` defaults to `1` (range `0` to `1`); `size`, `speed` and `seed` default to `0`. Sizes are fractions of canvas height; `speed` is in updates per second (up to `120`, with `0` using the effect's default). `seed` is an unsigned 32-bit integer for reproducible variation. Optional `color` is `#RRGGBB` or `#RRGGBBAA`. `veecut list effects` prints the names with their settings.
 
 | `fx` | Parameters |
 | --- | --- |
@@ -181,12 +181,12 @@ Any item can have a `group`: items with the same name move, duplicate and delete
 | `scanlines` | `amount` sets contrast; `size` sets line pitch (up to `0.05`). |
 | `sketch` | `amount` mixes in edges and hatching; `size` sets line weight (up to `0.02`); `speed` sets the rate of the line animation. |
 | `posterize` | `amount` sets how far to reduce tonal levels; higher values leave fewer levels. |
-| `vhs` | Old video tape; `speed` sets refresh rate; `seed` sets the pattern. |
+| `vhs` | Old video tape; `speed` sets how often the noisy band rolls by each second (up to `2`, default `0.25`); `seed` sets the pattern. |
 | `fisheye` | Bulges the middle like a very wide lens. |
 | `mirror` | Reflects the left half onto the right half. |
 | `zoom_blur` | Streaks outward from the center; `size` sets their length (up to `0.3`, default `0.08`). |
 | `light_leak` | Colored light drifts across; `speed` sets passes per second (up to `2`, default `0.2`); `color` is warm orange without one; `seed` sets the pattern. |
-| `dust` | Specks of an old film print; `size` sets the largest (up to `0.02`, default `0.004`); `speed` sets refresh rate (default `12`); `seed` sets the pattern. |
+| `dust` | Specks of an old film print; `size` sets the largest (up to `0.02`, default `0.004`); `speed` sets changes per second (default `12`); `seed` sets the pattern. |
 | `duotone` | Navy shadows and highlights in `color` (cream without one). |
 | `halftone` | Printed dots; `size` sets their spacing (up to `0.05`, default `0.012`). |
 | `bars` | Bars at the top and bottom; `size` sets the height of each (up to `0.4`, default `0.12`); `color` is black without one. |
@@ -249,7 +249,7 @@ A JSON merge patch on one item: the fields you give replace the old ones, and a 
 
 Clip fields: `asset` and `src_in` (swap the file under a clip), `speed` (the clip covers `duration * speed` seconds of source), `volume`, `muted`, `opacity`, `fit` (`cover` fills and crops around `focus`, `contain` shows the whole picture), `focus` (`{"x":..,"y":..}`), `zooms`, `frame`, `radius`, `fade_in`, `fade_out` (seconds), `transition`, `ken_burns` (`{"from_scale":1.0,"to_scale":1.1}` plus optional `from_focus` and `to_focus`), `duck`, `grade`, `mask` and [the ones below](#more-clip-fields). `null` removes an optional field: `{"grade":null}`, `{"transition":null}`.
 
-`transition` is how a clip comes in: `{"kind":"negative","duration":0.133}`. On the main track it plays from the previous clip; on an overlay track it is how the clip enters over the picture below. Only `crossfade` overlaps two main clips; the other kinds are cut effects and `duration` is the effect's length. Lengths are frames divided by the fps. The cut-effect lengths below are NextPhase Editor V1's measurements at 30 fps:
+`transition` is how a clip comes in: `{"kind":"negative","duration":0.133}`. On the main track it plays from the previous clip; on an overlay track it is how the clip enters over the picture below. Only `crossfade` overlaps two main clips; the other kinds are cut effects and `duration` is the effect's length. Lengths are frames divided by the fps. The cut-effect lengths below, down to `whip`, are NextPhase Editor V1's measurements at 30 fps. From `fade_white` on, the cut is in the middle of the length, and the clip that is not playing is held still there; between clips too short for it, the transition is shortened. `veecut list transitions` prints this list:
 
 | Kind | What it does | Usual length |
 | --- | --- | --- |
@@ -262,14 +262,14 @@ Clip fields: `asset` and `src_in` (swap the file under a clip), `speed` (the cli
 | `focus` | the clip opens out of focus and racks sharp | 9 frames (0.3) |
 | `whip` | the previous picture zooms out faster and faster, then the clip cuts in | 4 frames (0.133) |
 | `pixelate` | incoming picture resolves from large blocks to sharp in six steps | 0.4 s |
-| `fade_white` | dips through white | 0.5 s |
+| `fade_white` | dips through white; on an overlay, the clip comes out of white | 0.5 s |
 | `blur` | the previous picture melts out of focus and the clip sharpens out of it | 0.5 s |
-| `slide_left`, `slide_right`, `slide_up`, `slide_down` | the clip pushes the previous picture out in that direction | 0.5 s |
+| `slide_left`, `slide_right`, `slide_up`, `slide_down` | the clip pushes the previous picture out in that direction; on an overlay, it slides in inside its frame | 0.4 s |
 | `wipe`, `circle`, `split` | the clip is uncovered by an edge from left to right, a growing circle, or a gap opening in the middle | 0.5 s |
-| `zoom_in`, `zoom_out` | the camera rushes into, or pulls back out of, the previous picture | 0.5 s |
+| `zoom_in`, `zoom_out` | the camera rushes into, or pulls back out of, the previous picture | 0.4 s |
 | `spin` | the picture whirls around once | 0.5 s |
-| `shake` | the camera jolts on the cut | 0.5 s |
-| `light_leak` | warm light floods the cut | 0.5 s |
+| `shake` | the camera jolts on the cut | 0.4 s |
+| `light_leak` | warm light floods the cut | 0.6 s |
 
 Studio fills in these lengths when you pick a kind, capped at the clip's length. In ops, `duration` is required.
 

@@ -5,13 +5,16 @@ mod audio;
 mod backdrop;
 mod compose;
 mod decode;
+mod effects;
 mod fx;
+mod gallery;
 mod grade;
 mod grade_key;
 pub(crate) mod grade_lut;
 pub(crate) mod hdr;
 pub(crate) mod layer;
 pub mod math;
+mod transitions;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -31,6 +34,7 @@ use crate::project::{Canvas, Project};
 use compose::{Grade, Scratch};
 use decode::DecoderPool;
 pub use decode::canvas_rect;
+pub use gallery::{Gallery, Sample};
 
 pub use audio::{PreviewMix, mix_audio, preview_mix};
 

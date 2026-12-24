@@ -22,6 +22,7 @@ use super::grade_key;
 use super::grade_lut::{ColorLut, Luts};
 use super::layer::{self, Placed};
 use super::math::{self, channel_curves, color_unchanged, separable};
+use super::transitions::{self, Join};
 
 pub(crate) struct Grade {
     skip: bool,
@@ -104,14 +105,14 @@ impl Scratch {
 }
 
 /// What every drawing step of one frame needs.
-struct Frame<'a> {
-    project: &'a Project,
+pub(super) struct Frame<'a> {
+    pub project: &'a Project,
     dir: &'a Path,
-    t: f64,
+    pub t: f64,
     w: u32,
-    h: u32,
+    pub h: u32,
     /// One frame, in seconds.
-    step: f64,
+    pub step: f64,
     clip_bounds: Option<Cell<Option<Rect>>>,
 }
 
@@ -233,7 +234,7 @@ pub(crate) fn render_at(
     if behind.is_none() {
         gfx.draw_behind(project, f.t, &mut pixmap.as_mut());
     }
-    cut_effects(&mut pixmap, &f);
+    transitions::on_frame(&mut pixmap, &f);
     let filter = match &project.look.filter {
         Some(filter) => {
             let file = lut_file(&f, Some(filter))?;
@@ -404,6 +405,9 @@ fn draw_main(
     s: &mut Scratch,
     gfx: &mut Graphics,
 ) -> Result<()> {
+    if let Some(join) = transitions::join(items, f.t, f.step) {
+        return draw_join(pixmap, f, items, &join, pool, s, gfx);
+    }
     let visible: Vec<usize> = (0..items.len())
         .filter(|&i| items[i].contains(f.t) && items[i].clip().is_some())
         .collect();
@@ -468,6 +472,33 @@ fn draw_main(
     Ok(())
 }
 
+/// A cut that shows both clips: each is drawn whole, the one that is not playing held still.
+fn draw_join(
+    pixmap: &mut Pixmap,
+    f: &Frame,
+    items: &[Item],
+    join: &Join,
+    pool: &mut DecoderPool,
+    s: &mut Scratch,
+    gfx: &mut Graphics,
+) -> Result<()> {
+    let [mut from, mut to] = [s.frame(pixmap)?, s.frame(pixmap)?];
+    if let Some(i) = join.from {
+        let held = f.t.min(items[i].end() - f.step * 0.5);
+        draw_main_clip(&mut from, &f.at(held), items, i, pool, s, gfx)?;
+    } else {
+        draw_backdrop(&mut from, f, None, None, pool, &mut s.tools)?;
+    }
+    let i = join.to;
+    let held = f.t.max(items[i].start + fx::EPS);
+    draw_main_clip(&mut to, &f.at(held), items, i, pool, s, gfx)?;
+    let (w, h) = (f.w as usize, f.h as usize);
+    let (one, two) = (Some(from.data()), to.data());
+    join.draw(one, two, pixmap.data_mut(), w, h, &mut s.tools.work);
+    s.spare_frames.extend([from, to]);
+    Ok(())
+}
+
 fn draw_main_clip(
     pixmap: &mut Pixmap,
     f: &Frame,
@@ -479,8 +510,8 @@ fn draw_main_clip(
 ) -> Result<()> {
     let item = &items[i];
     let clip = item.clip().expect("visible main items are clips");
-    let enter = entering(item, clip, f.t);
-    let whip = whip_out(items, i, f.t);
+    let enter = transitions::entering(item, f.t);
+    let whip = transitions::whip_out(items, i, f.t);
     let tiles = matches!(enter, Some((TransitionKind::Tiles, _))) && i > 0;
     if tiles {
         // The previous picture, held on its last frame, shows in the panes not yet switched.
@@ -519,7 +550,7 @@ fn draw_main_clip(
     let Scratch { a, b, tools, .. } = s;
     let (mut alpha, _) = clip_layer(f, item, clip, whip, f.w, f.h, pool, a, b, tools)?;
     let work = &mut tools.work;
-    let gain = layer_transition(f, item, a, f.w, f.h, &mut alpha, enter, false, work)?;
+    let gain = transitions::on_layer(f, item, a, f.w, f.h, &mut alpha, enter, false, work);
     let gain = gain * fade_gain(item, clip, f.t) * opacity(clip);
     put(pixmap, a, alpha, gain);
     let at = Transform::identity();
@@ -547,7 +578,7 @@ fn draw_composed(
     let big = f.enlarged(supersample(item, clip));
     let Scratch { a, b, tools, .. } = s;
     let (mut alpha, content) = clip_layer(&big, item, clip, whip, big.w, big.h, pool, a, b, tools)?;
-    let extra = layer_transition(
+    let extra = transitions::on_layer(
         &big,
         item,
         a,
@@ -557,7 +588,7 @@ fn draw_composed(
         enter,
         false,
         &mut tools.work,
-    )?;
+    );
     let fade = fade_gain(item, clip, f.t);
     let solid = opacity(clip) * extra;
     let content = content.unwrap_or(Rect::FULL);
@@ -800,12 +831,16 @@ fn draw_overlay(
     if pose.is_some_and(|p| p.opacity == 0.0 || p.reveal == 0.0) {
         return Ok(());
     }
-    let whip = whip_out(items, i, f.t);
+    if let Some(under) = transitions::held_under(items, i, f.t) {
+        let held = f.at(items[under].end() - f.step * 0.5);
+        draw_overlay(pixmap, &held, items, under, pool, s, gfx)?;
+    }
+    let whip = transitions::whip_out(items, i, f.t);
     let Scratch { a, b, tools, .. } = s;
     let (mut alpha, _) = clip_layer(f, item, clip, whip, w, h, pool, a, b, tools)?;
-    let enter = entering(item, clip, f.t);
+    let enter = transitions::entering(item, f.t);
     let work = &mut tools.work;
-    let gain = layer_transition(f, item, a, w, h, &mut alpha, enter, true, work)?
+    let gain = transitions::on_layer(f, item, a, w, h, &mut alpha, enter, true, work)
         * fade_gain(item, clip, f.t)
         * opacity(clip);
     if gain > 0.001 {
@@ -1062,117 +1097,6 @@ fn mask_frame(
     Ok(true)
 }
 
-/// The kind and 0..1 progress of the transition `clip` is entering with at `t`, if any.
-fn entering(item: &Item, clip: &Clip, t: f64) -> Option<(TransitionKind, f64)> {
-    let tr = clip.transition.as_ref()?;
-    Some((tr.kind, fx::progress(t, item.start, tr.duration)?))
-}
-
-/// Progress and length of a whip out of `items[i]`: a clip on the same track starts where it
-/// ends with a whip transition, and `t` is in its last `duration`.
-fn whip_out(items: &[Item], i: usize, t: f64) -> Option<(f64, f64)> {
-    let end = items[i].end();
-    let d = items
-        .iter()
-        .filter(|n| (n.start - end).abs() < 1e-3)
-        .find_map(|n| {
-            let tr = n.clip()?.transition.as_ref()?;
-            (tr.kind == TransitionKind::Whip).then_some(tr.duration)
-        })?;
-    Some((fx::progress(t, end - d, d)?, d))
-}
-
-/// The parts of an entering transition drawn on a layer: rack focus, tile reveal and, on
-/// overlays, the fade-in, the dip from black and the white box. Returns extra opacity.
-fn layer_transition(
-    f: &Frame,
-    item: &Item,
-    px: &mut [u8],
-    w: u32,
-    h: u32,
-    alpha: &mut bool,
-    enter: Option<(TransitionKind, f64)>,
-    overlay: bool,
-    work: &mut fx::Work,
-) -> Result<f32> {
-    let Some((kind, p)) = enter else {
-        return Ok(1.0);
-    };
-    match kind {
-        TransitionKind::Focus => work.blur(px, w, h, fx::focus_radius(p, f.h), *alpha),
-        TransitionKind::Pixelate => {
-            fx::pixelate(px, w as usize, h as usize, fx::pixelate_size(p, f.h));
-        }
-        TransitionKind::Tiles => {
-            let order = fx::tile_order(fx::seed(&item.id));
-            fx::tiles(px, w as usize, h as usize, &order, fx::tile_step(p));
-            *alpha = true;
-        }
-        TransitionKind::Crossfade if overlay => return Ok(p as f32),
-        TransitionKind::Dip if overlay => {
-            let k = (p * 256.0) as u32;
-            par_rows(px, w as usize * 4, |_, band| {
-                for c in band.as_chunks_mut::<4>().0 {
-                    for v in &mut c[..3] {
-                        *v = ((*v as u32 * k) >> 8) as u8;
-                    }
-                }
-            });
-        }
-        TransitionKind::Flash if overlay => {
-            px.fill(255);
-            *alpha = false;
-        }
-        _ => {}
-    }
-    Ok(1.0)
-}
-
-/// Whole-frame cut effects: dip and flash on main-track cuts, negatives and datamosh on main
-/// and overlay cuts.
-fn cut_effects(pixmap: &mut Pixmap, f: &Frame) {
-    let (mut black, mut white, mut negative) = (0f32, 0f32, false);
-    let mut glitch = None;
-    for track in &f.project.tracks {
-        let main = track.kind == TrackKind::Main;
-        if track.hidden || !(main || track.kind == TrackKind::Overlay) {
-            continue;
-        }
-        for item in &track.items {
-            let Some(tr) = item.clip().and_then(|c| c.transition.as_ref()) else {
-                continue;
-            };
-            let (cut, d) = (item.start, tr.duration);
-            match tr.kind {
-                TransitionKind::Dip if main => black = black.max(math::peak_at_cut(f.t, cut, d)),
-                TransitionKind::Flash if main => {
-                    white = white.max(fx::flash_amount(f.t, cut, d, f.step));
-                }
-                TransitionKind::Negative => negative |= fx::negative_on(f.t, cut, d),
-                TransitionKind::Glitch if glitch.is_none() => {
-                    if let Some(p) = fx::progress(f.t, cut, d) {
-                        // A new datamosh every frame, the same one on every render.
-                        let frame = ((f.t - cut) / f.step).floor() as u64;
-                        let seed = fx::seed(&item.id) ^ frame.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-                        glitch = Some((seed, p));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
-    if let Some((seed, p)) = glitch {
-        fx::glitch(pixmap.data_mut(), w, h, seed, 1.0 - 0.5 * p as f32);
-    }
-    if negative {
-        fx::invert(pixmap.data_mut(), w);
-    }
-    if black > 0.001 || white > 0.001 {
-        apply_dip_flash(pixmap.data_mut(), black, white);
-    }
-}
-
 fn asset_source<'a>(
     project: &'a Project,
     dir: &Path,
@@ -1363,7 +1287,7 @@ pub(super) fn corner_coverage(x: u32, y: u32, w: u32, h: u32, radius: f32) -> f3
     }
 }
 
-fn apply_dip_flash(data: &mut [u8], black: f32, white: f32) {
+pub(super) fn apply_dip_flash(data: &mut [u8], black: f32, white: f32) {
     let keep = (1.0 - black).clamp(0.0, 1.0) * (1.0 - white).clamp(0.0, 1.0);
     let add = (white.clamp(0.0, 1.0) * 255.0).round() as u16;
     let k = (keep * 256.0).round() as u16;

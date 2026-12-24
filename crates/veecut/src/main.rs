@@ -7,6 +7,7 @@ mod cutout_cmd;
 mod do_cmd;
 mod footage_cmd;
 mod generate_cmd;
+mod list_cmd;
 mod mcp;
 mod schema_cmd;
 mod sfx_cmd;
@@ -85,6 +86,8 @@ enum Command {
     Ops(OpsArgs),
     /// The Editor API operations, briefly; name one for its JSON schema (--json: all of it).
     Schema(schema_cmd::SchemaArgs),
+    /// Names to use in an edit: transitions, effects, filters, animations, shapes or fonts.
+    List(list_cmd::ListArgs),
     /// Restore the project as it was before the last change.
     Undo(ProjectArg),
     /// Bring back what the last undo replaced.
@@ -180,6 +183,7 @@ fn main() -> ExitCode {
         Command::Do(args) => open_project().and_then(|c| c.do_command(args, &mut progress)),
         Command::Ops(args) => open_project().and_then(|c| c.ops(args)),
         Command::Schema(args) => schema_cmd::schema(args),
+        Command::List(args) => list_cmd::list(args),
         Command::Undo(args) => open_project().and_then(|c| c.undo(args, false)),
         Command::Add(args) => open_project().and_then(|c| c.add(args)),
         Command::Relink(args) => open_project().and_then(|c| c.relink(args)),

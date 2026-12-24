@@ -712,8 +712,17 @@ fn starting_over_brings_back_the_recipes_draft() {
     std::fs::remove_dir_all(dir.join(".history")).unwrap();
     let projects = || std::fs::read_dir(made.ws.projects()).unwrap().count();
     let before = projects();
+    let heard = made.words();
+    let mut corrected = heard.clone();
+    corrected.words[0].text = "Corrected".into();
+    let words = made.file.with_file_name("transcript.json");
+    corrected.save(&words).unwrap();
     let again = made.run("start_over");
     assert_eq!(projects(), before);
+    // A try leaves the corrections alone. The draft's own words come once it is saved.
+    assert_eq!(made.words(), corrected);
+    again.keep_words(&dir).unwrap();
+    assert_eq!(made.words(), heard);
     assert_eq!(length(&again.project), length(&draft));
     assert_eq!(text(&again.project), text(&draft));
 }

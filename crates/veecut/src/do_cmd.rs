@@ -11,6 +11,7 @@ use veecut_engine::actions::{
 };
 use veecut_engine::generate::Stop;
 use veecut_engine::project::{Access, PROJECT_FILE, Project};
+use veecut_engine::recipes::quoted;
 use veecut_engine::workspace::ReadOnly;
 
 use crate::commands::{Ctx, Out, ProjectArg, project_error};
@@ -206,6 +207,7 @@ impl Ctx {
             self.ws
                 .save_project_if(&dir, &done.project, Some(&loaded.revision))
                 .map_err(project_error)?;
+            done.keep_words(&dir)?;
         }
         Ok(report(&done, &steps, changed, place.dry_run))
     }
@@ -265,7 +267,8 @@ fn not_understood(text: &str, scene: &Scene) -> String {
         )
     } else {
         format!(
-            "VeeCut cannot do exactly that by itself, so nothing changed.{near} An agent can try: veecut agent {text:?}"
+            "VeeCut cannot do exactly that by itself, so nothing changed.{near} An agent can try: veecut agent {}",
+            quoted(text)
         )
     }
 }
@@ -282,11 +285,7 @@ fn says(next: &Suggestion) -> String {
 fn command(next: &Suggestion) -> String {
     let mut line = format!("veecut do {}", next.action);
     for (id, value) in &next.inputs {
-        let _ = if value.contains(char::is_whitespace) {
-            write!(line, " {id}={value:?}")
-        } else {
-            write!(line, " {id}={value}")
-        };
+        let _ = write!(line, " {}", quoted(&format!("{id}={value}")));
     }
     line
 }

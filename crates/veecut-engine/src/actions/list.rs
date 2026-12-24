@@ -736,9 +736,14 @@ fn again(edit: &mut Edit) -> Result<()> {
     let taken = (|| -> Result<Project> {
         let draft = Project::load(&made.join(crate::project::PROJECT_FILE))?;
         // The draft's words belong to its assets, so they come along.
+        edit.transcripts.clear();
         for file in Transcript::paths(made)? {
             let name = file.file_name().context("a transcript has a name")?;
-            std::fs::copy(&file, dir.join(name))?;
+            let words = (
+                name.to_string_lossy().into_owned(),
+                Transcript::load(&file)?,
+            );
+            edit.transcripts.push(words);
         }
         Ok(draft)
     })();

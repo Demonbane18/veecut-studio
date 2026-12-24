@@ -8,7 +8,7 @@ The user has a pile of clips and maybe photos, and wants them cut to music. If m
 
 ## Ask first
 
-- Which song. Pass it with `--music`, include it among the files, or put it in `my-sounds/music/`. Remind them to use music they have the rights to.
+- Whether they have a song. Pass it with `--music`, include it among the files, or put it in `my-sounds/music/`. Remind them to use music they have the rights to. Without one VeeCut makes the music itself, so do not wait for it: `--music calm`, `gentle`, `upbeat`, `arcade` or `"night forest"` chooses, and nothing gives Upbeat.
 - A title, if they want one (the first `--copy` line).
 - The order they want, if it matters. The recipe uses the files in the order you pass them.
 - Shape, if the style does not say: the recipe follows the style format (vertical by default). Pass `--aspect 16:9` for YouTube.
@@ -26,7 +26,7 @@ veecut edit inbox/beach1.mp4 inbox/beach2.mp4 inbox/sunset.jpg inbox/dinner.mp4 
 - Adds a 0.3 s crossfade every 8 shots, fades in the first shot and fades out the last.
 - Shows the first `--copy` line as a title at the start.
 - Plays the music at full level under everything and fades it out at the end.
-- Ends the video when the footage runs out, even if the song goes on; the review list says so. More footage makes it longer.
+- Ends the video when the footage runs out, even if the song goes on; the review list says so. More footage makes it longer. Music VeeCut makes is as long as the footage, 60 s at most.
 - Renders `outbox/<slug>-v1.mp4` and checks it.
 
 ## Editing rules

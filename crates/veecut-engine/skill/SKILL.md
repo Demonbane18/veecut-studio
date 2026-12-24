@@ -110,7 +110,7 @@ Each takes a clip id, or `--at SECONDS` for the main-track clip playing then, ma
 - `veecut find "IDEA"` searches free, licence-tracked pictures and footage (NASA, Wikimedia Commons, Internet Archive, Openverse; Pexels with `PEXELS_API_KEY`) and saves a numbered contact sheet. `veecut fetch N` downloads number N into `footage/` and adds it to the project with its source and licence. Read `reference/sourcing.md` first.
 - `veecut sources` is the rights table; `--credits` gives credit lines for the video description; `--flag ASSET --reason TEXT` flags a file for a rights check.
 - `veecut find "IDEA" --music` or `--sounds` searches songs or sound effects that a published video may use.
-- `veecut sfx` lists the built-in synthesized sound kit, and `veecut music` the built-in music: `pads`, `plucks` or `beat`, made for the length of the edit. Levels and timing are in `reference/sound.md`.
+- `veecut sfx` lists the built-in synthesized sound kit, and `veecut music` the music VeeCut makes: `calm`, `gentle`, `upbeat`, `arcade` or `forest`, for the length of the edit. Levels and timing are in `reference/sound.md`.
 - `veecut do "blur the background"` and `veecut do remove_background [file=PICTURE|color=#RRGGBB]` work on the whole video or, with `from=` and `to=`, on a part, over any cuts. They say how long it takes before they start.
 - `veecut cutout --at T --dur D [--mega WORD] [--world FILE]` cuts the speaker out of their own camera inside one main-track clip, with an optional huge word or picture behind them. The first run downloads a 26 MB model once.
 - `veecut qa FILE --words` transcribes a render again and lists words that a sound, the music or a cut masked. Run it before calling a documentary final.
@@ -135,7 +135,7 @@ To reuse selected parts, use `veecut skills new NAME --from-project --only capti
 
 - `veecut skills recommend --kind K` lists the best matches for a kind: SAFE ones, tested first, then by stars.
 - `veecut skills search Q` and `veecut skills show REPO` tell you more about one.
-- Installing, adding, updating and removing skills is the user's step, because a skill's text steers every later run. Point them to Settings > Skills in Studio, or give them the command for their own terminal: `veecut skills install REPO` (pinned to a commit; anything not graded SAFE needs `--force`), `veecut skills update` or `veecut skills remove REPO`. These refuse inside an agent run.
+- Installing, adding, updating and removing skills is the user's step, because a skill's text steers every later run. Point them to Settings > Styles in Studio, or give them the command for their own terminal: `veecut skills install REPO` (pinned to a commit; anything not graded SAFE needs `--force`), `veecut skills update` or `veecut skills remove REPO`. These refuse inside an agent run.
 - Catalog skills often need Node, Chrome, Remotion or HyperFrames, and some call paid APIs. Never run their scripts or install those tools (see the rule at the top). Read the skill's `SKILL.md` for its look, and ask before anything that costs money.
 
 ## MCP tools

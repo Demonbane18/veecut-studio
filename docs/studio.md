@@ -6,7 +6,7 @@
 
 The first screen asks **What are you making?** Everything goes in that one box.
 
-1. Drop in what you have: a recording, a folder of clips with a song, pictures, or a text file. Or paste a script, or type what you want, such as "make a vlog of our trip". English, Filipino and Taglish work. No recording yet? Press **Try the sample**. It needs no speech model and no internet.
+1. Drop in what you have: a recording, a folder of clips with a song, pictures, or a text file. Or paste a script, or type what you want, such as "make a vlog of our trip". English, Filipino and Taglish work. A vlog and a promo need no song: VeeCut makes the music, and the tile with the play sign changes it or takes a song of yours. No recording yet? Press **Try the sample**. It needs no speech model and no internet.
 2. VeeCut works out the [kind of video](recipes.md) and shows it beside the button. Click it to choose another, or pick a kind from the pictures below. When something is missing, the box asks for it. The sliders icon has the shape, style, pace, spoken language, voice and name.
 3. Press **Make a first cut**. The draft opens in the editor, without rendering a video. **Edit by hand** opens your files on the timeline without cuts, and **Start empty** opens an empty timeline.
 
@@ -22,23 +22,23 @@ Need a second version, say a 16:9 cut of a 9:16 edit? Point at a project, open i
 
 **1 to check** in the top bar opens what VeeCut was unsure about in the first cut, what **Check the video** found, and requests that stopped halfway. The time plays that part, and the circle in front ticks it off. **What VeeCut did**, under First steps, says what it changed in your recording.
 
-An automatic hook is always a complete short sentence. If none fits, VeeCut leaves the hook out and asks you for one.
+An automatic hook is always a complete short sentence. If none fits, VeeCut leaves the hook out and offers **Add an opening title** in the prompt box.
 
-The first cut of a talking video keeps face boxes over time and places captions clear of the mouth and chin through crops and punch-ins. It moves or shrinks crowded pages, tries an upper slot clear of the hook, and reports pages it cannot safely show or check. Older projects need a new first cut to collect face data.
+The first cut of a talking video keeps face boxes over time and places captions clear of the mouth and chin through crops and zooms. It moves or shrinks crowded pages, tries an upper slot clear of the hook, and reports pages it cannot safely show or check. Older projects need a new first cut to collect face data.
 
 ## The window
 
 - **Top bar.** Your projects, the name of this one with its menu (rename, earlier versions, open folder), a small cloud that shows it is saved, help, settings, your agent and **Export**.
 - **Left card.** What you can add, in eight tabs: Media, Audio, Text, Captions, Effects, Transitions, Looks and Stickers. The plus on a card, or a double-click, puts it at the playhead. You can also drag it to the picture or a track.
-- **Middle card.** The picture, then the clock, play, the shape of the video and full screen (F). Click the clock and type a time like `0:04.25`, or a frame time like `00:00:04:08`, to go there. The box under it is where you ask an agent for a change.
+- **Middle card.** The picture, then the clock, play, the ratio of the video and full screen (F). Click the clock and type a time like `0:04.25`, or a frame time like `00:00:04:08`, to go there. The box under it is where you ask an agent for a change.
 - **Right card.** Settings for what is selected, in tabs, or for the project when nothing is. With several of a kind selected, a change goes to all of them. Double-click a slider or its name to reset it. **Kind** only names the edit; it does not cut the video again.
 - **Bottom card.** The tools and the timeline. A tool is dimmed when it does not fit what is selected, and the three dots have the rest. An empty track takes no room; drop something above or below the others and it gets a track of its own.
 
-Drag the space between the cards to resize them. **Settings** has the text size (Small, Medium or Large), Reduce motion, Connections and Skills. Point at an icon to see its name and key.
+Drag the space between the cards to resize them. **Settings** has the text size (Small, Medium or Large), Reduce motion, Connections and Styles. Point at an icon to see its name and key.
 
 Pause to check fine detail on high-resolution screens. After a change to color, framing or caption style, the last sound mix can be used again, so you don't have to wait for it. With **Reduce motion** on, nothing in the editor slides or fades. It follows your system (**Animation effects** on Windows) until you choose it in Settings.
 
-Turn on **Safe area** (G, or in the menu of shapes) to see where to keep text clear of the edges. It never appears in the video.
+Turn on **Safe area** (G, or in the menu of ratios) to see where to keep text clear of the edges. It never appears in the video.
 
 ## Cut and arrange
 
@@ -83,7 +83,7 @@ A clip you drag to another place takes its captions, titles, overlays and sounds
 
 The **Audio** tab has four parts. Click anything to hear it; its plus adds it. One Undo takes it away again.
 
-- **Music** has your own songs, five loops that come with VeeCut, and a search for free music on the web. Songs you put in `my-sounds/music` are there in every project. Music plays under the whole edit, repeats when it is short, ends with it, and gets quieter while someone speaks. **Cut to the beat** moves your cuts onto the nearest beats. **Levels** has voice cleanup, how much the music goes down under speech, and the loudness of the finished video.
+- **Music** has your own songs, five that VeeCut makes itself (Calm, Gentle, Upbeat, Arcade and Night forest), and a search for free music on the web. **Chill**, **Happy**, **Epic**, **Lofi** and **Sad** under the search field each start one. Songs you put in `my-sounds/music` are there in every project. Music plays under the whole edit, repeats when it is short, ends with it, and gets quieter while someone speaks. **Cut to the beat** moves your cuts onto the nearest beats. With nothing selected, **Sound** at the right has **Clean voice** and how much the music goes down under speech.
 - **Sounds** has the [sound kit](recipes.md#the-sound-kit). Type to search it, and press **Find online** for free sounds from the web. The plus puts a sound at the playhead.
 - **AI voice** reads what you type or paste, in English, Filipino, Taglish and seven more languages. Each voice says hello before you choose it, without a download. The first time you use one, VeeCut says how large the download is (68 MB for the English voices, 2.0 GB for the others) and asks. After that they work without internet. With **Captions** on, your own words come along as captions. Sentences that did not come out clearly are named, so you can listen to them. **Add my voice** makes a voice of your own from twenty seconds of you reading aloud. It stays on your computer.
 - **Record** counts to three, then records your microphone while the picture plays. You see how loud you are before it starts. Space or **Stop** ends it, and you hear the take over the picture. **Keep** puts it on the timeline, **Again** starts over. Takes you do not keep stay in the list, also after VeeCut was closed in the middle of one. Turn **Hear the video** on only with headphones.
@@ -94,7 +94,7 @@ Songs and sounds from the web show one word about their licence: Free, Credit (V
 
 Each card in **Text** shows its style and moves when you point at it. Click one and it goes in at the playhead, clear of the face, ready for you to type. Click another right after to change your mind; the plus adds a second one. You can also drag a card onto the timeline or the picture.
 
-Marker wipes a highlighter band in behind its words. Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress. To keep a look you made, select the text, open **Mine** and press **Save this style**. It is there in every project.
+**Titles**, **Animated** and **Social** are ready-made, **Basic** has plain words, name tags, lists and a counter. Marker wipes a highlighter band in behind its words. Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress. To keep a look you made, select the text, open **Mine** and press **Save this style**. It is there in every project.
 
 ## Effects, transitions and stickers
 
@@ -112,17 +112,17 @@ Double-click a title or a caption to type over it. Cmd/Ctrl+Enter or a click els
 
 ## Clips
 
-- **Video** has the size and place, and **Fill** or **Whole**: whole leaves room for the **Canvas**, which is the footage blurred, a color, a gradient or a picture. **Crop** shows the whole footage with handles for the part you keep. You can mirror it, round the corners of a framed clip, or cut it to a shape.
+- **Video** has the size and place, and **Fill** or **Whole**: whole leaves room for the **Canvas**, which is the footage blurred, a color, a gradient or a picture. **Crop** shows the whole footage with handles for the part you keep. You can mirror it, round the corners of a framed clip, or cut it out as a circle, a heart and so on with **Mask**.
 - **Background** is what is behind a person: **As filmed**, **Blur**, or **Remove**, which lets the **Canvas** or the track under it show. It works on any clip or picture, and **Apply to all clips** does the whole video. The first use downloads a 26 MB model. A minute of video takes about a minute and a half, and VeeCut says how long is left; you can go on editing or stop it. Changing the amount afterwards takes no time. **Words behind them** puts huge words between a person and the background, see [Cut-out and the mega word](recipes.md#cut-out-and-the-mega-word). For a **Green screen**, click its color on the footage.
-- **Speed** changes how long the clip is. **Curve** starts or ends fast, or slows down in the middle, and **Backwards** plays it in reverse. The sound keeps its pitch.
+- **Speed** changes how long the clip is. **Curve** starts or ends fast, or slows down in the middle, and **Reverse** plays it backwards. The sound keeps its pitch.
 - **Audio** has the volume, fades, **Clean voice** and voice effects. A clip over the main track is silent until you turn on **Play its sound**.
 - **Motion** has moves in, out and on a loop; the picture plays the one you choose. **Camera** pushes in, pulls back, pans or tilts over the whole clip, and **Zoom in here** starts a zoom at the playhead. **Transition** sets how the clip begins, and **On every cut** gives all cuts the same. On overlay tracks it is called **Entrance**.
 - **Keyframes** make a move of your own: press the diamond, go to another moment and change the size or place.
-- **Color** has filters, your own `.cube` files, adjustments and treatments such as halftone. **Apply to all clips** gives them to the whole track. **Looks > Look** has the colour of the whole video.
+- **Color** has filters, **Color file** for a `.cube` file of your own, adjustments, and a **Mood** such as halftone. **Apply to all clips** gives them to the whole track. **Looks > Adjust** has the colour of the whole video.
 
 Shapes have no moves in and out of their own yet; use keyframes for them.
 
-**Settings > Skills** has every look and agent skill you have and finds more. Paste a link there or drop a folder or `.zip` on it. For all of it, read [Styles and skills](styles.md).
+**Settings > Styles** has every style you have and finds more. Paste a link there or drop a folder or `.zip` on it. Skills that only your AI agent uses are at the end of **Settings > Connections**. For all of it, read [Styles and skills](styles.md).
 
 ## Footage, rights and generated media
 
@@ -281,7 +281,7 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_DIALOG=exports` | Shows this project's earlier videos without opening a player |
 | `VEECUT_STUDIO_DIALOG=handoff` | Saves `outbox/handoff.fcpxml` for another editor and shows what it says |
 | `VEECUT_STUDIO_DIALOG=kit\|kit-open\|kit-dialog` | Shows every part of the interface: at rest, with a menu and a popover open, or behind a dialog |
-| `VEECUT_STUDIO_SKILLS=1` | Opens the Skills window |
+| `VEECUT_STUDIO_SKILLS=1` | Opens the Styles window |
 | `VEECUT_STUDIO_ERROR=<message>` | Shows an error |
 | `VEECUT_STUDIO_RELINK=<folder>` | Looks for missing media in that folder first |
 | `VEECUT_STUDIO_DROP=<path>` | Hovers these files (several separated like `PATH`) over `VEECUT_STUDIO_DROP_ZONE=timeline\|picture\|files\|window` and saves `00-hover.png`, then drops them there and saves `01-dropped.png` |

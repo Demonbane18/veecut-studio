@@ -433,6 +433,8 @@ fn a_next_step_that_is_too_long_for_the_box_makes_way_for_a_shorter_one() {
     let mut shown = Vec::new();
     for size in [[960.0, 640.0], [1440.0, 900.0]] {
         rig.size = size.into();
+        // As a window that opens at this size, with cards of their usual width.
+        rig.ctx.data_mut(|data| data.clear());
         for _ in 0..3 {
             rig.frame(vec![]);
         }

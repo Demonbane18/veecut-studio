@@ -16,7 +16,7 @@ captions in karaoke style pls | caption_style
 make the text red | caption_style
 make the captions bigger | caption_size
 smaller captions na | caption_size
-it heard 'VeeCut' as 'Vee Cat', fix that | -
+it heard 'VeeCut' as 'Vee Cat', fix that | fix_word
 change 'Studio' to 'Studios' in the captions | fix_word
 remove all the captions | remove_captions
 delete subtitles | remove_captions
@@ -73,16 +73,16 @@ change the color grading to warm sunset | -
 add a countdown timer in the corner | -
 make the background blurry everywhere except my face | -
 add a laugh track after the joke | -
-reverse the clip at 0:10 | -
-make my voice deeper | -
+reverse the clip at 0:10 | reverse
+make my voice deeper | voice_effect
 remove the second half of the video | -
 put a flying logo animation at the end | -
 don't cut anything, just add captions | add_captions
 is there a way to export it as a gif | -
-add a split screen with drone.mp4 on the bottom | -
-make the video look like an old film | -
-remove the background noise | -
-add a transition between the sentences | -
+add a split screen with drone.mp4 on the bottom | side_by_side
+make the video look like an old film | filter
+remove the background noise | clean_voice
+add a transition between the sentences | transition
 change the thumbnail to a frame where I'm smiling | -
 make the words pop in as I say them | caption_style
 add a vignette around the edges | -
@@ -93,7 +93,7 @@ remove the part about VeeCut but keep the rest | -
 cut the ums, add music, and make it 4:5 | cut_retakes ; add_music ; change_shape
 gawing sunny ang color ng video | -
 ilagay ang emoji sa bawat sentence | -
-pwede bang alisin yung background ingay | -
+pwede bang alisin yung background ingay | clean_voice
 mag-add ng sound effect sa dulo | -
 get rid of the dead air | cut_pauses
 theres a long gap after the first sentence, take it out | -
@@ -148,7 +148,7 @@ editorial style, then use drone.mp4 as cutaway | apply_style ; add_broll
 make it go viral | -
 idk it just feels boring, do something | -
 swap my background for a beach | -
-theres an electric fan noise behind me, clean it up | -
+theres an electric fan noise behind me, clean it up | clean_voice
 captions only on the second sentence | -
 dont touch the pauses, i like them | -
 why is the ending so sudden? | -
@@ -201,7 +201,7 @@ make it look better overall | -
 can you make the ending more dramatic | -
 remove the last 3 seconds | -
 cut the part about the long pauses out but keep the sentence about the recording | -
-make the voice sound deeper | -
+make the voice sound deeper | voice_effect
 add a funny meme sound every time I say sample | -
 put a sticker of a cat on the corner | -
 make the background blue | -
@@ -221,8 +221,8 @@ make the intro scarier | -
 add a green screen effect behind me | -
 put a heart emoji everywhere I say love | -
 show the captions only on the second half | -
-make the color warmer | -
-add a voice over saying thanks for watching | -
+make the color warmer | colors
+add a voice over saying thanks for watching | voice_over
 turn my talking into a podcast format | -
 gawing mas maikli yung video | make_shorter
 lagyan ng captions na malaki at dilaw | caption_style
@@ -239,7 +239,7 @@ lagyan ng sound effect na nakakatawa | -
 ano yung pinakamagandang part para i-post | -
 gawing kulay sepia | -
 wag mong tanggalin yung mga pause | -
-palakihin mo yung boses ko | -
+palakihin mo yung boses ko | volume
 lagyan ng emoji yung captions | -
 gawing parang pelikula pero masaya | -
 start ulit tayo | start_over
@@ -314,13 +314,13 @@ how long is this video now? | -
 translate the captions to Japanese | -
 make my skin smoother | -
 captions only on the last sentence | -
-there's an electric fan humming, clean up the audio | -
+there's an electric fan humming, clean up the audio | clean_voice
 put a title on it | -
 blur the guy walking behind me | -
 have the earth spin around my head | -
 idk it just feels boring | -
 fade to black at the end | -
-play the whole thing backwards | -
+play the whole thing backwards | reverse
 move the last line to the beginning | -
 can you post this to my facebook page? | -
 music only during the intro, then nothing | -
@@ -376,22 +376,22 @@ make the captions bold pop and bigger | caption_style
 Make the intro more dramatic with a slow zoom and dark tones | -
 Can you remove just the last sentence? | -
 don't cut the pause after 'like that one' | -
-make the voice sound like a robot | -
+make the voice sound like a robot | voice_effect
 add a meme GIF of a dancing cat | -
 make my face look younger | -
-reduce background noise | -
+reduce background noise | clean_voice
 put a QR code in the corner | -
 make it sound more confident | -
 can you add a subscribe button animation | -
 remove the background behind me | -
 is the audio too loud? | -
 make the color warmer like sunset | -
-add a split screen with drone footage | -
-reverse the clip from 5 to 8 seconds | -
+add a split screen with drone footage | side_by_side
+reverse the clip from 5 to 8 seconds | reverse
 make the voice in Tagalog | -
 add a fake crowd cheering | -
 ilagay ang logo ko sa ibabang kanan | -
-gawing black and white ang video | -
+gawing black and white ang video | filter
 ano yung pinaka mahabang pause? | -
 hindi ko gusto yung captions, ayusin mo naman | -
 zoom out sa dulo | -
@@ -548,10 +548,10 @@ make the video shorter and add captions | make_shorter ; add_captions
 ilagay mo yung earth.jpg habang sinasabi yung planet | -
 make the captions green | caption_style
 apply graphite style and make it 1:1 | apply_style ; change_shape
-add a fade between the clips | -
+add a fade between the clips | transition
 can you make the voice sound more like a podcast | -
 make it funnier | -
-remove the background noise from the aircon | -
+remove the background noise from the aircon | clean_voice
 is the audio too quiet? | -
 add a meme sticker of a dog at 0:10 | -
 make the thumbnail | -
@@ -564,7 +564,7 @@ add a countdown timer on the screen | -
 remove the person in the background | -
 make it sound like he is whispering | -
 hide his face with a emoji | -
-add a voiceover saying thanks for watching | -
+add a voiceover saying thanks for watching | voice_over
 make the second half go in reverse | -
 how long is the video now? | -
 what does cinematic mean, will it change my colors? | -
@@ -572,7 +572,7 @@ add a watermark with my church logo | -
 make a 3 second intro with a drum roll | -
 turn my speech into a song | -
 add a scrolling ticker at the bottom | -
-add a split screen with the drone clip | -
+add a split screen with the drone clip | side_by_side
 zoom out the picture slowly from the start to the end of the video | -
 make the loudest part quieter | -
 cut the part where he sounds tired | -
@@ -580,7 +580,7 @@ fade the captions in one letter at a time | -
 add a poll sticker asking if the pauses are annoying | -
 make the captions say something funny instead | -
 put my store's promo code on screen for the last 5 seconds | -
-reduce the noise and make captions big | -
+reduce the noise and make captions big | clean_voice ; caption_size
 remove the pauses, the retakes and make it shorter | cut_pauses ; cut_retakes ; make_shorter
 Gawing 9:16 tapos add captions | change_shape ; add_captions
 i repeated a line, keep just one of them | cut_retakes
@@ -641,7 +641,7 @@ graphite look, sound effects, and a catchy start | apply_style ; add_sounds ; ad
 alisin ang captions tapos gawing square | remove_captions ; change_shape
 show earth.jpg at 0:03 and speed up 0:20 to 0:24 | picture_here ; speed_up
 translate my subtitles to Bisaya | -
-can you make my voice deeper? | -
+can you make my voice deeper? | voice_effect
 parang may kulang, ikaw na bahala | -
 smooth my skin a little, i just got off night shift | -
 what time should i post this? | -

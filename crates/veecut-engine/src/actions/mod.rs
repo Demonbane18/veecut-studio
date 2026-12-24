@@ -4,8 +4,12 @@
 //! turns typed words into actions and [`run`] does one. An action works on a copy of the project
 //! through `ops`; the caller saves the result as one undo step.
 
+mod asks;
 mod captions;
+mod clips;
+mod colors;
 mod cuts;
+mod frame;
 mod inputs;
 mod list;
 mod loudness;
@@ -19,6 +23,7 @@ mod tests;
 mod text;
 mod timemap;
 mod understand;
+mod voice;
 mod words;
 
 use std::collections::BTreeMap;
@@ -264,6 +269,8 @@ pub fn run(
         "slow_motion" => cuts::slow_motion(&mut edit),
         "speed_up" => cuts::speed_up(&mut edit),
         "speed_silence" => cuts::speed_silence(&mut edit),
+        "cut_to_beat" => clips::cut_to_beat(&mut edit),
+        "beat_marks" => clips::beat_marks(&mut edit),
         "add_captions" => captions::add(&mut edit),
         "caption_style" => captions::style(&mut edit),
         "caption_size" => captions::size(&mut edit),
@@ -276,13 +283,34 @@ pub fn run(
         "add_music" => sound::add_music(&mut edit),
         "remove_music" => sound::remove_music(&mut edit),
         "add_sounds" => sound::add_sounds(&mut edit),
+        "voice_over" => voice::voice_over(&mut edit),
+        "clean_voice" => voice::clean(&mut edit),
+        "voice_effect" => voice::effect(&mut edit),
+        "volume" => voice::volume(&mut edit),
+        "mute" => voice::mute(&mut edit),
+        "clip_sound" => clips::own_sound(&mut edit),
+        "save_sound" => voice::save(&mut edit),
         "picture_here" => picture::here(&mut edit),
         "add_broll" => picture::broll(&mut edit),
         "hide_this" => picture::hide(&mut edit),
         "cinematic" => picture::cinematic(&mut edit),
         "apply_style" => picture::apply_style(&mut edit),
+        "filter" => colors::filter(&mut edit),
+        "colors" => colors::change(&mut edit),
+        "effect" => colors::effect(&mut edit),
+        "mirror" => frame::mirror(&mut edit),
+        "crop_to" => frame::crop(&mut edit),
+        "corner_picture" => frame::corner(&mut edit),
+        "side_by_side" => frame::side_by_side(&mut edit),
         "punch_ins" => picture::punch_ins(&mut edit),
+        "transition" => clips::transition(&mut edit),
+        "freeze" => clips::freeze(&mut edit),
+        "reverse" => clips::reverse(&mut edit),
+        "speed_ramp" => clips::ramp(&mut edit),
+        "steady" => clips::steady(&mut edit),
+        "follow_me" => clips::follow(&mut edit),
         "change_shape" => picture::change_shape(&mut edit),
+        "fill_sides" => frame::fill_sides(&mut edit),
         "start_over" => list::start_over(&mut edit),
         "check_video" => list::check_video(&mut edit),
         other => unreachable!("action {other} has no code"),

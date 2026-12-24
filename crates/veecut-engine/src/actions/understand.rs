@@ -7,7 +7,9 @@ use std::sync::LazyLock;
 
 use super::said::Said;
 use super::words::*;
-use super::{Action, InputKind, Inputs, Match, Scene, all, clock, find, picture, quote, seconds};
+use super::{
+    Action, InputKind, Inputs, Match, Scene, all, asks, clock, find, picture, quote, seconds,
+};
 use crate::captions;
 use crate::project::{AssetKind, Canvas, Color, Item, ItemBody, Project, TrackKind};
 
@@ -32,7 +34,7 @@ pub(super) fn color_name(color: Color) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Slot {
+pub(super) enum Slot {
     /// A quoted text nobody said what for.
     Quote(String),
     /// Something said in the video.
@@ -51,6 +53,10 @@ enum Slot {
     Shape(&'static str),
     Color(Color),
     Area(&'static str),
+    /// "the left half"
+    Half(&'static str),
+    /// Who reads a voice-over, by name.
+    Voice(String),
     /// The name of a file in the project or the workspace.
     File(String, AssetKind),
     Style(String),
@@ -60,10 +66,10 @@ enum Slot {
 
 /// One word of a request: as typed, and lowercase without punctuation around it.
 #[derive(Clone, Debug)]
-struct Lexeme {
-    raw: String,
-    word: String,
-    quoted: bool,
+pub(super) struct Lexeme {
+    pub raw: String,
+    pub word: String,
+    pub quoted: bool,
 }
 
 struct Dictionary {
@@ -345,18 +351,30 @@ fn misspelled(word: &str) -> Option<&'static str> {
         return None;
     }
     let slips = if long >= 8 { 2 } else { 1 };
-    let mut found = None;
+    let letters = |word: &str| {
+        let mut letters: Vec<char> = word.chars().collect();
+        letters.sort_unstable();
+        letters
+    };
+    let typed = letters(word);
+    let (mut found, mut swapped, mut several) = (None, None, false);
     for (stem, known) in words {
         // Plurals and endings are typed wrong too.
-        let near = known.len() >= 4
-            && [*known, stem, &format!("{known}s")].iter().any(|form| {
-                form.chars().next() == word.chars().next() && distance(form, word) <= slips
-            });
-        if near && found.replace(*known).is_some() {
-            return None;
+        let many = format!("{known}s");
+        let forms = [*known, stem.as_str(), many.as_str()];
+        let near = |form: &str| {
+            form.chars().next() == word.chars().next() && distance(form, word) <= slips
+        };
+        if known.len() < 4 || !forms.into_iter().any(near) {
+            continue;
         }
+        // Two letters in the wrong order is the likeliest slip of all.
+        if forms.into_iter().any(|form| letters(form) == typed) {
+            swapped = Some(*known);
+        }
+        several |= found.replace(*known).is_some();
     }
-    found
+    swapped.or(found.filter(|_| !several))
 }
 
 /// What a clause says: its meanings and its values.
@@ -366,8 +384,8 @@ struct Clause {
     slots: Vec<Slot>,
 }
 
-struct Reader<'a> {
-    scene: &'a Scene<'a>,
+pub(super) struct Reader<'a> {
+    pub scene: &'a Scene<'a>,
     said: OnceCell<Option<Said>>,
     styles: OnceCell<Vec<(String, String)>>,
     files: OnceCell<Vec<(String, String, AssetKind)>>,
@@ -379,6 +397,7 @@ pub fn understand(text: &str, scene: &Scene) -> Vec<Match> {
     if words.is_empty() || words.len() > 60 || QUESTIONS.contains(&words[0]) {
         return Vec::new();
     }
+    let asks = ["is", "are", "was", "does", "do"].contains(&words[0]);
     let reader = Reader {
         scene,
         said: OnceCell::new(),
@@ -399,55 +418,25 @@ pub fn understand(text: &str, scene: &Scene) -> Vec<Match> {
         |l: &Lexeme| !l.quoted && ["because", "cuz", "coz", "bc"].contains(&l.word.as_str());
     let reason = lexemes.iter().skip(1).position(because);
     let lexemes = &lexemes[..reason.map_or(lexemes.len(), |at| at + 1)];
-    // Where one request may end and the next begin. "1 minute and 30 seconds" is one time.
-    let mut within = 0;
-    let mut parts: Vec<std::ops::Range<usize>> = Vec::new();
-    let mut from = 0;
-    for (i, lexeme) in lexemes.iter().enumerate() {
-        if let Some((_, used)) = reader.time(&lexemes[i..]) {
-            within = within.max(i + used);
+    let found = reader.sentence(lexemes, asks);
+    if !found.is_empty() {
+        return found;
+    }
+    // Nor does what it is good for: "save only the sound so I can post it", "para mas mabilis".
+    let purpose = |i: &usize| {
+        let next = lexemes.get(i + 1).map_or("", |l| l.word.as_str());
+        match lexemes[*i].word.as_str() {
+            _ if lexemes[*i].quoted => false,
+            "so" => ["i", "that", "people", "they", "we", "everyone"].contains(&next),
+            "para" => !["sa", "kay", "to", ""].contains(&next),
+            "kasi" | "dahil" | "since" | "cause" => !next.is_empty(),
+            _ => false,
         }
-        // "at 0:05" is a time; the Tagalog "at" joins two requests.
-        let joins = i >= within
-            && !lexeme.quoted
-            && JOINS.contains(&lexeme.word.as_str())
-            && (lexeme.word != "at"
-                || lexemes.get(i + 1).is_some_and(|next| {
-                    !next.word.starts_with(|c: char| c.is_ascii_digit()) && next.word != "the"
-                }));
-        if joins {
-            if i > from {
-                parts.push(from..i);
-            }
-            from = i + 1;
-        }
-    }
-    if from < lexemes.len() {
-        parts.push(from..lexemes.len());
-    }
-    if parts.is_empty() || parts.len() > 10 {
-        return Vec::new();
-    }
-    let mut found = reader.requests(lexemes, &parts, false);
-    if found.is_empty() {
-        found = reader.requests(lexemes, &parts, true);
-    }
-    // "Too long, 20 seconds max" asks once: the one that says more stays.
-    let says_less = |a: &Match, b: &Match| {
-        a.action == b.action
-            && a.inputs
-                .iter()
-                .all(|(id, value)| b.inputs.get(id) == Some(value))
     };
-    for i in (0..found.len()).rev() {
-        let repeated = found.iter().enumerate().any(|(j, other)| {
-            j != i && says_less(&found[i], other) && (j < i || !says_less(other, &found[i]))
-        });
-        if repeated {
-            found.remove(i);
-        }
+    match (2..lexemes.len()).find(purpose) {
+        Some(at) => reader.sentence(&lexemes[..at], asks),
+        None => Vec::new(),
     }
-    found
 }
 
 /// The actions whose wording is closest to `text`, best first, for when nothing was understood.
@@ -502,6 +491,67 @@ pub fn nearest(text: &str, scene: &Scene, limit: usize) -> Vec<&'static Action> 
 const VERBS: [&str; 5] = ["REMOVE", "ADD", "MAKE", "USE", "HIDE"];
 
 impl Reader<'_> {
+    /// Everything one sentence asks for. `asks`: it opens like a yes or no question.
+    fn sentence(&self, lexemes: &[Lexeme], asks: bool) -> Vec<Match> {
+        // Where one request may end and the next begin. "1 minute and 30 seconds" is one time.
+        let mut within = 0;
+        let mut parts: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut from = 0;
+        for (i, lexeme) in lexemes.iter().enumerate() {
+            if let Some((_, used)) = self.time(&lexemes[i..]) {
+                within = within.max(i + used);
+            }
+            // "at 0:05" is a time; the Tagalog "at" joins two requests.
+            let joins = i >= within
+                && !lexeme.quoted
+                && JOINS.contains(&lexeme.word.as_str())
+                && (lexeme.word != "at"
+                    || lexemes.get(i + 1).is_some_and(|next| {
+                        !next.word.starts_with(|c: char| c.is_ascii_digit()) && next.word != "the"
+                    }));
+            if joins {
+                if i > from {
+                    parts.push(from..i);
+                }
+                from = i + 1;
+            }
+        }
+        if from < lexemes.len() {
+            parts.push(from..lexemes.len());
+        }
+        if parts.is_empty() || parts.len() > 10 {
+            return Vec::new();
+        }
+        let mut found = self.requests(lexemes, &parts, false);
+        if found.is_empty() {
+            found = self.requests(lexemes, &parts, true);
+        }
+        // "Is the music too loud?" wants an answer.
+        if asks && found.iter().any(|m| m.action != "check_video") {
+            return Vec::new();
+        }
+        // "Take the filter off, back to how it was" does not throw the whole edit away.
+        if found.iter().skip(1).any(|m| m.action == "start_over") {
+            return Vec::new();
+        }
+        // "Too long, 20 seconds max" asks once: the one that says more stays.
+        let says_less = |a: &Match, b: &Match| {
+            a.action == b.action
+                && a.inputs
+                    .iter()
+                    .all(|(id, value)| b.inputs.get(id) == Some(value))
+        };
+        for i in (0..found.len()).rev() {
+            let repeated = found.iter().enumerate().any(|(j, other)| {
+                j != i && says_less(&found[i], other) && (j < i || !says_less(other, &found[i]))
+            });
+            if repeated {
+                found.remove(i);
+            }
+        }
+        found
+    }
+
     /// As many separate requests as make sense, each of one or more neighbouring parts. `loose`
     /// also takes "karaoke captions and bigger", where nothing says what should be bigger.
     fn requests(
@@ -581,6 +631,14 @@ impl Reader<'_> {
 
     fn read(&self, words: &[Lexeme]) -> Option<Clause> {
         let mut clause = Clause::default();
+        let named = asks::named_voice(words);
+        let words = match &named {
+            Some((name, rest)) => {
+                clause.slots.push(Slot::Voice(name.clone()));
+                rest
+            }
+            None => words,
+        };
         if let Some(found) = self.lead_in(words, &mut clause)? {
             self.collect(&found, &mut clause)?;
         } else {
@@ -645,6 +703,14 @@ impl Reader<'_> {
             let text: Vec<&str> = rest[..end].iter().map(|w| w.raw.as_str()).collect();
             (text.join(" ").replace(" ,", ","), end)
         };
+        // 'Say "Welcome"' is read out loud. Without the quotes it may be a wish: "say it better".
+        if !spoken
+            && rest[0].quoted
+            && lower[at..at + len] == ["say"]
+            && lower[..at].iter().all(|word| FILLING.contains(word))
+        {
+            clause.meanings.insert("READ".into());
+        }
         let text = text.trim().trim_end_matches(',').to_string();
         if text.is_empty() || !rest[0].quoted && !spoken && goes_on(rest) {
             return None;
@@ -704,7 +770,10 @@ impl Reader<'_> {
                 i += 1;
                 continue;
             }
-            if let Some((slot, used)) = self.time(here).or_else(|| self.value(here)) {
+            // The nineties, not ninety seconds.
+            let decade = here[0].word == "90s" && meaning(here).1 > 1;
+            let time = (!decade).then(|| self.time(here)).flatten();
+            if let Some((slot, used)) = time.or_else(|| self.value(here)) {
                 clause.slots.push(slot);
                 i += used;
                 continue;
@@ -748,6 +817,9 @@ impl Reader<'_> {
             }
             if let Some((_, shape)) = SHAPES.iter().find(|(name, _)| *name == text) {
                 return Some((Slot::Shape(shape), n));
+            }
+            if let Some((_, half)) = HALVES.iter().find(|(name, _)| *name == text) {
+                return Some((Slot::Half(half), n));
             }
             if let Some((_, area)) = AREAS.iter().find(|(name, _)| *name == text) {
                 return Some((Slot::Area(area), n));
@@ -1029,11 +1101,17 @@ impl Reader<'_> {
                 .iter()
                 .filter(|slot| **slot != Slot::This)
                 // "For Reels" says nothing new about a vertical edit.
-                .filter(|slot| action.id == "change_shape" || !self.has_shape(slot))
+                .filter(|slot| {
+                    ["change_shape", "fill_sides"].contains(&action.id) || !self.has_shape(slot)
+                })
                 .cloned()
                 .collect(),
             inputs: Inputs::new(),
         };
+        let this = slots.contains(&Slot::This);
+        if let Some(answer) = asks::inputs(self, action.id, &mut ask, this) {
+            return answer;
+        }
         let time = |t: f64| ((t * 1000.0).round() / 1000.0).to_string();
         let project = self.scene.project;
         // "The text" is the captions, unless other words are on screen or are being written.
@@ -1334,12 +1412,21 @@ impl Reader<'_> {
                     }
                     ask.set("file", file);
                     ask.rest.insert("MUSIC");
-                } else if ask.take("CALM") {
-                    // "chill music" is a file by that name, or the built-in bed, which is calm.
-                    if crate::recipes::first_audio(&self.scene.ws.root.join("my-sounds/music"))
-                        .is_some()
-                    {
-                        return None;
+                } else {
+                    // "Add a beat" is music too.
+                    let beds = [
+                        ("PADS", "pads"),
+                        ("PLUCKS", "plucks"),
+                        ("LIGHTBEAT", "beat"),
+                        ("BEAT", "beat"),
+                        ("CALM", "pads"),
+                    ];
+                    let bed = beds.into_iter().find(|(word, _)| ask.take(word));
+                    if let Some((word, bed)) = bed {
+                        ask.set("bed", bed.into());
+                        if word != "CALM" {
+                            ask.rest.insert("MUSIC");
+                        }
                     }
                 }
             }
@@ -1465,13 +1552,25 @@ impl Reader<'_> {
                 ask.take("PLATFORM");
                 ask.take("VERSION");
                 ask.take("MAKE");
-                if ask.take("WHOLE") {
-                    ask.set("fill", "whole".into());
+                let blurred = ask.take("HIDE");
+                let bars = ask.take("BARS") | ask.take("SIDE");
+                if ask.take("WHOLE") || bars {
+                    if blurred && !bars {
+                        return None;
+                    }
+                    let fill = if bars && !blurred { "bars" } else { "whole" };
+                    ask.set("fill", fill.into());
+                } else if blurred {
+                    return None;
                 }
                 return (ask.rest.is_empty() && ask.slots.is_empty()).then_some(ask.inputs);
             }
             "cinematic" => {
-                if ask.take("WHOLE") {
+                ask.take("MORE");
+                if ask.rest.contains("CINEMATIC") {
+                    ask.take("STYLE");
+                }
+                if ask.take("BARS") {
                     ask.set("bars", "on".into());
                 }
                 if ask.take("BIT") {
@@ -1563,10 +1662,10 @@ impl Reader<'_> {
         {
             return None;
         }
-        // "GOLD, not Cold" names the right word first.
+        // "GOLD, not Cold" names the right word first, and so does "it heard GOLD as Cold".
         let turned = words[first..second]
             .iter()
-            .any(|w| TURNED.contains(&w.word.as_str()));
+            .any(|w| TURNED.contains(&w.word.as_str()) || w.word == "as");
         let (wrong, right) = if turned {
             (second, first)
         } else {
@@ -1752,23 +1851,23 @@ fn typed(words: &[Lexeme]) -> Option<(usize, usize, bool)> {
 }
 
 /// What is left of a clause while an action takes the parts it knows.
-struct Ask<'m> {
-    rest: BTreeSet<&'m str>,
-    slots: Vec<Slot>,
-    inputs: Inputs,
+pub(super) struct Ask<'m> {
+    pub rest: BTreeSet<&'m str>,
+    pub slots: Vec<Slot>,
+    pub inputs: Inputs,
 }
 
 impl Ask<'_> {
-    fn take(&mut self, meaning: &str) -> bool {
+    pub fn take(&mut self, meaning: &str) -> bool {
         self.rest.remove(meaning)
     }
 
-    fn pull(&mut self, want: impl Fn(&Slot) -> bool) -> Option<Slot> {
+    pub fn pull(&mut self, want: impl Fn(&Slot) -> bool) -> Option<Slot> {
         let at = self.slots.iter().position(want)?;
         Some(self.slots.remove(at))
     }
 
-    fn set(&mut self, id: &str, value: String) {
+    pub fn set(&mut self, id: &str, value: String) {
         self.inputs.insert(id.to_string(), value);
     }
 }

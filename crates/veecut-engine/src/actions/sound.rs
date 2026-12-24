@@ -6,11 +6,14 @@ use super::{Edit, Report, nothing};
 use crate::ops::{self, Op};
 use crate::project::{AssetRole, Item, ItemBody, Project, TrackKind};
 use crate::recipes::{self, count};
-use crate::sfx::{self, Sound};
+use crate::sfx::{self, Bed, Sound};
 
 pub(super) fn add_music(edit: &mut Edit) -> Result<Report> {
     let dir = edit.scene.dir();
     let own = edit.file("file", AssetRole::Music)?;
+    if let (None, Some(bed)) = (&own, edit.values.given("bed").filter(|bed| *bed != "auto")) {
+        return play_bed(edit, bed.parse()?);
+    }
     let file = match own.as_deref().and_then(|id| edit.p.asset(id)) {
         Some(asset) => edit.p.asset_path(dir, asset),
         None => match recipes::first_audio(&edit.scene.ws.root.join("my-sounds/music")) {
@@ -83,6 +86,20 @@ pub(super) fn add_music(edit: &mut Edit) -> Result<Report> {
             }
             .into(),
         ),
+    ))
+}
+
+/// Music VeeCut plays itself, as long as the video.
+fn play_bed(edit: &mut Edit, bed: Bed) -> Result<Report> {
+    sfx::lay_bed(edit.scene.ws, &mut edit.p, edit.scene.dir(), bed)?;
+    if edit.p.tracks == edit.scene.project.tracks {
+        return nothing("That music plays already.");
+    }
+    edit.changed = beds(&edit.p).map(|item| item.id.clone()).collect();
+    edit.look_at = Some(0.0);
+    Ok((
+        format!("Added music: {}", bed.label().to_lowercase()),
+        Some("under the whole video".into()),
     ))
 }
 

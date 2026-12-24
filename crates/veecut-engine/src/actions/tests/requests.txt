@@ -150,8 +150,8 @@ lagyan ng outro | end_card
 # Sound
 add music | add_music
 add some background music | add_music
-add chill music | add_music
-add chill music that gets quieter when I talk | add_music
+add chill music | add_music bed=pads
+add chill music that gets quieter when I talk | add_music bed=pads
 put music under my voice | add_music
 lagyan ng music | add_music
 lagyan mo ng background music | add_music
@@ -230,6 +230,235 @@ gawing vertical | change_shape shape=9:16
 gawin mong pang tiktok | change_shape shape=9:16
 make it widescreen without cropping | change_shape fill=whole shape=16:9
 
+# Voice-over
+say "Welcome to my shop" at 0:05 | voice_over text=Welcome to my shop at=5
+add a voice over that says order now | voice_over text=order now
+add a voiceover "Open every day" | voice_over text=Open every day
+read "Free delivery today" out loud | voice_over text=Free delivery today
+read this out loud: Free delivery today | voice_over text=Free delivery today
+narrate "This is how it works" at 3 seconds | voice_over text=This is how it works at=3
+say "Sale ends Friday" in Harper's voice | voice_over text=Sale ends Friday voice=Harper
+lagyan ng boses "Bili na kayo" | voice_over text=Bili na kayo
+lagyan mo ng voice over na "Bili na kayo" sa 0:10 | voice_over text=Bili na kayo at=10
+basahin mo "Salamat sa panonood" | voice_over text=Salamat sa panonood
+
+# Freeze
+freeze the frame at 0:05 | freeze at=5
+freeze at 0:05 for 3 seconds | freeze at=5 seconds=3
+freeze here | freeze
+freeze here for 1 second | freeze seconds=1
+freeze the last frame | freeze at=28
+hold the frame at 0:06 for 2 seconds | freeze at=6 seconds=2
+pause the picture at 0:08 | freeze at=8
+freeze when I say long pauses | freeze phrase=long pauses
+i-freeze mo sa 0:05 | freeze at=5
+patigilin mo yung video sa 0:05 | freeze at=5
+
+# Reverse
+play it backwards | reverse
+reverse the clip | reverse
+reverse it with sound | reverse sound=on
+reverse 0:05 to 0:08 | reverse from=5 to=8
+play 0:05 to 0:07 backwards | reverse from=5 to=7
+i-reverse mo | reverse
+gawing paatras ang video | reverse
+
+# Speed ramp
+add a speed ramp | speed_ramp
+speed ramp 0:05 to 0:09 | speed_ramp from=5 to=9
+ramp the speed from 5 to 9 seconds | speed_ramp from=5 to=9
+speed ramp, fast in | speed_ramp shape=fast_in
+strong speed ramp | speed_ramp strength=strong
+make it a velocity edit | speed_ramp shape=pulse
+lagyan ng speed ramp | speed_ramp
+remove the speed ramp | speed_ramp shape=none
+
+# Steady
+stabilize the video | steady
+make it steady | steady
+the video is too shaky | steady
+remove the shake | steady
+fix the shaky footage | steady
+stabilize it a little | steady strength=soft
+alisin ang alog | steady
+i-stabilize mo | steady
+
+# Sound from a clip
+extract the audio | clip_sound
+detach the audio | clip_sound
+separate the sound from the clip | clip_sound
+split the audio from the video | clip_sound
+ihiwalay mo yung audio | clip_sound
+
+# Follow
+keep me in the middle | follow_me
+follow my face | follow_me
+keep my face in the frame | follow_me
+track me | follow_me
+sundan mo ako | follow_me
+i-center mo ako | follow_me
+
+# Beat
+cut to the beat | cut_to_beat
+sync the cuts to the beat | cut_to_beat
+match the cuts to the music | cut_to_beat
+make the cuts hit the beat | cut_to_beat
+isabay mo yung cuts sa beat | cut_to_beat
+isabay sa tugtog ang mga cut | cut_to_beat
+mark the beats | beat_marks
+show the beats on the timeline | beat_marks
+lagyan ng beat markers | beat_marks
+
+# Filter
+make it black and white | filter look=silver
+gawing black and white | filter look=silver
+make it look vintage | filter look=vintage
+add a vintage filter | filter look=vintage
+lagyan ng vintage filter | filter look=vintage
+a light vintage filter | filter look=vintage strength=soft
+make it look like an old movie | filter look=vintage
+give it a sunset filter | filter look=sunset
+make it look like golden hour | filter look=golden
+90s filter | filter look=nineties
+add a film filter | filter look=film
+soft pastel colors | filter look=pastel
+use the ocean filter | filter look=ocean
+moody filter | filter look=drama
+remove the filter | filter look=none
+tanggalin ang filter | filter look=none
+
+# Colors
+make it brighter | colors change=brighter
+brighten the video | colors change=brighter
+it's too dark | colors change=brighter
+ang dilim, paliwanagin mo | colors change=brighter
+liwanagan mo konti | colors change=brighter strength=soft
+make it a bit darker | colors change=darker strength=soft
+it's too bright | colors change=darker
+make it warmer | colors change=warmer
+make it cooler | colors change=cooler
+more vibrant colors | colors change=more_color
+make the colors pop | colors change=more_color
+less saturated | colors change=less_color
+add contrast | colors change=more_contrast
+sharpen the video | colors change=sharper
+
+# Effect
+add a VHS effect | effect effect=vhs
+lagyan ng vhs effect | effect effect=vhs
+shake when I say long pauses | effect effect=shake phrase=long pauses
+shake the screen at 0:05 | effect effect=shake from=5 to=6
+add a glitch at 0:03 for 2 seconds | effect effect=glitch from=3 to=5
+strong glitch effect | effect effect=glitch strength=strong
+add film grain | effect effect=grain
+make it glow | effect effect=glow
+add light leaks | effect effect=light_leak
+pixelate the video | effect effect=mosaic
+fisheye effect | effect effect=fisheye
+remove the effects | effect effect=none
+tanggalin ang mga effect | effect effect=none
+
+# Transition
+add transitions | transition
+smooth transitions | transition
+add a transition between every clip | transition
+fade to black between clips | transition kind=dip
+slide transitions | transition kind=slide_left
+zoom transitions please | transition kind=zoom_in
+glitch transitions | transition kind=glitch
+spin transition here | transition cuts=here kind=spin
+crossfade every cut | transition kind=crossfade
+lagyan ng smooth na transition | transition
+remove the transitions | transition kind=none
+walang transition | transition kind=none
+
+# Sides
+blur the sides | fill_sides fill=blur
+fill the black bars with blur | fill_sides fill=blur
+make the bars white | fill_sides color=#FFFFFF fill=color
+put earth.jpg behind the video | fill_sides file=asset-2 fill=picture
+make it vertical without cropping | change_shape fill=whole shape=9:16
+make it vertical with blurred bars | change_shape fill=whole shape=9:16
+make it vertical with black bars | change_shape fill=bars shape=9:16
+gawing square with blurred sides | change_shape fill=whole shape=1:1
+
+# Mirror
+mirror the video | mirror
+flip the video | mirror
+flip it horizontally | mirror
+flip it upside down | mirror way=upside_down
+i-mirror mo | mirror
+
+# Crop
+crop to my face | crop_to part=face
+crop it closer | crop_to part=closer
+crop to the left half | crop_to part=left
+keep only the right half | crop_to part=right
+remove the crop | crop_to part=whole
+i-crop mo sa mukha ko | crop_to part=face
+
+# Corner picture
+put drone.mp4 in the corner | corner_picture file=asset-3
+put drone.mp4 in the top right corner | corner_picture corner=top_right file=asset-3
+add earth.jpg small in the bottom left corner | corner_picture corner=bottom_left file=asset-2 size=small
+picture in picture with drone.mp4 | corner_picture file=asset-3
+put earth.jpg in the top left corner from 0:05 to 0:10 | corner_picture at=5 corner=top_left file=asset-2 seconds=5
+ilagay ang drone.mp4 sa kanang taas | corner_picture corner=top_right file=asset-3
+
+# Side by side
+show drone.mp4 and me side by side | side_by_side file=asset-3
+side by side with drone.mp4 | side_by_side file=asset-3
+split screen with drone.mp4 | side_by_side file=asset-3
+magkatabi kami ng drone.mp4 | side_by_side file=asset-3
+
+# Clean voice
+clean up my voice | clean_voice
+remove the background noise | clean_voice
+reduce the noise | clean_voice
+make my voice clearer | clean_voice
+strong noise removal | clean_voice strength=strong
+tanggalin ang ingay | clean_voice
+linisin ang audio | clean_voice
+
+# Voice effect
+make me sound like a robot | voice_effect effect=robot
+make my voice deeper | voice_effect effect=deep
+chipmunk voice | voice_effect effect=high
+add echo to my voice | voice_effect effect=echo
+make my voice sound like a phone call when I say long pauses | voice_effect effect=phone phrase=long pauses
+gawing robot ang boses ko | voice_effect effect=robot
+remove the voice effect | voice_effect effect=none
+
+# Volume
+lower the music | volume change=quieter of=music
+make the music louder | volume change=louder of=music
+the music is too loud | volume change=quieter of=music
+turn the music down a little | volume change=quieter of=music strength=soft
+make my voice louder | volume change=louder of=voice
+turn up the volume | volume change=louder
+make the sound effects quieter | volume change=quieter of=sounds
+hinaan ang music | volume change=quieter of=music
+lakasan ang boses ko | volume change=louder of=voice
+
+# Mute
+mute the video | mute
+mute 0:05 to 0:10 | mute from=5 to=10
+mute the music | mute of=music
+mute my voice | mute of=voice
+remove the audio | mute
+unmute the video | mute sound=on
+i-mute mo | mute
+patayin ang tunog | mute
+
+# Save the sound
+save the audio only | save_sound
+export the audio as mp3 | save_sound format=mp3
+save only the sound as wav | save_sound format=wav
+
+# Music VeeCut plays
+add a light beat | add_music bed=beat
+add soft pads | add_music bed=pads
+
 # The whole edit
 start over | start_over
 go back to the first draft | start_over
@@ -252,6 +481,14 @@ cut the pauses, big yellow captions, add an end card | cut_pauses ; caption_styl
 make the captions yellow and bigger | caption_style style=big_yellow
 use karaoke captions and make them bigger | caption_style style=karaoke ; caption_size size=bigger
 cut the pauses and add a name tag for Ana Reyes | cut_pauses ; name_tag name=Ana Reyes
+make it black and white and add film grain | filter look=silver ; effect effect=grain
+make it brighter and warmer | colors change=brighter ; colors change=warmer
+stabilize it and add smooth transitions | steady ; transition
+clean up my voice and lower the music | clean_voice ; volume change=quieter of=music
+cut to the beat and add zoom transitions | cut_to_beat ; transition kind=zoom_in
+make it vertical without cropping and add captions | change_shape fill=whole shape=9:16 ; add_captions
+hinaan ang music at lakasan ang boses ko | volume change=quieter of=music ; volume change=louder of=voice
+i-mirror mo tapos gawing black and white | mirror ; filter look=silver
 
 # For an agent
 make it feel like a Wes Anderson film | -
@@ -278,8 +515,6 @@ move the captions to the top | -
 change the font to Comic Sans | -
 make the title blue | -
 move the title to the left | -
-lower the music | -
-make the music louder | -
 change the music to something happier | -
 fade out the music at the end | -
 add music only at the start | -
@@ -300,9 +535,6 @@ make the video faster | -
 zoom in on my face at 0:05 | -
 zoom in on her face | -
 add a voice over | -
-freeze the last frame | -
-play it backwards | -
-add a transition between every clip | -
 ayusin mo yung kulay | -
 gawin mong mas maganda | -
 pagandahin mo | -
@@ -310,10 +542,40 @@ ano ang problema dito | -
 huwag mong tanggalin ang captions | -
 make a joke about my boss | -
 tell me what I should improve | -
-sync the cuts to the beat | -
 add emojis to the captions | -
 remove the captions from 0:05 to 0:10 | -
 make it 30 seconds but keep the part about space | -
 hello | -
 thanks | -
 undo that | -
+add English subtitles under the Tagalog ones | -
+add a second caption in English | -
+lagyan ng Tagalog subtitle sa ilalim | -
+clone my voice | -
+make me sound like Morgan Freeman | -
+change my voice to a woman | -
+write a voice over for this | -
+gawan mo ng voice over tungkol sa produkto | -
+freeze the funniest part | -
+reverse only the part with the dog | -
+reverse the order of the clips | -
+slow down when the beat drops | -
+make the transitions match the mood | -
+use the same transition as my last video | -
+crop out the watermark | -
+crop out the person on the left | -
+crop the video | -
+change the color of my shirt | -
+make my skin smoother | -
+make only the sky brighter | -
+put me in the corner | -
+mute the swear words | -
+mute everything except my voice | -
+make it louder but not the music | -
+don't flip the video | -
+add a cool effect | -
+add a filter | -
+make it look like my other video | -
+make the music match the video | -
+how do I mirror the video? | -
+remove the black bars | -

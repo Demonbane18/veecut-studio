@@ -9,14 +9,14 @@ use super::{Edit, Report, nothing, quote};
 use crate::look;
 use crate::ops::{self, Op};
 use crate::project::{
-    Adjust, AssetKind, AssetRole, Canvas, CaptionMode, Color, Effect, Fit, Fx, Item, ItemBody,
-    LookPreset, Project, Rect, Shape, ShapeKind, Stroke, Track, TrackKind, VideoKind,
+    Adjust, AssetKind, AssetRole, Backdrop, Canvas, CaptionMode, Color, Effect, Fit, Fx, Item,
+    ItemBody, LookPreset, Project, Rect, Shape, ShapeKind, Stroke, Track, TrackKind, VideoKind,
 };
 use crate::recipes::{self, Camera, count};
 use crate::skills;
 
 /// An overlay track above the others with nothing on it between `from` and `to`.
-fn free_track(p: &mut Project, name: &str, from: f64, to: f64) -> Result<String> {
+pub(super) fn free_track(p: &mut Project, name: &str, from: f64, to: f64) -> Result<String> {
     let free = |track: &&Track| {
         track.kind == TrackKind::Overlay
             && !track.hidden
@@ -43,7 +43,7 @@ fn free_track(p: &mut Project, name: &str, from: f64, to: f64) -> Result<String>
 }
 
 /// Puts the black bars back above everything after a picture went on top of them.
-fn raise_bars(p: &mut Project) -> Result<()> {
+pub(super) fn raise_bars(p: &mut Project) -> Result<()> {
     let Some(item) = p.item(BARS).cloned() else {
         return Ok(());
     };
@@ -83,7 +83,7 @@ pub(super) fn file_name(p: &Project, asset: &str) -> String {
 }
 
 /// When something is shown: while `phrase` is said, or from `at` (the playhead) for `seconds`.
-fn when(edit: &mut Edit, lasts: f64) -> Result<(f64, f64)> {
+pub(super) fn when(edit: &mut Edit, lasts: f64) -> Result<(f64, f64)> {
     let end = edit.length();
     let given = edit.values.seconds("seconds");
     let (from, to) = match edit.values.text("phrase") {
@@ -427,7 +427,7 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
 }
 
 /// Nudges shots whose new framing left no place for a caption, the way a recipe finishes.
-fn reframe(edit: &mut Edit) -> Result<()> {
+pub(super) fn reframe(edit: &mut Edit) -> Result<()> {
     let ops = edit.graphics().caption_reframes(&edit.p);
     ops::apply_all(&mut edit.p, &ops)?;
     Ok(())
@@ -562,11 +562,20 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
             value: json!(Canvas {
                 width: wanted.width,
                 height: wanted.height,
+                backdrop: match fill {
+                    Some("bars") => None,
+                    // The sides soft, unless the person has chosen something for them.
+                    Some("whole") => old.backdrop.clone().or(Some(Backdrop::Blur {
+                        amount: super::frame::SOFT,
+                    })),
+                    _ => old.backdrop.clone(),
+                },
                 ..old.clone()
             }),
         },
     )?;
-    let whole = edit.values.choice("fill") == "whole";
+    let bars = edit.values.choice("fill") == "bars";
+    let whole = bars || edit.values.choice("fill") == "whole";
     let ratio = |w: u32, h: u32| w as f32 / h.max(1) as f32;
     let (before, after) = (
         ratio(old.width, old.height),
@@ -658,7 +667,7 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
     reframe(edit)?;
     if lost {
         edit.warnings.push(
-            "A lot of the picture is cut off now. Fill “whole” shows all of it, with bars.".into(),
+            "A lot of the picture is cut off now. Say “without cropping” to show all of it.".into(),
         );
     }
     edit.look_at = Some(edit.scene.at);
@@ -669,7 +678,7 @@ pub(super) fn change_shape(edit: &mut Edit) -> Result<Report> {
 }
 
 /// Text and pictures that lie on a face in the new shape move off it.
-fn keep_clear(edit: &mut Edit) -> Result<()> {
+pub(super) fn keep_clear(edit: &mut Edit) -> Result<()> {
     if edit.p.faces.is_empty() {
         return Ok(());
     }

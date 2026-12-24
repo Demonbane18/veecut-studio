@@ -17,7 +17,7 @@ use crate::recipes::{self, sample};
 /// Clear space around a face, as a fraction of the canvas.
 const GAP: f32 = 0.012;
 
-fn overlap(a: Rect, b: Rect) -> f32 {
+pub(super) fn overlap(a: Rect, b: Rect) -> f32 {
     let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
     let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
     w.max(0.0) * h.max(0.0)

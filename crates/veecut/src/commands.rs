@@ -4211,11 +4211,14 @@ pub(crate) mod tests {
                 "{:?}",
                 song.path
             );
-            // Every picture is seen, and hardly any of the music is left over.
+            // Every picture is seen, and the music fades out with the last one.
             assert_eq!(project.main().items.len(), 12);
-            let left = song.duration - project.duration();
-            let shot = project.main().items[1].duration;
-            assert!(left > -0.1 && left < shot, "{music:?}: {left} s");
+            let playing = project.tracks.iter().flat_map(|track| &track.items);
+            let mut playing =
+                playing.filter(|item| item.clip().is_some_and(|c| c.asset == song.id));
+            let bed = playing.next().unwrap();
+            assert!((bed.end() - project.main().items[11].end()).abs() < 0.05);
+            assert!(bed.clip().unwrap().fade_out > 0.0);
             let beats = derive::beats(&ctx.ws, &project.asset_path(&dir, song)).unwrap();
             for cut in project
                 .main()

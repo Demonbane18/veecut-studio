@@ -530,7 +530,7 @@ fn a_picture_shows_beside_the_face_while_the_words_are_said() {
     }
     let error = wide.refuses("picture_here file=moon.jpg");
     assert!(
-        error.contains("moon.jpg") && error.contains("inbox"),
+        error.contains("moon.jpg") && error.contains("media"),
         "{error}"
     );
 }
@@ -840,6 +840,28 @@ fn states() -> Vec<(&'static str, Desk)> {
         desk.p.canvas = Canvas::from_aspect("16:9").unwrap();
         out.push((name, desk));
     }
+    // Three shots of a trip with black bars and a song they are not cut to.
+    let mut trip = desk();
+    trip.keep("remove_captions");
+    trip.p.kind = VideoKind::Vlog;
+    let main = trip.p.main().id.clone();
+    let talk = trip.p.main().items[0].id.clone();
+    apply(&mut trip.p, json!({ "op": "delete", "item": talk }));
+    for (src_in, duration) in [(0.0, 1.4), (4.0, 2.3), (1.0, 1.3), (5.0, 1.7)] {
+        apply(
+            &mut trip.p,
+            json!({ "op": "add_clip", "asset": "asset-3", "track": main,
+                "src_in": src_in, "duration": duration }),
+        );
+    }
+    for item in trip.p.main().items.clone() {
+        apply(
+            &mut trip.p,
+            json!({ "op": "patch", "item": item.id, "patch": { "fit": "contain" } }),
+        );
+    }
+    trip.keep("add_music bed=beat");
+    out.push(("trip", trip));
     out
 }
 
@@ -852,7 +874,9 @@ fn every_suggestion_changes_the_edit() {
             measure(&scene, &Stop::default()).unwrap();
             let next = suggest(&scene, 50);
             assert!(next.len() >= 3, "{name}: {next:?}");
-            for s in next.iter().filter(|s| s.action != "check_video") {
+            // These two leave the edit alone.
+            let changes = |s: &&Suggestion| !["check_video", "save_sound"].contains(&s.action);
+            for s in next.iter().filter(changes) {
                 let done = run(s.action, &s.inputs, &scene, &mut |_| {}, &Stop::default())
                     .unwrap_or_else(|e| panic!("{name}: {s:?}: {e:#}"));
                 assert_ne!(done.project, desk.p, "{name}: {s:?}");
@@ -889,6 +913,7 @@ fn suggestions_follow_the_edit() {
             .any(|a| ["cut_pauses", "add_music", "add_captions"].contains(a))
     );
     assert!(of("tutorial").contains(&"speed_silence"));
+    assert_eq!(of("trip"), ["fill_sides", "cut_to_beat", "cinematic"]);
     // A selected caption is what the person is working on.
     let desk = desk();
     let page = vec![crate::captions::current(&desk.p)[0].id.clone()];

@@ -127,6 +127,10 @@ struct DoCallArgs {
     /// Say what would change and save nothing.
     #[serde(default)]
     dry_run: bool,
+    /// The person said yes to the download a voice-over needs. Ask them first: the size is in the
+    /// error you get without it.
+    #[serde(default)]
+    download: bool,
     #[serde(flatten)]
     project: ProjectArg,
 }
@@ -230,7 +234,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "do",
-                description: "Try this first for a change to an edit. Does common edits from plain words, or by action id with inputs: cut pauses, retakes or a phrase, make it a length, captions and their style or size, fix a misheard word, hook, title, name tag, end card, music under the voice, sounds, a picture beside the speaker, B-roll, blur a spot, slow motion, speed up, shape, cinematic look, styles, start over, check. Text and pictures stay off the face, captions stay on the words, music fits the length. Several requests in one sentence are one undo step. When it cannot do all of it, it changes nothing and names the closest actions; use `ops` then.",
+                description: "Try this first for a change to an edit. Does common edits from plain words, or by action id with inputs: cut pauses, retakes or a phrase, make it a length, captions and their style or size, fix a misheard word, hook, title, name tag, end card, music under the voice, sounds, volume and mute, a voice-over from typed words, clean or change a voice, a picture beside the speaker or in a corner, side by side, B-roll, blur a spot, crop, mirror, slow motion, speed up, speed ramp, freeze, reverse, steady a shaky shot, keep a face in the middle, transitions, cut to the beat, shape and blurred sides, filters, colors, effects, cinematic look, styles, start over, check. Text and pictures stay off the face, captions stay on the words, music fits the length. Several requests in one sentence are one undo step. When it cannot do all of it, it changes nothing and names the closest actions; use `ops` then.",
                 schema: input_schema::<DoCallArgs>(),
             },
             Tool {
@@ -708,10 +712,12 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
             let place = Place {
                 at: args.at,
                 dry_run: args.dry_run,
+                download: args.download,
                 ..Place::default()
             };
             ctx.do_it(&args.project, &ask, &place, &mut progress)
-        }),
+        })
+        .map_err(crate::speak_cmd::ask_the_person),
         "schema" => {
             let mut out = schema(parse(args)?)?;
             // The text is the whole answer. Clients that show structured content as well would

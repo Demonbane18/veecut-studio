@@ -195,7 +195,9 @@ fn main() -> ExitCode {
         Command::CutPhrase(args) => open_project().and_then(|c| c.cut_phrase(args)),
         Command::Cutout(args) => open_project().and_then(|c| c.cutout(args, &mut progress)),
         Command::Do(args) if args.list => do_cmd::all(),
-        Command::Do(args) => open_project().and_then(|c| c.do_command(args, &mut progress)),
+        Command::Do(args) => open_project()
+            .and_then(|c| c.do_command(args, &mut progress))
+            .map_err(speak_cmd::ask_first),
         Command::Clip(args) => open_project().and_then(|c| c.clip(args)),
         Command::Beats(args) => open_project().and_then(|c| c.beats(args)),
         Command::Ops(args) => open_project().and_then(|c| c.ops(args)),

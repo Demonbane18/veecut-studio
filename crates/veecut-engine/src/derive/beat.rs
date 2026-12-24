@@ -1,7 +1,7 @@
 //! The beats of a song, cuts that land on them, and marks to see them by.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -18,20 +18,8 @@ use crate::{fsutil, media};
 /// The beats of a song or of a video's sound, in seconds of the file. They are worked out once
 /// and kept in the workspace.
 pub fn beats(ws: &Workspace, file: &Path) -> Result<Beats> {
-    let meta = fs::metadata(file).with_context(|| format!("reading {}", file.display()))?;
-    let changed = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .unwrap_or_default();
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let key = Sha256::digest(format!("1|{name}|{}|{}", meta.len(), changed.as_nanos()));
-    let key: String = key.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    let cache = ws.root.join(".veecut/beats").join(format!("{key}.json"));
-    if let Some(known) = fs::read(&cache)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-    {
+    let cache = cache(ws, file)?;
+    if let Some(known) = read(&cache) {
         return Ok(known);
     }
     const RATE: u32 = 22_050;
@@ -43,6 +31,28 @@ pub fn beats(ws: &Workspace, file: &Path) -> Result<Beats> {
         let _ = fsutil::write_atomic(&cache, &serde_json::to_vec(&found)?);
     }
     Ok(found)
+}
+
+/// [`beats`] without listening: None until somebody asked for them.
+pub fn known_beats(ws: &Workspace, file: &Path) -> Option<Beats> {
+    read(&cache(ws, file).ok()?)
+}
+
+fn read(cache: &Path) -> Option<Beats> {
+    serde_json::from_slice(&fs::read(cache).ok()?).ok()
+}
+
+fn cache(ws: &Workspace, file: &Path) -> Result<PathBuf> {
+    let meta = fs::metadata(file).with_context(|| format!("reading {}", file.display()))?;
+    let changed = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let key = Sha256::digest(format!("1|{name}|{}|{}", meta.len(), changed.as_nanos()));
+    let key: String = key.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    Ok(ws.root.join(".veecut/beats").join(format!("{key}.json")))
 }
 
 /// The beats of every clip on the timeline that plays asset `asset`, in timeline seconds.

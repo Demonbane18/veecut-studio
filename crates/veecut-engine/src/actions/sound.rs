@@ -2,7 +2,8 @@
 
 use anyhow::{Result, bail};
 
-use super::{Edit, Report, nothing};
+use super::{Edit, Report, Scene, nothing};
+use crate::derive;
 use crate::ops::{self, Op};
 use crate::project::{AssetRole, Item, ItemBody, Project, TrackKind};
 use crate::recipes::{self, count};
@@ -141,6 +142,20 @@ pub(super) fn beds(p: &Project) -> impl Iterator<Item = &Item> {
                 .and_then(|clip| p.asset(&clip.asset))
                 .is_some_and(|asset| asset.role == AssetRole::Music)
         })
+}
+
+/// The song under the edit, and its file.
+pub(super) fn song(scene: &Scene) -> Option<(String, std::path::PathBuf)> {
+    let p = scene.project;
+    let asset = p.asset(&beds(p).next()?.clip()?.asset)?;
+    Some((asset.id.clone(), p.asset_path(scene.dir(), asset)))
+}
+
+/// Where the beats of the music are in this edit, once it was measured.
+pub(super) fn known_beats(scene: &Scene) -> Option<Vec<f64>> {
+    let (song, file) = song(scene)?;
+    let beats = derive::known_beats(scene.ws, &file)?;
+    Some(derive::on_timeline(scene.project, &song, &beats))
 }
 
 pub(super) fn remove_music(edit: &mut Edit) -> Result<Report> {

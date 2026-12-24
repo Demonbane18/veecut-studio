@@ -37,7 +37,7 @@ use crate::render;
 use crate::workspace::Workspace;
 
 pub use around::TimeMap;
-pub use beat::{Snapped, beats, mark_beats, on_timeline, snap};
+pub use beat::{Snapped, beats, known_beats, mark_beats, on_timeline, snap};
 pub use follow::{Seen, Subject, follow, subject};
 pub use freeze::freeze;
 pub use made::{MadeFrom, Tool, changes, made_from};

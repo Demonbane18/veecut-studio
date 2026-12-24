@@ -25,6 +25,24 @@ fn shape(p: &Project, clip: &Clip) -> Option<f32> {
     Some(asset.width as f32 * part.w / (asset.height as f32 * part.h))
 }
 
+/// The main clips of another shape than the screen, and how each fits it.
+fn other_shapes(p: &Project) -> Vec<(&Item, Fit)> {
+    let screen = p.canvas.width as f32 / p.canvas.height as f32;
+    let items = p.main().items.iter();
+    items
+        .filter_map(|item| {
+            let clip = item.clip()?;
+            let shape = shape(p, clip)?;
+            ((shape / screen - 1.0).abs() > 0.01).then_some((item, clip.fit))
+        })
+        .collect()
+}
+
+/// Whether plain bars show beside a clip.
+pub(super) fn open_sides(p: &Project) -> bool {
+    p.canvas.backdrop.is_none() && other_shapes(p).iter().any(|(_, fit)| *fit == Fit::Contain)
+}
+
 pub(super) fn fill_sides(edit: &mut Edit) -> Result<Report> {
     let fill = edit.values.choice("fill");
     let picture = match fill {
@@ -35,18 +53,7 @@ pub(super) fn fill_sides(edit: &mut Edit) -> Result<Report> {
         _ => None,
     };
     let canvas = &edit.p.canvas;
-    let screen = canvas.width as f32 / canvas.height as f32;
-    let other: Vec<(&Item, Fit)> = edit
-        .p
-        .main()
-        .items
-        .iter()
-        .filter_map(|item| {
-            let clip = item.clip()?;
-            let shape = shape(&edit.p, clip)?;
-            ((shape / screen - 1.0).abs() > 0.01).then_some((item, clip.fit))
-        })
-        .collect();
+    let other = other_shapes(&edit.p);
     let smaller = |item: &Item| {
         let keys = item.motion.iter().flat_map(|motion| &motion.keys);
         keys.into_iter().any(|key| key.scale < 0.99)

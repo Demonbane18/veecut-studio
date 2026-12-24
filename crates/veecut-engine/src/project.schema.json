@@ -1442,6 +1442,11 @@
           "description": "Makes edges crisper.",
           "type": "string",
           "const": "sharpen"
+        },
+        {
+          "description": "Evens out skin: blotches, pimples and shine get weaker, while pores, eyes, lips, hair and\neverything that is not skin stay as they are. Half strength is the usual.",
+          "type": "string",
+          "const": "smooth_skin"
         }
       ]
     },

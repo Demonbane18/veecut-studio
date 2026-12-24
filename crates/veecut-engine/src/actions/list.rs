@@ -937,6 +937,43 @@ pub(super) static ACTIONS: &[Action] = &[
         kinds: &[],
     },
     Action {
+        id: "smooth_skin",
+        name: "Smooth skin",
+        about: "Fewer blotches and pimples, still your face",
+        icon: "user",
+        group: Group::Picture,
+        words: &[
+            "smooth my skin",
+            "make my skin smooth",
+            "retouch my face",
+            "remove my pimples",
+            "remove the skin smoothing",
+            "pakinisin ang balat ko",
+        ],
+        inputs: &[
+            choice(
+                "strength",
+                "Strength",
+                &[
+                    ("light", "Light"),
+                    ("medium", "Medium"),
+                    ("strong", "Strong"),
+                    ("off", "Off"),
+                ],
+                "medium",
+            ),
+            CLIPS,
+        ],
+        kinds: &[
+            TalkingHeadShort,
+            TalkingHeadLong,
+            Podcast,
+            Clips,
+            Documentary,
+            Vlog,
+        ],
+    },
+    Action {
         id: "effect",
         name: "Effect",
         about: "VHS, shake, glow and more",

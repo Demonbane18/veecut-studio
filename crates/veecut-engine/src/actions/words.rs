@@ -335,7 +335,11 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "much", "sobra", "sobrang", "todo", "full on",
     ]),
     ("LIGHT", &["light", "slight", "gentle", "mild", "kaunting", "konting"]),
-    ("SMOOTH", &["smooth", "smoother", "smoothly", "seamless", "clean cut", "swabe"]),
+    ("SMOOTH", &[
+        "smooth", "smoother", "smoothly", "seamless", "clean cut", "swabe", "more smooth", "smooth out",
+        "even out", "makinis", "mas makinis", "pakinisin", "pakinis", "pakinisan", "kinisin",
+        "i smooth",
+    ]),
 
     // Sound.
     ("VOICE", &[
@@ -669,6 +673,15 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "shake", "shaking", "screen shake", "earthquake", "alugin", "paalugin", "yugyugin",
         "shake the screen", "shake the camera", "shake the video", "shake the picture", "shake it",
         "paalugin yung screen", "alugin yung screen", "alugin ang screen",
+    ]),
+    ("SKIN", &["skin", "balat", "kutis"]),
+    ("RETOUCH", &[
+        "retouch", "touch up", "beautify", "beauty filter", "beauty mode", "beauty effect", "airbrush",
+        "i retouch",
+    ]),
+    ("PIMPLE", &[
+        "pimple", "acne", "zit", "blemish", "breakout", "dark spot", "tigyawat", "taghiyawat",
+        "oily skin", "oily face", "shiny skin", "shiny face",
     ]),
     ("GLITCH", &["glitch", "glitchy", "glitch out", "rgb split", "chromatic aberration"]),
     ("GRAIN", &["grain", "film grain", "grainy"]),

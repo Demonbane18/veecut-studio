@@ -105,6 +105,7 @@ Checks before you show the draft:
 | "Too much zooming" | `patch` the clips with `{"zooms":[]}`, or keep one zoom per key line |
 | "Zoom in here" | `{"op":"add_zoom","at":12.0,"duration":1.5,"scale":1.15}` |
 | "Blur my background", "i-blur ang likod ko" | `veecut do "blur the background"`, or `veecut do blur_background strength=strong from=0:05 to=0:10`. It works over cuts, says first how long it takes, and another strength is instant. `strength=off` takes it off. |
+| "Smooth my skin", "pakinisin ang balat ko" | `veecut do "smooth my skin"`. `veecut do smooth_skin strength=light`, `medium`, `strong` or `off` sets how much, and `clips=this` keeps it to one clip. |
 | "Remove my background", "put this behind me" | `veecut do remove_background file=PICTURE`, or `color=#FFFFFF` |
 | "You cut my word" | `trim` the clip before the cut outward by about 0.1 s |
 | "Keep the first take" | Put it back with `add_clip` from the source time, then run `veecut transcript-search "TAKE WORDS" --json` and remove the later match with `veecut cut-phrase "TAKE WORDS" --occurrence N` using its 1-based occurrence. |

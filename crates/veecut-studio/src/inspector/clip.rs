@@ -1,6 +1,7 @@
 //! A clip on the picture: how it fills it, what is cut away from it and what stands behind it.
 use super::*;
 use pictures::Footage;
+use veecut_engine::look;
 
 pub(super) fn form(
     ui: &mut Ui,
@@ -27,6 +28,7 @@ pub(super) fn form(
     if !state.many {
         changed |= cut::form(ui, state, scene, kind, own.clone(), clip);
     }
+    changed |= skin(ui, item);
     if kind == TrackKind::Main {
         let before = item.clone();
         backdrop::form(ui, state, project, own, Some(item), ops);
@@ -39,6 +41,23 @@ pub(super) fn form(
         changed |= effects::blend(ui, &mut item.blend);
     }
     changed | effects::form(ui, &mut item.effects, &project.canvas)
+}
+
+/// How smooth skin looks. It is an effect, with its place where people look for it.
+fn skin(ui: &mut Ui, item: &mut Item) -> bool {
+    let mut amount = look::skin(item).unwrap_or(0.0);
+    let changed = slider(
+        ui,
+        "Smooth skin",
+        &mut amount,
+        0.0..=1.0,
+        Unit::PERCENT,
+        0.0,
+    );
+    if changed {
+        look::smooth_skin(&mut item.effects, amount);
+    }
+    changed
 }
 
 /// What a sticker has besides its size and place: how it keeps moving, and which way it looks.

@@ -1,5 +1,7 @@
 //! Where a title or a picture can go without covering a face, the captions or another text.
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use serde_json::json;
 
@@ -59,45 +61,51 @@ impl Edit<'_> {
         if self.p.kind == VideoKind::Tutorial {
             return Ok(());
         }
-        let mut faces = self.p.faces.clone();
-        let mut looked = false;
-        for asset in recipes::speakers(&self.p) {
-            let used: Vec<(f64, f64)> = self
-                .p
-                .main()
-                .items
-                .iter()
-                .filter_map(|item| {
-                    let clip = item.clip().filter(|clip| clip.asset == asset.id)?;
-                    Some((clip.src_in, clip.src_out(item.duration)))
-                })
-                .collect();
-            if asset.kind != AssetKind::Video || used.is_empty() || faces.contains_key(&asset.id) {
-                continue;
+        let speakers = recipes::speakers(&self.p);
+        let speaks = |item: &&Item| {
+            let clip = item.clip();
+            clip.is_some_and(|clip| speakers.iter().any(|asset| asset.id == clip.asset))
+        };
+        let clips = self.p.main().items.iter().filter(speaks);
+        let clips: Vec<String> = clips.map(|item| item.id.clone()).collect();
+        self.find_faces_on(&clips)
+    }
+
+    /// The same for the footage of these clips, whoever it shows.
+    pub(super) fn find_faces_on(&mut self, clips: &[String]) -> Result<()> {
+        let mut unknown: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+        for item in clips.iter().filter_map(|id| self.p.item(id)) {
+            let Some(clip) = item.clip() else { continue };
+            let video = (self.p.asset(&clip.asset)).is_some_and(|a| a.kind == AssetKind::Video);
+            if video && !self.p.faces.contains_key(&clip.asset) {
+                let part = unknown.entry(clip.asset.clone()).or_insert((f64::MAX, 0.0));
+                part.0 = part.0.min(clip.src_in);
+                part.1 = part.1.max(clip.src_out(item.duration));
             }
+        }
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let mut faces = self.p.faces.clone();
+        for (id, range) in unknown {
             self.gate()?;
             (self.progress)("Finding the face");
-            let range = used
-                .iter()
-                .fold((f64::MAX, 0.0f64), |r, u| (r.0.min(u.0), r.1.max(u.1)));
+            let asset = self.p.asset(&id).expect("a clip uses it");
             let path = self.p.asset_path(self.scene.dir(), asset);
             // Without a face the edit still works; the new item goes to its usual place.
             let found: Vec<FaceSample> = match sample::face_track(&path, range) {
                 Some(track) => track,
                 None => analyze::face_track(&path, range).unwrap_or_default(),
             };
-            faces.insert(asset.id.clone(), found);
-            looked = true;
+            faces.insert(id, found);
         }
-        if looked {
-            ops::apply(
-                &mut self.p,
-                &Op::Set {
-                    path: "/faces".into(),
-                    value: json!(faces),
-                },
-            )?;
-        }
+        ops::apply(
+            &mut self.p,
+            &Op::Set {
+                path: "/faces".into(),
+                value: json!(faces),
+            },
+        )?;
         Ok(())
     }
 

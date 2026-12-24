@@ -15,6 +15,7 @@ use image::RgbaImage;
 use crate::project::{Color, Effect, Fx, ParamField};
 
 use super::effects;
+use super::skin::{self, Faces};
 
 /// Frame times drift by a few ulps; the compositor looks this far past them so a frame meant
 /// to land on a cut is on it.
@@ -49,6 +50,29 @@ pub(crate) fn par_rows<T: Send>(buf: &mut [T], row_len: usize, f: impl Fn(usize,
         }
         if let Some((_, band)) = first {
             f(0, band);
+        }
+    });
+}
+
+/// [`par_rows`] over two buffers of the same size at once.
+pub(super) fn par_row_pairs<T: Send>(
+    a: &mut [T],
+    b: &mut [T],
+    row_len: usize,
+    f: impl Fn(usize, &mut [T], &mut [T]) + Sync,
+) {
+    let rows = a.len() / row_len;
+    let per = rows.div_ceil((*THREADS).min(rows / 32).max(1));
+    let f = &f;
+    std::thread::scope(|s| {
+        let size = per * row_len;
+        let mut bands = a.chunks_mut(size).zip(b.chunks_mut(size)).enumerate();
+        let first = bands.next();
+        for (i, (a, b)) in bands {
+            s.spawn(move || f(i * per, a, b));
+        }
+        if let Some((_, (a, b))) = first {
+            f(0, a, b);
         }
     });
 }
@@ -197,6 +221,15 @@ pub(crate) fn apply_effect_at_height(
         | Fx::Sharpen => ITEM_WORK.with_borrow_mut(|work| {
             effects::draw(img, canvas_h, effect, t, fps, seed(item_id), work);
         }),
+        Fx::SmoothSkin => smooth_skin(img, a, &Faces::default()),
+    }
+}
+
+/// [`Fx::SmoothSkin`] in a picture with `faces` where the project knows of some.
+pub(crate) fn smooth_skin(img: &mut RgbaImage, amount: f32, faces: &Faces) {
+    let amount = amount.clamp(0.0, 1.0);
+    if amount > 0.0 {
+        ITEM_WORK.with_borrow_mut(|work| skin::smooth(img, amount, faces, &mut work.skin));
     }
 }
 
@@ -648,6 +681,7 @@ pub(crate) struct Work {
     pub(super) glow: Vec<u8>,
     back: Vec<u8>,
     pub(super) light: Vec<[f32; 3]>,
+    skin: skin::Planes,
 }
 
 impl Work {
@@ -661,6 +695,7 @@ impl Work {
             glow: Vec::new(),
             back: Vec::new(),
             light: Vec::new(),
+            skin: skin::Planes::default(),
         }
     }
 

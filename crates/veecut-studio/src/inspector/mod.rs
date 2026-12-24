@@ -619,6 +619,18 @@ mod tests {
             self
         }
 
+        /// Clicks the middle of a slider, not its name or the number beside it.
+        fn slide(&mut self, name: &str) {
+            self.frame(vec![]);
+            self.frame(vec![]);
+            let is =
+                |part: &&crate::testing::Part| part.name == name && part.role == egui::Role::Slider;
+            let rail = self.stage.parts.iter().find(is).unwrap().rect;
+            for event in crate::testing::click_at(rail.center()) {
+                self.frame(vec![event]);
+            }
+        }
+
         fn sees(&self, name: &str) -> bool {
             crate::testing::find(&self.stage.parts, name).is_some()
         }
@@ -842,6 +854,26 @@ mod tests {
     }
 
     #[test]
+    fn smooth_skin_has_one_place_and_leaves_the_other_effects_alone() {
+        let mut desk = Desk::new(&["base"]);
+        let grain = usual_effect(Fx::Grain);
+        desk.project.item_mut("base").unwrap().effects = vec![grain.clone()];
+        desk.slide("Smooth skin");
+        let [skin, other] = desk.item("base").effects.as_slice() else {
+            panic!("{:?}", desk.item("base").effects);
+        };
+        assert_eq!((skin.fx, other), (Fx::SmoothSkin, &grain));
+        assert!((0.3..0.7).contains(&skin.amount), "{}", skin.amount);
+        assert_eq!(desk.steps, 1);
+        // It is not listed a second time among the effects: one strength, which is the grain's.
+        desk.frame(vec![]);
+        let is = |part: &&crate::testing::Part| {
+            part.name == "Strength" && part.role == egui::Role::Slider
+        };
+        assert_eq!(desk.stage.parts.iter().filter(is).count(), 1);
+    }
+
+    #[test]
     fn a_song_is_cut_to_and_a_voice_is_cleaned() {
         let mut desk = Desk::new(&["tune"]);
         let mut song = desk.project.assets[0].clone();
@@ -913,16 +945,7 @@ mod tests {
     #[test]
     fn sliders_change_what_they_are_called() {
         let mut desk = Desk::new(&["base"]);
-        desk.frame(vec![]);
-        desk.frame(vec![]);
-        // The slider, not the number beside it.
-        let is = |part: &&crate::testing::Part| {
-            part.name == "Opacity" && part.role == egui::Role::Slider
-        };
-        let rail = desk.stage.parts.iter().find(is).unwrap().rect;
-        for event in crate::testing::click_at(rail.center()) {
-            desk.frame(vec![event]);
-        }
+        desk.slide("Opacity");
         let clip = desk.item("base").clip().unwrap();
         assert!((clip.opacity - 0.5).abs() < 0.1, "{}", clip.opacity);
         assert_eq!(desk.steps, 1);

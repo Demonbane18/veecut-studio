@@ -8,10 +8,11 @@ use tiny_skia::{
 };
 
 use crate::graphics::{Animated, Graphics, transformed_region};
-use crate::project::{self, Blend, Fill, Item, MaskShape, Motion, Shape, ShapeKind, ShapeMask};
+use crate::project::{self, Blend, Fill, Fx, Item, MaskShape, Motion, Shape, ShapeKind, ShapeMask};
 
 use super::fx;
 use super::math::Pose;
+use super::skin::Faces;
 
 /// Mirrors an RGBA layer: `x` left and right, `y` top and bottom.
 pub(super) fn flip(px: &mut [u8], w: usize, x: bool, y: bool) {
@@ -180,9 +181,11 @@ pub(super) fn prepare(img: &mut RgbaImage, w: u32, h: u32) {
     }
 }
 
-pub(super) fn effects(img: &mut RgbaImage, item: &Item, canvas_h: u32, t: f64, fps: f64) {
+fn effects(img: &mut RgbaImage, item: &Item, canvas_h: u32, t: f64, fps: f64, faces: &Faces) {
     for effect in &item.effects {
-        if img.height() == canvas_h {
+        if effect.fx == Fx::SmoothSkin {
+            fx::smooth_skin(img, effect.amount, faces);
+        } else if img.height() == canvas_h {
             fx::apply_effect(img, effect, t, fps, &item.id);
         } else {
             fx::apply_effect_at_height(img, canvas_h, effect, t, fps, &item.id);
@@ -200,7 +203,7 @@ pub(super) fn effects_on_premultiplied(
     if item.effects.iter().any(|e| e.amount > 0.0) {
         let w = img.width() as usize;
         fx::unpremultiply(img, w);
-        effects(img, item, canvas_h, t, fps);
+        effects(img, item, canvas_h, t, fps, &Faces::default());
         fx::premultiply(img, w);
     }
 }
@@ -218,6 +221,8 @@ pub(super) struct Placed {
     pub canvas_h: u32,
     /// Composite in parallel row bands. Off for what older projects draw, whose pixels stay.
     pub banded: bool,
+    /// The faces on the layer, for the effect that looks for them.
+    pub faces: Faces,
 }
 
 /// Runs the item's effects on the layer, shapes its edge and composites it.
@@ -238,13 +243,20 @@ pub(super) fn draw_clip(
         radius,
         canvas_h,
         banded,
+        faces,
     } = placed;
     if !transform.is_finite() {
         return;
     }
     let has_effects = item.effects.iter().any(|e| e.amount > 0.0);
-    effects(img, item, canvas_h, t, fps);
+    effects(img, item, canvas_h, t, fps, &faces);
     let r = radius.clamp(0.0, w.min(h) as f32 * 0.5);
+    let full = transform.is_identity() && (w, h) == (target.width(), target.height());
+    if full && !alpha && r < 0.5 && reveal >= 1.0 && opacity >= 1.0 && item.blend == Blend::Normal {
+        // An opaque picture stays opaque in every effect, so it only has to be copied.
+        target.data_mut().copy_from_slice(img);
+        return;
+    }
     if r >= 0.5 || reveal < 1.0 {
         let stride = w as usize * 4;
         let edge = reveal * w as f32;
@@ -808,6 +820,7 @@ pub(super) fn adjust(
     item: &Item,
     (x, y, w, h): (i32, i32, u32, u32),
     mix: f32,
+    faces: &Faces,
     img: &mut RgbaImage,
     t: f64,
     fps: f64,
@@ -846,7 +859,7 @@ pub(super) fn adjust(
         cropped.copy_from_slice(&row[cols.clone()]);
     }
     // The running picture is opaque, so its straight and premultiplied pixels are identical.
-    effects(img, item, ch, t, fps);
+    effects(img, item, ch, t, fps, faces);
     composite(
         target,
         img,

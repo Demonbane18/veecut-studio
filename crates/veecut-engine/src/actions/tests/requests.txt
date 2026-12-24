@@ -631,7 +631,6 @@ crop out the watermark | -
 crop out the person on the left | -
 crop the video | -
 change the color of my shirt | -
-make my skin smoother | -
 make only the sky brighter | -
 put me in the corner | -
 mute the swear words | -
@@ -813,3 +812,32 @@ cut the pauses in this clip | -
 tanggalin yung pauses sa part na to | -
 add this song | add_music
 paikliin mo tong video | make_shorter
+
+# Smooth skin
+smooth my skin | smooth_skin
+make my skin smooth | smooth_skin
+make my skin smoother | smooth_skin
+retouch my face | smooth_skin
+can you retouch my face please | smooth_skin
+remove my pimples | smooth_skin
+hide my acne | smooth_skin
+get rid of the pimples on my face | smooth_skin
+add a beauty filter | smooth_skin
+pakinisin ang balat ko | smooth_skin
+pakinisin mo yung balat ko | smooth_skin
+pakinis ng mukha | smooth_skin
+ang dami kong pimples | smooth_skin
+gawing makinis ang mukha ko | smooth_skin
+tanggalin mo yung mga tigyawat ko | smooth_skin
+smooth my skin a bit | smooth_skin strength=light
+pakinisin ng konti ang balat ko | smooth_skin strength=light
+less skin smoothing | smooth_skin strength=light
+smooth my skin more | smooth_skin strength=strong
+more skin smoothing | smooth_skin strength=strong
+remove the skin smoothing | smooth_skin strength=off
+remove the beauty filter | smooth_skin strength=off
+smooth my skin in this clip | smooth_skin clips=this
+smooth my skin and add captions | smooth_skin ; add_captions
+blur my skin | -
+make my skin lighter | -
+smooth my hair | -

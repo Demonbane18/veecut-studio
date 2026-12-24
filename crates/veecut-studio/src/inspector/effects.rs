@@ -4,11 +4,20 @@ use super::*;
 /// As many as one item can have.
 const MOST: usize = 8;
 
-/// Those on a clip, a title or a shape.
+/// Those on a clip, a title or a shape. Smooth skin has a slider of its own there.
 pub(super) fn form(ui: &mut Ui, effects: &mut Vec<Effect>, canvas: &Canvas) -> bool {
-    section(ui, "Effects", !effects.is_empty(), |ui| {
+    let is_skin = |effect: &Effect| effect.fx == Fx::SmoothSkin;
+    let skin = effects
+        .iter()
+        .position(is_skin)
+        .map(|at| effects.remove(at));
+    let changed = section(ui, "Effects", !effects.is_empty(), |ui| {
         list(ui, effects, canvas)
-    })
+    });
+    if let Some(skin) = skin.filter(|_| !effects.iter().any(is_skin)) {
+        effects.insert(0, skin);
+    }
+    changed
 }
 
 /// Each effect under its own name, and a way to add one.

@@ -2844,6 +2844,18 @@ Graphics V3 (see CREDITS.md); the code is new.
 - `render/effects.rs` draws the effects since format 5; `fx.rs` has the older ones and the tools
   both share. Moving effects go by the frame's time and repeat every `1 / speed` seconds (`dust`:
   48 changes). Sizes left at 0 take the default in `Fx::params`, and so do speeds that have one there.
+- `render/skin.rs` is `smooth_skin`. It works on the picture shrunk to about 288 x 288 pixels' worth
+  and adds the difference to the full one, so what is finer than a pore stays as it is. A mask says
+  what is skin: by colour (red against green and green against blue, which stay the same in bright
+  and dim light), without what has much contrast in a small space (eyes, lips, hair, glasses). Where
+  `Project::faces` knows the footage, `Faces::on_clip` and `Faces::on_canvas` follow the face from
+  one sample to the next; the mask then takes the colour of that face, and keeps to the face and
+  neck. A guided filter over skin alone takes out blotches (a thirtieth of the face box) and,
+  weaker, shine and small shadows (twice that). All sizes follow the face box, or 0.29 of the
+  picture without one, and nothing has a hard limit, so previews match exports and nothing flickers.
+- `look::skin(&Item) -> Option<f32>` reads its strength on a clip and `look::set_skin(&Item, f32) ->
+  Vec<Op>` sets it, as the first of the clip's effects; 0 takes it off. Neither looks for faces;
+  the action `smooth_skin` does.
 - `ops::every_cut(&Project, Option<&Transition>) -> EveryCut { ops, cuts, skipped }` puts one
   transition on every main cut, or takes all away, as patches for one `apply_all`. It uses at most
   half of the shorter clip, leaves out cuts where less than half the length would fit, and spaces

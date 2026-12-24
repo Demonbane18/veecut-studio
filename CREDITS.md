@@ -112,6 +112,10 @@ The 157 sticker pictures in `crates/veecut-engine/assets/stickers/` are the 3D s
 
 `veecut cutout` and blurring or removing a background use MODNet by Zhanghan Ke et al. ([github.com/ZHKKKe/MODNet](https://github.com/ZHKKKe/MODNet)), Apache-2.0, through the ONNX export [Xenova/modnet](https://huggingface.co/Xenova/modnet) (Apache-2.0 on its model card). VeeCut pins revision `fa2fa546052fba4c08921230a26cc69a333fca12`, file `onnx/model.onnx`, 25,888,640 bytes, SHA-256 `07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9`. The model is not bundled: it is downloaded on first use to `~/.veecut/models/` and checked against that size and hash.
 
+## Smooth skin
+
+The smoothing in `crates/veecut-engine/src/render/skin.rs` is a guided filter after Kaiming He, Jian Sun and Xiaoou Tang, "Guided Image Filtering" (ECCV 2010). The code is VeeCut's own, written from the paper.
+
 ## Voices
 
 `veecut say` and scripts in `veecut edit` speak with these on the user's own computer. No model is bundled. What comes with VeeCut is one short sentence said by each of them (`crates/veecut-engine/assets/voices/`, 20 files of about 15 KB, made on 2026-12-24 with `scripts/voice-samples.sh`), to choose a voice by ear. After the user agrees to the size, VeeCut downloads them from the pinned releases into `~/.veecut/models/` and `~/.veecut/programs/` and checks each file against its size and SHA-256 (`crates/veecut-engine/src/speak/voices.rs`). A video made with them needs no credit.

@@ -399,7 +399,9 @@ impl<'a> Finder<'a> {
         let article = subject.article.as_ref();
         let mut article = article.and_then(|title| self.articles.remove(title));
         article = article.filter(|c| usable(c) && self.used.insert(c.id.clone()));
-        if article.is_some() && !self.film {
+        // Nobody filmed a wallet, but rockets there are plenty.
+        let everyday = subject.tries.iter().any(|query| query.everyday);
+        if article.is_some() && (everyday || !self.film) {
             return article;
         }
         for query in &subject.tries {

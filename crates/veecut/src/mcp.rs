@@ -224,12 +224,12 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "transcript_search",
-                description: "Find an exact spoken phrase on the kept timeline, ignoring case and punctuation. Returns every occurrence with word ids and source/timeline start and end times in seconds at millisecond precision. Use occurrence with cut_phrase when words repeat.",
+                description: "Find a spoken phrase on the kept timeline, ignoring case and punctuation. Returns every occurrence with word ids and source/timeline start and end times in seconds at millisecond precision. When nobody says exactly that, `near` lists the nearest spoken words (we've for we have, railcars for rail cars). Use occurrence with cut_phrase when words repeat.",
                 schema: input_schema::<TranscriptSearchArgs>(),
             },
             Tool {
                 name: "cut_phrase",
-                description: "Remove an exact spoken phrase through the Editor API and save one undo step. A repeated phrase needs occurrence (one-based, from transcript_search). Never uses fuzzy matching.",
+                description: "Remove an exact spoken phrase through the Editor API and save one undo step. A repeated phrase needs occurrence (one-based, from transcript_search). It cuts only words that are really spoken; when nobody says exactly that, the error names the nearest ones.",
                 schema: input_schema::<CutPhraseArgs>(),
             },
             Tool {

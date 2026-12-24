@@ -192,7 +192,9 @@ them as text without `structuredContent`, which some clients would add a second 
 Phrase edits use `Transcript::find_phrase(&Project, &str) -> Result<Vec<PhraseMatch>>` and
 `Transcript::cut_phrase(&mut Project, &str, Option<usize>) -> Result<PhraseCut>`.
 Search matches consecutive transcript words kept on the playing timeline, ignoring case
-and punctuation without substring or fuzzy matching. A removed intervening word breaks
+and punctuation without substring or fuzzy matching. `near_phrase` finds the nearest words when
+there are none: letters compared with contractions and numbers written out, one in five may differ
+(`transcript/near.rs`). Callers offer them and never cut one by themselves. A removed intervening word breaks
 the match; a cut between neighbouring words does not. Matches include 1-based occurrences,
 word IDs, sentence context and source/timeline start/end seconds rounded to milliseconds.
 `cut_phrase` requires one match or an explicit occurrence; missing and ambiguous matches
@@ -2234,7 +2236,8 @@ veecut copy [--name NAME] [--for-v3]  copy the project to a new folder (for anot
                                       --for-v3 (MCP for_v3) omits style part history in the copy and returns
                                       a notice to check caption timing in the receiving editor
 veecut transcript [--srt|--vtt|--raw]   sentence source/timeline ranges to milliseconds; captions as SRT/VTT; raw words
-veecut transcript-search "PHRASE"     exact spoken-word matches with word timings and 1-based occurrences
+veecut transcript-search "PHRASE"     exact spoken-word matches with word timings and 1-based occurrences,
+                                      or the nearest words when nobody says exactly that
 veecut cut-phrase "PHRASE" [--occurrence N]
                                       remove one selected match; refuses ambiguous cuts
 veecut ops JSON|--file F|-            apply Editor API ops atomically; layout changes also report actual caption bounds

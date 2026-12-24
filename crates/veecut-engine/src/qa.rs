@@ -2,6 +2,7 @@
 
 mod words;
 
+pub(crate) use words::norm as spoken_words;
 pub use words::{WordIssue, WordsReport, check_words};
 
 use std::path::Path;

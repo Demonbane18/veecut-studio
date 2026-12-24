@@ -290,7 +290,7 @@ fn tokens(words: &[Spoken]) -> Vec<Token> {
 /// Lowercase letters and digits; numbers written in digits become spelled words, so "25",
 /// "twenty-five" and "Twenty five" all read `twenty five`. "50%" adds `percent`, and a web address
 /// reads the way it is said: "veecut.app" is `veecut dot app`.
-fn norm(text: &str) -> Vec<String> {
+pub(crate) fn norm(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let dash = |c: char| matches!(c, '-' | '\u{2010}' | '\u{2011}' | '–' | '—' | '/');
     for piece in text.split(|c: char| c.is_whitespace() || dash(c)) {

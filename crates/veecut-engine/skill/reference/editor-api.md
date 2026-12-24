@@ -31,7 +31,7 @@ veecut transcript-search "the words to remove" -p SLUG --json
 veecut cut-phrase "the words to remove" -p SLUG --json
 ```
 
-Search matches whole spoken words, ignoring case and punctuation. It does not use substrings or fuzzy matching. Results list 1-based `occurrence`, `asset`, `sentence`, matched `words`, and `source_start`, `source_end`, `timeline_start`, `timeline_end` in seconds rounded to milliseconds. Each word has the same time fields, `id` and `text`. These are transcript-derived timings, not a guarantee that transcription matches the audio exactly.
+Search matches whole spoken words, ignoring case and punctuation. When nobody says exactly that, `near` lists the nearest spoken words ("we've" for "we have", "railcars" for "rail cars", a word a letter off), each with the `occurrence` of its own words. Cut one with those words; `cut-phrase` never cuts a near match by itself, and its error names them too. Results list 1-based `occurrence`, `asset`, `sentence`, matched `words`, and `source_start`, `source_end`, `timeline_start`, `timeline_end` in seconds rounded to milliseconds. Each word has the same time fields, `id` and `text`. These are transcript-derived timings, not a guarantee that transcription matches the audio exactly.
 
 If several matches exist, ask which one to remove and pass `--occurrence N`. A missing phrase, an invalid occurrence or an ambiguous cut changes nothing. Search again after an edit because occurrence numbers and timeline times can change.
 

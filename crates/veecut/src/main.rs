@@ -71,7 +71,7 @@ enum Command {
     Relink(RelinkArgs),
     /// The transcript, or the captions as SRT or VTT.
     Transcript(TranscriptArgs),
-    /// Find exact spoken words and their source/timeline ranges.
+    /// Find spoken words, or the nearest ones, and their source/timeline ranges.
     TranscriptSearch(TranscriptSearchArgs),
     /// Cut an exact spoken phrase; choose --occurrence when it repeats.
     CutPhrase(CutPhraseArgs),

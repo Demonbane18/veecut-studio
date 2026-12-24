@@ -225,7 +225,8 @@ pub struct HandoffArgs {
 
 #[derive(Args, Deserialize, JsonSchema, Default)]
 pub struct TranscriptSearchArgs {
-    /// Exact spoken phrase; ignores case and punctuation, never uses fuzzy matching.
+    /// Spoken phrase; ignores case and punctuation. When nobody says exactly that, the nearest
+    /// words come back as `near`.
     pub phrase: String,
     #[command(flatten)]
     #[serde(flatten)]
@@ -1473,12 +1474,31 @@ impl Ctx {
         let (dir, p) = self.project(&args.project)?;
         let transcript = project_transcript(&dir, &p)?;
         let matches = transcript.find_phrase(&p, &args.phrase)?;
-        let mut text = format!("{} exact phrase matches.\n", matches.len());
-        for found in &matches {
+        let near = if matches.is_empty() {
+            transcript.near_phrase(&p, &args.phrase)
+        } else {
+            Vec::new()
+        };
+        let mut text = match (matches.len(), near.len()) {
+            (0, 0) => format!(
+                "Nobody says {:?} or anything like it in this edit.\n",
+                args.phrase
+            ),
+            (0, _) => format!(
+                "Nobody says {:?} in exactly these words. The nearest:\n",
+                args.phrase
+            ),
+            (n, _) => format!("{n} exact phrase matches.\n"),
+        };
+        for found in matches.iter().chain(&near) {
             let _ = writeln!(
                 text,
                 "{}: timeline {}-{}, source {}-{}: {}",
-                found.occurrence,
+                if matches.is_empty() {
+                    format!("{:?}", found.said())
+                } else {
+                    found.occurrence.to_string()
+                },
                 time_ms(found.timeline_start),
                 time_ms(found.timeline_end),
                 time_ms(found.source_start),
@@ -1486,9 +1506,17 @@ impl Ctx {
                 found.sentence
             );
         }
+        if let Some(first) = near.first() {
+            let _ = writeln!(
+                text,
+                "To cut one, use its own words: veecut cut-phrase {:?} --occurrence {}",
+                first.said(),
+                first.occurrence
+            );
+        }
         Ok(Out::new(
             text,
-            json!({ "phrase": args.phrase, "matches": matches }),
+            json!({ "phrase": args.phrase, "matches": matches, "near": near }),
         ))
     }
 

@@ -2018,7 +2018,7 @@ impl Ctx {
 
     /// Applies ops given as JSON text; MCP calls this directly, so it never reads files or stdin.
     pub(crate) fn apply_ops(&self, input: &str, project: &ProjectArg) -> Result<Out> {
-        /// Behind what went wrong, so that nobody has to guess a name.
+        // Behind what went wrong, so that nobody has to guess a name.
         let known = |error: anyhow::Error| {
             anyhow!("{error:#}\n`veecut schema` lists every op with its fields.")
         };

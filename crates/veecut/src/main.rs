@@ -146,6 +146,7 @@ enum Command {
 
 fn main() -> ExitCode {
     veecut_engine::transcribe::serve_speech_model();
+    veecut_engine::sound::serve();
     veecut_engine::media::raise_open_file_limit();
     let cli = Cli::parse();
     let ws = cli.workspace.as_deref();

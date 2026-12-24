@@ -8,12 +8,19 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - Change a clip's speed and its length follows: `set_speed` in `veecut ops` and over MCP keeps the part of the video you chose, moves everything after it, and keeps captions, text and sounds on the picture they belong to.
 
+- A video laid over the main one can be heard: set `heard` on it, for reactions and picture in picture. It keeps its volume, fades and speed, and a voice in it turns the music down.
+- Clean up the voice in one clip, from a little to completely: `clean` takes hiss, hum and traffic away and evens out the words. It is worked out once for a recording, so playback starts right after a change.
+- Nine voices for a clip: deep, high, robot, phone, megaphone, radio, echo, cave and underwater. The words stay on the picture.
+
 ### Changed
 
 - A project that uses anything new since 0.3.1 is saved in project format 5. Older versions say it needs a newer VeeCut instead of dropping parts of it. Other projects are saved exactly as before.
 
 ### Fixed
 
+- Speech with **Clean up voice** on came 25 ms after the picture. It is on the picture now.
+- The last moment of a clip with a changed speed is no longer silent.
+- The sound of an edit with a crossfade over music could end early.
 - An edit handed to DaVinci Resolve or Final Cut Pro no longer plays the sound of clips over the main track, which is silent in VeeCut.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24

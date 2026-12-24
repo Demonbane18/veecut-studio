@@ -293,18 +293,19 @@ impl Iterator for FrameStream { type Item = Result<(f64, tiny_skia::Pixmap)>; }
 /// The project's mixed audio as 48 kHz stereo 16-bit WAV.
 pub fn mix_audio(project: &Project, project_dir: &Path, out_wav: &Path, range: Option<(f64, f64)>, normalize: bool) -> Result<()>;
 pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f64)>) -> Result<PreviewMix>;
-/// The ffmpeg runs, in order, that leave the preview mix in `dir/mix.wav`.
+/// The runs, in order, that leave the preview mix in `dir/mix.wav`: ffmpeg, and first the clean-up of voices.
 impl PreviewMix { pub fn commands(self, dir: &Path) -> Result<Vec<Command>>; }
 // Export and preview share one filter graph. Clips that never overlap share a lane: each is cut or
 // padded with silence to the exact sample where the next one starts and the lane is concatenated,
 // so a mix sums a few lanes instead of one silence-padded stream per clip (mixing time used to grow
 // with clips × length). Overlapping clips, such as crossfades, take another lane. The tail pads
 // only up to the edit's length, because an endless `apad` after amix over concat can spin in ffmpeg 9.
+// Every lane lasts to the end of the mix: ffmpeg 9 ended some mixes with the first `amix` input that did.
 // The voice and the ducked music reach the side-chain compressor in fixed 1,024-sample frames
 // (`asetnsamples`); fed whatever frames the threads delivered, ducked mixes differed run to run.
 // One run opens at most 100 files and its clips take at most 28,000 characters, so hundreds of clips
 // mix under macOS's 256 open files and Windows' 32,767-character commands. Longer edits first sum the
-// most crowded of voice, ducked and dry in batches, each into a float file that the last run mixes
+// most crowded `Bus` in batches, each into a float file that the last run mixes
 // like any clip. Clips start and end on whole samples, and a test holds a batched mix to within one
 // 16-bit step of a single run.
 /// Maps a normalized source rectangle through the compositor's crop, focus and zoom.
@@ -414,6 +415,36 @@ done
 ```
 
 Synthetic media and benchmark outputs stay under `/tmp`, outside git and backups.
+
+The mix has four buses. `Voice` is speech that follows the project's `voice_cleanup` (a high-pass
+and `afftdn`, whose 25 ms delay is cut off again), `OwnVoice` speech whose clip has its own `clean`,
+`Ducked` goes down under both and `Dry` does neither. Speech is every clip on the main track, role
+`Voice` anywhere and a `heard` overlay clip of a recording (role `Source`). Other overlay clips that
+are `heard` play as they are. A mix of a part collects 50 ms past its end, because `afftdn` looks
+ahead. A clip that `atempo` touches reads a quarter of a second more than it plays, because the
+filter keeps the last moment to itself.
+
+### `sound`
+
+What a clip's sound can go through, beside the mix.
+
+- **Clean-up** (`clean.rs`). `Clip.clean` lays a cleaned-up copy of the recording over the recording
+  by that amount. The copy: RNNoise (the `nnnoiseless` crate, model inside) on each channel, then an
+  80 Hz high-pass, a de-esser and a 2.5:1 compressor. The last two are judged against the speech
+  within three seconds, so quiet and loud recordings get the same treatment, and the loudness stays.
+  It is made in pieces of 30 s on four threads, each with three seconds around it that are thrown
+  away, and kept as `.cache/clean-<recording>-<first piece>-<end piece>.pcm` (raw 16-bit stereo,
+  11.5 MB a minute). A file that covers a clip is used whatever its name says beyond that, so
+  trimming and another amount cost nothing. Files nobody played for two weeks go when the next one
+  is made. It takes about 0.4 s for a minute on an M4 Mac mini.
+- A preview starts it as a child of its own (`__clean-voice`, answered by `sound::serve`, the second
+  call in every `main`) before ffmpeg, so Stop ends it and nothing waits for it on the UI thread. A
+  program that does not call `serve`, such as a test, cleans up before the mix starts.
+- `voice_cleanup` stays the project's default. RNNoise is made for speech: it took a cheering crowd
+  at a rocket launch down by 18 dB, where the old filter takes 0.1. A person chooses it per clip.
+- **Voices** (`voice.rs`). `Clip.voice` as ffmpeg filters that every build has. Deep and High shift
+  the pitch with `asetrate` and give the length back with `atempo`, together with the clip's speed.
+  Each keeps its words within a frame of where they were and its loudness within 3 dB.
 
 ### `graphics`
 

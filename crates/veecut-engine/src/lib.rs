@@ -20,6 +20,7 @@ pub mod recipes;
 pub mod render;
 pub mod sfx;
 pub mod skills;
+pub mod sound;
 pub mod strip;
 pub mod style;
 pub mod transcribe;

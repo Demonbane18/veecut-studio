@@ -472,6 +472,16 @@ fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
 
 /// Decodes audio to mono f32 samples at `sample_rate`. `range` is (start, end) in source seconds.
 pub fn pcm_mono(path: &Path, sample_rate: u32, range: Option<(f64, f64)>) -> Result<Vec<f32>> {
+    pcm(path, sample_rate, 1, range)
+}
+
+/// [`pcm_mono`] with any number of channels, their samples in turn.
+pub(crate) fn pcm(
+    path: &Path,
+    sample_rate: u32,
+    channels: u32,
+    range: Option<(f64, f64)>,
+) -> Result<Vec<f32>> {
     let mut cmd = ffmpeg_command()?;
     if let Some((start, _)) = range {
         cmd.arg("-ss").arg(format!("{start:.6}"));
@@ -486,7 +496,7 @@ pub fn pcm_mono(path: &Path, sample_rate: u32, range: Option<(f64, f64)>) -> Res
         "-af",
         IN_TIME,
         "-ac",
-        "1",
+        &channels.to_string(),
         "-ar",
         &sample_rate.to_string(),
         "-f",

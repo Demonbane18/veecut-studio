@@ -100,6 +100,10 @@ Graphite uses the unmodified [Plus Jakarta Sans variable face](https://github.co
 
 `veecut cutout` uses MODNet by Zhanghan Ke et al. ([github.com/ZHKKKe/MODNet](https://github.com/ZHKKKe/MODNet)), Apache-2.0, through the ONNX export [Xenova/modnet](https://huggingface.co/Xenova/modnet) (Apache-2.0 on its model card). VeeCut pins revision `fa2fa546052fba4c08921230a26cc69a333fca12`, file `onnx/model.onnx`, 25,888,640 bytes, SHA-256 `07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9`. The model is not bundled: it is downloaded on first use to `~/.veecut/models/` and checked against that size and hash.
 
+## Voice clean-up
+
+A clip's clean-up uses [nnnoiseless](https://github.com/jneem/nnnoiseless) by Joe Neeman, a Rust port of [RNNoise](https://github.com/xiph/rnnoise) by Jean-Marc Valin, Mozilla and the Xiph.Org Foundation, with its trained network inside. Both are under the BSD 3-Clause license.
+
 ## Sound effects
 
 The sound kit in `.veecut/sfx/` is synthesized by VeeCut's own code. It contains no recorded or third-party samples.
@@ -119,6 +123,7 @@ Licenses as reported by `cargo metadata --format-version 1`.
 | tiny-skia | 0.12.0 | BSD-3-Clause | drawing frames, text and captions |
 | whisper-rs and whisper-rs-sys | 0.16.0, 0.15.0 | Unlicense | local transcription |
 | whisper.cpp (bundled in whisper-rs-sys) | | MIT, The ggml authors | the speech recognition engine |
+| nnnoiseless | 0.5.2 | BSD-3-Clause | cleaning up voices |
 | rustface | 0.1.7 | BSD-2-Clause | face detection for framing |
 | fast_image_resize | 6.1.0 | MIT OR Apache-2.0 | scaling video frames |
 | ureq | 3.5.0 | MIT OR Apache-2.0 | downloads: models, the catalog, skills, Groq, found footage |

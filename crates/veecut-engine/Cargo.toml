@@ -25,6 +25,7 @@ fast_image_resize = { version = "6", features = ["rayon"] }
 flate2 = "1"
 hound = "3.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+nnnoiseless = { version = "0.5", default-features = false }
 realfft = "3"
 regex = "1"
 rustface = "0.1.7"

@@ -7,6 +7,8 @@
 
 mod synth;
 
+pub(crate) use synth::{Biquad, Pass};
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;

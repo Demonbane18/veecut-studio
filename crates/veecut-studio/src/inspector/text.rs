@@ -90,7 +90,7 @@ pub(super) fn words_form(
         changed
     };
     let room = ui.available_width();
-    changed |= if room < 220.0 {
+    changed |= if room < 190.0 {
         // Large text in a small window: the icons say it without their name.
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(egui::vec2(room, 28.0), layout, letters)

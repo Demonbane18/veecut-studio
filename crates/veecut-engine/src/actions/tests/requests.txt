@@ -165,11 +165,11 @@ lagyan mo ng sticker na puso dito | add_sticker sticker=Red heart
 add a thumbs up emoji | add_sticker sticker=Like
 add a sticker | -
 add a dinosaur sticker | -
-remove the fire sticker | -
+remove the fire sticker | remove what=sticker
 make the fire sticker bigger | -
 add a fire sticker on every cut | -
 add a fire sticker and add captions | add_sticker sticker=Fire ; add_captions
-add a title | -
+add a title | add_title
 add a name tag for Juan dela Cruz, Founder | name_tag name=Juan dela Cruz role=Founder
 name tag "Ana Reyes" "Chef" | name_tag name=Ana Reyes role=Chef
 add my name Juan dela Cruz | name_tag name=Juan dela Cruz
@@ -571,13 +571,13 @@ find the best moments and make 3 clips | -
 cut the pauses but keep the one before the joke | -
 don't cut the pauses | -
 cut everything except the intro | -
-cut the first 5 seconds | -
-cut from 0:05 to 0:10 | -
+cut the first 5 seconds | cut_part from=0 to=5
+cut from 0:05 to 0:10 | cut_part from=5 to=10
 swap the first two clips | -
-move the captions to the top | -
+move the captions to the top | move to=top what=captions
 change the font to Comic Sans | -
 make the title blue | -
-move the title to the left | -
+move the title to the left | move to=left what=title
 change the music to something happier | -
 fade out the music at the end | -
 add music only at the start | -
@@ -591,11 +591,48 @@ export it | -
 how do I cut the pauses? | -
 what does punch-in mean? | -
 why is the video so long | -
-make it slower | -
+make it slower | slow_motion from=0 speed=0.8 to=27.867
 remove "sample" and "long pauses" | cut_phrase phrase=sample ; cut_phrase phrase=long pauses
 put the "sample" clip after the "pauses" clip | -
-make the video faster | -
-zoom in on my face at 0:05 | -
+make the video faster | speed_up from=0 speed=1.25 to=27.867
+zoom in on my face at 0:05 | punch_ins at=5
+zoom in when I say long pauses | punch_ins phrase=long pauses
+zoom in here | punch_ins at=4
+mag-zoom ka sa 0:05 | punch_ins at=5
+zoom in a little at 5 seconds | punch_ins at=5 strength=soft
+zoom in on her when she says long pauses for 4 seconds | punch_ins phrase=long pauses seconds=4
+zoom in from 0:05 to 0:09 | punch_ins at=5 seconds=4
+dont zoom at 0:05 | remove at=5 what=zooms
+zoom out at 0:05 | -
+maglagay ka ng music | add_music
+magdagdag ka ng captions | add_captions
+put their names, Jessica Meir and Christina Koch | -
+add my name Ana Cruz at the bottom left | name_tag name=Ana Cruz
+my name is Ana Cruz, put it on the left | -
+add a title Day 1 at the bottom | add_title place=bottom text=Day 1
+add a title in the middle that says Day 1 | add_title place=middle text=Day 1
+add a title Day 1 in the corner | -
+add text that says SALE in red | -
+add a title SALE in big red letters | -
+add a title Lady in Red | add_title text=Lady in Red
+speed the whole thing up | speed_up from=0 speed=1.25 to=27.867
+fix the audio | clean_voice
+add a title Premiere at 8:00 | add_title text=Premiere at 8:00
+add a hook Watch until the end | add_hook text=Watch until the end
+add a hook Wait for it at 5 seconds | -
+turn off the captions | remove_captions
+turn the captions off | remove_captions
+captions off | remove_captions
+patayin mo yung captions | remove_captions
+turn the music off | remove_music
+sound off | mute
+start off with a title | -
+make it portrait | change_shape shape=9:16
+use portrait mode | -
+theres too much dead air | cut_pauses
+add a little music in the background | add_music
+show what im saying on the screen | add_captions
+cut before 0:05 | cut_part from=0 to=5
 zoom in on her face | -
 zoom in closer on my face | crop_to part=face
 can u take out the background noise, it's so loud | clean_voice
@@ -752,9 +789,9 @@ masyadong maraming zoom | -
 zoom out | -
 zoom out a bit | -
 too zoomed in | -
-less zoom | -
-bawasan ang zoom | -
-remove the zooms | -
+less zoom | punch_ins strength=soft
+bawasan ang zoom | punch_ins strength=soft
+remove the zooms | remove what=zooms
 too many captions | -
 too many transitions | -
 remove the jump cuts | -
@@ -795,6 +832,14 @@ clean up the ums | cut_retakes
 cut to where I say you leave long pauses | -
 trim to the part where I say long pauses | -
 cut up to where I say long pauses | -
+cut until 0:05 | -
+putulin hanggang 20 seconds | -
+delete until 0:05 | cut_part from=0 to=5
+cut everything until 0:05 | cut_part from=0 to=5
+cut from the start until 0:05 | cut_part from=0 to=5
+putulin mula simula hanggang 0:05 | cut_part from=0 to=5
+stop the video at 0:20 | -
+i-stop mo yung video sa 0:20 ng 2 seconds | freeze at=20 seconds=2
 cut until I say long pauses | -
 cut from where I say long pauses to the end | -
 cut everything before I say long pauses | -
@@ -862,3 +907,128 @@ smooth my skin and add captions | smooth_skin ; add_captions
 blur my skin | -
 make my skin lighter | -
 smooth my hair | -
+
+# How people type who never read what VeeCut can do
+its to dark can u brighten my face | colors change=brighter
+ang dilim ng mukha ko, liwanagan mo naman | colors change=brighter
+give it a warm summer vibe | colors change=warmer
+gawing mas buhay yung kulay | colors change=more_color
+add some zooms so its not boring | punch_ins
+my voice sounds far away make it louder | volume change=louder of=voice
+tanggalin mo yung mga inulit kong sinabi | cut_retakes
+she says some things twice, cut the repeats | cut_retakes
+speed up the boring parts were nothing is said | speed_silence
+fast forward the parts where nobody talks | speed_silence
+bilisan mo pag walang nagsasalita | speed_silence
+blur out the top right corner, my email shows | hide_this area=top_right
+takpan mo yung kanang taas, kita yung password ko | hide_this area=top_right
+put an arrow at 0:12 | add_sticker at=12 sticker=Arrow right
+take out the humm in the backround | clean_voice
+give me just the audio as mp3 | save_sound format=mp3
+make it fit tiktok and put captions | change_shape shape=9:16 ; add_captions
+keep only the best 30 seconds | make_shorter length=30
+yung pinakamaganda lang, 30 seconds | make_shorter length=30
+make it under 60 seconds | make_shorter length=60
+paikliin mo sa 60 seconds | make_shorter length=60
+isingit mo yung earth.jpg sa 0:10 | picture_here at=10 file=asset-2
+put earth.jpg on the right when she says long pauses | picture_here file=asset-2 phrase=long pauses side=right
+palakihin mo yung mga letra | caption_size size=bigger
+make lyrics bigger and yellow | caption_style style=big_yellow
+add "50% OFF" big on the screen at the start | add_title at=0 text=50% OFF
+lagyan ng malaking "50% OFF" sa umpisa | add_title at=0 text=50% OFF
+put the year 1969 at 0:05 | add_title at=5 text=1969
+end it with Order now | end_card text=Order now
+tapusin mo sa Order now | end_card text=Order now
+add end card saying subscribe for part 2 | end_card text=subscribe for part 2
+put my name on it, Dale Howell, navigation team | name_tag name=Dale Howell role=navigation team
+make it feel more energetic with upbeat music | add_music bed=beat
+lagyan mo ng music na kalmado | add_music bed=pads
+make the whole thing black an white exept the titles | filter look=silver
+slide left between every clip | transition kind=slide_left
+take out the part where I say um | cut_phrase phrase=um which=all
+make it 1.2x faster | speed_up from=0 speed=1.2 to=27.867
+speed it up a bit | speed_up from=0 speed=1.1 to=27.867
+slow it down a bit at 0:05 | slow_motion from=5 speed=0.8 to=7
+hide his face with a emoji | -
+put a sticker on it | -
+make my voice sound better | clean_voice
+can you write a catchy caption for my video | -
+make it look better | -
+make a square version too | -
+
+# How far it goes
+add calm music, not too loud | add_music bed=pads ; volume change=quieter of=music
+add chill music but keep it quiet | add_music bed=pads ; volume change=quieter of=music
+add chill music, quieter under the voice | add_music bed=pads
+lagyan mo ng background music na mahina | add_music ; volume change=quieter of=music
+add calm music but keep her voice clear | add_music bed=pads
+speed it up but not too fast | speed_up from=0 speed=1.13 to=27.867
+cut the pauses but keep it natural | cut_pauses pace=natural
+captions, lower please | move to=lower what=captions
+
+# What only protects the rest
+make the captions bigger. change nothing else | caption_size size=bigger
+without changing anything else, make the captions yellow | caption_style color=#FFE100
+add music but dont touch anything else | add_music
+lagyan mo ng music, wag mo galawin yung iba | add_music
+add a title "Day 1". Keep existing content unchanged. | add_title text=Day 1
+keep only the first 20 seconds and delete the rest | cut_part from=20 to=27.867
+keep the rest | -
+Make captions bigger: set caption size to 0.056250. Change nothing else. | caption_size height=0.05625
+Cut the part where they say 'long pauses'. Remove only that sentence, with at most two seconds extra. | cut_phrase phrase=long pauses
+Add a lower third in the first three seconds: 'Katelynn Greer', 'Research scientist'. | name_tag at=0 name=Katelynn Greer role=Research scientist
+Start the video at 'long pauses'. Keep everything after it. | cut_part from=0 to=8.88
+Put inbox/sunday-drive.mp3 quietly under the whole video, looping if needed. Keep dialogue audible. | add_music file=asset-4 ; volume change=quieter of=music
+Make the caption highlight green (#00FF00). Change nothing else. | caption_style highlight=#00FF00
+Make sure the captions never cover the mouth in close-up shots. Keep captions visible and preserve the spoken content. | move to=clear what=captions
+Add inbox/drone.mp4 as B-roll when they say 'long pauses', for about 3 seconds. | picture_here file=asset-3 phrase=long pauses seconds=3 side=full
+Change the lyric at 7.46 seconds to 'Oh, ma honey, oh, ma honey [chorus]'. Keep its timing. | change_text at=7.46 text=Oh, ma honey, oh, ma honey [chorus] what=captions
+Add a title card at the start saying 'A closer look: promo-nasa-launch'. Keep existing content unchanged. | add_title at=0 text=A closer look: promo-nasa-launch
+Change the first copy line to 'Built for the next giant leap.', keep it on the beat, and leave the other lines unchanged. | change_text text=Built for the next giant leap. what=text which=first
+Speed up the silent parts, not the talking. Keep the speech at normal speed. | speed_silence
+Cut this vlog to the beat, about 60 seconds long. | make_shorter length=60 ; cut_to_beat
+Use one picture per sentence of narration. | -
+Edit this two-camera podcast: synchronize camera B to A and switch between both cameras. | -
+
+# Exact words, and where they go
+add a title what is the GOLD mission? | add_title text=what is the GOLD mission?
+can you add a title Moon facts? | add_title text=Moon facts
+add a title Moon facts at the start | add_title at=0 text=Moon facts
+add a title "The End" at the end | add_title at=24.867 text=The End
+title: Don't miss this... really! | add_title text=Don't miss this... really!
+add a title The "big" one | add_title text=The "big" one
+name tag: Dr. Ana Cruz, NASA | name_tag name=Dr. Ana Cruz role=NASA
+change the hook to why the moon matters | change_text text=why the moon matters what=hook
+palitan mo yung title ng Moon facts | change_text text=Moon facts what=title
+make the title say Moon facts | change_text text=Moon facts what=title
+change the title to blue | -
+change the text to something else | -
+
+# What is there already comes off or moves
+remove the title | remove what=title
+tanggalin mo yung title sa simula | remove what=title which=first
+delete the text at the start | remove what=text which=first
+remove the hook | remove what=hook
+remove the picture and the title | remove what=picture ; remove what=title
+no sound effects | remove what=sounds
+wag mo i-zoom yung mukha ko | remove what=zooms
+undo the blur | remove what=blur
+walang music | remove_music
+move the title lower | move to=lower what=title
+captions higher pls | move to=higher what=captions
+ilagay sa taas yung captions | move to=top what=captions
+big yellow captions at the top | caption_style style=big_yellow ; move to=top what=captions
+my captions are covering my face | move to=clear what=captions
+too much text | -
+
+# Parts by name, by time and by what is said
+slow down the middle | slow_motion from=9.12 to=18.51
+Pabagalin mo yung gitna tapos gawing black and white | slow_motion from=9.12 to=18.51 ; filter look=silver
+bilisan mo yung simula | speed_up from=0 to=5.573
+cut the last 5 seconds | cut_part from=22.82 to=27.867
+tanggalin ang unang 3 seconds | cut_part from=0 to=3
+end the video at 0:20 | cut_part from=20 to=27.867
+cut everything before "long pauses" | cut_part from=0 to=8.88
+cut the middle | -
+trim from 5 to 10 | -
+delete the last clip | -

@@ -1029,7 +1029,8 @@ mod tests {
     #[test]
     fn found_files_are_asked_for_with_encryption() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/song.mp3", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
+        let url = format!("http://{address}/song.mp3");
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0u8; 3];
@@ -1039,6 +1040,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let part = dir.path().join("song.part");
         assert!(download_found(&url, &part, IMAGE_CAP, MediaKind::Music).is_err());
+        // A server nobody asked would wait for ever.
+        let _ = std::net::TcpStream::connect(address);
         assert_ne!(&server.join().unwrap(), b"GET");
         // Nor does a server get a request that a redirect or a caller left without it.
         let plain = download(&url, &part, IMAGE_CAP, MediaKind::Music, true, None, None);

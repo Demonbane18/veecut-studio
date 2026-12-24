@@ -4,11 +4,11 @@ use anyhow::{Result, bail};
 
 use super::said::{Said, clocks};
 use super::timemap::{Change, Span, merged, moved};
-use super::{Edit, Report, nothing, quote, seconds};
+use super::{Edit, Report, clock, length_change, nothing, quote, seconds};
 use crate::analyze::{self, CutPlan, CutReason, CutSettings};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, AssetKind, AssetRole, Item, Point, Project, TextPreset, TrackKind, VideoKind,
+    Anim, AssetKind, AssetRole, Clip, Item, Point, Project, TextPreset, TrackKind, VideoKind,
 };
 use crate::recipes::{count, speed_label};
 use crate::transcript::TranscriptWord;
@@ -125,9 +125,9 @@ pub(super) fn retakes(edit: &mut Edit) -> Result<Report> {
             Some(r) => format!(
                 "Nothing is clearly said twice. {} at {} may be: say “cut all the retakes” to cut it.",
                 quote(&r.text, 60),
-                super::clock(r.start)
+                clock(r.start)
             ),
-            None => "Nothing is said twice in this edit.".to_string(),
+            None => "There are no ums in this edit, and nothing is said twice.".to_string(),
         });
     }
     let n = chosen.len();
@@ -147,7 +147,7 @@ pub(super) fn retakes(edit: &mut Edit) -> Result<Report> {
         edit.warnings.push(format!(
             "{} at {} may be said twice too.",
             quote(&r.text, 60),
-            super::clock(moved(&spans, r.start))
+            clock(moved(&spans, r.start))
         ));
     }
     let title = match (n - fillers, fillers) {
@@ -270,6 +270,7 @@ pub(super) fn speed_up(edit: &mut Edit) -> Result<Report> {
 
 fn change_speed(edit: &mut Edit, by: f64, verb: &str) -> Result<Report> {
     let (from, to) = stretch(edit)?;
+    let before = edit.length();
     let inside = |item: &&Item| item.start < to - 0.01 && item.end() > from + 0.01;
     let speeds: Vec<f64> = edit
         .p
@@ -307,21 +308,46 @@ fn change_speed(edit: &mut Edit, by: f64, verb: &str) -> Result<Report> {
         edit.warnings
             .push("The clip has few frames, so slow motion may look choppy.".into());
     }
+    if from < 0.05 && to > before - 0.05 {
+        let change = length_change(before, edit.length());
+        return Ok((
+            format!("{verb} the video"),
+            Some(format!("{by}×, {change}")),
+        ));
+    }
     Ok((
         format!("{verb} {}", seconds(to - from)),
-        Some(format!("{by}× from {}", super::clock(from))),
+        Some(format!("{by}× from {}", clock(from))),
     ))
 }
 
-/// Stretches at least `least` long where a voice recording is on and nobody talks.
+/// Stretches at least `least` long where nobody talks, in a recording of somebody who does or in a
+/// clip that was muted for that.
 pub(super) fn waiting(plan: &CutPlan, said: &Said, least: f64) -> Vec<(f64, f64)> {
     plan.removed
         .iter()
         .filter(|r| r.reason == CutReason::Silence && !r.review)
-        .flat_map(|r| said.voiced(r.start, r.end).collect::<Vec<_>>())
+        .flat_map(|r| said.quiet(r.start, r.end).collect::<Vec<_>>())
         .map(|(a, b)| (a + EDGE, b - EDGE))
         .filter(|(a, b)| b - a >= least)
         .collect()
+}
+
+/// Where a clip at least `least` long plays without sound and nobody talks over it, although VeeCut
+/// cannot count it as quiet: words are in it, or nobody has listened to it.
+fn silent_clip(p: &Project, said: &Said, least: f64) -> Option<f64> {
+    let still = |from: f64, to: f64| {
+        let talks = |w: &TranscriptWord| w.start < to - 0.1 && w.end > from + 0.1;
+        !said.words.words.iter().any(talks) && said.quiet(from, to).next().is_none()
+    };
+    let main = &p.main().items;
+    let found = main.iter().find(|item| {
+        let clip = item.clip().filter(|clip| (clip.speed - 1.0).abs() < 0.01);
+        let video = |clip: &Clip| p.asset(&clip.asset).filter(|a| a.kind == AssetKind::Video);
+        let silent = |clip| video(clip).is_some_and(|asset| clip.muted || !asset.has_audio);
+        clip.is_some_and(silent) && item.duration >= least && still(item.start, item.end())
+    });
+    found.map(|item| item.start)
 }
 
 pub(super) fn speed_silence(edit: &mut Edit) -> Result<Report> {
@@ -337,12 +363,20 @@ pub(super) fn speed_silence(edit: &mut Edit) -> Result<Report> {
         },
     );
     let quiet = waiting(&plan, &said, least);
+    let silent = silent_clip(&edit.p, &said, least).map(|at| {
+        format!(
+            "The clip at {} has no sound, so it plays on as it is. Select it and say “speed this up”.",
+            clock(at)
+        )
+    });
     if quiet.is_empty() {
-        return nothing(format!(
+        let nobody = format!(
             "Nobody stays quiet for more than {} in this edit.",
             seconds(least)
-        ));
+        );
+        return nothing(silent.map_or(nobody.clone(), |silent| format!("{nobody} {silent}")));
     }
+    edit.warnings.extend(silent);
     let spans: Vec<Span> = quiet
         .iter()
         .map(|&(from, to)| Span {

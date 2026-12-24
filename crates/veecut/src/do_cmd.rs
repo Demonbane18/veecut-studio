@@ -29,8 +29,8 @@ pub struct DoArgs {
     /// Say what would change, and save nothing.
     #[arg(long)]
     pub dry_run: bool,
-    /// Agree to the download a voice needs, or listening with --dry-run. Without it VeeCut says how
-    /// big it is and stops.
+    /// Agree to the download a voice needs, or that --dry-run needs to try something out. Without
+    /// it VeeCut says how big it is and stops.
     #[arg(long)]
     pub download: bool,
     /// The moment "here" means, for example 0:05.
@@ -128,6 +128,8 @@ pub struct Place {
     pub dry_run: bool,
     /// The person agreed to a download.
     pub download: bool,
+    /// Asked over MCP, so an answer names the tool and not the command.
+    pub mcp: bool,
 }
 
 impl Ctx {
@@ -143,6 +145,7 @@ impl Ctx {
             items: args.items,
             dry_run: args.dry_run,
             download: args.download,
+            mcp: false,
         };
         if args.request.is_empty() {
             return self.next_steps(&args.project, &place);
@@ -251,27 +254,26 @@ impl Ctx {
             {
                 bail!("{more:?} is not an input; write them as name=value, for example pace=tight");
             }
-            bail!(not_understood(&ask.words, &scene));
+            bail!(not_understood(&ask.words, &scene, place.mcp));
         }
         if place.dry_run && steps.iter().any(|step| step.action == "save_sound") {
             bail!("Saving the sound writes a file, so there is nothing to try out first.");
         }
-        if place.dry_run
-            && !place.download
-            && let Some(bytes) = actions::download_first(&steps, &scene)
-        {
-            bail!(
-                "Trying this out needs the speech model first, one download of about {}. If that is fine, run it again with --download (download=true over MCP).",
-                size(bytes)
-            );
+        if place.dry_run && !place.download {
+            let first = actions::download_first(&steps, &scene);
+            if !first.is_empty() {
+                let first = first.iter().map(|need| {
+                    let size = size(need.bytes);
+                    format!("{}, a download of about {size}", need.model)
+                });
+                bail!(
+                    "Trying this out first needs {}. If that is fine, run it again with --download (download=true over MCP).",
+                    first.collect::<Vec<_>>().join(", and ")
+                );
+            }
         }
         if place.download {
-            for step in &mut steps {
-                let inputs = actions::find(step.action).map_or(&[][..], |action| action.inputs);
-                if inputs.iter().any(|input| input.id == "download") {
-                    step.inputs.insert("download".into(), "yes".into());
-                }
-            }
+            actions::agree(&mut steps);
         }
         let done = match actions::run_all(&steps, &scene, progress, &Stop::default()) {
             Ok(done) => done,
@@ -334,26 +336,40 @@ fn time(t: f64) -> String {
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }
 
-fn not_understood(text: &str, scene: &Scene) -> String {
-    let near: Vec<String> = actions::nearest(text, scene, 3)
-        .iter()
-        .map(|action| format!("{} ({})", action.name, action.id))
-        .collect();
-    let near = if near.is_empty() {
-        String::new()
-    } else {
-        format!(" The closest it has: {}.", near.join(", "))
-    };
-    if crate::commands::in_agent_run() {
-        format!(
-            "No built-in action does exactly that, so nothing changed.{near} Do it with `ops`, or split it into simpler requests."
-        )
-    } else {
-        format!(
-            "VeeCut cannot do exactly that by itself, so nothing changed.{near} An agent can try: veecut agent {}",
-            quoted(text)
-        )
+/// Why nothing happened, and what to say instead: words that work, to be copied as they are.
+fn not_understood(text: &str, scene: &Scene, mcp: bool) -> String {
+    let near = actions::closest(text, scene, 3);
+    let mut out = String::from("VeeCut cannot do exactly that by itself, so nothing changed.");
+    if let Some(why) = near.why {
+        let _ = write!(out, " {why}");
     }
+    if let Some((command, tool)) = near.command {
+        let _ = match mcp {
+            true => write!(out, "\nTry `{tool}`."),
+            false => write!(out, "\nTry: veecut {command}"),
+        };
+    }
+    for say in near.say.iter().chain(&near.like) {
+        let _ = match mcp {
+            true => write!(out, "\nTry `do` with {}", json!({ "request": say })),
+            false => write!(out, "\nTry: veecut do {}", quoted(say)),
+        };
+    }
+    let names = near.actions.iter();
+    let names: Vec<String> = names.map(|a| format!("{} ({})", a.name, a.id)).collect();
+    if !names.is_empty() {
+        let _ = write!(out, "\nThe closest it has: {}", names.join(", "));
+    } else if mcp {
+        out.push_str("\n`actions` lists what it can do.");
+    } else {
+        out.push_str("\nWhat it can do: veecut do --list");
+    }
+    if mcp || crate::commands::in_agent_run() {
+        out.push_str("\nOr do it with `ops`, or split it into simpler requests.");
+    } else {
+        let _ = write!(out, "\nAn agent can try: veecut agent {}", quoted(text));
+    }
+    out
 }
 
 fn says(next: &Suggestion) -> String {
@@ -576,9 +592,13 @@ mod tests {
                 vec!["slow down the best moment"],
                 "Slow motion (slow_motion)",
             ),
+            // Words that work, to copy.
+            (vec!["cut the middle"], "Try: veecut do 'cut 0:0"),
+            (vec!["undo that"], "Try: veecut undo"),
+            (vec!["translate the captions"], "does not translate"),
             (vec!["cut_pauses", "tight"], "pace=tight"),
             (vec!["cut_pauses", "pace=warp"], "natural"),
-            (vec!["add_title"], "text"),
+            (vec!["change_text"], "text"),
             (vec!["cut \"hello there\""], "2 times"),
         ] {
             let error = match ctx.do_command(args(&request), &mut |_| {}) {

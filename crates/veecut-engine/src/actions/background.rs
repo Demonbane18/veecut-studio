@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use super::{Edit, Report, clock, nothing};
 use crate::derive::{Job, Made};
 use crate::matte::{self, Part};
-use crate::project::{AssetKind, AssetRole, Backdrop, Color, Project, TrackKind};
+use crate::project::{AssetKind, AssetRole, Backdrop, Color, Item, Project, TrackKind};
 
 pub(super) fn blur(edit: &mut Edit) -> Result<Report> {
     let amount = match edit.values.choice("strength") {
@@ -49,6 +49,22 @@ pub(super) fn remove(edit: &mut Edit) -> Result<Report> {
         return nothing("The background is gone already.");
     }
     Ok(report)
+}
+
+/// Whether what is behind somebody is blurred.
+pub(super) fn blurred(p: &Project) -> bool {
+    let mut clips = p
+        .tracks
+        .iter()
+        .flat_map(|t| &t.items)
+        .filter_map(Item::clip);
+    clips.any(|clip| clip.mask.as_ref().is_some_and(|mask| mask.blur > 0.0))
+}
+
+/// Shows the background as it was filmed again, in the whole video.
+pub(super) fn unblur(edit: &mut Edit) -> Result<Report> {
+    let made = matte::restore_background(&edit.p, Part::Whole)?;
+    take(edit, &Chosen::Whole, made)
 }
 
 fn plain(from: Color, to: Color) -> Backdrop {

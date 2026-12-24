@@ -4,6 +4,7 @@
 //! turns typed words into actions and [`run`] does one. An action works on a copy of the project
 //! through `ops`; the caller saves the result as one undo step.
 
+mod added;
 mod asks;
 mod background;
 mod captions;
@@ -11,10 +12,14 @@ mod chosen;
 mod clips;
 mod colors;
 mod cuts;
+mod downloads;
 mod frame;
 mod inputs;
+mod limits;
 mod list;
 mod loudness;
+mod near;
+mod parts;
 mod picture;
 mod place;
 mod said;
@@ -43,11 +48,13 @@ use crate::transcript::Transcript;
 use crate::workspace::Workspace;
 
 pub use captions::named_looks as caption_looks;
+pub use downloads::{Download, Model, agree, download_first};
 pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
+pub use near::{Closest, closest};
 pub use spoken::{Spoken, cut, regroup_captions, restyle_captions, spoken};
 pub use suggest::suggest;
-pub use understand::{nearest, understand, understand_with};
+pub use understand::{understand, understand_with};
 
 use inputs::Values;
 
@@ -292,6 +299,10 @@ fn run_after(
     progress: &mut dyn FnMut(&str),
     stop: &Stop,
 ) -> Result<Done> {
+    // "remove what=music" is what `remove_music` does.
+    if let Some((id, inputs)) = added::own_action(id, inputs) {
+        return run_after(transcripts, id, &inputs, scene, progress, stop);
+    }
     let action = find(id).with_context(|| unknown(id))?;
     let mut edit = Edit {
         scene,
@@ -313,6 +324,7 @@ fn run_after(
         "cut_pauses" => cuts::pauses(&mut edit),
         "cut_retakes" => cuts::retakes(&mut edit),
         "cut_phrase" => cuts::phrase(&mut edit),
+        "cut_part" => parts::cut(&mut edit),
         "make_shorter" => shorter::shorter(&mut edit),
         "slow_motion" => cuts::slow_motion(&mut edit),
         "speed_up" => cuts::speed_up(&mut edit),
@@ -327,6 +339,7 @@ fn run_after(
         "remove_captions" => captions::remove(&mut edit),
         "add_hook" => text::hook(&mut edit),
         "add_title" => text::title(&mut edit),
+        "change_text" => added::change(&mut edit),
         "add_sticker" => picture::sticker(&mut edit),
         "name_tag" => text::name_tag(&mut edit),
         "end_card" => text::end_card(&mut edit),
@@ -367,6 +380,8 @@ fn run_after(
         "follow_me" => clips::follow(&mut edit),
         "change_shape" => picture::change_shape(&mut edit),
         "fill_sides" => frame::fill_sides(&mut edit),
+        "remove" => added::remove(&mut edit),
+        "move" => added::shift(&mut edit),
         "start_over" => list::start_over(&mut edit),
         "check_video" => list::check_video(&mut edit),
         other => unreachable!("action {other} has no code"),
@@ -418,33 +433,6 @@ fn run_after(
         transcripts,
         project: p,
     })
-}
-
-/// Bytes that running `steps` downloads before anything else: the speech model, when nobody has
-/// listened to all of this edit yet, or a recipe has to listen again, and the model is not here. A
-/// window asks before it starts that.
-pub fn download_first(steps: &[Match], scene: &Scene) -> Option<u64> {
-    if steps.iter().any(|step| step.action == "start_over")
-        && let Some(bytes) = list::start_over_downloads(scene)
-    {
-        return Some(bytes);
-    }
-    let needs_words = |step: &Match| match step.action {
-        "cut_pauses" | "cut_retakes" | "cut_phrase" | "make_shorter" | "speed_silence"
-        | "add_captions" | "punch_ins" | "add_broll" => true,
-        "add_hook" => !step.inputs.contains_key("text"),
-        _ => step.inputs.contains_key("phrase"),
-    };
-    let known = || {
-        matches!(
-            crate::recipes::unheard(scene.dir(), scene.project),
-            Ok(false)
-        )
-    };
-    if !steps.iter().any(needs_words) || known() {
-        return None;
-    }
-    crate::recipes::listen_downloads(scene.dir(), scene.project)
 }
 
 /// What an action reports: its title, and its detail when that is not the change in length.

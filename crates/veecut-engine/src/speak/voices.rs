@@ -622,6 +622,14 @@ fn missing(engine: Engine) -> u64 {
     }
 }
 
+pub(super) fn needs_download(voice: &Voice) -> Option<NeedsDownload> {
+    let bytes = missing(voice.engine);
+    (bytes > 0).then(|| NeedsDownload {
+        voice: voice.name.clone(),
+        bytes,
+    })
+}
+
 /// Makes sure the voice's files are here and are the pinned ones. Whatever is missing is only
 /// downloaded when the person agreed to it.
 pub(super) fn install(
@@ -630,13 +638,10 @@ pub(super) fn install(
     progress: &mut dyn FnMut(&str),
     cancel: &Stop,
 ) -> Result<()> {
-    let bytes = missing(voice.engine);
-    if bytes > 0 && !agreed {
-        return Err(NeedsDownload {
-            voice: voice.name.clone(),
-            bytes,
-        }
-        .into());
+    let first = needs_download(voice);
+    let bytes = first.as_ref().map_or(0, |first| first.bytes);
+    if let Some(first) = first.filter(|_| !agreed) {
+        return Err(first.into());
     }
     // The person agreed to one download, so its files count to 100% once, together.
     let (mut before, mut told) = (0, 0);

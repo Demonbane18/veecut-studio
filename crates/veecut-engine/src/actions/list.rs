@@ -1156,6 +1156,46 @@ pub(super) static ACTIONS: &[Action] = &[
         kinds: &[],
     },
     Action {
+        id: "resize",
+        name: "Bigger or smaller",
+        about: "The title, sticker or picture you selected",
+        icon: "arrows-out",
+        group: Group::Picture,
+        words: &[
+            "make this title bigger",
+            "make this title smaller",
+            "palakihin itong sticker",
+        ],
+        inputs: &[
+            choice(
+                "size",
+                "Size",
+                &[("bigger", "Bigger"), ("smaller", "Smaller")],
+                "bigger",
+            ),
+            moment("at", "At"),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "effect_strength",
+        name: "Effect strength",
+        about: "Makes the effect you selected stronger or softer",
+        icon: "sliders-horizontal",
+        group: Group::Picture,
+        words: &["make this effect stronger", "make this effect softer"],
+        inputs: &[
+            choice(
+                "change",
+                "Change",
+                &[("stronger", "Stronger"), ("softer", "Softer")],
+                "stronger",
+            ),
+            moment("at", "At"),
+        ],
+        kinds: &[],
+    },
+    Action {
         id: "punch_ins",
         name: "Punch-ins",
         about: "Zooms in and out as you talk",
@@ -1392,6 +1432,29 @@ pub(super) static ACTIONS: &[Action] = &[
         group: Group::Motion,
         words: &["keep me in the middle", "follow my face", "sundan mo ako"],
         inputs: &[CLIPS],
+        kinds: &[],
+    },
+    Action {
+        id: "keep_moving",
+        name: "Keep it moving",
+        about: "The title or sticker you selected wiggles, floats or pulses",
+        icon: "vibrate",
+        group: Group::Motion,
+        words: &["make this title wiggle", "make this title float"],
+        inputs: &[
+            choice(
+                "move",
+                "Move",
+                &[
+                    ("wiggle", "Wiggle"),
+                    ("float", "Float"),
+                    ("pulse", "Pulse"),
+                    ("still", "Still"),
+                ],
+                "wiggle",
+            ),
+            moment("at", "At"),
+        ],
         kinds: &[],
     },
     Action {

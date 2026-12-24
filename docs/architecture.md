@@ -904,6 +904,9 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
 - `understand_with` gives each input to the one step that takes it. It wins over the words, and stands
   in for what they leave out: "slow down" with `from` and `to` is a whole request.
 - `suggest` must stay under 10 ms on a ten-minute edit. Call `measure` first, off the UI thread.
+  With something selected it says only what can be done to that, and nothing about the rest of the
+  video. `chosen.rs` has the three actions for it: `resize`, `keep_moving` and `effect_strength` work
+  on the selected title, sticker, picture or effect, or on the topmost one at the playhead.
 - An action that can be about one clip has an input `clips`, `all` or `this`. Left out, it means the
   selected clips, and the whole video when nothing is selected; `Edit::chosen` in `clips.rs` is the
   one place that decides it. With `from` and `to` the clip is split there first (`Edit::isolate`).
@@ -2084,7 +2087,9 @@ children.
   and the three ways it gets on the video (`put` at the playhead, `carry` to the timeline as a
   `timeline::Dragged`, `drop_on_picture`). `Fresh` remembers what a click added last: another text or
   effect chosen right after takes its place as long as nobody touched it, the plus always adds, and the
-  next one starts where the playhead was before it moved on to show the last. Transitions work on
+  next one starts where the playhead was before it moved on to show the last. A text card that would
+  stand in the middle begins to look for its place where a hook stands when somebody talks there
+  (`looking`), since the middle is their chin. Transitions work on
   `current_cut`: the cut selected on the timeline until the playhead goes elsewhere, else the nearest.
 - **Moving cards.** `previews.rs` draws them on one worker, through `render::Gallery`, only while they are in
   sight. A card at rest is one frame; under the pointer it gets all its frames, on a frame of the
@@ -2193,8 +2198,15 @@ children.
     a failure repeats the agent's own last line (`AgentTranscript::last_words`). `ask/history.rs` is the drawer.
   - `ask/voice.rs` records a WAV in a folder only this account can open, reads it with `transcribe::transcribe_if_ready` and types the
     words. It never sends them.
-- **Messages.** `toasts.rs` draws them over the lower left of the player. One goes after six seconds,
-  an error stays in full until it is closed.
+- **Messages.** `toasts.rs` draws them in the middle of the tool row, between the tools and Record,
+  where they cover nothing. Below 380 points of room, as in the smallest window, they hang under the
+  tools, over the times. Never over the picture, except in full screen, which has no tools; over a
+  dialog and on the first screen they are in the lower left of the window. The newest stands alone:
+  one that needs nothing goes after six seconds, then the error or the missing file before it is
+  back. An error stays until it is closed. `plain` takes out what the engine says to programmers
+  (which op, where in the file, ids of items), and Copy has all of it. Every message goes through it,
+  so do the errors of Export. An op that is refused says `That does not work on this text.` A
+  `NothingToDo` is an answer and no error (`Studio::refused`).
 - **Missing media.** When an asset's file is gone, a message names it and
   offers Look in a folder (and Choose when only one is missing); matches found are
   relinked as one undo step and their waveforms read again. The check reruns every two seconds,
@@ -2222,7 +2234,8 @@ children.
   footage was; clicks always go by where they are. An edit made here takes `STANDARD`; one from
   an agent or another program (`reload_external`) takes `LARGE` and leaves marks: a green bar on
   what it changed and a tick with the seconds where it took time out of the main track. Items
-  that only moved along with a cut are not marked. A request VeeCut does itself lands the same way.
+  that only moved along with a cut are not marked, and clips that overlap in a crossfade are not
+  taken for clips that changed places. A request VeeCut does itself lands the same way.
   The marks stay until the next edit made here, an undo or a new request. The playhead keeps the
   moment of the footage it was on, and playback goes on from there.
 - **What changed.** `changes.rs` reads two projects and the saved words and says the difference as
@@ -2280,7 +2293,11 @@ children.
   asked. What the window has no room for moves into More. Freeze, Reverse, Stabilize, the curves, Separate
   sound and Follow the subject go through `use_tool` (`clip_tools.rs`), off the UI thread, and so does
   Replace in the menu of a clip. Speed opens the Speed tab of the inspector. `edit::with_room` moves a
-  layer that gets slower to a track that has room for it.
+  layer that gets slower to a track that has room for it, and a title that gets an effect to an overlay
+  track, where text with effects is drawn.
+- **The main video always shows.** `Rows::hold_main` keeps its row at the foot of what is seen while
+  the rows over it scroll, and at the top while the sounds do. The others go on behind it:
+  `Rows::open` says where a row is not covered, and drawing, clicks and boxes all ask that.
 - **What is new is seen.** `Timeline::reveal_items` glides to the row and time of a selection that was
   not made on the timeline, such as a click on the picture or something just added, and to the row of
   what a request or an agent laid over the video.
@@ -2306,8 +2323,10 @@ children.
 - **Pictures on the timeline.** `strips.rs` reads each video and still once with
   `veecut_engine::strip` on a worker of its own: at most 240 pictures, 72 px tall, at least half a
   second apart, in one texture. A video over 4 gigapixels (about a minute of 1080p) is read at its
-  keyframes only, so a picture can be a few seconds early. Clips under 6 px wide and files not
-  read yet keep a plain fill. The name and the sound sit on dark bands over the pictures, and only
+  keyframes only, so a picture can be a few seconds early. A clip shows only pictures from inside it
+  (`Strip::within`), or its ends would show what was cut away. Each picture is
+  the frame at its step, not a later one, and the part of a clip that a crossfade shows under the
+  next one gets none. Until a file is read, the picture of its card in Media stands in (`strips::stand_in`). Clips under 6 px wide keep a plain fill. The name and the sound sit on dark bands over the pictures, and only
   the pictures in view are drawn.
 - **Spoken language.** A choice under More on the start screen and beside Add captions. It is
   `language` in `my-style.toml`, so every later edit in the workspace uses it.
@@ -2434,7 +2453,9 @@ children.
   Only the cover are in the menu and need no ffmpeg. A number held only by captions or a cover is
   skipped for the next name.
   Export waits for missing media the edit uses, and in final quality for flagged footage, whose row
-  links to its page.
+  links to its page. `checks` names everything `to_check` counts: the notes of the first cut and what
+  the requests of this session found (`open_findings`), up to two by their own words. A picture that
+  is cut off has the button that shows all of it right there.
   While it runs the window shows the frames `export_shown` hands out; closing it leaves the export
   running, and the row of the prompt box names the stage and its percent. The worker then runs
   `qa::check_with` on the file and reads one frame back from it. `findings` puts what the check found

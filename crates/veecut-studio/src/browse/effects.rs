@@ -155,13 +155,18 @@ impl Studio {
 
     /// Puts an effect on a clip, or takes it off again.
     fn switch_effect(&mut self, item: &Item, fx: Fx) {
+        if matches!(&item.body, ItemBody::Text(text) if text.preset == TextPreset::Mega) {
+            let words = "Effects do not work on words behind you.";
+            self.post_status(StatusKind::Warning, words);
+            return;
+        }
         let mut effects = item.effects.clone();
         effects.retain(|effect| effect.fx != fx);
         if effects.len() == item.effects.len() {
             if effects.len() >= MOST {
                 self.post_status(
                     StatusKind::Warning,
-                    format!("A clip can have {MOST} effects. Take one off first."),
+                    format!("That is {MOST} effects, the most there can be. Take one off first."),
                 );
                 return;
             }

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use eframe::egui::Rangef;
 use veecut_engine::{project::*, stickers};
 
 use super::edit::is_look;
@@ -155,31 +156,62 @@ pub(super) fn comes_first(top: f32) -> f32 {
     if top > 0.0 { top + TOP } else { 0.0 }
 }
 
-/// The rows of a project, by the index of the track.
+/// The rows of a project, by the index of the track. The main video, which is the first of them,
+/// always shows: at the foot of what is seen while the rows over it scroll, and at its top while
+/// the sounds under it do. The others go on behind it.
 #[derive(Default)]
-pub(super) struct Rows(Vec<Row>);
+pub(super) struct Rows {
+    all: Vec<Row>,
+    /// Where the main row lies among the others.
+    main: f32,
+}
 
 impl Rows {
     pub fn update(&mut self, project: &Project, expanded: &HashSet<String>) {
-        self.0.resize_with(project.tracks.len(), Row::default);
+        self.all.resize_with(project.tracks.len(), Row::default);
         let mut top = 0.0;
         for (index, track) in ordered_tracks(project) {
-            self.0[index].update(project, track, expanded.contains(&track.id), top);
-            top += self.0[index].height();
+            self.all[index].update(project, track, expanded.contains(&track.id), top);
+            top += self.all[index].height();
+        }
+        self.main = self.all.first().map_or(0.0, |main| main.top);
+    }
+
+    /// Keeps the main row in `seen`, the heights that show. How far that is from where it lies:
+    /// less than nothing at the foot.
+    pub fn hold_main(&mut self, seen: Rangef) -> f32 {
+        let Some(main) = self.all.first_mut() else {
+            return 0.0;
+        };
+        main.top = self.main.min(seen.max - main.height()).max(seen.min);
+        main.top - self.main
+    }
+
+    /// The heights at which a row is not behind the main one.
+    pub fn open(&self, index: usize) -> Rangef {
+        match (self.all.first(), self.all.get(index)) {
+            (Some(main), Some(row)) if index > 0 => {
+                if row.top < self.main {
+                    Rangef::new(f32::NEG_INFINITY, main.top)
+                } else {
+                    Rangef::new(main.top + main.height(), f32::INFINITY)
+                }
+            }
+            _ => Rangef::EVERYTHING,
         }
     }
 
     pub fn get(&self, index: usize) -> Option<&Row> {
-        self.0.get(index)
+        self.all.get(index)
     }
 
     pub fn height(&self) -> f32 {
-        self.0.iter().map(Row::height).sum()
+        self.all.iter().map(Row::height).sum()
     }
 
     /// How far to scroll, by at least `least`, for a whole row to come first.
     pub fn whole_after(&self, least: f32) -> f32 {
-        let tops = self.0.iter().filter(|row| row.height() > 0.0);
+        let tops = self.all.iter().filter(|row| row.height() > 0.0);
         let tops = tops.map(|row| comes_first(row.top));
         let tops = tops.filter(|scroll| *scroll >= least);
         tops.min_by(f32::total_cmp).unwrap_or(least)
@@ -190,7 +222,8 @@ impl Rows {
         if y < 0.0 {
             return Aim::Above;
         }
+        // The main row is the first, and lies over the others.
         let here = |row: &Row| y >= row.top && y < row.top + row.height();
-        self.0.iter().position(here).map_or(Aim::Below, Aim::Row)
+        self.all.iter().position(here).map_or(Aim::Below, Aim::Row)
     }
 }

@@ -2,7 +2,7 @@
 //! Whatever has to be fetched or made for the edit goes through [`Studio::make`].
 use super::*;
 use std::sync::Arc;
-use veecut_engine::generate::Stop;
+use veecut_engine::{actions::NothingToDo, generate::Stop};
 
 mod find;
 mod mic;
@@ -177,7 +177,14 @@ impl Making {
                     tell,
                     stop,
                 };
-                let made = theirs(&mut bench)?;
+                let same = bench.project.clone();
+                let made = match theirs(&mut bench) {
+                    // That it is like that already is an answer.
+                    Err(error) if error.is::<NothingToDo>() => {
+                        return Ok((same, Made::new(error.to_string())));
+                    }
+                    made => made?,
+                };
                 bench.project.normalize();
                 Ok((bench.project, made))
             }),
@@ -328,6 +335,10 @@ impl Studio {
             let ws = &self.workspace;
             let again = Making::begin(making.id, making.doing, ws, of, making.work);
             self.browse.audio.making = Some(again);
+            return;
+        }
+        if next == making.base {
+            self.post_status(StatusKind::Status, made.said);
             return;
         }
         let changed = self.apply(vec![Op::Set {

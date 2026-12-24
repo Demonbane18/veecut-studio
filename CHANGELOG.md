@@ -72,6 +72,11 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Changed
 
+- Messages stand between the tools over the timeline and no longer on your picture, one at a time. Good news such as "This shot is steady already" is not red.
+- With something selected, the box suggests what goes with it: a blurred background, smoother skin or another speed for a clip, **Bigger** and **Make it wiggle** for a title or a sticker, **Stronger** and **Softer** for an effect. `veecut do resize`, `keep_moving` and `effect_strength` do the same.
+- The main video stays in sight on the timeline however many rows lie over it.
+- A new title starts over the head of somebody who talks, not on the chin.
+- **Compare** says what a clip got: a blurred background, an effect by its name, smoother skin.
 - Captions stay where they are when you add a title, a name tag or a sticker. New things take a free place instead, clear of the face, the captions and each other, and a title gets a little smaller before it covers anything. Captions still make room for a text you put on them yourself.
 - Name tags, end cards, the headings of an explainer and "8× SPEED" come without a dark box, and so do the captions of a tutorial. The ones with a box are cards in **Text**. Edits you already have look as before.
 - An agent uses only free voices until you set `agents_may_pay = true` under `[voices]` in `config.toml`, and one that VeeCut starts cannot download a voice for you. Studio says "may cost" beside a Gemini or ElevenLabs voice, and where your script goes.
@@ -89,6 +94,12 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Fixed
 
+- Effects work on titles, and the **Neon** title can be added.
+- No message talks about ops, tracks and items any more. **Copy** still has the whole error.
+- **Export** names everything the number at the top counts, also what your last request left to check, with a button that shows a cut-off picture whole.
+- Clips on the timeline show only pictures from inside them, never what was cut away, and until a file is read the picture of its card.
+- The green marks on the timeline show what your last request changed, also between crossfades, and no longer clips it did not touch.
+- In a small window, or with large text, a suggestion that is too long makes way for a shorter one.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
 - Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.

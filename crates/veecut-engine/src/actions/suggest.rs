@@ -2,15 +2,15 @@
 
 use super::said::Said;
 use super::{
-    Inputs, Scene, Suggestion, captions, cuts, frame, loudness, picture, quote, seconds, sound,
-    text,
+    Inputs, Scene, Suggestion, captions, chosen, cuts, frame, loudness, picture, quote, seconds,
+    sound, text,
 };
-use crate::ops;
 use crate::project::{
-    CaptionMode, CaptionStyle, Clip, Item, ItemBody, LookPreset, Project, TextPreset, TrackKind,
-    Transition, TransitionKind, VideoKind,
+    AssetRole, CaptionMode, CaptionStyle, Clip, Item, ItemBody, LookPreset, LoopAnim, Project,
+    TextPreset, Track, TrackKind, Transition, TransitionKind, VideoKind,
 };
 use crate::recipes::{count, speakers};
+use crate::{look, ops, stickers};
 
 /// Decibels between the words of a recording and its quiet moments, below which there is noise.
 const NOISE_DB: f32 = 24.0;
@@ -45,12 +45,31 @@ impl List {
             },
         });
     }
+
+    /// The first `limit` that suit this kind of video. `ways`: an action may come more than once,
+    /// as Bigger and Smaller do; else only the best of each.
+    fn best(mut self, limit: usize, kind: VideoKind, ways: bool) -> Vec<Suggestion> {
+        self.0.retain(|item| {
+            let kinds = super::find(item.suggestion.action).map_or(&[][..], |a| a.kinds);
+            kinds.is_empty() || kinds.contains(&kind)
+        });
+        self.0.sort_by_key(|item| std::cmp::Reverse(item.rank));
+        let mut out: Vec<Suggestion> = Vec::new();
+        for Ranked { suggestion, .. } in self.0 {
+            let known = |s: &Suggestion| s.action == suggestion.action && !ways;
+            if out.len() < limit && !out.iter().any(known) {
+                out.push(suggestion);
+            }
+        }
+        out
+    }
 }
 
 fn texts(p: &Project) -> impl Iterator<Item = (&Item, TextPreset)> {
     p.tracks
         .iter()
-        .filter(|track| track.kind == TrackKind::Text && !track.hidden)
+        // One with an effect stands on an overlay track.
+        .filter(|track| matches!(track.kind, TrackKind::Text | TrackKind::Overlay) && !track.hidden)
         .flat_map(|track| &track.items)
         .filter_map(|item| match &item.body {
             ItemBody::Text(text) => Some((item, text.preset)),
@@ -76,6 +95,12 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
     let on_camera = cuts::on_camera(p) && kind != Tutorial;
     let said = scene.said();
     let captioned = captions::shown(p);
+    // What the person picked is what they are working on. Nothing at all is better than something
+    // about the rest of the video.
+    if let Some((track, item)) = picked(scene) {
+        selected(&mut list, scene, said.as_ref(), captioned, track, item);
+        return list.best(limit, kind, true);
+    }
     let has_music = sound::beds(p).next().is_some();
     let short = p.canvas.height > p.canvas.width;
 
@@ -319,21 +344,7 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
         _ => {}
     }
     list.add(5, "check_video", "Check the video", "", &[]);
-    selected(&mut list, scene, said.as_ref(), captioned);
-
-    list.0.retain(|item| {
-        let kinds = super::find(item.suggestion.action).map_or(&[][..], |a| a.kinds);
-        kinds.is_empty() || kinds.contains(&kind)
-    });
-    list.0.sort_by_key(|item| std::cmp::Reverse(item.rank));
-    let mut out: Vec<Suggestion> = Vec::new();
-    for item in list.0 {
-        // One chip per action: the best one.
-        if out.len() < limit && !out.iter().any(|s| s.action == item.suggestion.action) {
-            out.push(item.suggestion);
-        }
-    }
-    out
+    list.best(limit, kind, false)
 }
 
 fn blend(p: &Project, kind: TransitionKind) -> Transition {
@@ -466,15 +477,25 @@ fn pauses(list: &mut List, scene: &Scene, said: &Said) {
     }
 }
 
-/// What the selected item is for comes before everything else.
-fn selected(list: &mut List, scene: &Scene, said: Option<&Said>, captioned: bool) {
+/// The first selected item, on its track.
+fn picked<'a>(scene: &Scene<'a>) -> Option<(&'a Track, &'a Item)> {
     let p = scene.project;
-    let Some((track, item)) = scene.selection.iter().find_map(|id| {
-        let (ti, ii) = p.find(id)?;
-        Some((&p.tracks[ti], &p.tracks[ti].items[ii]))
-    }) else {
-        return;
-    };
+    scene.selection.iter().find_map(|id| {
+        let (track, item) = p.find(id)?;
+        Some((&p.tracks[track], &p.tracks[track].items[item]))
+    })
+}
+
+/// What can be done to the selected `item`.
+fn selected(
+    list: &mut List,
+    scene: &Scene,
+    said: Option<&Said>,
+    captioned: bool,
+    track: &Track,
+    item: &Item,
+) {
+    let p = scene.project;
     match (&item.body, track.kind) {
         (ItemBody::Caption(_), _) if captioned => {
             list.add(
@@ -505,46 +526,102 @@ fn selected(list: &mut List, scene: &Scene, said: Option<&Said>, captioned: bool
                 &[("of", "music"), ("change", "quieter")],
             );
         }
-        (ItemBody::Clip(clip), TrackKind::Main) => {
-            let (from, to) = (format!("{:.2}", item.start), format!("{:.2}", item.end()));
-            let quiet = said.is_none_or(|said| {
-                !said
-                    .words
-                    .words
-                    .iter()
-                    .any(|w| w.start < item.end() && w.end > item.start)
-            });
-            let range: &[(&str, &str)] = &[("from", &from), ("to", &to)];
-            if quiet && (clip.speed - 1.0).abs() < 0.01 {
-                let detail = format!("{} of it", seconds(item.duration));
-                if item.duration > 6.0 {
-                    list.add(130, "speed_up", "Speed this up", detail, range);
-                    list.add(124, "slow_motion", "Slow this down", "", range);
-                } else {
-                    list.add(130, "slow_motion", "Slow this down", detail, range);
-                    list.add(124, "speed_up", "Speed this up", "", range);
-                }
-                list.add(116, "reverse", "Play it backwards", "", range);
-            }
-            if scene.at > item.start + 0.1 && scene.at < item.end() - 0.1 {
-                let at = format!("{:.2}", scene.at);
-                let when = format!("at {}", super::clock(scene.at));
-                list.add(122, "freeze", "Freeze the picture", when, &[("at", &at)]);
-            }
-            let soft = blend(p, TransitionKind::Crossfade);
-            if clip.transition.is_none() && ops::one_cut(p, &item.id, Some(&soft)).cuts > 0 {
-                list.add(
-                    118,
-                    "transition",
-                    "Add a transition",
-                    "",
-                    &[("kind", "crossfade"), ("at", &from)],
-                );
+        (ItemBody::Clip(clip), TrackKind::Audio) => {
+            let role = p.asset(&clip.asset).map(|asset| asset.role);
+            let (of, louder, quieter) = if role == Some(AssetRole::Sfx) {
+                ("sounds", "Louder sounds", "Quieter sounds")
+            } else {
+                ("voice", "Louder voice", "Quieter voice")
+            };
+            for (rank, change, text) in [(130, "quieter", quieter), (129, "louder", louder)] {
+                list.add(rank, "volume", text, "", &[("of", of), ("change", change)]);
             }
         }
-        (ItemBody::Text(_), _) if !sound::silent_moments(p).is_empty() => {
-            list.add(130, "add_sounds", "Add a sound", "when text lands", &[]);
+        (ItemBody::Clip(clip), TrackKind::Main) => clip_steps(list, scene, said, item, clip),
+        (ItemBody::Adjust(_), _) => {
+            for (rank, change, text) in [(130, "stronger", "Stronger"), (129, "softer", "Softer")] {
+                if chosen::stronger(&item.effects, change == "stronger").is_some() {
+                    list.add(rank, "effect_strength", text, "", &[("change", change)]);
+                }
+            }
+        }
+        (ItemBody::Text(_) | ItemBody::Clip(_) | ItemBody::Shape(_), _) => {
+            if chosen::has_size(item) {
+                list.add(130, "resize", "Bigger", "", &[("size", "bigger")]);
+                list.add(126, "resize", "Smaller", "", &[("size", "smaller")]);
+            }
+            if chosen::can_move(item) {
+                let still = stickers::repeat(item) == LoopAnim::None;
+                let (text, way) = if still {
+                    ("Make it wiggle", "wiggle")
+                } else {
+                    ("Stop the movement", "still")
+                };
+                list.add(128, "keep_moving", text, "", &[("move", way)]);
+            }
+            let silent = sound::silent_moments(p);
+            if matches!(item.body, ItemBody::Text(_))
+                && silent.iter().any(|at| (at - item.start).abs() < 0.2)
+            {
+                list.add(120, "add_sounds", "Add a sound", "when text lands", &[]);
+            }
         }
         _ => {}
+    }
+}
+
+/// What can be done to a clip of the main video.
+fn clip_steps(list: &mut List, scene: &Scene, said: Option<&Said>, item: &Item, clip: &Clip) {
+    let p = scene.project;
+    let (from, to) = (format!("{:.2}", item.start), format!("{:.2}", item.end()));
+    let range: &[(&str, &str)] = &[("from", &from), ("to", &to)];
+    let face = p.faces.get(&clip.asset).is_some_and(|f| !f.is_empty());
+    if face && clip.mask.is_none() && p.canvas.backdrop.is_none() {
+        list.add(134, "blur_background", "Blur the background", "", range);
+    }
+    if face && look::skin(item).is_none() {
+        list.add(
+            133,
+            "smooth_skin",
+            "Smooth the skin",
+            "",
+            &[("clips", "this")],
+        );
+    }
+    if (clip.speed - 1.0).abs() < 0.01 {
+        let quiet = said.is_none_or(|said| {
+            let mut words = said.words.words.iter();
+            !words.any(|w| w.start < item.end() && w.end > item.start)
+        });
+        let detail = format!("{} of it", seconds(item.duration));
+        if !quiet {
+            // Faster than this nobody follows somebody who talks.
+            let faster = [range, &[("speed", "1.3")]].concat();
+            list.add(132, "speed_up", "Speed this up", "", &faster);
+        } else if item.duration > 6.0 {
+            list.add(130, "speed_up", "Speed this up", detail, range);
+            list.add(124, "slow_motion", "Slow this down", "", range);
+        } else {
+            list.add(130, "slow_motion", "Slow this down", detail, range);
+            list.add(124, "speed_up", "Speed this up", "", range);
+        }
+        if quiet {
+            list.add(116, "reverse", "Play it backwards", "", range);
+        }
+    }
+    if scene.at > item.start + 0.1 && scene.at < item.end() - 0.1 {
+        let at = format!("{:.2}", scene.at);
+        let when = format!("at {}", super::clock(scene.at));
+        list.add(122, "freeze", "Freeze the picture", when, &[("at", &at)]);
+    }
+    let soft = blend(p, TransitionKind::Crossfade);
+    if clip.transition.is_none() && ops::one_cut(p, &item.id, Some(&soft)).cuts > 0 {
+        list.add(
+            118,
+            "transition",
+            "Add a transition",
+            "",
+            &[("kind", "crossfade"), ("at", &from)],
+        );
     }
 }

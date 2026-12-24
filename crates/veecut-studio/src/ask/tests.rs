@@ -376,6 +376,92 @@ fn an_answer_to_half_of_a_request_stands_with_the_result() {
 }
 
 #[test]
+fn the_timeline_marks_what_the_last_request_changed() {
+    let name = "the_timeline_marks_what_the_last_request_changed";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let first = |rig: &Rig| rig.studio.timeline.first_change(rig.project());
+    ask(&mut rig, "bigger captions");
+    assert_eq!(first(&rig), Some(0.0));
+    rig.studio.seek(12.0);
+    ask(&mut rig, "add a title that says Hello");
+    assert_eq!(first(&rig), Some(12.0), "{}", title(&rig));
+}
+
+#[test]
+fn what_a_request_left_to_check_is_in_export_too_until_it_is_settled() {
+    let name = "what_a_request_left_to_check_is_in_export_too_until_it_is_settled";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    // A wide shot, of which a tall video shows a third.
+    let wide = [("/assets/0/width", 1600), ("/assets/0/height", 900)];
+    let wide = wide.map(|(path, value)| Op::Set {
+        path: path.into(),
+        value: json!(value),
+    });
+    let mut wide = wide.to_vec();
+    wide.push(Op::Set {
+        path: "/canvas".into(),
+        value: json!(Canvas::landscape()),
+    });
+    assert!(rig.studio.apply(wide));
+    ask(&mut rig, "make it vertical");
+    assert_eq!(rig.studio.to_check(), 1);
+    rig.studio.open_export();
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    assert!(!rig.sees("Nothing left to check"));
+    // Taken back, there is nothing to look at.
+    rig.studio.undo(false);
+    rig.frame(vec![]);
+    assert_eq!(rig.studio.to_check(), 0);
+    assert!(rig.sees("Nothing left to check"));
+    rig.studio.undo(true);
+    rig.frame(vec![]);
+    assert_eq!(rig.studio.to_check(), 1);
+    // Its button repairs it without leaving Export.
+    rig.click("Show all of it", false);
+    until(&mut rig, "the whole picture", |studio| {
+        studio.ask.run.is_none() && studio.notes.waiting().next().is_none()
+    });
+    let fits = rig.project().main().items.iter().filter_map(Item::clip);
+    assert!(fits.clone().all(|clip| clip.fit == Fit::Contain));
+    assert_eq!(rig.studio.to_check(), 0);
+    assert!(rig.sees("Nothing left to check"));
+}
+
+#[test]
+fn a_next_step_that_is_too_long_for_the_box_makes_way_for_a_shorter_one() {
+    let name = "a_next_step_that_is_too_long_for_the_box_makes_way_for_a_shorter_one";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    until(&mut rig, "next steps", |studio| studio.ask.mind.ready());
+    let steps = rig.studio.ask.mind.suggestions(None);
+    let steps: Vec<String> = steps.iter().map(|step| step.text.clone()).collect();
+    let mut shown = Vec::new();
+    for size in [[960.0, 640.0], [1440.0, 900.0]] {
+        rig.size = size.into();
+        // As a window that opens at this size, with cards of their usual width.
+        rig.ctx.data_mut(|data| data.clear());
+        for _ in 0..3 {
+            rig.frame(vec![]);
+        }
+        let seen = steps.iter().filter(|step| rig.sees(step)).cloned();
+        shown.push(seen.collect::<Vec<_>>());
+    }
+    assert!(shown[1].contains(&steps[0]), "{steps:?} {shown:?}");
+    assert!(!shown[0].contains(&steps[0]), "it is too long: {steps:?}");
+    assert!(!shown[0].is_empty(), "{steps:?}");
+}
+
+#[test]
 fn a_missing_opening_title_is_one_press_away_and_the_note_goes_with_it() {
     let name = "a_missing_opening_title_is_one_press_away_and_the_note_goes_with_it";
     if !isolated(module_path!(), name) {

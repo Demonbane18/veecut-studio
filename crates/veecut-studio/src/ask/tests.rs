@@ -1,0 +1,578 @@
+//! The box as somebody uses it: words in, a result with a way back out, with no agent, with one
+//! that is a script, and in the smallest window.
+use std::os::unix::fs::PermissionsExt as _;
+
+use super::super::{tests::Rig, *};
+use super::Says;
+use crate::{
+    icons::Icon,
+    notes::State,
+    services::isolated,
+    testing::{find, key},
+};
+
+/// Twenty seconds of a picture, with captions.
+fn edit() -> Rig {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let ws = Workspace::init(&home.join("videos")).unwrap();
+    let kind = VideoKind::TalkingHeadShort;
+    let (dir, mut project) = ws
+        .create_project("Words", kind, Canvas::vertical())
+        .unwrap();
+    project.assets.push(Asset {
+        id: "talk".into(),
+        path: "talk.png".into(),
+        kind: AssetKind::Image,
+        role: AssetRole::Source,
+        duration: 0.0,
+        width: 90,
+        height: 160,
+        fps: 0.0,
+        has_audio: false,
+    });
+    image::RgbaImage::from_pixel(90, 160, image::Rgba([40, 60, 90, 255]))
+        .save(dir.join("talk.png"))
+        .unwrap();
+    for (n, start) in [0.0, 10.0].into_iter().enumerate() {
+        let clip = ItemBody::Clip(Clip::new("talk", 0.0));
+        let item = Item::new(format!("clip-{n}"), start, 10.0, clip);
+        project.main_mut().items.push(item);
+    }
+    let captions = project.track_of_kind(TrackKind::Captions).unwrap();
+    for n in 0..10 {
+        let words = vec![Word {
+            text: format!("word{n}"),
+            start: 0.0,
+            end: 1.0,
+            emphasis: false,
+        }];
+        let page = ItemBody::Caption(Caption { words });
+        let item = Item::new(format!("page-{n}"), 2.0 * f64::from(n), 2.0, page);
+        project.tracks[captions].items.push(item);
+    }
+    project.save(&dir.join(PROJECT_FILE)).unwrap();
+    Rig::on(dir.join(PROJECT_FILE))
+}
+
+/// Runs frames until `done`.
+fn until(rig: &mut Rig, what: &str, done: impl Fn(&Studio) -> bool) {
+    let start = Instant::now();
+    while !done(&rig.studio) {
+        assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");
+        rig.frame(vec![]);
+    }
+    for _ in 0..2 {
+        rig.frame(vec![]);
+    }
+}
+
+fn write(rig: &mut Rig, words: &str) {
+    let ctx = rig.ctx.clone();
+    rig.studio.open_ask(&ctx);
+    rig.frame(vec![]);
+    rig.frame(vec![egui::Event::Text(words.into())]);
+    assert_eq!(rig.studio.services.prompt, words);
+}
+
+/// Types `words`, presses Enter and waits for what comes of it.
+fn ask(rig: &mut Rig, words: &str) {
+    write(rig, words);
+    rig.key(egui::Key::Enter);
+    until(rig, words, |studio| {
+        !studio.ask.sending
+            && studio.ask.run.is_none()
+            && !studio.services.agent_busy
+            && studio.notes.waiting().next().is_none()
+    });
+}
+
+fn title(rig: &Rig) -> String {
+    match &rig.studio.ask.says {
+        Some(Says::Did(change)) => change.title.clone(),
+        Some(Says::Failed(_)) => "failed".into(),
+        Some(_) => "a question".into(),
+        None => String::new(),
+    }
+}
+
+fn steps(rig: &Rig) -> usize {
+    rig.studio.document.as_ref().unwrap().undo.len()
+}
+
+fn shape(rig: &Rig) -> String {
+    rig.project().canvas.aspect_name()
+}
+
+#[test]
+fn a_free_request_is_one_step_and_undo_gives_the_words_back() {
+    let name = "a_free_request_is_one_step_and_undo_gives_the_words_back";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let original = rig.project().clone();
+    ask(&mut rig, "make it square and bigger captions");
+    assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
+    assert!(rig.project().captions.size > original.captions.size);
+    assert_eq!(title(&rig), "Now square");
+    assert!(rig.studio.services.prompt.is_empty() && !rig.studio.ask.is_open());
+    assert!(!rig.studio.services.agent_busy, "no agent took part");
+
+    rig.click("Undo", false);
+    rig.frame(vec![]);
+    let words = "make it square and bigger captions";
+    assert_eq!(*rig.project(), original);
+    assert_eq!(rig.studio.services.prompt, words);
+    assert_eq!((steps(&rig), title(&rig).as_str()), (0, ""));
+
+    // Redo brings it back, the same as the first time.
+    let redo = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    rig.frame(vec![key(egui::Key::Z, redo)]);
+    rig.frame(vec![]);
+    assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
+    assert!(rig.studio.services.prompt.is_empty() && title(&rig) == "Now square");
+    // And the timeline's own Undo is the same as the one beside the result.
+    rig.frame(vec![key(egui::Key::Z, egui::Modifiers::COMMAND)]);
+    assert_eq!(rig.studio.services.prompt, words);
+    assert_eq!(rig.studio.notes.rows[0].state, State::Undone);
+}
+
+#[test]
+fn requests_wait_in_line_and_each_is_its_own_step() {
+    let name = "requests_wait_in_line_and_each_is_its_own_step";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    for words in ["make it square", "bigger captions"] {
+        write(&mut rig, words);
+        rig.key(egui::Key::Enter);
+        until(&mut rig, "sent", |studio| studio.services.prompt.is_empty());
+    }
+    until(&mut rig, "both", |studio| {
+        studio.ask.run.is_none() && studio.notes.waiting().next().is_none()
+    });
+    let done: Vec<_> = rig
+        .studio
+        .notes
+        .rows
+        .iter()
+        .map(|note| note.state)
+        .collect();
+    assert_eq!(done, [State::Done, State::Done]);
+    assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 2));
+    rig.studio.undo(false);
+    assert_eq!(rig.studio.services.prompt, "bigger captions");
+    assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
+}
+
+#[test]
+fn going_back_past_later_edits_asks_with_their_number() {
+    let name = "going_back_past_later_edits_asks_with_their_number";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let original = rig.project().clone();
+    ask(&mut rig, "make it square");
+    for background in ["#112233", "#445566"] {
+        rig.studio.apply(vec![Op::Set {
+            path: "/canvas/background".into(),
+            value: json!(background),
+        }]);
+    }
+    rig.frame(vec![]);
+    let edited = rig.project().clone();
+    rig.click("Undo", false);
+    rig.frame(vec![]);
+    let asks = "You've edited since. Going back also takes back 2 later edits.";
+    assert!(rig.sees(asks) || rig.sees("You've edited since"));
+    assert_eq!(*rig.project(), edited, "nothing went before the answer");
+    rig.click("Keep them", false);
+    rig.frame(vec![]);
+    assert_eq!((*rig.project() == edited, title(&rig).as_str()), (true, ""));
+
+    let id = rig.studio.notes.rows[0].id;
+    rig.studio.note_action(notes::Action::Undo(id));
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    rig.click("Go back", false);
+    rig.frame(vec![]);
+    assert_eq!(*rig.project(), original);
+    assert_eq!(rig.studio.services.prompt, "make it square");
+    // Going back is a step too, for whoever changes their mind.
+    rig.studio.undo(false);
+    assert_eq!(*rig.project(), edited);
+}
+
+#[test]
+fn without_an_agent_the_box_says_so_only_when_it_needs_one() {
+    let name = "without_an_agent_the_box_says_so_only_when_it_needs_one";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let words = "make the middle part funnier";
+    let says = "This one needs an AI agent";
+    let ctx = rig.ctx.clone();
+    rig.studio.open_ask(&ctx);
+    until(&mut rig, "next steps", |studio| studio.ask.mind.ready());
+    let agent = |rig: &Rig| rig.parts.iter().any(|part| part.name.contains("agent"));
+    assert!(!agent(&rig), "nobody asked");
+    ask(&mut rig, words);
+    assert!(rig.sees(says) && rig.sees("Connect an agent"));
+    assert!(rig.studio.notes.rows.is_empty() && steps(&rig) == 0);
+    assert_eq!(rig.studio.services.prompt, words, "the words are not lost");
+    rig.frame(vec![egui::Event::Text("!".into())]);
+    rig.frame(vec![]);
+    assert!(!rig.sees(says));
+    // Half of it is something VeeCut does.
+    rig.studio.services.prompt.clear();
+    ask(&mut rig, "make it square and make the middle part funnier");
+    rig.click("Do that part", false);
+    until(&mut rig, "the part", |studio| studio.ask.run.is_none());
+    assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
+}
+
+/// Connects a script in place of Claude Code, which puts each of `edits` in the project's place, a
+/// moment apart, and then says `last`.
+fn agent(rig: &mut Rig, edits: &[Project], last: &str) {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let file = rig.studio.document.as_ref().unwrap().path.clone();
+    let mut script = String::from(
+        "#!/bin/sh\ncase \"$*\" in\n\"auth status\"*) echo '{\"loggedIn\":true}'; exit 0 ;;\n\
+         *stream-json*) ;;\n*) exit 1 ;;\nesac\n\
+         echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\"}'\n",
+    );
+    for (n, edit) in edits.iter().enumerate() {
+        let step = home.join(format!("step-{n}.json"));
+        edit.save(&step).unwrap();
+        script.push_str(&format!(
+            "/bin/sleep 0.7\n/bin/cp '{}' '{}.new'\n/bin/mv '{1}.new' '{1}'\n",
+            step.display(),
+            file.display()
+        ));
+    }
+    script.push_str("/bin/sleep 0.7\n");
+    script.push_str(last);
+    let program = home.join("programs/claude");
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[skills]\nauto_sync_hours = 0\n[agent]\nconnected = [\"claude\"]\ndefault = \"claude\"\n",
+    )
+    .unwrap();
+}
+
+const SAID: &str = "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\
+    \"result\":\"Done\",\"total_cost_usd\":0.02}'\n";
+
+/// Two edits an agent saves one after the other: the first wider captions, then a square video.
+fn two_saves(rig: &Rig) -> [Project; 2] {
+    let mut first = rig.project().clone();
+    first.captions.size *= 1.5;
+    let mut second = first.clone();
+    second.canvas = Canvas::square();
+    [first, second]
+}
+
+#[test]
+fn everything_an_agent_saves_for_one_request_is_one_step() {
+    let name = "everything_an_agent_saves_for_one_request_is_one_step";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let rig = edit();
+    let (original, saves) = (rig.project().clone(), two_saves(&rig));
+    let path = rig.studio.document.as_ref().unwrap().path.clone();
+    let mut rig = rig;
+    agent(&mut rig, &saves, SAID);
+    let mut rig = Rig::on(path);
+    let words = "make it feel alive";
+    write(&mut rig, words);
+    rig.key(egui::Key::Enter);
+    until(&mut rig, "started", |studio| studio.services.agent_busy);
+    let working = |rig: &Rig| {
+        let mut names = rig.parts.iter().map(|part| part.name.as_str());
+        names.any(|name| name.starts_with("Claude Code is working") || name.starts_with("Starting"))
+    };
+    assert!(working(&rig) && rig.sees("Stop"));
+    until(&mut rig, "done", |studio| !studio.services.agent_busy);
+    assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
+    let (says, cost) = (title(&rig), rig.studio.notes.rows[0].cost);
+    assert_eq!((says.as_str(), cost), ("Now square", Some(0.02)));
+    rig.click("Undo", false);
+    assert_eq!(*rig.project(), original);
+    assert_eq!(rig.studio.services.prompt, words);
+}
+
+#[test]
+fn stop_keeps_what_is_done_with_a_way_back_and_holds_the_queue() {
+    let name = "stop_keeps_what_is_done_with_a_way_back_and_holds_the_queue";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let (original, saves) = (rig.project().clone(), two_saves(&rig));
+    let path = rig.studio.document.as_ref().unwrap().path.clone();
+    agent(&mut rig, &saves[..1], "/bin/sleep 60\n");
+    let mut rig = Rig::on(path);
+    for words in ["make it feel alive", "make it square"] {
+        write(&mut rig, words);
+        rig.key(egui::Key::Enter);
+        until(&mut rig, "sent", |studio| studio.services.prompt.is_empty());
+    }
+    until(&mut rig, "its first save", |studio| {
+        !studio.document.as_ref().unwrap().undo.is_empty()
+    });
+    rig.click("Stop", false);
+    until(&mut rig, "stopped", |studio| !studio.services.agent_busy);
+    assert_eq!((title(&rig).as_str(), steps(&rig)), ("failed", 1));
+    assert!(rig.studio.notes.rows[0].stopped);
+    // What waits does not run on something that was only half meant.
+    assert_eq!(rig.studio.notes.waiting().count(), 1);
+    assert_eq!(shape(&rig), original.canvas.aspect_name());
+    rig.click("Undo", false);
+    assert_eq!(*rig.project(), original);
+    rig.studio.ask.says = None;
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    rig.click("Go on", false);
+    until(&mut rig, "the next one", |studio| {
+        studio.ask.run.is_none() && studio.notes.waiting().next().is_none()
+    });
+    assert_eq!(shape(&rig), "1:1");
+}
+
+#[test]
+fn the_box_and_its_lists_stay_in_the_window_at_every_size() {
+    let name = "the_box_and_its_lists_stay_in_the_window_at_every_size";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let ctx = rig.ctx.clone();
+    until(&mut rig, "next steps", |studio| studio.ask.mind.ready());
+    // Every question fits the smallest one, with a way to say no.
+    rig.size = egui::vec2(738.0, 492.0);
+    for (says, names) in [
+        (Says::NeedsAgent, ["Connect an agent", "Close"]),
+        (Says::GoBack(1, Some(2)), ["Go back", "Keep them"]),
+        (Says::VoiceModel(574_000_000), ["Download", "Not now"]),
+    ] {
+        rig.studio.ask.says = Some(says);
+        for _ in 0..3 {
+            rig.frame(vec![]);
+        }
+        let field = find(&rig.parts, "What should change").unwrap().rect;
+        for name in names {
+            let part = find(&rig.parts, name).unwrap_or_else(|| panic!("no {name}"));
+            assert!(part.rect.left() > field.left() - 40.0, "{name}");
+        }
+    }
+    rig.studio.ask.says = None;
+    for size in [[738.0, 492.0], [960.0, 640.0], [1440.0, 900.0]] {
+        rig.size = size.into();
+        for words in ["", "/", "@", "make it square"] {
+            rig.studio.services.prompt.clear();
+            rig.studio.open_ask(&ctx);
+            rig.frame(vec![]);
+            if !words.is_empty() {
+                rig.frame(vec![egui::Event::Text(words.into())]);
+            }
+            until(&mut rig, "settled", |studio| studio.ask.mind.settled());
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, rig.size);
+            // The first row is in the window, under the top bar, and as wide as the box.
+            let field = find(&rig.parts, "What should change").unwrap().rect;
+            let first = match words {
+                "/" => "Cut pauses",
+                "@" => "This moment",
+                "make it square" => "Change shape, square",
+                _ => continue,
+            };
+
+            let row = find(&rig.parts, first).unwrap_or_else(|| panic!("no {first} at {size:?}"));
+            assert!(screen.contains_rect(row.rect), "{first} at {size:?}");
+            assert!(row.rect.top() > 46.0 && row.rect.bottom() < field.top());
+        }
+        rig.key(egui::Key::Escape);
+        rig.key(egui::Key::Escape);
+        assert!(!rig.studio.ask.is_open());
+    }
+}
+
+#[test]
+fn a_thing_that_is_pointed_at_gets_a_name_in_the_words() {
+    let name = "a_thing_that_is_pointed_at_gets_a_name_in_the_words";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    let ctx = rig.ctx.clone();
+    write(&mut rig, "make @clip");
+    until(&mut rig, "the list", |studio| studio.ask.mind.settled());
+    rig.key(egui::Key::Enter);
+    rig.frame(vec![]);
+    assert_eq!(rig.studio.services.prompt, "make clip 1");
+    assert_eq!(rig.studio.note_draft.items(), ["clip-0"]);
+    // While Point is on, a clip that is clicked is the next one, wherever the cursor was.
+    rig.studio.start_pointing(&ctx);
+    rig.frame(vec![]);
+    rig.studio.selection = HashSet::from(["clip-1".to_owned()]);
+    rig.frame(vec![]);
+    rig.frame(vec![]);
+    assert!(!rig.studio.picture.point);
+    assert_eq!(rig.studio.services.prompt, "make clip 1 clip 2");
+    // Its cross takes the name out again.
+    rig.studio.forget_thing(1);
+    assert_eq!(rig.studio.services.prompt, "make clip 2");
+    assert_eq!(rig.studio.note_draft.items(), ["clip-1"]);
+}
+
+#[test]
+fn a_free_edit_of_the_whole_video_says_so_though_a_clip_is_selected() {
+    let name = "a_free_edit_of_the_whole_video_says_so_though_a_clip_is_selected";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    rig.studio.selection = HashSet::from(["clip-1".to_owned()]);
+    for (words, whole) in [("make it square", true), ("make this funnier", false)] {
+        rig.studio.services.prompt.clear();
+        write(&mut rig, words);
+        until(&mut rig, "read", |studio| studio.ask.mind.settled());
+        assert_eq!(rig.sees("Whole video"), whole, "{words}");
+    }
+}
+
+/// `VEECUT_HOME=<dir> VEECUT_PLAY_PROJECT=<copy>/project.json cargo test -p veecut-studio
+/// real_requests -- --ignored --nocapture`
+#[test]
+#[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of an edited sample with captions"]
+fn real_requests_on_a_real_edit() {
+    let mut rig = Rig::on(std::env::var_os("VEECUT_PLAY_PROJECT").unwrap().into());
+    let mut edits = vec![rig.project().clone()];
+    let requests = [
+        "make it 30 seconds",
+        "gawing mas malaki ang captions",
+        "add music",
+        "gawing square",
+        "remove the captions and add an end card",
+    ];
+    for words in requests {
+        let start = Instant::now();
+        write(&mut rig, words);
+        rig.key(egui::Key::Enter);
+        until(&mut rig, words, |studio| {
+            studio.services.prompt.is_empty() && studio.ask.run.is_none()
+        });
+        let Some(Says::Did(change)) = &rig.studio.ask.says else {
+            panic!("{words}: {}", title(&rig));
+        };
+        let took = start.elapsed().as_secs_f64();
+        eprintln!(
+            "{words} -> {} ({}) in {took:.1} s",
+            change.title, change.detail
+        );
+        assert_ne!(rig.project(), edits.last().unwrap(), "{words}");
+        edits.push(rig.project().clone());
+        assert_eq!(steps(&rig), edits.len() - 1, "{words} is one step");
+    }
+    for words in requests.iter().rev() {
+        edits.pop();
+        rig.studio.undo(false);
+        assert_eq!(rig.project(), edits.last().unwrap(), "{words}");
+        assert_eq!(rig.studio.services.prompt, *words);
+        rig.studio.services.prompt.clear();
+    }
+}
+
+#[test]
+fn first_steps_stay_off_the_right_card_and_close_under_a_window() {
+    let name = "first_steps_stay_off_the_right_card_and_close_under_a_window";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    for size in [[738.0, 492.0], [960.0, 640.0], [1440.0, 900.0]] {
+        rig.size = size.into();
+        rig.studio.menus.steps = true;
+        for _ in 0..3 {
+            rig.frame(vec![]);
+        }
+        let card = find(&rig.parts, "Close first steps").unwrap().rect;
+        assert!(card.right() < rig.size.x / 2.0, "{size:?}");
+        rig.studio.open_export();
+        rig.frame(vec![]);
+        rig.studio.export.open = false;
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        assert!(!rig.sees("First steps"), "{size:?}");
+        assert!(
+            rig.studio.guide.on,
+            "it opens again with the next first cut"
+        );
+    }
+}
+
+#[test]
+fn while_it_listens_the_box_shows_only_that_and_escape_ends_it() {
+    let name = "while_it_listens_the_box_shows_only_that_and_escape_ends_it";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    write(&mut rig, "make it");
+    until(&mut rig, "next steps", |studio| studio.ask.mind.ready());
+    // No microphone is opened: this one never answers.
+    let waits = Job::spawn(|_| {
+        thread::sleep(Duration::from_secs(60));
+        Ok(())
+    });
+    rig.studio.ask.voice = super::voice::Voice::Fetching(waits);
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    assert!(rig.sees("Cancel") && !rig.sees("Send") && !rig.sees("Make it square"));
+    // Enter ends what is said; it does not go to the start of the video, as elsewhere.
+    rig.studio.seek(5.0);
+    rig.key(egui::Key::Enter);
+    assert_eq!(rig.studio.playhead, 5.0);
+    rig.key(egui::Key::Escape);
+    rig.frame(vec![]);
+    assert!(!rig.studio.ask.voice.busy() && rig.sees("Send"));
+    assert_eq!(rig.studio.services.prompt, "make it", "the words stay");
+}
+
+#[test]
+fn a_recording_is_read_on_this_computer_or_says_what_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wav = tmp.path().join("said.wav");
+    let Ok(said) = std::env::var("VEECUT_TEST_VOICE") else {
+        // Without a model nothing is sent anywhere, and the recording does not stay behind.
+        if isolated(
+            module_path!(),
+            "a_recording_is_read_on_this_computer_or_says_what_is_missing",
+        ) {
+            std::fs::write(&wav, b"RIFF").unwrap();
+            let stop = Default::default();
+            let heard = super::voice::words_in(&wav, "en", &mut |_| {}, &stop);
+            assert!(heard.unwrap_err().to_string().contains("speech model"));
+            assert!(!wav.exists());
+        }
+        return;
+    };
+    std::fs::copy(said, &wav).unwrap();
+    let heard = super::voice::words_in(&wav, "en", &mut |_| {}, &Default::default());
+    eprintln!("heard: {heard:?}");
+    assert!(heard.unwrap().to_lowercase().contains("captions"));
+}
+
+#[test]
+fn every_action_has_a_drawn_icon() {
+    let named = |action: &&veecut_engine::actions::Action| Icon::named(action.icon).is_none();
+    let missing = veecut_engine::actions::all().iter().filter(named);
+    let missing: Vec<_> = missing.map(|action| (action.id, action.icon)).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}

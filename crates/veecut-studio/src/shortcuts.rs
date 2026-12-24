@@ -42,8 +42,10 @@ pub(super) enum Command {
     PreviousCut,
     NextCut,
     AddNote,
-    Point,
     SendNote,
+    Point,
+    Actions,
+    StopRequest,
     LeftTab(Tab),
     Shortcuts,
     Escape,
@@ -140,11 +142,25 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         Command::AddNote,
         &[(PLAIN, Key::M)],
     ),
-    ("Point at a spot", Command::Point, &[(PLAIN, Key::P)]),
     (
         "Send what you typed",
         Command::SendNote,
         &[(CMD, Key::Enter)],
+    ),
+    (
+        "Point at what to change",
+        Command::Point,
+        &[(PLAIN, Key::P)],
+    ),
+    (
+        "Everything VeeCut can do",
+        Command::Actions,
+        &[(PLAIN, Key::Slash)],
+    ),
+    (
+        "Stop what is running",
+        Command::StopRequest,
+        &[(CMD, Key::Period)],
     ),
     // The browser's tabs, in the order they stand. 5, 6 and 8 wait for theirs.
     (
@@ -282,6 +298,8 @@ impl Studio {
             let menu = egui::Popup::is_any_open(ctx) || self.menus.open() && !checking;
             let in_dialog = self.in_dialog();
             let open = self.document.is_some();
+            // Enter ends what is said.
+            let listens = self.ask.listens();
             let command = ctx.input_mut(|input| {
                 let (index, command) =
                     input.events.iter().enumerate().find_map(|(index, event)| {
@@ -301,7 +319,7 @@ impl Studio {
                                 {
                                     return None;
                                 }
-                                if focused.is_some()
+                                if (focused.is_some() || listens)
                                     && matches!(key, Key::Enter | Key::Space)
                                     && command != Command::SendNote
                                 {
@@ -338,6 +356,7 @@ impl Studio {
                                     | Command::FindFiles
                                     | Command::FindSpeech
                                     | Command::SendNote
+                                    | Command::StopRequest
                                     | Command::LeftTab(_)
                                     | Command::Escape
                             )
@@ -442,8 +461,11 @@ impl Studio {
                 self.browse.tab = tab;
             }
             Command::AddNote => self.begin_note(None, ctx),
-            Command::Point => self.point(ctx),
-            Command::SendNote => self.run_agent(ctx),
+            Command::SendNote => self.send(ctx),
+            Command::Point if self.picture.point => self.picture.point = false,
+            Command::Point => self.start_pointing(ctx),
+            Command::StopRequest => self.stop_request(),
+            Command::Actions => self.open_actions(ctx),
             Command::Split => self.cut(Cut::Split),
             Command::DeleteBefore => self.cut(Cut::Before),
             Command::DeleteAfter => self.cut(Cut::After),
@@ -525,19 +547,6 @@ impl Studio {
         }
     }
 
-    /// Turns circling a spot to ask about on and off. It goes off by itself after one circle.
-    fn point(&mut self, ctx: &egui::Context) {
-        let free = self.style_trial.is_none() && self.note_draft.section.is_none();
-        self.picture.point = free && !self.picture.point;
-        if self.picture.point {
-            // The box would cover part of the picture.
-            self.ask.leave(ctx);
-            if self.playback.playing {
-                self.toggle_play(ctx);
-            }
-        }
-    }
-
     /// Leaves one thing at a time, the most recent first.
     fn escape(&mut self, ctx: &egui::Context, focused: Option<egui::Id>, typing: bool) {
         // A drag in progress is the first thing to leave.
@@ -562,6 +571,8 @@ impl Studio {
             self.closing = None;
         } else if self.versions.take().is_some() {
             // Closed; the project is as it was.
+        } else if self.ask.stop_voice() {
+            // What was typed before stays in the box.
         } else if std::mem::take(&mut self.picture.point) {
             // Also in the middle of a circle, without discarding the previous note.
             self.note_draft.drag = None;

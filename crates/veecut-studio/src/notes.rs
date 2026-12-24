@@ -1,6 +1,7 @@
-//! Project-local review notes. Project markers remain the portable editorial record.
+//! What people asked for in the prompt box, kept beside the project: the words, what they point at,
+//! who did it, and the edit before and after. `note_flow.rs` runs them, `ask.rs` shows them.
 use std::{
-    collections::{HashMap, HashSet, hash_map::DefaultHasher},
+    collections::hash_map::DefaultHasher,
     fs,
     hash::Hasher,
     io::{self, Write},
@@ -15,22 +16,20 @@ use eframe::egui::{self, Pos2};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use veecut_engine::{
-    agent::{AgentKind, AgentStatus, NoteSection, Selection, format_timecode},
-    project::{ItemBody, Marker, Project, Rect},
+    actions::{self, InputKind, Inputs, Match},
+    agent::{AgentKind, NoteSection, Selection, format_timecode},
+    project::{Item, ItemBody, Marker, Project, Rect, Track, TrackKind},
     render,
 };
 
-use crate::{playback, theme};
+use crate::{changes::Changes, landing::Moments, playback, theme};
 
 const DIR: &str = ".veecut/notes";
+pub(crate) const GONE: &str = "This request is not in the list any more.";
+/// More than this many go, the oldest finished one first.
 const LIMIT: usize = 64;
-pub(crate) const NO_CHANGE: &str = "No timeline change saved.";
-
-pub(crate) const EXAMPLE_PROMPTS: [&str; 3] = [
-    "Make the captions bigger",
-    "Cut the long pause at the start",
-    "Lower the music when I am talking",
-];
+/// The time of a request about the whole video: nowhere on the ruler.
+const NOWHERE: f64 = -1e6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,40 +42,226 @@ pub(crate) enum State {
     Unknown,
 }
 
+/// One of the engine's actions, for a request VeeCut does itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Step {
+    pub action: String,
+    pub inputs: Inputs,
+    /// "Cut pauses, tight"
+    pub text: String,
+}
+
+impl Step {
+    /// As the engine takes it. None when this VeeCut has no such action.
+    pub fn matched(&self) -> Option<Match> {
+        Some(Match {
+            action: actions::find(&self.action)?.id,
+            inputs: self.inputs.clone(),
+            text: self.text.clone(),
+        })
+    }
+}
+
+impl From<&Match> for Step {
+    fn from(step: &Match) -> Self {
+        Self {
+            action: step.action.into(),
+            inputs: step.inputs.clone(),
+            text: step.text.clone(),
+        }
+    }
+}
+
+/// Something a request points at, with the number it has in the words: "clip 1", "area 2".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Thing {
+    pub n: u32,
+    pub what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum What {
+    /// An item of the timeline, by its id: clip numbers change with a cut.
+    Item(String),
+    Moment(f64),
+    Area {
+        at: f64,
+        region: Rect,
+    },
+    Part {
+        from: f64,
+        to: f64,
+    },
+}
+
+impl Thing {
+    fn item<'a>(&self, project: &'a Project) -> Option<(&'a Track, &'a Item)> {
+        let What::Item(id) = &self.what else {
+            return None;
+        };
+        let (track, item) = project.find(id)?;
+        let track = &project.tracks[track];
+        Some((track, &track.items[item]))
+    }
+
+    /// What the words call it.
+    pub fn word(&self, project: &Project) -> String {
+        let kind = match &self.what {
+            What::Item(_) => match self.item(project) {
+                Some((track, item)) => kind(track, item),
+                None => "item",
+            },
+            What::Moment(_) => "moment",
+            What::Area { .. } => "area",
+            What::Part { .. } => "part",
+        };
+        format!("{kind} {}", self.n)
+    }
+
+    /// How a person knows it again: its first words, and when it is.
+    pub fn label(&self, project: &Project) -> String {
+        let clock = crate::timeline::format_clock;
+        match &self.what {
+            What::Item(_) => self.item(project).map_or("gone".into(), |(track, item)| {
+                let words = crate::timeline::item_label(item, project, track.kind);
+                format!("{} {}", crate::changes::quote(&words), clock(item.start))
+            }),
+            What::Moment(at) | What::Area { at, .. } => clock(*at),
+            What::Part { from, to } => format!("{} to {}", clock(*from), clock(*to)),
+        }
+    }
+
+    /// The time to be at when somebody looks at it.
+    pub fn at(&self, project: &Project) -> Option<f64> {
+        match &self.what {
+            What::Item(_) => self.item(project).map(|(_, item)| item.start),
+            What::Moment(at) | What::Area { at, .. } => Some(*at),
+            What::Part { from, .. } => Some(*from),
+        }
+    }
+
+    /// For an agent, which finds items by id.
+    pub fn line(&self, project: &Project) -> String {
+        let name = self.word(project);
+        match &self.what {
+            What::Item(id) => match self.item(project) {
+                Some((track, item)) => format!(
+                    "{name}: item {id:?} on track {:?}, {:.3} to {:.3} s, {:?}",
+                    track.id,
+                    item.start,
+                    item.end(),
+                    crate::timeline::item_label(item, project, track.kind)
+                ),
+                None => format!("{name}: item {id:?}, which is no longer there"),
+            },
+            What::Moment(at) => format!("{name}: {at:.3} s"),
+            What::Area { at, region: r } => format!(
+                "{name}: at {at:.3} s, x={:.4}, y={:.4}, width={:.4}, height={:.4} as fractions of the canvas from its top left",
+                r.x, r.y, r.w, r.h
+            ),
+            What::Part { from, to } => format!("{name}: {from:.3} to {to:.3} s"),
+        }
+    }
+
+    /// Goes along when an earlier request moves the footage.
+    fn follow(&mut self, moments: &Moments) {
+        match &mut self.what {
+            What::Item(_) => {}
+            What::Moment(at) | What::Area { at, .. } => *at = moments.follow(*at),
+            What::Part { from, to } => {
+                (*from, *to) = (moments.follow(*from), moments.follow(*to));
+            }
+        }
+    }
+}
+
+/// What people call an item of the timeline.
+pub(crate) fn kind(track: &Track, item: &Item) -> &'static str {
+    match (&item.body, track.kind) {
+        (ItemBody::Text(_), _) => "text",
+        (ItemBody::Caption(_), _) => "caption",
+        (ItemBody::Shape(_), _) => "shape",
+        (ItemBody::Adjust(_), _) => "effect",
+        (ItemBody::Clip(_), TrackKind::Audio) => "sound",
+        (ItemBody::Clip(_), _) => "clip",
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Note {
     pub id: u64,
     project: String,
+    /// The words, and what of the timeline they are about.
     pub marker: Marker,
     pub frame: u64,
     pub fps: f64,
     pub revision: Option<u64>,
+    /// About its moment and items; otherwise about the whole video.
     pub anchored: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<NoteSection>,
-    pub agent: AgentKind,
+    /// The agent that does it. None: VeeCut does `steps` itself.
+    pub agent: Option<AgentKind>,
     pub model: Selection,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub things: Vec<Thing>,
+    /// Somebody typed the words, so Undo gives them back.
+    #[serde(default)]
+    pub typed: bool,
     pub state: State,
     pub cost: Option<f64>,
     pub message: Option<String>,
+    /// It ended because somebody pressed Stop.
+    #[serde(default)]
+    pub stopped: bool,
     frame_path: Option<PathBuf>,
     targets: Vec<(String, f64, f64)>,
     can_undo: bool,
     share_frame: bool,
-    /// What the ops changed, from the before and after snapshots.
+    /// What it did, from the edit before and after.
     #[serde(default)]
-    changes: Vec<String>,
-    /// Short description of the project before this note ran.
+    pub changes: Vec<String>,
     #[serde(default)]
-    before_summary: Option<String>,
-    /// Rebuilt from after.json on open. Never persist a Rust hasher's output across builds.
+    pub times: Vec<f64>,
+    /// How long the edit was before and after. None until both are saved.
+    #[serde(default)]
+    pub lengths: Option<[f64; 2]>,
+    /// Edits made by hand while its agent worked. Going back takes them back too.
+    #[serde(default)]
+    pub mixed: usize,
+    /// Fingerprints of the edit before and after, for as long as Undo can meet them.
     #[serde(skip)]
-    after_revision: Option<u64>,
+    pub prints: Option<[u64; 2]>,
+}
+
+/// A request on its way into the list.
+#[derive(Default)]
+pub(crate) struct Request {
+    pub words: String,
+    pub typed: bool,
+    /// The moment it is about, or None for the whole video.
+    pub at: Option<f64>,
+    /// Where the playhead is.
+    pub here: f64,
+    pub items: Vec<String>,
+    pub revision: Option<u64>,
+    pub agent: Option<AgentKind>,
+    pub model: Selection,
+    pub steps: Vec<Step>,
 }
 
 impl Note {
     pub fn can_compare(&self) -> bool {
-        self.before_summary.is_some()
+        self.lengths.is_some()
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.can_undo
+            && !self.changes.is_empty()
+            && matches!(self.state, State::Done | State::Failed)
     }
 
     /// Recheck only when acting on the note, never on a timeline repaint. An earlier
@@ -92,7 +277,7 @@ impl Note {
                     && section.until <= project.duration()
                     && self.revision.is_some()
                     && self.revision == revision(project),
-                "The edit changed. Mark the section again before sending this note."
+                "The edit changed. Mark the section again before you send this."
             );
         }
         Ok(())
@@ -116,9 +301,83 @@ impl Note {
             })
     }
 
-    /// What the run changed, in one line. None when it changed nothing.
-    pub fn changes(&self) -> Option<String> {
-        (self.changes.iter().any(|line| line != NO_CHANGE)).then(|| self.changes.join(". "))
+    /// What it changed, in a few words. None when it changed nothing.
+    pub fn sentence(&self) -> Option<String> {
+        (!self.changes.is_empty()).then(|| Changes::sentence(&self.changes))
+    }
+
+    /// "1:09 → 1:00", or nothing when the length is the same.
+    pub fn length_change(&self) -> Option<String> {
+        let [from, to] = self.lengths?.map(crate::timeline::format_clock);
+        (from != to).then(|| format!("{from} → {to}"))
+    }
+
+    /// Who did it, or will: the agent with its model and effort, or VeeCut.
+    pub fn who(&self) -> String {
+        self.agent
+            .map_or("VeeCut".into(), |agent| ran_with(agent, &self.model))
+    }
+
+    /// What it cost, as far as anybody knows.
+    pub fn price(&self) -> String {
+        let Some(agent) = self.agent else {
+            return "Free, on this computer".into();
+        };
+        match (self.cost, agent.cost_note()) {
+            (Some(cost), Some(what)) => format!("${cost:.2} {what}"),
+            (Some(0.0), None) => "Free".into(),
+            (Some(cost), None) => format!("${cost:.2}"),
+            (None, _) => "Cost not reported".into(),
+        }
+    }
+
+    /// Reads what it did from the edits saved before and after it.
+    pub fn read_changes(&mut self, dir: &Path) {
+        if let (Ok(before), Ok(after)) = (
+            Project::load(&self.before(dir)),
+            Project::load(&self.after(dir)),
+        ) {
+            self.set_changes(&before, &after, dir);
+        }
+    }
+
+    pub fn set_changes(&mut self, before: &Project, after: &Project, dir: &Path) {
+        let changes = crate::changes::between(before, after, dir);
+        (self.changes, self.times) = (changes.lines, changes.times);
+        self.lengths = Some([before.duration(), after.duration()]);
+        self.prints = fingerprint(before)
+            .zip(fingerprint(after))
+            .map(|(a, b)| [a, b]);
+    }
+
+    /// The footage it is about moved while it waited.
+    pub fn follow(&mut self, moments: &Moments) {
+        if self.anchored {
+            self.marker.at = moments.follow(self.marker.at);
+        }
+        for thing in &mut self.things {
+            thing.follow(moments);
+        }
+        for step in &mut self.steps {
+            let Some(action) = actions::find(&step.action) else {
+                continue;
+            };
+            // A time without a default is a moment of the edit; the others are lengths.
+            let moment = |id: &str| {
+                let input = action.inputs.iter().find(|input| input.id == id);
+                input.is_some_and(|input| {
+                    matches!(input.kind, InputKind::Seconds { default: None, .. })
+                        && matches!(id, "at" | "from" | "to")
+                })
+            };
+            for (id, value) in &mut step.inputs {
+                if moment(id)
+                    && let Ok(at) = value.parse::<f64>()
+                {
+                    *value = format!("{:.2}", moments.follow(at));
+                }
+            }
+        }
     }
 
     fn path(&self, suffix: &str) -> PathBuf {
@@ -150,9 +409,9 @@ pub(crate) struct Notes {
     pub paused: bool,
     #[serde(skip)]
     storage_error: bool,
-    /// Document edit counter and fingerprint. Opening another project replaces Notes.
+    /// The agent's run under way: whether the newest undo step is the edit before it.
     #[serde(skip)]
-    undo_cache: Option<(u64, Option<u64>)>,
+    pub landed: bool,
 }
 
 impl Default for Notes {
@@ -162,27 +421,16 @@ impl Default for Notes {
             rows: Vec::new(),
             paused: false,
             storage_error: false,
-            undo_cache: None,
+            landed: false,
         }
     }
 }
 
 impl Notes {
-    fn undo_revision(&mut self, project: &Project, edit: u64) -> Option<u64> {
-        if let Some((cached, value)) = self.undo_cache
-            && cached == edit
-        {
-            return value;
-        }
-        let value = fingerprint(project);
-        self.undo_cache = Some((edit, value));
-        value
-    }
-
     pub fn unfinished_edits(&self) -> impl DoubleEndedIterator<Item = &Note> {
-        self.rows
-            .iter()
-            .filter(|note| matches!(note.state, State::Failed | State::Unknown))
+        self.rows.iter().filter(|note| {
+            matches!(note.state, State::Failed | State::Unknown) && !note.changes.is_empty()
+        })
     }
 
     pub fn unavailable() -> Self {
@@ -202,7 +450,7 @@ impl Notes {
             Err(error) => return Err(error).context("reading saved notes"),
         };
         if notes.version != 1 {
-            bail!("this version of Studio cannot read the saved notes");
+            bail!("They were saved by a newer VeeCut.");
         }
         if notes.rows.iter().any(|note| {
             note.targets.len() != note.marker.items.len()
@@ -216,8 +464,9 @@ impl Notes {
         if notes.recover() {
             notes.save(dir)?;
         }
-        for note in &mut notes.rows {
-            fill_receipt(note, dir);
+        // One that ran in an older VeeCut, or was cut short, has not read its changes yet.
+        for note in notes.rows.iter_mut().filter(|n| n.lengths.is_none()) {
+            note.read_changes(dir);
         }
         Ok(notes)
     }
@@ -226,8 +475,14 @@ impl Notes {
         let mut changed = false;
         for note in &mut self.rows {
             if note.state == State::Working {
-                note.state = State::Unknown;
-                note.message = Some("Studio closed before this run reported its result.".into());
+                if note.agent.is_some() {
+                    note.state = State::Unknown;
+                    note.message = Some("VeeCut was closed before it was done.".into());
+                } else {
+                    // VeeCut puts all it did in the edit at once, so there is nothing of it there.
+                    note.state = State::Failed;
+                    note.stopped = true;
+                }
                 changed = true;
             }
         }
@@ -245,7 +500,9 @@ impl Notes {
 
     fn root(&self, dir: &Path) -> Result<PathBuf> {
         if self.storage_error {
-            bail!("saved notes could not be read; their files were not changed");
+            bail!(
+                "The earlier requests could not be read, so nothing new can be asked. Their files are as they were."
+            );
         }
         let root = dir.join(DIR);
         fs::create_dir_all(&root)?;
@@ -256,22 +513,18 @@ impl Notes {
         Ok(root)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn enqueue(
         &mut self,
         dir: &Path,
         project: &Project,
-        marker: Marker,
-        revision: Option<u64>,
-        anchored: bool,
-        agent: AgentKind,
-        model: Selection,
+        request: Request,
         draft: &Draft,
     ) -> Result<u64> {
         let picture = draft.picture()?;
         let id = self.new_id(dir)?;
         let fps = project.canvas.fps;
-        let targets = marker
+        let at = request.at.unwrap_or(NOWHERE);
+        let targets = request
             .items
             .iter()
             .map(|id| {
@@ -286,17 +539,27 @@ impl Notes {
         let note = Note {
             id,
             project: project.name.clone(),
-            frame: (marker.at * fps).round().max(0.0) as u64,
-            marker,
+            frame: (request.at.unwrap_or(request.here) * fps).round().max(0.0) as u64,
+            marker: Marker {
+                at,
+                note: request.words,
+                done: false,
+                region: draft.region,
+                items: request.items,
+            },
             fps,
-            revision,
-            anchored,
+            revision: request.revision,
+            anchored: request.at.is_some(),
             section: draft.section,
-            agent,
-            model,
+            agent: request.agent,
+            model: request.model,
+            steps: request.steps,
+            things: draft.things.clone(),
+            typed: request.typed,
             state: State::Queued,
             cost: None,
             message: None,
+            stopped: false,
             frame_path: picture
                 .is_some()
                 .then(|| Path::new(DIR).join(format!("{id}.png"))),
@@ -304,8 +567,10 @@ impl Notes {
             targets,
             can_undo: false,
             changes: Vec::new(),
-            before_summary: None,
-            after_revision: None,
+            times: Vec::new(),
+            lengths: None,
+            mixed: 0,
+            prints: None,
         };
         note.check_section(project)?;
         if let Some(picture) = picture {
@@ -317,10 +582,10 @@ impl Notes {
         self.insert(dir, self.rows.len(), note)
     }
 
-    /// Queues a failed note again for `agent` as a new note: a fresh id, so it gets its own
-    /// before and after snapshots, with the same marker, targets and frame. The failed note
-    /// stays as it was. The click is the go-ahead: the copy goes ahead of the queued notes, which
-    /// may still name the agent that failed, and the queue's pause ends.
+    /// Queues a request that failed, or that was taken back, again for `agent` as a new note: a
+    /// fresh id, so it gets its own before and after snapshots, with the same marker, targets and
+    /// frame. The old note stays as it was. The click is the go-ahead: the copy goes ahead of the
+    /// queued notes, which may still name the agent that failed, and the queue's pause ends.
     pub fn send_again(
         &mut self,
         dir: &Path,
@@ -328,24 +593,28 @@ impl Notes {
         agent: AgentKind,
         model: Selection,
     ) -> Result<u64> {
-        let failed = self.get(id).context("note no longer exists")?;
-        if failed.state != State::Failed {
-            bail!("only a failed note can be sent again");
+        let old = self.get(id).context(GONE)?;
+        if !matches!(old.state, State::Failed | State::Undone) {
+            bail!("Only a request that did not work can be sent again.");
         }
         let mut note = Note {
-            id: self.new_id(dir)?,
-            agent,
+            agent: Some(agent),
             model,
+            steps: Vec::new(),
             state: State::Queued,
             cost: None,
             message: None,
+            stopped: false,
             can_undo: false,
             changes: Vec::new(),
-            before_summary: None,
-            after_revision: None,
-            ..failed.clone()
+            times: Vec::new(),
+            lengths: None,
+            mixed: 0,
+            prints: None,
+            ..old.clone()
         };
-        if let Some(frame) = &failed.frame_path {
+        note.id = self.new_id(dir)?;
+        if let Some(frame) = &note.frame_path {
             let path = note.path("png");
             let tmp = dir.join(note.path("tmp.png"));
             fs::copy(dir.join(frame), &tmp).context("copying the review frame")?;
@@ -362,11 +631,14 @@ impl Notes {
         Ok(id)
     }
 
-    /// An id for one more note, after checking the notes can be saved and there is room.
-    fn new_id(&self, dir: &Path) -> Result<u64> {
+    /// An id for one more note, after checking the notes can be saved and making room.
+    fn new_id(&mut self, dir: &Path) -> Result<u64> {
         self.root(dir)?;
         if self.rows.len() >= LIMIT {
-            bail!("remove an old note before adding another (64 notes maximum)");
+            let over = |note: &Note| !matches!(note.state, State::Queued | State::Working);
+            let old = self.rows.iter().position(over);
+            let old = old.context("Wait until some of the requests are done.")?;
+            purge(dir, &self.rows.remove(old))?;
         }
         let id = (SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros() as u64)
             .max(self.rows.iter().map(|n| n.id + 1).max().unwrap_or(0));
@@ -385,11 +657,37 @@ impl Notes {
         Ok(id)
     }
 
+    /// The requests that wait, in the order they will run.
+    pub fn waiting(&self) -> impl Iterator<Item = &Note> {
+        self.rows.iter().filter(|note| note.state == State::Queued)
+    }
+
+    pub fn working(&self) -> Option<&Note> {
+        self.rows.iter().find(|note| note.state == State::Working)
+    }
+
+    /// Somebody edited by hand: what waits goes along with the footage, and what an agent does
+    /// from here on is an undo step of its own.
+    pub fn edited(&mut self, moments: &Moments) {
+        self.landed = false;
+        for note in &mut self.rows {
+            match note.state {
+                State::Queued => note.follow(moments),
+                State::Working => note.mixed += 1,
+                _ => {}
+            }
+        }
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Note> {
+        self.rows.iter_mut().find(|note| note.id == id)
+    }
+
     pub fn next(&self) -> Option<&Note> {
-        if self.paused || self.rows.iter().any(|note| note.state == State::Working) {
+        if self.paused || self.working().is_some() {
             return None;
         }
-        self.rows.iter().find(|note| note.state == State::Queued)
+        self.waiting().next()
     }
 
     pub fn get(&self, id: u64) -> Option<&Note> {
@@ -408,21 +706,25 @@ impl Notes {
             .rows
             .iter()
             .position(|note| note.id == id)
-            .context("note no longer exists")?;
+            .context(GONE)?;
         let next = &mut self.rows[index];
         if !matches!(
             (next.state, state),
             (State::Queued, State::Working | State::Failed)
                 | (State::Working, State::Done | State::Failed | State::Unknown)
+                // It has a question first.
+                | (State::Working, State::Queued)
                 | (State::Done | State::Failed, State::Undone)
+                // Redo.
+                | (State::Undone, State::Done)
         ) {
             bail!("that note cannot change from {:?} to {state:?}", next.state);
         }
         let previous_state = std::mem::replace(&mut next.state, state);
         let previous_cost = std::mem::replace(&mut next.cost, cost);
         let previous_message = std::mem::replace(&mut next.message, message);
-        let can_undo =
-            previous_state == State::Working && matches!(state, State::Done | State::Failed);
+        let can_undo = matches!(previous_state, State::Working | State::Undone)
+            && matches!(state, State::Done | State::Failed);
         let previous_undo = std::mem::replace(&mut next.can_undo, can_undo);
         if let Err(error) = self.save(dir) {
             let next = &mut self.rows[index];
@@ -444,22 +746,20 @@ impl Notes {
         state: State,
         cost: Option<f64>,
         message: Option<String>,
-        (agent, model): (AgentKind, Selection),
+        by: Option<(AgentKind, Selection)>,
     ) -> Result<()> {
-        let index = self
-            .rows
-            .iter()
-            .position(|note| note.id == id)
-            .context("note no longer exists")?;
-        fill_receipt(&mut self.rows[index], dir);
-        let note = &mut self.rows[index];
-        let sent = (
-            std::mem::replace(&mut note.agent, agent),
-            std::mem::replace(&mut note.model, model),
-        );
+        let note = self.get_mut(id).context(GONE)?;
+        if note.lengths.is_none() {
+            note.read_changes(dir);
+        }
+        let sent = (note.agent, note.model.clone());
+        if let Some((agent, model)) = by {
+            (note.agent, note.model) = (Some(agent), model);
+        }
         let result = self.transition(dir, id, state, cost, message);
-        if result.is_err() {
-            let note = &mut self.rows[index];
+        if result.is_err()
+            && let Some(note) = self.get_mut(id)
+        {
             (note.agent, note.model) = sent;
         }
         result
@@ -470,9 +770,9 @@ impl Notes {
             .rows
             .iter()
             .position(|note| note.id == id)
-            .context("note no longer exists")?;
+            .context(GONE)?;
         if self.rows[index].state == State::Working {
-            bail!("stop the agent before removing this note");
+            bail!("Stop it before you remove it.");
         }
         // The index is saved first, so a failed save never leaves a row pointing at deleted files.
         let note = self.rows.remove(index);
@@ -480,7 +780,7 @@ impl Notes {
             self.rows.insert(index, note);
             return Err(error);
         }
-        purge(dir, &note).context("the note was removed, but its files could not be deleted")
+        purge(dir, &note).context("It was removed, but its files could not be deleted.")
     }
 }
 
@@ -501,287 +801,22 @@ pub(crate) enum Action {
     Undo(u64),
     Remove(u64),
     OpenFrame(u64),
+    /// Put its words back in the box.
+    Reuse(u64),
     Resume,
     /// Queue a copy of a failed note for this agent.
     SendAgain(u64, AgentKind),
 }
 
-pub(crate) fn ui(
-    ui: &mut egui::Ui,
-    notes: &mut Notes,
-    project: &Project,
-    edit: u64,
-    agents: &[AgentStatus],
-    agent_busy: bool,
-) -> Option<Action> {
-    if notes.rows.is_empty() {
-        return None;
-    }
-    let mut action = None;
-    // Undo restores the entire saved edit, unlike the visual check for a circled frame.
-    let current = if !agent_busy && notes.rows.iter().any(|note| note.can_undo) {
-        notes.undo_revision(project, edit)
-    } else {
-        None
-    };
-    ui.heading("Notes");
-    if notes.paused && notes.rows.iter().any(|note| note.state == State::Queued) {
-        ui.label("Queued notes are paused.");
-        if ui.small_button("Send queued notes").clicked() {
-            action = Some(Action::Resume);
-        }
-    }
-    egui::ScrollArea::vertical()
-        .id_salt("review_notes")
-        .max_height(280.0)
-        .show(ui, |ui| {
-            for note in notes.rows.iter().rev() {
-                ui.push_id(note.id, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let label = match note.section {
-                            Some(section) => section_label(note.marker.at, section, note.fps),
-                            None => time_label(note.marker.at),
-                        };
-                        if ui.small_button(label).clicked() {
-                            action = Some(Action::Seek(note.id));
-                        }
-                        if ui
-                            .add(egui::Label::new(&note.marker.note).sense(egui::Sense::click()))
-                            .clicked()
-                        {
-                            action = Some(Action::Seek(note.id));
-                        }
-                    });
-                    let (state, color) = match note.state {
-                        State::Queued => ("Queued", theme::TEXT_MUTED),
-                        State::Working => ("Working", theme::ACCENT),
-                        State::Done => ("Done", theme::OK),
-                        State::Failed => ("Failed", theme::BAD),
-                        State::Undone => ("Undone", theme::TEXT_MUTED),
-                        State::Unknown => ("Unknown", theme::WARN),
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(color, state);
-                        ui.weak(ran_with(note.agent, &note.model));
-                        match (note.cost, note.agent.cost_note()) {
-                            (Some(cost), Some(what)) => ui.weak(format!("${cost:.4} {what}")),
-                            (Some(0.0), _) => ui.weak("Free"),
-                            (Some(cost), _) => ui.weak(format!("${cost:.4} reported")),
-                            (None, _) => ui.weak("Cost not reported"),
-                        };
-                    });
-                    let blocked = undo_block(note, current, agent_busy);
-                    if note.before_summary.is_some() || note.can_undo {
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(summary) = &note.before_summary
-                                && ui
-                                    .button("Compare")
-                                    .on_hover_text(format!(
-                                        "See both saved edits side by side.\nBefore: {summary}"
-                                    ))
-                                    .clicked()
-                            {
-                                action = Some(Action::Compare(note.id));
-                            }
-                            if note.can_undo
-                                && blocked.is_none()
-                                && ui
-                                    .button("Undo this note")
-                                    .on_hover_text("Restore the project before this run.")
-                                    .clicked()
-                            {
-                                action = Some(Action::Undo(note.id));
-                            }
-                        });
-                    }
-                    if let Some(message) = &note.message {
-                        ui.label(message);
-                    }
-                    if note.target_missing(project) {
-                        ui.colored_label(theme::WARN, "A target was moved or removed.");
-                    }
-                    if note.state == State::Failed && agents.iter().any(AgentStatus::can_run) {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.weak("Send again with");
-                            for status in agents.iter().filter(|status| status.can_run()) {
-                                if ui.small_button(status.kind.label()).clicked() {
-                                    action = Some(Action::SendAgain(note.id, status.kind));
-                                }
-                            }
-                        });
-                    }
-                    for line in &note.changes {
-                        ui.label(line);
-                    }
-                    if let Some(why) = blocked {
-                        ui.weak(why);
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if note.local_frame().is_some()
-                            && ui.small_button("Open original frame").clicked()
-                        {
-                            action = Some(Action::OpenFrame(note.id));
-                        }
-                        if note.state != State::Working
-                            && ui
-                                .small_button(if note.state == State::Queued {
-                                    "Cancel"
-                                } else {
-                                    "Remove"
-                                })
-                                .clicked()
-                        {
-                            action = Some(Action::Remove(note.id));
-                        }
-                    });
-                    ui.separator();
-                });
-            }
-        });
-    action
-}
-
-fn fill_receipt(note: &mut Note, dir: &Path) {
-    let Ok(after) = Project::load(&note.after(dir)) else {
-        return;
-    };
-    note.after_revision = fingerprint(&after);
-    if note.changes.is_empty() {
-        if let Ok(before) = Project::load(&note.before(dir)) {
-            note.changes = change_lines(&before, &after);
-            note.before_summary = Some(snapshot_line(&before));
-        }
-    }
-}
-
-fn snapshot_line(project: &Project) -> String {
-    format!(
-        "{} · {} clips on Main",
-        clock(project.duration()),
-        project.main().items.len()
-    )
-}
-
-fn clock(seconds: f64) -> String {
-    let total = seconds.max(0.0).round() as u64;
-    format!("{}:{:02}", total / 60, total % 60)
-}
-
-/// What the ops changed, read from the snapshots the note already saves.
-pub(crate) fn change_lines(before: &Project, after: &Project) -> Vec<String> {
-    let mut lines = Vec::new();
-    let (from, to) = (before.duration(), after.duration());
-    if (from - to).abs() >= 0.05 {
-        lines.push(format!("Length {} to {}", clock(from), clock(to)));
-    }
-    if before.canvas != after.canvas {
-        lines.push(format!(
-            "Shape {} to {}",
-            before.canvas.aspect_name(),
-            after.canvas.aspect_name()
-        ));
-    }
-    if before.look != after.look {
-        lines.push("Colour look changed".into());
-    }
-    if before.captions != after.captions {
-        lines.push("Caption look changed".into());
-    }
-    if before.audio != after.audio {
-        lines.push("Audio mix changed".into());
-    }
-    for track in &after.tracks {
-        let old = before.tracks.iter().find(|item| item.id == track.id);
-        if old.is_some_and(|t| t.hidden != track.hidden) {
-            let state = if track.hidden { "hidden" } else { "shown" };
-            lines.push(format!("{} {state}", track.name));
-        }
-        if old.is_some_and(|t| t.muted != track.muted) {
-            let state = if track.muted { "muted" } else { "unmuted" };
-            lines.push(format!("{} {state}", track.name));
-        }
-        let mut remaining: HashMap<_, _> = old
-            .into_iter()
-            .flat_map(|t| &t.items)
-            .map(|item| (item.id.as_str(), item))
-            .collect();
-        let (mut added, mut changed) = (0, 0);
-        for item in &track.items {
-            match remaining.remove(item.id.as_str()) {
-                None => added += 1,
-                Some(kept) if kept != item => changed += 1,
-                Some(_) => {}
-            }
-        }
-        if let Some(line) = count_line(&track.name, added, remaining.len(), changed) {
-            lines.push(line);
-        }
-    }
-    for track in &before.tracks {
-        if after.tracks.iter().all(|item| item.id != track.id) {
-            lines.push(format!("Removed {}", track.name));
-        }
-    }
-    if lines.is_empty() {
-        lines.push(NO_CHANGE.into());
-    }
-    lines
-}
-
-fn count_line(name: &str, added: usize, removed: usize, changed: usize) -> Option<String> {
-    let mut parts = Vec::new();
-    if added > 0 {
-        parts.push(format!("{added} added"));
-    }
-    if removed > 0 {
-        parts.push(format!("{removed} removed"));
-    }
-    if changed > 0 {
-        parts.push(format!("{changed} changed"));
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(format!("{name}: {}", parts.join(", ")))
-    }
-}
-
-/// Why Undo this note is not shown. None means the button can be pressed.
-fn undo_block(
-    note: &Note,
-    project_revision: Option<u64>,
-    agent_busy: bool,
-) -> Option<&'static str> {
-    if !matches!(note.state, State::Done | State::Failed | State::Undone) {
-        return None;
-    }
-    if note.state == State::Undone {
-        return Some("Undo this note is not available: this note was already taken back.");
-    }
-    if !note.can_undo {
-        return Some(
-            "Undo this note is not available: this run did not leave an edit to take back.",
-        );
-    }
-    if agent_busy {
-        return Some("Undo this note is not available: wait for the agent to finish.");
-    }
-    if note.after_revision.is_none() {
-        return Some("Undo this note is not available: this note did not save its result.");
-    }
-    if note.after_revision != project_revision {
-        return Some(
-            "Undo this note is not available: a later edit changed the project. Undo those edits first.",
-        );
-    }
-    None
-}
-
+/// What the request being written points at.
 #[derive(Default)]
 pub(crate) struct Draft {
+    /// The moment on the picture it was begun at. Set as soon as it points at anything.
     pub at: Option<f64>,
     pub section: Option<NoteSection>,
     section_clock: String,
+    pub things: Vec<Thing>,
+    /// The spot that was circled last, and the frame it is on.
     pub region: Option<Rect>,
     pub revision: Option<u64>,
     pub drag: Option<Pos2>,
@@ -815,37 +850,61 @@ impl Draft {
         }
     }
 
-    /// Freeze the target IDs shown in the composer, even when the user selects another clip.
-    pub fn pin(project: &Project, at: f64, selection: &HashSet<String>) -> Self {
-        let mut draft = Self {
-            at: Some(at),
-            ..Default::default()
-        };
-        if !selection.is_empty() {
-            for track in project.tracks.iter().filter(|track| !track.hidden) {
-                for item in track
-                    .items
-                    .iter()
-                    .filter(|item| selection.contains(&item.id))
-                {
-                    let label = crate::timeline::item_label(item, project, track.kind);
-                    draft.candidates.push(Candidate {
-                        id: item.id.clone(),
-                        label: label.chars().take(24).collect(),
-                        selected: true,
-                    });
-                }
-            }
-        }
-        draft
+    /// "Section 00:03:00–00:03:15"
+    pub fn section_name(&self) -> Option<&str> {
+        self.section.map(|_| self.section_clock.as_str())
     }
 
-    pub fn start(&mut self, at: f64, r: Rect, project: &Project, dir: &Path, ctx: &egui::Context) {
-        *self = Self {
-            at: Some(at),
-            region: Some(r),
-            ..Self::default()
+    /// Points at one more thing, and says which number it got. A moment takes the place of the
+    /// one before it.
+    pub fn point(&mut self, what: What, at: f64) -> u32 {
+        let same = |old: &Thing| match (&old.what, &what) {
+            (What::Moment(_), What::Moment(_)) => true,
+            (What::Item(old), What::Item(new)) => old == new,
+            _ => false,
         };
+        self.at = Some(at);
+        if let Some(old) = self.things.iter_mut().find(|old| same(old)) {
+            old.what = what;
+            return old.n;
+        }
+        let n = self.things.iter().map(|thing| thing.n).max().unwrap_or(0) + 1;
+        self.things.push(Thing { n, what });
+        n
+    }
+
+    /// The stretch of time it points at.
+    pub fn part(&self) -> Option<(f64, f64)> {
+        self.things.iter().rev().find_map(|thing| match thing.what {
+            What::Part { from, to } => Some((from, to)),
+            _ => None,
+        })
+    }
+
+    /// Takes a thing off again.
+    pub fn forget(&mut self, n: u32) {
+        let Some(index) = self.things.iter().position(|thing| thing.n == n) else {
+            return;
+        };
+        let gone = self.things.remove(index).what;
+        if let What::Area { region, .. } = gone
+            && self.region == Some(region)
+        {
+            (self.region, self.capture, self.picture) = (None, None, None);
+            (self.capture_error, self.share) = (None, false);
+            self.candidates.clear();
+        }
+        if self.things.is_empty() && self.section.is_none() {
+            *self = Self::default();
+        }
+    }
+
+    /// Takes a picture of the frame at `at` with the circled spot on it, and finds what is there.
+    pub fn circle(&mut self, at: f64, r: Rect, project: &Project, dir: &Path, ctx: &egui::Context) {
+        self.point(What::Area { at, region: r }, at);
+        self.region = Some(r);
+        (self.picture, self.capture_error, self.share) = (None, None, false);
+        self.candidates.clear();
         let (tx, rx) = mpsc::channel();
         self.capture = Some(rx);
         let (project, dir, ctx) = (project.clone(), dir.to_owned(), ctx.clone());
@@ -889,6 +948,11 @@ impl Draft {
         }
     }
 
+    /// The marked frame is still being drawn.
+    pub fn capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+
     pub fn picture(&self) -> Result<Option<&RgbaImage>> {
         if self.capture.is_some() {
             bail!("Wait for the marked frame to finish.");
@@ -899,89 +963,43 @@ impl Draft {
         Ok(self.picture.as_ref())
     }
 
+    /// The items it points at: named ones, and those under the circle.
     pub fn items(&self) -> Vec<String> {
-        self.candidates
-            .iter()
-            .filter(|candidate| candidate.selected)
-            .map(|candidate| candidate.id.clone())
-            .collect()
-    }
-
-    pub fn section_header(&mut self, ui: &mut egui::Ui, compact: bool) {
-        let Some(section) = self.section else { return };
-        let [w, h] = section.preview;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(&self.section_clock).small().strong())
-                .on_hover_text(format!(
-                    "Both frames included. {w} × {h} preview, no attachment."
-                ));
-            if ui
-                .small_button("Clear")
-                .on_hover_text("Remove the section, keep the text.")
-                .clicked()
-            {
-                *self = Self::default();
-            }
+        let named = self.things.iter().filter_map(|thing| match &thing.what {
+            What::Item(id) => Some(id),
+            _ => None,
         });
-        if !compact {
-            ui.small(format!("{w} × {h} preview · No attachment"));
+        let mut items: Vec<String> = named.cloned().collect();
+        for candidate in self.candidates.iter().filter(|c| c.selected) {
+            if !items.contains(&candidate.id) {
+                items.push(candidate.id.clone());
+            }
         }
+        items
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        let Some(at) = self.at else {
-            return;
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.weak(format!(
-                "At {}{}",
-                time_label(at),
-                if self.region.is_some() {
-                    ", circled:"
-                } else {
-                    ""
-                }
-            ));
-            for candidate in self
-                .candidates
-                .iter_mut()
-                .filter(|candidate| candidate.selected)
-                .take(2)
-            {
-                if ui
-                    .small_button(&candidate.label)
-                    .on_hover_text(format!("{} · Remove this target", candidate.id))
-                    .clicked()
-                {
-                    candidate.selected = false;
-                }
-            }
-            if !self.candidates.is_empty() {
-                let count = self.candidates.iter().filter(|c| c.selected).count();
-                ui.menu_button(format!("Targets ({count})"), |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(240.0)
-                        .show(ui, |ui| {
-                            for candidate in &mut self.candidates {
-                                ui.checkbox(&mut candidate.selected, &candidate.label)
-                                    .on_hover_text(&candidate.id);
-                            }
-                        });
-                });
-            }
-            if ui.small_button("Clear").clicked() {
-                *self = Self::default();
-            }
-        });
+    /// What is under the circle, to tick, and whether the agent gets the picture of it.
+    pub fn circle_ui(&mut self, ui: &mut egui::Ui) {
         if self.capture.is_some() {
-            ui.weak("Capturing the frame…");
+            crate::theme::busy(ui);
         }
         if let Some(error) = &self.capture_error {
             ui.colored_label(theme::BAD, error);
         }
+        if !self.candidates.is_empty() {
+            ui.weak("In the circle");
+        }
+        for candidate in &mut self.candidates {
+            ui.checkbox(&mut candidate.selected, &candidate.label);
+        }
         if self.picture.is_some() {
-            ui.checkbox(&mut self.share, "Share this frame with the agent")
-                .on_hover_text("The agent may send the frame to its model provider. The frame stays local unless you share it.");
+            ui.separator();
+            crate::kit::toggle_row(ui, "Send picture", &mut self.share);
+            ui.small(if self.share {
+                "The agent's company gets this picture."
+            } else {
+                "The picture stays on this computer."
+            });
         }
     }
 }
@@ -998,11 +1016,6 @@ fn section_label(at: f64, section: NoteSection, fps: f64) -> String {
     }
 }
 
-fn time_label(at: f64) -> String {
-    let tenths = (at.max(0.0) * 10.0).round() as u64;
-    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
-}
-
 /// "Codex · gpt-5.5 · high": the agent and the model and effort the note ran with.
 fn ran_with(agent: AgentKind, model: &Selection) -> String {
     let mut label = agent.label().to_owned();
@@ -1013,7 +1026,7 @@ fn ran_with(agent: AgentKind, model: &Selection) -> String {
     label
 }
 
-/// Visual revision of the source project, excluding note markers and unrelated workflow state.
+/// Visual revision of the source project, excluding markers and unrelated workflow state.
 pub(crate) fn revision(project: &Project) -> Option<u64> {
     fingerprint(&(
         &project.canvas,
@@ -1026,7 +1039,7 @@ pub(crate) fn revision(project: &Project) -> Option<u64> {
     ))
 }
 
-fn fingerprint(value: &impl Serialize) -> Option<u64> {
+pub(crate) fn fingerprint(value: &impl Serialize) -> Option<u64> {
     struct Sink(DefaultHasher);
     impl Write for Sink {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -1118,7 +1131,8 @@ fn curve(r: Rect, angle: f32) -> (f32, f32) {
     )
 }
 
-pub(crate) fn draw(ui: &egui::Ui, picture: egui::Rect, r: Rect, dashed: bool) {
+/// The circle around a spot, with its number when it has one.
+pub(crate) fn draw(ui: &egui::Ui, picture: egui::Rect, r: Rect, dashed: bool, n: Option<u32>) {
     let painter = ui.painter().with_clip_rect(picture);
     let pt = |angle| {
         let (x, y) = curve(r, angle);
@@ -1134,6 +1148,21 @@ pub(crate) fn draw(ui: &egui::Ui, picture: egui::Rect, r: Rect, dashed: bool) {
             egui::Stroke::new(2.0, theme::HOT),
         );
     }
+    if let Some(n) = n {
+        pin(&painter, pt(-0.75 * std::f32::consts::PI), n);
+    }
+}
+
+/// The number a thing has in the words, where it is on the picture or the timeline.
+pub(crate) fn pin(painter: &egui::Painter, at: Pos2, n: u32) {
+    painter.circle_filled(at, 9.0, theme::HOT);
+    painter.text(
+        at,
+        egui::Align2::CENTER_CENTER,
+        n,
+        theme::semibold(11.0),
+        egui::Color32::BLACK,
+    );
 }
 
 fn annotate(picture: &mut RgbaImage, r: Rect) {
@@ -1159,6 +1188,16 @@ mod tests {
         ops::{self, Op},
         project::{Asset, AssetKind, AssetRole, Canvas, Caption, Item, VideoKind, Word},
     };
+
+    fn request(words: &str, at: f64, agent: AgentKind) -> Request {
+        Request {
+            words: words.into(),
+            typed: true,
+            at: Some(at),
+            agent: Some(agent),
+            ..Default::default()
+        }
+    }
 
     #[test]
     fn maps_the_picture_inside_letterbox() {
@@ -1277,28 +1316,13 @@ mod tests {
             h: 0.5,
         };
         annotate(&mut picture, region);
-        let marker = Marker {
-            at: 0.0,
-            note: "Move this".into(),
-            done: false,
+        let draft = Draft {
+            picture: Some(picture),
             region: Some(region),
-            items: Vec::new(),
+            ..Default::default()
         };
-        let id = notes
-            .enqueue(
-                dir,
-                &project,
-                marker,
-                None,
-                true,
-                AgentKind::OpenCode,
-                Selection::default(),
-                &Draft {
-                    picture: Some(picture),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        let asked = request("Move this", 0.0, AgentKind::OpenCode);
+        let id = notes.enqueue(dir, &project, asked, &draft).unwrap();
         let notes = Notes::open(dir).unwrap();
         let note = notes.get(id).unwrap();
         assert!(note.attachment().is_none());
@@ -1316,23 +1340,9 @@ mod tests {
         let mut notes = Notes::default();
         let project = Project::new("queue", VideoKind::default(), Canvas::vertical());
         let add = |notes: &mut Notes, text: &str| {
+            let asked = request(text, 6.0, AgentKind::OpenCode);
             notes
-                .enqueue(
-                    dir,
-                    &project,
-                    Marker {
-                        at: 6.0,
-                        note: text.into(),
-                        done: false,
-                        region: None,
-                        items: Vec::new(),
-                    },
-                    None,
-                    true,
-                    AgentKind::OpenCode,
-                    Selection::default(),
-                    &Draft::default(),
-                )
+                .enqueue(dir, &project, asked, &Draft::default())
                 .unwrap()
         };
         let first = add(&mut notes, "First");
@@ -1373,25 +1383,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let project = Project::new("finish", VideoKind::default(), Canvas::square());
-        let marker = Marker {
-            at: 0.0,
-            note: "Cut the pause".into(),
-            done: false,
-            region: None,
-            items: Vec::new(),
-        };
         let mut notes = Notes::default();
+        let asked = request("Cut the pause", 0.0, AgentKind::Claude);
         let id = notes
-            .enqueue(
-                dir,
-                &project,
-                marker,
-                None,
-                false,
-                AgentKind::Claude,
-                Selection::default(),
-                &Draft::default(),
-            )
+            .enqueue(dir, &project, asked, &Draft::default())
             .unwrap();
         notes
             .transition(dir, id, State::Working, None, None)
@@ -1407,20 +1402,23 @@ mod tests {
                 State::Done,
                 None,
                 None,
-                (AgentKind::Codex, model.clone()),
+                Some((AgentKind::Codex, model.clone())),
             )
             .unwrap();
         // A refused change leaves the row as it was.
         let refused = (AgentKind::OpenCode, Selection::default());
         assert!(
             notes
-                .finish(dir, id, State::Done, None, None, refused)
+                .finish(dir, id, State::Done, None, None, Some(refused))
                 .is_err()
         );
-        assert_eq!(notes.get(id).unwrap().agent, AgentKind::Codex);
+        assert_eq!(notes.get(id).unwrap().agent, Some(AgentKind::Codex));
         let notes = Notes::open(dir).unwrap();
         let note = notes.get(id).unwrap();
-        assert_eq!((note.state, note.agent), (State::Done, AgentKind::Codex));
+        assert_eq!(
+            (note.state, note.agent),
+            (State::Done, Some(AgentKind::Codex))
+        );
         assert_eq!(note.model, model);
         assert!(note.can_undo);
     }
@@ -1432,29 +1430,14 @@ mod tests {
         let project = Project::new("again", VideoKind::default(), Canvas::square());
         let mut notes = Notes::default();
         let picture = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
-        let marker = Marker {
-            at: 1.0,
-            note: "Bigger captions".into(),
-            done: false,
+        let draft = Draft {
+            picture: Some(picture),
             region: Some(Rect::FULL),
-            items: Vec::new(),
+            share: true,
+            ..Default::default()
         };
-        let failed = notes
-            .enqueue(
-                dir,
-                &project,
-                marker,
-                None,
-                true,
-                AgentKind::Claude,
-                Selection::default(),
-                &Draft {
-                    picture: Some(picture),
-                    share: true,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        let asked = request("Bigger captions", 1.0, AgentKind::Claude);
+        let failed = notes.enqueue(dir, &project, asked, &draft).unwrap();
         notes
             .transition(dir, failed, State::Working, None, None)
             .unwrap();
@@ -1463,23 +1446,9 @@ mod tests {
             .transition(dir, failed, State::Failed, Some(0.5), reason.clone())
             .unwrap();
         // A note still addressed to Claude Code waits in the paused queue.
+        let asked = request("Then trim the end", 2.0, AgentKind::Claude);
         let waiting = notes
-            .enqueue(
-                dir,
-                &project,
-                Marker {
-                    at: 2.0,
-                    note: "Then trim the end".into(),
-                    done: false,
-                    region: None,
-                    items: Vec::new(),
-                },
-                None,
-                true,
-                AgentKind::Claude,
-                Selection::default(),
-                &Draft::default(),
-            )
+            .enqueue(dir, &project, asked, &Draft::default())
             .unwrap();
         notes.paused = true;
         let model = Selection {
@@ -1501,10 +1470,16 @@ mod tests {
 
         let notes = Notes::open(dir).unwrap();
         let (old, new) = (notes.get(failed).unwrap(), notes.get(again).unwrap());
-        assert_eq!((old.state, old.agent), (State::Failed, AgentKind::Claude));
+        assert_eq!(
+            (old.state, old.agent),
+            (State::Failed, Some(AgentKind::Claude))
+        );
         assert_eq!((old.cost, &old.message), (Some(0.5), &reason));
         assert!(old.can_undo);
-        assert_eq!((new.state, new.agent), (State::Queued, AgentKind::Codex));
+        assert_eq!(
+            (new.state, new.agent),
+            (State::Queued, Some(AgentKind::Codex))
+        );
         assert_eq!(new.model, model);
         assert!(new.cost.is_none() && new.message.is_none() && !new.can_undo);
         assert_eq!(new.marker, old.marker);
@@ -1527,31 +1502,16 @@ mod tests {
         .unwrap();
         let draft = Draft::pin_section(&project, 1.0, 2.0, [1920, 1080]);
         let mut notes = Notes::default();
-        let marker = Marker {
-            at: draft.at.unwrap(),
-            note: "Move the text up".into(),
-            done: false,
-            region: None,
-            items: draft.items(),
+        let asked = || Request {
+            revision: draft.revision,
+            ..request("Move the text up", 1.0, AgentKind::Codex)
         };
-        let id = notes
-            .enqueue(
-                dir,
-                &project,
-                marker.clone(),
-                draft.revision,
-                true,
-                AgentKind::Codex,
-                Selection::default(),
-                &draft,
-            )
-            .unwrap();
+        let id = notes.enqueue(dir, &project, asked(), &draft).unwrap();
         let mut notes = Notes::open(dir).unwrap();
         let note = notes.get(id).unwrap();
         assert_eq!(note.section, draft.section);
         assert!(note.local_frame().is_none() && note.attachment().is_none());
         assert!(note.marker.items.is_empty() && note.anchored);
-        project.markers.push(marker.clone());
         note.check_section(&project).unwrap();
         notes
             .transition(dir, id, State::Failed, None, None)
@@ -1564,20 +1524,7 @@ mod tests {
         note.check_section(&project).unwrap();
         project.captions.size *= 1.1;
         assert!(note.check_section(&project).is_err());
-        assert!(
-            notes
-                .enqueue(
-                    dir,
-                    &project,
-                    marker,
-                    draft.revision,
-                    true,
-                    AgentKind::Codex,
-                    Selection::default(),
-                    &draft
-                )
-                .is_err()
-        );
+        assert!(notes.enqueue(dir, &project, asked(), &draft).is_err());
         assert_eq!(Notes::open(dir).unwrap().rows.len(), 2);
     }
 
@@ -1596,9 +1543,12 @@ mod tests {
         let notes = Notes::open(dir.path()).unwrap();
         let note = notes.get(7).unwrap();
         assert!(note.section.is_none());
-        assert_eq!((note.agent, note.state), (AgentKind::Claude, State::Failed));
+        assert_eq!(
+            (note.agent, note.state),
+            (Some(AgentKind::Claude), State::Failed)
+        );
         assert_eq!(note.model.model.as_deref(), Some("opus"));
-        assert_eq!(ran_with(note.agent, &note.model), "Claude Code · opus");
+        assert_eq!(note.who(), "Claude Code · opus");
     }
 
     #[test]
@@ -1608,28 +1558,12 @@ mod tests {
         let project = Project::new("remove", VideoKind::default(), Canvas::square());
         let mut notes = Notes::default();
         let picture = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
-        let marker = Marker {
-            at: 0.0,
-            note: "Cut this".into(),
-            done: false,
-            region: None,
-            items: Vec::new(),
+        let draft = Draft {
+            picture: Some(picture),
+            ..Default::default()
         };
-        let id = notes
-            .enqueue(
-                dir,
-                &project,
-                marker,
-                None,
-                true,
-                AgentKind::OpenCode,
-                Selection::default(),
-                &Draft {
-                    picture: Some(picture),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        let asked = request("Cut this", 0.0, AgentKind::OpenCode);
+        let id = notes.enqueue(dir, &project, asked, &draft).unwrap();
         let frame = dir.join(notes.get(id).unwrap().local_frame().unwrap());
         // A list that cannot be saved keeps the row, so its frame must stay too.
         notes.storage_error = true;
@@ -1641,174 +1575,54 @@ mod tests {
     }
 
     #[test]
-    fn receipt_counts_changes_by_identity_and_includes_track_controls() {
-        let mut before = Project::new("Mix", VideoKind::Podcast, Canvas::landscape());
-        let clip = |id, start| {
-            Item::new(
-                id,
-                start,
-                2.0,
-                ItemBody::Clip(veecut_engine::project::Clip::new("source", 0.0)),
-            )
-        };
-        before.main_mut().items = vec![clip("same", 0.0), clip("old", 2.0), clip("end", 4.0)];
-        let mut after = before.clone();
-        after.main_mut().items[1] = clip("new", 2.0);
-        after.main_mut().items[2].duration = 1.0;
-        after.main_mut().muted = true;
-        let changes = change_lines(&before, &after);
-        assert!(changes.contains(&"Main muted".to_string()));
-        assert!(changes.contains(&"Main: 1 added, 1 removed, 1 changed".to_string()));
-    }
-
-    /// `cargo test -p veecut-studio note_history_repaint -- --ignored --nocapture`
-    #[test]
-    #[ignore = "measures the Agent tab on a long captioned edit"]
-    fn note_history_repaint() {
-        let tmp = tempfile::tempdir().unwrap();
-        let mut project = Project::new("Interview", VideoKind::Podcast, Canvas::landscape());
-        let captions = project
-            .tracks
-            .iter_mut()
-            .find(|t| t.kind == veecut_engine::project::TrackKind::Captions)
-            .unwrap();
-        for i in 0..600 {
-            captions.items.push(Item::new(
-                format!("page-{i}"),
-                2.0 * f64::from(i),
-                2.0,
-                ItemBody::Caption(Caption {
-                    words: vec![Word {
-                        text: "Interview".into(),
-                        start: 0.0,
-                        end: 1.0,
-                        emphasis: false,
-                    }],
-                }),
-            ));
-        }
-        let mut notes = Notes::default();
-        let id = notes
-            .enqueue(
-                tmp.path(),
-                &project,
-                Marker {
-                    at: 1.0,
-                    note: "Make the captions larger".into(),
-                    done: false,
-                    region: None,
-                    items: Vec::new(),
-                },
-                None,
-                true,
-                AgentKind::Codex,
-                Selection::default(),
-                &Draft::default(),
-            )
-            .unwrap();
-        let mut note = notes.get(id).unwrap().clone();
-        note.state = State::Done;
-        note.can_undo = true;
-        note.after_revision = fingerprint(&project);
-        notes.rows = (1..=32).map(|id| Note { id, ..note.clone() }).collect();
-
-        let ctx = egui::Context::default();
-        let mut times = Vec::new();
-        for frame in 0..15 {
-            let start = std::time::Instant::now();
-            let output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        Pos2::ZERO,
-                        egui::vec2(260.0, 480.0),
-                    )),
-                    ..Default::default()
-                },
-                |panel| {
-                    ui(panel, &mut notes, &project, 0, &[], false);
-                },
-            );
-            output.drop_without_applying_deltas();
-            if frame > 1 {
-                times.push(start.elapsed());
-            }
-        }
-        times.sort_unstable();
-        eprintln!(
-            "Agent notes (32 runs, 600 caption pages): median {:?}",
-            times[times.len() / 2]
-        );
-    }
-
-    #[test]
-    fn a_finished_note_lists_the_ops_change_and_why_undo_is_gone() {
+    fn what_a_request_did_is_read_from_the_edits_and_kept() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let before = Project::new("Before", VideoKind::default(), Canvas::square());
         let mut after = before.clone();
-        after.captions.size = 0.08;
+        after.canvas = Canvas::vertical();
         let mut notes = Notes::default();
+        let asked = request("Make it vertical", 1.0, AgentKind::OpenCode);
         let id = notes
-            .enqueue(
-                dir,
-                &before,
-                Marker {
-                    at: 1.0,
-                    note: "Bigger captions".into(),
-                    done: false,
-                    region: None,
-                    items: Vec::new(),
-                },
-                None,
-                true,
-                AgentKind::OpenCode,
-                Selection::default(),
-                &Draft::default(),
-            )
+            .enqueue(dir, &before, asked, &Draft::default())
             .unwrap();
         before.save(&notes.get(id).unwrap().before(dir)).unwrap();
         after.save(&notes.get(id).unwrap().after(dir)).unwrap();
         notes
             .transition(dir, id, State::Working, None, None)
             .unwrap();
+        let by = Some((AgentKind::OpenCode, Selection::default()));
         notes
-            .finish(
-                dir,
-                id,
-                State::Done,
-                None,
-                None,
-                (AgentKind::OpenCode, Selection::default()),
-            )
+            .finish(dir, id, State::Done, Some(0.0), None, by)
             .unwrap();
         let note = Notes::open(dir).unwrap().get(id).unwrap().clone();
-        assert!(
-            note.changes
-                .iter()
-                .any(|line| line == "Caption look changed"),
-            "{:?}",
-            note.changes
-        );
-        assert_eq!(
-            note.before_summary.as_deref(),
-            Some("0:00 · 0 clips on Main")
-        );
-        let mut history = Notes::open(dir).unwrap();
-        assert!(undo_block(&note, history.undo_revision(&after, 0), false).is_none());
-        let mut renamed = after.clone();
-        renamed.name = "Newer edit".into();
-        assert_eq!(revision(&renamed), revision(&after));
-        assert!(undo_block(&note, history.undo_revision(&renamed, 1), false).is_some());
-        assert!(undo_block(&note, history.undo_revision(&after, 2), false).is_none());
-        assert_eq!(
-            undo_block(&note, history.undo_revision(&before, 3), false),
-            Some(
-                "Undo this note is not available: a later edit changed the project. Undo those edits first."
-            )
-        );
-        assert_eq!(
-            undo_block(&note, fingerprint(&after), true),
-            Some("Undo this note is not available: wait for the agent to finish.")
-        );
+        assert_eq!(note.sentence().as_deref(), Some("Now vertical"));
+        assert!(note.can_undo() && note.can_compare());
+    }
+
+    #[test]
+    fn a_free_request_cut_short_by_closing_studio_left_nothing_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let project = Project::new("Cut", VideoKind::default(), Canvas::square());
+        let mut notes = Notes::default();
+        let free = Request {
+            agent: None,
+            ..request("Cut the pauses", 0.0, AgentKind::Claude)
+        };
+        let paid = request("Make it funny", 0.0, AgentKind::Claude);
+        for asked in [free, paid] {
+            let id = notes
+                .enqueue(dir, &project, asked, &Draft::default())
+                .unwrap();
+            notes
+                .transition(dir, id, State::Working, None, None)
+                .unwrap();
+        }
+        let notes = Notes::open(dir).unwrap();
+        let ended: Vec<_> = notes.rows.iter().map(|n| (n.state, n.stopped)).collect();
+        // What an agent had saved by then may be there.
+        assert_eq!(ended, [(State::Failed, true), (State::Unknown, false)]);
+        assert_eq!(notes.unfinished_edits().count(), 0, "neither changed it");
     }
 }

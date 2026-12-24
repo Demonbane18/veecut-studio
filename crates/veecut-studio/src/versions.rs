@@ -3,7 +3,11 @@
 //! saves are an empty project and a half-built one, and nobody wants to press Undo into those.
 
 use super::*;
-use crate::{icons::Icon, kit};
+use crate::{
+    changes::{self, Changes},
+    icons::Icon,
+    kit,
+};
 
 /// The longest side of a picture, sharp on a card also on a dense screen.
 const PICTURE: u32 = 320;
@@ -51,12 +55,12 @@ impl Version {
     }
 }
 
-fn since(then: &Project, now: &Project) -> String {
-    let changes = notes::change_lines(then, now);
-    if changes.iter().any(|line| line == notes::NO_CHANGE) {
+fn since(then: &Project, now: &Project, dir: &Path) -> String {
+    let changes = changes::between(then, now, dir).lines;
+    if changes.is_empty() {
         String::new()
     } else {
-        format!("Since then: {}", changes.join(". "))
+        format!("Since then: {}", Changes::sentence(&changes))
     }
 }
 
@@ -114,7 +118,7 @@ impl Pictures {
 
 /// What `snapshots`, oldest first, hold: newest first, without the ones that change nothing next
 /// to the version after them and the ones that cannot be read.
-fn read(snapshots: Vec<PathBuf>, current: &Project) -> Vec<Version> {
+fn read(snapshots: Vec<PathBuf>, current: &Project, dir: &Path) -> Vec<Version> {
     let mut found: Vec<Version> = Vec::new();
     for path in snapshots.into_iter().rev() {
         let Ok(project) = Project::load(&path) else {
@@ -124,7 +128,7 @@ fn read(snapshots: Vec<PathBuf>, current: &Project) -> Vec<Version> {
         if project != *after && project.validate().is_ok() {
             found.push(Version {
                 until: mtime(&path),
-                since: since(&project, current),
+                since: since(&project, current, dir),
                 project,
             });
         }
@@ -139,9 +143,10 @@ impl Studio {
         };
         let current = doc.project.clone();
         let snapshots = self.workspace.snapshots(doc.dir());
+        let dir = doc.dir().to_owned();
         self.versions = Some(Versions {
             of: doc.path.clone(),
-            rows: welcome::Job::spawn(move |_| Ok(read(snapshots?, &current))),
+            rows: welcome::Job::spawn(move |_| Ok(read(snapshots?, &current, &dir))),
             chosen: 0,
             pictures: Pictures::start(doc.dir().to_owned(), self.playhead),
         });
@@ -227,7 +232,7 @@ impl Studio {
             }])
         {
             let title = format!("Back to {}", version.when());
-            self.post_change(title, version.contents(), None);
+            self.say_done(title, version.contents());
             return;
         }
         if !dialog.close {
@@ -252,7 +257,7 @@ mod tests {
             ws.save_project(&dir, &project).unwrap();
         }
         std::fs::write(dir.join(".history/999999.json"), "{").unwrap();
-        let found = read(ws.snapshots(&dir).unwrap(), &project);
+        let found = read(ws.snapshots(&dir).unwrap(), &project, &dir);
         let names: Vec<&str> = found.iter().map(|v| v.project.name.as_str()).collect();
         assert_eq!(names, ["Three", "Two", "One"]);
         assert_eq!(found[0].contents(), "0 clips, 0 captions, 0:00");

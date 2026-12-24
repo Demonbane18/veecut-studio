@@ -1,9 +1,12 @@
-//! First steps: from a recording to an exported video in six, in a small panel under Help. What
-//! is done comes from what Studio already knows, so nobody ticks anything off by hand.
+//! First steps: from a recording to an exported video, in a small card that ticks itself. What is
+//! done comes from what Studio already knows, so nobody ticks anything off by hand. Closed, it
+//! stays closed; Help brings it back.
 use veecut_engine::config::Config;
 
 use super::*;
 use crate::{icons::Icon, kit, notes::State};
+
+const WIDTH: f32 = 250.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -30,8 +33,8 @@ impl Step {
             Step::Add => "Add your recording",
             Step::AutoEdit => "Make the first cut",
             Step::Watch => "Play it",
-            Step::Review => "Check what VeeCut was unsure about",
-            Step::Ask => "Ask for a change",
+            Step::Review => "Check what is unsure",
+            Step::Ask => "Say what to change",
             Step::Export => "Export your video",
         }
     }
@@ -49,8 +52,6 @@ pub(crate) struct Facts {
     pub pending_reviews: usize,
     /// A request was carried out, or the draft was edited.
     pub changed: bool,
-    pub has_agent: bool,
-    pub ask_skipped: bool,
     pub exported: bool,
 }
 
@@ -58,16 +59,12 @@ pub(crate) enum Act {
     ShowMedia,
     Play,
     ShowReviews,
-    TryPrompt,
-    ChooseAgent,
-    SkipAsk,
+    Ask,
     Export,
     OpenVideo,
     ShowFolder,
-    Hide,
+    Close,
 }
-
-const TRY_PROMPT: &str = crate::notes::EXAMPLE_PROMPTS[0];
 
 pub(crate) fn done(step: Step, facts: &Facts) -> bool {
     match step {
@@ -76,7 +73,7 @@ pub(crate) fn done(step: Step, facts: &Facts) -> bool {
         Step::Watch => facts.watched,
         // Not before Watch, even when this draft has no open notes.
         Step::Review => facts.watched && facts.pending_reviews == 0,
-        Step::Ask => facts.changed || facts.ask_skipped,
+        Step::Ask => facts.changed,
         Step::Export => facts.exported,
     }
 }
@@ -87,14 +84,26 @@ pub(crate) fn current(facts: &Facts) -> Option<Step> {
 }
 
 /// The steps in a column, the current one with its buttons. The finished video's buttons come
-/// last.
-pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts) -> Option<Act> {
+/// last. `short`: only the current one, where there is no room for all.
+pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts, short: bool) -> Option<Act> {
     let next = current(facts);
     let mut act = None;
-    ui.heading("First steps");
-    ui.spacing_mut().item_spacing.y = 4.0;
+    ui.horizontal(|ui| {
+        ui.heading("First steps");
+        let count = STEPS.iter().filter(|step| done(**step, facts)).count();
+        ui.weak(format!("{count} of {}", STEPS.len()));
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        ui.with_layout(right, |ui| {
+            let close = ui.add(kit::icon_button(Icon::X, "Close first steps"));
+            act = close.clicked().then_some(Act::Close);
+        });
+    });
+    ui.spacing_mut().item_spacing.y = 2.0;
     for step in STEPS {
         let now = next == Some(step);
+        if short && !now {
+            continue;
+        }
         let (icon, ink) = if done(step, facts) {
             let check = Icon::CHECK_CIRCLE.filled(true).tint(theme::OK);
             (check, theme::TEXT_MUTED)
@@ -112,7 +121,7 @@ pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts) -> Option<Act> {
         if now {
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(26.0);
-                act = buttons(ui, step, facts);
+                act = buttons(ui, step, facts).or(act.take());
             });
             ui.add_space(4.0);
         }
@@ -143,26 +152,18 @@ fn buttons(ui: &mut egui::Ui, step: Step, facts: &Facts) -> Option<Act> {
             let words = format!("{} to check", facts.pending_reviews);
             lead(ui, Icon::LIST_CHECKS, &words, Act::ShowReviews)
         }
-        Step::Ask => {
-            let ask = if facts.has_agent {
-                lead(ui, Icon::LIGHTNING, TRY_PROMPT, Act::TryPrompt)
-            } else {
-                lead(ui, Icon::ROBOT, "Connect an agent", Act::ChooseAgent)
-            };
-            let skip = ui.add(kit::quiet("Skip")).clicked();
-            ask.or(skip.then_some(Act::SkipAsk))
-        }
+        Step::Ask => lead(ui, Icon::CHAT_CIRCLE_DOTS, "Type a change", Act::Ask),
         Step::Export => lead(ui, Icon::EXPORT, "Export", Act::Export),
     }
 }
 
 /// What the steps remember for this session beyond what Studio already knows.
 pub(super) struct Guide {
-    /// `[studio] guide` in config.toml: the steps open by themselves with a new first cut.
+    /// `[studio] guide` in config.toml: the steps open by themselves with a new first cut, until
+    /// somebody closes them.
     pub(super) on: bool,
     /// Playback went past three seconds, or to the end.
     pub(super) watched: bool,
-    pub(super) ask_skipped: bool,
     /// The last exported video, kept when Export starts over.
     pub(super) exported: Option<PathBuf>,
 }
@@ -176,7 +177,6 @@ impl Guide {
         Guide {
             on,
             watched: false,
-            ask_skipped: false,
             exported: None,
         }
     }
@@ -194,37 +194,60 @@ impl Studio {
             pending_reviews: doc.map_or(0, |doc| inspector::pending_reviews(&doc.project).count()),
             changed: doc.is_some_and(|doc| !doc.undo.is_empty())
                 || self.notes.rows.iter().any(done),
-            has_agent: self.services.agent.is_some(),
-            ask_skipped: self.guide.ask_skipped,
             exported: self.guide.exported.is_some(),
         }
     }
 
-    /// The panel under Help: the steps, then what VeeCut did to the recording.
-    pub(super) fn steps_ui(&mut self, ui: &mut egui::Ui) -> Option<Act> {
-        let doc = self.document.as_ref()?;
-        kit::scroll(ui, "steps", 460.0, |ui| {
-            let act = self::ui(ui, &self.guide_facts());
-            inspector::receipt(ui, &doc.project);
-            let hide = self.guide.on && ui.add(kit::quiet("Don't open by itself")).clicked();
-            act.or(hide.then_some(Act::Hide))
-        })
+    /// The steps, then what VeeCut did to the recording, in the lower left corner over the media.
+    pub(super) fn steps_card(&mut self, ctx: &egui::Context) {
+        // A window has its own next step; the card would only show through behind it.
+        self.menus.steps &= !(self.export.open
+            || self.comparison.is_some()
+            || self.caption_review.is_some()
+            || self.versions.is_some()
+            || self.closing.is_some()
+            || self.shortcuts_open
+            || self.services.window_open()
+            || self.services.style_dialog_open());
+        let (true, Some(doc)) = (self.menus.steps, &self.document) else {
+            return;
+        };
+        let window = ctx.content_rect();
+        let bottom = self
+            .timeline
+            .panel()
+            .map_or(window.bottom(), |panel| panel.top());
+        let gap = f32::from(theme::GAP);
+        let short = bottom - window.top() < 480.0;
+        let act = egui::Area::new(egui::Id::unique("first_steps"))
+            .kind(egui::UiKind::Popup)
+            .order(egui::Order::Middle)
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(egui::pos2(window.left() + gap + 6.0, bottom - gap - 6.0))
+            .show(ctx, |ui| {
+                let frame = egui::Frame::popup(ui.style()).inner_margin(12);
+                frame
+                    .show(ui, |ui| {
+                        ui.set_width(WIDTH);
+                        let act = self::ui(ui, &self.guide_facts(), short);
+                        if !short {
+                            inspector::receipt(ui, &doc.project);
+                        }
+                        act
+                    })
+                    .inner
+            });
+        if let Some(act) = act.inner {
+            self.guide_act(act, ctx);
+        }
     }
 
     pub(super) fn guide_act(&mut self, act: Act, ctx: &egui::Context) {
         match act {
             Act::ShowMedia => self.browse.tab = Tab::Media,
             Act::Play => self.toggle_play(ctx),
-            Act::ShowReviews => {
-                self.menus.steps = false;
-                self.menus.review = true;
-            }
-            Act::TryPrompt => {
-                self.services.prompt = TRY_PROMPT.into();
-                self.open_ask(ctx);
-            }
-            Act::ChooseAgent => self.services.open_connections(None),
-            Act::SkipAsk => self.guide.ask_skipped = true,
+            Act::ShowReviews => self.menus.review = true,
+            Act::Ask => self.open_ask(ctx),
             Act::Export => self.open_export(),
             Act::OpenVideo => {
                 if let Some(path) = &self.guide.exported
@@ -240,7 +263,7 @@ impl Studio {
                     self.notice(format!("{error:#}"));
                 }
             }
-            Act::Hide => {
+            Act::Close => {
                 self.menus.steps = false;
                 self.guide.on = false;
                 self.save_setting(|config| config.studio.guide = false);
@@ -257,7 +280,6 @@ mod tests {
     fn steps_complete_in_order_from_what_studio_knows() {
         let mut facts = Facts {
             pending_reviews: 2,
-            has_agent: true,
             ..Facts::default()
         };
         // Each fact finishes its step and moves the guide to the next one.
@@ -270,38 +292,14 @@ mod tests {
         assert_eq!(current(&facts), Some(Step::Review));
         facts.pending_reviews = 0;
         assert_eq!(current(&facts), Some(Step::Ask));
-        facts.ask_skipped = true;
+        facts.changed = true;
         assert_eq!(current(&facts), Some(Step::Export));
         facts.exported = true;
         assert_eq!(current(&facts), None);
         assert!(STEPS.iter().all(|&step| done(step, &facts)));
 
-        // A finished note or an edit completes asking as well as skipping does; whether an agent
-        // is connected only changes what the step says.
-        for (changed, skipped, has_agent, asked) in [
-            (false, false, true, false),
-            (false, false, false, false),
-            (true, false, false, true),
-            (false, true, true, true),
-        ] {
-            let facts = Facts {
-                changed,
-                ask_skipped: skipped,
-                has_agent,
-                ..Facts::default()
-            };
-            assert_eq!(done(Step::Ask, &facts), asked);
-        }
-
         // Review waits for Watch. An earlier step left open still comes first.
         assert!(!done(Step::Review, &Facts::default()));
-        assert!(done(
-            Step::Review,
-            &Facts {
-                watched: true,
-                ..Facts::default()
-            }
-        ));
         let skipped_ahead = Facts {
             has_source: true,
             watched: true,
@@ -322,7 +320,7 @@ mod tests {
                 ..Facts::default()
             };
             stage.settle(|panel| {
-                ui(panel, &facts);
+                ui(panel, &facts, false);
             });
             let has = |name| crate::testing::find(&stage.parts, name).is_some();
             assert_eq!((has("Pause"), has("Play")), (playing, !playing));

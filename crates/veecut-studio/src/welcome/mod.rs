@@ -80,8 +80,13 @@ impl<T: Send + 'static> Job<T> {
         }
     }
 
-    fn cancel(&self) {
+    pub(super) fn cancel(&self) {
         self.cancel.stop();
+    }
+
+    /// The last progress line.
+    pub(super) fn latest(&self) -> &str {
+        self.line.as_deref().unwrap_or_default()
     }
 
     pub(super) fn cancelling(&self) -> bool {

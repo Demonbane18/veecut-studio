@@ -110,9 +110,34 @@ pub fn transcribe(
     Ok(transcript)
 }
 
+/// Bytes [`transcribe`] with `opts` downloads before it can listen: the speech model, the first
+/// time. `None` when it is here, or when Groq listens.
+pub fn download_size(opts: &TranscribeOptions) -> Option<u64> {
+    let (provider, _) = resolved_mode(opts);
+    (provider == Provider::Local)
+        .then(|| local::missing(opts.model.as_deref()))
+        .flatten()
+}
+
+/// The bytes [`fetch_model`] would download before [`transcribe_if_ready`] can listen. `None` when
+/// a model is here.
+pub fn model_size() -> Option<u64> {
+    let wanted = crate::config::Config::load().ok()?.transcribe.local_model;
+    match local::present(&wanted) {
+        Some(_) => None,
+        None => local::missing(Some(&wanted)),
+    }
+}
+
+/// Downloads the speech model that listens on this computer, unless it is here.
+pub fn fetch_model(progress: &mut dyn FnMut(&str), cancel: &Stop) -> Result<()> {
+    let wanted = crate::config::Config::load()?.transcribe.local_model;
+    local::fetch(Some(&wanted), progress, cancel)
+}
+
 /// [`transcribe`] on this computer with a speech model that is already here: it downloads nothing
 /// and sends nothing. `None` when there is no such model.
-pub(crate) fn transcribe_if_ready(
+pub fn transcribe_if_ready(
     media: &Path,
     language: &str,
     progress: &mut dyn FnMut(&str),

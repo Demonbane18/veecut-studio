@@ -315,6 +315,21 @@ pub fn run(
     })
 }
 
+/// Bytes that running `steps` downloads before anything else: the speech model, when nobody has
+/// listened to this edit yet and the model is not here. A window asks before it starts that.
+pub fn download_first(steps: &[Match], scene: &Scene) -> Option<u64> {
+    let needs_words = |step: &Match| match step.action {
+        "cut_pauses" | "cut_retakes" | "cut_phrase" | "make_shorter" | "speed_silence"
+        | "add_captions" | "punch_ins" | "add_broll" => true,
+        "add_hook" => !step.inputs.contains_key("text"),
+        _ => step.inputs.contains_key("phrase"),
+    };
+    if !steps.iter().any(needs_words) || scene.said().is_some() {
+        return None;
+    }
+    crate::recipes::listen_downloads(scene.dir(), scene.project)
+}
+
 /// What an action reports: its title, and its detail when that is not the change in length.
 type Report = (String, Option<String>);
 

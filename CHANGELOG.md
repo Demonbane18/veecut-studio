@@ -53,7 +53,12 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Make an edit a length you choose. VeeCut keeps the strongest whole sentences, in order.
 - Six caption looks by name, and fixing a misheard word everywhere it shows.
 - A quiet music bed in the built-in sounds, for when you have no music of your own.
-- A box under the picture where you ask an agent for a change. It shows the step the agent is on, then what changed, with Undo and Compare.
+- A box under the picture where you say what should change, in English or Taglish. VeeCut does common edits itself, free and without an agent; everything else goes to the agent you connected. It suggests the next steps for your edit, and `/` lists everything it can do.
+- Point at what you mean: circle a spot, click a clip, drag along the times, or type `@` and pick a clip, a caption or a file. Or press the microphone and say it; your computer writes it down.
+- What a request changed, in plain words with times to jump to. One Undo takes all of it back and puts your words back in the box, also after an agent saved many times. It asks first when you edited since.
+- Compare shows both edits at the same moment of your footage, also after a cut, and steps from one change to the next.
+- Your earlier requests in a drawer: go back to before any of them, or use the words again.
+- Requests wait in line while one runs, and you can go on editing.
 - A menu for the shape of the video under the picture, and a menu on the project's name to rename it, open its folder or go back to an earlier version.
 - A Reduce motion switch in Settings. VeeCut follows your system until you use it.
 - Report a problem in the help menu copies the details and opens the page for them.
@@ -65,6 +70,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - The first screen shows the ten kinds of video and your projects as pictures. The options sit behind one icon, and what your computer lacks shows only when your video needs it.
 - **Auto-edit** is now called **Make a first cut**. Files you drop stay where they are instead of being copied to `inbox/`.
+- First steps is a small card that ticks itself. Close it once and it stays closed.
 - The editor has a new look, with icons, cards you can look at before you add them, and fewer words. A plus on every card puts it at the playhead.
 - Styles are large cards on your own picture: click to try one, then Apply. Free footage is a grid with the licence in one word, and Rights is one list with a tick when all is well.
 - Messages appear over the picture and go away by themselves. Errors stay until you close them.

@@ -9,7 +9,7 @@ use veecut_engine::{
 
 use super::{
     AgentKind, AgentStatus, HashSet, Instant, ModelChoice, Project, Selection, Services, agent,
-    custom_model_id, egui, usage_line,
+    custom_model_id, egui, reason, usage_line,
 };
 use crate::{
     icons::Icon,
@@ -26,6 +26,7 @@ pub(crate) struct RunLine {
 
 pub(super) struct StepRow {
     pub(super) id: String,
+    pub(super) kind: agent::StepKind,
     pub(super) label: String,
     pub(super) detail: String,
     pub(super) start: Option<Instant>,
@@ -54,6 +55,29 @@ pub(super) fn quiet_for(
         .saturating_duration_since(last_output.unwrap_or(started))
         .as_secs();
     (seconds >= if rendering { 300 } else { 180 }).then_some(seconds)
+}
+
+/// What an agent does right now, for somebody who does not know its tools.
+fn plain_step(step: &StepRow) -> &str {
+    /// Labels of the engine that say more than their kind, in words anybody knows.
+    const CLEAR: [&str; 5] = [
+        "Cutting spoken words",
+        "Making the voice-over",
+        "Making media with Higgsfield",
+        "Waiting for Higgsfield",
+        "Searching the web",
+    ];
+    if CLEAR.contains(&step.label.as_str()) {
+        return &step.label;
+    }
+    match step.kind {
+        agent::StepKind::Read => "Reading your edit",
+        agent::StepKind::Search => "Looking for the right spot",
+        agent::StepKind::Edit => "Changing the edit",
+        agent::StepKind::Frame => "Looking at the picture",
+        agent::StepKind::Render => "Making a test video",
+        _ => "Working on it",
+    }
 }
 
 fn clock(seconds: u64) -> String {
@@ -167,7 +191,7 @@ pub(super) fn sign_in_flag(status: &AgentStatus, signed_out: bool) -> Option<boo
 /// When a fallback agent starts and what it gets, for the toggles' hover text.
 const FALLBACK_HOVER: &str = "Off until you tick an agent. The next one starts only when the one \
     before could not work: not installed, signed out, at a limit, or without its model. It runs \
-    with its own saved model, which may cost money, and gets the note and any shared frame.";
+    with its own saved model, which may cost money, and gets the request and any shared picture.";
 
 /// The "If it can't run, try:" toggles for a run that starts with `first`: the saved chain in
 /// order, then the other connected agents, each with whether it is in the chain.
@@ -245,29 +269,6 @@ fn no_model_label(kind: AgentKind) -> &'static str {
         AgentKind::OpenCode => "Picked for you · FREE",
         _ => "Agent default · COST UNKNOWN",
     }
-}
-
-/// "At 00:00:03:12 · intro.mp4 +1" for a note about this moment, and the time with every
-/// selected item on its own line, for the hover text.
-fn scope_summary(project: &Project, playhead: f64, selected: &HashSet<String>) -> (String, String) {
-    let time = agent::format_timecode(playhead, project.canvas.fps);
-    let targets = selected_items(project, selected);
-    let detail = if targets.is_empty() {
-        format!("At {time}, no selected items.")
-    } else {
-        use std::fmt::Write as _;
-        let mut text = format!("At {time}");
-        for item in &targets {
-            let _ = write!(text, "\n{}: {} ({})", item.track, item.label, item.id);
-        }
-        text
-    };
-    let summary = match targets.as_slice() {
-        [] => format!("At {time}"),
-        [item] => format!("At {time} · {}", item.label),
-        [item, ..] => format!("At {time} · {} +{}", item.label, targets.len() - 1),
-    };
-    (summary, detail)
 }
 
 /// `connect.command` for macOS Terminal: runs `exe connect <agent>`. The path sits in POSIX
@@ -404,13 +405,13 @@ impl Services {
                     ""
                 };
                 Some((
-                    format!("{} will take this note.{caveat}", kind.label()),
+                    format!("{} will take this request.{caveat}", kind.label()),
                     TEXT_MUTED,
                 ))
             }
             Route::Backup(chosen, backup) => Some((
                 format!(
-                    "{} {}. {} will take this note.",
+                    "{} {}. {} will take this request.",
                     chosen.label(),
                     cannot_run(self.readiness(chosen)),
                     backup.label()
@@ -450,10 +451,8 @@ impl Services {
             let elapsed = clock(now.saturating_duration_since(start).as_secs());
             if self.last_agent_output.is_none() {
                 format!("Starting {kind}… {elapsed}")
-            } else if self.transcript.rendering {
-                format!("{kind} is rendering {elapsed}")
             } else {
-                format!("{kind} is working {elapsed}")
+                format!("{kind} is working… {elapsed}")
             }
         } else if self.transcript.failed || self.transcript.stopped {
             format!("{kind} stopped")
@@ -464,11 +463,15 @@ impl Services {
         }
     }
 
-    /// The row over the prompt box while an agent works: who for how long, and at what.
-    pub(crate) fn run_line(&self, rendering: bool) -> RunLine {
+    /// The row over the prompt box while an agent works: who for how long, and at what. Somebody
+    /// chose at `patient` to go on waiting for one that says nothing.
+    pub(crate) fn run_line(&self, rendering: bool, patient: Option<Instant>) -> RunLine {
         let now = Instant::now();
         let title = self.activity_label(now);
-        if let Some(seconds) = self.quiet(now, rendering) {
+        let waits = patient.is_some_and(|since| {
+            quiet_for(since, None, now, rendering || self.transcript.rendering).is_none()
+        });
+        if let Some(seconds) = self.quiet(now, rendering).filter(|_| !waits) {
             return RunLine {
                 title,
                 detail: format!("No news for {}. It may be stuck.", clock(seconds)),
@@ -477,11 +480,20 @@ impl Services {
         }
         let steps = &self.transcript.steps;
         let step = steps.iter().rev().find(|step| step.end.is_none());
+        let detail = match (step.or(steps.back()), self.transcript.switches.last()) {
+            (None, Some((from, why, to))) => format!(
+                "{} {}. {} is doing it instead.",
+                from.label(),
+                reason(*why),
+                to.label()
+            ),
+            _ if self.transcript.rendering => "Making a test video".into(),
+            (Some(step), _) => plain_step(step).into(),
+            (None, None) => String::new(),
+        };
         RunLine {
             title,
-            detail: step
-                .or(steps.back())
-                .map_or_else(String::new, |step| step.label.clone()),
+            detail,
             quiet: false,
         }
     }
@@ -562,17 +574,6 @@ impl Services {
         });
     }
 
-    /// The requests of this project, newest first.
-    pub(crate) fn history_ui(
-        &self,
-        ui: &mut egui::Ui,
-        notes: &mut crate::notes::Notes,
-        project: &Project,
-        edit: u64,
-    ) -> Option<crate::notes::Action> {
-        crate::notes::ui(ui, notes, project, edit, &self.agents, self.agent_busy)
-    }
-
     fn activity_ui(&self, ui: &mut egui::Ui) {
         if let Some(plan) = &self.transcript.plan {
             use agent::PlanState;
@@ -621,24 +622,6 @@ impl Services {
         }
     }
 
-    /// Whether the request is about this moment and what is selected, and if so what that is.
-    pub(crate) fn scope_ui(
-        &mut self,
-        ui: &mut egui::Ui,
-        project: &Project,
-        playhead: f64,
-        selected: &HashSet<String>,
-    ) {
-        let only = crate::kit::tool(Icon::CROSSHAIR, "Only this moment").on(self.anchor_agent);
-        self.anchor_agent ^= ui.add(only).clicked();
-        if self.anchor_agent {
-            let (summary, detail) = scope_summary(project, playhead, selected);
-            let summary = egui::RichText::new(summary).small().color(TEXT_MUTED);
-            ui.add(egui::Label::new(summary).truncate())
-                .on_hover_text(detail);
-        }
-    }
-
     /// Who takes the requests, whether they can, and with which model, effort and backup.
     pub(crate) fn who_ui(&mut self, ui: &mut egui::Ui, kind: AgentKind) {
         self.request_models(kind);
@@ -678,7 +661,7 @@ impl Services {
 
     /// Makes `kind` the agent that gets the notes, here and in `veecut agent`.
     pub(super) fn send_notes_to(&mut self, kind: AgentKind) {
-        self.update_config("the agent that gets your notes", |config| {
+        self.update_config("who takes your requests", |config| {
             config.agent.default = Some(kind.name().into());
         });
     }
@@ -999,6 +982,7 @@ mod tests {
     #[test]
     fn step_feed_updates_rows_in_place_and_keeps_only_the_last_140() {
         let row = |index: usize, ok| StepRow {
+            kind: agent::StepKind::Tool,
             id: index.to_string(),
             label: "Read a file".into(),
             detail: String::new(),

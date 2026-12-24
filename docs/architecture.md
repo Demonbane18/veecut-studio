@@ -1771,13 +1771,13 @@ during playback. "This clip" means the selected clip, or else the main clip unde
 `app.rs` holds the `Studio` struct, `new`, `poll`, the clipboard and the frame loop. Each cluster of
 `impl Studio` is a child module declared with `#[path]`, and the state of a part is a struct in that
 part's own file. The window is four cards: `browse/` (left: `media`, `audio`, `text`, `captions`,
-`looks`, one file a tab), `preview.rs` with `picture.rs` and the prompt box `ask.rs` (middle),
+`looks`, one file a tab), `preview.rs` with `picture.rs` and the prompt box `ask.rs` with `ask/` (middle),
 `side_panel.rs` with `inspector/` (right) and `tools.rs` with `timeline.rs` (bottom). `bars.rs` is
 the top bar with its menus and `toasts.rs` the messages over the picture. The rest are
 `welcome/` (the start screen: `mod.rs` with its state, `give.rs` the box, `files.rs` and `words.rs`
-what is given and typed, `choose.rs` the kind that suits it, `kinds.rs` the ten kinds, `pictures.rs`
-the price of Higgsfield pictures, `run.rs` the first cut, `projects.rs`), `guide.rs` (First steps),
-`document.rs` (the open project, undo, save and reload), `export.rs`, `note_flow.rs`, `speech.rs`
+what is given and typed, `kinds.rs` the ten kinds, `pictures.rs` the price of Higgsfield pictures,
+`run.rs` the first cut, `projects.rs`), `guide.rs` (First steps), `document.rs` (the open project,
+undo, save and reload), `export.rs`, `note_flow.rs` (what becomes of a request), `compare.rs`, `speech.rs`
 (spoken lines), `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`, `closing.rs`
 (quitting and unsaved edits), `versions.rs`, `listening.rs` (Add captions), `sounds.rs` (music and
 the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flow.rs`.
@@ -1863,16 +1863,29 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
 - **First steps.** A popover of the help button with six steps (add a recording, first cut, play the
   draft, review, ask for a change, export). `guide::done` derives each from what Studio already
   knows; Review counts only after the draft has played three seconds. The next step has its button.
-  It opens by itself for a project Auto-edit just made while `[studio] guide` is on. Reaching the end
-  of a short audition does not count as watching the whole edit. Progress belongs to the open
-  project, not the previous one. Any undoable change completes the Ask step, and Skip does too, so a
-  person without an agent can finish.
+  It is a card of its own over the lower left and opens by itself for a project Auto-edit just made
+  while `[studio] guide` is on, which its cross turns off. Reaching the end of a short audition does
+  not count as watching the whole edit. Progress belongs to the open project, not the previous one.
+  Any undoable change completes the Ask step, and no step needs an agent.
 - **Prompt box.** `ask.rs`, under the picture. At rest one line; focused it grows upward over the
   picture and the player's controls give way. Enter sends, Shift+Enter starts a line, Escape or a
-  click elsewhere closes it and keeps the draft. Its row above the field shows the run (step, time,
-  Stop), then the result (Undo, Compare, reply), or why a request cannot go out with the button that
-  solves it. Earlier requests and the agent's model and effort are popovers of the box. `open_ask`
-  is the one way in for Cmd/Ctrl+K, a selection, a circled spot and First steps.
+  click elsewhere closes it and keeps the draft. `open_ask` is the one way in for Cmd/Ctrl+K, a
+  selection, a circled spot and First steps, and `attach` for a thing to point at.
+  - `ask/mind.rs` owns one worker thread. It measures the edit once per revision
+    (`actions::measure`), then answers with next steps (`suggest`) and with what the typed words
+    mean (`understand`). Only the newest question waits. Names of things ("clip 1") become words the
+    engine knows before it reads them.
+  - Enter waits for that answer, then `note_flow::decide` picks the way: every part understood and
+    no marked section goes to `actions::run_all`, anything else to the connected agent, and without
+    one the row offers the part VeeCut can do. Nothing is asked of an agent, and nothing is
+    downloaded, without that Enter or a yes in the row.
+  - `ask/list.rs` is the list over the field: next steps, all actions after "/", what to point at
+    after "@", and the grey words Tab takes. The examples under an agent's name only fill the field.
+    A test holds them to requests `understand` does not match.
+  - `ask/row.rs` is the row above the field: the run with Stop, then `Says` (a result, a failure or
+    a question) until it is closed or something else is sent. `ask/history.rs` is the drawer.
+  - `ask/voice.rs` records a WAV, reads it with `transcribe::transcribe_if_ready` and types the
+    words. It never sends them.
 - **Messages.** `toasts.rs` draws them over the lower left of the player. One goes after six seconds,
   an error stays in full until it is closed.
 - **Missing media.** When an asset's file is gone, a message names it and
@@ -1902,10 +1915,13 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   footage was; clicks always go by where they are. An edit made here takes `STANDARD`; one from
   an agent or another program (`reload_external`) takes `LARGE` and leaves marks: a green bar on
   what it changed and a tick with the seconds where it took time out of the main track. Items
-  that only moved along with a cut are not marked. The prompt box says what changed, with Show
-  (seek to the first change) and, for a finished note, the agent's name and Undo. Marks and
-  message stay until the next edit made here, an undo or a new note. The playhead keeps the
+  that only moved along with a cut are not marked. A request VeeCut does itself lands the same way.
+  The marks stay until the next edit made here, an undo or a new request. The playhead keeps the
   moment of the footage it was on, and playback goes on from there.
+- **What changed.** `changes.rs` reads two projects and the saved words and says the difference as
+  a person would ("14 pauses cut, 21 seconds shorter"), with the times to look at. The prompt box,
+  its history and Compare use it for built-in requests, agents and other programs alike. Nothing an
+  agent claims goes into it. A new shape lays captions and clips out again; that is not listed.
 - **Motion.** `theme.rs` holds the durations (`MICRO` 80 ms, `STANDARD` 160 ms, `LARGE` 320 ms)
   and one curve.
   `motion.rs` reads the system's reduce-motion setting at launch and when the window comes back
@@ -2140,56 +2156,60 @@ screenshot, and `veecut studio` then exits non-zero. With `VEECUT_STUDIO_GIVE=<p
 and the walk ends when the draft is open. It needs no desktop automation, network,
 speech model or agent account.
 
-### Notes and circles
+### Requests, notes and circles
 
-Point, right of the clock, turns circling on: the next drag on the paused picture circles a spot
-and opens the note, and Point turns itself off, as it does on Escape. It pauses playback, and is off
-while a style is tried or a section is pinned.
+A request is a `Note` (`notes.rs`), whoever does it: `agent` is `None` for VeeCut itself, and then
+`steps` has the engine's actions. The project's self-ignoring `.veecut/notes/` folder holds the list
+(`index.json`), the project before and after each request, and the picture of a circled spot. Nothing
+is written into `project.json`: a request is no edit, and a marker would add an undo step and could
+trigger a style. Lists from older versions load as they are.
 
-Studio stores note text, time and optional region and target IDs in project markers. The project's
-self-ignoring `.veecut/notes/` folder holds the original annotated PNG, queue state, reported cost,
-and the project snapshots used for note undo. Only sharing the frame explicitly includes its path
-in the agent prompt; the selected agent may send the picture to its model provider.
+A request points at things, each with a number the words use ("clip 2", "area 1"): items by ID,
+moments, stretches of time and circled spots. They go to an agent as lines with IDs, times and
+fractions of the picture (`NoteAnnotation::things`), together with the words and result of the
+request before, for "a bit bigger". The live selection counts until the first letter is typed and is
+then kept with the draft. Queued requests move along with cuts (`Note::follow`).
 
-Ask agent on the timeline pins the visible selection, keeping the playhead if it already
-falls on a target or seeking to the middle of the earliest target. The context menu pins
-one item. M keeps the playhead. All three capture the IDs in the draft, separately from
-the live selection. No command is sent until Send or Queue. A changed visual revision
-blocks sending stale targets. This path captures no picture.
+Point, right of the clock and in the box, takes the next circle on the paused picture, a clicked
+item or a drag along the ruler, and then turns itself off, as it does on Escape. It pauses playback,
+and is off while a style is tried or a section is marked. Only sharing the picture of a circle puts
+its path in the agent's prompt; the agent may send it to its model provider. A circle on a picture
+that has changed since is refused.
 
-Ask in Only a part pins a time interval instead of the live selection. It
-opens an empty composer, highlights the interval, and suspends the full export form.
-`VEECUT_STUDIO_DIALOG=section-note` captures this state. No render, attachment or
-agent run starts. The private queue saves the exclusive end and preview size alongside
-the original playhead and fps. Both marks are inclusive in Studio and the shared agent
-prompt, which also gives the half-open interval in seconds. This is a scope instruction,
-not a restriction on what the agent can do. Studio checks the visual revision before
-queueing, on retry and at dispatch, including after saving the marker. Adding another
-note alone does not invalidate a section. Older notes have no section.
+Ask in Only a part marks a time interval instead of the live selection. It opens an empty box,
+highlights the interval, and suspends the export form. `VEECUT_STUDIO_DIALOG=section-note` captures
+this state. The list saves the exclusive end and preview size alongside the original playhead and
+fps. Both marks are inclusive in Studio and the shared agent prompt, which also gives the half-open
+interval in seconds. This is a scope instruction, not a restriction on what the agent can do. Studio
+checks the visual revision before queueing, on retry and at dispatch. A marked section always goes to
+an agent.
 
-Compare (`compare.rs`) loads the saved edits, not today's project, and renders both at the
-same requested time, snapped to each edit's frame rate. Media resolves from the project
-directory. A shorter edit shows End of edit. One worker holds the two snapshots while
-the dialog is open; only one pair is in flight and only the newest seek waits. Scrubbing
-does not write a file, change the playhead or run an agent. `VEECUT_STUDIO_DIALOG=compare`
-captures the latest note with both snapshots.
+Requests run one at a time. A built-in one runs on a thread with a copy of the project; when the edit
+changed meanwhile, it runs again on the new one, and it lands as one undo step or not at all. An
+agent saves as often as it likes: `reload_external` adds one undo step for all saves of a run, unless
+somebody edits in between, which starts another. Stop, a failure and reopening Studio pause the
+queue. Interrupted agent runs are marked Unknown and never sent again by themselves. An interrupted
+built-in one left nothing behind.
 
-Undo availability compares the whole project's fingerprint, cached per document revision
-and discarded on project switch. The final restore still checks equality against the saved
-project. The visual fingerprint for circles is independent. For the warm redraw benchmark
-(32 notes, 600 caption pages), use
-`cargo test -p veecut-studio note_history_repaint -- --ignored --nocapture`.
+Undo of a request undoes its step when nothing came after it. Otherwise `edits_since` counts the
+later edits on the undo stack, the row asks, and going back to the saved project before the request
+is one step of its own. Cmd+Z and Redo over the same step do the same to the request, found by the
+fingerprints of the project before and after. The words, what they pointed at and the selection come
+back when the box is empty; a circle has to be drawn again.
 
-Notes run one at a time. Reopening Studio or stopping the agent pauses the queue. Interrupted
-notes are marked Unknown and never sent again automatically. Undo this note restores the project
-from before that run if no newer edits remain. Undo newer edits first if the project has changed.
+Compare (`compare.rs`) loads the saved edits, not today's project. Its clock runs on the footage of
+the first edit, and `Moments` from `landing.rs` finds the same moment in the second, so both pictures
+stay on the same words after a cut. `changes::side_by_side` lists the differences to step through.
+One worker holds the two snapshots while the dialog is open; only one pair is in flight and only the
+newest seek waits. Looking around does not write a file, change the playhead or run an agent.
+`VEECUT_STUDIO_DIALOG=compare` captures the latest request with both snapshots.
 
-A run that ends because the agent could not work pauses the queue and checks readiness again.
-While readiness is being checked, queued notes wait. With `[agent] fallback` set, the next
-agent may finish a note; its row then names the agent and model that did the work. Fallback is
-off for a project opened from outside the workspace's `projects/` folder, which the replay
-check does not watch. "Send again with", on a failed row, queues a copy as a new note and runs
-it next; the failed row and its undo stay as they were.
+A run that ends because the agent could not work pauses the queue and checks readiness again. While
+readiness is being checked, requests for an agent wait and built-in ones do not. With `[agent]
+fallback` set, the next agent may finish a request; its row then names the agent and model that did
+the work. Fallback is off for a project opened from outside the workspace's `projects/` folder, which
+the replay check does not watch. "Send again", on a failed row, queues a copy and runs it next; the
+failed one and its undo stay as they were.
 
 ## Skills and look packs
 

@@ -465,7 +465,7 @@ impl Studio {
                     let fade = doc.project.main().items.first();
                     let fade = fade.and_then(|item| Some(item.clip()?.fade_in));
                     self.seek(fade.unwrap_or(0.0));
-                    self.post_change("Your first cut is ready".into(), line, None);
+                    self.say_done("Your first cut is ready", line);
                     if let Some(wish) = wish {
                         self.services.prompt = wish;
                     }

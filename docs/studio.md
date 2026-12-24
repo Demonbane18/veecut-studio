@@ -14,13 +14,13 @@ A pasted script is read aloud by a voice on your computer. The first time, VeeCu
 
 Your files stay where they are and are never changed. **Stop** keeps everything in the box, so you can try again. Anything else you asked for in the box waits in the prompt box of the editor; it is not sent until you press Enter. If VeeCut picks the wrong language, choose it under the sliders icon; the workspace remembers it.
 
-**First steps**, in the help menu (?) at the top right, walks a first edit in six steps, from adding a recording to the exported file. It opens after your first cut until you press **Don't open by itself** (`[studio] guide = false` in `~/.veecut/config.toml`).
+**First steps** is a small card at the lower left that opens after your first cut. Its six steps, from adding a recording to the exported file, tick themselves. It goes away when you open a window such as Export. Close it yourself and it stays closed (`[studio] guide = false` in `~/.veecut/config.toml`); the help menu (?) at the top right brings it back.
 
 Need a second version, say a 16:9 cut of a 9:16 edit? Point at a project, open its menu (the dots) and choose **Duplicate**, or run `veecut copy --name "Wide version"`. The copy has the same edit and points at the same media; the original stays as it is. The menu also renames a project, opens its folder and deletes it. **Delete** asks first and moves the edit to the Trash. Your recordings and exported videos stay.
 
 ## Check the first draft
 
-**1 to check** in the top bar opens what Auto-edit was unsure about. The button with a time plays that part, and **Fine** clears the note. **What VeeCut did**, under First steps, says what it changed in your recording.
+**1 to check** in the top bar opens what Auto-edit was unsure about, what **Check the video** found, and requests that stopped halfway. The time plays that part, and the circle in front ticks it off. **What VeeCut did**, under First steps, says what it changed in your recording.
 
 An automatic hook is always a complete short sentence. If none fits, Auto-edit leaves the hook out and asks for a line in review.
 
@@ -105,16 +105,20 @@ Studio saves as you work, and every way of closing it saves your last edit. It a
 
 **Earlier versions** is in the menu of the project's name. VeeCut keeps the project's last 50 saves, yours and your agent's. Each shows the picture at your playhead as it was then, its age and what changed since. **Go back to this** is one step that Undo takes back.
 
-## Ask an agent
+## Say what should change
 
-An agent is optional, and none is connected at first. [Work with a coding agent](agents.md) explains how to connect one, what it gets and what it may do.
+The box under the picture takes plain words, in English or Taglish: "cut the pauses and add captions", "gawing mas malaki ang captions". Cmd+K opens it, Enter sends, Shift+Enter starts a new line.
 
-- Type in the box under the picture (Cmd+K) and press Enter. Shift+Enter starts a new line.
-- A request is about what is selected and the moment of the playhead. To ask about one thing, select it first, or right-click it and choose **Ask agent about this**. Selecting something else won't redirect the draft. A picture stays on your computer unless you choose to share it.
-- The agent changes the edit and the preview follows. It renders or opens a video only when your request asks for one.
-- While it works, the box shows the step it is on, the time and **Stop**. Afterwards it says what changed, with **Undo**, **Compare** and the full reply. The clock icon in the box has your earlier requests, and the agent's name has its model and effort. Checking an agent and signing in are on its card in **Connections**.
-- When an agent or another program changes the open project, the timeline shows what it did: a green bar on each changed item and a green tick, with the seconds, where time was cut. **Show** goes to the first change. The marks go away with your next edit.
-- **Compare** shows the saved edits before and after a request. Scrub both pictures together without moving your playhead. **Undo** restores the earlier edit if nothing else has changed since.
+- **Free, on this computer.** VeeCut does the common edits itself, at once, without an agent and without sending anything anywhere. The buttons in the box are the best next steps for this edit, and `/` shows all of them. Right-click one you never want for **Don't suggest this**. Captions need a speech model once; the box names its size and waits for your yes.
+- **With an agent.** Everything else goes to the coding agent you connected. None is connected at first, and the box says so only when a request needs one. [Work with a coding agent](agents.md) explains how to connect one, what it gets and what it may do. The name at the lower right says who takes the words you typed, with the agent's model, effort and backup behind it.
+- **What it is about.** A request is about what is selected when you start typing. The crosses take that off. Type `@` for this moment, a clip, a caption, a text or a file by its name, or press the hand (P) and circle a spot, click a clip or drag along the times. Each gets a number in your words, such as "clip 1", and the same number on the timeline. A picture of a circled spot stays on your computer unless you share it.
+- **Speak it.** The microphone writes down what you say, on your computer, for you to read before you send it.
+- **While it works** the row over the box says what is going on, with **Stop**. You can go on editing, and send the next request: it waits its turn.
+- **Afterwards** the row says what changed, read from the edit itself: "14 pauses cut, 21 seconds shorter". The times jump there. **Compare** shows both edits at the same moment of your footage, one change after the other.
+- **Undo** takes a whole request back in one step and puts your words back in the box, so you can say it differently. If you edited since, it asks first and says how many of those edits would go too. Cmd+Z does the same.
+- The clock has your earlier requests: what each changed, **Go back** to before it, and **Use again**.
+
+When an agent or another program changes the open project, the timeline shows what it did: a green bar on each changed item and a green tick, with the seconds, where time was cut. The marks go away with your next edit.
 
 ## Export
 
@@ -181,9 +185,12 @@ Cmd on macOS, Ctrl elsewhere. Press ? for this list in the editor, and type to s
 | Cmd+1 to Cmd+4, Cmd+7 | Open Media, Audio, Text, Captions or Looks |
 | Cmd+F | Search styles in Looks, otherwise find media by filename or generation prompt. Esc clears the search. |
 | Cmd+Shift+F | Find spoken words. Enter steps forward, Shift+Enter back. Esc clears the search. |
-| M | Ask about this moment and the selected items |
-| P | Point at a spot in the picture to ask about |
-| Cmd+K / Enter | Type a request to an agent / send it |
+| M | Ask about this moment |
+| P | Point at what to change: circle a spot, click a clip or drag along the times |
+| Cmd+K / Enter | Type what should change / send it |
+| Tab | Take the grey words in the box |
+| / | Everything VeeCut can do itself |
+| Cmd+. | Stop what is running |
 | Cmd+= / Cmd+- / Shift+Z | Zoom the timeline in / out / to fit |
 | Esc | Cancel a drag, close a dialog or clear the selection |
 

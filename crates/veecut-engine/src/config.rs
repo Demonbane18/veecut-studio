@@ -230,6 +230,9 @@ pub struct StudioConfig {
     /// Draws every move where it ends. None follows the system's setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reduce_motion: Option<bool>,
+    /// Actions the prompt box no longer suggests by itself, by id: "Don't suggest this".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_suggested: Vec<String>,
 }
 
 impl Default for StudioConfig {
@@ -238,6 +241,7 @@ impl Default for StudioConfig {
             guide: true,
             text_size: TextSize::default(),
             reduce_motion: None,
+            not_suggested: Vec::new(),
         }
     }
 }

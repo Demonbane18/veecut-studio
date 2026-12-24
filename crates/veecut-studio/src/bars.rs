@@ -13,7 +13,7 @@ const HEIGHT: f32 = 46.0;
 pub(super) struct Menus {
     /// The project's new name, while it is typed. Escape drops it.
     pub(super) rename: Option<String>,
-    /// The first edit in six steps, from the help menu.
+    /// The first edit in six steps, in a card of its own.
     pub(super) steps: bool,
     /// What the first cut and the agents left to check.
     pub(super) review: bool,
@@ -22,7 +22,7 @@ pub(super) struct Menus {
 
 impl Menus {
     pub(super) fn open(&self) -> bool {
-        self.steps || self.review || self.settings
+        self.review || self.settings
     }
 }
 
@@ -209,12 +209,6 @@ impl Studio {
                 ui.small(egui::RichText::new(version).color(theme::TEXT_MUTED));
             });
         });
-        let mut open = std::mem::take(&mut self.menus.steps);
-        let act = kit::popover(&help, &mut open, 300.0, |ui| self.steps_ui(ui));
-        self.menus.steps = open;
-        if let Some(Some(act)) = act {
-            self.guide_act(act, ui.ctx());
-        }
     }
 
     /// Copies what a bug report needs and opens the page to put it in.

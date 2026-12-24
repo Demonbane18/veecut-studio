@@ -100,10 +100,13 @@ impl Studio {
         });
     }
 
-    /// How much waits for a look: notes of the first cut, and edits an agent did not finish.
+    /// How much waits for a look: notes of the first cut, what VeeCut found since, and requests
+    /// that stopped halfway.
     pub(super) fn to_check(&self) -> usize {
         self.document.as_ref().map_or(0, |doc| {
-            inspector::pending_reviews(&doc.project).count() + self.notes.unfinished_edits().count()
+            inspector::pending_reviews(&doc.project).count()
+                + self.ask.findings.len()
+                + self.notes.unfinished_edits().count()
         })
     }
 
@@ -114,48 +117,57 @@ impl Studio {
         }
         let Some(doc) = &self.document else { return };
         let mut changes = Vec::new();
-        let mut compare = None;
+        let mut act = None;
+        let mut fine = None;
         kit::scroll(ui, "review", 400.0, |ui| {
             if self.to_check() == 0 {
                 ui.weak("Nothing left to check.");
                 return;
             }
-            if inspector::pending_reviews(&doc.project).next().is_some() {
-                inspector::needs_review(ui, &doc.project, &mut changes);
+            inspector::needs_review(ui, &doc.project, &mut changes);
+            for (index, words) in self.ask.findings.iter().enumerate() {
+                let at = inspector::time_in(words).filter(|at| *at < doc.project.duration());
+                let row = ui.push_id(("finding", index), |ui| inspector::check_row(ui, words, at));
+                match (row.inner, at) {
+                    (Some(inspector::Checked::Fine), _) => fine = Some(index),
+                    (Some(inspector::Checked::Look), Some(at)) => {
+                        inspector::request_play(ui.ctx(), at);
+                    }
+                    _ => {}
+                }
             }
-            let duration = doc.project.duration();
             for note in self.notes.unfinished_edits().rev() {
                 ui.push_id(note.id, |ui| {
-                    ui.separator();
-                    let state = if note.state == notes::State::Failed {
-                        "failed"
-                    } else {
-                        "was interrupted"
-                    };
-                    ui.colored_label(theme::WARN, format!("{} {state}", note.agent.label()));
-                    ui.strong(&note.marker.note);
-                    if let Some(message) = &note.message {
-                        ui.label(message);
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if note.can_compare() && ui.button("Compare").clicked() {
-                            compare = Some(note.id);
+                    let words = format!(
+                        "{} stopped halfway: {}",
+                        crate::changes::quote(&note.marker.note),
+                        note.changes.join(", ")
+                    );
+                    match inspector::check_row(ui, &words, note.times.first().copied()) {
+                        Some(inspector::Checked::Fine) => {
+                            act = Some(notes::Action::Remove(note.id));
                         }
-                        let at = note.marker.at;
-                        let here = note.anchored
-                            && (0.0..duration).contains(&at)
-                            && !note.target_missing(&doc.project);
-                        let play = crate::timeline::fine_clock(at);
-                        if here && ui.button((Icon::PLAY, play)).clicked() {
+                        Some(inspector::Checked::Look) => {
+                            let at = note.times.first().copied().unwrap_or_default();
                             inspector::request_play(ui.ctx(), at);
+                        }
+                        None => {}
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(34.0);
+                        if ui.add(kit::quiet("Compare")).clicked() {
+                            act = Some(notes::Action::Compare(note.id));
                         }
                     });
                 });
             }
         });
+        if let Some(index) = fine {
+            self.ask.findings.remove(index);
+        }
         self.apply(changes);
-        if let Some(id) = compare {
-            self.note_action(notes::Action::Compare(id));
+        if let Some(act) = act {
+            self.note_action(act);
         }
     }
 }

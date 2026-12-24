@@ -91,6 +91,40 @@ pub(super) fn present(wanted: &str) -> Option<&'static str> {
         .map(|m| m.name)
 }
 
+/// The size of the model `wanted`, or of the usual one, when it still has to be downloaded.
+pub(super) fn missing(wanted: Option<&str>) -> Option<u64> {
+    let m = model(wanted.unwrap_or(DEFAULT_MODEL)).ok()?;
+    (cfg!(feature = "whisper") && !m.pin.is_at(&model_path(m))).then_some(m.pin.bytes)
+}
+
+/// Where the model `wanted`, or the usual one, is: downloaded first when it is not there yet.
+#[cfg(feature = "whisper")]
+fn fetch_file(
+    wanted: Option<&str>,
+    progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
+) -> Result<(&'static Model, PathBuf)> {
+    let m = model(wanted.unwrap_or(DEFAULT_MODEL))?;
+    let path = model_path(m);
+    let url = format!(
+        "https://huggingface.co/ggerganov/whisper.cpp/resolve/{REVISION}/{}",
+        m.pin.file
+    );
+    crate::download::ensure_file(&m.pin, &url, &path, progress, cancel)?;
+    Ok((m, path))
+}
+
+pub(super) fn fetch(
+    wanted: Option<&str>,
+    progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
+) -> Result<()> {
+    #[cfg(feature = "whisper")]
+    return fetch_file(wanted, progress, cancel).map(|_| ());
+    #[cfg(not(feature = "whisper"))]
+    transcribe(Path::new(""), wanted, None, false, progress, cancel).map(|_| ())
+}
+
 pub(super) fn status() -> String {
     let m = &MODELS[0];
     let path = model_path(m);
@@ -133,13 +167,7 @@ pub(super) fn transcribe(
     progress: &mut dyn FnMut(&str),
     cancel: &Stop,
 ) -> Result<Transcript> {
-    let m = self::model(model.unwrap_or(DEFAULT_MODEL))?;
-    let path = model_path(m);
-    let url = format!(
-        "https://huggingface.co/ggerganov/whisper.cpp/resolve/{REVISION}/{}",
-        m.pin.file
-    );
-    crate::download::ensure_file(&m.pin, &url, &path, progress, cancel)?;
+    let (m, path) = fetch_file(model, progress, cancel)?;
     let job = Job {
         media: media.into(),
         model: path,

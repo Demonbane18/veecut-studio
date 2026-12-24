@@ -405,6 +405,7 @@ impl Timeline {
     }
 
     /// The time of the first thing an agent changed.
+    #[cfg(test)]
     pub(crate) fn first_change(&self, project: &Project) -> Option<f64> {
         let marks = self.marks.iter().filter_map(|id| project.item(id));
         marks

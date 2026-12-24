@@ -347,12 +347,12 @@ fn set_frame(item: &mut Item, frame: Rect) {
     }
 }
 
-/// `rect` times `by`, about its middle.
 /// Words behind a person fill the width of the picture until somebody gives them a size.
 pub(super) fn fits_itself(text: &Text) -> bool {
     text.preset == TextPreset::Mega && text.style.size.is_none()
 }
 
+/// `rect` times `w` and `h`, about its middle.
 fn scaled(rect: Rect, w: f32, h: f32) -> Rect {
     let (new_w, new_h) = (rect.w * w, rect.h * h);
     Rect {

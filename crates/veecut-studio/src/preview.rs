@@ -250,6 +250,9 @@ impl Studio {
         if right.add(full).clicked() {
             self.expanded_preview = !self.expanded_preview;
         }
+        if narrow {
+            right.spacing_mut().button_padding.x = 6.0;
+        }
         self.shape_menu(&mut right, row.width() >= 560.0);
         // In a narrow player the prompt box still has the pointing.
         if !narrow {
@@ -258,7 +261,7 @@ impl Studio {
 
         // In the middle of the picture, or of what the sides leave.
         let size = egui::vec2(100.0, 32.0);
-        let half = size.x / 2.0 + 4.0;
+        let half = size.x / 2.0 + 2.0;
         let from = left.min_rect().right() + half;
         let to = (right.min_rect().left() - half).max(from);
         let center = egui::pos2(row.center().x.clamp(from, to), row.center().y);

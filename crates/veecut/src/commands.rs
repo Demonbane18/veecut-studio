@@ -1146,7 +1146,10 @@ impl Ctx {
             match (self.input(music), music.to_string_lossy().parse()) {
                 (Ok(file), _) => req.music = Some(file),
                 (Err(_), Ok(bed)) => req.bed = Some(bed),
-                (Err(error), _) => return Err(error),
+                (Err(no_file), Err(no_name)) => {
+                    let named = music.extension().is_none();
+                    return Err(if named { no_name } else { no_file });
+                }
             }
         }
         match &args.script {

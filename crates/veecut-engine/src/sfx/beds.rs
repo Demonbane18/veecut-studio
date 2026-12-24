@@ -122,7 +122,9 @@ impl std::str::FromStr for Bed {
             .into_iter()
             .find(|bed| asked == bed.slug() || asked == bed.label().to_lowercase());
         known.with_context(|| {
-            format!("there is no music called {name:?}; use pads, plucks, beat, arcade or forest")
+            format!(
+                "there is no music called {name:?}; use calm, gentle, upbeat, arcade or night forest"
+            )
         })
     }
 }

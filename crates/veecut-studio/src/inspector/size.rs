@@ -118,6 +118,7 @@ fn spot(ui: &mut Ui, scene: &Scene, kind: TrackKind, item: &mut Item, place: Pla
     kit::row(ui, "Place", |ui| {
         let mut middle = place.center;
         let unit = Unit::PERCENT;
+        let wide = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).min(72.0);
         let changed = [("Y ", &mut middle.y), ("X ", &mut middle.x)]
             .map(|(name, value)| {
                 draft_widget(ui, value, |ui, value| {
@@ -126,7 +127,7 @@ fn spot(ui: &mut Ui, scene: &Scene, kind: TrackKind, item: &mut Item, place: Pla
                         .speed(0.002)
                         .custom_formatter(move |value, _| unit.show(value))
                         .custom_parser(move |words| unit.read(words));
-                    ui.add_sized(egui::vec2(72.0, 26.0), number)
+                    ui.add_sized(egui::vec2(wide, 26.0), number)
                         .accessible_name(name.trim())
                 })
             })

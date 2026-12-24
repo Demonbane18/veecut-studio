@@ -69,7 +69,10 @@ impl Studio {
                 }
                 let (rect, _) = ui.allocate_exact_size(available, egui::Sense::hover());
                 let cropping = self.picture.source.is_some();
-                if cropping {
+                if duration <= 0.0 && self.style_trial.is_none() {
+                    self.browse.picture = None;
+                    self.empty_stage(ui, rect);
+                } else if cropping {
                     let size = egui::vec2(rect.width(), CONTROLS);
                     let row = egui::Rect::from_min_size(rect.left_bottom(), size);
                     self.footage(ui, rect, row);
@@ -242,7 +245,7 @@ impl Studio {
         }
         // In a narrow player the inspector still has the shape and the prompt box the pointing.
         if row.width() >= 300.0 {
-            self.shape_menu(&mut right);
+            self.shape_menu(&mut right, row.width() >= 560.0);
         }
         if !narrow {
             self.point_tool(&mut right);
@@ -272,26 +275,20 @@ impl Studio {
     }
 
     /// The shape of the video, and the edges that phone apps cover.
-    fn shape_menu(&mut self, ui: &mut egui::Ui) {
+    fn shape_menu(&mut self, ui: &mut egui::Ui, wide: bool) {
         let Some(doc) = &self.document else { return };
         let shape = doc.project.canvas.aspect_name();
         let caret = Icon::CARET_DOWN.size(12.0);
-        let button = ui.add(egui::Button::new((shape.as_str(), caret)));
+        let words = if wide {
+            crate::shapes::name(&shape)
+        } else {
+            &shape
+        };
+        let button = ui.add(egui::Button::new((words, caret)));
         button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Video shape"));
         let mut chosen = None;
         kit::menu(&button, |ui| {
-            for (icon, aspect, words) in [
-                (Icon::DEVICE_MOBILE, "9:16", "Tall, for phones"),
-                (Icon::MONITOR, "16:9", "Wide"),
-                (Icon::RECTANGLE, "4:5", "Portrait post"),
-                (Icon::SQUARE, "1:1", "Square"),
-            ] {
-                let on = aspect == shape;
-                let icon = if on { icon.tint(theme::ACCENT) } else { icon };
-                if kit::menu_row(ui, icon.filled(on), words, aspect).clicked() && !on {
-                    chosen = Some(aspect);
-                }
-            }
+            chosen = crate::shapes::rows(ui, &shape);
             ui.separator();
             let on = self.safe_guide;
             let icon = if on {
@@ -713,8 +710,7 @@ mod tests {
             frame(s, vec![event(true), event(false)]);
         };
         wait_ready(&mut studio);
-        studio.browse.looks.part = looks::Part::Mixes;
-        studio.services.show_mixes(true);
+        studio.browse.looks.part = looks::Part::Styles;
         frame(&mut studio, vec![]);
         let click = |s: &mut Studio, label: &str| {
             let output = frame(s, vec![]);
@@ -804,7 +800,7 @@ mod tests {
         assert!(studio.document.as_ref().unwrap().undo.is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
-        // Entering a part leaves Mixes without carrying a prior trial or its search.
+        // Entering a part leaves the styles without carrying a prior trial or its search.
         click(&mut studio, "Parts");
         frame(&mut studio, vec![]);
         click(&mut studio, "Canvas");

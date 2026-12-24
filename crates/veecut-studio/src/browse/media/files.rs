@@ -46,6 +46,8 @@ pub(in crate::app) enum Done {
         path: PathBuf,
     },
     Folder(Vec<PathBuf>),
+    /// The first files of an empty edit, for its timeline.
+    First(Vec<PathBuf>),
     /// A color file, and the clip to filter with it; without one, the whole video.
     Lut {
         asset: Box<Asset>,
@@ -81,6 +83,26 @@ pub(super) fn uses(project: &Project) -> HashMap<String, usize> {
         add(asset);
     }
     uses
+}
+
+/// Puts `files` on the timeline of an edit with nothing on it: videos and pictures one after
+/// another, sounds under them.
+pub(in crate::app) fn in_order(project: &Project, files: &[Asset]) -> Vec<Op> {
+    let main = &project.main().id;
+    let files = files.iter();
+    let files = files.filter(|asset| asset.kind != AssetKind::Lut && !own_business(asset));
+    files
+        .map(|asset| {
+            let mut op = add_clip(asset.id.clone(), 0.0);
+            if let Op::AddClip { track, start, .. } = &mut op
+                && asset.kind != AssetKind::Audio
+            {
+                *track = Some(main.clone());
+                *start = None;
+            }
+            op
+        })
+        .collect()
 }
 
 /// Takes a file out of the project with its clips and whatever else used it. Every op leaves a
@@ -435,6 +457,7 @@ impl Studio {
                     self.import_files(ctx, files);
                 }
             }
+            Ok(Done::First(files)) => self.add_first(ctx, files),
             Ok(Done::Lut {
                 asset,
                 source,

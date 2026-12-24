@@ -5,21 +5,15 @@ use pictures::Footage;
 pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, ops: &mut Vec<Op>) {
     let project = scene.project;
     let mut canvas = project.canvas.clone();
-    let shapes = ["9:16", "16:9", "4:5", "1:1"];
-    let now = canvas.aspect_name();
-    let mut shape = shapes.into_iter().find(|shape| *shape == now).unwrap_or("");
-    let mut ch = false;
-    kit::row(ui, "Shape", |ui| {
-        if kit::segments(ui, &mut shape, &shapes.map(|shape| (shape, shape)))
-            && let Some(preset) = Canvas::from_aspect(shape)
-        {
-            canvas.width = preset.width;
-            canvas.height = preset.height;
-            ch = true;
-        }
-    });
-    if ch {
+    let chosen = crate::shapes::row(ui, Some(&canvas.aspect_name()), false);
+    if let Some(preset) = chosen.flatten().and_then(Canvas::from_aspect) {
+        canvas.width = preset.width;
+        canvas.height = preset.height;
         ops.push(set("/canvas", json!(canvas)));
+    }
+    if project.duration() <= 0.0 {
+        // Everything else is about a video that is not there yet.
+        return;
     }
     let first = project.main_at(scene.playhead).map(|(_, item)| item);
     let own = first.and_then(|item| Footage::of(scene, item, item.clip()?));

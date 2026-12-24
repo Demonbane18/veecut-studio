@@ -22,7 +22,7 @@ To compare the same part across styles, press **What it changes** in **Looks > S
 
 Studio's names for the parts and their ids in files and on the command line: Background `canvas`, Color `look`, Captions `captions`, Text `text`, Clips `clips`, Transitions `transitions`, Layers `overlays`, Music `music`, Sounds `sfx`.
 
-The **Parts** menu shows the last pack used for each part. **Check again** compares the installed files to the saved versions. If a pack changed or went missing, the check leaves the edit alone, and you can still adjust the timeline by hand. `veecut status --json` and MCP `status` report the same information under `style_parts`.
+The menu **What it changes** shows the last pack used for each part. **Check again** compares the installed files to the saved versions. If a pack changed or went missing, the check leaves the edit alone, and you can still adjust the timeline by hand. `veecut status --json` and MCP `status` report the same information under `style_parts`.
 
 ## Save your own style
 

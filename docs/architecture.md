@@ -2663,7 +2663,7 @@ the manifest describe the style itself.
   main-track B-roll.
 - Text overrides patch the items present at apply time. Text added later keeps its preset default
   until the look is applied again.
-- **Save this look** (`save_look.rs`) captures a nonempty selection and starts with the parts that differ
+- **Save this style** (`save_look.rs`) captures a nonempty selection and starts with the parts that differ
   from a new project's. The typed name becomes `[pack] name`, its `workspace::slugify` the folder. A
   schema-2 `parts_only = true` look declares
   the `parts_only` capability so older readers refuse it. The planner scopes preview, apply

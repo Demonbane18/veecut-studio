@@ -696,7 +696,7 @@ impl Studio {
                 let doc = self
                     .document
                     .as_ref()
-                    .context("Save this look needs a project")?;
+                    .context("Save this style needs a project")?;
                 let shot = doc.style_shot(self.epoch, self.playhead);
                 self.services.open_save_look(&self.workspace, &shot);
             }

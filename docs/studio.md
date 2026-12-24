@@ -275,7 +275,7 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_DIALOG=rebuild` | Reviews caption pages without applying them |
 | `VEECUT_STUDIO_DIALOG=compare` | Shows the newest request with saved before and after edits |
 | `VEECUT_STUDIO_DIALOG=review\|failed` | Shows the draft or request review reached from Export |
-| `VEECUT_STUDIO_DIALOG=mix` | Opens Save this look without saving anything |
+| `VEECUT_STUDIO_DIALOG=mix` | Opens Save this style without saving anything |
 | `VEECUT_STUDIO_DIALOG=export` | Opens Export. `VEECUT_STUDIO_CLICK=Export` then starts it, `VEECUT_STUDIO_HOVER=Stop` waits for the first picture and `VEECUT_STUDIO_HOVER=Copy` for a short video to finish. Set `VEECUT_STUDIO_EXPORT_ASPECT` to `9:16`, `16:9`, `4:5` or `1:1` to preview a preset. |
 | `VEECUT_STUDIO_DIALOG=section\|section-note` | Shows Only a part around `VEECUT_STUDIO_AT` without writing a video, or an unsent request about it |
 | `VEECUT_STUDIO_DIALOG=exports` | Shows this project's earlier videos without opening a player |

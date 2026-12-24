@@ -15,10 +15,11 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use nnnoiseless::DenoiseState;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::in_agent_run;
 use crate::fsutil;
 use crate::media;
 use crate::sfx::{Biquad, Pass};
@@ -63,6 +64,21 @@ pub(crate) struct Missing {
     from: usize,
     to: usize,
     path: PathBuf,
+}
+
+impl Missing {
+    /// Anybody can start [`serve`]'s child by hand, so it writes only what [`plan`] asks for: files
+    /// with these names, right in the `.cache` of a project.
+    fn check(&self) -> Result<()> {
+        let named = named(self.path.clone()).map(|known| (known.from, known.to));
+        let folder = self.path.parent().and_then(Path::file_name);
+        ensure!(
+            named == Some((self.from, self.to)) && folder.is_some_and(|name| name == ".cache"),
+            "{} is no file for a cleaned-up voice",
+            self.path.display()
+        );
+        Ok(())
+    }
 }
 
 /// The file in `cache` that covers each stretch, in order, and which of them are not there yet.
@@ -142,7 +158,11 @@ pub fn serve() {
         let job = args.next().unwrap_or_default();
         let done = serde_json::from_str::<Vec<Missing>>(&job.to_string_lossy())
             .map_err(anyhow::Error::from)
-            .and_then(|missing| make(&missing));
+            .and_then(|missing| {
+                ensure!(!in_agent_run(), "agents cannot run this");
+                missing.iter().try_for_each(Missing::check)?;
+                make(&missing)
+            });
         if let Err(error) = &done {
             eprintln!("{error:#}");
         }
@@ -233,7 +253,8 @@ fn forget(path: &Path) -> bool {
 /// What a file is called while it is made.
 const PART: &str = ".cleaning-";
 
-/// The file appears when it is complete.
+/// The file appears when it is complete. It ends where the recording does, however far the
+/// project says that one goes: the mix fills up what is missing with silence.
 fn make_one(file: &Missing) -> Result<()> {
     let Missing { source, path, .. } = file;
     let folder = path.parent().unwrap_or(path);
@@ -247,14 +268,12 @@ fn make_one(file: &Missing) -> Result<()> {
     let part = fsutil::part_file(folder, PART, ".pcm")?;
     let mut out = BufWriter::new(part.as_file());
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(WORKERS));
-    let all: Vec<usize> = (file.from..file.to).collect();
     // The network does not end one piece quite like it begins the next: they fade into each other.
     let mut tail: Vec<f32> = Vec::new();
-    for group in all.chunks(workers) {
+    'pieces: for first in (file.from..file.to).step_by(workers) {
         let done: Vec<Result<Vec<f32>>> = std::thread::scope(|s| {
-            let jobs: Vec<_> = group
-                .iter()
-                .map(|&piece| s.spawn(move || clean_piece(source, piece)))
+            let jobs: Vec<_> = (first..file.to.min(first + workers))
+                .map(|piece| s.spawn(move || clean_piece(source, piece)))
                 .collect();
             let join = |job: std::thread::ScopedJoinHandle<_>| {
                 job.join().unwrap_or_else(|_| Err(anyhow!("it crashed")))
@@ -263,6 +282,9 @@ fn make_one(file: &Missing) -> Result<()> {
         });
         for piece in done {
             let mut piece = piece?;
+            if piece.is_empty() {
+                break 'pieces;
+            }
             for (i, (to, from)) in piece.iter_mut().zip(&tail).enumerate() {
                 *to = from + (*to - from) * (i / 2) as f32 / FADE as f32;
             }
@@ -286,7 +308,8 @@ fn make_one(file: &Missing) -> Result<()> {
 /// Samples over which one piece fades into the next, 10 ms.
 const FADE: usize = 480;
 
-/// One piece and [`FADE`] more samples in stereo, silent where the recording is over.
+/// One piece and [`FADE`] more samples in stereo, silent after the end of the recording. Empty when
+/// the recording is over before the piece begins.
 fn clean_piece(source: &Path, piece: usize) -> Result<Vec<f32>> {
     let start = piece as f64 * PIECE;
     let begin = (start - AROUND).max(0.0);
@@ -296,6 +319,10 @@ fn clean_piece(source: &Path, piece: usize) -> Result<Vec<f32>> {
         2,
         Some((begin, start + PIECE + AROUND)),
     )?;
+    let skip = ((start - begin) * RATE as f64).round() as usize;
+    if samples.len() / 2 <= skip {
+        return Ok(Vec::new());
+    }
     let pairs = samples.as_chunks::<2>().0.iter();
     let (mut left, mut right): (Vec<f32>, Vec<f32>) = pairs.map(|s| (s[0], s[1])).unzip();
     drop(samples);
@@ -307,7 +334,6 @@ fn clean_piece(source: &Path, piece: usize) -> Result<Vec<f32>> {
         denoise(&mut right);
     }
     even_out(&mut left, &mut right);
-    let skip = ((start - begin) * RATE as f64).round() as usize;
     let length = (PIECE * RATE as f64) as usize + FADE;
     let at = |channel: &[f32], i: usize| channel.get(i).copied().unwrap_or(0.0);
     Ok((skip..skip + length)
@@ -595,6 +621,50 @@ pub(crate) mod tests {
             ..stretch(&voice, 2.0, 9.0)
         };
         assert_eq!(plan(&cache, &[changed]).unwrap().1.len(), 1);
+    }
+
+    /// A project can say that a clip goes on for days.
+    #[test]
+    fn cleaning_stops_where_the_recording_does() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let voice = speech(dir.path(), "voice.wav", 0.01);
+        for (name, from) in [("whole", 0.0), ("after the end", 3_600.0)] {
+            let long = stretch(&voice, from, from + 600.0);
+            let (files, missing) = plan(&dir.path().join(name), &[long]).unwrap();
+            make(&missing).unwrap();
+            let size = fs::metadata(&files[0].path).unwrap().len();
+            // One piece is 5.8 MB.
+            assert!(size < 6_000_000, "{name}: {size} bytes");
+        }
+    }
+
+    #[test]
+    fn a_child_writes_only_cleaned_voices_in_a_cache() {
+        let ok = |path: &str, from, to| {
+            let source = "voice.wav".into();
+            let path = path.into();
+            let file = Missing {
+                source,
+                from,
+                to,
+                path,
+            };
+            file.check().is_ok()
+        };
+        let name = "clean-00000000000000ff-0-2.pcm";
+        assert!(ok(&format!("/ws/projects/talk/.cache/{name}"), 0, 2));
+        for (path, from, to) in [
+            ("/home/me/thesis.docx", 0, 2),
+            ("/ws/projects/talk/.cache/thesis.docx", 0, 2),
+            (&format!("/home/me/{name}"), 0, 2),
+            (&format!("/ws/projects/talk/.cache/more/{name}"), 0, 2),
+            (&format!("/ws/projects/talk/.cache/{name}"), 0, 9_000),
+        ] {
+            assert!(!ok(path, from, to), "{path}");
+        }
     }
 
     /// `VEECUT_CLEAN=a.mp4,b.wav cargo test -p veecut-engine --lib sound::clean::tests::table -- --ignored --nocapture`

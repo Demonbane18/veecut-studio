@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{Common, Output, Reported, Stream, count, stdout_json};
 use crate::agent::decode::{StepDescription, StepKind, describe_tool, emit_plan, result_text};
-use crate::agent::{AgentKind, FailureKind, Unavailable, capped};
+use crate::agent::{AGENT_RUN_ENV, AgentKind, FailureKind, Unavailable, capped};
 
 /// How much of the end of its stderr, in characters, the error of an agent that stops early
 /// can quote: as much as [`capped`] lets a message hold.
@@ -108,7 +108,7 @@ impl State {
                 "name": "veecut",
                 "command": veecut.to_string_lossy(),
                 "args": ["mcp", "--workspace", root.to_string_lossy()],
-                "env": []
+                "env": [{"name": AGENT_RUN_ENV, "value": "1"}]
             }]
         });
         self.setup = setup;
@@ -1087,7 +1087,7 @@ mod tests {
             assert_eq!(run.sent(), [initialize]);
             let mut lines = recording.lines();
             run.line(lines.next().unwrap());
-            let new = json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/work/space", "mcpServers": [{"name": "veecut", "command": "/bin/veecut", "args": ["mcp", "--workspace", "/work/space"], "env": []}]}});
+            let new = json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/work/space", "mcpServers": [{"name": "veecut", "command": "/bin/veecut", "args": ["mcp", "--workspace", "/work/space"], "env": [{"name": "VEECUT_AGENT_RUN", "value": "1"}]}]}});
             assert_eq!(run.sent(), [new]);
             // Stop has nothing to cancel before the session exists.
             assert!(run.state.cancel.is_none());

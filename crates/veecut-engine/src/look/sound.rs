@@ -289,6 +289,7 @@ fn ensure_audio(project: &mut Project, id: &str, name: &str) -> String {
         name: name.into(),
         muted: false,
         hidden: false,
+        locked: false,
         items: Vec::new(),
     });
     id

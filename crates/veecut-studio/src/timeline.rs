@@ -1241,6 +1241,7 @@ pub(crate) fn takes(track: TrackKind, kind: AssetKind) -> bool {
         track,
         TrackKind::Main | TrackKind::Overlay | TrackKind::Audio
     ) && !(track == TrackKind::Audio && kind == AssetKind::Image)
+        && kind != AssetKind::Lut
 }
 
 /// Where a clip dropped on `track` at `time` will start. The main track plays its clips back to
@@ -2306,6 +2307,7 @@ mod tests {
             kind: TrackKind::Overlay,
             hidden: false,
             muted: false,
+            locked: false,
             items: vec![
                 make_item("manual", 0.0, 4.0),
                 make_item("look-card", 0.5, 1.0),
@@ -3070,6 +3072,7 @@ mod tests {
                 position: None,
                 anim_in: Anim::None,
                 anim_out: Anim::None,
+                ..Default::default()
             }),
         );
         assert_eq!(
@@ -3129,6 +3132,7 @@ mod tests {
             position: None,
             anim_in: Anim::None,
             anim_out: Anim::None,
+            ..Default::default()
         };
         let title = Item::new("title", 1.0, 6.0, ItemBody::Text(title));
         project.tracks[text].items.push(title);

@@ -4,7 +4,13 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ## Unreleased
 
-Nothing yet.
+### Changed
+
+- A project that uses anything new since 0.3.1 is saved in project format 5. Older versions say it needs a newer VeeCut instead of dropping parts of it. Other projects are saved exactly as before.
+
+### Fixed
+
+- An edit handed to DaVinci Resolve or Final Cut Pro no longer plays the sound of clips over the main track, which is silent in VeeCut.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24
 

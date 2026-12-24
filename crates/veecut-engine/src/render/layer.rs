@@ -42,7 +42,20 @@ pub(crate) fn affine(
 
 fn blend_mode(blend: Blend) -> BlendMode {
     match blend {
-        Blend::Normal => BlendMode::SourceOver,
+        Blend::Normal
+        // Not drawn yet: the layer simply covers what is below.
+        | Blend::Darken
+        | Blend::Lighten
+        | Blend::ColorDodge
+        | Blend::ColorBurn
+        | Blend::HardLight
+        | Blend::SoftLight
+        | Blend::Difference
+        | Blend::Exclusion
+        | Blend::Hue
+        | Blend::Saturation
+        | Blend::Color
+        | Blend::Luminosity => BlendMode::SourceOver,
         Blend::Multiply => BlendMode::Multiply,
         Blend::Screen => BlendMode::Screen,
         Blend::Add => BlendMode::Plus,
@@ -300,6 +313,12 @@ fn raster_shape(
             path.line_to(w * reveal, h * 0.5);
             path.finish()
         }
+        // Not drawn yet: the picture below stays as it is.
+        ShapeKind::Arrow
+        | ShapeKind::Star
+        | ShapeKind::Triangle
+        | ShapeKind::Heart
+        | ShapeKind::Bubble => None,
     };
     let Some(path) = path else { return };
     let rule = FillRule::Winding;

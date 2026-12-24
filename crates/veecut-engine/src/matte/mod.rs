@@ -90,6 +90,7 @@ pub fn cutout(
             name: "Cut-out".into(),
             muted: false,
             hidden: false,
+            locked: false,
             items: Vec::new(),
         }
     };

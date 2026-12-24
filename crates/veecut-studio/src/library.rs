@@ -562,6 +562,7 @@ fn asset_details(asset: &Asset) -> String {
             asset.height
         ),
         AssetKind::Audio => format!("Audio, {}", media_length(asset.duration)),
+        AssetKind::Lut => "Color file".into(),
     }
 }
 

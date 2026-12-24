@@ -1365,6 +1365,7 @@ pub(super) fn ensure_track(
             name: name.into(),
             muted: false,
             hidden: false,
+            locked: false,
             items: Vec::new(),
         };
         let op = set("/tracks/-", &track)?;

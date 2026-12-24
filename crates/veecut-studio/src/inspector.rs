@@ -846,13 +846,7 @@ fn blend_field(ui: &mut Ui, blend: &mut Blend) -> bool {
                 Blend::Add,
                 Blend::Overlay,
             ],
-            |blend| match blend {
-                Blend::Normal => "Normal",
-                Blend::Multiply => "Multiply",
-                Blend::Screen => "Screen",
-                Blend::Add => "Add",
-                Blend::Overlay => "Overlay",
-            },
+            Blend::label,
         )
     })
 }
@@ -865,11 +859,7 @@ fn shape_fields(ui: &mut Ui, shape: &mut Shape, height: f32) -> bool {
             "Kind",
             &mut shape.kind,
             &[ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Line],
-            |kind| match kind {
-                ShapeKind::Rect => "Rectangle",
-                ShapeKind::Ellipse => "Ellipse",
-                ShapeKind::Line => "Line",
-            },
+            ShapeKind::label,
         );
         let mut fill_mode = match shape.fill {
             None => "None",
@@ -1136,6 +1126,20 @@ fn transition_default(kind: TransitionKind, fps: f64, duration: f64) -> f64 {
         TransitionKind::Negative | TransitionKind::Glitch | TransitionKind::Whip => 4.0 / fps,
         TransitionKind::Tiles | TransitionKind::Focus => 9.0 / fps,
         TransitionKind::Pixelate => 0.4,
+        TransitionKind::FadeWhite
+        | TransitionKind::Blur
+        | TransitionKind::SlideLeft
+        | TransitionKind::SlideRight
+        | TransitionKind::SlideUp
+        | TransitionKind::SlideDown
+        | TransitionKind::Wipe
+        | TransitionKind::Circle
+        | TransitionKind::Split
+        | TransitionKind::ZoomIn
+        | TransitionKind::ZoomOut
+        | TransitionKind::Spin
+        | TransitionKind::Shake
+        | TransitionKind::LightLeak => 0.5,
     };
     seconds.min(duration)
 }
@@ -2012,6 +2016,7 @@ mod tests {
                     }
                     TransitionKind::Tiles | TransitionKind::Focus => 9.0 / fps,
                     TransitionKind::Pixelate => 0.4,
+                    _ => 0.5,
                 };
                 assert_eq!(transition_default(kind, fps, 2.0), expected);
                 assert_eq!(transition_default(kind, fps, 0.01), 0.01);
@@ -2035,6 +2040,7 @@ mod tests {
                 position: Some(Point::CENTER),
                 anim_in: Anim::Fade,
                 anim_out: Anim::None,
+                ..Default::default()
             }),
         )
     }

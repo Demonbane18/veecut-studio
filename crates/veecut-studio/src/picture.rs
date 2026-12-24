@@ -441,6 +441,7 @@ mod tests {
             position: Some(Point::new(0.3, 0.6)),
             anim_in: Anim::None,
             anim_out: Anim::None,
+            ..Default::default()
         };
         let caption = Caption {
             words: vec![Word {

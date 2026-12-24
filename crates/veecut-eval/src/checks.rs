@@ -2321,6 +2321,7 @@ mod tests {
                 position: None,
                 anim_in: Anim::Fade,
                 anim_out: Anim::Fade,
+                ..Default::default()
             }),
         )
     }
@@ -3276,6 +3277,7 @@ mod tests {
             name: "Muted".into(),
             muted: true,
             hidden: false,
+            locked: false,
             items,
         });
         fails(&go(want.clone(), &[before.clone()], &[muted]), "audible");

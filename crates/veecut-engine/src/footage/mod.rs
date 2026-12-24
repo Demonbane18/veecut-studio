@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::media;
 use crate::ops::{self, Op};
-use crate::project::{AssetKind, AssetRole, Project, Source};
+use crate::project::{AssetKind, AssetRole, Backdrop, Project, Source};
 use crate::workspace::Workspace;
 
 pub use sheet::contact_sheet;
@@ -581,18 +581,29 @@ pub fn source_op(project: &Project, asset: &str, source: &Source) -> Result<Op> 
     })
 }
 
-/// Asset ids that clips on any track use.
+/// Asset ids the edit shows or plays: clips on any track, a picture backdrop and the files
+/// filters read.
 pub fn used_assets(project: &Project) -> BTreeSet<&str> {
-    project
-        .tracks
-        .iter()
-        .flat_map(|t| &t.items)
-        .filter_map(|i| i.clip())
+    let clips = || {
+        project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter_map(|i| i.clip())
+    };
+    let backdrop = match &project.canvas.backdrop {
+        Some(Backdrop::Image { asset }) => Some(asset.as_str()),
+        _ => None,
+    };
+    let filters = clips().map(|c| &c.filter).chain([&project.look.filter]);
+    clips()
         .map(|c| c.asset.as_str())
+        .chain(backdrop)
+        .chain(filters.filter_map(|filter| filter.as_ref()?.lut()))
         .collect()
 }
 
-/// Flagged sources nobody approved that the project's clips use.
+/// Flagged sources nobody approved that the edit uses.
 pub fn blocking_sources(project: &Project) -> Vec<(String, Source)> {
     let used = used_assets(project);
     project
@@ -1153,6 +1164,26 @@ mod tests {
         };
         ops::apply(&mut cleared, &approve).unwrap();
         assert!(check_final(&cleared).is_ok());
+
+        // The edit also shows a picture behind it and the colors of a filter's file.
+        for (path, value) in [
+            (
+                "/canvas/backdrop",
+                serde_json::json!({"image": {"asset": "asset-2"}}),
+            ),
+            (
+                "/look/filter",
+                serde_json::json!({"look": {"lut": {"asset": "asset-2"}}}),
+            ),
+        ] {
+            let mut p = cleared.clone();
+            if path == "/look/filter" {
+                p.assets[1].kind = AssetKind::Lut;
+            }
+            let path = path.into();
+            ops::apply(&mut p, &Op::Set { path, value }).unwrap();
+            assert!(check_final(&p).unwrap_err().to_string().contains("asset-2"));
+        }
     }
 
     #[test]

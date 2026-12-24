@@ -84,10 +84,14 @@ executable, configuration home or spend ledger.
 - Other tracks keep absolute starts. See [Primitives](#primitives) for visual track order.
 - Item bodies: `Clip` (an asset with its timing and treatment), `Text` (preset, style and
   position), `Caption` (words timed from item start), `Shape` and `Adjust`.
-- Project files load as versions 1 through 4. Version 4 is written only when `style_parts`
-  records installed pack sources. Otherwise version 3 is used when a marker has a
-  region or target IDs, version 2 for applied styles, `Shape` or `Adjust`,
-  non-default item motion, effects or blend, or text using `plain`, `tracking` or `weight`.
+- Project files load as versions 1 through 5. Version 5 is written only when something it added
+  is used: `canvas.backdrop`, `look.filter`, a LUT asset, `Track.locked`, `Item.group`, motion or
+  effects on a main clip, one of the clip fields after `mask`, `Text.anim_loop` or `anim_secs`, or
+  a later variant of `Fx`, `TransitionKind`, `Blend`, `Anim` or `ShapeKind`. Those variants follow
+  the older ones in each enum, because `needs_v5` compares by order; append new ones. Otherwise
+  version 4 is written when `style_parts` records installed pack sources, version 3 when a marker
+  has a region or target IDs, version 2 for applied styles, `Shape` or `Adjust`, non-default item
+  motion, effects or blend, or text using `plain`, `tracking` or `weight`.
   With none of those fields the file saves as version 1. Older readers reject unfamiliar
   versions instead of dropping data.
 - `Project::load` reads the version before anything else, so a file from a newer VeeCut gets the
@@ -113,6 +117,13 @@ executable, configuration home or spend ledger.
   Slicing composes this phase range while retaining original scale/focus endpoints; evaluation
   interpolates phase before easing, preserving motion across splits, trims and cut-outs.
 - `Project::source_to_timeline(asset, t)` maps a source time through the cuts.
+- Format 5 numbers out of range are refused with the value's path (`in_range`). `Clip.heard` is
+  for overlay clips only, and `move` clears it when a clip leaves an overlay track. A LUT asset is
+  read by filters and never placed on a track. `Track.locked` and `Item.group` are for Studio:
+  no op looks at them. `Clip.crop` counts in the source picture, and so do `focus`, zooms and Ken
+  Burns points on a cropped clip. `ShapeMask` counts in the clip's own box.
+- `footage::used_assets` includes a picture backdrop and the files filters read, so the rights
+  check before a final render covers them.
 - `faces` stores timestamped face boxes in source coordinates, keyed by asset id. Recipes set
   it through ops. Caption layout maps whole face boxes through the same crop and zoom as the picture.
   Old projects load without face data; rerun Auto-edit to analyze them.
@@ -161,14 +172,14 @@ it can sit behind a cut-out of the speaker.
 - Overlay clips, shapes and non-Mega text accept `motion` (keyed position, scale, rotation, opacity and
   `reveal`), ordered `effects` and `blend`. Effects operate on the item's pixels before blending.
   `glow` blooms bright pixels by default; setting `color` blurs the layer's alpha into a tinted halo behind it.
-- A shape is a rectangle, ellipse or line with a fill or stroke. An adjustment layer applies its
+- A shape is one of `ShapeKind::ALL` with a fill or stroke. An adjustment layer applies its
   effects to the picture beneath it, in an optional frame. It uses normal blend and only the opacity
   channel of motion as the effect mix. Both belong on Overlay tracks.
 - Text tracks and `mega` items can use keyframed motion but not effects or blend. Use the `plain`
   preset for glyphs without decoration or default animation; add `tracking` (em) and `weight` in
   the text style.
-- Main-track clips keep their existing zoom, Ken Burns and treatment fields. Main-track clips,
-  captions and audio do not accept the new motion, effects or blend fields.
+- Main-track clips accept motion and effects beside their zooms, Ken Burns and treatment, but not
+  blend. Captions and audio accept none of the three.
 
 One pose evaluator supplies both preview and export. Use `add_item` to place a complete primitive
 on an existing track. See the [Editor API reference](../crates/veecut-engine/skill/reference/editor-api.md#add_item)
@@ -181,7 +192,7 @@ for JSON examples, parameter ranges and enum values.
 `add_track`. `add_item` accepts a complete item and requires a new ID. `apply` and `apply_all`
 are atomic and validate after each op. The JSON schema comes
 from `schemars::schema_for!(Op)`. `crates/veecut/src/schema_cmd.rs` prints it for agents: one line
-per op (fields, types, what is required, its meaning) and one per type, under 7 KB, or the full
+per op (fields, types, what is required, its meaning) and one per type, under 8 KB, or the full
 JSON schema of one op with only the `$defs` it uses. Both are read from that schema. MCP returns
 them as text without `structuredContent`, which some clients would add a second time.
 
@@ -546,8 +557,9 @@ last clip. Times are fractions: timeline times on the canvas frame grid, source 
 asset's, whose rate is the nearest one editors know. A connected clip's offset is on its host's
 clock, which starts at the host's `start`. Speed becomes a linear `timeMap`; `Fit::Cover` with a
 focus becomes `fill` plus the shift that keeps the subject in frame; volume becomes dB. A missing
-media file is an error. Titles, zooms, transitions, colour, effects, fades and ducking do not
-travel: `left_out` counts them for the person. Checked against Apple's 1.10 DTD, with
+media file is an error. An overlay clip goes over silent unless it is `heard`, as in the render.
+Titles, zooms, transitions, colour, effects, crops, cut-outs, animations, backdrops, voice changes,
+fades and ducking do not travel: `left_out` counts them for the person. Checked against Apple's 1.10 DTD, with
 OpenTimelineIO's reader and by placing every clip with the DTD's own rules, all within one frame.
 Not yet opened in either editor.
 
@@ -2107,7 +2119,9 @@ each installed folder as left on disk (so a local edit can be told from a fresh 
 link's ETag and Last-Modified.
 
 A pack's `requires` lists the capabilities it uses (`fx.<effect>`, `text.<preset>`,
-`grade.<look>`, `transition.<kind>`, `kit.<sound>`, `words.content` and the older plain names).
+`grade.<look>`, `transition.<kind>`, `kit.<sound>`, `words.content`, `filter`, the `blend.<mode>`,
+`shape.<kind>` and `anim.<name>` that came with project format 5, and the older plain names).
+A pack cannot carry a LUT file, so `capture` leaves out a filter that reads one.
 `new_skill` and `capture` write it from what the pack uses, `skills check` notes any left out,
 and a pack that names something this build does not know is reported as possibly needing a
 newer VeeCut instead of as a raw parse error. A new variant, field or kit sound adds an entry to

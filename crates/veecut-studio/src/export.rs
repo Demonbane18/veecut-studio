@@ -154,7 +154,7 @@ impl Export {
         Canvas {
             width,
             height,
-            ..*source
+            ..source.clone()
         }
     }
 

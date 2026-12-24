@@ -1497,6 +1497,8 @@ fn transition_name(kind: TransitionKind) -> &'static str {
         TransitionKind::Focus => "rack focus",
         TransitionKind::Whip => "whip",
         TransitionKind::Pixelate => "pixelate",
+        // This recipe picks from the kinds above only.
+        other => other.label(),
     }
 }
 

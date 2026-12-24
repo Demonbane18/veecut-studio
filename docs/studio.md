@@ -132,7 +132,7 @@ Press **Export**. **Best quality** is the default. **Quick draft** is faster and
 
 **Export > For Resolve or Final Cut** saves an FCPXML file with the cuts, layers and sound, and your captions as an SRT file beside it. `veecut handoff` does the same from the terminal and writes to `outbox/`.
 
-Not everything goes along. Titles, shapes, zooms, transitions, colour, effects, fades, cut-outs and the music getting quieter under speech stay behind. VeeCut tells you which of them your edit has.
+Not everything goes along. Titles, shapes, zooms, crops, transitions, animations, colour, effects, fades, cut-outs, backdrops, voice changes and the music getting quieter under speech stay behind. VeeCut tells you which of them your edit has.
 
 We checked the file against Apple's format rules and with OpenTimelineIO, and every clip was within one frame of its place. We have not opened it in either editor yet. If something looks wrong there, please [tell us](https://github.com/Demonbane18/veecut-studio/issues/new/choose).
 

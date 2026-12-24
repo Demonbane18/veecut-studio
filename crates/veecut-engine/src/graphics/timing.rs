@@ -115,7 +115,14 @@ pub(super) fn motion(anim: Anim, progress: f32, exit: bool) -> Motion {
     };
     let mut m = Motion::default();
     match anim {
-        Anim::None => {}
+        Anim::None
+        // Not drawn yet: the text is simply there.
+        | Anim::ZoomIn
+        | Anim::ZoomOut
+        | Anim::Spin
+        | Anim::Blur
+        | Anim::Bounce
+        | Anim::Flip => {}
         Anim::Fade => m.alpha = visible,
         Anim::Pop => {
             let q = if exit { 1.0 - p } else { p };

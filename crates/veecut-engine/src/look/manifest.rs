@@ -20,9 +20,10 @@ pub const LOOK_FILE: &str = "veecut.toml";
 /// `[pack] requires`, and a VeeCut missing one says the style needs a newer VeeCut instead of
 /// failing to parse it. Every effect and transition has an entry, as do the native devices
 /// (Marker, Meter, the soft mono and pixelate grades and their kit sounds) and everything added
-/// after look schema 2. Text presets, grade looks and kit sounds older than look packs need none:
-/// every VeeCut that reads looks has them. A new variant, field, kit sound or words filter gets
-/// an entry here and a rule in [`LookPack::capabilities`].
+/// after look schema 2: the filter, and the blend modes, shapes and text animations of project
+/// format 5. Text presets, grade looks and kit sounds older than look packs need none, nor do the
+/// first text animations: every VeeCut that reads looks has them. A new variant, field, kit sound
+/// or words filter gets an entry here and a rule in [`LookPack::capabilities`].
 pub const CAPS: &[&str] = &[
     "parts_only",
     "motion",
@@ -45,6 +46,20 @@ pub const CAPS: &[&str] = &[
     "fx.scanlines",
     "fx.sketch",
     "fx.posterize",
+    "fx.vhs",
+    "fx.fisheye",
+    "fx.mirror",
+    "fx.zoom_blur",
+    "fx.light_leak",
+    "fx.dust",
+    "fx.duotone",
+    "fx.halftone",
+    "fx.bars",
+    "fx.pulse",
+    "fx.neon",
+    "fx.mosaic",
+    "fx.vignette",
+    "fx.sharpen",
     "text.marker",
     "text.meter",
     "grade.soft_mono",
@@ -58,6 +73,20 @@ pub const CAPS: &[&str] = &[
     "transition.focus",
     "transition.whip",
     "transition.pixelate",
+    "transition.fade_white",
+    "transition.blur",
+    "transition.slide_left",
+    "transition.slide_right",
+    "transition.slide_up",
+    "transition.slide_down",
+    "transition.wipe",
+    "transition.circle",
+    "transition.split",
+    "transition.zoom_in",
+    "transition.zoom_out",
+    "transition.spin",
+    "transition.shake",
+    "transition.light_leak",
     "kit.chiptune",
     "kit.coin",
     "kit.blip",
@@ -68,6 +97,30 @@ pub const CAPS: &[&str] = &[
     "kit.breath_in",
     "kit.breath_out",
     "kit.twig_snap",
+    "filter",
+    "blend.darken",
+    "blend.lighten",
+    "blend.color_dodge",
+    "blend.color_burn",
+    "blend.hard_light",
+    "blend.soft_light",
+    "blend.difference",
+    "blend.exclusion",
+    "blend.hue",
+    "blend.saturation",
+    "blend.color",
+    "blend.luminosity",
+    "shape.arrow",
+    "shape.star",
+    "shape.triangle",
+    "shape.heart",
+    "shape.bubble",
+    "anim.zoom_in",
+    "anim.zoom_out",
+    "anim.spin",
+    "anim.blur",
+    "anim.bounce",
+    "anim.flip",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -241,6 +294,7 @@ impl LookPack {
                 "shape" => layers().any(|l| l.kind == LayerKind::Shape),
                 "adjust" => layers().any(|l| l.kind == LayerKind::Adjust),
                 "blend" => layers().any(|l| l.blend != Blend::Normal),
+                "filter" => self.look.as_ref().is_some_and(|look| look.filter.is_some()),
                 "plain_text" => {
                     self.text.contains_key(&TextPreset::Plain)
                         || self.overlays.iter().any(|l| l.preset == TextPreset::Plain)
@@ -269,6 +323,17 @@ impl LookPack {
                 }
                 name => match name.split_once('.') {
                     Some(("fx", slug)) => layers().any(|l| expand::fx_used(l, slug, &self.vars)),
+                    Some(("blend", slug)) => layers().any(|l| slug_of(l.blend) == slug),
+                    Some(("shape", slug)) => layer_uses(LayerKind::Shape, &["kind"], slug),
+                    Some(("anim", slug)) => {
+                        self.overlays
+                            .iter()
+                            .flat_map(|o| [o.anim_in, o.anim_out])
+                            .flatten()
+                            .any(|anim| slug_of(anim) == slug)
+                            || layer_uses(LayerKind::Text, &["anim_in"], slug)
+                            || layer_uses(LayerKind::Text, &["anim_out"], slug)
+                    }
                     Some(("text", slug)) => {
                         self.text.keys().any(|preset| slug_of(preset) == slug)
                             || self.overlays.iter().any(|o| slug_of(o.preset) == slug)
@@ -563,6 +628,11 @@ fn parse(skill_dir: &Path, file: &Path, text: &str) -> Result<LookPack> {
     {
         bail!("aspect {aspect:?} must be 9:16, 16:9, 4:5 or 1:1");
     }
+    if let Some(filter) = pack.look.as_ref().and_then(|look| look.filter.as_ref())
+        && filter.lut().is_some()
+    {
+        bail!("a style cannot carry a .cube file; use one of the built-in filter looks");
+    }
     if let Some(tr) = &pack.transitions {
         if !tr.duration.is_finite() || tr.duration <= 0.0 {
             bail!("transition duration must be a positive number of seconds");
@@ -610,7 +680,13 @@ fn reject_unknown_look(text: &str) -> Result<()> {
     for key in look.keys() {
         if !matches!(
             key.as_str(),
-            "preset" | "brightness" | "contrast" | "saturation" | "temperature" | "vignette"
+            "preset"
+                | "brightness"
+                | "contrast"
+                | "saturation"
+                | "temperature"
+                | "vignette"
+                | "filter"
         ) {
             bail!("{LOOK_FILE} has unknown look field {key:?}");
         }

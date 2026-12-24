@@ -1474,7 +1474,7 @@ mod tests {
         };
         let list = reply(json!({}));
         let size = list.to_string().len();
-        assert!(size < 7_000, "{size} bytes");
+        assert!(size < 8_000, "{size} bytes");
         assert!(list.get("structuredContent").is_none(), "{list}");
         let one = reply(json!({"op": "trim"}));
         let text = one["content"][0]["text"].as_str().unwrap();

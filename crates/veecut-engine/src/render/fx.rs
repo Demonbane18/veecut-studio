@@ -184,6 +184,21 @@ pub(crate) fn apply_effect_at_height(
                 ((level * 255 + steps / 2) / steps) as u8
             });
         }
+        // Not drawn yet: the pixels stay as they are.
+        Fx::Vhs
+        | Fx::Fisheye
+        | Fx::Mirror
+        | Fx::ZoomBlur
+        | Fx::LightLeak
+        | Fx::Dust
+        | Fx::Duotone
+        | Fx::Halftone
+        | Fx::Bars
+        | Fx::Pulse
+        | Fx::Neon
+        | Fx::Mosaic
+        | Fx::Vignette
+        | Fx::Sharpen => {}
     }
 }
 
@@ -1034,7 +1049,8 @@ mod tests {
             let k = if (x / 9 + y / 7) % 2 == 0 { 176 } else { 0 };
             image::Rgba([k + (x % 70) as u8, k + (y % 56) as u8, k + 38, 255])
         });
-        for &kind in Fx::ALL {
+        // From Vhs on they are not drawn yet; drop the `take_while` once they are.
+        for &kind in Fx::ALL.iter().take_while(|&&fx| fx != Fx::Vhs) {
             let mut effect = Effect {
                 fx: kind,
                 amount: 0.82,

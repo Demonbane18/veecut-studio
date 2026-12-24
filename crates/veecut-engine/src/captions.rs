@@ -393,15 +393,12 @@ pub fn build(project: &Project, transcript: &Transcript) -> Vec<Item> {
             })
             .collect();
         id += 1;
-        Some(Item {
-            id: format!("cap-{id}"),
+        Some(Item::new(
+            format!("cap-{id}"),
             start,
-            duration: (end - start).max(f64::EPSILON),
-            motion: None,
-            effects: Vec::new(),
-            blend: Default::default(),
-            body: ItemBody::Caption(Caption { words }),
-        })
+            (end - start).max(f64::EPSILON),
+            ItemBody::Caption(Caption { words }),
+        ))
     })
     .collect()
 }

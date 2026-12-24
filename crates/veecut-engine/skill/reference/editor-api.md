@@ -136,13 +136,15 @@ Use `veecut ops --file ops.json` for this example, or send the same array as `{"
 ]
 ```
 
-Overlay clips, shapes and non-Mega text can use `motion`, `effects` and `blend`. Text-track items and `mega` text can use `motion` only. Main clips use the existing zoom, Ken Burns and grade fields; main clips, captions and audio do not accept the new fields.
+Overlay clips, shapes and non-Mega text can use `motion`, `effects` and `blend`. Main clips can use `motion` and `effects`. Text-track items and `mega` text can use `motion` only; captions and audio none of them.
 
-- Shapes (`type: "shape"`) take `kind`: `rect`, `ellipse` or `line`. `frame` is `{"x":0,"y":0,"w":1,"h":1}` by default. For paint, use `fill: {"color":"#F2E6CB"}` or `fill: {"gradient":{"from":"#101820","to":"#F2E6CB","angle":90,"radial":false}}`. `stroke` is `{"color":"#101820","width":0.005}`. The stroke width and rectangle corner `radius` are fractions of canvas height.
+Any item can have a `group`: items with the same name move, duplicate and delete together in Studio. Ops still change one item at a time, and a copy made with `duplicate` starts without a group.
+
+- Shapes (`type: "shape"`) take `kind`: `rect`, `ellipse`, `line`, `arrow` (points right), `star`, `triangle`, `heart` or `bubble` (speech bubble). `frame` is `{"x":0,"y":0,"w":1,"h":1}` by default. For paint, use `fill: {"color":"#F2E6CB"}` or `fill: {"gradient":{"from":"#101820","to":"#F2E6CB","angle":90,"radial":false}}`. `stroke` is `{"color":"#101820","width":0.005}`. The stroke width and rectangle corner `radius` are fractions of canvas height.
   A `line` runs horizontally through the frame's center. `reveal` draws it left to right. On
   a `rect` or `ellipse`, `reveal` traces the stroke perimeter and wipes the fill left to right.
 - Adjustment layers (`type: "adjust"`) apply effects to the picture beneath them. Omit `frame` to cover the full picture. They use normal blend and only the `opacity` channel of motion to set the mix. Shapes and adjustment layers go on Overlay tracks.
-- `blend` takes `normal` (default), `multiply` (darken), `screen` (lighten), `add` (add channel values) or `overlay` (multiply or screen based on the base picture).
+- `blend` takes `normal` (default), `multiply` (darken), `screen` (lighten), `add` (add channel values), `overlay` (multiply or screen based on the base picture), `darken`, `lighten`, `color_dodge`, `color_burn`, `hard_light`, `soft_light`, `difference`, `exclusion`, `hue`, `saturation`, `color` or `luminosity`.
 
 #### Motion keys
 
@@ -174,6 +176,20 @@ Overlay clips, shapes and non-Mega text can use `motion`, `effects` and `blend`.
 | `scanlines` | `amount` sets contrast; `size` sets line pitch (up to `0.05`). |
 | `sketch` | `amount` mixes in edges and hatching; `size` sets line weight (up to `0.02`); `speed` sets the rate of the line animation. |
 | `posterize` | `amount` sets how far to reduce tonal levels; higher values leave fewer levels. |
+| `vhs` | Old video tape; `speed` sets refresh rate; `seed` sets the pattern. |
+| `fisheye` | Bulges the middle like a very wide lens. |
+| `mirror` | Reflects the left half onto the right half. |
+| `zoom_blur` | Streaks outward from the center; `size` sets their length (up to `0.3`, default `0.08`). |
+| `light_leak` | Colored light drifts across; `speed` sets passes per second (up to `2`, default `0.2`); `color` is warm orange without one; `seed` sets the pattern. |
+| `dust` | Specks of an old film print; `size` sets the largest (up to `0.02`, default `0.004`); `speed` sets refresh rate (default `12`); `seed` sets the pattern. |
+| `duotone` | Navy shadows and highlights in `color` (cream without one). |
+| `halftone` | Printed dots; `size` sets their spacing (up to `0.05`, default `0.012`). |
+| `bars` | Bars at the top and bottom; `size` sets the height of each (up to `0.4`, default `0.12`); `color` is black without one. |
+| `pulse` | Bumps larger on a beat; `speed` sets beats per second (up to `10`, default `2`). |
+| `neon` | Glowing edges on a dark picture; `size` sets the glow (up to `0.05`, default `0.01`); `color` tints the edges. |
+| `mosaic` | Square blocks; `size` sets the block (up to `0.2`, default `0.03`). |
+| `vignette` | Darkens the corners. |
+| `sharpen` | Makes edges crisper. |
 
 ### add_text
 
@@ -188,7 +204,7 @@ Adds on-screen text. Wrap words in `*asterisks*` to draw them in the accent colo
 - Documentary presets, sized from NextPhase Editor V1's measurements: `keyword` (the stressed word, big white sans at 0.14 of the height that blurs in), `chapter` (a chapter name or proper title in italic serif, 0.126), `shock` (one word in red serif capitals, 0.163, once or twice a minute at most), `black_card` (a small word alone on a black frame) and `mega` (a huge red word at 0.52, drawn under the overlay tracks so a cut-out of the speaker stands in front of it; see `veecut cutout`).
 - `marker` puts a terracotta highlight band behind dark text and wipes the band left to right over 0.35 s. `meter` draws a twelve-segment story-progress bar with an optional label; its fill follows the item's own start/end. It defaults to the top-left safe area.
 - `plain` draws glyphs without a box, shadow or default animation, and respects an explicit `position` without a safe-area clamp.
-- `anim_in` and `anim_out`: `none`, `fade`, `pop`, `slide_up`, `slide_down`, `slide_left`, `slide_right`, `typewriter`, `wipe`. Without them each preset uses its default: `none` for `shock`, `black_card`, `mega`, `marker`, `meter` and `plain`, and `fade` for the rest. Marker and meter animate within the preset; the keyword's blur-in is also part of its look.
+- `anim_in` and `anim_out`: `none`, `fade`, `pop`, `slide_up`, `slide_down`, `slide_left`, `slide_right`, `typewriter`, `wipe`, `zoom_in`, `zoom_out`, `spin`, `blur`, `bounce`, `flip`. Without them each preset uses its default: `none` for `shock`, `black_card`, `mega`, `marker`, `meter` and `plain`, and `fade` for the rest. Marker and meter animate within the preset; the keyword's blur-in is also part of its look.
 - `position`: the center of the text, like `{"x":0.5,"y":0.3}`. Without it the preset picks a place inside the platform safe zones.
 - `style` overrides the preset: `font`, `size` (fraction of the height), `color`, `accent`, `background`, `stroke` (outline width as a fraction of the font size), `uppercase`, `align` (`left`, `center`, `right`), `tracking` (spacing between glyphs in em) and `weight` (1 to 1000). Colors are `#RRGGBB` or `#RRGGBBAA`.
 - `track`: a text track id. Without it the text goes on the first text track.
@@ -213,7 +229,7 @@ A JSON merge patch on one item: the fields you give replace the old ones, and a 
 {"op":"patch","item":"clip-9","patch":{"fade_out":0.8}}
 ```
 
-Clip fields: `asset` and `src_in` (swap the file under a clip), `speed` (the clip covers `duration * speed` seconds of source), `volume`, `muted`, `opacity`, `fit` (`cover` fills and crops around `focus`, `contain` shows the whole picture), `focus` (`{"x":..,"y":..}`), `zooms`, `frame`, `radius`, `fade_in`, `fade_out` (seconds), `transition`, `ken_burns` (`{"from_scale":1.0,"to_scale":1.1}` plus optional `from_focus` and `to_focus`), `duck`, `grade` and `mask`. `null` removes an optional field: `{"grade":null}`, `{"transition":null}`.
+Clip fields: `asset` and `src_in` (swap the file under a clip), `speed` (the clip covers `duration * speed` seconds of source), `volume`, `muted`, `opacity`, `fit` (`cover` fills and crops around `focus`, `contain` shows the whole picture), `focus` (`{"x":..,"y":..}`), `zooms`, `frame`, `radius`, `fade_in`, `fade_out` (seconds), `transition`, `ken_burns` (`{"from_scale":1.0,"to_scale":1.1}` plus optional `from_focus` and `to_focus`), `duck`, `grade`, `mask` and [the ones below](#more-clip-fields). `null` removes an optional field: `{"grade":null}`, `{"transition":null}`.
 
 `transition` is how a clip comes in: `{"kind":"negative","duration":0.133}`. On the main track it plays from the previous clip; on an overlay track it is how the clip enters over the picture below. Only `crossfade` overlaps two main clips; the other kinds are cut effects and `duration` is the effect's length. Lengths are frames divided by the fps. The cut-effect lengths below are NextPhase Editor V1's measurements at 30 fps:
 
@@ -228,6 +244,14 @@ Clip fields: `asset` and `src_in` (swap the file under a clip), `speed` (the cli
 | `focus` | the clip opens out of focus and racks sharp | 9 frames (0.3) |
 | `whip` | the previous picture zooms out faster and faster, then the clip cuts in | 4 frames (0.133) |
 | `pixelate` | incoming picture resolves from large blocks to sharp in six steps | 0.4 s |
+| `fade_white` | dips through white | 0.5 s |
+| `blur` | the previous picture melts out of focus and the clip sharpens out of it | 0.5 s |
+| `slide_left`, `slide_right`, `slide_up`, `slide_down` | the clip pushes the previous picture out in that direction | 0.5 s |
+| `wipe`, `circle`, `split` | the clip is uncovered by an edge from left to right, a growing circle, or a gap opening in the middle | 0.5 s |
+| `zoom_in`, `zoom_out` | the camera rushes into, or pulls back out of, the previous picture | 0.5 s |
+| `spin` | the picture whirls around once | 0.5 s |
+| `shake` | the camera jolts on the cut | 0.5 s |
+| `light_leak` | warm light floods the cut | 0.5 s |
 
 Studio fills in these lengths when you pick a kind, capped at the clip's length. In ops, `duration` is required.
 
@@ -246,7 +270,24 @@ Studio fills in these lengths when you pick a kind, capped at the clip's length.
 
 `mask` cuts a clip out along a mask video, for example the speaker cut out of their own camera: `{"asset":"asset-9","offset":12.4,"outline":0.006}`. `veecut cutout` makes it; do not write one by hand. The mask's brightness is the clip's opacity, `offset` is the source time where the mask video starts, and `outline` (0 to 0.05 of the canvas height) draws a white sticker edge. Patch `outline` to change the edge; to remove a cut-out, delete its clip on the `Cut-out` track.
 
-Text fields: `text`, `preset`, `style`, `position`, `anim_in`, `anim_out`.
+#### More clip fields
+
+Each is optional. `null` takes it off, and fields left out of an object keep the value shown.
+
+| Field | What it does |
+| --- | --- |
+| `flip_x`, `flip_y` | `true` mirrors left and right, or turns the picture upside down. |
+| `crop` | The part of the source picture to use, in source fractions: `{"x":0.1,"y":0,"w":0.8,"h":1}`. At least 0.05 wide and high. |
+| `tune` | This clip's own color: `brightness`, `contrast`, `saturation`, `temperature`, `tint`, `highlights` and `shadows` from -1 to 1, `sharpen` and `fade` from 0 to 1. All `0`. |
+| `filter` | `{"look":"golden","amount":1}`. Looks: `clean`, `bright`, `golden`, `sunset`, `rosy`, `peach`, `mint`, `ocean`, `arctic`, `forest`, `film`, `faded`, `vintage`, `nineties`, `noir`, `silver`, `drama`, `cinema`, `night`, `pastel`, or `{"lut":{"asset":"asset-9"}}` for a `.cube` file. |
+| `shape` | Cuts the clip to a shape: `{"kind":"circle","center":{"x":0.5,"y":0.5},"width":0.8,"height":0.8,"rotate":0,"feather":0,"invert":false}`, in fractions of the clip's own box. Kinds: `circle`, `rect`, `band`, `half`, `heart`, `star`. |
+| `key` | Green screen: `{"color":"#00B140","similarity":0.4,"smooth":0.1,"spill":0.5}`, each 0 to 1. |
+| `heard` | `true` plays an overlay clip's own sound. Overlay tracks only; other clips always play theirs. |
+| `clean` | Voice clean-up for this clip, 0 (off) to 1. Without it the clip follows `/audio/voice_cleanup`. |
+| `voice` | Voice effect: `deep`, `high`, `robot`, `phone`, `megaphone`, `radio`, `echo`, `cave` or `underwater`. |
+| `anim` | `{"enter":"none","exit":"none","repeat":"none","seconds":0.5,"loop_seconds":1.2}`. `enter` and `exit` take the text animations, `repeat` takes `pulse`, `float`, `wiggle`, `spin`, `blink` or `shake`. |
+
+Text fields: `text`, `preset`, `style`, `position`, `anim_in`, `anim_out`, `anim_loop` (a `repeat` value from the table above) and `anim_secs` (seconds coming in and leaving each take, 0.1 to 3; 0.3 without it).
 
 When you change a clip's `speed`, change its `duration` too, or it will cover a different part of the source. To play a 12 s piece of source at 3x: `{"speed":3,"duration":4}`. Speed must be from 0.05 to 16.
 
@@ -297,17 +338,17 @@ Captions (`/captions/...`, one style for every caption page):
 
 After changing `max_words` or `max_chars`, run `veecut captions --rebuild` so the pages are grouped again. `veecut captions --mode pills` changes the mode in one step. Captions and hook text are readable on any footage through their outline. Text whose `stroke` is under 0.08, or whose color is close to the dark outline, gets a dark or light box behind it only where the footage would make it hard to read. VeeCut never changes the colors the user picked.
 
-Look (`/look/...`): `preset` is `natural`, `warm`, `cool`, `black_white`, `teal_orange`, `vivid` or `matte`. The adjustments `brightness`, `contrast`, `saturation` and `temperature` run from -1 to 1, and `vignette` from 0 to 1. They add to what the preset does.
+Look (`/look/...`): `preset` is `natural`, `warm`, `cool`, `black_white`, `teal_orange`, `vivid` or `matte`. The adjustments `brightness`, `contrast`, `saturation` and `temperature` run from -1 to 1, and `vignette` from 0 to 1. They add to what the preset does. `/look/filter` puts a [filter](#more-clip-fields) on the whole edit.
 
 Audio (`/audio/...`): `target_lufs` (default -14, which suits Reels, TikTok, YouTube and Facebook), `true_peak_db` (default -1.0), `duck_db` (how many dB ducked music drops under speech, default 12) and `voice_cleanup` (`true` adds a high-pass and gentle noise reduction on the voice).
 
-Canvas (`/canvas/...`): `width`, `height` (even numbers from 16 to 8192), `fps` and `background`. To render another shape once, use `veecut render --aspect 9:16` (or `16:9`, `4:5`, `1:1`) instead; text and captions re-place themselves. To change the project itself, set both sides in one array:
+Canvas (`/canvas/...`): `width`, `height` (even numbers from 16 to 8192), `fps`, `background` and `backdrop`, which replaces the background color behind a picture that does not fill the canvas: `{"blur":{"amount":0.6}}` (the picture itself, blurred), `{"image":{"asset":"asset-4"}}` or `{"gradient":{"from":"#101820","to":"#F2E6CB","angle":90}}`. To render another shape once, use `veecut render --aspect 9:16` (or `16:9`, `4:5`, `1:1`) instead; text and captions re-place themselves. To change the project itself, set both sides in one array:
 
 ```json
 [{"op":"set","path":"/canvas/width","value":1080},{"op":"set","path":"/canvas/height","value":1350}]
 ```
 
-Tracks (`/tracks/N/...`): `muted` and `hidden`, where N is the track's place in the `tracks` list of `veecut status --json`, counting from 0.
+Tracks (`/tracks/N/...`): `muted`, `hidden` and `locked` (Studio leaves its items alone; ops still work), where N is the track's place in the `tracks` list of `veecut status --json`, counting from 0.
 
 ## Making another version
 

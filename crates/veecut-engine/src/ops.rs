@@ -301,6 +301,8 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
             let (ti, ii) = p.find(item).ok_or_else(|| no_item(item))?;
             let mut copy = p.tracks[ti].items[ii].clone();
             copy.id = p.new_id(prefix(&copy));
+            // Otherwise dragging the original in Studio would drag its copy along.
+            copy.group = None;
             let id = copy.id.clone();
             if ti == 0 {
                 if let Some(c) = copy.clip_mut() {
@@ -330,6 +332,9 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 .asset(asset)
                 .ok_or_else(|| anyhow!("no asset {asset:?}; add the file first"))?
                 .clone();
+            if a.kind == AssetKind::Lut {
+                bail!("{asset} is a color file; set it as a filter instead of adding a clip");
+            }
             let ti = match track {
                 Some(id) => p.track_index(id).ok_or_else(|| no_track(id))?,
                 None => default_track(p, a.kind, a.role)?,
@@ -417,6 +422,7 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                     position: *position,
                     anim_in: anim_in.unwrap_or(preset.default_anim()),
                     anim_out: anim_out.unwrap_or(preset.default_anim()),
+                    ..Default::default()
                 }),
             ));
             Ok(applied(
@@ -529,6 +535,7 @@ fn add_track(p: &mut Project, kind: TrackKind, name: Option<&str>) -> Result<usi
         name: name.unwrap_or(default_name).into(),
         muted: false,
         hidden: false,
+        locked: false,
         items: Vec::new(),
     });
     Ok(p.tracks.len() - 1)
@@ -542,10 +549,10 @@ fn default_track(p: &mut Project, kind: AssetKind, role: AssetRole) -> Result<us
             .or_else(|| p.track_of_kind(kind))
     };
     let found = match (kind, role) {
-        (AssetKind::Video | AssetKind::Image, AssetRole::Source) => Some(0),
-        (AssetKind::Video | AssetKind::Image, _) => named(p, "broll", TrackKind::Overlay),
         (AssetKind::Audio, AssetRole::Sfx) => named(p, "sfx", TrackKind::Audio),
         (AssetKind::Audio, _) => named(p, "music", TrackKind::Audio),
+        (_, AssetRole::Source) => Some(0),
+        _ => named(p, "broll", TrackKind::Overlay),
     };
     match found {
         Some(i) => Ok(i),
@@ -605,6 +612,14 @@ fn slice(item: &Item, from: f64, to: f64) -> Item {
             }
             if !keeps_tail {
                 c.fade_out = 0.0;
+            }
+            if let Some(anim) = &mut c.anim {
+                if !keeps_head {
+                    anim.enter = Anim::None;
+                }
+                if !keeps_tail {
+                    anim.exit = Anim::None;
+                }
             }
             c.zooms = c
                 .zooms
@@ -784,6 +799,12 @@ fn move_item(
     let mut item = p.tracks[ti].items.remove(ii);
     if let Some(s) = start {
         item.start = s;
+    }
+    // Off the overlay tracks a clip always plays its sound, so the switch goes.
+    if p.tracks[target].kind != TrackKind::Overlay
+        && let Some(clip) = item.clip_mut()
+    {
+        clip.heard = false;
     }
     if target == 0 {
         let items = &p.tracks[0].items;

@@ -45,6 +45,7 @@ fn sample(preset: TextPreset, text: &str) -> Item {
             position: None,
             anim_in: Anim::Fade,
             anim_out: Anim::Fade,
+            ..Default::default()
         }),
     )
 }

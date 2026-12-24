@@ -40,7 +40,7 @@ Keys are case sensitive. Unknown top-level fields are errors. All fields except 
 | `aspect` | `9:16`, `16:9`, `4:5` or `1:1`. Omit to keep the canvas size. |
 | `background` | Canvas colour. |
 | `[captions]` | Patch any caption field: `mode`, `font`, `size`, `color`, `highlight`, `stroke`, `shadow`, `boxed`, `ink_on_light`, `uppercase`, `position`, `max_words`, `max_chars`. Unspecified values stay unchanged. |
-| `[look]` | Whole-frame look: `preset`, `brightness`, `contrast`, `saturation`, `temperature`, `vignette`. Fine adjustments are -1..1, vignette 0..1. Presets: `natural`, `warm`, `cool`, `black_white`, `teal_orange`, `vivid`, `matte`. Set on the whole frame, including text; prefer clip grades when accents should keep their colour. |
+| `[look]` | Whole-frame look: `preset`, `brightness`, `contrast`, `saturation`, `temperature`, `vignette`. Fine adjustments are -1..1, vignette 0..1. Presets: `natural`, `warm`, `cool`, `black_white`, `teal_orange`, `vivid`, `matte`. `filter = { look = "golden", amount = 0.6 }` adds a built-in filter. Set on the whole frame, including text; prefer clip grades when accents should keep their colour. |
 | `[text.PRESET]` | Style overrides for every current item of that preset, including static overlays. Fields: `font`, `size`, `color`, `accent`, `background`, `stroke`, `uppercase`, `align`, `tracking`, `weight`. `align` is `left`, `center` or `right`; `tracking` is in em; `stroke` is a fraction of font size. Items added later keep preset defaults until reapply. |
 | `[clips]` | `motion` = `hold`, `push` or `glide`; `fit` = `cover` or `contain`. Affects images and B-roll, not the speaker's own camera. In schema 2, `still_motions = ["hold", "push", "glide"]` cycles moves only on still images. |
 | `[clips.grade]` | `look` = a TreatLook below; `pixelate` = block size as a fraction of canvas height (0 off, 0..1, try 0.012); `halftone` and `vignette` = 0..1; optional `recolor = { from = 0, to = 30, target = 120 }` uses hue degrees, with wrapped ranges allowed. |
@@ -63,7 +63,7 @@ Every kit slug: `click`, `tick`, `pane_click`, `swish`, `glitch`, `riser`, `sub_
 
 ## Schema 2 templates
 
-`[pack]` holds optional `name`, `version`, `author`, `license`, `genre`, `tags`, `preview`, `credits` and `requires`. `requires` lists the capability IDs the pack uses, so an older VeeCut says it needs an update instead of failing to read the pack: `motion`, `shape`, `adjust`, `blend`, `plain_text`, `triggers`, `trigger_timing` (`min_word` or `end_before`), `trigger_phase`, `slots`, `words.content`, `fx.<effect>`, `text.marker`, `text.meter`, `grade.soft_mono`, `grade.pixelate`, `transition.<kind>`, and `kit.<sound>` for `chiptune`, `coin`, `blip`, `tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap`. `veecut skills new` writes it, and `skills check` lists any left out.
+`[pack]` holds optional `name`, `version`, `author`, `license`, `genre`, `tags`, `preview`, `credits` and `requires`. `requires` lists the capability IDs the pack uses, so an older VeeCut says it needs an update instead of failing to read the pack: `motion`, `shape`, `adjust`, `blend`, `plain_text`, `triggers`, `trigger_timing` (`min_word` or `end_before`), `trigger_phase`, `slots`, `words.content`, `fx.<effect>`, `text.marker`, `text.meter`, `grade.soft_mono`, `grade.pixelate`, `transition.<kind>`, `filter` (`[look.filter]` with a built-in `look`), `blend.<mode>`, `shape.<kind>` and `anim.<name>` for the ones after `overlay`, `line` and `wipe` in [the Editor API](editor-api.md#add_item), and `kit.<sound>` for `chiptune`, `coin`, `blip`, `tonal_pop`, `shimmer`, `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap`. `veecut skills new` writes it, and `skills check` lists any left out.
 
 | Field | Meaning |
 | --- | --- |
@@ -78,9 +78,9 @@ Every kit slug: `click`, `tick`, `pane_click`, `swish`, `glitch`, `riser`, `sub_
 
 Use `{word}`, `{phrase}`, `{sentence}`, `{n}` (1-based firing number), a variable or a slot name inside a layer string. `{word}` strips leading and trailing punctuation but keeps inner apostrophes and hyphens. `{phrase}` (one caption page) and `{sentence}` keep their punctuation. Unknown tokens fail at load. For a clip, `asset = "{pictures}"` reads the selected project picture; other asset strings must resolve to a file inside the pack.
 
-Shape kinds: `rect`, `ellipse`, `line`. A shape can use `fill = "#RRGGBB"` or a `gradient` table under `fill`; `stroke` takes `color` and `width`. An `adjust` layer applies effects to the picture beneath it.
+Shape kinds, blend modes and effect slugs are the ones [`add_item`](editor-api.md#add_item) takes. A shape can use `fill = "#RRGGBB"` or a `gradient` table under `fill`; `stroke` takes `color` and `width`. An `adjust` layer applies effects to the picture beneath it.
 
-Easing: `linear`, `in`, `out`, `in_out`, `back`, `expo`, `step`. Blend modes: `normal`, `multiply`, `screen`, `add`, `overlay`. Effect slugs: `blur`, `grain`, `tone`, `shake`, `flicker`, `glow`, `rgb_split`, `scanlines`, `sketch`, `posterize`. Effect records use `fx`, `amount`, `size`, `speed`, `color` and `seed`; the inspector lists which controls an effect uses.
+Easing: `linear`, `in`, `out`, `in_out`, `back`, `expo`, `step`. Effect records use `fx`, `amount`, `size`, `speed`, `color` and `seed`; the inspector lists which controls an effect uses.
 
 `glow` blooms bright pixels when `color` is omitted. Set `color` to make a halo from the layer's alpha instead, including around dark and saturated shapes or type.
 

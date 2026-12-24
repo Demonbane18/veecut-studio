@@ -545,6 +545,7 @@ fn overlay_ops(project: &mut Project, pack: &LookPack, ops: &mut Vec<Op>) -> Res
                 style: serde_json::from_value(style)?,
                 anim_in: overlay.anim_in.unwrap_or(overlay.preset.default_anim()),
                 anim_out: overlay.anim_out.unwrap_or(overlay.preset.default_anim()),
+                ..Default::default()
             }),
         );
         let add = Op::AddItem { track, item };
@@ -597,6 +598,9 @@ fn capture_visual(project: &Project, dir: &Path, parts_only: bool) -> LookPack {
         })
     });
     let duration = project.duration();
+    // A LUT is a file of this project, so a style that named it would fail everywhere else.
+    let mut look = project.look.clone();
+    look.filter = look.filter.filter(|filter| filter.lut().is_none());
     // Mixes can explicitly include fixed overlay words, never expanded transcript triggers.
     let overlay_prefix = if parts_only { "look-overlay-" } else { "look-" };
     LookPack {
@@ -605,7 +609,7 @@ fn capture_visual(project: &Project, dir: &Path, parts_only: bool) -> LookPack {
         kinds: Vec::new(),
         aspect: None,
         captions: Some(caption_patch(&project.captions)),
-        look: Some(project.look.clone()),
+        look: Some(look),
         background: Some(project.canvas.background),
         text,
         overlays: project
@@ -885,6 +889,7 @@ mod tests {
                 position: None,
                 anim_in: crate::project::Anim::Fade,
                 anim_out: crate::project::Anim::Fade,
+                ..Default::default()
             }),
         )
     }
@@ -1256,6 +1261,12 @@ look = "mono"
         source.canvas.background = Color::parse("#010203").unwrap();
         source.look.preset = crate::project::LookPreset::Warm;
         source.look.contrast = 0.25;
+        // The colors of this project's own file stay behind; a built-in filter goes along.
+        let filter = |look| crate::project::Filter { look, amount: 0.6 };
+        let lut = crate::project::FilterLook::Lut { asset: "x".into() };
+        source.look.filter = Some(filter(lut));
+        assert_eq!(capture(&source).look.unwrap().filter, None);
+        source.look.filter = Some(filter(crate::project::FilterLook::Golden));
         let visual = source.main_mut().items[0].clip_mut().unwrap();
         visual.fit = Fit::Contain;
         visual.grade = Some(Treatment {
@@ -1676,6 +1687,7 @@ text = "HP"
                 kind: TrackKind::Audio,
                 muted: false,
                 hidden: false,
+                locked: false,
                 items: vec![
                     clip("look-sound-bed", "old-bed", 1.0),
                     clip("look-sound-hit", "old-hit", 0.2),
@@ -2099,6 +2111,17 @@ text = "HP"
         for kind in TransitionKind::ALL {
             has(format!("transition.{}", slug(json!(kind))));
         }
+        // "blend" and "shape" stand for the ones before project format 5; a pack that uses a later
+        // one, or a later text animation, names it.
+        for blend in &crate::project::Blend::ALL[5..] {
+            has(format!("blend.{}", slug(json!(blend))));
+        }
+        for shape in &crate::project::ShapeKind::ALL[3..] {
+            has(format!("shape.{}", slug(json!(shape))));
+        }
+        for anim in &crate::project::Anim::ALL[9..] {
+            has(format!("anim.{}", slug(json!(anim))));
+        }
         // Presets and grade looks from before look packs need none; every later one does.
         let older = [
             TextPreset::Hook,
@@ -2145,6 +2168,8 @@ text = "HP"
 parts_only = true
 [pack]
 name = "Every capability"
+[look.filter]
+look = "golden"
 [slots.pictures]
 kind = "images"
 [motions.rise]
@@ -2173,10 +2198,6 @@ kind = "rect"
 fill = "#000000"
 blend = "multiply"
 motion = "rise"
-effects = [
-    { fx = "blur" }, { fx = "grain" }, { fx = "tone" }, { fx = "shake" }, { fx = "flicker" },
-    { fx = "glow" }, { fx = "rgb_split" }, { fx = "scanlines" }, { fx = "sketch" }, { fx = "posterize" },
-]
 [[templates.beat.layers]]
 type = "adjust"
 [[templates.beat.layers]]
@@ -2184,19 +2205,25 @@ type = "text"
 text = "{word}"
 "##,
         );
-        for kind in [
-            "crossfade",
-            "dip",
-            "flash",
-            "negative",
-            "glitch",
-            "tiles",
-            "focus",
-            "whip",
-        ] {
-            text += &format!(
-                "[[templates.beat.layers]]\ntype = \"clip\"\nasset = \"{{pictures}}\"\ntransition = {{ kind = \"{kind}\", duration = 0.2 }}\n"
-            );
+        // Effects, blends, shapes, text animations and transitions, one layer each.
+        for cap in CAPS {
+            text += "[[templates.beat.layers]]\n";
+            text += &match cap.split_once('.') {
+                Some(("fx", slug)) => {
+                    format!("type = \"adjust\"\neffects = [{{ fx = \"{slug}\" }}]\n")
+                }
+                Some(("blend", slug)) => {
+                    format!("type = \"shape\"\nkind = \"rect\"\nblend = \"{slug}\"\n")
+                }
+                Some(("shape", slug)) => format!("type = \"shape\"\nkind = \"{slug}\"\n"),
+                Some(("anim", slug)) => {
+                    format!("type = \"text\"\ntext = \"hi\"\nanim_out = \"{slug}\"\n")
+                }
+                Some(("transition", slug)) => format!(
+                    "type = \"clip\"\nasset = \"{{pictures}}\"\ntransition = {{ kind = \"{slug}\", duration = 0.2 }}\n"
+                ),
+                _ => "type = \"adjust\"\n".into(),
+            };
         }
         text += "[[triggers]]\non = \"keyword\"\nwords = \"content\"\nmin_word = 0.2\nevery = 2\nphase = 1\ntemplate = \"beat\"\n";
         write_pack(tmp.path(), &text);

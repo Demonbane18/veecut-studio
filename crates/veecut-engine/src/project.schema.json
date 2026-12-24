@@ -152,18 +152,85 @@
       ]
     },
     "Anim": {
-      "type": "string",
-      "enum": [
-        "none",
-        "fade",
-        "pop",
-        "slide_up",
-        "slide_down",
-        "slide_left",
-        "slide_right",
-        "typewriter",
-        "wipe"
+      "description": "How something comes in. Leaving plays the same move backwards.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "none",
+            "fade",
+            "pop",
+            "slide_up",
+            "slide_down",
+            "slide_left",
+            "slide_right",
+            "typewriter",
+            "wipe"
+          ]
+        },
+        {
+          "description": "Grows into place.",
+          "type": "string",
+          "const": "zoom_in"
+        },
+        {
+          "description": "Starts too large and settles.",
+          "type": "string",
+          "const": "zoom_out"
+        },
+        {
+          "description": "Turns into place.",
+          "type": "string",
+          "const": "spin"
+        },
+        {
+          "description": "Comes into focus.",
+          "type": "string",
+          "const": "blur"
+        },
+        {
+          "description": "Drops in and bounces to rest.",
+          "type": "string",
+          "const": "bounce"
+        },
+        {
+          "description": "Turns over like a card.",
+          "type": "string",
+          "const": "flip"
+        }
       ]
+    },
+    "Animate": {
+      "description": "How a clip, picture or sticker comes in, leaves and moves while it is there.",
+      "type": "object",
+      "properties": {
+        "enter": {
+          "description": "`typewriter` on a picture looks like `wipe`.",
+          "$ref": "#/$defs/Anim",
+          "default": "none"
+        },
+        "exit": {
+          "$ref": "#/$defs/Anim",
+          "default": "none"
+        },
+        "loop_seconds": {
+          "description": "Seconds for one round of `repeat`, 0.2 to 10.",
+          "type": "number",
+          "format": "double",
+          "default": 1.2
+        },
+        "repeat": {
+          "description": "Keeps going between coming in and leaving.",
+          "$ref": "#/$defs/LoopAnim",
+          "default": "none"
+        },
+        "seconds": {
+          "description": "Seconds that coming in and leaving each take, 0.1 to 3.",
+          "type": "number",
+          "format": "double",
+          "default": 0.5
+        }
+      }
     },
     "AppliedStyle": {
       "description": "Which style was applied, with its variable and slot inputs when supplied.",
@@ -245,11 +312,20 @@
       ]
     },
     "AssetKind": {
-      "type": "string",
-      "enum": [
-        "video",
-        "audio",
-        "image"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "video",
+            "audio",
+            "image"
+          ]
+        },
+        {
+          "description": "A `.cube` color file. Filters read it; it never plays on a track.",
+          "type": "string",
+          "const": "lut"
+        }
       ]
     },
     "AssetRole": {
@@ -315,20 +391,176 @@
         }
       }
     },
+    "Backdrop": {
+      "description": "A backdrop behind the main picture, instead of one flat color.",
+      "oneOf": [
+        {
+          "description": "The picture itself, enlarged to fill the canvas and blurred.",
+          "type": "object",
+          "properties": {
+            "blur": {
+              "type": "object",
+              "properties": {
+                "amount": {
+                  "description": "0 is barely soft; at 1 only the colors are left.",
+                  "type": "number",
+                  "format": "float"
+                }
+              },
+              "required": [
+                "amount"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "blur"
+          ]
+        },
+        {
+          "description": "A picture that fills the canvas.",
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "object",
+              "properties": {
+                "asset": {
+                  "description": "Asset id of the picture.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "asset"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "image"
+          ]
+        },
+        {
+          "description": "Two colors running into each other.",
+          "type": "object",
+          "properties": {
+            "gradient": {
+              "type": "object",
+              "properties": {
+                "angle": {
+                  "description": "Direction in degrees, as in a shape's gradient.",
+                  "type": "number",
+                  "format": "float",
+                  "default": 0.0
+                },
+                "from": {
+                  "$ref": "#/$defs/Color"
+                },
+                "to": {
+                  "$ref": "#/$defs/Color"
+                }
+              },
+              "required": [
+                "from",
+                "to"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "gradient"
+          ]
+        }
+      ]
+    },
     "Blend": {
-      "type": "string",
-      "enum": [
-        "normal",
-        "multiply",
-        "screen",
-        "add",
-        "overlay"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "normal",
+            "multiply",
+            "screen",
+            "add",
+            "overlay"
+          ]
+        },
+        {
+          "description": "Keeps whichever is darker, channel by channel.",
+          "type": "string",
+          "const": "darken"
+        },
+        {
+          "description": "Keeps whichever is lighter, channel by channel.",
+          "type": "string",
+          "const": "lighten"
+        },
+        {
+          "description": "Brightens the picture below until it glows.",
+          "type": "string",
+          "const": "color_dodge"
+        },
+        {
+          "description": "Darkens and saturates the picture below.",
+          "type": "string",
+          "const": "color_burn"
+        },
+        {
+          "description": "Strong contrast: light parts screen, dark parts multiply.",
+          "type": "string",
+          "const": "hard_light"
+        },
+        {
+          "description": "Gentle contrast, like a soft lamp.",
+          "type": "string",
+          "const": "soft_light"
+        },
+        {
+          "description": "Subtracts one from the other, so matching parts turn black.",
+          "type": "string",
+          "const": "difference"
+        },
+        {
+          "description": "Like difference, with less contrast.",
+          "type": "string",
+          "const": "exclusion"
+        },
+        {
+          "description": "This layer's hue on the picture below.",
+          "type": "string",
+          "const": "hue"
+        },
+        {
+          "description": "This layer's color strength on the picture below.",
+          "type": "string",
+          "const": "saturation"
+        },
+        {
+          "description": "This layer's hue and color strength on the light and dark below.",
+          "type": "string",
+          "const": "color"
+        },
+        {
+          "description": "This layer's light and dark on the colors below.",
+          "type": "string",
+          "const": "luminosity"
+        }
       ]
     },
     "Canvas": {
       "description": "Output frame size, frame rate and background color.",
       "type": "object",
       "properties": {
+        "backdrop": {
+          "description": "What shows where the picture does not reach: letterbox bars, or around a main clip that\nwas made smaller. None shows `background`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Backdrop"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "background": {
           "$ref": "#/$defs/Color",
           "default": "#000000"
@@ -484,8 +716,38 @@
       "description": "A piece of an asset placed on the timeline.",
       "type": "object",
       "properties": {
+        "anim": {
+          "description": "How the clip comes in, leaves and moves.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Animate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "asset": {
           "type": "string"
+        },
+        "clean": {
+          "description": "Voice clean-up for this clip, 0 off to 1 strong. None follows the project's `voice_cleanup`.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        },
+        "crop": {
+          "description": "The part of the source picture to use, in source fractions, at least 0.05 wide and high.\n`focus`, zooms and `ken_burns` still count in the whole source picture.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rect"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "duck": {
           "description": "Audio tracks: lower this clip while someone speaks (music beds).",
@@ -502,9 +764,28 @@
           "format": "double",
           "default": 0.0
         },
+        "filter": {
+          "description": "A ready-made filter on this clip only.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Filter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "fit": {
           "$ref": "#/$defs/Fit",
           "default": "cover"
+        },
+        "flip_x": {
+          "description": "Mirror left and right.",
+          "type": "boolean"
+        },
+        "flip_y": {
+          "description": "Turn the picture upside down.",
+          "type": "boolean"
         },
         "focus": {
           "description": "Subject center in the source picture; cover crops and zooms keep it in frame.",
@@ -540,10 +821,25 @@
             }
           ]
         },
+        "heard": {
+          "description": "Overlay tracks: play this clip's own sound too. Clips on the main and audio tracks always do.",
+          "type": "boolean"
+        },
         "ken_burns": {
           "anyOf": [
             {
               "$ref": "#/$defs/KenBurns"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "description": "Green screen: make one color see-through.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ColorKey"
             },
             {
               "type": "null"
@@ -576,6 +872,17 @@
           "format": "float",
           "default": 0.0
         },
+        "shape": {
+          "description": "Cut the clip to a shape.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShapeMask"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "speed": {
           "description": "Playback speed. The clip covers `duration * speed` seconds of source.",
           "type": "number",
@@ -592,6 +899,28 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Transition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tune": {
+          "description": "This clip's own color.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tune"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "voice": {
+          "description": "Change how the voice sounds.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoiceFx"
             },
             {
               "type": "null"
@@ -619,6 +948,35 @@
       "description": "sRGB color, #RRGGBB or #RRGGBBAA",
       "type": "string",
       "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+    },
+    "ColorKey": {
+      "description": "Green screen: one color of the clip turns see-through.",
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "The color to remove. The default is the green of a studio screen.",
+          "$ref": "#/$defs/Color",
+          "default": "#00B140"
+        },
+        "similarity": {
+          "description": "How far from `color` still counts, 0 to 1.",
+          "type": "number",
+          "format": "float",
+          "default": 0.4000000059604645
+        },
+        "smooth": {
+          "description": "Softness of the edge, 0 to 1.",
+          "type": "number",
+          "format": "float",
+          "default": 0.10000000149011612
+        },
+        "spill": {
+          "description": "How much of the color's glow to take off the subject, 0 to 1.",
+          "type": "number",
+          "format": "float",
+          "default": 0.5
+        }
+      }
     },
     "Ease": {
       "type": "string",
@@ -762,6 +1120,150 @@
         }
       ]
     },
+    "Filter": {
+      "description": "A ready-made color look and how much of it shows.",
+      "type": "object",
+      "properties": {
+        "amount": {
+          "description": "0 leaves the picture as it is, 1 is the full filter.",
+          "type": "number",
+          "format": "float",
+          "default": 1.0
+        },
+        "look": {
+          "$ref": "#/$defs/FilterLook"
+        }
+      },
+      "required": [
+        "look"
+      ]
+    },
+    "FilterLook": {
+      "oneOf": [
+        {
+          "description": "Neutral whites, open shadows and a little more color.",
+          "type": "string",
+          "const": "clean"
+        },
+        {
+          "description": "Lighter all over, with airy shadows.",
+          "type": "string",
+          "const": "bright"
+        },
+        {
+          "description": "Late-afternoon gold.",
+          "type": "string",
+          "const": "golden"
+        },
+        {
+          "description": "Orange highlights over purple shadows.",
+          "type": "string",
+          "const": "sunset"
+        },
+        {
+          "description": "A soft pink tint, kind to skin.",
+          "type": "string",
+          "const": "rosy"
+        },
+        {
+          "description": "Creamy orange with gentle contrast.",
+          "type": "string",
+          "const": "peach"
+        },
+        {
+          "description": "Pale green shadows and clean whites.",
+          "type": "string",
+          "const": "mint"
+        },
+        {
+          "description": "Blue and teal water tones.",
+          "type": "string",
+          "const": "ocean"
+        },
+        {
+          "description": "Cold, pale blue.",
+          "type": "string",
+          "const": "arctic"
+        },
+        {
+          "description": "Deep greens and earthy shadows.",
+          "type": "string",
+          "const": "forest"
+        },
+        {
+          "description": "Film stock: soft highlights, slightly green shadows.",
+          "type": "string",
+          "const": "film"
+        },
+        {
+          "description": "Washed out, with blacks lifted to gray.",
+          "type": "string",
+          "const": "faded"
+        },
+        {
+          "description": "Yellowed, like an old print.",
+          "type": "string",
+          "const": "vintage"
+        },
+        {
+          "description": "A nineties snapshot: strong color with a magenta cast.",
+          "type": "string",
+          "const": "nineties"
+        },
+        {
+          "description": "Hard black and white.",
+          "type": "string",
+          "const": "noir"
+        },
+        {
+          "description": "Soft black and white with bright grays.",
+          "type": "string",
+          "const": "silver"
+        },
+        {
+          "description": "Deep contrast and muted color.",
+          "type": "string",
+          "const": "drama"
+        },
+        {
+          "description": "Teal shadows and warm skin, like a movie.",
+          "type": "string",
+          "const": "cinema"
+        },
+        {
+          "description": "Dark blue, as if shot by moonlight.",
+          "type": "string",
+          "const": "night"
+        },
+        {
+          "description": "Light, low-contrast candy colors.",
+          "type": "string",
+          "const": "pastel"
+        },
+        {
+          "description": "The colors of a `.cube` file.",
+          "type": "object",
+          "properties": {
+            "lut": {
+              "type": "object",
+              "properties": {
+                "asset": {
+                  "description": "Asset id of the file; its kind is `lut`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "asset"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "lut"
+          ]
+        }
+      ]
+    },
     "Fit": {
       "description": "How a picture fills its frame when the aspect ratios differ.",
       "oneOf": [
@@ -828,6 +1330,76 @@
           "description": "Reduces tonal levels. Higher amounts produce fewer levels.",
           "type": "string",
           "const": "posterize"
+        },
+        {
+          "description": "An old video tape: colors smear sideways and a noisy band rolls through. Speed sets the\nrefresh rate, seed the pattern.",
+          "type": "string",
+          "const": "vhs"
+        },
+        {
+          "description": "Bulges the middle of the picture, like a very wide lens.",
+          "type": "string",
+          "const": "fisheye"
+        },
+        {
+          "description": "Shows the left half reflected onto the right half.",
+          "type": "string",
+          "const": "mirror"
+        },
+        {
+          "description": "Streaks the picture outward from its center. Size sets how long the streaks are at the edge.",
+          "type": "string",
+          "const": "zoom_blur"
+        },
+        {
+          "description": "Colored light drifts across the picture, warm orange unless color says otherwise. Speed\nsets how many times a second it passes.",
+          "type": "string",
+          "const": "light_leak"
+        },
+        {
+          "description": "Specks and hairs, like a dusty film print. Size sets the largest speck, speed how often\nthey change.",
+          "type": "string",
+          "const": "dust"
+        },
+        {
+          "description": "Two colors only: shadows turn deep navy and highlights take color, warm cream without one.",
+          "type": "string",
+          "const": "duotone"
+        },
+        {
+          "description": "Prints the picture as dots. Size sets the distance between dots.",
+          "type": "string",
+          "const": "halftone"
+        },
+        {
+          "description": "Bars across the top and bottom, like a widescreen film. Size sets the height of each bar;\nthey are black unless color says otherwise.",
+          "type": "string",
+          "const": "bars"
+        },
+        {
+          "description": "The picture bumps larger on a steady beat, by a tenth at full amount. Speed sets the beats\nper second.",
+          "type": "string",
+          "const": "pulse"
+        },
+        {
+          "description": "Darkens the picture and lights up its edges. Size sets how far the glow spreads; the edges\nkeep the picture's own colors unless color says otherwise.",
+          "type": "string",
+          "const": "neon"
+        },
+        {
+          "description": "Hides detail behind square blocks. Size sets the block.",
+          "type": "string",
+          "const": "mosaic"
+        },
+        {
+          "description": "Darkens the corners.",
+          "type": "string",
+          "const": "vignette"
+        },
+        {
+          "description": "Makes edges crisper.",
+          "type": "string",
+          "const": "sharpen"
         }
       ]
     },
@@ -849,6 +1421,13 @@
           "items": {
             "$ref": "#/$defs/Effect"
           }
+        },
+        "group": {
+          "description": "Items with the same group name move, duplicate and delete together in Studio. Ops change\none item at a time whatever its group.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "type": "string"
@@ -1073,6 +1652,17 @@
           "format": "float",
           "default": 0.0
         },
+        "filter": {
+          "description": "A ready-made filter over the whole edit.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Filter"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "preset": {
           "$ref": "#/$defs/LookPreset",
           "default": "natural"
@@ -1105,6 +1695,47 @@
         "teal_orange",
         "vivid",
         "matte"
+      ]
+    },
+    "LoopAnim": {
+      "description": "A small move that repeats for as long as something is on screen.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "none"
+          ]
+        },
+        {
+          "description": "Swells and shrinks a little.",
+          "type": "string",
+          "const": "pulse"
+        },
+        {
+          "description": "Drifts up and down.",
+          "type": "string",
+          "const": "float"
+        },
+        {
+          "description": "Rocks from side to side.",
+          "type": "string",
+          "const": "wiggle"
+        },
+        {
+          "description": "Keeps turning.",
+          "type": "string",
+          "const": "spin"
+        },
+        {
+          "description": "Goes on and off.",
+          "type": "string",
+          "const": "blink"
+        },
+        {
+          "description": "Trembles.",
+          "type": "string",
+          "const": "shake"
+        }
       ]
     },
     "Marker": {
@@ -1169,6 +1800,37 @@
       },
       "required": [
         "asset"
+      ]
+    },
+    "MaskShape": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "rect",
+            "heart"
+          ]
+        },
+        {
+          "description": "Round where `width` and `height` are the same on screen, an oval otherwise.",
+          "type": "string",
+          "const": "circle"
+        },
+        {
+          "description": "A straight strip right across the clip, `height` thick. `width` is not used.",
+          "type": "string",
+          "const": "band"
+        },
+        {
+          "description": "Everything above a straight line through `center`. The sizes are not used.",
+          "type": "string",
+          "const": "half"
+        },
+        {
+          "description": "A five-pointed star.",
+          "type": "string",
+          "const": "star"
+        }
       ]
     },
     "Motion": {
@@ -1323,12 +1985,84 @@
       ]
     },
     "ShapeKind": {
-      "type": "string",
-      "enum": [
-        "rect",
-        "ellipse",
-        "line"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "rect",
+            "ellipse",
+            "line",
+            "heart"
+          ]
+        },
+        {
+          "description": "A block arrow pointing right.",
+          "type": "string",
+          "const": "arrow"
+        },
+        {
+          "description": "A five-pointed star.",
+          "type": "string",
+          "const": "star"
+        },
+        {
+          "description": "A triangle with its point up.",
+          "type": "string",
+          "const": "triangle"
+        },
+        {
+          "description": "A speech bubble with its tail at the lower left.",
+          "type": "string",
+          "const": "bubble"
+        }
       ]
+    },
+    "ShapeMask": {
+      "description": "Shows only the part of a clip inside a shape. It is measured in the clip's own box, so it\nmoves, turns and grows with the clip.",
+      "type": "object",
+      "properties": {
+        "center": {
+          "description": "Middle of the shape, in fractions of the clip's box.",
+          "$ref": "#/$defs/Point",
+          "default": {
+            "x": 0.5,
+            "y": 0.5
+          }
+        },
+        "feather": {
+          "description": "0 is a hard edge, 1 the softest.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "height": {
+          "description": "Fraction of the box's height, up to 2.",
+          "type": "number",
+          "format": "float",
+          "default": 0.800000011920929
+        },
+        "invert": {
+          "description": "Shows the part outside the shape instead.",
+          "type": "boolean",
+          "default": false
+        },
+        "kind": {
+          "$ref": "#/$defs/MaskShape",
+          "default": "circle"
+        },
+        "rotate": {
+          "description": "Degrees.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "width": {
+          "description": "Fraction of the box's width, up to 2.",
+          "type": "number",
+          "format": "float",
+          "default": 0.800000011920929
+        }
+      }
     },
     "Source": {
       "description": "Where a found file came from and what its licence allows. `veecut fetch` and the documentary\nrecipe fill it in; `veecut sources` lists it; a final render refuses flagged sources that\nnobody approved.",
@@ -1442,9 +2176,21 @@
           "$ref": "#/$defs/Anim",
           "default": "fade"
         },
+        "anim_loop": {
+          "description": "A move that repeats while the text is on screen.",
+          "$ref": "#/$defs/LoopAnim"
+        },
         "anim_out": {
           "$ref": "#/$defs/Anim",
           "default": "fade"
+        },
+        "anim_secs": {
+          "description": "Seconds that coming in and leaving each take, 0.1 to 3. None is 0.3.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
         },
         "position": {
           "description": "Center of the text block. None uses the preset's place, kept inside platform safe zones.",
@@ -1685,6 +2431,10 @@
         "kind": {
           "$ref": "#/$defs/TrackKind"
         },
+        "locked": {
+          "description": "Studio refuses to change this track's items by hand. Ops still can, and edits on the main\ntrack still move them.",
+          "type": "boolean"
+        },
         "muted": {
           "type": "boolean",
           "default": false
@@ -1791,6 +2541,76 @@
           "description": "Resolves from large nearest-colour blocks to sharp in six steps (typically 0.4 s).",
           "type": "string",
           "const": "pixelate"
+        },
+        {
+          "description": "Dip through white.",
+          "type": "string",
+          "const": "fade_white"
+        },
+        {
+          "description": "The previous picture melts out of focus and this clip sharpens out of it.",
+          "type": "string",
+          "const": "blur"
+        },
+        {
+          "description": "This clip comes in from the right and pushes the previous picture out to the left.",
+          "type": "string",
+          "const": "slide_left"
+        },
+        {
+          "description": "This clip comes in from the left and pushes the previous picture out to the right.",
+          "type": "string",
+          "const": "slide_right"
+        },
+        {
+          "description": "This clip comes in from below and pushes the previous picture out at the top.",
+          "type": "string",
+          "const": "slide_up"
+        },
+        {
+          "description": "This clip comes in from above and pushes the previous picture out at the bottom.",
+          "type": "string",
+          "const": "slide_down"
+        },
+        {
+          "description": "A straight edge sweeps from left to right and uncovers this clip.",
+          "type": "string",
+          "const": "wipe"
+        },
+        {
+          "description": "This clip opens in a growing circle.",
+          "type": "string",
+          "const": "circle"
+        },
+        {
+          "description": "The previous picture parts in the middle and this clip shows between the halves.",
+          "type": "string",
+          "const": "split"
+        },
+        {
+          "description": "The camera rushes into the previous picture and lands on this clip.",
+          "type": "string",
+          "const": "zoom_in"
+        },
+        {
+          "description": "The camera pulls back out of the previous picture and lands on this clip.",
+          "type": "string",
+          "const": "zoom_out"
+        },
+        {
+          "description": "The picture whirls around once and settles on this clip.",
+          "type": "string",
+          "const": "spin"
+        },
+        {
+          "description": "The camera jolts on the cut and steadies.",
+          "type": "string",
+          "const": "shake"
+        },
+        {
+          "description": "Warm light floods the picture on the cut and clears.",
+          "type": "string",
+          "const": "light_leak"
         }
       ]
     },
@@ -1872,6 +2692,64 @@
         }
       }
     },
+    "Tune": {
+      "description": "One clip's own color, on top of the project look. Everything runs from -1 to 1 with 0 as shot,\nexcept `sharpen` and `fade`, which run from 0 to 1.",
+      "type": "object",
+      "properties": {
+        "brightness": {
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "contrast": {
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "fade": {
+          "description": "Lifts black to gray, like a faded print.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "highlights": {
+          "description": "The bright parts only: below 0 brings back a washed-out sky.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "saturation": {
+          "description": "-1 is black and white.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "shadows": {
+          "description": "The dark parts only: above 0 opens them up.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "sharpen": {
+          "description": "Crisper edges.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "temperature": {
+          "description": "Blue below 0, orange above.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        },
+        "tint": {
+          "description": "Green below 0, magenta above.",
+          "type": "number",
+          "format": "float",
+          "default": 0.0
+        }
+      }
+    },
     "VideoKind": {
       "description": "The kind of video being edited. Each kind has a recipe (pipeline) and a workflow skill.",
       "oneOf": [
@@ -1924,6 +2802,57 @@
           "description": "Talking head cut into a fast documentary: found footage on most lines, the speaker's face\nbetween runs, a click on every change (idea from NextPhase Editor V1).",
           "type": "string",
           "const": "documentary"
+        }
+      ]
+    },
+    "VoiceFx": {
+      "description": "How a clip's voice sounds.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "robot"
+          ]
+        },
+        {
+          "description": "Lower, like a big man.",
+          "type": "string",
+          "const": "deep"
+        },
+        {
+          "description": "Higher, like a cartoon.",
+          "type": "string",
+          "const": "high"
+        },
+        {
+          "description": "Thin, like a phone call.",
+          "type": "string",
+          "const": "phone"
+        },
+        {
+          "description": "Loud and harsh, like a street protest.",
+          "type": "string",
+          "const": "megaphone"
+        },
+        {
+          "description": "Narrow and crackly, like an old radio.",
+          "type": "string",
+          "const": "radio"
+        },
+        {
+          "description": "Each word repeats once or twice.",
+          "type": "string",
+          "const": "echo"
+        },
+        {
+          "description": "A long, hollow echo.",
+          "type": "string",
+          "const": "cave"
+        },
+        {
+          "description": "Dull and wobbly.",
+          "type": "string",
+          "const": "underwater"
         }
       ]
     },

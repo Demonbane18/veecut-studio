@@ -1095,7 +1095,7 @@ impl Ctx {
             let info = media::probe(&path)?;
             let role = role.unwrap_or(match info.kind {
                 AssetKind::Video => AssetRole::Broll,
-                AssetKind::Image => AssetRole::Image,
+                AssetKind::Image | AssetKind::Lut => AssetRole::Image,
                 AssetKind::Audio => AssetRole::Music,
             });
             let id = self.ws.add_asset(&mut p, &dir, &path, role)?;

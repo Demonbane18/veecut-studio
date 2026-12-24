@@ -1,0 +1,480 @@
+{
+  "version": 4,
+  "name": "Saved by VeeCut 0.3.1",
+  "kind": "talking_head_short",
+  "canvas": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30.0,
+    "background": "#101820"
+  },
+  "look": {
+    "preset": "warm",
+    "brightness": 0.05,
+    "contrast": 0.1,
+    "saturation": -0.2,
+    "temperature": 0.15,
+    "vignette": 0.3
+  },
+  "audio": {
+    "target_lufs": -14.0,
+    "true_peak_db": -1.0,
+    "duck_db": 12.0,
+    "voice_cleanup": true
+  },
+  "captions": {
+    "mode": "pills",
+    "font": "Inter",
+    "size": 0.05,
+    "color": "#FFFFFF",
+    "highlight": "#FFD400",
+    "stroke": 0.12,
+    "shadow": true,
+    "boxed": false,
+    "ink_on_light": false,
+    "uppercase": true,
+    "position": 0.7,
+    "max_words": 3,
+    "max_chars": 20
+  },
+  "assets": [
+    {
+      "id": "asset-1",
+      "path": "talk.mp4",
+      "kind": "video",
+      "role": "source",
+      "duration": 60.0,
+      "width": 1920,
+      "height": 1080,
+      "fps": 29.97,
+      "has_audio": true
+    },
+    {
+      "id": "asset-2",
+      "path": "photo.png",
+      "kind": "image",
+      "role": "image",
+      "duration": 0.0,
+      "width": 800,
+      "height": 600,
+      "fps": 0.0,
+      "has_audio": false
+    },
+    {
+      "id": "asset-3",
+      "path": "song.mp3",
+      "kind": "audio",
+      "role": "music",
+      "duration": 90.0,
+      "width": 0,
+      "height": 0,
+      "fps": 0.0,
+      "has_audio": true
+    },
+    {
+      "id": "asset-4",
+      "path": "mask.mkv",
+      "kind": "video",
+      "role": "mask",
+      "duration": 8.0,
+      "width": 1920,
+      "height": 1080,
+      "fps": 30.0,
+      "has_audio": false
+    }
+  ],
+  "tracks": [
+    {
+      "id": "main",
+      "kind": "main",
+      "name": "Main",
+      "muted": false,
+      "hidden": false,
+      "items": [
+        {
+          "id": "clip-1",
+          "start": 0.0,
+          "duration": 4.0,
+          "type": "clip",
+          "asset": "asset-1",
+          "src_in": 1.5,
+          "speed": 1.0,
+          "volume": 1.0,
+          "muted": false,
+          "opacity": 1.0,
+          "fit": "cover",
+          "focus": null,
+          "zooms": [
+            {
+              "at": 1.0,
+              "duration": 1.5,
+              "scale": 1.12,
+              "focus": null,
+              "ease": 0.3
+            }
+          ],
+          "radius": 0.0,
+          "fade_in": 0.2,
+          "fade_out": 0.0,
+          "duck": false
+        },
+        {
+          "id": "clip-2",
+          "start": 3.5,
+          "duration": 3.3333333333333335,
+          "type": "clip",
+          "asset": "asset-1",
+          "src_in": 20.0,
+          "speed": 1.5,
+          "volume": 0.8,
+          "muted": false,
+          "opacity": 1.0,
+          "fit": "cover",
+          "focus": {
+            "x": 0.4,
+            "y": 0.35
+          },
+          "radius": 0.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "transition": {
+            "kind": "crossfade",
+            "duration": 0.5
+          },
+          "duck": false,
+          "grade": {
+            "look": "teal",
+            "halftone": 0.22,
+            "vignette": 0.25,
+            "pixelate": 0.0,
+            "recolor": {
+              "from": 0.0,
+              "to": 30.0,
+              "target": 120.0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "broll",
+      "kind": "overlay",
+      "name": "B-roll",
+      "muted": false,
+      "hidden": false,
+      "items": [
+        {
+          "id": "clip-3",
+          "start": 1.0,
+          "duration": 2.0,
+          "motion": {
+            "keys": [
+              {
+                "t": 0.0,
+                "x": 0.0,
+                "y": 0.0,
+                "scale": 1.0,
+                "scale_x": 1.0,
+                "rotate": 0.0,
+                "opacity": 0.0,
+                "reveal": 1.0,
+                "ease": "out"
+              },
+              {
+                "t": 0.3,
+                "x": 0.1,
+                "y": 0.0,
+                "scale": 1.0,
+                "scale_x": 1.0,
+                "rotate": 0.0,
+                "opacity": 1.0,
+                "reveal": 1.0,
+                "ease": "back"
+              },
+              {
+                "t": -0.3,
+                "x": 0.0,
+                "y": 0.0,
+                "scale": 1.0,
+                "scale_x": 1.0,
+                "rotate": 4.0,
+                "opacity": 1.0,
+                "reveal": 1.0,
+                "ease": "out"
+              }
+            ],
+            "origin": {
+              "x": 0.5,
+              "y": 0.5
+            },
+            "canvas_origin": false
+          },
+          "effects": [
+            {
+              "fx": "rgb_split",
+              "amount": 0.4,
+              "size": 0.01,
+              "speed": 0.0,
+              "color": null,
+              "seed": 0
+            },
+            {
+              "fx": "glow",
+              "amount": 0.2,
+              "size": 0.0,
+              "speed": 0.0,
+              "color": "#FFB070",
+              "seed": 0
+            }
+          ],
+          "blend": "screen",
+          "type": "clip",
+          "asset": "asset-2",
+          "src_in": 0.0,
+          "speed": 1.0,
+          "volume": 1.0,
+          "muted": false,
+          "opacity": 0.9,
+          "fit": "contain",
+          "focus": null,
+          "frame": {
+            "x": 0.5,
+            "y": 0.05,
+            "w": 0.45,
+            "h": 0.25
+          },
+          "radius": 0.02,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "ken_burns": {
+            "from_scale": 1.0,
+            "to_scale": 1.1,
+            "from_focus": null,
+            "to_focus": {
+              "x": 0.6,
+              "y": 0.4
+            },
+            "smooth": true,
+            "phase": [
+              0.0,
+              1.0
+            ]
+          },
+          "duck": false
+        },
+        {
+          "id": "shape-1",
+          "start": 4.0,
+          "duration": 1.0,
+          "type": "shape",
+          "kind": "ellipse",
+          "frame": null,
+          "fill": {
+            "gradient": {
+              "from": "#101820",
+              "to": "#F2E6CB",
+              "angle": 90.0,
+              "radial": false
+            }
+          },
+          "stroke": {
+            "color": "#FFFFFF80",
+            "width": 0.004
+          },
+          "radius": 0.0
+        },
+        {
+          "id": "adjust-1",
+          "start": 5.0,
+          "duration": 1.0,
+          "effects": [
+            {
+              "fx": "posterize",
+              "amount": 0.5,
+              "size": 0.0,
+              "speed": 0.0,
+              "color": null,
+              "seed": 0
+            }
+          ],
+          "type": "adjust",
+          "frame": null
+        }
+      ]
+    },
+    {
+      "id": "cutout",
+      "kind": "overlay",
+      "name": "Cut-out",
+      "muted": false,
+      "hidden": false,
+      "items": [
+        {
+          "id": "clip-4",
+          "start": 0.0,
+          "duration": 3.0,
+          "type": "clip",
+          "asset": "asset-1",
+          "src_in": 1.5,
+          "speed": 1.0,
+          "volume": 1.0,
+          "muted": true,
+          "opacity": 1.0,
+          "fit": "cover",
+          "focus": null,
+          "radius": 0.0,
+          "fade_in": 0.0,
+          "fade_out": 0.0,
+          "duck": false,
+          "mask": {
+            "asset": "asset-4",
+            "offset": 1.0,
+            "outline": 0.006
+          }
+        }
+      ]
+    },
+    {
+      "id": "text",
+      "kind": "text",
+      "name": "Text",
+      "muted": false,
+      "hidden": false,
+      "items": [
+        {
+          "id": "text-1",
+          "start": 0.0,
+          "duration": 2.0,
+          "type": "text",
+          "text": "Stop editing *by hand*",
+          "preset": "hook",
+          "style": {
+            "tracking": -0.02,
+            "weight": 800
+          },
+          "position": {
+            "x": 0.5,
+            "y": 0.2
+          },
+          "anim_in": "pop",
+          "anim_out": "slide_up"
+        }
+      ]
+    },
+    {
+      "id": "captions",
+      "kind": "captions",
+      "name": "Captions",
+      "muted": false,
+      "hidden": false,
+      "items": [
+        {
+          "id": "cap-1",
+          "start": 0.20000000000000107,
+          "duration": 1.1600000000000001,
+          "type": "caption",
+          "words": [
+            {
+              "text": "Kumusta",
+              "start": 0.0,
+              "end": 0.4,
+              "emphasis": false
+            },
+            {
+              "text": "tayo",
+              "start": 0.45,
+              "end": 0.9199999999999999,
+              "emphasis": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "music",
+      "kind": "audio",
+      "name": "Music",
+      "muted": true,
+      "hidden": false,
+      "items": [
+        {
+          "id": "clip-5",
+          "start": 0.0,
+          "duration": 6.5,
+          "type": "clip",
+          "asset": "asset-3",
+          "src_in": 0.0,
+          "speed": 1.0,
+          "volume": 0.28,
+          "muted": false,
+          "opacity": 1.0,
+          "fit": "cover",
+          "focus": null,
+          "radius": 0.0,
+          "fade_in": 0.0,
+          "fade_out": 1.5,
+          "duck": true
+        }
+      ]
+    }
+  ],
+  "markers": [
+    {
+      "at": -1.0,
+      "note": "Auto-edit review: check the hook",
+      "done": true
+    },
+    {
+      "at": 2.5,
+      "note": "swap this",
+      "done": false,
+      "region": {
+        "x": 0.1,
+        "y": 0.2,
+        "w": 0.3,
+        "h": 0.4
+      },
+      "items": [
+        "clip-3"
+      ]
+    }
+  ],
+  "faces": {
+    "asset-1": [
+      {
+        "t": 0.5,
+        "x": 0.4,
+        "y": 0.2,
+        "w": 0.2,
+        "h": 0.3
+      }
+    ]
+  },
+  "sources": {
+    "asset-2": {
+      "url": "https://example.com/photo",
+      "title": "",
+      "license": "CC BY 4.0",
+      "credit": "Photo: Ana, CC BY 4.0",
+      "provider": "",
+      "flag": false,
+      "approved": false,
+      "retrieved": ""
+    }
+  },
+  "fonts": [
+    "fonts/Inter-Bold.ttf"
+  ],
+  "style": {
+    "name": "local/arcade",
+    "vars": {
+      "accent": "#E04030"
+    }
+  },
+  "style_parts": {
+    "captions": {
+      "id": "local/arcade",
+      "digest": "abababababababababababababababababababababababababababababababab"
+    }
+  }
+}

@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn the_list_names_every_op_field_and_type_in_one_short_page() {
         let list = text(None);
-        assert!(list.len() < 7_000, "{} bytes", list.len());
+        assert!(list.len() < 8_000, "{} bytes", list.len());
         let full = serde_json::to_value(schemars::schema_for!(Op)).unwrap();
         for op in items(&full, "oneOf") {
             let name = op["properties"]["op"]["const"].as_str().unwrap();

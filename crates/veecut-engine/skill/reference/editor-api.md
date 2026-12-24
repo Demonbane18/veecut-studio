@@ -16,6 +16,7 @@ This file is long. For one change, search it for the op's name, or for the user'
 ## Times, places and ids
 
 - Times in ops are timeline seconds: where things are in the edited video, after the cuts. 2:05 is `125`.
+- In one list of ops every time means the edit as it was before the list. Send all the cuts you planned from one transcript together, in any order: an earlier cut does not move the words the next one names, and a range that is already gone is not an error. The start of the edit, `0`, stays the start. `index` counts the clips as they are when that op runs, and `set` writes its value as given.
 - `veecut transcript` shows sentence `source_start`, `source_end`, `timeline_start` and `timeline_end` to millisecond precision. `--json` returns numeric seconds; a cut endpoint is `null` (`(cut)` in text). Repeated source words use their first placement in this sentence view. For quoted words and every occurrence, use `veecut transcript-search "PHRASE" --json`; do not infer phrase boundaries from a whole sentence.
 - Positions are fractions of the frame. `{"x":0,"y":0}` is the top-left corner, `{"x":1,"y":1}` the bottom-right, `{"x":0.5,"y":0.5}` the center.
 - Sizes of text are fractions of the frame height. `0.045` is a medium caption.

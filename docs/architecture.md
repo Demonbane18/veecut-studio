@@ -179,7 +179,10 @@ for JSON examples, parameter ranges and enum values.
 `cut_range`, `split`, `trim`, `move`, `delete`, `duplicate`, `add_clip`, `add_item`, `add_text`, `add_zoom`,
 `patch` (JSON merge patch on an item), `set` (JSON pointer on the project), `add_marker`,
 `add_track`. `add_item` accepts a complete item and requires a new ID. `apply` and `apply_all`
-are atomic and validate after each op. The JSON schema comes
+are atomic and validate after each op. Every time in a batch means the project before the batch:
+`ops/clock.rs` keeps where each stretch of it plays now, by the cuts and trims so far and by the
+ids of the main clips, and moves the times of the next op along. `set`, and a `patch` of anything
+but `start`, are written as given, so looks can plan their ops one after another. The JSON schema comes
 from `schemars::schema_for!(Op)`. `crates/veecut/src/schema_cmd.rs` prints it for agents: one line
 per op (fields, types, what is required, its meaning) and one per type, under 7 KB, or the full
 JSON schema of one op with only the `$defs` it uses. Both are read from that schema. MCP returns

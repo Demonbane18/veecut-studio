@@ -10,6 +10,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - No clip of an automatic cut is shorter than 0.4 seconds.
 - After every edit that cuts speech, VeeCut listens to the result and names the words that are missing.
 - VeeCut listens to the same recording only once, also for a new project or under another file name.
+- Several cuts in one list take out the parts you named. Before, each cut moved the ones after it onto other words.
+- A clip that loses its first part in a cut keeps its id.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24
 

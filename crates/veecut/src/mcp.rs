@@ -100,7 +100,8 @@ struct GenerateQuoteArgs {
 #[derive(Deserialize, JsonSchema)]
 struct OpsCallArgs {
     /// Operations to apply together, all or none, for example
-    /// [{"op":"cut_range","from":2.0,"to":3.5}]. Each one's fields go beside `op`.
+    /// [{"op":"cut_range","from":2.0,"to":3.5}]. Each one's fields go beside `op`. All times
+    /// mean the project before this list, so send every cut you planned together.
     #[schemars(schema_with = "ops_input")]
     ops: Value,
     #[serde(flatten)]
@@ -178,7 +179,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "ops",
-                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. Times are timeline seconds. `schema` lists the operations and their fields.",
+                description: "Apply Editor API operations atomically. Use add_item for shapes, adjustment layers or items with keyframed motion, effects and blending. Times are timeline seconds of the project before the list, also after an earlier cut in it. `schema` lists the operations and their fields.",
                 schema: input_schema::<OpsCallArgs>(),
             },
             Tool {

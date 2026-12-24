@@ -15,6 +15,8 @@ use crate::project::{
 };
 use crate::render::math::pose_at;
 
+mod clock;
+
 const EPS: f64 = 1e-6;
 
 fn punch() -> f32 {
@@ -176,14 +178,17 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<Applied> {
 }
 
 /// Applies a batch atomically: all of them or none. Unchanged patches are not listed.
+/// Every time in the batch means the edit as it was before the batch.
 pub fn apply_all(project: &mut Project, ops: &[Op]) -> Result<Vec<Applied>> {
     if ops.is_empty() {
         return Ok(Vec::new());
     }
     let mut next = project.clone();
+    let mut clock = clock::Clock::new();
     let mut out = Vec::with_capacity(ops.len());
     for (i, op) in ops.iter().enumerate() {
-        let done = apply_checked(&mut next, op)
+        let done = clock
+            .apply(project, &mut next, op)
             .with_context(|| format!("op {} ({})", i + 1, op.name()))?;
         if !matches!(op, Op::Patch { .. }) || !done.items.is_empty() {
             out.push(done);
@@ -711,6 +716,18 @@ fn cut_tracks(p: &mut Project, from: f64, to: f64, with_main: bool) -> Vec<Strin
     let mut removed = Vec::new();
     let first = if with_main { 0 } else { 1 };
     for ti in first..p.tracks.len() {
+        // An item that only loses its head is still the same item, so it keeps its id.
+        p.tracks[ti].items.retain_mut(|item| {
+            if item.start < from - EPS || item.start >= to - EPS || item.end() <= to + EPS {
+                return true;
+            }
+            *item = slice(item, to, item.end());
+            let empty = is_empty_caption(item);
+            if empty {
+                removed.push(item.id.clone());
+            }
+            !empty
+        });
         // Preserve the original curve at both boundaries: slicing the left tail does
         // not restart easing, but slicing the right head does.
         split_track_at(p, ti, to);
@@ -1341,7 +1358,7 @@ mod tests {
         }
     }
 
-    fn project() -> Project {
+    pub(super) fn project() -> Project {
         let mut p = Project::new("t", VideoKind::TalkingHeadShort, Canvas::vertical());
         p.assets.push(Asset {
             id: "a".into(),
@@ -1446,7 +1463,7 @@ mod tests {
         assert!((p.duration() - 16.0).abs() < EPS);
     }
 
-    fn caption_words(p: &Project) -> Vec<(String, f64)> {
+    pub(super) fn caption_words(p: &Project) -> Vec<(String, f64)> {
         p.tracks[3]
             .items
             .iter()

@@ -2493,7 +2493,10 @@ mod tests {
     fn tool_bench() {
         use crate::project::*;
         const FRAMES: usize = 90;
-        let video = PathBuf::from(std::env::var("VEECUT_BENCH_VIDEO").unwrap());
+        let Ok(video) = std::env::var("VEECUT_BENCH_VIDEO") else {
+            return println!("tool_bench needs VEECUT_BENCH_VIDEO");
+        };
+        let video = PathBuf::from(video);
         let info = media::probe(&video).unwrap();
         let cinema = || {
             Some(Filter {

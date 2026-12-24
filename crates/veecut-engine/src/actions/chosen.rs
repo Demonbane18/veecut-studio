@@ -251,7 +251,7 @@ fn turned(mut effect: Effect, up: bool) -> Effect {
         // There is no half of a mirror.
         (Fx::Mirror, _) => {}
         (_, true) if !redraws && effect.amount < 1.0 => {
-            effect.amount = round((effect.amount * 1.4).max(FAINT).min(1.0));
+            effect.amount = round((effect.amount * 1.4).clamp(FAINT, 1.0));
         }
         (_, false) if !redraws => {
             effect.amount = round((effect.amount * 0.7).max(FAINT.min(effect.amount)));

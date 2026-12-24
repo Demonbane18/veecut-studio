@@ -13,6 +13,7 @@ use base64::Engine as _;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use veecut_engine::actions;
 use veecut_engine::agent::{AGENT_RUN_ENV, OUTSIDE_AGENT, in_agent_run};
 use veecut_engine::config::Config;
 use veecut_engine::generate::{
@@ -117,7 +118,8 @@ struct DoCallArgs {
     request: Option<String>,
     /// Or one action id from `actions`, for example "cut_pauses".
     action: Option<String>,
-    /// That action's inputs, for example {"pace": "tight"}.
+    /// Inputs of the action, by its id or as the request means it, for example {"pace": "tight"}
+    /// or {"from": "0:16", "to": "0:26"}. They win over what the request says.
     #[serde(default)]
     #[schemars(schema_with = "any_object")]
     inputs: BTreeMap<String, Value>,
@@ -141,25 +143,24 @@ fn any_object(_: &mut SchemaGenerator) -> Schema {
 
 impl DoCallArgs {
     fn ask(&mut self) -> Result<Ask> {
-        match (self.request.take(), self.action.take()) {
-            (Some(words), None) if self.inputs.is_empty() => Ok(Ask::Words(words)),
-            (None, Some(action)) => Ok(Ask::Named {
-                action,
-                inputs: std::mem::take(&mut self.inputs)
-                    .into_iter()
-                    .map(|(id, value)| {
-                        let text = match value {
-                            Value::String(text) => text,
-                            other => other.to_string(),
-                        };
-                        (id, text)
-                    })
-                    .collect(),
-            }),
+        let mut ask = match (self.request.take(), self.action.take()) {
+            (Some(words), None) => Ask::read(&[words]),
+            (None, Some(action)) if actions::find(&action).is_some() => Ask {
+                words: action,
+                ..Ask::default()
+            },
+            (None, Some(action)) => bail!("there is no action {action:?}; `actions` lists them"),
             _ => bail!(
-                "give either request, for example {{\"request\": \"cut the pauses\"}}, or action with inputs, for example {{\"action\": \"cut_pauses\", \"inputs\": {{\"pace\": \"tight\"}}}}"
+                "give either request, for example {{\"request\": \"cut the pauses\"}}, or action, for example {{\"action\": \"cut_pauses\"}}; inputs go with both, for example {{\"pace\": \"tight\"}}"
             ),
-        }
+        };
+        let inputs = std::mem::take(&mut self.inputs);
+        ask.inputs
+            .extend(inputs.into_iter().map(|(id, value)| match value {
+                Value::String(text) => (id, text),
+                other => (id, other.to_string()),
+            }));
+        Ok(ask)
     }
 }
 
@@ -234,7 +235,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "do",
-                description: "Try this first for a change to an edit. Does common edits from plain words, or by action id with inputs: cut pauses, retakes or a phrase, make it a length, captions and their style or size, fix a misheard word, hook, title, sticker, name tag, end card, music under the voice, sounds, volume and mute, a voice-over from typed words, clean or change a voice, a picture beside the speaker or in a corner, side by side, B-roll, blur a spot, blur or replace the background behind a person, crop, mirror, slow motion, speed up, speed ramp, freeze, reverse, steady a shaky shot, keep a face in the middle, transitions, cut to the beat, shape and blurred sides, filters, colors, effects, cinematic look, styles, start over, check. Text and pictures stay off the face, captions stay on the words, music fits the length. Several requests in one sentence are one undo step. When it cannot do all of it, it changes nothing and names the closest actions; use `ops` then.",
+                description: "Try this first for a change to an edit. Does common edits from plain words or by action id, either with inputs: cut pauses, retakes or a phrase, make it a length, captions and their style or size, fix a misheard word, hook, title, sticker, name tag, end card, music under the voice, sounds, volume and mute, a voice-over from typed words, clean or change a voice, a picture beside the speaker or in a corner, side by side, B-roll, blur a spot, blur or replace the background behind a person, crop, mirror, slow motion, speed up, speed ramp, freeze, reverse, steady a shaky shot, keep a face in the middle, transitions, cut to the beat, shape and blurred sides, filters, colors, effects, cinematic look, styles, start over, check. Text and pictures stay off the face, captions stay on the words, music fits the length. Several requests in one sentence are one undo step. When it cannot do all of it, it changes nothing and names the closest actions; use `ops` then.",
                 schema: input_schema::<DoCallArgs>(),
             },
             Tool {
@@ -1208,7 +1209,7 @@ mod tests {
         for args in [
             json!({}),
             json!({"request": "cut the pauses", "action": "cut_pauses"}),
-            json!({"request": "cut the pauses", "inputs": {"pace": "tight"}}),
+            json!({"request": "cut the pauses", "inputs": {"words": "Hi"}}),
             json!({"action": "cut_silence"}),
             json!({"action": "add_title", "inputs": {"words": "Hi"}}),
             json!({"request": "make it feel like a Wes Anderson film"}),
@@ -1217,17 +1218,17 @@ mod tests {
             assert!(call(&workspace, "do", &args).is_err(), "{args}");
         }
         assert_eq!(load(), before);
-        // Numbers may come as numbers.
-        let args =
-            json!({"action": "add_title", "inputs": {"text": "Hi", "at": 2, "seconds": 1.5}});
-        call(&workspace, "do", &args).unwrap();
-        let after = load();
-        let title = after
-            .tracks
-            .iter()
-            .flat_map(|t| &t.items)
-            .find(|i| i.start == 2.0);
-        assert_eq!(title.unwrap().duration, 1.5);
+        // Numbers may come as numbers, and inputs go with words too.
+        for args in [
+            json!({"action": "add_title", "inputs": {"text": "Hi", "at": 2, "seconds": 1.5}}),
+            json!({"request": "add a title \"Hi\" at 0:06", "inputs": {"at": 5, "seconds": 1.5}}),
+        ] {
+            call(&workspace, "do", &args).unwrap();
+            let after = load();
+            let mut items = after.tracks.iter().flat_map(|t| &t.items);
+            let title = items.find(|i| i.start == args["inputs"]["at"].as_f64().unwrap());
+            assert_eq!(title.unwrap().duration, 1.5, "{args}");
+        }
 
         let list = handle(&None, "prompts/list", &Value::Null).unwrap();
         let prompts = list["prompts"].as_array().unwrap();

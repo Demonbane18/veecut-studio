@@ -93,6 +93,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Fixed
 
+- The ratio of the video has its menu under the picture in the smallest window and with large text too.
+- "Give me the best moments as shorts" makes short clips, and words VeeCut did not understand on the first screen wait in the prompt box after the first cut. Several clips stand in their order in Projects.
+- The cameras of a podcast count once in "10:00 → 8:35", and a lyrics file counts only the lines that are sung.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
 - Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.

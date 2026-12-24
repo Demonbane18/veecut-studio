@@ -2152,6 +2152,9 @@ children.
   as `NeedsDownload`, and a dialog asks with its size. The voice of a script is a tile beside
   its pictures; its list plays each voice (`speak::Sample`) as it is chosen. A voice of a service says
   "may cost" there, and a line in the box says who gets the script.
+  The music of a vlog or a promo is a tile too (`Start::song`): a song in the box, one of `my-sounds/music`,
+  or one VeeCut makes (`sfx::Bed`), which a wish names ("na may chill music", `words.rs` `MOODS`) and the list
+  under the tile plays and changes. It goes into `EditRequest::bed`.
 - **First cut.** The box shows a picture of the recording, one plain step (`run::plain`), how far the
   latest `NN%` or `N of M` line is, the time, and Stop. Stop sets the `generate::Stop` that
   `edit_until` reads; everything in the box stays, so it can start again. A stopped run deletes

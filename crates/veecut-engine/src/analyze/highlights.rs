@@ -41,8 +41,8 @@ const FRAME: f64 = 1.0 / 30.0;
 /// that is left out, no "Did it?", nothing that points back. A question may lead in. It ends with
 /// a sentence, best where the thought ends: before a silence, a new question or somebody's "yeah".
 /// Beside that a strong first sentence counts (a question, a number, a bold claim, talking to
-/// "you"), the video's topic words, lively delivery and a length around 40 seconds. A story told
-/// twice is in one clip, once.
+/// "you"), the video's topic words, lively delivery, one topic and a length around 40 seconds. A
+/// story told twice is in one clip, once.
 pub fn highlights(
     transcript: &Transcript,
     keep: &[(f64, f64)],
@@ -59,6 +59,7 @@ pub fn highlights(
     let span = (words[words.len() - 1].end - words[0].start).max(1e-6);
     let mean_rate = words.len() as f64 / span;
     let told = talk.told_twice();
+    let breaks = talk.breaks();
     let holds = |clip: &Highlight, part: (f64, f64)| clip.start < part.1 && clip.end > part.0;
 
     let mut candidates = Vec::new();
@@ -79,7 +80,12 @@ pub fn highlights(
             }
             let hook = hook(&first.sentence.text);
             let start = first.sentence.start;
+            let mut apart: f64 = 0.0;
             for (k, last) in lines.iter().enumerate().skip(i) {
+                // A second question right after the first asks the same.
+                if k > i + 1 || k == i + 1 && !last.asks() {
+                    apart = apart.max(breaks[k]);
+                }
                 let end = last.sentence.end;
                 let kept = kept_len(keep, start, end);
                 if kept > max_len {
@@ -99,13 +105,14 @@ pub fn highlights(
                 let rate = window.len() as f64 / kept.max(1e-6);
                 let shouts = window.iter().filter(|w| w.text.ends_with('!')).count() as f64;
                 let energy = ((rate / mean_rate - 0.7) / 0.6 + 0.1 * shouts).clamp(0.0, 1.0);
-                let mut score = 0.24 * hook.0
+                let mut score = 0.2 * hook.0
                     + 0.24 * alone
                     + 0.24 * talk.begins(k + 1)
-                    + 0.16 * talk.begins(i)
+                    + 0.22 * talk.begins(i)
                     + 0.12 * density
                     + 0.05 * energy
-                    - 0.004 * (kept - 38.0).abs();
+                    - 0.004 * (kept - 38.0).abs()
+                    - 0.2 * apart;
                 let mut clip = Highlight {
                     start,
                     end,

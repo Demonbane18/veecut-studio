@@ -185,7 +185,9 @@ pub(super) fn stem(path: &Path) -> String {
 }
 
 pub(super) fn note_reviews(job: &mut Job, removed: &[analyze::Removal]) {
-    for r in removed.iter().filter(|r| r.review) {
+    // One doubled word is not worth a trip into the video.
+    let worth = |r: &&analyze::Removal| r.review && r.reason != CutReason::Stutter;
+    for r in removed.iter().filter(worth) {
         let at = super::clock(r.start);
         let line = match r.again.map(super::clock).filter(|again| *again != at) {
             Some(again) => format!(
@@ -197,7 +199,6 @@ pub(super) fn note_reviews(job: &mut Job, removed: &[analyze::Removal]) {
                 shortened(&r.text)
             ),
         };
-        // "The, the, the" is one thing to look at.
         if !job.report.review.contains(&line) {
             job.report.review.push(line);
         }

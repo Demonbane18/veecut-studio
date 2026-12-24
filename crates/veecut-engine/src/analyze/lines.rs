@@ -111,7 +111,6 @@ const TURNS: &[&str] = &[
     "awesome",
     "thank",
     "thanks",
-    "okay",
 ];
 const GOES_ON: &[&str] = &["and", "but", "because", "or", "which", "also", "then"];
 /// Words that say nothing about what a line is about.
@@ -233,6 +232,9 @@ pub fn stands_alone(text: &str) -> f64 {
     if rest.iter().take(4).any(|word| *word == "also") {
         worth -= 0.3;
     }
+    if word == next {
+        worth -= 0.45;
+    }
     // Who somebody is, is no reason to watch.
     let hello = ["i'm", "welcome", "hello", "hi", "kumusta", "kamusta"];
     if hello.contains(&word) || matches!((word, next), ("my", "name") | ("ako", "si")) {
@@ -252,7 +254,22 @@ fn reacts(tokens: &[String]) -> bool {
 /// `text` without what only leads up to it, as a name for what follows: "So the surface of Bennu
 /// was unexpected." is "The surface of Bennu was unexpected".
 pub(super) fn headline(text: &str, max: usize) -> String {
-    let skip = mild(&tokens(text));
+    const ASKS: [&str; 13] = [
+        "how", "what", "why", "when", "where", "who", "which", "do", "does", "did", "is", "are",
+        "can",
+    ];
+    let said = tokens(text);
+    let mut skip = mild(&said);
+    if asks(text) && text.chars().count() > max {
+        // "Joanne, tell me, how did you become an engineer?" asks how.
+        let words = text.split_whitespace();
+        let words: Vec<&str> = words.filter(|word| !clean_token(word).is_empty()).collect();
+        let begins = |at: &usize| words[at - 1].ends_with(',') && ASKS.contains(&&*said[*at]);
+        skip = (skip.max(1)..words.len())
+            .rev()
+            .find(begins)
+            .unwrap_or(skip);
+    }
     let words = text
         .split_whitespace()
         .filter(|word| !clean_token(word).is_empty());
@@ -426,6 +443,35 @@ impl Talk {
             new -= 0.25 * self.alike(&before.topics, &line.topics);
         }
         new.clamp(0.0, 1.0)
+    }
+
+    /// How much a clip falls apart when it goes on across the start of each line, 0 to 1: after a
+    /// long silence with something else on the other side, or into the next question.
+    pub fn breaks(&self) -> Vec<f64> {
+        const LONG: f64 = 3.0;
+        let lines = &self.lines;
+        let topics = |lines: &[Line]| {
+            let mut topics: Vec<usize> = lines.iter().flat_map(|l| l.topics.clone()).collect();
+            topics.sort_unstable();
+            topics.dedup();
+            topics
+        };
+        let breaks = (0..lines.len()).map(|at| {
+            if at == 0 || lines[at - 1].asks() {
+                // Somebody may think about the answer for a while.
+                return 0.0;
+            }
+            let pause = lines[at].sentence.start - lines[at - 1].sentence.end;
+            let before = topics(&lines[at.saturating_sub(3)..at]);
+            let after = topics(&lines[at..lines.len().min(at + 3)]);
+            let shift = pause.clamp(0.0, LONG) / LONG * (1.0 - self.alike(&before, &after));
+            if lines[at].asks() {
+                shift.max(0.6)
+            } else {
+                shift
+            }
+        });
+        breaks.collect()
     }
 
     /// What is told twice, also in other words and with something in between: takes of one answer.

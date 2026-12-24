@@ -343,6 +343,20 @@ pub(super) static ACTIONS: &[Action] = &[
         kinds: &[],
     },
     Action {
+        id: "add_sticker",
+        name: "Add sticker",
+        about: "Puts a sticker on the video, clear of the face",
+        icon: "sticker",
+        group: Group::Text,
+        words: &["add a sticker", "sticker", "lagyan ng sticker"],
+        inputs: &[
+            text("sticker", "Sticker", true),
+            moment("at", "From"),
+            lasts(Some(3.0)),
+        ],
+        kinds: &[],
+    },
+    Action {
         id: "name_tag",
         name: "Name tag",
         about: "Shows who is talking",

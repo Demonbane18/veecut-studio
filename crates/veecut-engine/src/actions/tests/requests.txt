@@ -136,6 +136,23 @@ pop in a title "Space weather" at 3 seconds | add_title text=Space weather at=3
 add text that says subscribe now at 0:10 | add_title text=subscribe now at=10
 lagyan ng title na "Araw 1" | add_title text=Araw 1
 add a title Day 1 in Baguio | add_title text=Day 1 in Baguio
+
+# Stickers
+add a fire sticker at 5 seconds | add_sticker sticker=Fire at=5
+Add a fire sticker | add_sticker sticker=Fire
+put a red heart emoji here | add_sticker sticker=Red heart
+add a heart sticker at 0:10 for 2 seconds | add_sticker sticker=Red heart at=10 seconds=2
+sticker of a rocket at 0:03 | add_sticker sticker=Rocket at=3
+pop in the subscribe sticker from 0:05 to 0:09 | add_sticker sticker=Subscribe at=5 seconds=4
+lagyan ng apoy na sticker sa 0:05 | add_sticker sticker=Fire at=5
+lagyan mo ng sticker na puso dito | add_sticker sticker=Red heart
+add a thumbs up emoji | add_sticker sticker=Like
+add a sticker | -
+add a dinosaur sticker | -
+remove the fire sticker | -
+make the fire sticker bigger | -
+add a fire sticker on every cut | -
+add a fire sticker and add captions | add_sticker sticker=Fire ; add_captions
 add a title | -
 add a name tag for Juan dela Cruz, Founder | name_tag name=Juan dela Cruz role=Founder
 name tag "Ana Reyes" "Chef" | name_tag name=Ana Reyes role=Chef

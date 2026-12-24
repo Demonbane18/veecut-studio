@@ -14,6 +14,7 @@ use crate::project::{
 };
 use crate::recipes::{self, Camera, count};
 use crate::skills;
+use crate::stickers;
 
 /// An overlay track above the others with nothing on it between `from` and `to`.
 fn free_track(p: &mut Project, name: &str, from: f64, to: f64) -> Result<String> {
@@ -31,12 +32,49 @@ fn raise_bars(p: &mut Project) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn sticker(edit: &mut Edit) -> Result<Report> {
+    let words = edit.values.text("sticker").expect("required");
+    let Some(sticker) = stickers::find(&words) else {
+        let near: Vec<&str> = stickers::search(&words)
+            .iter()
+            .map(|s| s.name)
+            .take(3)
+            .collect();
+        if near.is_empty() {
+            bail!(
+                "There is no sticker for {}. `veecut sticker` lists them.",
+                quote(&words, 40)
+            );
+        }
+        bail!(
+            "There is no sticker for {}. Close ones: {}.",
+            quote(&words, 40),
+            near.join(", ")
+        );
+    };
+    edit.find_faces()?;
+    let put = stickers::Put {
+        seconds: edit.values.seconds("seconds").unwrap_or(3.0),
+        ..stickers::Put::at(edit.values.seconds("at").unwrap_or(edit.scene.at))
+    };
+    let id = stickers::add(&mut edit.p, edit.scene.dir(), sticker, &put)?;
+    let start = edit.p.item(&id).map_or(put.at, |item| item.start);
+    edit.changed.push(id);
+    edit.look_at = Some(start + 1.0);
+    raise_bars(&mut edit.p)?;
+    Ok((
+        format!("Added the {} sticker", sticker.name),
+        Some(format!("at {}", super::clock(start))),
+    ))
+}
+
 /// Pictures and clips in Files that nothing shows yet.
 pub(super) fn unused(p: &Project) -> Vec<&str> {
     p.assets
         .iter()
         .filter(|asset| {
             asset.kind != AssetKind::Audio
+                && !stickers::is_picture(asset)
                 && !matches!(
                     asset.role,
                     AssetRole::Mask | AssetRole::Logo | AssetRole::Voice

@@ -164,6 +164,11 @@ fn measure(text: &Text, canvas: &Canvas) -> Option<(Point, Rect)> {
     Some((ruler.text_position(canvas, &item, size)?, seen))
 }
 
+/// The box people see a text in once it has come in, in fractions of the canvas.
+pub fn text_frame(text: &Text, canvas: &Canvas) -> Option<Rect> {
+    measure(text, canvas).map(|(_, seen)| seen)
+}
+
 /// Whether a text stands beside the speaker. The others stand behind them, fill the picture,
 /// point at something or keep to a corner.
 fn beside(text: &Text) -> bool {

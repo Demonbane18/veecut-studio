@@ -55,7 +55,7 @@ use crate::project::{
 };
 use crate::render::layer::affine;
 use crate::render::math::{Pose, pose_at};
-pub use clear::{CoveredFace, clear_frame, covered_faces};
+pub use clear::{CoveredFace, clear_frame, covered_faces, text_frame};
 pub(crate) use clear::{clear_text, place_picture};
 use placement::CaptionPlan;
 pub(crate) use placement::faces_between;

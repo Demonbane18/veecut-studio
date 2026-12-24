@@ -271,6 +271,7 @@ pub fn run(
         "remove_captions" => captions::remove(&mut edit),
         "add_hook" => text::hook(&mut edit),
         "add_title" => text::title(&mut edit),
+        "add_sticker" => picture::sticker(&mut edit),
         "name_tag" => text::name_tag(&mut edit),
         "end_card" => text::end_card(&mut edit),
         "add_music" => sound::add_music(&mut edit),

@@ -24,6 +24,7 @@ pub mod render;
 pub mod sfx;
 pub mod skills;
 pub mod speak;
+pub mod stickers;
 pub mod strip;
 pub mod style;
 pub mod transcribe;

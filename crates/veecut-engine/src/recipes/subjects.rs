@@ -405,7 +405,7 @@ pub(crate) fn subjects(words: &[&str]) -> Vec<Subject> {
         {
             let own = all.split(' ').next().unwrap_or(ask);
             let names = (all.split(' '))
-                .chain(ask.split(' ').last())
+                .chain(ask.split(' ').next_back())
                 .filter(|word| word.chars().count() > 1)
                 .map(str::to_owned)
                 .collect::<Vec<_>>();

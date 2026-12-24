@@ -26,6 +26,7 @@ use veecut_engine::project::{
 use veecut_engine::recipes::{self, EditRequest, ExplainerMotion};
 use veecut_engine::render::{self, Quality, RenderOptions};
 use veecut_engine::skills;
+use veecut_engine::speak::Speak;
 use veecut_engine::style::{self, Format, Style};
 use veecut_engine::transcript::Transcript;
 use veecut_engine::workspace::{Conflict, ExportName, ReadOnly, Workspace};
@@ -101,9 +102,17 @@ pub struct EditArgs {
     pub broll: Vec<PathBuf>,
     #[arg(long)]
     pub music: Option<PathBuf>,
-    /// Narration or a separate microphone recording.
+    /// Narration or a separate microphone recording. With --script, the name of the voice that
+    /// speaks it (see `veecut voices`).
     #[arg(long)]
     pub voice: Option<PathBuf>,
+    /// Narration for an explainer or a documentary, as text or a path to a text file (inside the
+    /// workspace for agents). VeeCut speaks it, and the files and --broll are its pictures.
+    #[arg(long)]
+    pub script: Option<String>,
+    /// With --script: the person said yes to the download its voice needs.
+    #[arg(long, requires = "script")]
+    pub download: bool,
     /// Explainer visual motion: hold, push or glide. Omit to keep recipe defaults.
     #[arg(long, value_name = "MOTION")]
     pub motion: Option<ExplainerMotion>,
@@ -935,7 +944,7 @@ impl Ctx {
 
     /// Checks a text file to read or an output to write that the caller named. A person may name
     /// any; an agent's command is held to what MCP allows.
-    fn check_named(&self, path: &Path) -> Result<()> {
+    pub(crate) fn check_named(&self, path: &Path) -> Result<()> {
         if in_agent_run() {
             self.workspace_path(path)?;
         }
@@ -963,6 +972,7 @@ impl Ctx {
         let style = Style::load(&self.ws.style_path())?;
         let kind = match &args.kind {
             Some(k) => kind_of(k)?,
+            None if args.script.is_some() => VideoKind::Explainer,
             None if style.format == Format::Horizontal => VideoKind::TalkingHeadLong,
             None => VideoKind::TalkingHeadShort,
         };
@@ -978,19 +988,18 @@ impl Ctx {
             .map(|f| self.input(f))
             .collect::<Result<_>>()?;
         req.music = args.music.as_deref().map(|f| self.input(f)).transpose()?;
-        req.voice = args.voice.as_deref().map(|f| self.input(f)).transpose()?;
-        req.motion = args.motion;
-        req.copy = match args.copy {
-            Some(c) if Path::new(&c).is_file() => {
-                self.check_named(Path::new(&c))?;
-                Some(std::fs::read_to_string(&c).with_context(|| {
-                    format!("reading copy text {c}; it must be a UTF-8 text file")
-                })?)
+        match args.script {
+            Some(script) => {
+                req.script = Some(Speak {
+                    voice: args.voice.map(|name| name.to_string_lossy().into_owned()),
+                    download: args.download,
+                    ..Speak::new(self.text_or_file(script)?)
+                });
             }
-            // A shell passes "Line one\nLine two" with a literal backslash-n.
-            Some(c) if !c.contains('\n') => Some(c.replace("\\n", "\n")),
-            other => other,
-        };
+            None => req.voice = args.voice.as_deref().map(|f| self.input(f)).transpose()?,
+        }
+        req.motion = args.motion;
+        req.copy = args.copy.map(|copy| self.text_or_file(copy)).transpose()?;
         req.canvas = args.aspect.as_deref().map(aspect_of).transpose()?;
         req.name = args.name;
         req.hook = args.hook;
@@ -2064,13 +2073,15 @@ impl Ctx {
             bail!("--keep-matching only works with --rebuild");
         }
         let dir = self.ws.resolve_project(args.project.project.as_deref())?;
-        if args.rebuild && Transcript::paths(&dir)?.is_empty() {
+        if args.rebuild {
             // An edit made by hand has no words yet. Listening can take minutes, so it is done
             // before the project is locked.
             let (_, project) = self.writable_project(&args.project)?;
-            recipes::listen(&self.ws, &dir, &project, &Default::default(), &mut |line| {
-                eprintln!("{line}")
-            })?;
+            if recipes::unheard(&dir, &project)? {
+                recipes::listen(&self.ws, &dir, &project, &Default::default(), &mut |line| {
+                    eprintln!("{line}")
+                })?;
+            }
         }
         self.ws.edit_project(&dir, |p| {
             let before = p.captions.mode;

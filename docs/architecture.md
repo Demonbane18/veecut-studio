@@ -23,7 +23,7 @@ small decisions.
 
 | Crate | Kind | Owns |
 | --- | --- | --- |
-| `crates/veecut-engine` | library | model, ops, media I/O, analysis, transcription, graphics, compositor, recipes, skills catalog and importer, look packs, workspace |
+| `crates/veecut-engine` | library | model, ops, media I/O, analysis, transcription, voice-overs, graphics, compositor, recipes, skills catalog and importer, look packs, workspace |
 | `crates/veecut-studio` | library | the egui desktop editor; entry point `veecut_studio::run` |
 | `crates/veecut` | binary | the `veecut` command: CLI, MCP server (`veecut mcp`), `veecut studio` |
 | `crates/veecut-eval` | unpublished binary | fixture baselines, agent trials, escalation ladders and result reports |
@@ -61,10 +61,14 @@ my-videos/
 
 Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
 `catalog.json`, `higgsfield-spend.jsonl` (quoted spend across workspaces, rolling 24 hours)
-and `models/` (whisper models and the MODNet cut-out model).
+`models/` (whisper models, the MODNet cut-out model and the voices), `programs/` (llama.cpp, which
+runs one of the voice models), `speech/` (lines already spoken, for a month) and `voices/` (the
+person's own voice).
 
-Workspace `.env` loads only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY` and
-`FREESOUND_API_KEY`. The last two are retained for compatibility and have no consumer in this build.
+Workspace `.env` loads only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`, `GEMINI_VOICE_KEY`,
+`ELEVENLABS_API_KEY`, `PIXABAY_API_KEY` and `FREESOUND_API_KEY`. The last two are retained for
+compatibility and have no consumer in this build. The Gemini key has a name of its own because
+Gemini CLI reads `GEMINI_API_KEY` from the same file and would bill its work to it.
 The values stay inside VeeCut and never enter its environment, so no agent or other program it
 starts inherits them. A value the process already has, even an empty one, wins. `config::save_key`
 writes one of those keys into `.env` (replacing its first live or commented-out line, owner-only on
@@ -479,6 +483,52 @@ Taglish:
   trace of Tagalog in English means Taglish: told English, the model translates the Tagalog parts,
   and told Tagalog it writes both as spoken.
 
+### `speak`
+
+```rust
+pub enum Engine { Phonon /* English, in process */, Zonos /* Filipino and eight more, llama-server */, Gemini, ElevenLabs }
+pub enum State { Ready, Download { bytes: u64 }, NeedsKey { name: &'static str } }
+pub struct Voice { pub id: String, pub name: String, pub about: &'static str, pub engine: Engine, pub languages: Vec<&'static str>, pub state: State, pub credit: Option<&'static str> }
+pub fn voices() -> Vec<Voice>; // a few stat calls: cheap enough for a list on screen
+pub struct Speak { pub text: String, pub voice: Option<String> /* name or id */, pub speed: f64 /* 0.5 to 2 */, pub download: bool /* the person agreed */ }
+pub struct Spoken { pub wav: PathBuf, pub transcript: Transcript, pub seconds: f64, pub voice: Voice, pub review: Vec<String> /* sentences to listen to */ }
+pub struct NeedsDownload { pub voice: String, pub bytes: u64 } // travels inside anyhow::Error; downcast_ref::<NeedsDownload>()
+pub fn speak(request: &Speak, progress: &mut dyn FnMut(&str), cancel: &generate::Stop) -> Result<Spoken>; // slow: call it off the UI thread
+/// One undo step: the clip on the track named "Voice" at `at` or after the last voice-over, music under it ducked, and
+/// caption pages at its times when asked. Returns the clip id.
+pub fn add_voice_over(ws: &Workspace, project: &mut Project, dir: &Path, spoken: &Spoken, at: Option<f64>, captions: bool) -> Result<String>;
+pub fn save_my_voice(recording: &Path, consent: bool) -> Result<()>; // 10 to 60 s of the person's own voice; refused without consent
+pub fn my_voice() -> Option<PathBuf>;
+pub fn remove_my_voice() -> Result<()>;
+```
+
+The script is cut into sentences (`text.rs`), and each is said, looked at and listened to
+(`record.rs`). A line that came out silent, far too long or too short is said again with another seed.
+So is one in which whisper hears over 20% other letters, when a whisper model is here already: the
+check never downloads one and never uses Groq. After three more tries the best one stays and its text
+goes to `review`. Every line is trimmed and brought to about -20 dBFS, because the lines of one voice
+come out up to 15 dB apart. The word times are those heard, moved onto the typed words letter by
+letter (`times.rs`), so captions keep the script's spelling; without a listener they follow the
+length of the words and the pauses in the sound. Paid voices get a paragraph at a time and are asked
+again only for silence or a wrong length.
+
+Numbers, dates and prices are said in the language of their sentence by `zyphra-textnorm`. Taglish
+sentences take the English rules, with every Filipino word kept out of them ("1 pa" is no pascal),
+and pesos are rewritten first, because those rules do not know them. The models want whole words in
+lower case, so capitals of five letters and more are lowered, and "i-" before an English verb is
+written "ee-" for ZONOS3-Mini, which reads it as the English letter otherwise.
+
+Lines are cached in `speech/` by voice, model and text, so a script with one new sentence has that
+one said. Models and programs come from pinned addresses through `download.rs`, which transcription
+uses too: size and SHA-256 are checked, and a download goes on where it stopped.
+
+`llama-server` runs only while lines are spoken (`zonos.rs`). It listens on 127.0.0.1 on a random
+port, wants a key made for that run (in its environment, not on its command line), and gets no
+`LLAMA_*` or `GGML_*` settings. On Unix a small shell in its process group kills it when VeeCut dies;
+on Windows its job object does. When it dies itself, VeeCut starts it once more without the graphics
+chip. It is ended before whisper listens, so the two models are never in memory together. There is no
+llama.cpp build for Intel Macs, so they have the English voices only.
+
 ### `analyze`
 
 ```rust
@@ -758,6 +808,7 @@ pub struct Config { .. }    // Config::load(), save(); skills, agent commands an
 // default_agent() is None until there is one.
 // [agent] fallback = ["codex", "opencode"]; Config.agent.fallback_for(first) is the chain: known names in order, without `first`, no repeats.
 // [higgsfield] connected = true lets Studio start the Higgsfield CLI.
+// [speak] voice = "Ximena": the voice of a script that names none, in the languages it speaks.
 // [studio] guide = false hides Studio's guide (Config.studio.guide, default true).
 // [studio] text_size = "small" | "medium" | "large" (TextSize::zoom: 1.0, 1.15, 1.3); the status bar's Text size choice saves it.
 pub fn load_dotenv(root: &Path); // provider-key allowlist only; inherited values win; other keys warn by name
@@ -1116,7 +1167,7 @@ pub fn recommended<'a>(catalog: &'a Catalog, kind: VideoKind, n: usize) -> Vec<&
 ```rust
 pub enum ExplainerMotion { Hold, Push, Glide } // serialized as hold/push/glide
 pub struct EditRequest { pub kind: VideoKind, pub sources: Vec<PathBuf>, pub broll: Vec<PathBuf>, pub music: Option<PathBuf>,
-                         pub voice: Option<PathBuf>, pub copy: Option<String>, pub canvas: Option<Canvas>, pub name: Option<String>,
+                         pub voice: Option<PathBuf>, pub script: Option<speak::Speak> /* explainer, documentary: spoken first */, pub copy: Option<String>, pub canvas: Option<Canvas>, pub name: Option<String>,
                          pub hook: Option<String>, pub language: Option<String>, pub transcribe: Option<TranscribeOptions>,
                          pub clips: usize, pub render: bool, pub find: bool /* documentary: search footage */,
                          pub motion: Option<ExplainerMotion>, pub picture_style: Option<String>,
@@ -1137,6 +1188,7 @@ pub fn check_with(path: &Path, loudness: Option<Loudness>) -> Result<QaReport>; 
 // recipes::listen, for an edit made by hand
 pub fn listen(ws: &Workspace, dir: &Path, project: &Project, cancel: &generate::Stop, progress: &mut dyn FnMut(&str)) -> Result<Vec<Transcript>>;
 pub fn heard(dir: &Path, project: &Project) -> Result<Vec<Transcript>>; // the saved words captions come from
+pub fn unheard(dir: &Path, project: &Project) -> Result<bool>; // someone speaks whose words are not saved: listen first
 // Music under the whole edit the way recipes lay it: repeated, faded, ducked when someone speaks.
 pub fn music(project: &Project) -> Option<&Asset>;
 pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path) -> Result<()>;
@@ -1150,7 +1202,14 @@ pub fn is_sample(path: &Path) -> bool; // the tag install writes plus the voice'
 `listen` transcribes every recording heard in an edit: clips with sound on the main track or, when
 none is heard there, voices on audio tracks. Music, ducked beds and sound effects do not count.
 Recordings without speech are left out. The first transcript of a project is `transcript.json`,
-others are `transcript-<asset>.json`; a saved one is used again.
+others are `transcript-<asset>.json`; a saved one is used again. Voice-overs VeeCut made count next to
+people on the main track, by the words saved with them.
+
+With `EditRequest.script`, `edit_until` speaks the script, keeps the recording in `footage/` with its
+words (`<file>.words.json`) and runs the recipe on it. No pause or repeated word is cut out of it. An
+explainer works as with any narration; a documentary has pictures from the first word to the last,
+because there is no face to go back to, and refuses to start without `--broll`, `--find` or generated
+pictures. Files given with a script are its pictures.
 
 An explicit recipe transcription override bypasses global provider settings. Evaluation
 baselines use local transcription with `cpu_only = true`, so configured Groq credentials
@@ -2242,6 +2301,14 @@ veecut captions [--rebuild [--keep-matching]] [--mode word_pop|highlight|pills|s
                                       with none. An edit without a transcript is listened to first, before
                                       the project is locked. JSON `rebuilt` counts pages, added, removed,
                                       retimed, different_words and kept
+veecut voices [--my-voice FILE --consent | --forget-my-voice]
+                                      the voices, their languages and what they still need; --my-voice adds the
+                                      person's own, and neither flag runs inside an agent run
+veecut say "TEXT"|FILE [--voice NAME] [--speed S] [--at T] [--captions] [--download] [--out FILE.wav]
+                                      speaks it and adds it to the project as one undo step, or only saves the WAV;
+                                      a voice that is not here yet names its size and stops until --download
+veecut edit --script "TEXT"|FILE [--voice NAME] [--download] [--kind explainer|documentary]
+                                      speaks the narration of an edit; the files and --broll are its pictures
 veecut handoff [--out FILE.fcpxml]    FCPXML for Final Cut Pro or DaVinci Resolve plus the captions as SRT;
                                       defaults to a new name in outbox/. JSON: path, captions, left_out
 veecut note "NOTE" [--at T] [--rule]             pin a note; --rule also saves it to my-rules.md
@@ -2301,7 +2368,7 @@ veecut fonts                          list caption and text fonts
 ```
 
 MCP tools: `status`, `add`, `copy_project`, `relink` (search folders inside the workspace only), `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`,
-`transcript_search`, `cut_phrase`, `captions`, `note`, `undo`, `redo`, `skills_search`,
+`transcript_search`, `cut_phrase`, `captions`, `voices`, `say`, `note`, `undo`, `redo`, `skills_search`,
 `skills_installed`, `skills_check`, `skills_apply`, `skills_new`, `find_footage`,
 `fetch_footage`, `sources`, `cutout`, `verify_words`, `higgsfield_status`, `generate_models`,
 `generate_quote`, `generate`, `generate_wait`. Generation requires `[higgsfield] agents_may_spend`
@@ -2331,6 +2398,9 @@ QA or approval. Earlier unlabelled ranges cannot be distinguished from full draf
 `project` accepts the same selectors as CLI `-p`; `frame` and `frames`
 also return the PNG as an image. `transcript_search` takes `phrase`; `cut_phrase` adds
 optional 1-based `occurrence`. `captions` takes `mode`, `rebuild` and `keep_matching`.
+`say` takes `text`, `voice`, `speed`, `at`, `captions` and `download`, which stands for the person's yes
+to the size the refusal names. It has no way to save elsewhere, and no tool adds the person's own voice.
+`edit` takes `script` and `download` the same way, with the voice's name in `voice`.
 `edit` takes optional `motion` (`hold`, `push` or `glide`) for `explainer` only,
 matching CLI `--motion`; omission keeps original recipe motion.
 `veecut edit --kind documentary [--find]` builds the documentary edit; `--find` (MCP `edit` `find`)

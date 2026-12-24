@@ -4,7 +4,7 @@ A talking head cut into a fast documentary: found pictures on most lines, each o
 
 ## When to use it
 
-The user recorded themselves talking and wants it as a fast documentary with found footage, or asks for "a documentary", "Editor V1 style" or "a found footage edit". It suits a story, an explainer with a face or a news-style take. For a plain talk to camera with a few cutaways, use `talking-head-short` or `talking-head-long`. For a narration with no face, use `explainer`.
+The user recorded themselves talking and wants it as a fast documentary with found footage, or asks for "a documentary", "Editor V1 style" or "a found footage edit". It suits a story, an explainer with a face or a news-style take. For a plain talk to camera with a few cutaways, use `talking-head-short` or `talking-head-long`. For a recorded narration with no face, use `explainer`. For a script nobody recorded, both work: here `--script FILE --voice NAME` speaks it, and pictures run from the first word to the last (it needs `--broll` or `--find`; ask before a voice download, see "Voice-over from typed words" in `SKILL.md`).
 
 ## Ask first
 

@@ -4,11 +4,11 @@ A faceless explainer: a recorded narration over images or footage, with captions
 
 ## When to use it
 
-The user has a voice recording (or a video whose sound is the narration) and pictures to go with it, or only the voice. Nobody talks to camera. For a screen recording with a voice, use `tutorial`.
+The user has a voice recording (or a video whose sound is the narration) and pictures to go with it, or only the voice. Or they have only a script or an idea, and VeeCut speaks it. Nobody talks to camera. For a screen recording with a voice, use `tutorial`.
 
 ## Ask first
 
-- Which file is the narration, and which files are the visuals, if that is not obvious.
+- Which file is the narration, and which files are the visuals, if that is not obvious. Without a recording: whether they want to record it or have VeeCut speak it, and in which voice (`veecut voices`).
 - Whether they have heading lines for the cards, one per line, in the order they come up.
 - Shape, if the style does not say: the recipe follows the style format (vertical by default). Pass `--aspect 16:9` for YouTube.
 
@@ -18,6 +18,14 @@ The user has a voice recording (or a video whose sound is the narration) and pic
 veecut edit --kind explainer --voice inbox/narration.m4a --broll inbox/img1.jpg inbox/img2.jpg inbox/city.mp4 --motion glide --music my-sounds/music/bed.mp3 --json
 veecut edit inbox/narration.mp4 --kind explainer --broll inbox/chart.png inbox/demo.mp4 --motion hold --copy headings.txt --no-render --json
 ```
+
+Without a recording, VeeCut speaks the script, and `--voice` names the voice:
+
+```
+veecut edit --script inbox/script.txt --voice Ximena --broll inbox/img1.jpg inbox/img2.jpg --json
+```
+
+`--script` takes a text file or the words themselves. A voice that needs a download stops and names its size: ask the user, and add `--download` only after they say yes. Show them the script before you run it. The rest of the recipe is the same, but nothing is cut out of the narration, and `review` names sentences to listen to.
 
 `--voice` takes precedence. Without it, an audio source supplies narration; if there is no audio source, the first video supplies its sound. Put visuals in `--broll` in story order. `--copy` takes heading lines separated by `\n` (`--copy "Why rent keeps rising\nWhat you can do"`), or a text file with one heading per line.
 
@@ -39,7 +47,7 @@ Other source visuals come first, followed by `--broll` in its supplied order. Wh
 ## Produce and review
 
 1. Write a short original script with one factual claim per beat. Check claims against sources; keep uncertain details qualified. Plan each beat's spoken line, visual and heading before recording. Do not reuse a pack's sample story as verified history.
-2. Record your own narration locally, then choose your own or licensed pictures, clips and music. Keep source pages and credit requirements; see `reference/sourcing.md`. Recording and native editing need no paid generation service. Local transcription downloads its model on first use; check transcription settings because configured Groq uploads audio.
+2. Record your own narration locally or let VeeCut speak the script with `--script`, then choose your own or licensed pictures, clips and music. Keep source pages and credit requirements; see `reference/sourcing.md`. Recording and native editing need no paid generation service. Local transcription downloads its model on first use; check transcription settings because configured Groq uploads audio.
 3. Order visuals by narration beat. Use `hold` for diagrams or text that needs reading, `push` for emphasis, or `glide` for a gentle change of framing. Motion is optional; check crops instead of making every shot move.
 4. Read the recipe's review items and inspect `veecut frames -p SLUG`. Use `veecut frame -p SLUG --at T` at each beat's start, middle and end. Check the final visual, caption timing, repeated footage and safe areas. Fix through ops; never overwrite originals.
 5. Outside Studio, render with `veecut render -p SLUG`, watch the whole draft and listen for clear narration over music. After user approval, run `veecut render -p SLUG --final`. In Studio, follow the router's preview-first rule and export only when requested.

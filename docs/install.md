@@ -151,6 +151,13 @@ For faster transcription, connect Groq in Studio's **Connections** window, or pu
 
 Settings live in `~/.veecut/config.toml`. Set `VEECUT_HOME` to keep them somewhere else.
 
-A workspace `.env` accepts only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`, `PIXABAY_API_KEY` and `FREESOUND_API_KEY`. The last two are kept for compatibility; this build does not use them. A value your shell already set wins, even an empty one. The exception is a key you save in Connections, which VeeCut uses until it closes. Every other key is ignored with a warning that names the key, never its value. VeeCut does not pass these keys to agents.
+Voice-overs use the best voice for the language of the script. To always use another one, name it there:
+
+```toml
+[speak]
+voice = "Rodrigo"
+```
+
+A workspace `.env` accepts only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`, `GEMINI_VOICE_KEY`, `ELEVENLABS_API_KEY`, `PIXABAY_API_KEY` and `FREESOUND_API_KEY`. The last two are kept for compatibility; this build does not use them. A value your shell already set wins, even an empty one. The exception is a key you save in Connections, which VeeCut uses until it closes. Every other key is ignored with a warning that names the key, never its value. VeeCut does not pass these keys to agents.
 
 Set `VEECUT_HOME`, `VEECUT_HIGGSFIELD`, executable paths and other process settings in your shell before you start VeeCut, not in a workspace `.env`.

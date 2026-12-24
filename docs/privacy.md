@@ -7,6 +7,7 @@ VeeCut works on your computer and has no account. This page lists what leaves it
 - Your recordings stay where you put them. VeeCut never modifies `inbox/`; drafts and finals go to `outbox/`.
 - Video, pictures and sound are processed on your computer.
 - Speech is turned into text on your computer, unless you connect Groq.
+- Voice-overs are made on your computer, unless you pick a Gemini or ElevenLabs voice. A recording of your own voice stays in `~/.veecut/voices`, and no service ever gets it.
 - Crash logs stay in `~/.veecut/logs`. VeeCut sends nothing by itself. **Copy details for a bug report** only copies text for you to paste.
 - `veecut init` keeps `.env`, `inbox/`, `outbox/`, `my-sounds/`, `footage/` and `.veecut/find/` out of git with a `.gitignore`.
 
@@ -15,6 +16,7 @@ VeeCut works on your computer and has no account. This page lists what leaves it
 | When | What is sent | To |
 | --- | --- | --- |
 | You connect Groq in **Connections**, or put its key in the workspace `.env` | The sound of your recordings, each time VeeCut turns speech into text | Groq |
+| You put a Gemini or ElevenLabs key in the workspace `.env` and pick one of their voices | The words of the voice-over. On Gemini's free tier, Google may use them to improve its products | Google or ElevenLabs |
 | You connect a coding agent and send it a note | Your note and what the agent reads: the project's text and timing, such as the transcript, command output, and any frame it looks at or you share | The company behind the agent's model |
 | You check a price or generate with Higgsfield | Your prompt, and a start picture or video if you add one, **even when you only check the price** | Higgsfield |
 | You use `--generate-pictures` or **Make missing pictures** | Script text, not your narration or local pictures | Higgsfield |
@@ -25,6 +27,7 @@ Studio starts no agent and asks Higgsfield, Pexels or Groq nothing until you con
 ## What VeeCut downloads
 
 - the speech model (574 MB) and the cut-out model (about 26 MB), the first time each is needed
+- the voices, only after you agreed: 68 MB for English, 2.0 GB for Filipino and seven more languages. The second one includes llama.cpp's `llama-server`, the program that runs them. It answers only VeeCut and stops when the voice-over is done
 - the skills catalog from GitHub, once a day; `auto_sync_hours = 0` under `[skills]` in `~/.veecut/config.toml` turns that off
 - the skills and styles you install or add from a link
 - found footage and generated media, when you ask for them

@@ -216,6 +216,8 @@ pub(super) fn describe_veecut(action: &str, input: &str) -> Option<StepDescripti
         }
         "frame" | "frames" => (Frame, "Making a check frame", "Made a check frame"),
         "render" => (Render, "Rendering the video", "Rendered the video"),
+        "say" => (Edit, "Making the voice-over", "Made the voice-over"),
+        "voices" => (Read, "Looking at the voices", "Looked at the voices"),
         "status" => (Read, "Checking the project", "Checked the project"),
         "higgsfield_status" | "generate_models" => {
             (Read, "Checking Higgsfield", "Checked Higgsfield")

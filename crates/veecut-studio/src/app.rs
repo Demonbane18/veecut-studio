@@ -14,7 +14,6 @@ use veecut_engine::{
     look,
     ops::{self, Op},
     project::*,
-    recipes::{EditReport, ExplainerMotion},
     render,
     workspace::Workspace,
 };
@@ -82,7 +81,7 @@ mod toasts;
 mod tools;
 #[path = "versions.rs"]
 mod versions;
-#[path = "welcome.rs"]
+#[path = "welcome/mod.rs"]
 mod welcome;
 
 use ask::note_field;
@@ -93,7 +92,7 @@ use document::{Document, mtime};
 use export::Export;
 use side_panel::PanelSize;
 use toasts::{Notices, StatusKind};
-use welcome::{Job, ProjectCard, Readiness, Recording, Thumbnail, project_cards};
+use welcome::{Job, ProjectCard, Readiness, Start, Thumbnail, project_cards};
 
 // Unpinned auto-edit records stay off the timeline and survive ripple cuts: review notes for a
 // person to check, and summary lines saying what the recipe did.
@@ -111,7 +110,6 @@ const RELOAD_EVERY: Duration = Duration::from_millis(500);
 
 type CardJob = (PathBuf, Option<SystemTime>);
 type CardResult = (PathBuf, Option<SystemTime>, Option<tiny_skia::Pixmap>);
-type InboxCopy = mpsc::Receiver<Vec<Result<(PathBuf, InboxKind), String>>>;
 
 type WaveJob = (u64, String, PathBuf);
 type WaveResult = (u64, String, Result<Vec<f32>, String>);
@@ -162,18 +160,7 @@ pub(crate) struct Studio {
     projects: Vec<ProjectCard>,
     card_tx: mpsc::Sender<CardJob>,
     card_rx: mpsc::Receiver<CardResult>,
-    inbox: Vec<(PathBuf, InboxKind)>,
-    inbox_copy: Option<InboxCopy>,
-    new_name: String,
-    new_kind: VideoKind,
-    new_canvas: Canvas,
-    new_source: Option<PathBuf>,
-    new_find: bool,
-    new_broll: Vec<PathBuf>,
-    new_music: Option<PathBuf>,
-    new_motion: Option<ExplainerMotion>,
-    new_pictures: welcome::PictureSetup,
-    new_skill: Option<String>,
+    start: Start,
     footage: footage_panel::FootagePanel,
     doc_work: Option<documentary::Work>,
     cutout: documentary::Cutout,
@@ -190,19 +177,9 @@ pub(crate) struct Studio {
     context: Option<egui::Context>,
     capture: Option<Capture>,
     flow: Option<flow::Flow>,
-    /// What this computer has for Auto-edit, checked once at startup.
+    /// What this computer has for a first cut, checked once at startup.
     readiness: Job<Readiness>,
-    /// The chosen recording and what probing it found.
-    probe: Option<(PathBuf, Job<Recording>)>,
-    sample: Option<Job<PathBuf>>,
-    auto: Option<Job<EditReport>>,
-    /// The last auto-edit failure, shown under its button until the next try.
-    auto_error: Option<String>,
-    /// The project name follows the chosen file until the person types one.
-    name_auto: bool,
-    /// The kinds the chosen style says it suits.
-    new_style_kinds: Vec<VideoKind>,
-    /// Projects the last auto-edit made, marked New on their cards.
+    /// Projects the last first cut made, marked New on their cards.
     new_projects: HashSet<PathBuf>,
     guide: guide::Guide,
     drops: drops::Drops,
@@ -246,7 +223,7 @@ impl Studio {
                 let thumbnail = (|| {
                     let project = Project::load(&path.join(PROJECT_FILE)).ok()?;
                     project.validate().ok()?;
-                    let [width, height] = playback::preview_size(&project.canvas, 240);
+                    let [width, height] = playback::preview_size(&project.canvas, 480);
                     render::render_frame(&project, &path, project.duration() / 3.0, width, height)
                         .ok()
                 })();
@@ -256,7 +233,7 @@ impl Studio {
                 crate::wake();
             }
         });
-        let inbox = inbox_files(&workspace);
+        let start = Start::new(&workspace);
         let mut studio = Self {
             workspace,
             document: None,
@@ -300,18 +277,7 @@ impl Studio {
             projects,
             card_tx,
             card_rx,
-            inbox,
-            inbox_copy: None,
-            new_name: "My edit".into(),
-            new_kind: VideoKind::default(),
-            new_canvas: Canvas::vertical(),
-            new_source: None,
-            new_find: false,
-            new_broll: Vec::new(),
-            new_music: None,
-            new_motion: None,
-            new_pictures: welcome::PictureSetup::default(),
-            new_skill: None,
+            start,
             footage: footage_panel::FootagePanel::default(),
             doc_work: None,
             cutout: documentary::Cutout::default(),
@@ -324,12 +290,6 @@ impl Studio {
             capture: None,
             flow: None,
             readiness: Job::spawn(|_| Ok(Readiness::check())),
-            probe: None,
-            sample: None,
-            auto: None,
-            auto_error: None,
-            name_auto: true,
-            new_style_kinds: Vec::new(),
             new_projects: HashSet::new(),
             guide: guide::Guide::load(),
             drops: drops::Drops::default(),
@@ -354,7 +314,6 @@ impl Studio {
                 studio.document.is_none() && studio.workspace.list_projects()?.is_empty(),
                 "VEECUT_STUDIO_FLOW needs a workspace without projects"
             );
-            studio.use_sample();
         }
         studio.capture =
             Capture::from_env(studio.document.as_ref().map(|doc| doc.project.duration()))?;
@@ -679,7 +638,6 @@ impl Studio {
             crate::motion::follow_system(ctx);
         }
         self.poll_documentary();
-        self.poll_inbox_copy();
         self.poll_import();
         self.note_draft.poll();
         let reload = self.services.poll(ctx, &self.workspace);
@@ -864,7 +822,7 @@ impl Studio {
         if std::mem::take(&mut self.resume) && !self.playback.playing {
             self.toggle_play(ctx);
         }
-        self.poll_welcome();
+        self.poll_welcome(ctx);
         self.poll_listening();
         self.poll_sounds();
         self.poll_export();
@@ -893,13 +851,9 @@ impl Studio {
     fn working(&self) -> bool {
         self.export.running
             || self.doc_work.is_some()
-            || self.sample.is_some()
-            || self.auto.is_some()
+            || self.start.working()
+            || self.start.looking()
             || self.readiness.result.is_none()
-            || self
-                .probe
-                .as_ref()
-                .is_some_and(|(_, job)| job.result.is_none())
             || !self.services.styles_ready()
             || !self.services.agents_ready()
     }
@@ -1200,16 +1154,13 @@ impl eframe::App for Studio {
                     .iter()
                     .any(|card| matches!(card.thumbnail, Thumbnail::Loading))
                 && (!self.ask.is_open() || agent_ready)
-                // The welcome screen shows what the readiness check found.
-                && self.readiness.result.is_some();
-            // A drop capture waits for what the drop started: an import, a copy to the inbox,
-            // the probe of the chosen recording and a preview of the result.
+                // The start screen shows what the readiness check found.
+                && self.readiness.result.is_some()
+                && (self.document.is_some() || !self.start.looking());
+            // A drop capture waits for what the drop started: an import, a look at the files
+            // given to the start screen, and a preview of the result.
             let settled = !self.drops.importing()
-                && self.inbox_copy.is_none()
-                && self
-                    .probe
-                    .as_ref()
-                    .is_none_or(|(_, job)| job.result.is_some())
+                && !self.start.looking()
                 && (self.document.is_none() || preview_current);
             match capture.advance(
                 &ctx,

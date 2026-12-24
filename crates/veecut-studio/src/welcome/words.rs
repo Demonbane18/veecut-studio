@@ -1,0 +1,252 @@
+//! What somebody typed on the start screen: a wish such as "make a vlog of our trip", or the very
+//! words of the video.
+
+use veecut_engine::project::VideoKind;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Read {
+    /// It says what to make. Otherwise the words themselves go into the video.
+    pub wish: bool,
+    /// What a wish names.
+    pub kind: Option<VideoKind>,
+    pub shape: Option<&'static str>,
+    /// A wish that asks for more than a kind and a shape.
+    pub more: bool,
+    pub words: usize,
+    pub lines: usize,
+    /// Every line is short enough to stand on the screen.
+    pub short: bool,
+    /// Lyrics with their times, as `[01:23.4] la la`.
+    pub timed: bool,
+}
+
+/// How a request begins, in English and Taglish.
+const ASKS: &[&str] = &[
+    "make", "create", "edit", "turn", "cut", "build", "generate", "trim", "add", "please", "can",
+    "help", "i want", "i need", "gawa", "gawin", "gumawa", "gawan", "igawa", "pagawa", "paki",
+    "pakigawa", "pakiedit", "paedit", "i edit", "ieditin", "lagyan", "gusto",
+];
+
+/// The first one that a wish holds is what it is for: what a video is about comes before where it
+/// goes.
+const KINDS: &[(&str, VideoKind)] = &[
+    ("music video", VideoKind::MusicVideo),
+    ("lyric video", VideoKind::MusicVideo),
+    ("lyrics", VideoKind::MusicVideo),
+    ("best moments", VideoKind::Clips),
+    ("best parts", VideoKind::Clips),
+    ("short clips", VideoKind::Clips),
+    ("highlights", VideoKind::Clips),
+    ("documentary", VideoKind::Documentary),
+    ("docu", VideoKind::Documentary),
+    ("faceless", VideoKind::Explainer),
+    ("explainer", VideoKind::Explainer),
+    ("voice over", VideoKind::Explainer),
+    ("voiceover", VideoKind::Explainer),
+    ("narration", VideoKind::Explainer),
+    ("podcast", VideoKind::Podcast),
+    ("interview", VideoKind::Podcast),
+    ("tutorial", VideoKind::Tutorial),
+    ("how to", VideoKind::Tutorial),
+    ("screen recording", VideoKind::Tutorial),
+    ("vlog", VideoKind::Vlog),
+    ("montage", VideoKind::Vlog),
+    ("travel", VideoKind::Vlog),
+    ("promo", VideoKind::Promo),
+    ("ad", VideoKind::Promo),
+    ("commercial", VideoKind::Promo),
+    ("patalastas", VideoKind::Promo),
+    ("long video", VideoKind::TalkingHeadLong),
+    ("youtube", VideoKind::TalkingHeadLong),
+    ("short", VideoKind::TalkingHeadShort),
+    ("shorts", VideoKind::TalkingHeadShort),
+    ("reel", VideoKind::TalkingHeadShort),
+    ("reels", VideoKind::TalkingHeadShort),
+    ("tiktok", VideoKind::TalkingHeadShort),
+];
+
+const SHAPES: &[(&str, &str)] = &[
+    ("9:16", "9:16"),
+    ("16:9", "16:9"),
+    ("1:1", "1:1"),
+    ("4:5", "4:5"),
+    ("vertical", "9:16"),
+    ("patayo", "9:16"),
+    ("tiktok", "9:16"),
+    ("reel", "9:16"),
+    ("reels", "9:16"),
+    ("shorts", "9:16"),
+    ("horizontal", "16:9"),
+    ("landscape", "16:9"),
+    ("pahiga", "16:9"),
+    ("youtube", "16:9"),
+    ("square", "1:1"),
+];
+
+/// Words that add nothing to a kind and a shape.
+const SMALL: &[&str] = &[
+    "a",
+    "an",
+    "the",
+    "my",
+    "our",
+    "this",
+    "these",
+    "of",
+    "from",
+    "for",
+    "into",
+    "to",
+    "with",
+    "it",
+    "me",
+    "you",
+    "video",
+    "videos",
+    "clip",
+    "clips",
+    "recording",
+    "footage",
+    "want",
+    "need",
+    "i",
+    "ng",
+    "na",
+    "sa",
+    "ko",
+    "mo",
+    "nga",
+    "po",
+    "yung",
+    "ang",
+    "ito",
+    "to",
+    "isang",
+    "para",
+    "mga",
+    "natin",
+    "namin",
+];
+
+pub(super) fn read(text: &str) -> Read {
+    let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+    let words = text.split_whitespace().count();
+    let mut read = Read {
+        words,
+        lines,
+        short: words > 0
+            && text
+                .lines()
+                .all(|line| line.split_whitespace().count() <= 8),
+        timed: text.lines().any(|line| {
+            let line = line.trim_start().strip_prefix('[');
+            line.is_some_and(|line| line.starts_with(|c: char| c.is_ascii_digit()))
+        }),
+        ..Read::default()
+    };
+    // A request is one breath long; a script is not.
+    if words == 0 || words > 30 || lines > 1 || sentences(text) > 2 {
+        return read;
+    }
+    let mut said = plain(text);
+    let asks = ASKS.iter().any(|ask| said.starts_with(&format!(" {ask} ")));
+    let kind = KINDS.iter().find(|(name, _)| holds(&said, name));
+    read.wish = asks || words <= 6 && kind.is_some();
+    if !read.wish {
+        return read;
+    }
+    read.kind = kind.map(|(_, kind)| *kind);
+    read.shape = SHAPES
+        .iter()
+        .find(|(name, _)| holds(&said, name))
+        .map(|(_, shape)| *shape);
+    let names = KINDS.iter().map(|(name, _)| *name);
+    let names = names.chain(SHAPES.iter().map(|(name, _)| *name));
+    for name in names.chain(ASKS.iter().copied()) {
+        said = said.replace(&format!(" {name} "), " ");
+    }
+    read.more = said.split_whitespace().any(|word| !SMALL.contains(&word));
+    read
+}
+
+fn holds(said: &str, name: &str) -> bool {
+    said.contains(&format!(" {name} "))
+}
+
+/// Lower case, one space around every word, no signs but the one in "9:16".
+fn plain(text: &str) -> String {
+    let mut out = String::from(" ");
+    for word in text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != ':' && c != '\'')
+        .map(|word| word.trim_matches([':', '\'']))
+        .filter(|word| !word.is_empty())
+    {
+        out.push_str(word);
+        out.push(' ');
+    }
+    out
+}
+
+fn sentences(text: &str) -> usize {
+    let ends = |word: &&str| word.ends_with(['.', '!', '?', '…']);
+    let closed = text.split_whitespace().filter(ends).count();
+    let open = text.trim_end().ends_with(['.', '!', '?', '…']);
+    closed + usize::from(!open)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wish_is_told_from_the_words_of_a_video() {
+        for (text, kind, shape, more) in [
+            ("make a vlog of my trip", Some(VideoKind::Vlog), None, true),
+            (
+                "Make a TikTok",
+                Some(VideoKind::TalkingHeadShort),
+                Some("9:16"),
+                false,
+            ),
+            (
+                "travel vlog, 16:9",
+                Some(VideoKind::Vlog),
+                Some("16:9"),
+                false,
+            ),
+            (
+                "Gawin mong reel yung podcast ko",
+                Some(VideoKind::Podcast),
+                Some("9:16"),
+                true,
+            ),
+            (
+                "turn this podcast into short clips",
+                Some(VideoKind::Clips),
+                None,
+                false,
+            ),
+            ("i-edit mo to", None, None, false),
+            ("Make it funny. Add big captions!", None, None, true),
+        ] {
+            let read = read(text);
+            assert!(read.wish, "{text}");
+            assert_eq!((read.kind, read.shape), (kind, shape), "{text}");
+            assert_eq!(read.more, more, "{text}");
+        }
+        for text in [
+            "",
+            "Ang lamig ng kape.\nAng init ng umaga.\nKape Kanto.",
+            "Alam mo ba na ang mga pusa ay natutulog ng labing-anim na oras sa isang araw?",
+            "Make your bed. Drink water. Then open the window. These three habits changed how I \
+             start every day, and they take less than five minutes.",
+            "Most people edit their videos the slow way and never notice how much time they lose",
+        ] {
+            assert!(!read(text).wish, "{text}");
+        }
+        let lines = read("One line\n\nTwo lines here");
+        assert_eq!((lines.lines, lines.short, lines.timed), (2, true, false));
+        assert!(read("[00:12.0] La la la\n[00:15.5] Na na").timed);
+    }
+}

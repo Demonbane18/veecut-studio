@@ -165,8 +165,8 @@ impl Studio {
     pub(super) fn work_line(&self) -> Option<String> {
         if let Some(work) = &self.doc_work {
             Some(work.progress.clone())
-        } else if self.inbox_copy.is_some() {
-            Some("Copying files…".into())
+        } else if self.start.working() && self.document.is_some() {
+            Some("Making the other video's first cut".into())
         } else if self.export.running {
             Some(self.export.status())
         } else {

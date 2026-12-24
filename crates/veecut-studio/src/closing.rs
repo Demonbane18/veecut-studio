@@ -29,7 +29,7 @@ impl Work {
                 "If you quit now it stops and no video is saved.",
             ],
             Self::AutoEdit => [
-                "An Auto-edit is still running",
+                "Your first cut is still being made",
                 "If you quit now it stops and you start it again next time.",
             ],
             Self::Listening => [
@@ -110,7 +110,7 @@ impl Studio {
     fn unfinished(&self) -> Option<Work> {
         if self.export.running {
             Some(Work::Export)
-        } else if self.auto.is_some() {
+        } else if self.start.working() {
             Some(Work::AutoEdit)
         } else if self.browse.captions.listening.is_some() {
             Some(Work::Listening)

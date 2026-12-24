@@ -620,7 +620,10 @@ impl Studio {
         });
         let dir = doc.dir().to_owned();
         let workspace = self.workspace.clone();
-        let names = list(files.iter().map(|(path, _)| filename(path)).collect());
+        let names = match files.len() {
+            1..=3 => list(files.iter().map(|(path, _)| filename(path)).collect()),
+            count => format!("{count} files"),
+        };
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         thread::spawn(move || {

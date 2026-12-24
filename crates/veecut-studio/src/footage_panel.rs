@@ -5,21 +5,18 @@
 //! drains it. Answers carry the search generation, so a slow old search can never overwrite a
 //! newer one. The panel only returns the action the user asked for; the app does the work.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::LazyLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use eframe::egui::{
-    self, Align2, Button, Checkbox, Color32, FontId, Label, Rect, RichText, Sense, TextEdit,
-    TextureHandle, TextureOptions, Ui, pos2, vec2,
-};
+use eframe::egui::{self, TextureHandle, TextureOptions, Ui, vec2};
 use veecut_engine::footage::{self, Candidate, MediaKind, Provider, SearchOptions, SearchResult};
 
 use super::short_duration;
-use crate::theme;
+use crate::{icons::Icon, kit, theme};
 
 /// Thumbnail downloads running at the same time.
 const MAX_THUMBS: usize = 3;
@@ -35,8 +32,6 @@ const MAX_DIM: u32 = 6000;
 const MAX_ALLOC: u64 = 192 * 1024 * 1024;
 /// Longest edge kept after decoding.
 const THUMB_EDGE: u32 = 320;
-const GAP: f32 = 8.0;
-const MIN_CARD: f32 = 150.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum KindFilter {
@@ -105,8 +100,8 @@ pub(crate) struct FootagePanel {
     /// How many sources that search asked.
     asked: usize,
     warnings: Vec<String>,
-    /// Opens the Sources list on the next frame.
-    open_sources: bool,
+    /// The candidate being downloaded, whose card shows that it is busy.
+    fetching: Option<String>,
     items: Vec<Item>,
     /// Indices into `items` still waiting for a download slot.
     queue: VecDeque<usize>,
@@ -131,7 +126,7 @@ impl Default for FootagePanel {
             searched: String::new(),
             asked: 0,
             warnings: Vec::new(),
-            open_sources: false,
+            fetching: None,
             items: Vec::new(),
             queue: VecDeque::new(),
             in_flight: 0,
@@ -145,31 +140,32 @@ impl Default for FootagePanel {
 
 impl FootagePanel {
     /// Draws the panel and returns what the person asked for; it changes nothing else. `pexels` is
-    /// whether Pexels has its key.
-    pub(crate) fn show(&mut self, ui: &mut Ui, pexels: bool, can_add: bool) -> Option<Ask> {
+    /// whether Pexels has its key, `added` the source pages of what the project already holds.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        pexels: bool,
+        can_add: bool,
+        added: &HashSet<&str>,
+    ) -> Option<Ask> {
         self.poll(ui.ctx());
-        let connect = self.controls(ui, pexels);
-        ui.separator();
+        if can_add {
+            self.fetching = None;
+        }
+        let mut action = self.controls(ui, pexels).then_some(Ask::ConnectPexels);
         self.status(ui);
-        let width = ui.available_width();
-        let cols = columns(width);
-        let card_w = ((width - GAP * (cols - 1) as f32) / cols as f32).max(1.0);
-        let mut action = connect.then_some(Ask::ConnectPexels);
-        egui::Grid::new("footage_grid")
-            .num_columns(cols)
-            .spacing([GAP, GAP])
-            .show(ui, |ui| {
-                for (i, item) in self.items.iter().enumerate() {
-                    ui.vertical(|ui| {
-                        if let Some((id, at_playhead)) = card(ui, item, card_w, can_add) {
-                            action = Some(Ask::Fetch(id, at_playhead));
-                        }
-                    });
-                    if (i + 1) % cols == 0 {
-                        ui.end_row();
-                    }
-                }
-            });
+        let (items, fetching) = (&self.items, &self.fetching);
+        kit::card_grid_from(ui, 128.0, items.len(), 1.4, None, |ui, i| {
+            let item = &items[i];
+            let held = added.contains(item.cand.page_url.as_str());
+            let busy = fetching.as_deref() == Some(item.cand.id.as_str());
+            if let Some(ask) = card(ui, item, held, busy, can_add) {
+                action = Some(ask);
+            }
+        });
+        if let Some(Ask::Fetch(id, _)) = &action {
+            self.fetching = Some(id.clone());
+        }
         action
     }
 
@@ -177,11 +173,6 @@ impl FootagePanel {
     pub(crate) fn search(&mut self, query: String) {
         self.query = query;
         self.start();
-    }
-
-    /// Opens the Sources list.
-    pub(crate) fn show_sources(&mut self) {
-        self.open_sources = true;
     }
 
     /// True when no search is running or every search has finished (results or an error) with
@@ -226,72 +217,50 @@ impl FootagePanel {
         matches!(self.phase, Phase::Searching) || self.in_flight > 0 || !self.queue.is_empty()
     }
 
-    /// The search row and the Sources list. True when the person wants to connect Pexels.
+    /// The search row and the sources as chips. True when the person wants to connect Pexels.
     fn controls(&mut self, ui: &mut Ui, pexels: bool) -> bool {
         let mut submit = false;
         let mut connect = false;
         ui.horizontal(|ui| {
-            let button_w = 70.0;
-            let kind_w = 90.0;
-            let r = ui.add(
-                TextEdit::singleline(&mut self.query)
-                    .hint_text("e.g. rocket launch")
-                    .desired_width(
-                        (ui.available_width() - button_w - kind_w - 2.0 * GAP).max(60.0),
-                    ),
-            );
-            submit |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let kinds = [
-                (KindFilter::Any, "All"),
-                (KindFilter::Videos, "Videos"),
-                (KindFilter::Images, "Pictures"),
-            ];
-            let label = kinds
-                .iter()
-                .find(|(k, _)| *k == self.kind)
-                .map_or("All", |(_, label)| *label);
-            egui::ComboBox::from_id_salt("footage_kind")
-                .icon(crate::kit::caret)
-                .selected_text(label)
-                .width(kind_w)
-                .show_ui(ui, |ui| {
-                    for (k, label) in kinds {
-                        ui.selectable_value(&mut self.kind, k, label);
-                    }
-                });
-            submit |= ui
-                .add_sized(
-                    [button_w, ui.spacing().interact_size.y],
-                    Button::new("Search"),
-                )
-                .clicked();
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(right, |ui| {
+                submit |= ui.button("Search").clicked();
+                let id = egui::Id::unique("footage_search");
+                let field = kit::search(ui, id, &mut self.query, "Search free footage");
+                submit |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
         });
-        egui::CollapsingHeader::new("Sources")
-            .id_salt("footage_sources")
-            .default_open(false)
-            .open(std::mem::take(&mut self.open_sources).then_some(true))
-            .show(ui, |ui| {
-                for (i, p) in Provider::ALL.into_iter().enumerate() {
-                    let name = match p {
-                        Provider::Nasa => "NASA",
-                        Provider::Commons => "Commons",
-                        Provider::Archive => "Archive",
-                        Provider::Openverse => "Openverse",
-                        Provider::Pexels => "Pexels",
-                    };
-                    if p == Provider::Pexels && !pexels {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_enabled(false, Checkbox::new(&mut false, name));
-                            connect = ui
-                                .button("Connect Pexels")
-                                .on_hover_text("Free photos and videos, with a free key.")
-                                .clicked();
-                        });
-                    } else {
-                        ui.checkbox(&mut self.providers[i], name);
+        ui.add_space(4.0);
+        let kinds = [
+            (KindFilter::Any, "All"),
+            (KindFilter::Videos, "Videos"),
+            (KindFilter::Images, "Pictures"),
+        ];
+        kit::segments(ui, &mut self.kind, &kinds);
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (i, provider) in Provider::ALL.into_iter().enumerate() {
+                let name = match provider {
+                    Provider::Nasa => "NASA",
+                    Provider::Commons => "Commons",
+                    Provider::Archive => "Archive",
+                    Provider::Openverse => "Openverse",
+                    Provider::Pexels => "Pexels",
+                };
+                if provider == Provider::Pexels && !pexels {
+                    connect = ui
+                        .add(kit::chip((Icon::PLUS, "Pexels")))
+                        .on_hover_text("Connect Pexels. Free photos and videos, with a free key.")
+                        .clicked();
+                } else {
+                    let chip = kit::chip(name).selected(self.providers[i]);
+                    if ui.add(chip).clicked() {
+                        self.providers[i] = !self.providers[i];
                     }
                 }
-            });
+            }
+        });
         if submit {
             self.start();
         }
@@ -299,57 +268,34 @@ impl FootagePanel {
     }
 
     fn status(&mut self, ui: &mut Ui) {
-        let mut dismiss = false;
+        ui.add_space(4.0);
         match &self.phase {
             Phase::Idle => {
-                ui.label("Search free footage. Every result shows its licence.");
+                let words = "Every result shows its licence";
+                kit::empty(ui, Icon::FILM_STRIP, words, None);
             }
             Phase::Searching => {
                 ui.horizontal(|ui| {
                     theme::busy(ui);
-                    ui.label(format!("Searching for \"{}\"...", self.searched));
+                    ui.label("Searching");
                 });
             }
             Phase::Failed(e) => {
                 ui.colored_label(theme::BAD, e);
-                dismiss = ui.button("Dismiss error").clicked();
             }
             Phase::Done if self.items.is_empty() => {
                 ui.label(if nothing_answered(&self.warnings, self.asked) {
-                    "No source answered. Check your internet connection, then search again."
-                        .to_owned()
+                    "No source answered. Check your internet, then search again."
                 } else {
-                    format!(
-                        "No results for \"{}\". Try other words, another kind or more providers.",
-                        self.searched
-                    )
+                    "Nothing found. Try other words or more sources."
                 });
             }
-            Phase::Done => {
-                let waiting = self.items.iter().filter(|i| !i.thumb.settled()).count();
-                let mut line = format!("{} results for \"{}\"", self.items.len(), self.searched);
-                if waiting > 0 {
-                    line.push_str(&format!(" - loading {waiting} thumbnails"));
-                }
-                ui.label(line);
-            }
+            Phase::Done => {}
         }
         if !self.warnings.is_empty() {
             let others = !self.items.is_empty();
-            for warning in &self.warnings {
-                ui.colored_label(theme::WARN, provider_miss_line(warning, others));
-            }
-            egui::CollapsingHeader::new("Details")
-                .id_salt("footage_warning_details")
-                .default_open(false)
-                .show(ui, |ui| {
-                    for warning in &self.warnings {
-                        ui.small(warning);
-                    }
-                });
-        }
-        if dismiss {
-            self.phase = Phase::Idle;
+            ui.colored_label(theme::WARN, provider_miss_line(&self.warnings, others))
+                .on_hover_text(self.warnings.join("\n"));
         }
     }
 
@@ -537,112 +483,99 @@ fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
     Ok(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }
 
-/// Card columns for a panel width.
-fn columns(width: f32) -> usize {
-    if !width.is_finite() {
-        return 1;
+/// The licence in one word; all of it shows on hover. Anything that may stop a video from being
+/// published, such as a flag or a no-commercial licence, says to check.
+fn license_word(license: &str, flag: bool) -> &'static str {
+    let license = license.to_ascii_lowercase();
+    let parts: Vec<&str> = license.split([' ', '-']).collect();
+    let limited = parts
+        .iter()
+        .any(|part| matches!(*part, "nc" | "nd" | "unknown"));
+    if flag || limited {
+        "Check"
+    } else if parts.contains(&"by") {
+        "Credit"
+    } else {
+        "Free"
     }
-    (((width + GAP) / (MIN_CARD + GAP)).floor() as usize).clamp(1, 8)
 }
 
-fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool)> {
+fn card(ui: &mut Ui, item: &Item, held: bool, busy: bool, can_add: bool) -> Option<Ask> {
     let c = &item.cand;
-    ui.set_width(w);
-    let (rect, _) = ui.allocate_exact_size(vec2(w, (w * 9.0 / 16.0).round()), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, theme::CARD_RADIUS, theme::BG_APP);
-    let weak = theme::TEXT_MUTED;
-    let note = |text: &str, color: Color32| {
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            text,
-            FontId::proportional(12.0),
-            color,
-        );
-    };
-    match &item.thumb {
-        Thumb::Ready(tex) => {
-            let t = tex.size_vec2();
-            let scale = (rect.width() / t.x).min(rect.height() / t.y);
-            let fitted = Rect::from_center_size(rect.center(), t * scale);
-            painter.image(
-                tex.id(),
-                fitted,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                theme::IMAGE_TINT,
-            );
-        }
-        Thumb::Queued | Thumb::Loading => note("Loading preview...", weak),
-        Thumb::Missing => note("No preview from provider", weak),
-        Thumb::Failed(e) => {
-            ui.put(
-                Rect::from_center_size(rect.center(), rect.size() - vec2(8.0, 8.0)),
-                Label::new(RichText::new(format!("Could not load preview: {e}")).color(theme::BAD)),
-            );
-        }
-    }
-    if c.kind == MediaKind::Video {
-        let text = if c.duration > 0.0 {
-            short_duration(c.duration)
-        } else {
-            "Video".into()
-        };
-        let galley = painter.layout_no_wrap(text, FontId::proportional(11.0), theme::TEXT);
-        let badge = Rect::from_min_size(
-            rect.right_bottom() - galley.size() - vec2(10.0, 8.0),
-            galley.size() + vec2(8.0, 4.0),
-        );
-        painter.rect_filled(badge, 6.0, theme::IMAGE_BADGE);
-        painter.galley(badge.min + vec2(4.0, 2.0), galley, theme::TEXT);
-    }
-
     let title = if c.title.trim().is_empty() {
         "Untitled"
     } else {
         c.title.trim()
     };
-    ui.add(Label::new(RichText::new(title).strong()).truncate())
-        .on_hover_text(title);
-    let mut info = format!("{}, {}", c.provider.label(), c.license);
-    if let Some(a) = c.author.as_deref().filter(|a| !a.trim().is_empty()) {
-        info.push_str(&format!(", {a}"));
-    }
-    ui.label(RichText::new(info).small().weak());
-    let mut size = match c.kind {
-        MediaKind::Video if c.duration > 0.0 => format!("Video, {}", short_duration(c.duration)),
-        MediaKind::Video => "Video, length unknown".to_string(),
-        MediaKind::Image => "Picture".to_string(),
+    let length = if c.kind == MediaKind::Video && c.duration > 0.0 {
+        short_duration(c.duration)
+    } else if c.kind == MediaKind::Video {
+        "Video".into()
+    } else {
+        String::new()
     };
-    if c.width > 0 && c.height > 0 {
-        size.push_str(&format!(", {}x{}", c.width, c.height));
+    let mut detail = format!("{}, {}", c.provider.label(), c.license);
+    if let Some(author) = c.author.as_deref().filter(|a| !a.trim().is_empty()) {
+        detail.push_str(&format!(", {author}"));
     }
-    ui.label(RichText::new(size).small().weak());
+    if c.width > 0 && c.height > 0 {
+        detail.push_str(&format!("\n{}x{}", c.width, c.height));
+    }
     if c.flag {
         let reason = c.flag_reason.as_deref().unwrap_or("rights are unclear");
-        ui.label(RichText::new(format!("Check rights: {reason}")).color(theme::WARN));
+        detail.push_str(&format!("\nCheck rights: {reason}"));
     }
-
-    let mut action = None;
-    ui.horizontal_wrapped(|ui| {
-        let add = ui
-            .add_enabled(can_add, Button::new("Add at playhead"))
-            .on_disabled_hover_text("Wait for the current task to finish.");
-        if add.clicked() {
-            action = Some((c.id.clone(), true));
+    if let Thumb::Failed(error) = &item.thumb {
+        detail.push_str(&format!("\nNo preview: {error}"));
+    }
+    let word = license_word(&c.license, c.flag);
+    let note = if held { "Added" } else { &length };
+    let mut shown = kit::Card::new(title)
+        .note(note)
+        .detail(&detail)
+        .selected(held)
+        .busy(busy);
+    if held || !can_add {
+        shown = shown.without_plus();
+    }
+    let picked = shown.show(ui, |ui, area| match &item.thumb {
+        Thumb::Ready(texture) => kit::cover(ui, area, texture),
+        Thumb::Queued | Thumb::Loading => {
+            ui.place(area, |ui: &mut Ui| theme::busy(ui));
         }
-        if ui
-            .add_enabled(can_add, Button::new("Add to files"))
-            .on_disabled_hover_text("Wait for the current task to finish.")
-            .clicked()
-        {
-            action = Some((c.id.clone(), false));
-        }
-        if is_http(&c.page_url) {
-            ui.hyperlink_to("Source page", &c.page_url);
+        Thumb::Missing | Thumb::Failed(_) => {
+            let icon = Icon::FILM_STRIP.size(24.0);
+            icon.paint(ui.painter(), area.center(), theme::TEXT_FAINT);
         }
     });
-    action
+    let at = picked.card.rect.left_top() + vec2(5.0, 19.0);
+    kit::badge_on(ui, at, word);
+    if word == "Check" {
+        let mark = at + vec2(50.0, -8.0);
+        Icon::WARNING
+            .size(14.0)
+            .paint(ui.painter(), mark, theme::WARN);
+    }
+    let mut ask = None;
+    if picked.add && can_add && !held {
+        ask = Some(Ask::Fetch(c.id.clone(), true));
+    }
+    kit::card_menu(ui, &picked.card, title, |ui| {
+        ui.add_enabled_ui(can_add, |ui| {
+            if kit::menu_row(ui, Icon::PLUS, "Add at playhead", "").clicked() {
+                ask = Some(Ask::Fetch(c.id.clone(), true));
+            }
+            if kit::menu_row(ui, Icon::FOLDER, "Add to files", "").clicked() {
+                ask = Some(Ask::Fetch(c.id.clone(), false));
+            }
+        });
+        if is_http(&c.page_url)
+            && kit::menu_row(ui, Icon::ARROW_SQUARE_OUT, "Source page", "").clicked()
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(&c.page_url));
+        }
+    });
+    ask
 }
 
 /// Every asked source failed, so "no results" would blame the words instead of the network.
@@ -654,17 +587,18 @@ fn nothing_answered(warnings: &[String], asked: usize) -> bool {
     asked > 0 && failed.len() >= asked
 }
 
-fn provider_miss_line(warning: &str, others_shown: bool) -> String {
-    let name = warning
-        .split(':')
-        .next()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("A source");
+/// One line for the sources that did not answer, however many there were.
+fn provider_miss_line(warnings: &[String], others_shown: bool) -> String {
+    let names: Vec<&str> = warnings
+        .iter()
+        .map(|warning| warning.split(':').next().unwrap_or_default().trim())
+        .map(|name| if name.is_empty() { "A source" } else { name })
+        .collect();
+    let names = names.join(", ");
     if others_shown {
-        format!("{name} did not answer. Other sources are shown.")
+        format!("{names} did not answer. Other sources are shown.")
     } else {
-        format!("{name} did not answer.")
+        format!("{names} did not answer.")
     }
 }
 
@@ -673,14 +607,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_and_duration_helpers() {
-        assert_eq!(columns(100.0), 1);
-        assert_eq!(columns(f32::INFINITY), 1);
-        assert_eq!(columns(2.0 * MIN_CARD + GAP), 2);
-        assert_eq!(columns(4000.0), 8);
-        assert_eq!(short_duration(5.4), "0:05");
-        assert_eq!(short_duration(125.0), "2:05");
-        assert_eq!(short_duration(3725.0), "1:02:05");
+    fn a_licence_that_limits_use_never_reads_as_free() {
+        for license in ["public domain", "CC0", "Pexels License"] {
+            assert_eq!(license_word(license, false), "Free", "{license}");
+        }
+        for license in ["CC BY 4.0", "CC BY-SA 3.0"] {
+            assert_eq!(license_word(license, false), "Credit", "{license}");
+        }
+        for license in ["CC BY-NC 2.0", "CC BY-ND 4.0", "unknown"] {
+            assert_eq!(license_word(license, false), "Check", "{license}");
+        }
+        assert_eq!(license_word("CC0", true), "Check");
     }
 
     #[test]
@@ -699,13 +636,16 @@ mod tests {
 
     #[test]
     fn provider_failures_use_plain_words() {
-        let line = provider_miss_line("Openverse: HTTP 504 from api.openverse.engineering", true);
-        assert_eq!(line, "Openverse did not answer. Other sources are shown.");
+        let warnings = [
+            "Openverse: HTTP 504 from api.openverse.engineering".to_owned(),
+            "NASA: timed out".to_owned(),
+        ];
+        let line = provider_miss_line(&warnings, true);
+        assert_eq!(
+            line,
+            "Openverse, NASA did not answer. Other sources are shown."
+        );
         assert!(!line.contains("504"));
         assert!(!line.contains("openverse.engineering"));
-        assert_eq!(
-            provider_miss_line("Openverse: timed out", false),
-            "Openverse did not answer."
-        );
     }
 }

@@ -180,6 +180,7 @@ icons! {
     FLAG_BANNER "flag-banner" '\u{e622}',
     FLIP_HORIZONTAL "flip-horizontal" '\u{ed6a}',
     FLIP_VERTICAL "flip-vertical" '\u{ed6c}',
+    FLOPPY_DISK "floppy-disk" '\u{e248}',
     FOLDER "folder" '\u{e24a}',
     FOLDER_OPEN "folder-open" '\u{e256}',
     FOLDER_PLUS "folder-plus" '\u{e258}',

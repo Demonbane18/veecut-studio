@@ -1,7 +1,16 @@
 //! Media: the project's files, free footage to find, pictures to generate, and the rights of what
 //! was found.
+use std::{collections::HashMap, sync::mpsc};
+
+use veecut_engine::strip::{self, Strip};
+
 use super::*;
 use crate::services::{Card, KeyService};
+
+mod files;
+mod rights;
+
+pub(in crate::app) use files::Job;
 
 /// The id of the search field over the files.
 pub(in crate::app) const SEARCH: &str = "media_file_search";
@@ -22,6 +31,86 @@ pub(in crate::app) struct Media {
     pub selected: Option<String>,
     /// A file to scroll to and select once it is listed.
     pub reveal: Option<PathBuf>,
+    /// An open question about a file.
+    pub ask: Option<files::Ask>,
+    /// How often each file is in the edit, as of this revision.
+    uses: (Option<u64>, HashMap<String, usize>),
+    pub(in crate::app) scrub: Scrub,
+}
+
+/// A video's pictures side by side, ready to draw; none if it could not be read.
+type Sheet = Option<(Strip, egui::TextureHandle)>;
+
+/// The pictures of the one video under the pointer, to run through it without opening it.
+#[derive(Default)]
+pub(in crate::app) struct Scrub {
+    /// The last video read.
+    shown: Option<(String, Sheet)>,
+    reading: Option<(String, mpsc::Receiver<Option<(Strip, egui::ColorImage)>>)>,
+}
+
+impl Scrub {
+    /// The pictures of the video `id` at `path`, which is under the pointer. One video is read
+    /// at a time and only the last one is kept.
+    fn over(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        path: &Path,
+    ) -> Option<&(Strip, egui::TextureHandle)> {
+        if let Some((of, rx)) = &self.reading {
+            match rx.try_recv() {
+                Ok(read) => {
+                    let pictures = read.map(|(strip, image)| {
+                        let options = egui::TextureOptions::LINEAR;
+                        (strip, ctx.load_texture("media scrub", image, options))
+                    });
+                    self.shown = Some((of.clone(), pictures));
+                    self.reading = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.reading = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let shown = self.shown.as_ref().is_some_and(|(of, _)| of == id);
+        if !shown && self.reading.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let (path, ctx) = (path.to_owned(), ctx.clone());
+            std::thread::spawn(move || {
+                let read = strip::strip(&path, 144, 24).ok().map(|mut strip| {
+                    let size = strip.size.map(|side| side as usize);
+                    let pixels = std::mem::take(&mut strip.pixels);
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+                    (strip, image)
+                });
+                let _ = tx.send(read);
+                ctx.request_repaint();
+            });
+            self.reading = Some((id.to_owned(), rx));
+        }
+        let (_, pictures) = self.shown.as_ref().filter(|(of, _)| of == id)?;
+        pictures.as_ref()
+    }
+}
+
+/// Which files the list shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::app) enum Only {
+    #[default]
+    All,
+    Videos,
+    Pictures,
+    Music,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::app) enum Sort {
+    /// In the order they came in.
+    #[default]
+    Added,
+    Newest,
+    Name,
+    Longest,
 }
 
 impl Media {
@@ -37,28 +126,54 @@ impl Media {
 #[derive(Default)]
 pub(in crate::app) struct FileFilter {
     pub query: String,
+    pub only: Only,
+    pub sort: Sort,
     revision: Option<u64>,
     matches: Vec<usize>,
 }
 
 impl FileFilter {
+    /// The list is not simply every file in the order it came in.
+    fn narrowed(&self) -> bool {
+        !self.query.trim().is_empty() || self.only != Only::All || self.sort != Sort::Added
+    }
+
+    /// Works out the list when it was `changed` or the project did; it is not read otherwise.
     fn update(&mut self, project: &Project, revision: u64, changed: bool) {
         if !changed && self.revision == Some(revision) {
             return;
         }
         self.revision = Some(revision);
         self.matches.clear();
-        let query = self.query.trim().to_lowercase();
-        if query.is_empty() {
+        if !self.narrowed() {
             return;
         }
+        let query = self.query.trim().to_lowercase();
         for (index, asset) in project.assets.iter().enumerate() {
-            let prompt = generated_prompt(project, asset);
-            if filename(&asset.path).to_lowercase().contains(&query)
-                || prompt.is_some_and(|text| text.to_lowercase().contains(&query))
-            {
+            let kind = match self.only {
+                Only::All => true,
+                Only::Videos => asset.kind == AssetKind::Video,
+                Only::Pictures => asset.kind == AssetKind::Image,
+                Only::Music => asset.kind == AssetKind::Audio,
+            };
+            let named = query.is_empty()
+                || filename(&asset.path).to_lowercase().contains(&query)
+                || generated_prompt(project, asset)
+                    .is_some_and(|text| text.to_lowercase().contains(&query));
+            if kind && named {
                 self.matches.push(index);
             }
+        }
+        let assets = &project.assets;
+        match self.sort {
+            Sort::Added => {}
+            Sort::Newest => self.matches.reverse(),
+            Sort::Name => self
+                .matches
+                .sort_by_cached_key(|&i| filename(&assets[i].path).to_lowercase()),
+            Sort::Longest => self
+                .matches
+                .sort_by(|&a, &b| assets[b].duration.total_cmp(&assets[a].duration)),
         }
     }
 }
@@ -75,6 +190,7 @@ fn generated_prompt<'a>(project: &'a Project, asset: &Asset) -> Option<&'a str> 
 
 impl Studio {
     pub(super) fn media(&mut self, ui: &mut egui::Ui) {
+        self.file_ask(ui.ctx());
         let flagged = self.document.as_ref().map_or(0, |doc| {
             let sources = doc.project.sources.values();
             sources.filter(|source| source.blocks_final()).count()
@@ -95,7 +211,7 @@ impl Studio {
             Part::Footage => scroll(&mut room, "footage", |ui| self.find_footage(ui)),
             Part::Generate => self.generate(&mut room),
             Part::Rights => {
-                if scroll(&mut room, "rights", |ui| self.sources_ui(ui)) {
+                if scroll(&mut room, "rights", |ui| self.rights(ui)) {
                     self.browse.media.part = Part::Footage;
                 }
             }
@@ -104,7 +220,14 @@ impl Studio {
 
     fn find_footage(&mut self, ui: &mut egui::Ui) {
         let pexels = KeyService::Pexels.usable();
-        match self.footage.show(ui, pexels, self.doc_work.is_none()) {
+        let added = self.document.as_ref().map_or_else(Default::default, |doc| {
+            let sources = doc.project.sources.values();
+            sources.map(|source| source.url.as_str()).collect()
+        });
+        match self
+            .footage
+            .show(ui, pexels, self.doc_work.is_none(), &added)
+        {
             Some(footage_panel::Ask::Fetch(id, at_playhead)) => {
                 self.fetch_footage(id, at_playhead);
             }
@@ -148,10 +271,10 @@ impl Studio {
         }
     }
 
-    /// The project's files as pictures. One goes in at the playhead, or on the track it is
-    /// dragged to.
+    /// The project's files as pictures. Its plus puts one at the playhead; dragged, it goes on
+    /// the track it is dropped on.
     fn files(&mut self, ui: &mut egui::Ui) {
-        let (mut import, mut changed) = (false, false);
+        let (mut import, mut folder, mut changed) = (false, false, false);
         let none = self
             .document
             .as_ref()
@@ -159,12 +282,29 @@ impl Studio {
         if none {
             let words = "Drop videos, pictures or music here";
             import = kit::empty(ui, Icon::FILM_STRIP, words, Some("Import"));
+            ui.vertical_centered(|ui| {
+                folder = ui.add(kit::quiet("Import a folder")).clicked();
+            });
         } else {
             ui.horizontal(|ui| {
-                import = ui.button((Icon::PLUS, "Import")).clicked();
-                let query = &mut self.browse.media.filter.query;
-                let id = egui::Id::unique(SEARCH);
-                changed = kit::search(ui, id, query, "Search files").changed();
+                // A narrow card keeps the room for the search: the plus says it alone.
+                import = if ui.available_width() < 300.0 {
+                    ui.add(kit::icon_button(Icon::PLUS, "Import")).clicked()
+                } else {
+                    ui.button((Icon::PLUS, "Import")).clicked()
+                };
+                let icon = kit::icon_button(Icon::FOLDER_PLUS, "Import a folder");
+                folder = ui.add(icon).clicked();
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(right, |ui| {
+                    let filter = &mut self.browse.media.filter;
+                    let tool = kit::icon_button(Icon::FUNNEL_SIMPLE, "Sort and filter")
+                        .on(filter.only != Only::All || filter.sort != Sort::Added);
+                    let button = ui.add(tool);
+                    changed |= sort_menu(&button, filter);
+                    let id = egui::Id::unique(SEARCH);
+                    changed |= kit::search(ui, id, &mut filter.query, "Search files").changed();
+                });
             });
             ui.add_space(4.0);
         }
@@ -174,6 +314,9 @@ impl Studio {
                 .pick_files()
         {
             self.import_files(&ui.ctx().clone(), paths);
+        }
+        if folder {
+            self.import_folder(ui.ctx());
         }
         let Some(doc) = &self.document else { return };
         let project = &doc.project;
@@ -191,32 +334,47 @@ impl Studio {
         if let Some(index) = reveal {
             media.selected = Some(project.assets[index].id.clone());
             media.filter.query.clear();
+            media.filter.only = Only::All;
             changed = true;
         }
         media.filter.update(project, doc.revision, changed);
-        let filtered = !media.filter.query.trim().is_empty();
-        let count = if filtered {
+        if media.uses.0 != Some(doc.revision) {
+            media.uses = (Some(doc.revision), files::uses(project));
+        }
+        let narrowed = media.filter.narrowed();
+        let count = if narrowed {
             media.filter.matches.len()
         } else {
             project.assets.len()
         };
         if count == 0 {
-            kit::empty(ui, Icon::MAGNIFYING_GLASS, "No files by that name", None);
+            kit::empty(ui, Icon::MAGNIFYING_GLASS, "Nothing like that here", None);
             return;
         }
-        let mut add = None;
+        let row_of = |index: usize| match narrowed {
+            true => media.filter.matches.iter().position(|&i| i == index),
+            false => Some(index),
+        };
+        let reveal_row = reveal.and_then(row_of);
+        let (mut add, mut act) = (None, None);
+        let busy = self.browse.job.as_ref().and_then(|job| job.asset.clone());
         let (epoch, services, missing) = (self.epoch, &mut self.services, &self.missing);
+        let Media {
+            filter,
+            selected,
+            reveal: wanted,
+            uses,
+            scrub,
+            ..
+        } = media;
         scroll(ui, ("files", epoch), |ui| {
-            kit::card_grid(ui, count, 1.05, reveal, |ui, row| {
-                let index = if filtered {
-                    media.filter.matches[row]
-                } else {
-                    row
-                };
+            kit::card_grid(ui, count, 1.05, reveal_row, |ui, row| {
+                let index = if narrowed { filter.matches[row] } else { row };
                 let asset = &project.assets[index];
                 let missing = missing
                     .as_ref()
                     .is_some_and(|(_, names)| names.iter().any(|(id, _)| *id == asset.id));
+                let used = uses.1.contains_key(&asset.id);
                 let prompt = generated_prompt(project, asset);
                 let note = match asset.kind {
                     _ if missing => "Missing".into(),
@@ -226,55 +384,156 @@ impl Studio {
                 };
                 let name = filename(&asset.path);
                 let mut detail = asset_details(asset);
+                if used {
+                    detail.push_str("\nIn the video");
+                }
                 if let Some(prompt) = prompt {
                     detail.push_str("\nMade with Higgsfield\n");
                     detail.push_str(prompt);
                 }
-                let selected = media.selected.as_deref() == Some(asset.id.as_str());
                 let mut card = kit::Card::new(&name)
                     .note(&note)
                     .detail(&detail)
-                    .selected(selected);
+                    .busy(busy.as_deref() == Some(asset.id.as_str()))
+                    .selected(selected.as_deref() == Some(asset.id.as_str()));
                 if missing || asset.kind == AssetKind::Lut {
                     card = card.without_plus();
                 }
                 let picked = card.show(ui, |ui, area| {
-                    let picture = if missing
-                        || matches!(asset.kind, AssetKind::Audio | AssetKind::Lut)
+                    let mut drawn = false;
+                    if asset.kind == AssetKind::Video
+                        && !missing
+                        && ui.rect_contains_pointer(area)
+                        && let Some(pointer) = ui.input(|input| input.pointer.hover_pos())
                     {
-                        None
-                    } else {
-                        services.file_preview(ui, area, &self.workspace, epoch, doc.dir(), asset)
-                    };
-                    if let Some(picture) = picture {
-                        kit::cover(ui, area, &picture);
-                        return;
+                        let part = ((pointer.x - area.left()) / area.width()).clamp(0.0, 1.0);
+                        let path = project.asset_path(doc.dir(), asset);
+                        if let Some((strip, texture)) = scrub.over(ui.ctx(), &asset.id, &path) {
+                            let [u0, v0, u1, v1] = strip.at(f64::from(part) * asset.duration);
+                            let from =
+                                egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
+                            kit::cover_part(ui, area, texture, from);
+                            let x = area.left() + part * area.width();
+                            let line = egui::Stroke::new(1.5, egui::Color32::WHITE);
+                            ui.painter().vline(x, area.y_range(), line);
+                            drawn = true;
+                        }
                     }
-                    let (icon, color) = match asset.kind {
-                        _ if missing => (Icon::WARNING, theme::WARN),
-                        AssetKind::Audio => (Icon::MUSIC_NOTES, theme::TEXT_MUTED),
-                        AssetKind::Image => (Icon::IMAGE, theme::TEXT_FAINT),
-                        AssetKind::Video => (Icon::FILM_STRIP, theme::TEXT_FAINT),
-                        AssetKind::Lut => (Icon::PALETTE, theme::TEXT_MUTED),
-                    };
-                    icon.size(24.0).paint(ui.painter(), area.center(), color);
+                    if !drawn {
+                        let picture =
+                            if missing || matches!(asset.kind, AssetKind::Audio | AssetKind::Lut) {
+                                None
+                            } else {
+                                let ws = &self.workspace;
+                                services.file_preview(ui, area, ws, epoch, doc.dir(), asset)
+                            };
+                        match picture {
+                            Some(picture) => kit::cover(ui, area, &picture),
+                            None => {
+                                let (icon, color) = match asset.kind {
+                                    _ if missing => (Icon::WARNING, theme::WARN),
+                                    AssetKind::Audio => (Icon::MUSIC_NOTES, theme::TEXT_MUTED),
+                                    AssetKind::Image => (Icon::IMAGE, theme::TEXT_FAINT),
+                                    AssetKind::Video => (Icon::FILM_STRIP, theme::TEXT_FAINT),
+                                    AssetKind::Lut => (Icon::PALETTE, theme::TEXT_MUTED),
+                                };
+                                let mut middle = area.center();
+                                if missing {
+                                    middle.y -= 14.0;
+                                }
+                                icon.size(24.0).paint(ui.painter(), middle, color);
+                            }
+                        }
+                    }
+                    if used {
+                        let center = area.left_top() + egui::vec2(12.0, 12.0);
+                        ui.painter().circle_filled(center, 8.0, theme::IMAGE_BADGE);
+                        let check = Icon::CHECK.size(11.0);
+                        check.paint(ui.painter(), center, theme::OK);
+                    }
+                    if missing {
+                        let middle = area.center() + egui::vec2(0.0, 12.0);
+                        let at = egui::Rect::from_center_size(middle, egui::vec2(56.0, 24.0));
+                        if ui.put(at, egui::Button::new("Find")).clicked() {
+                            act = Some(files::Act::Find(asset.id.clone()));
+                        }
+                    }
                 });
                 if reveal == Some(index) && picked.card.rect.intersects(ui.clip_rect()) {
-                    media.reveal = None;
+                    *wanted = None;
                 }
                 if picked.card.clicked() {
-                    media.selected = Some(asset.id.clone());
+                    *selected = Some(asset.id.clone());
                 }
                 if picked.add && !missing && asset.kind != AssetKind::Lut {
                     add = Some(asset.id.clone());
                 }
                 picked.card.dnd_set_drag_payload(asset.id.clone());
+                kit::card_menu(ui, &picked.card, &name, |ui| {
+                    let mut ask = |ui: &mut egui::Ui, icon, words, wanted: fn(String) -> _| {
+                        if kit::menu_row(ui, icon, words, "").clicked() {
+                            act = Some(wanted(asset.id.clone()));
+                        }
+                    };
+                    if missing {
+                        ask(ui, Icon::MAGNIFYING_GLASS, "Find", files::Act::Find);
+                    } else {
+                        ask(ui, Icon::PENCIL_SIMPLE, "Rename", files::Act::Rename);
+                        ask(ui, Icon::FOLDER_OPEN, "Show in folder", files::Act::Reveal);
+                        ask(ui, Icon::ARROWS_CLOCKWISE, "Replace", files::Act::Replace);
+                    }
+                    ask(ui, Icon::TRASH, "Delete", files::Act::Delete);
+                });
             });
         });
         if let Some(asset) = add {
             self.apply(vec![add_clip(asset, self.playhead)]);
         }
+        if let Some(act) = act {
+            self.file_act(ui.ctx(), act);
+        }
     }
+}
+
+/// The small menu that narrows and orders the list. True when the person changed it.
+fn sort_menu(button: &egui::Response, filter: &mut FileFilter) -> bool {
+    let mut changed = false;
+    kit::menu(button, |ui| {
+        for (only, icon, words) in [
+            (Only::All, Icon::FILE, "All"),
+            (Only::Videos, Icon::FILM_STRIP, "Videos"),
+            (Only::Pictures, Icon::IMAGE, "Pictures"),
+            (Only::Music, Icon::MUSIC_NOTES, "Music"),
+        ] {
+            let icon = if filter.only == only {
+                Icon::CHECK
+            } else {
+                icon
+            };
+            if kit::menu_row(ui, icon, words, "").clicked() {
+                filter.only = only;
+                changed = true;
+            }
+        }
+        ui.separator();
+        for (sort, words) in [
+            (Sort::Added, "Oldest first"),
+            (Sort::Newest, "Newest first"),
+            (Sort::Name, "By name"),
+            (Sort::Longest, "Longest first"),
+        ] {
+            let icon = if filter.sort == sort {
+                Icon::CHECK
+            } else {
+                Icon::SORT_ASCENDING
+            };
+            if kit::menu_row(ui, icon, words, "").clicked() {
+                filter.sort = sort;
+                changed = true;
+            }
+        }
+    });
+    changed
 }
 
 fn asset_details(asset: &Asset) -> String {
@@ -341,6 +600,11 @@ mod tests {
         filter.query = "tent".into();
         filter.update(&project, 1, true);
         assert_eq!(filter.matches, [1]);
+        filter.query.clear();
+        filter.only = Only::Pictures;
+        filter.sort = Sort::Name;
+        filter.update(&project, 1, true);
+        assert_eq!(filter.matches, [0, 2, 1], "Path, shot-4, Tent by name");
         project.assets.clear();
         filter.update(&project, 2, false);
         assert!(filter.matches.is_empty());
@@ -353,5 +617,155 @@ mod tests {
         assert_eq!(media_length(0.0), "0:00");
         assert_eq!(media_length(1.0), "0:01");
         assert_eq!(media_length(65.0), "1:05");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod scroll_tests {
+    use veecut_engine::project::PROJECT_FILE;
+
+    use super::*;
+    use crate::app::tests::Rig;
+
+    const FILES: usize = 300;
+
+    /// The editor on 100 videos and 200 pictures, one of each on the timeline.
+    fn three_hundred(root: &Path) -> Rig {
+        let ws = Workspace::init(root).unwrap();
+        let (dir, mut project) = ws
+            .create_project("Big", VideoKind::Vlog, Canvas::vertical())
+            .unwrap();
+        let inbox = ws.inbox();
+        let clip = inbox.join("clip.mp4");
+        let made = std::process::Command::new(veecut_engine::media::ffmpeg().unwrap())
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=640x360:rate=30",
+            ])
+            .args(["-t", "4", "-pix_fmt", "yuv420p"])
+            .arg(&clip)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let picture = inbox.join("photo.jpg");
+        image::RgbImage::from_fn(640, 960, |x, y| image::Rgb([x as u8, y as u8, 90]))
+            .save(&picture)
+            .unwrap();
+        let asset = |id: String, path: PathBuf, kind, duration| Asset {
+            id,
+            path,
+            kind,
+            role: AssetRole::Source,
+            width: 640,
+            height: if kind == AssetKind::Video { 360 } else { 960 },
+            fps: if kind == AssetKind::Video { 30.0 } else { 0.0 },
+            duration,
+            has_audio: false,
+        };
+        for i in 0..FILES {
+            let video = i % 3 == 0;
+            let (from, extension) = if video {
+                (&clip, "mp4")
+            } else {
+                (&picture, "jpg")
+            };
+            let file = inbox.join(format!("file {i:03}.{extension}"));
+            std::fs::hard_link(from, &file).unwrap();
+            let kind = if video {
+                AssetKind::Video
+            } else {
+                AssetKind::Image
+            };
+            let seconds = if video { 4.0 } else { 0.0 };
+            project
+                .assets
+                .push(asset(format!("asset-{i}"), file, kind, seconds));
+        }
+        for (i, at) in [(0, 0.0), (3, 4.0)] {
+            let op = add_clip(format!("asset-{i}"), at);
+            veecut_engine::ops::apply(&mut project, &op).unwrap();
+        }
+        ws.save_project(&dir, &project).unwrap();
+        Rig::on(dir.join(PROJECT_FILE))
+    }
+
+    fn resident_megabytes() -> f64 {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<f64>()
+            .unwrap()
+            / 1024.0
+    }
+
+    /// `VEECUT_HOME=<an empty folder> cargo test -p veecut-studio --lib scrolling_three_hundred
+    /// -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures scrolling through 300 files; takes a minute"]
+    fn scrolling_three_hundred_files_stays_smooth_and_flat() {
+        assert!(
+            std::env::var_os("VEECUT_HOME").is_some(),
+            "set VEECUT_HOME to an empty folder, so that your own settings are left alone"
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let mut rig = three_hundred(tmp.path());
+        let over_files = egui::pos2(250.0, 400.0);
+        let wheel = |down: bool| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, if down { -120.0 } else { 120.0 }),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let textures = |rig: &Rig| {
+            let manager = rig.ctx.tex_manager();
+            let manager = manager.read();
+            let bytes: usize = manager.allocated().map(|(_, t)| t.bytes_used()).sum();
+            (manager.num_allocated(), bytes as f64 / 1e6)
+        };
+        rig.pointer(over_files, None);
+        let mut measured = Vec::new();
+        for pass in 1..=4 {
+            let mut frames = Vec::new();
+            for step in 0..240 {
+                let events = vec![egui::Event::PointerMoved(over_files), wheel(step < 120)];
+                let start = Instant::now();
+                rig.frame(events);
+                // The rig sleeps 14 ms after each frame, to run like a 60 Hz display.
+                frames.push(start.elapsed().as_secs_f64() * 1e3 - 14.0);
+                if step == 119 {
+                    let last = |part: &crate::testing::Part| part.name.starts_with("file 29");
+                    assert!(
+                        rig.parts.iter().any(last),
+                        "the sweep reaches the last files"
+                    );
+                }
+            }
+            let start = Instant::now();
+            while !rig.studio.services.library_previews_ready() {
+                rig.frame(vec![]);
+                assert!(start.elapsed() < Duration::from_secs(30));
+            }
+            frames.sort_by(f64::total_cmp);
+            let (count, megabytes) = textures(&rig);
+            let resident = resident_megabytes();
+            println!(
+                "pass {pass}: frame median {:.1} ms, p95 {:.1} ms, worst {:.1} ms; \
+                 {count} textures, {megabytes:.1} MB; process {resident:.0} MB",
+                frames[120], frames[228], frames[239]
+            );
+            measured.push((frames[228], megabytes, resident));
+        }
+        let (first, last) = (measured[0], measured[3]);
+        assert!(last.0 < 16.0, "95 of 100 frames fit a 60 Hz display");
+        assert!(last.1 <= first.1 + 1.0, "textures grew: {measured:?}");
+        assert!(last.2 <= first.2 + 40.0, "memory grew: {measured:?}");
     }
 }

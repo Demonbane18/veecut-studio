@@ -377,6 +377,7 @@ impl Studio {
             || self.export.open
             || self.closing.is_some()
             || self.versions.is_some()
+            || self.browse.asking()
             || self.services.style_dialog_open()
             || self.services.window_open()
     }
@@ -505,7 +506,10 @@ impl Studio {
             Command::FindFiles => {
                 self.expanded_preview = false;
                 let field = if self.browse.tab == Tab::Looks {
-                    if self.browse.looks.part == looks::Part::Look {
+                    if !matches!(
+                        self.browse.looks.part,
+                        looks::Part::Styles | looks::Part::Mixes
+                    ) {
                         self.browse.looks.part = looks::Part::Styles;
                     }
                     crate::services::STYLE_SEARCH

@@ -486,7 +486,16 @@ impl Studio {
     /// Reads the sound and the pictures the timeline shows for files not read yet.
     fn queue_waveforms(&mut self) {
         if let Some(doc) = &self.document {
+            // Only what the timeline shows: reading every listed file held gigabytes of
+            // pictures in a project with a few hundred.
+            let tracks = doc.project.tracks.iter().flat_map(|track| &track.items);
+            let shown: HashSet<&str> = tracks
+                .filter_map(|item| Some(item.clip()?.asset.as_str()))
+                .collect();
             for asset in &doc.project.assets {
+                if !shown.contains(asset.id.as_str()) {
+                    continue;
+                }
                 let path = doc.project.asset_path(doc.dir(), asset);
                 // A missing file is named once by the missing-media banner, not by each reader.
                 if !path.is_file() {
@@ -715,6 +724,7 @@ impl Studio {
                 }
             }
         }
+        self.poll_browser(ctx);
         while let Some((id, pictures)) = self.strips.next(self.epoch, ctx) {
             self.timeline.pictures.insert(id, pictures);
         }
@@ -1153,6 +1163,7 @@ impl eframe::App for Studio {
                 && self.caption_review.as_ref().is_none_or(caption_review::Review::ready)
                 && self.services.styles_ready()
                 && self.services.library_previews_ready()
+                && self.browse.ready()
                 && self.services.connections_ready()
                 && !self
                     .projects

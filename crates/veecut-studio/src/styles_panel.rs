@@ -17,7 +17,9 @@ use veecut_engine::{
 use super::{LookPack, Project, Services, SkillJob, VideoKind, egui, look, skills};
 use crate::{
     app::{InboxKind, filename, inbox_files, pixmap_image},
-    theme::{ACCENT, BG_RAISED, CARD_RADIUS, LINE, OK, WARN, content_color},
+    icons::Icon,
+    kit,
+    theme::{ACCENT, CARD_RADIUS, LINE, WARN, content_color},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1078,6 +1080,8 @@ impl Services {
             });
         }
         let old_filter = self.style_filter;
+        // In a narrow card the scope is an icon, so that the search keeps its room.
+        let narrow = ui.available_width() < 300.0;
         ui.horizontal(|ui| {
             // Size the scope control first. A fixed allowance can widen the entire panel.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1088,12 +1092,21 @@ impl Services {
                         .button(text)
                         .on_hover_text("Close part comparison and return to styles.")
                         .clicked();
+                } else if narrow {
+                    let tool = kit::icon_button(Icon::FUNNEL_SIMPLE, "Which styles")
+                        .on(self.style_filter != StyleFilter::ForThisVideo);
+                    let button = ui.add(tool);
+                    kit::menu(&button, |ui| {
+                        for (value, label) in StyleFilter::CHIPS {
+                            ui.selectable_value(&mut self.style_filter, value, label);
+                        }
+                    });
                 } else if let Some((_, label)) = StyleFilter::CHIPS
                     .iter()
                     .find(|(value, _)| *value == self.style_filter)
                 {
                     egui::ComboBox::from_id_salt("style_filter")
-                        .icon(crate::kit::caret)
+                        .icon(kit::caret)
                         .selected_text(*label)
                         .width(130.0)
                         .show_ui(ui, |ui| {
@@ -1102,7 +1115,7 @@ impl Services {
                             }
                         });
                 }
-                let search = crate::kit::search(ui, id, &mut self.style_query, "Search styles");
+                let search = kit::search(ui, id, &mut self.style_query, "Search styles");
                 nav.focused = search.has_focus();
                 nav.reset = search.changed();
             });
@@ -1120,32 +1133,35 @@ impl Services {
         ui: &mut egui::Ui,
         ws: &Workspace,
         shot: StyleShot<'_>,
+        tried: Option<&Path>,
         nav: StyleNav,
     ) -> Option<StyleAction> {
         let project = shot.project;
         let has_footage = project.duration() > 0.0;
-        // Leave the first card's controls on screen at 960×640 with Large text.
-        let compact = ui.clip_rect().height() < 200.0;
-        if ui.clip_rect().height() >= 320.0 {
-            ui.label(style_summary(project).unwrap_or_else(|| "No style yet".into()));
+        if let Some(summary) = style_summary(project) {
+            ui.add(egui::Label::new(egui::RichText::new(summary).weak()).truncate());
         }
         let picked = ui
             .horizontal_wrapped(|ui| {
-                if compact {
-                    ui.spacing_mut().button_padding.x = 7.0;
-                }
                 let part = self.part_sources_ui(ui, ws, project);
-                if ui
-                    .add_enabled(!self.skills_busy, egui::Button::new("Save mix…"))
-                    .on_hover_text("Save selected style parts to use on another edit.")
-                    .clicked()
-                {
+                let mixes = self.style_filter == StyleFilter::Mixes && self.style_part.is_none();
+                let save = mixes
+                    && ui
+                        .add_enabled(!self.skills_busy, egui::Button::new("Save mix"))
+                        .clicked();
+                let more = ui.add(kit::icon_button(Icon::DOTS_THREE, "Style library"));
+                let (mut save_as, mut manage) = (save, false);
+                kit::menu(&more, |ui| {
+                    ui.add_enabled_ui(!self.skills_busy, |ui| {
+                        save_as |= kit::menu_row(ui, Icon::FLOPPY_DISK, "Save mix", "").clicked();
+                    });
+                    manage =
+                        kit::menu_row(ui, Icon::SLIDERS_HORIZONTAL, "Manage skills", "").clicked();
+                });
+                if save_as {
                     self.open_mix(ws, &shot);
                 }
-                if ui
-                    .button(if compact { "Manage" } else { "Manage skills" })
-                    .clicked()
-                {
+                if manage {
                     self.open_manage_skills();
                 }
                 part
@@ -1159,17 +1175,20 @@ impl Services {
             Some(part) => project.style_parts.get(part).map(|source| source.name()),
             None => project.style.as_ref().map(|style| style.name.as_str()),
         };
+        // Cards the shape of the picture, within what a card can show.
+        let canvas = &project.canvas;
+        let shape = (canvas.width as f32 / canvas.height.max(1) as f32).clamp(0.8, 1.5);
         if self.style_cards.is_empty() && (only.is_none() || self.skills_busy) {
             if self.skills_busy {
                 ui.horizontal(|ui| {
                     crate::theme::busy(ui);
-                    ui.label("Checking installed styles…");
+                    ui.label("Checking styles");
                 });
             } else {
                 ui.label("No styles installed yet.");
             }
             if only.is_none()
-                && let Some(job) = self.style_catalog_ui(ui, ws)
+                && let Some(job) = self.style_catalog_cards(ui, ws, shape)
             {
                 self.skill_job(ws, job);
             }
@@ -1189,7 +1208,7 @@ impl Services {
             if let Some(part) = only {
                 if self.style_query.is_empty() {
                     ui.label(format!(
-                        "No installed style offers {}. Use Manage to add one.",
+                        "No installed style offers {}. Use Manage skills to add one.",
                         section_label(part)
                     ));
                 } else {
@@ -1202,11 +1221,11 @@ impl Services {
             }
             let mixes = self.style_filter == StyleFilter::Mixes;
             if mixes && self.style_query.is_empty() {
-                crate::kit::empty(ui, crate::icons::Icon::PALETTE, "No mixes yet", None);
+                kit::empty(ui, Icon::PALETTE, "No mixes yet", None);
                 return None;
             }
-            let icon = crate::icons::Icon::MAGNIFYING_GLASS;
-            if crate::kit::empty(ui, icon, "Nothing by that name", Some("Show all")) {
+            let icon = Icon::MAGNIFYING_GLASS;
+            if kit::empty(ui, icon, "Nothing by that name", Some("Show all")) {
                 self.set_style_search(String::new(), mixes);
             }
             return None;
@@ -1227,97 +1246,51 @@ impl Services {
                 ));
             }
         }
-        // One scroll area also contains sources, catalog and Adjust. Reserve the complete
-        // card strip there, but only build controls for rows intersecting its viewport.
-        let short_card = compact || only.is_some();
-        let (thumb, padding) = if short_card { (78.0, 4) } else { (108.0, 6) };
-        let height = thumb + 2.0 * (f32::from(padding) + 1.0);
-        let gap = ui.spacing().item_spacing.y;
-        let stride = height + gap;
-        let (strip, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), count as f32 * stride - gap),
-            egui::Sense::hover(),
-        );
-        let row_rect = |i: usize| {
-            egui::Rect::from_min_size(
-                strip.min + egui::vec2(0.0, i as f32 * stride),
-                egui::vec2(strip.width(), height),
-            )
-        };
-        if nav.step != 0 || nav.audition {
-            ui.scroll_to_rect(row_rect(rows.cursor), None);
-        }
-        let clip = ui.clip_rect();
-        let first = ((clip.top() - strip.top()) / stride).floor() as usize;
-        let last = (((clip.bottom() - strip.top()) / stride).ceil() as usize).min(count);
+        let reveal = (nav.step != 0 || nav.audition).then_some(rows.cursor);
         let previews = &mut self.library_previews;
-        for row in first..last {
-            let skill = &self.my_skills[rows.items[row]];
-            let card = &self.style_cards[&skill.name];
+        let (skills, style_cards) = (&self.my_skills, &self.style_cards);
+        let apply = |skill: &skills::InstalledSkill| match only {
+            Some(part) => StyleAction::Section(skill.name.clone(), skill.dir.clone(), part),
+            None => StyleAction::Apply(skill.name.clone(), skill.dir.clone()),
+        };
+        kit::card_grid_from(ui, 128.0, count, shape, reveal, |ui, row| {
+            let skill = &skills[rows.items[row]];
+            let card = &style_cards[&skill.name];
             let is_applied = applied == Some(skill.name.as_str());
-            let mut slot = ui.new_child(
-                egui::UiBuilder::new()
-                    .id_salt(("style", &skill.name, only))
-                    .max_rect(row_rect(row)),
-            );
-            egui::Frame::new()
-                .fill(BG_RAISED)
-                .stroke(egui::Stroke::new(1.0, if nav.focused && row == rows.cursor { ACCENT } else { LINE }))
-                .corner_radius(CARD_RADIUS)
-                .inner_margin(egui::Margin::same(padding))
-                .show(&mut slot, |ui| {
-                    if short_card {
-                        ui.spacing_mut().interact_size.y = 22.0;
-                        ui.spacing_mut().button_padding.y = 3.0;
-                    }
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal_top(|ui| {
-                        let can_apply = card.available() && ready;
-                        let width = (ui.available_width() - 154.0).clamp(56.0, 112.0);
-                        let (area, picture) = ui.allocate_exact_size(
-                            egui::vec2(width, thumb),
-                            if can_apply {
-                                egui::Sense::drag()
-                            } else {
-                                egui::Sense::hover()
-                            },
-                        );
-                        ui.painter().rect_filled(area, 4.0, crate::theme::BG_APP);
-                        let start_drag = |ui: &egui::Ui, section| {
-                            egui::DragAndDrop::set_payload(
-                                ui.ctx(),
-                                StyleDrop {
-                                    name: skill.name.clone(),
-                                    pack: Arc::clone(card.pack.as_ref().expect("only available styles drag")),
-                                    title: card.title.clone(),
-                                    dir: skill.dir.clone(),
-                                    revision: shot.revision,
-                                    section,
-                                },
-                            );
-                        };
-                        if can_apply {
-                            if picture.drag_started() {
-                                start_drag(ui, only);
-                            }
-                            picture
-                                .on_hover_cursor(egui::CursorIcon::Grab)
-                                .on_hover_text(if only.is_some() {
-                                    "Drag onto the picture to try this part without saving."
-                                } else {
-                                    "Drag onto the picture to apply this style."
-                                });
+            let note = if !card.available() {
+                "Needs newer VeeCut"
+            } else if is_applied {
+                if only.is_some() {
+                    "Last used"
+                } else {
+                    "Applied"
+                }
+            } else if let Some(part) = only {
+                card.part_detail(part)
+            } else if card.is_mix() {
+                "Mix"
+            } else if card.is_new(now) {
+                "New"
+            } else {
+                ""
+            };
+            let can_apply = card.available() && ready;
+            let shown = kit::Card::new(&card.title)
+                .note(note)
+                .detail(&card.facts)
+                .selected(tried == Some(skill.dir.as_path()))
+                .without_plus()
+                .show(ui, |ui, area| {
+                    let displayed = card.pack.as_ref().is_some_and(|pack| {
+                        if let Some(part @ ("music" | "sfx")) = only {
+                            // Sound does not change the still: say what to listen for
+                            // instead of drawing the same frame for every card.
+                            audio_tile(ui, area, pack, part);
+                            return true;
                         }
-                        let displayed = card.pack.as_ref().is_some_and(|pack| {
-                            if let Some(part @ ("music" | "sfx")) = only {
-                                // Audio doesn't change the still. Show what to listen for
-                                // instead of decoding the very same frame for every result.
-                                audio_tile(ui, area, pack, part);
-                                return true;
-                            }
-                            has_footage
-                                && previews
-                                    .image(
+                        has_footage
+                            && previews
+                                .image(
                                     ui,
                                     area,
                                     ws,
@@ -1332,117 +1305,148 @@ impl Services {
                                     },
                                 )
                                 .is_some_and(|picture| {
-                                    crate::kit::cover(ui, area, &picture);
+                                    kit::cover(ui, area, &picture);
                                     true
                                 })
-                        });
-                        if !displayed {
-                            paint_palette(ui, area, &card.colors);
-                        }
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
-                            ui.horizontal(|ui| {
-                                let badge = if is_applied {
-                                    Some((if only.is_some() { "Last used" } else { "Applied" }, OK))
-                                } else if card.is_mix() {
-                                    Some(("Mix", ACCENT))
-                                } else if card.is_new(now) {
-                                    Some(("New", ACCENT))
-                                } else {
-                                    None
-                                };
-                                if let Some((text, color)) = badge {
-                                    ui.label(egui::RichText::new(text).small().color(color));
-                                }
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(&card.title).strong())
-                                        .truncate(),
-                                )
-                                .on_hover_text(&card.title);
-                            });
-                            if !short_card {
-                                ui.add(egui::Label::new(egui::RichText::new(&card.facts).small().weak()).truncate())
-                                    .on_hover_text(&card.facts);
-                            }
-                            if !card.available() {
-                                card.show_unavailable(ui);
-                                return;
-                            }
-                            ui.add_enabled_ui(ready, |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .button("Try")
-                                        .on_hover_text("Preview without changing the edit.")
-                                        .clicked()
-                                    {
-                                        action = Some(StyleAction::Try(
-                                            card.title.clone(),
-                                            skill.dir.clone(),
-                                            only,
-                                        ));
-                                    }
-                                    let label = if is_applied { "Reapply" } else { "Apply" };
-                                    if ui
-                                        .button(label)
-                                        .on_hover_text(if only.is_some() {
-                                            "Change only this part. Undo takes it back."
-                                        } else if card.is_mix() {
-                                            "Use just the saved parts. Undo takes them back together."
-                                        } else {
-                                            "Use the full style. Undo takes it back."
-                                        })
-                                        .clicked()
-                                    {
-                                        action = Some(match only {
-                                            Some(part) => StyleAction::Section(skill.name.clone(), skill.dir.clone(), part),
-                                            None => StyleAction::Apply(skill.name.clone(), skill.dir.clone()),
-                                        });
-                                    }
-                                });
-                                let picked = ui.horizontal(|ui| {
-                                    let picked = if only.is_none() && !card.sections.is_empty() {
-                                        section_menu(ui, &card.sections)
-                                    } else { None };
-                                    card.info(ui, skill, only);
-                                    if let Some(part) = only {
-                                        let detail = card.part_detail(part);
-                                        ui.add(egui::Label::new(egui::RichText::new(detail).small().color(ACCENT)).truncate())
-                                            .on_hover_text(detail);
-                                    }
-                                    picked
-                                }).inner;
-                                if let Some(pick) = picked {
-                                    match pick {
-                                        PartPick::Drag(part) => start_drag(ui, Some(part)),
-                                        PartPick::Try(part) => {
-                                            action = Some(StyleAction::Try(
-                                                card.title.clone(),
-                                                skill.dir.clone(),
-                                                Some(part),
-                                            ))
-                                        }
-                                        PartPick::Apply(part) => {
-                                            action = Some(StyleAction::Section(
-                                                skill.name.clone(),
-                                                skill.dir.clone(),
-                                                part,
-                                            ))
-                                        }
-                                    }
-                                }
-                            });
-                        });
                     });
+                    if !displayed {
+                        paint_palette(ui, area, &card.colors);
+                    }
+                    if nav.focused && row == rows.cursor {
+                        let ring = egui::Stroke::new(1.5, ACCENT);
+                        let inside = egui::StrokeKind::Inside;
+                        ui.painter().rect_stroke(area, CARD_RADIUS, ring, inside);
+                    }
                 });
-        }
+            let drag = |ui: &egui::Ui, section| {
+                egui::DragAndDrop::set_payload(
+                    ui.ctx(),
+                    StyleDrop {
+                        name: skill.name.clone(),
+                        pack: Arc::clone(card.pack.as_ref().expect("only available styles drag")),
+                        title: card.title.clone(),
+                        dir: skill.dir.clone(),
+                        revision: shot.revision,
+                        section,
+                    },
+                );
+            };
+            let tries = |section| StyleAction::Try(card.title.clone(), skill.dir.clone(), section);
+            if can_apply {
+                if shown.card.drag_started() {
+                    drag(ui, only);
+                }
+                if shown.add {
+                    action = Some(apply(skill));
+                } else if shown.card.clicked() {
+                    action = Some(tries(only));
+                }
+            }
+            kit::card_menu(ui, &shown.card, &card.title, |ui| {
+                if !card.available() {
+                    card.show_unavailable(ui);
+                    card.info(ui, skill, only);
+                    return;
+                }
+                ui.add_enabled_ui(ready, |ui| {
+                    if kit::menu_row(ui, Icon::PLAY, "Try", "").clicked() {
+                        action = Some(tries(only));
+                    }
+                    let words = if is_applied { "Reapply" } else { "Apply" };
+                    if kit::menu_row(ui, Icon::CHECK, words, "").clicked() {
+                        action = Some(apply(skill));
+                    }
+                    if only.is_none()
+                        && !card.sections.is_empty()
+                        && let Some(pick) = section_menu(ui, &card.sections)
+                    {
+                        match pick {
+                            PartPick::Drag(part) => drag(ui, Some(part)),
+                            PartPick::Try(part) => action = Some(tries(Some(part))),
+                            PartPick::Apply(part) => {
+                                action = Some(StyleAction::Section(
+                                    skill.name.clone(),
+                                    skill.dir.clone(),
+                                    part,
+                                ))
+                            }
+                        }
+                    }
+                });
+                card.info(ui, skill, only);
+            });
+        });
         if only.is_none()
             && self.style_filter != StyleFilter::Mixes
             && self.style_query.is_empty()
-            && let Some(job) = self.style_catalog_ui(ui, ws)
+            && let Some(job) = self.style_catalog_cards(ui, ws, shape)
         {
             self.skill_job(ws, job);
         }
         action
+    }
+
+    /// The styles that come with VeeCut and are not installed, one click each.
+    fn style_catalog_cards(
+        &mut self,
+        ui: &mut egui::Ui,
+        ws: &Workspace,
+        shape: f32,
+    ) -> Option<SkillJob> {
+        let missing: Vec<&skills::StyleEntry> = skills::style_catalog()
+            .iter()
+            .filter(|entry| !self.has_catalog_style(&entry.name))
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        ui.add_space(8.0);
+        ui.weak("More from VeeCut");
+        let mut install = None;
+        let (previews, busy) = (&mut self.library_previews, self.skills_busy);
+        kit::card_grid_from(ui, 128.0, missing.len(), shape, None, |ui, i| {
+            let entry = missing[i];
+            let newer = entry
+                .requires
+                .iter()
+                .any(|cap| !look::CAPS.contains(&cap.as_str()));
+            let kinds: Vec<_> = entry.kinds.iter().map(|kind| kind.label()).collect();
+            let detail = match kinds.is_empty() {
+                true => "Any video".to_owned(),
+                false => kinds.join(", "),
+            };
+            let note = if newer { "Needs newer VeeCut" } else { "Get" };
+            let mut card = kit::Card::new(&entry.title).note(note).detail(&detail);
+            if newer {
+                card = card.without_plus();
+            }
+            ui.add_enabled_ui(!busy && !newer, |ui| {
+                let shown = card.show(ui, |ui, area| {
+                    if entry.preview.is_empty() {
+                        return;
+                    }
+                    let key = PreviewKey::Style(&entry.name, None, None);
+                    let picture =
+                        previews.image(ui, area, ws, key, |_| PreviewSource::Catalog(entry));
+                    if let Some(picture) = picture {
+                        kit::cover(ui, area, &picture);
+                    }
+                });
+                if shown.once() {
+                    install = Some(SkillJob::Add(format!("veecut:{}", entry.name)));
+                }
+            });
+        });
+        install
+    }
+
+    fn has_catalog_style(&self, name: &str) -> bool {
+        self.my_skills.iter().any(|skill| {
+            skill.has_look
+                && (skill.name == name
+                    || matches!(&skill.origin, skills::Origin::Catalog(repo)
+                        if repo.strip_prefix("veecut/") == Some(name)))
+        })
     }
 
     pub(super) fn style_catalog_ui(
@@ -1453,12 +1457,7 @@ impl Services {
         let mut any = false;
         let mut install = None;
         for entry in skills::style_catalog() {
-            if self.my_skills.iter().any(|skill| {
-                skill.has_look
-                    && (skill.name == entry.name
-                        || matches!(&skill.origin, skills::Origin::Catalog(repo)
-                     if repo.strip_prefix("veecut/") == Some(entry.name.as_str())))
-            }) {
+            if self.has_catalog_style(&entry.name) {
                 continue;
             }
             if !any {
@@ -2387,6 +2386,7 @@ mod tests {
                                     revision: (1, 0),
                                     at: 0.0,
                                 },
+                                None,
                                 nav,
                             );
                         });
@@ -2407,9 +2407,9 @@ mod tests {
                     };
                     let y = row_y(if i < 32 { "Preset 000" } else { "Preset 255" });
                     if i == 31 {
-                        // Scroll by actual rows: compact cards are shorter, and the catalog
-                        // below the last installed style can fill more than a whole screen.
-                        bottom = (row_y("Preset 001") - y) * 254.0;
+                        // Scroll by actual rows, two cards to each: the catalog below the last
+                        // installed style can fill more than a whole screen.
+                        bottom = (row_y("Preset 002") - y) * 127.0;
                     }
                     if i < 32 {
                         samples.push(elapsed);

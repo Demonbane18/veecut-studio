@@ -749,10 +749,22 @@ pub(crate) fn card_grid(
     reveal: Option<usize>,
     card: impl FnMut(&mut Ui, usize),
 ) {
+    card_grid_from(ui, 88.0, count, shape, reveal, card);
+}
+
+/// [`card_grid`] with cards at least `least` wide: fewer, larger ones for a picture that has to
+/// be judged.
+pub(crate) fn card_grid_from(
+    ui: &mut Ui,
+    least: f32,
+    count: usize,
+    shape: f32,
+    reveal: Option<usize>,
+    card: impl FnMut(&mut Ui, usize),
+) {
     const GAP: f32 = 8.0;
-    const LEAST: f32 = 88.0;
     let room = ui.available_width();
-    let columns = (((room + GAP) / (LEAST + GAP)) as usize).clamp(2, 8);
+    let columns = (((room + GAP) / (least + GAP)) as usize).clamp(2, 8);
     // A few cards in a wide place get larger and not a gap beside them.
     let columns = columns.min(count.max(3));
     let width = (room - GAP * (columns as f32 - 1.0)) / columns as f32;
@@ -962,23 +974,63 @@ impl<'a> Card<'a> {
 
 /// Paints a picture over `rect`, cut to its shape, with the corners of a card.
 pub(crate) fn cover(ui: &Ui, rect: Rect, picture: &egui::TextureHandle) {
-    cover_at(ui, rect, picture, 0.5);
+    cover_at(ui, rect, picture, WHOLE, 0.5);
+}
+
+/// [`cover`] with the part `from` of a picture, in fractions of it: one picture of a sheet.
+pub(crate) fn cover_part(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, from: Rect) {
+    cover_at(ui, rect, picture, from, 0.5);
 }
 
 /// [`cover`] for footage: of a tall one it shows the upper half, where faces are.
 pub(crate) fn cover_face(ui: &Ui, rect: Rect, picture: &egui::TextureHandle) {
     let size = picture.size_vec2();
     let middle = if size.y > size.x { 0.36 } else { 0.5 };
-    cover_at(ui, rect, picture, middle);
+    cover_at(ui, rect, picture, WHOLE, middle);
 }
 
-fn cover_at(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, middle: f32) {
-    let size = picture.size_vec2();
+const WHOLE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+/// `middle` is the height in `from` that comes to the middle of `rect`.
+fn cover_at(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, from: Rect, middle: f32) {
+    let size = picture.size_vec2() * from.size();
     let scale = (rect.width() / size.x).max(rect.height() / size.y);
     let seen = rect.size() / (size * scale);
-    let part = Rect::from_center_size(pos2(0.5, middle.max(seen.y / 2.0)), seen);
+    let center = vec2(0.5, middle.max(seen.y / 2.0));
+    let part = Rect::from_center_size(from.min + center * from.size(), seen * from.size());
     let shape = egui::epaint::RectShape::filled(rect, CARD_RADIUS, theme::IMAGE_TINT);
     ui.painter().add(shape.with_texture(picture.id(), part));
+}
+
+/// The other things a card can do: under a button at its top right while the pointer or the
+/// keyboard is on it, and on a right-click. `name` is the card's.
+pub(crate) fn card_menu(ui: &mut Ui, card: &Response, name: &str, mut rows: impl FnMut(&mut Ui)) {
+    card.context_menu(|ui| {
+        ui.set_width(200.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        rows(ui);
+    });
+    let id = card.id.with("more");
+    let near = card.contains_pointer() || card.has_focus();
+    let near = near || ui.memory(|memory| memory.has_focus(id));
+    if !near && !Popup::is_id_open(ui.ctx(), id.with("popup")) {
+        return;
+    }
+    let center = card.rect.right_top() + vec2(-15.0, 15.0);
+    let button = ui.interact(
+        Rect::from_center_size(center, Vec2::splat(24.0)),
+        id,
+        Sense::click(),
+    );
+    let words = format!("More for {name}");
+    button.widget_info(|| WidgetInfo::labeled(Role::Button, true, &words));
+    ui.painter().circle_filled(center, 11.0, theme::IMAGE_BADGE);
+    let icon = Icon::DOTS_THREE.size(14.0);
+    icon.paint(ui.painter(), center, Color32::WHITE);
+    if button.has_focus() {
+        ui.painter().circle_stroke(center, 12.0, theme::RING);
+    }
+    menu(&button, rows);
 }
 
 /// A few letters on a picture, from its lower left corner `at`.

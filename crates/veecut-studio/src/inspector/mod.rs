@@ -42,7 +42,7 @@ mod text;
 pub(crate) use caption::captions;
 use fields::*;
 pub(crate) use fields::{finish_frame, take_draft};
-pub(crate) use project::adjust;
+pub(crate) use project::{adjust, strength};
 #[cfg(test)]
 pub(crate) use review::summary;
 pub(crate) use review::{needs_review, pending_reviews, receipt};

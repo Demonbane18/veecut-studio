@@ -1650,16 +1650,17 @@ and pulls it 8 dB under black cards.
 
 #### Studio additions
 
-Footage tab (`footage_panel.rs`): one `footage::search` worker and at most 3 thumbnail downloads,
-answers tagged by search generation. The query, an All/Videos/Pictures selector and Search share one
-row; provider checkboxes sit under a closed "Sources" header so the results stay in view. Without a
-key, its Pexels row has Connect Pexels, which opens that card in Connections; Pexels turns on
-without a restart. A provider that fails says "Openverse did not answer. Other sources are shown."
-when other results are on screen; the raw error is under Details. When every asked source fails, the
-empty result says "No source answered. Check your internet connection" instead of suggesting other
-words. Add and Add at playhead fetch on a background thread and merge only `assets`, `sources` and
-`tracks` through the undo path, refusing if those changed meanwhile. Sources tab: rights table,
-Approve and Flag through `set` ops on `/sources/<asset>/...`, credits with Copy. Final-quality
+Footage (`footage_panel.rs`): one `footage::search` worker and at most 3 thumbnail downloads,
+answers tagged by search generation. Results are kit cards with the licence in one word ("Free",
+"Credit", or "Check" for a flag or a no-commercial, no-derivatives or unknown licence); hovering
+gives all of it. The plus fetches to the playhead and the card's menu to the files; a result whose
+page is already among the project's sources says "Added". Sources are chips, and without a key the
+Pexels chip opens its card in Connections; Pexels turns on without a restart. Sources that did not
+answer are named in one line, with the raw errors on hover. When every asked source fails, the
+empty result says so instead of suggesting other words. Fetching runs on a background thread and
+merges only `assets`, `sources` and `tracks` through the undo path, refusing if those changed
+meanwhile. Rights (`browse/media/rights.rs`): every found file with a tick or a warning, Approve and
+Flag through `set` ops on `/sources/<asset>/...`, and the credits with Copy. Final-quality
 export lists `blocking_sources` with Approve buttons and calls `check_final`. Inspector: Grade
 (look, halftone, vignette, recolor), Mask (outline, remove), all transition kinds with per-kind
 default lengths (crossfade and dip 0.5 s, flash 1 frame, negative, glitch and whip 4, tiles and
@@ -1696,6 +1697,24 @@ start sign-in; fixture states and finished jobs use `VEECUT_HIGGSFIELD` with a f
 wait for the check, quote or import before saving. The form scrolls above a pinned
 price-and-confirmation footer, with room reserved for the price and confirmation. Imported Higgsfield results switch to Files,
 select and reveal their card, and name the added file and provider in a message.
+
+### Studio Media and Looks tabs
+
+`browse/media.rs` is the list of files: only cards in sight are built, at most 48 previews are
+kept, and `queue_waveforms` reads strips and waveforms only for files on the timeline, so a
+project of several hundred files scrolls without its memory growing (`cargo test -p veecut-studio
+--lib scrolling_three_hundred -- --ignored --exact` run as the test binary with `VEECUT_HOME` set
+measures it). The one video under the pointer gets a `strip::strip` of 24 pictures to run through.
+`browse/media/files.rs` does what a card's menu asks: find or replace (`relink_op`), rename (a
+hard link with the new name beside the old file, so undo and other projects still find it), show in
+folder, delete (the asset with its clips and any filter, mask or backdrop that used it, one step),
+import a folder and add a `.cube` file. These run on a worker, one at a time, and are dropped if
+another project was opened meanwhile.
+
+`browse/looks.rs` draws the filter cards: one frame of the edit, without the filter being chosen,
+text or captions, is rendered at 240 px off the UI thread and graded once per built-in look and
+color file with `render::filter_rgba`. It is drawn again when the edit or the playhead moves, not
+during playback. "This clip" means the selected clip, or else the main clip under the playhead.
 
 ### Studio shell and the first edit
 
@@ -2268,7 +2287,9 @@ For this video includes unrestricted mixes as well as styles matching the projec
 Saved mixes selects `parts_only` cards. Cmd/Ctrl+F in Styles focuses this field. Up and Down
 select a result, Enter previews it, Escape clears the query. Studio caches filtered and sorted
 indices until the search, category, kind, base style or installed list changes and only lays out
-visible cards. Info names the affected parts. Refresh installed reloads local styles and discards
+visible cards. A card shows the style on the frame at the playhead: a click tries it, a
+double-click applies it, and its menu (the three dots or a right-click) has Try, Apply, Use
+only… and Info, which names the affected parts. Refresh installed reloads local styles and discards
 stale thumbnails without downloading anything. `VEECUT_STUDIO_TAB=mixes` and `styles` accept
 `VEECUT_STUDIO_QUERY`. For `styles`, `VEECUT_STUDIO_PART` selects a declared section name.
 
@@ -2277,7 +2298,7 @@ and mixes. Switching scope cancels the old audition, clears search and resets sc
 the part returns to the previous category. Only matching cards appear, with the last source
 first. Enter, Try and thumbnail drops audition that section. Apply uses the same section
 planner as Use only… and makes one undo step. Music and sound-effect tiles show sound names
-rather than decoding identical frames. In the normal browser, Use only… lists the pack's
+rather than decoding identical frames. In the normal browser, a card's Use only… lists the pack's
 declared sections. Clicking a section
 name applies it in one undo step. Its Try button or dragging the name to the picture
 runs the section planner on the current edit and previews the ops on a scratch copy.

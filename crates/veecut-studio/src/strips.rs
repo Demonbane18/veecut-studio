@@ -112,6 +112,11 @@ impl Reader {
         }
     }
 
+    /// The file behind `id` changed: its pictures are read again when next asked for.
+    pub(crate) fn forget(&mut self, epoch: u64, id: &str) {
+        self.asked.remove(&(epoch, id.to_owned()));
+    }
+
     /// The next finished pictures of project `epoch`. Those of a closed one are dropped.
     pub(crate) fn next(&mut self, epoch: u64, ctx: &egui::Context) -> Option<(String, Pictures)> {
         loop {

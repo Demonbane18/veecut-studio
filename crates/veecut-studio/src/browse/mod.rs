@@ -49,9 +49,28 @@ pub(super) struct Browse {
     pub audio: audio::Audio,
     pub captions: captions::Captions,
     pub looks: looks::Looks,
+    /// Work on a file, off the UI thread.
+    pub job: Option<media::Job>,
+}
+
+impl Browse {
+    /// A question about a file is open, so plain keys belong to it.
+    pub fn asking(&self) -> bool {
+        self.media.ask.is_some()
+    }
+
+    /// Every picture and file task the tabs asked for has arrived, for a screenshot.
+    pub fn ready(&self) -> bool {
+        self.job.is_none() && (self.tab != Tab::Looks || self.looks.ready())
+    }
 }
 
 impl Studio {
+    /// Takes what the tabs' workers finished, also while another tab shows.
+    pub(super) fn poll_browser(&mut self, ctx: &egui::Context) {
+        self.poll_file_job(ctx);
+    }
+
     pub(super) fn browser(&mut self, ui: &mut egui::Ui, size: PanelSize) {
         let margin = egui::Margin {
             left: 8,

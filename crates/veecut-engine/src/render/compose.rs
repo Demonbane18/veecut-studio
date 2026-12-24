@@ -17,6 +17,7 @@ use crate::project::{
 use super::decode::{self, DecoderPool, FrameReq};
 use super::fx::{self, par_rows};
 use super::grade::{self, Treat};
+use super::grade_key;
 use super::grade_lut::{ColorLut, Luts};
 use super::layer;
 use super::math::{self, channel_curves, color_unchanged, separable};
@@ -507,6 +508,11 @@ fn layer(
     let (req, scale, focus) = clip_req(f, item, clip, t, size.0, size.1, pool)?;
     let scale = scale * zoom;
     let (mut alpha, content) = pool.fill_framed(&req, scale, focus, w, h, dest)?;
+    // Before any colour work: the key colour was picked from the picture as shot.
+    if let (Some(key), Some(content)) = (&clip.key, content) {
+        grade_key::apply(dest, w as usize, pixel_area(content, w, h), key);
+        alpha = true;
+    }
     paint(f, clip, dest, w, h, canvas_h, content, tools)?;
     if let Some(m) = &clip.mask {
         if mask_frame(f, m, &req, scale, focus, w, h, pool, &mut tools.mask)? {
@@ -1041,7 +1047,7 @@ mod tests {
     use super::*;
     use crate::media;
     use crate::project::{
-        AssetKind, AssetRole, Canvas, FilterLook, Fit, KenBurns, LookPreset, Tune, VideoKind, Zoom,
+        AssetKind, AssetRole, Canvas, ColorKey, FilterLook, Fit, KenBurns, LookPreset, Tune, VideoKind, Zoom,
     };
 
     fn layers(src: &str) -> Project {
@@ -1700,6 +1706,33 @@ mod tests {
         let f = frame(&p, dir.path(), 0.5);
         assert_eq!((rgb(&f, 8, 8), rgb(&f, 56, 8)), ([90; 3], [170; 3]));
         assert!(rgb(&f, 31, 8)[0] < 70 && rgb(&f, 32, 8)[0] > 190);
+    }
+
+    #[test]
+    fn a_keyed_screen_shows_what_is_below_without_a_green_rim() {
+        let dir = tempfile::tempdir().unwrap();
+        // A screen lit unevenly, a soft edge, then skin.
+        let skin = [224.0, 172.0, 136.0];
+        let shot = RgbaImage::from_fn(96, 96, |x, y| {
+            let light = 0.5 + y as f32 / 96.0;
+            let screen = [0.0, 177.0, 64.0].map(|c| (c * light).min(255.0));
+            let mix = ((x as f32 - 44.0) / 8.0).clamp(0.0, 1.0);
+            let [r, g, b] =
+                std::array::from_fn(|c| (screen[c] + (skin[c] - screen[c]) * mix) as u8);
+            image::Rgba([r, g, b, 255])
+        });
+        let mut p = still(dir.path(), (96, 96), &shot);
+        p.canvas.background = crate::project::Color::rgb(20, 20, 90);
+        edit(&mut p, |c| c.key = Some(ColorKey::default()));
+        let f = frame(&p, dir.path(), 0.5);
+        for y in [2, 30, 60, 93] {
+            assert_eq!(rgb(&f, 8, y), [20, 20, 90], "screen at row {y}");
+            assert_eq!(rgb(&f, 80, y), [224, 172, 136], "skin at row {y}");
+            for x in 40..56 {
+                let [r, g, b] = rgb(&f, x, y);
+                assert!(g <= r.max(b) + 6, "green rim at {x},{y}: {r} {g} {b}");
+            }
+        }
     }
 
     /// Milliseconds per 1080 x 1920 frame of real footage, one clip tool at a time, decoding

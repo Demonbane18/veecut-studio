@@ -27,7 +27,7 @@ Talking-head Auto-edit keeps face boxes over time and places captions clear of t
 ## The window
 
 - **Top bar.** Your projects, the name of this one with its menu (rename, earlier versions, open folder), a small cloud that shows it is saved, help, settings, your agent and **Export**.
-- **Left card.** What you can add, in five tabs: Media, Audio, Text, Captions and Looks. The plus on a card, or a double-click, puts it at the playhead. You can also drag it to the picture or a track.
+- **Left card.** What you can add, in eight tabs: Media, Audio, Text, Captions, Effects, Transitions, Looks and Stickers. The plus on a card, or a double-click, puts it at the playhead. You can also drag it to the picture or a track.
 - **Middle card.** The picture, then the clock, play, the shape of the video and full screen (F). Click the clock and type a time like `0:04.25`, or a frame time like `00:00:04:08`, to go there. The box under it is where you ask an agent for a change.
 - **Right card.** Settings for what is selected, or for the project when nothing is. Double-click a slider or its name to reset it. **Kind** only names the edit; it does not cut the video again.
 - **Bottom card.** The tools and the timeline. A tool is dimmed when it does not fit what is selected. Empty tracks stay hidden and appear when you drop something on them.
@@ -75,7 +75,17 @@ The **Audio** tab has two parts:
 
 ## Text
 
-Each card in **Text** shows its style. Press its plus to add it at the playhead, or drag it onto the timeline to place it at that time. They include Keyword, Chapter, Shock, Black card, Mega, Marker and Meter. Marker wipes a highlighter band in behind its words. Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress.
+Each card in **Text** shows its style and moves when you point at it. Click one and it goes in at the playhead, clear of the face, ready for you to type. Click another right after to change your mind; the plus adds a second one. You can also drag a card onto the timeline or the picture.
+
+Marker wipes a highlighter band in behind its words. Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress. To keep a look you made, select the text and press **Save as mine**. It is then under **Mine** in every project.
+
+## Effects, transitions and stickers
+
+- **Effects** go on the whole picture for three seconds from the playhead, or on the clip, text or sticker you selected. A lit card is on; click it again to take it off.
+- **Transitions** go on the cut nearest to the playhead, or on the one you clicked in the timeline, and play once so you can see them. **Length** sets how long, **On every cut** copies it to all of them, and **None** takes it off. You can also drag one onto a cut.
+- **Stickers** land beside the face with a small pop. Search in English or Tagalog (`puso`, `apoy`, `pera`). With one selected, choose **Pulse**, **Float** or **Wiggle**. The words of labels and the colours of arrows and ticks can be changed at the right. **Mine** keeps pictures of your own, such as a logo.
+
+VeeCut only knows where the face is after Auto-edit looked at the recording.
 
 ## Framing, camera and looks
 
@@ -169,7 +179,7 @@ Cmd on macOS, Ctrl elsewhere. Press ? for this list in the editor.
 | N | Snapping on or off |
 | F | Expand the preview or return to the edit. Esc also returns. |
 | G | Show or hide the safe area in the viewer and export preview |
-| Cmd+1 to Cmd+5 | Open Media, Audio, Text, Captions or Looks |
+| Cmd+1 to Cmd+8 | Open Media, Audio, Text, Captions, Effects, Transitions, Looks or Stickers |
 | Cmd+F | Search styles in Looks, otherwise find media by filename or generation prompt. Esc clears the search. |
 | Cmd+Shift+F | Find spoken words. Enter steps forward, Shift+Enter back. Esc clears the search. |
 | M | Ask about this moment and the selected items |
@@ -192,7 +202,7 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 
 | Variable | Effect |
 | --- | --- |
-| `VEECUT_STUDIO_TAB=media\|audio\|text\|captions\|looks` | Opens that tab of the left card, by the word under its icon |
+| `VEECUT_STUDIO_TAB=media\|audio\|text\|captions\|effects\|transitions\|looks\|stickers` | Opens that tab of the left card, by the word under its icon |
 | `VEECUT_STUDIO_TAB=footage\|sources\|generate` | Opens a part of Media; `sources` is Rights |
 | `VEECUT_STUDIO_TAB=sounds`, `words\|speech`, `styles\|mixes\|look` | Opens a part of Audio, Captions or Looks; `speech` is Lines |
 | `VEECUT_STUDIO_TAB=ask\|guide\|preview` | Opens the prompt box, First steps or full screen |

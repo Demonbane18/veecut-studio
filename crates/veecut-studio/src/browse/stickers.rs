@@ -100,7 +100,8 @@ impl Studio {
             return;
         };
         let mut repeat = stickers::repeat(item);
-        if kit::segments(ui, &mut repeat, LOOPS) {
+        let row = ui.horizontal(|ui| kit::segments(ui, &mut repeat, LOOPS));
+        if row.inner {
             let (from, until) = (item.start, item.end().min(item.start + 2.4));
             let change = stickers::set_repeat(item, repeat);
             self.apply(vec![change]);

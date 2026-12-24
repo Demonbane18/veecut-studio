@@ -1,7 +1,7 @@
 //! What the galleries put on the video, by a click at the playhead or by dragging a card onto the
 //! timeline or the picture. It is always one step to undo.
 use super::*;
-use crate::previews::{Footage, Subject};
+use crate::previews::{self, Footage, Subject};
 use crate::timeline::{Dragged, nearest_cut};
 use std::sync::Arc;
 use veecut_engine::stickers::{self, Put, Sticker};
@@ -223,7 +223,30 @@ impl Studio {
             self.put(thing, name, picked.add);
         }
         self.carry(&picked.card, name, thing);
+        self.show_carried(ui, &picked.card, subject);
         picked.card
+    }
+
+    /// The card under the pointer while it is dragged: in the middle of it over the picture, where
+    /// it lands like that, and else above it, clear of what the timeline says below.
+    pub(super) fn show_carried(
+        &mut self,
+        ui: &mut egui::Ui,
+        card: &egui::Response,
+        subject: &Subject,
+    ) {
+        let Some(pointer) = ui.ctx().pointer_interact_pos().filter(|_| card.dragged()) else {
+            return;
+        };
+        let size = egui::vec2(64.0 * previews::SHAPE, 64.0);
+        let over = (self.browse.picture).is_some_and(|rect| rect.contains(pointer));
+        let rect = if over {
+            egui::Rect::from_center_size(pointer, size)
+        } else {
+            let corner = pointer + egui::vec2(8.0, -8.0);
+            egui::Align2::LEFT_BOTTOM.anchor_size(corner, size)
+        };
+        self.browse.previews.carried(ui, rect, subject);
     }
 
     /// Lets a card be dragged to the timeline and onto the picture.
@@ -255,7 +278,7 @@ impl Studio {
         if kind.is_none() && !egui::DragAndDrop::has_payload_of_type::<Dragged>(ctx) {
             return;
         }
-        let picture = self.drops.picture.filter(|rect| rect.is_positive());
+        let picture = self.browse.picture.filter(|rect| rect.is_positive());
         let (Some(picture), Some(pointer)) = (picture, ctx.pointer_interact_pos()) else {
             return;
         };
@@ -283,7 +306,7 @@ impl Studio {
     pub(in crate::app) fn carry_aim(&self) -> Option<egui::Pos2> {
         let place = self.capture.as_ref()?.carry_to()?;
         if place == "picture" {
-            let picture = self.drops.picture?;
+            let picture = self.browse.picture?;
             return Some(picture.lerp_inside(egui::vec2(0.3, 0.7)));
         }
         let project = &self.document.as_ref()?.project;

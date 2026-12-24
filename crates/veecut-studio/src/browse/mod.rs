@@ -12,6 +12,8 @@ pub(super) mod effects;
 pub(super) mod looks;
 pub(super) mod media;
 pub(super) mod stickers;
+#[cfg(test)]
+mod tests;
 pub(super) mod text;
 mod thing;
 pub(super) mod transitions;
@@ -65,6 +67,8 @@ pub(super) struct Browse {
     pub previews: Previews,
     /// What a gallery put on the video last.
     fresh: Option<thing::Fresh>,
+    /// Where the picture of the edit is in the viewer.
+    pub picture: Option<egui::Rect>,
     /// The card being dragged.
     carried: Option<(String, thing::Thing)>,
 }
@@ -118,14 +122,26 @@ fn parts<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, all: &[(T, &st
     const GAP: f32 = 8.0;
     let mut room = ui.available_rect_before_wrap();
     if ui.available_width() < 364.0 {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            for (value, word) in all {
-                let chip = kit::chip(*word).selected(*value == *current);
-                if ui.add(chip).clicked() {
-                    *current = *value;
-                }
-            }
+        // One row that scrolls sideways leaves the height to what the part holds.
+        ui.scope(|ui| {
+            ui.style_mut().always_scroll_the_only_direction = true;
+            egui::ScrollArea::horizontal()
+                .id_salt(("parts", all[0].1, all.len()))
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (value, word) in all {
+                            let chip = ui.add(kit::chip(*word).selected(*value == *current));
+                            if chip.clicked() {
+                                *current = *value;
+                            }
+                            if chip.clicked() || chip.gained_focus() {
+                                chip.scroll_to_me(Some(egui::Align::Center));
+                            }
+                        }
+                    });
+                });
         });
         ui.add_space(4.0);
         room.min.y = ui.cursor().top();

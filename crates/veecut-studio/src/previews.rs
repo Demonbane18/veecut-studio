@@ -80,6 +80,8 @@ pub(crate) struct Footage {
     still: bool,
     /// Milliseconds.
     at: i64,
+    /// The subject across and down the picture, in thousandths.
+    focus: (u16, u16),
 }
 
 impl Footage {
@@ -96,15 +98,28 @@ impl Footage {
             path: project.asset_path(dir, asset),
             still,
             at: if still { 0 } else { (at * 1000.0) as i64 },
+            focus: clip.focus.map_or((500, 500), |at| {
+                ((at.x * 1000.0) as u16, (at.y * 1000.0) as u16)
+            }),
         })
     }
 
+    /// The picture around its subject, in the shape of a card.
     fn read(&self) -> Result<RgbaImage> {
-        if self.still {
-            open(&self.path)
+        let whole = if self.still {
+            open(&self.path)?
         } else {
-            media::frame_rgba(&self.path, self.at as f64 / 1000.0, 240)
-        }
+            media::frame_rgba(&self.path, self.at as f64 / 1000.0, 360)?
+        };
+        let (width, height) = whole.dimensions();
+        let wide = ((height as f32 * SHAPE) as u32).clamp(1, width);
+        let tall = ((width as f32 / SHAPE) as u32).clamp(1, height);
+        let from = |at: u16, side: u32, part: u32| {
+            (u32::from(at) * side / 1000).clamp(part / 2, side - part.div_ceil(2)) - part / 2
+        };
+        let x = from(self.focus.0, width, wide);
+        let y = from(self.focus.1, height, tall);
+        Ok(image::imageops::crop_imm(&whole, x, y, wide, tall).to_image())
     }
 }
 
@@ -117,6 +132,8 @@ fn open(path: &Path) -> Result<RgbaImage> {
 struct Strip {
     texture: egui::TextureHandle,
     frames: usize,
+    /// The frame that says most by itself.
+    rest: usize,
     /// The last pass that drew it.
     used: u64,
 }
@@ -146,7 +163,7 @@ struct Todo {
 }
 
 type Shared = Arc<(Mutex<Todo>, Condvar)>;
-type Drawn = (u64, Option<(egui::ColorImage, usize)>);
+type Drawn = (u64, Option<(egui::ColorImage, usize, usize)>);
 
 #[derive(Default)]
 pub(crate) struct Previews {
@@ -179,13 +196,14 @@ impl Previews {
         self.pass += 1;
         if let Some((_, drawn)) = &self.worker {
             while let Ok((key, picture)) = drawn.try_recv() {
-                let Some((image, frames)) = picture else {
+                let Some((image, frames, rest)) = picture else {
                     self.failed.insert(key);
                     continue;
                 };
                 let strip = Strip {
                     texture: ctx.load_texture("card", image, egui::TextureOptions::LINEAR),
                     frames,
+                    rest,
                     used: self.pass,
                 };
                 self.ready.insert(key, strip);
@@ -241,7 +259,7 @@ impl Previews {
     }
 
     /// Fills the picture of a card. Under the pointer it moves, on `own` footage where that shows
-    /// more than the drawn picture does.
+    /// more than the drawn picture does. With Reduce motion it only changes to that footage.
     pub fn paint(
         &mut self,
         ui: &egui::Ui,
@@ -250,7 +268,8 @@ impl Previews {
         own: Option<&Footage>,
     ) {
         let still = self.strip(subject, None);
-        let hovered = ui.rect_contains_pointer(rect) && !theme::still(ui.ctx());
+        let reduced = theme::still(ui.ctx());
+        let hovered = ui.rect_contains_pointer(rect);
         match subject {
             Subject::Sample(_) | Subject::Text(_) if hovered => {
                 let own = own.filter(|_| matches!(subject, Subject::Sample(_)));
@@ -264,6 +283,10 @@ impl Previews {
                     };
                     self.hovered = Some((key, since));
                     let strip = &self.ready[&key];
+                    if reduced {
+                        paint(ui, rect, strip, strip.rest);
+                        return;
+                    }
                     let frame = (since.elapsed().as_secs_f64() / STEP) as usize % strip.frames;
                     ui.ctx()
                         .request_repaint_after(Duration::from_secs_f64(STEP));
@@ -276,7 +299,7 @@ impl Previews {
                 if let Some(strip) = still.and_then(|key| self.ready.get(&key)) {
                     let size = strip.texture.size_vec2();
                     let fit = (room.width() / size.x).min(room.height() / size.y);
-                    let swell = if hovered {
+                    let swell = if hovered && !reduced {
                         ui.ctx().request_repaint();
                         1.0 + 0.07 * (ui.input(|input| input.time) * 5.0).sin() as f32
                     } else {
@@ -294,6 +317,21 @@ impl Previews {
         if let Some(strip) = still.and_then(|key| self.ready.get(&key)) {
             paint(ui, rect, strip, 0);
         }
+    }
+
+    /// Draws a dragged card over everything, at `rect`.
+    pub fn carried(&mut self, ui: &mut egui::Ui, rect: egui::Rect, subject: &Subject) {
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("carried card"));
+        let above = egui::UiBuilder::new().layer_id(layer).max_rect(rect);
+        ui.scope_builder(above, |ui| {
+            ui.set_clip_rect(ui.ctx().content_rect());
+            ui.set_opacity(0.9);
+            if !matches!(subject, Subject::Sticker(_) | Subject::Picture(_)) {
+                let painter = ui.painter();
+                painter.rect_filled(rect, theme::CARD_RADIUS, theme::BG_RAISED);
+            }
+            self.paint(ui, rect, subject, None);
+        });
     }
 }
 
@@ -337,7 +375,10 @@ fn start() -> (Shared, mpsc::Receiver<Drawn>) {
             };
             // A card without its picture still has its name.
             let picture = artist.draw(&job).ok().filter(|frames| !frames.is_empty());
-            let picture = picture.map(|frames| (stack(&frames), frames.len()));
+            let picture = picture.map(|frames| {
+                let rest = rest(&job.subject, &frames);
+                (stack(&frames), frames.len(), rest)
+            });
             if done.send((job.key, picture)).is_err() {
                 return;
             }
@@ -415,11 +456,7 @@ impl Artist {
             }
         };
         if job.moving.is_none() && frames.len() > 1 {
-            let rest = match &job.subject {
-                Subject::Sample(Sample::Transition(_)) => between(&frames),
-                Subject::Sample(_) => Gallery::STILL,
-                _ => fullest(&frames),
-            };
+            let rest = rest(&job.subject, &frames);
             frames = vec![frames.swap_remove(rest)];
         }
         Ok(frames)
@@ -474,27 +511,51 @@ fn keep(file: &Path, frames: &[RgbaImage]) -> Result<()> {
     fsutil::write_atomic(file, bytes.get_ref())
 }
 
+/// The frame to show while a card does not move.
+fn rest(subject: &Subject, frames: &[RgbaImage]) -> usize {
+    match subject {
+        _ if frames.len() == 1 => 0,
+        Subject::Sample(Sample::Transition(_)) => between(frames),
+        Subject::Sample(_) => Gallery::STILL,
+        _ => fullest(frames),
+    }
+}
+
+/// How much two frames differ, large differences counting most.
+fn apart(a: &RgbaImage, b: &RgbaImage) -> u64 {
+    let bytes = a.as_raw().iter().zip(b.as_raw());
+    bytes.map(|(a, b)| u64::from(a.abs_diff(*b)).pow(2)).sum()
+}
+
 /// The frame of a transition that is least like either of its two pictures, which are whole at the
-/// start and in the middle of the round.
+/// start and in the middle of the round, and still shows something: not the white of a flash.
 fn between(frames: &[RgbaImage]) -> usize {
-    let far = |a: &RgbaImage, b: &RgbaImage| {
-        let bytes = a.as_raw().iter().zip(b.as_raw());
-        bytes.map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>()
-    };
     let half = frames.len() / 2;
-    let apart = |i: &usize| far(&frames[*i], &frames[0]).min(far(&frames[*i], &frames[half]));
-    (0..half).max_by_key(apart).unwrap_or(0)
+    let plain = |frame: &RgbaImage| {
+        let middle = *frame.get_pixel(frame.width() / 2, frame.height() / 2);
+        RgbaImage::from_pixel(frame.width(), frame.height(), middle)
+    };
+    let own = |i: &usize| {
+        let frame = &frames[*i];
+        let other = apart(frame, &frames[0]).min(apart(frame, &frames[half]));
+        other.min(apart(frame, &plain(frame)))
+    };
+    (0..half).max_by_key(own).unwrap_or(0)
 }
 
 /// The frame with the most on it: the one after the entrance, and not in the dark half of a blink.
 fn fullest(frames: &[RgbaImage]) -> usize {
     let ink = |frame: &RgbaImage| {
         let ground = *frame.get_pixel(0, 0);
-        frame.pixels().filter(|pixel| **pixel != ground).count()
+        apart(
+            frame,
+            &RgbaImage::from_pixel(frame.width(), frame.height(), ground),
+        )
     };
-    let most = frames.iter().map(ink).max().unwrap_or(0);
+    let ink: Vec<u64> = frames.iter().map(ink).collect();
+    let most = ink.iter().copied().max().unwrap_or(0);
     // Of those that have nearly all of it the middle one, which is far from both ends.
-    let full = |i: &usize| ink(&frames[*i]) * 100 >= most * 97;
+    let full = |i: &usize| ink[*i] * 100 >= most * 97;
     let full: Vec<usize> = (0..frames.len()).filter(full).collect();
     full[full.len() / 2]
 }
@@ -657,6 +718,7 @@ mod tests {
             path: path.clone(),
             still: true,
             at: 0,
+            focus: (500, 500),
         };
         let cache = home.path().join("cards");
         let mut artist = Artist::new(cache.clone());
@@ -680,6 +742,7 @@ mod tests {
                 let strip = Strip {
                     texture: ui.ctx().load_texture("card", image, Default::default()),
                     frames: 6,
+                    rest: 0,
                     used: previews.pass,
                 };
                 previews.ready.insert(key, strip);

@@ -71,6 +71,7 @@ impl Studio {
                     .filter(|texture| playback::matches_canvas(canvas, texture.size()))
                 {
                     let picture = paint_texture(ui, rect, texture);
+                    self.browse.picture = Some(picture);
                     // The outline marks the edges of the exported picture against the dark
                     // space around it.
                     ui.painter().rect_stroke(

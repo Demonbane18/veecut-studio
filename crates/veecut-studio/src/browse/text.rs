@@ -81,6 +81,7 @@ fn styles() -> Vec<(Part, Style)> {
         text.style.color = Some(ink);
         text.style.background = Some(ground);
         text.style.stroke = Some(0.0);
+        text.style.shadow = Some(false);
     };
 
     add(Basic, "Title", "Your title", Preset::Title, &|t| {
@@ -233,6 +234,7 @@ fn styles() -> Vec<(Part, Style)> {
             t.style.weight = Some(800);
             t.style.color = Some(color);
             t.style.stroke = Some(0.05);
+            t.style.shadow = Some(true);
             t.style.size = Some(0.065);
             t.anim_in = enter;
             t.anim_out = if enter == Anim::None {
@@ -489,5 +491,42 @@ impl Studio {
             Ok(styles) => self.browse.texts.mine = Some(styles),
             Err(error) => self.notice(format!("Could not save the style: {error:#}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_of_text_has_a_card() {
+        for preset in TextPreset::ALL {
+            let mut cards = STYLES.iter().map(|(_, style)| style.text.preset);
+            assert!(cards.any(|card| card == *preset), "no card adds {preset:?}");
+        }
+    }
+
+    #[test]
+    fn own_styles_are_kept_and_a_broken_file_is_not_written_over() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("new/text-styles.json");
+        assert!(own_styles(&file).unwrap().is_empty());
+        let style = &STYLES[0].1;
+        let named = |styles: &mut Vec<Style>, words: &str| {
+            let name = name_for(words, styles);
+            styles.push(Style {
+                name,
+                ..style.clone()
+            });
+        };
+        change_styles(&file, |styles| named(styles, "*Big* news from me today")).unwrap();
+        let kept = change_styles(&file, |styles| named(styles, "Big news from me today")).unwrap();
+        assert!(own_styles(&file).unwrap() == kept);
+        let names: Vec<_> = kept.iter().map(|style| style.name.as_str()).collect();
+        assert_eq!(names, ["Big news from me", "Big news from me 2"]);
+
+        std::fs::write(&file, b"{ half").unwrap();
+        assert!(change_styles(&file, Vec::clear).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{ half");
     }
 }

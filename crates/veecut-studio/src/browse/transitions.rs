@@ -95,6 +95,7 @@ impl Studio {
                         previews.paint(ui, rect, &subject, own.as_ref())
                     });
                 picked.card.dnd_set_drag_payload(kind);
+                self.show_carried(ui, &picked.card, &subject);
                 if picked.once() {
                     chosen = Some(Some(kind));
                 }

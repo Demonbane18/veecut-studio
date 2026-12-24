@@ -2,7 +2,7 @@
 use super::thing::Thing;
 use super::*;
 use crate::previews::{self, Subject};
-use veecut_engine::render::Sample;
+use veecut_engine::{render::Sample, stickers};
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(in crate::app) enum Part {
@@ -66,9 +66,17 @@ impl Studio {
         let mut room = parts(ui, &mut self.browse.effects.part, &all);
         let ui = &mut room;
         let clip = self.effect_target();
-        if clip.is_some() {
+        if let Some(item) = &clip {
+            let this = match (&item.body, &self.document) {
+                (_, Some(doc)) if stickers::is_sticker(&doc.project, item) => "This sticker",
+                (ItemBody::Text(_), _) => "This text",
+                (ItemBody::Shape(_), _) => "This shape",
+                _ => "This clip",
+            };
             let whole = &mut self.browse.effects.whole;
-            kit::segments(ui, whole, &[(false, "This clip"), (true, "Whole picture")]);
+            ui.horizontal(|ui| {
+                kit::segments(ui, whole, &[(false, this), (true, "Whole picture")]);
+            });
             ui.add_space(4.0);
         }
         let clip = clip.filter(|_| !self.browse.effects.whole);
@@ -95,6 +103,7 @@ impl Studio {
                     self.switch_effect(clip, fx);
                 }
                 self.carry(&picked.card, fx.label(), &Thing::Effect(fx));
+                self.show_carried(ui, &picked.card, &subject);
             });
         });
     }
@@ -114,7 +123,6 @@ impl Studio {
             }
             ItemBody::Caption(_) | ItemBody::Adjust(_) => false,
         };
-        // Something a gallery just put there is not what the next effect is for.
         shows.then(|| item.clone())
     }
 

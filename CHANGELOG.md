@@ -20,6 +20,11 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - Type words and get a voice-over: `veecut say "…"` puts it on the timeline, with captions in exactly your words. English and Filipino voices run on your computer, free and offline after one download that VeeCut asks about first. `veecut voices` lists them, and you can add your own voice.
 - Turn a script into a finished explainer or documentary without recording anything: `veecut edit --script script.txt --voice Ximena --broll …`.
+- Stickers: 157 pictures, arrows, ticks and labels like "Wait for it", and pictures of your own. Search in English or Tagalog, click one, and it lands beside the face with a small pop. It can pulse, float or wiggle. `veecut sticker fire --at 5` and "add a fire sticker at 5 seconds" do the same.
+- Tabs for text styles, effects, transitions and stickers, with cards that move when you point at them, on your own clip where that helps. A click adds one at the playhead, or drag it onto the timeline or the picture. Every step is one Undo.
+- Put a transition on one cut or on every cut, and set how long it takes.
+- Keep a text style of your own: select a text and press **Save as mine**.
+- Shapes come in, leave and loop like text and clips, and there is a check mark.
 
 ### Changed
 
@@ -43,7 +48,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - The editor has a new look, with icons, cards you can look at before you add them, and fewer words. A plus on every card puts it at the playhead.
 - Messages appear over the picture and go away by themselves. Errors stay until you close them.
 - Tracks with nothing on them stay hidden until you drag something in.
-- The keys for the tabs follow their new order: Cmd+1 Media, Cmd+2 Audio, Cmd+3 Text, Cmd+4 Captions, Cmd+5 Looks.
+- The keys for the tabs follow their new order: Cmd+1 Media, Cmd+2 Audio, Cmd+3 Text, Cmd+4 Captions, Cmd+5 Effects, Cmd+6 Transitions, Cmd+7 Looks, Cmd+8 Stickers.
 - Settings for the selected item use one kind of row. Double-click a slider to reset it.
 ### Fixed
 

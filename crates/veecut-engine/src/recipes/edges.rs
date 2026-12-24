@@ -156,12 +156,12 @@ pub(super) fn past_card(source: &Path) -> f64 {
         media::run(&mut cmd)
     };
     let pictures = pictures().unwrap_or_default();
-    let pictures: Vec<&[u8]> = pictures.chunks_exact(SIZE).collect();
+    let pictures = pictures.as_chunks::<SIZE>().0;
     // The share of the picture that is not what it was.
-    let changed = |pair: &[&[u8]]| {
+    let changed = |pair: &[[u8; SIZE]]| {
         let moved = pair[0]
             .iter()
-            .zip(pair[1])
+            .zip(&pair[1])
             .filter(|(a, b)| a.abs_diff(**b) > 6);
         moved.count() as f64 / SIZE as f64
     };

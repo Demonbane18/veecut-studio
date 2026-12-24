@@ -1794,6 +1794,8 @@ children.
   cards, menus, dialogs, messages. A panel uses these and egui's own widgets, never its own fill or
   outline. Every control has a name for screen readers, also when only an icon shows, and tests find
   it by that name (`testing.rs`). `cargo run -p veecut-studio --example kit` draws all of it.
+  Grids (`kit::cells`) build only the cards in sight, plus the row before and after them while the
+  keyboard is in use, and `kit::follow_focus` scrolls to what Tab reaches.
 - **Commands.** `shortcuts::Command` is the one list of what a key does. The toolbar (`tools.rs`), the
   menus, the tooltips and the sheet of shortcuts read their keys from it. `shortcuts::group` says where
   a command stands in the sheet; a new one is under Edit until it is named there.

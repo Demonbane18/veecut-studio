@@ -58,7 +58,7 @@ pub(crate) fn ensure_file(
 /// True when `path` has exactly `bytes` bytes and SHA-256 `sha256`. The size is checked on
 /// every call; the digest once, then remembered in `<file>.sha256` (digest, size, mtime) so a
 /// large model is not re-hashed on every run. Editing or replacing the file invalidates it.
-fn verified(path: &Path, bytes: u64, sha256: &str) -> Result<bool> {
+pub(crate) fn verified(path: &Path, bytes: u64, sha256: &str) -> Result<bool> {
     let Ok(meta) = std::fs::metadata(path) else {
         return Ok(false);
     };

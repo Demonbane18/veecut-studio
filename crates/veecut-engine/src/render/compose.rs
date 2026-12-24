@@ -184,11 +184,7 @@ pub(crate) fn render_at(
             .filter(|(_, tr)| !tr.hidden && tr.kind == TrackKind::Overlay)
     };
     let behind = overlays()
-        .find(|(_, tr)| {
-            tr.items
-                .iter()
-                .any(|i| i.clip().is_some_and(|c| c.mask.is_some()))
-        })
+        .find(|(_, tr)| tr.items.iter().any(|i| i.clip().is_some_and(Clip::cut_out)))
         .map(|(i, _)| i);
     let fps = project.canvas.fps.max(1.0);
     for (ti, track) in overlays() {
@@ -361,6 +357,7 @@ fn composed(f: &Frame, item: &Item, clip: &Clip) -> bool {
         || animates(clip)
         || clip.key.is_some()
         || clip.shape.is_some()
+        || clip.cut_out()
 }
 
 /// Whether an item's keys or effects place it with a transform.
@@ -944,7 +941,15 @@ fn layer(
     }
     paint(f, clip, dest, w, h, canvas_h, content, tools)?;
     if let Some(m) = &clip.mask {
-        if mask_frame(f, m, &req, scale, focus, w, h, pool, &mut tools.mask)? {
+        let there = mask_frame(f, m, &req, scale, focus, w, h, pool, &mut tools.mask)?;
+        if m.blur > 0.0 {
+            // Past the mask's end nobody knows where the person is, and all of it stays sharp.
+            if there {
+                let area = pixel_area(content.unwrap_or(Rect::FULL), w, h);
+                let radius = fx::softness(m.blur) * canvas_h;
+                (tools.work).blur_behind(dest, &tools.mask, (w, h), radius, area);
+            }
+        } else if there {
             fx::apply_mask(dest, &tools.mask, w as usize);
             if m.outline > 0.0 {
                 tools.work.outline(dest, w, h, m.outline * canvas_h);
@@ -952,7 +957,7 @@ fn layer(
         } else {
             dest.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0);
         }
-        alpha = true;
+        alpha |= clip.cut_out();
     }
     layer::flip(dest, w as usize, clip.flip_x, clip.flip_y);
     // The shape belongs to the clip's box, so mirroring the picture does not mirror it.
@@ -1800,6 +1805,7 @@ mod tests {
             asset: "mask".into(),
             offset: 0.5,
             outline: 0.0,
+            blur: 0.0,
         });
         let masked = project_with(cut);
         for t in [0.0, 0.2, 0.5, 0.8] {
@@ -1843,6 +1849,54 @@ mod tests {
             height: img.height(),
             fps: 0.0,
             has_audio: false,
+        }
+    }
+
+    /// Behind a red person the stripes melt into one grey. No red glows around them, they stay as
+    /// they were, and so do the bars beside the picture.
+    #[test]
+    fn a_blurred_background_takes_nothing_from_the_person_or_the_bars() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = |x: u32, y: u32| (60..100).contains(&x) && y >= 40;
+        let shot = RgbaImage::from_fn(160, 160, |x, y| {
+            image::Rgba(match (inside(x, y), x / 2 % 2) {
+                (true, _) => [220, 30, 30, 255],
+                (_, 0) => [40, 40, 40, 255],
+                _ => [200, 200, 200, 255],
+            })
+        });
+        let mask = RgbaImage::from_fn(160, 160, |x, y| {
+            let v = if inside(x, y) { 255 } else { 0 };
+            image::Rgba([v, v, v, 255])
+        });
+        let mut p = still(dir.path(), (240, 160), &shot);
+        p.canvas.background = crate::project::Color::rgb(0, 0, 200);
+        p.assets.push(picture(dir.path(), "mask", &mask));
+        let clip = p.main_mut().items[0].clip_mut().unwrap();
+        clip.fit = Fit::Contain;
+        clip.mask = Some(Mask {
+            asset: "mask".into(),
+            offset: 0.0,
+            outline: 0.0,
+            blur: 0.5,
+        });
+        p.validate().unwrap();
+        let seen = super::super::render_frame(&p, dir.path(), 0.5, 240, 160).unwrap();
+        // The picture stands between two bars of 40 pixels.
+        for (x, y) in [(2, 80), (38, 80), (202, 10), (237, 150)] {
+            assert_eq!(rgb(&seen, x, y), [0, 0, 200], "{x}, {y}");
+        }
+        for x in 103..137 {
+            let [r, g, b] = rgb(&seen, x, 100);
+            assert!(
+                r > 200 && g < 50 && b < 50,
+                "the person at {x}: {r} {g} {b}"
+            );
+        }
+        for x in (44..96).chain(144..196) {
+            let [r, g, b] = rgb(&seen, x, 100).map(i32::from);
+            assert!((r - 120).abs() < 20, "still striped at {x}: {r} {g} {b}");
+            assert!((r - g).abs() < 6 && (r - b).abs() < 6, "{x}: {r} {g} {b}");
         }
     }
 

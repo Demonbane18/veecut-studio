@@ -51,7 +51,7 @@ impl Drop for Run {
 /// The picture of a video file, as the tools read and write it: planar 4:2:0 in BT.709, or RGBA
 /// when the source is see-through or HDR (which becomes SDR on the way in, as in every render).
 #[derive(Clone, Debug)]
-pub(super) struct Video {
+pub(crate) struct Video {
     pub path: PathBuf,
     /// Even, as codecs want it: an odd last column or row is left out.
     pub width: usize,
@@ -120,6 +120,13 @@ impl Video {
     pub fn read_small(&self, from: f64, count: usize, (w, h): (usize, usize)) -> Result<Reader> {
         let filter = format!("scale={w}:{h}:flags=area,format=gray");
         self.reader(from, (1.0, self.fps, count), filter, "gray", (w, w * h))
+    }
+
+    /// The same frames in colour, `w` x `h` pixels of red, green and blue.
+    pub fn read_rgb(&self, from: f64, count: usize, (w, h): (usize, usize)) -> Result<Reader> {
+        let filter = format!("scale={w}:{h}:flags=bicubic,format=rgb24");
+        let room = (w * 3, w * h * 3);
+        self.reader(from, (1.0, self.fps, count), filter, "rgb24", room)
     }
 
     /// `count` frames, `fps` a second, squeezed into squares of `side` x `side` cells: first how
@@ -216,7 +223,7 @@ impl Video {
     }
 
     /// Writes `fps` frames of `w` x `h` a second to `out`, in this picture's layout, with `sound`.
-    pub fn write(
+    pub(in crate::derive) fn write(
         &self,
         out: &Path,
         fps: f64,
@@ -261,13 +268,23 @@ impl Video {
         }
         cmd.args(tags).args(["-f", "mov"]).arg(out);
         cmd.stdin(Stdio::piped()).stdout(Stdio::null());
-        let mut run = Run::start(&mut cmd)?;
-        let input = run.child.stdin.take().context("ffmpeg has no input")?;
-        Ok(Writer {
-            run,
-            input: Some(input),
-        })
+        Writer::start(cmd)
     }
+}
+
+/// Writes a mask of `w` x `h` grey pixels to `out`, `fps` frames a second: nothing is lost, and
+/// every frame can be read without the ones before it. In QuickTime, because Matroska rounds times
+/// to milliseconds, and a clip that starts halfway between two frames then got the wrong one.
+pub(crate) fn write_mask(out: &Path, fps: f64, (w, h): (usize, usize)) -> Result<Writer> {
+    let mut cmd = media::ffmpeg_command()?;
+    cmd.args(["-y", "-f", "rawvideo", "-pix_fmt", "gray"])
+        .args(["-s", &format!("{w}x{h}"), "-r", &format!("{fps:.6}")])
+        .args(["-i", "pipe:0", "-c:v", "ffv1", "-level", "3"])
+        .args(["-pix_fmt", "gray", "-f", "mov"])
+        .arg(out)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    Writer::start(cmd)
 }
 
 /// How many frames `seconds` are at `fps` a second, the last one perhaps cut short.
@@ -313,7 +330,7 @@ impl Raw {
 
 /// The frames of a stretch of a video in order. Where the picture ends before the file does, as
 /// when a recording's sound goes on, it is the last frame from there, as in every render.
-pub(super) struct Reader {
+pub(crate) struct Reader {
     raw: Raw,
     video: Video,
     from: f64,
@@ -361,12 +378,21 @@ impl Reader {
 }
 
 /// A new video file, frame by frame.
-pub(super) struct Writer {
+pub(crate) struct Writer {
     run: Run,
     input: Option<ChildStdin>,
 }
 
 impl Writer {
+    fn start(mut cmd: Command) -> Result<Writer> {
+        let mut run = Run::start(&mut cmd)?;
+        let input = run.child.stdin.take().context("ffmpeg has no input")?;
+        Ok(Writer {
+            run,
+            input: Some(input),
+        })
+    }
+
     pub fn add(&mut self, frame: &[u8]) -> Result<()> {
         let input = self.input.as_mut().context("the file is already closed")?;
         if let Err(e) = input.write_all(frame) {

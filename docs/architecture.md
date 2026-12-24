@@ -433,8 +433,11 @@ Synthetic media and benchmark outputs stay under `/tmp`, outside git and backups
 them composes the same bytes as before.
 
 - One clip's layer, in order: crop (before the fit, in `render/decode.rs`; `focus`, zooms and
-  `ken_burns` still count in the whole source), green screen (`grade_key.rs`), colour, the cut-out
-  mask, mirroring, the shape (`layer.rs`, drawn once and kept).
+  `ken_burns` still count in the whole source), green screen (`grade_key.rs`), colour, the mask,
+  mirroring, the shape (`layer.rs`, drawn once and kept).
+- `Mask.blur` above 0 keeps the background and blurs it (`Work::blur_behind`). The person's pixels
+  weigh nothing in that blur, so no glow of their colours stands around them, and the layer stays
+  opaque. At 0 the mask is the layer's opacity (`Clip::cut_out`).
 - Colour is one 33-point table per tune and filter (`grade_lut.rs`), read with tetrahedral
   interpolation; a `.cube` file is copied point for point when nothing else is mixed in. Only the
   picture is coloured, not the bars beside it. Sharpening is a pass of its own. The project's
@@ -1581,11 +1584,34 @@ pub fn bed_volume(voice_lufs: f32, music_lufs: f32, under_lu: f32) -> f32;   // 
 /// the edges, multiplies the middle pieces' volume, 20 ms fades on each side. Atomic through ops.
 pub fn shape_bed(project: &mut Project, track: &str, moves: &[(f64, f64, f32)]) -> Result<()>;
 
-// matte: the speaker cut out of their own camera
+// matte: people told from what is behind them
 pub fn status() -> String;
 pub fn ready() -> bool;   // the model file is present with the pinned size and SHA-256; no network
-// MODNet ONNX (Xenova/modnet, revision fa2fa546, 25,888,640 bytes, Apache-2.0) downloaded on first cutout to
-// ~/.veecut/models/modnet-fp32-07c308cf.onnx; run by tract at a 512-pixel short edge; masks cached in
+pub fn get_ready(progress: &mut dyn FnMut(&str), stop: &Stop) -> Result<()>;   // downloads it, with progress
+/// Which clips: every main-track video with a face in or around it, those in a range (split at its
+/// ends), or these, on any picture track.
+pub enum Part<'a> { Whole, Range(f64, f64), Clips(&'a [String]) }
+/// Both set `Clip.mask` on the clips themselves and return what `derive` tools return: the changed
+/// project for the caller to save as one undo step. `amount` is `Mask.blur`, above 0 to 1. `behind`
+/// becomes the canvas backdrop; None leaves the canvas as it is.
+pub fn blur_background(job: &mut derive::Job, project: &Project, part: Part, amount: f32) -> Result<derive::Made>;
+pub fn remove_background(job: &mut derive::Job, project: &Project, part: Part, behind: Option<Backdrop>) -> Result<derive::Made>;
+pub fn restore_background(project: &Project, part: Part) -> Result<derive::Made>;
+/// Seconds it would take now. 0: every mask is there. The first call runs the network once.
+pub fn estimate(project: &Project, project_dir: &Path, part: Part) -> Result<Estimate>;
+// How a mask is made (masks.rs, motion.rs, filter.rs): the video is worked on in pieces of 16 frames, up
+// to eight workers at once, each taking several pieces in a row while there are many. The network looks
+// at every 8th frame. For the frames between, blocks of 16 pixels are found again in the frames before
+// and after that were looked at, and bring their part of those masks along (`motion::fill`). Where a
+// block is found in neither and the two masks differ there, the network looks at the frame halfway,
+// at most at every second one. Each mask is then averaged with those of the 4 frames before and after it wherever the picture
+// stands still (`agree`), which takes out flicker, and gets the edges of the full picture from a
+// fast guided filter (`guide`, `enlarge`). A frame's mask depends only on the frames around it, so
+// pieces meet without a seam. They are joined into one FFV1 file, at most 720 pixels on the short
+// side, with the person's share of each frame beside it as JSON. A file is found again by the
+// video's name, size and date for any part it covers. Pieces of a stopped run are used by the next.
+// MODNet ONNX (Xenova/modnet, revision fa2fa546, 25,888,640 bytes, Apache-2.0) downloaded on first use to
+// ~/.veecut/models/modnet-fp32-07c308cf.onnx; run by tract at a 384-pixel short edge; masks cached in
 // <project>/.cache/masks/. The cut-out goes on an overlay track named "Cut-out", above B-roll.
 pub struct CutoutReport { pub mask_asset: String, pub overlay_item: String, pub frames: usize, pub seconds_taken: f64 }
 /// Masks the main-track clip at timeline [from, to) and places an overlay copy of it with the mask.

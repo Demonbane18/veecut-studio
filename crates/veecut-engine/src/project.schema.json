@@ -387,7 +387,7 @@
           "const": "voice"
         },
         {
-          "description": "A cut-out mask made by `veecut cutout`: brightness is opacity. Not shown on its own.",
+          "description": "Where the person is in another video: what a clip's `mask` shows. Not shown on its own.",
           "type": "string",
           "const": "mask"
         }
@@ -1808,12 +1808,17 @@
       ]
     },
     "Mask": {
-      "description": "Cuts a clip out along a mask, for example the speaker cut out of their own camera. The mask\nis a video the size of the clip's asset whose brightness is the clip's opacity; it is framed\nexactly like the clip. Mask time = the clip's source time minus `offset`.",
+      "description": "Tells the person in a clip from what is behind them, to take the background away or blur it. The\nmask is a video in the shape of the clip's asset, as bright as a pixel is the person's; it is\nframed exactly like the clip. Mask time = the clip's source time minus `offset`.",
       "type": "object",
       "properties": {
         "asset": {
           "description": "Asset id of the mask video.",
           "type": "string"
+        },
+        "blur": {
+          "description": "Keeps the background and blurs it: just above 0 it is barely soft, at 1 only its colors are\nleft. At 0 the background is gone.",
+          "type": "number",
+          "format": "float"
         },
         "offset": {
           "description": "Source time in the clip's asset where the mask video starts.",

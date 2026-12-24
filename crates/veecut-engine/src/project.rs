@@ -521,6 +521,10 @@ fn yes() -> bool {
 fn one() -> f64 {
     1.0
 }
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
 fn one_f32() -> f32 {
     1.0
 }
@@ -691,7 +695,7 @@ pub enum AssetRole {
     Voice,
     Image,
     Logo,
-    /// A cut-out mask made by `veecut cutout`: brightness is opacity. Not shown on its own.
+    /// Where the person is in another video: what a clip's `mask` shows. Not shown on its own.
     Mask,
 }
 
@@ -1589,9 +1593,9 @@ pub struct Treatment {
     pub recolor: Option<Recolor>,
 }
 
-/// Cuts a clip out along a mask, for example the speaker cut out of their own camera. The mask
-/// is a video the size of the clip's asset whose brightness is the clip's opacity; it is framed
-/// exactly like the clip. Mask time = the clip's source time minus `offset`.
+/// Tells the person in a clip from what is behind them, to take the background away or blur it. The
+/// mask is a video in the shape of the clip's asset, as bright as a pixel is the person's; it is
+/// framed exactly like the clip. Mask time = the clip's source time minus `offset`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Mask {
     /// Asset id of the mask video.
@@ -1602,6 +1606,10 @@ pub struct Mask {
     /// Width of a white sticker edge around the cut-out, as a fraction of the canvas height.
     #[serde(default)]
     pub outline: f32,
+    /// Keeps the background and blurs it: just above 0 it is barely soft, at 1 only its colors are
+    /// left. At 0 the background is gone.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub blur: f32,
 }
 
 /// One clip's own color, on top of the project look. Everything runs from -1 to 1 with 0 as shot,
@@ -1958,9 +1966,15 @@ impl Clip {
         }
     }
 
+    /// Whether its mask lets what is below it show through.
+    pub fn cut_out(&self) -> bool {
+        self.mask.as_ref().is_some_and(|mask| mask.blur <= 0.0)
+    }
+
     /// See [`Item::needs_v5`].
     fn needs_v5(&self) -> bool {
         self.flip_x
+            || self.mask.as_ref().is_some_and(|mask| mask.blur > 0.0)
             || self.flip_y
             || self.crop.is_some()
             || self.tune.is_some()
@@ -3152,6 +3166,7 @@ impl Project {
                             "at {at}/mask: clip {id}: mask offset must be 0 or more and outline between 0 and 0.05"
                         );
                     }
+                    in_range(at, &format!("clip {id}"), "mask/blur", m.blur, 0.0..=1.0)?;
                 }
                 if c.needs_v5() {
                     self.validate_clip_v5(track.kind, c, id, at)?;

@@ -348,7 +348,7 @@ fn mask_still(
     Ok(Mask {
         asset,
         offset: 0.0,
-        outline: mask.outline,
+        ..mask.clone()
     })
 }
 

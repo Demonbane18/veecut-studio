@@ -580,7 +580,7 @@ fn default_track(p: &mut Project, kind: AssetKind, role: AssetRole) -> Result<us
 
 /// A copy of `item` covering the timeline range [from, to). The range may extend past the
 /// item's edges (trimming outward); validation then checks the source is long enough.
-fn slice(item: &Item, from: f64, to: f64) -> Item {
+pub(crate) fn slice(item: &Item, from: f64, to: f64) -> Item {
     let off = from - item.start;
     let dur = to - from;
     let mut out = item.clone();

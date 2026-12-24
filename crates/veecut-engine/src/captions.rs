@@ -658,6 +658,8 @@ pub fn to_srt(project: &Project) -> String {
 pub fn to_vtt(project: &Project) -> String {
     let mut out = String::from("WEBVTT\n\n");
     for (a, b, text) in cues(project) {
+        // WebVTT reads these as markup.
+        let text = text.replace('&', "&amp;").replace('<', "&lt;");
         out += &format!("{} --> {}\n{text}\n\n", stamp(a, '.'), stamp(b, '.'));
     }
     out
@@ -1040,17 +1042,17 @@ mod tests {
                 3661.0,
                 0.5,
                 ItemBody::Caption(Caption {
-                    words: words(&["Bye"]),
+                    words: words(&["Q&A", "<3"]),
                 }),
             ),
         ];
         assert_eq!(
             to_srt(&p),
-            "1\n00:00:00,500 --> 00:00:01,750\nHello world.\n\n2\n01:01:01,000 --> 01:01:01,500\nBye\n\n"
+            "1\n00:00:00,500 --> 00:00:01,750\nHello world.\n\n2\n01:01:01,000 --> 01:01:01,500\nQ&A <3\n\n"
         );
         assert_eq!(
             to_vtt(&p),
-            "WEBVTT\n\n00:00:00.500 --> 00:00:01.750\nHello world.\n\n01:01:01.000 --> 01:01:01.500\nBye\n\n"
+            "WEBVTT\n\n00:00:00.500 --> 00:00:01.750\nHello world.\n\n01:01:01.000 --> 01:01:01.500\nQ&amp;A &lt;3\n\n"
         );
     }
 }

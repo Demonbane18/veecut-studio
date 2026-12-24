@@ -103,6 +103,18 @@ pub fn export(
     opts: &RenderOptions,
     progress: &mut dyn FnMut(&Progress) -> bool,
 ) -> Result<ExportReport> {
+    export_shown(project, project_dir, out, opts, progress, &mut |_| {})
+}
+
+/// [`export`] that also gives `show` the frame it is on, twice a second.
+pub fn export_shown(
+    project: &Project,
+    project_dir: &Path,
+    out: &Path,
+    opts: &RenderOptions,
+    progress: &mut dyn FnMut(&Progress) -> bool,
+    show: &mut dyn FnMut(&tiny_skia::Pixmap),
+) -> Result<ExportReport> {
     let started = Instant::now();
     refuse_asset_overwrite(project, project_dir, out)?;
     let (start, end) = timeline_range(project, opts.range)?;
@@ -172,12 +184,16 @@ pub fn export(
         };
         let composed = Instant::now();
         composing += composed - frame_start;
+        let tick = last_tick.elapsed() >= Duration::from_millis(500) || i + 1 == frames;
+        if tick {
+            show(&pixmap);
+        }
         if let Err(e) = enc.write_frame(pixmap) {
             let detail = enc.fail(frames_out).unwrap_or_default();
             bail!("encoder stopped near frame {i}: {e}{detail}");
         }
         waiting += composed.elapsed();
-        if last_tick.elapsed() >= Duration::from_millis(500) || i + 1 == frames {
+        if tick {
             last_tick = Instant::now();
             // A sound mix that failed stops the export now, not after the last frame.
             if let Some(Err(e)) = sound.as_mut().map(Sound::poll) {
@@ -794,6 +810,29 @@ fn encoder_args(quality: Quality) -> Result<&'static [&'static str]> {
         (_, Quality::Draft) => &["-c:v", "mpeg4", "-q:v", "7"],
         (_, Quality::Final) => &["-c:v", "mpeg4", "-q:v", "3"],
     })
+}
+
+/// About how many bytes an export of ordinary footage takes with `encoder`, its sound included. x264 keeps
+/// the quality and not the size: a drawn picture takes a fifth of this, a busy one twice as much. `None`
+/// for an encoder nobody measured.
+pub fn estimated_bytes(
+    encoder: &str,
+    [width, height]: [u32; 2],
+    fps: f64,
+    seconds: f64,
+    quality: Quality,
+) -> Option<u64> {
+    // Bits a second. Measured on talking heads at 1080p and in 4K, 30 fps.
+    let more = f64::from(width) * f64::from(height) * fps / (1920.0 * 1080.0 * 30.0);
+    let picture = match (encoder, quality) {
+        ("libx264", Quality::Draft) => 1.8e6 * more.powf(0.9),
+        ("libx264", Quality::Final) => 4.2e6 * more.powf(0.9),
+        ("h264_videotoolbox", Quality::Draft) => 4e6,
+        ("h264_videotoolbox", Quality::Final) => 12e6,
+        _ => return None,
+    };
+    const SOUND: f64 = 192e3;
+    Some(((picture + SOUND) * seconds / 8.0) as u64)
 }
 
 /// The encoder exports use: the first of these three that ffmpeg has.
@@ -1438,12 +1477,17 @@ mod smoke {
             })
             .collect();
         assert!(stray.is_empty(), "temp file left behind: {stray:?}");
-        // A successful export replaces it and reports the requested path.
+        // A successful export replaces it and reports the requested path. Its last frame is shown
+        // however short it was.
         opts.replace_existing = true;
         let mut go = |_: &Progress| true;
-        let report = export(&project, dir.path(), &out, &opts, &mut go).unwrap();
+        let mut last = None;
+        let mut show = |frame: &tiny_skia::Pixmap| last = Some(frame.clone());
+        let report = export_shown(&project, dir.path(), &out, &opts, &mut go, &mut show).unwrap();
         assert_eq!(report.path, out);
         assert!(media::probe(&out).is_ok());
+        let last = last.expect("no frame was shown");
+        assert_eq!((last.width(), last.height()), (opts.width, opts.height));
     }
 
     fn export_bed(dir: &Path, picture: &Path, audio: &Path, out: &Path, seconds: f64) {

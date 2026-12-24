@@ -38,12 +38,14 @@ my-videos/
   inbox/                   raw recordings (never modified); `veecut sample` adds veecut-sample.mp4
   outbox/                  drafts and finals: <slug>-v1.mp4, <slug>-final.mp4
   projects/<slug>/         project.json, transcript.json, .history/ (undo and redo snapshots), .cache/,
+                           media/ (files the clip tools made for it, each with <file>.made.json),
                            .project.lock (held while the project is written)
   my-style.toml            the user's style choices
   my-rules.md              lasting rules learned from the user's notes
   my-sounds/music/, my-sounds/sfx/
   footage/                 found and generated media, each file with <file>.source.json
   .veecut/find/            the last search (last.json) and its contact sheet (last.png)
+  .veecut/beats/           the beats of songs, worked out once
   .veecut/higgsfield-jobs.json  Higgsfield jobs, pending and finished (prompt, model, price, project)
   .veecut/sfx/v3/          the generated sound kit
   .veecut/skills.lock      held while skills.lock.json is changed
@@ -503,6 +505,72 @@ pub fn highlights(transcript: &Transcript, min_len: f64, max_len: f64, count: us
 /// Words worth emphasizing in captions: numbers, money, names, strong words.
 pub fn emphasis(words: &[TranscriptWord]) -> Vec<bool>;
 ```
+
+### `derive`: the clip tools
+
+Tools that need a new file or a look at the footage: freeze, reverse, speed ramps, steady, a clip's
+sound on its own, a crop that follows the subject, and the beats of a song.
+
+```rust
+pub struct Job<'a> { pub ws: &'a Workspace, pub dir: &'a Path, pub stop: &'a Stop, pub progress: &'a mut dyn FnMut(f64) }
+/// `said` is one plain line without a full stop, `items` the new and changed clips, the one to select first.
+pub struct Made { pub project: Project, pub said: String, pub items: Vec<String>, pub moved: TimeMap }
+pub enum Strength { Light, Medium, Strong }
+pub enum Curve { FastIn, FastOut, SlowMiddle, FastMiddle, Pulse } // speed(strength, u) also draws an icon
+pub fn clip_at(project: &Project, at: f64) -> Result<&str>;
+pub fn freeze(job: &mut Job, project: &Project, item: &str, at: f64, length: f64) -> Result<Made>;
+pub fn reverse(job: &mut Job, project: &Project, item: &str, sound: bool) -> Result<Made>;       // again: forwards
+pub fn ramp(job: &mut Job, project: &Project, item: &str, curve: Option<Curve>, strength: Strength, mute: bool) -> Result<Made>;
+pub fn steady(job: &mut Job, project: &Project, item: &str, strength: Option<Strength>) -> Result<Made>;
+pub fn sound(job: &mut Job, project: &Project, item: &str) -> Result<Made>;
+pub fn follow(job: &mut Job, project: &Project, item: &str) -> Result<Made>;
+pub fn subject(job: &mut Job, project: &Project, item: &str) -> Result<Subject>;                 // focus points only
+pub fn beats(ws: &Workspace, file: &Path) -> Result<Beats>;
+pub fn on_timeline(project: &Project, asset: &str, beats: &Beats) -> Vec<f64>;
+pub fn snap(project: &Project, dir: &Path, beats: &[f64], range: (f64, f64)) -> Result<(Made, Snapped)>;
+pub fn mark_beats(project: &Project, beats: &[f64], range: (f64, f64)) -> Result<Made>;
+pub fn made_from(project: &Project, project_dir: &Path, asset: &str) -> Option<MadeFrom>;
+pub fn changes(base: &Project, next: &Project) -> Vec<Op>;
+```
+
+- **Nothing is saved.** A tool returns the changed project. The caller applies `changes(&base,
+  &made.project)` as one undo step, as `veecut clip` does inside `edit_project`. Tools block, up to
+  minutes for long clips, so call them from a worker thread. When one fails or `Stop` ends it, the
+  project and the folder are as they were.
+- **Files.** `media/<recording>-<tool>-<key>.png|mov|wav` in the project's folder, written beside a
+  temporary name and renamed when done. The key stands for the source file (name, size, date), the
+  part used and the settings, so the same request finds the same file. `<file>.made.json` says what
+  it was made from (`made_from`). The project needs these files: `copy_project` copies them, and a
+  hand-off to another editor finds ordinary media. Originals are only read. Video is H.264 at the
+  source's size and rate (ramps at the project's) with keyframes twice a second, ProRes 4444 when it
+  has transparency; HDR becomes SDR. Files go on for a second past both ends of the clip where the
+  source does, so it can be lengthened and its cuts can move. Frames stream through, so a long clip
+  takes no more memory than a short one.
+- **A tool used again starts from the recording**, not from its own result: another ramp or strength
+  replaces the last one, a second reverse plays forwards, and `None` takes a ramp or steadying off.
+  Transcript words, face boxes and rights go to the new asset with it.
+- **The rest of the timeline** follows the main track (`around.rs`). `TimeMap` says where moments
+  went. Captions stay on their words, titles last as long as what they stood over, cutaways, sounds
+  and marks keep their moment, and music plays on.
+- **Freeze** cuts right after the frame at the playhead, or on the clip's edge at its first and last
+  frame, and puts a still there. ffmpeg draws the still with the renderer's own crop and size, so it
+  is the same picture to the pixel, with the crop, zoom, look, place and cut-out of that moment.
+  Cutaways over the cut freeze too, and a voice on its own track waits.
+- **Ramps** blend frames where they run fast, as a shutter would, and keep the clip's first and last
+  frame whole. The sound keeps its pitch and has no seams (WSOLA). A clip under a voice on its own
+  track keeps its length, so nothing slides away from what is said; otherwise its length changes and
+  the rest moves along.
+- **Steady** follows points all over a small grey copy (Lucas and Kanade) and takes the shift, turn
+  and scale most of them agree on (RANSAC), so somebody walking through the shot does not count. The
+  path is smoothed over 0.25, 0.7 or 2 seconds, the picture gets at most 6, 12 or 25% closer, and only
+  as much as the worst frame needs. It handles cuts inside a clip. The shake is measured before and on
+  the finished file; a shot that is steady already, or that has too little to hold on to, is refused.
+- **Follow** aims the crop at the face (`project.faces`, else `face_track`), or without one at what
+  moves apart from the camera and what stands out by its colour. When that stays in place it only sets
+  the clip's focus. When it moves, it makes a cropped file whose window glides along.
+- **Beats** come from `analyze::beats` and are kept in `.veecut/beats/`. `snap` rolls main-track cuts,
+  so one clip gives what its neighbour takes and nothing else moves. It leaves cuts that would go
+  through a spoken word, run out of footage or break a freeze.
 
 ### `captions`
 
@@ -1070,7 +1138,7 @@ The editor, the CLI and agents write the same files, so every save follows these
 
 Callers: short CLI and MCP edits (`ops`, `cut-phrase`, `captions`, `note`, `sources`) run inside
 `edit_project`, so they always apply to the current project. Long ones (`add`, `skills apply`,
-`cutout`, `fetch`) compute from a `load_project` snapshot, then apply their ops inside
+`cutout`, `clip`, `beats`, `fetch`) compute from a `load_project` snapshot, then apply their ops inside
 `edit_project` with a check that what they read is unchanged; otherwise they fail with "The
 project changed while this command ran" and save nothing. Studio saves with the revision it
 loaded. On a conflict it takes the version on disk and keeps the unsaved edit as
@@ -1379,7 +1447,8 @@ pub fn check_words(project: &Project, project_dir: &Path, render: &Path, opts: &
 Workspace additions: `footage/` (`Workspace::footage()`, downloaded found material, never edited after
 download), `.veecut/find/` (`last.json` and the contact sheet `last.png` of the last search),
 `.veecut/sfx/v3/` (the generated kit). `veecut init` adds `footage/` and `.veecut/find/` to `.gitignore`
-and a commented `PEXELS_API_KEY=` line to the `.env` template.
+and a commented `PEXELS_API_KEY=` line to the `.env` template. New workspaces also ignore
+`projects/*/media/` and `.veecut/beats/`.
 
 #### The documentary recipe (`recipes/documentary.rs`)
 
@@ -2287,6 +2356,18 @@ veecut sfx [--regenerate]             the built-in synthesized sound kit: each f
 veecut cutout --at T --dur D [--outline W] [--mega WORD] [--world FILE|ASSET]
                                       cut the speaker out of one main-track clip there, with an optional mega
                                       word and picture behind; downloads MODNet (about 26 MB) on first use
+veecut clip freeze|reverse|ramp|steady|sound|follow [ITEM] [--at T]
+                                      the clip tools (`derive`) on ITEM, or the main-track clip at T; one undo step.
+                                      freeze --at T [--seconds S] holds the frame at T, 2 s by default;
+                                      reverse [--sound] plays backwards, silent without --sound, and again forwards;
+                                      ramp --curve fast-in|fast-out|slow-middle|fast-middle|pulse|none
+                                      [--strength light|medium|strong] [--mute];
+                                      steady [--strength light|medium|strong|none];
+                                      sound puts the clip's sound on its own track; follow aims the crop at the
+                                      person or the action. Ctrl-C stops and changes nothing
+veecut beats [FILE|ASSET] [--snap [A-B]] [--mark [A-B]]
+                                      tempo and beats of a song, by default the edit's music; --snap moves the cuts
+                                      between A and B seconds to the nearest beat, --mark marks the beats
 veecut agent "PROMPT" [--with opencode|claude|codex|antigravity|gemini|omp|acp] [--model M] [--effort E] [--no-fallback] [--log]
                                       runs the agent, then the `[agent] fallback` agents when it cannot work;
                                       the reply goes to stdout; each tool step, the agent's own error output

@@ -1,5 +1,5 @@
-//! Looks: filters shown on the person's own picture, whole styles to try, their own mixes, color
-//! files and the color of the video.
+//! Looks: filters and color files shown on the person's own picture, whole styles to try with their
+//! own first, and the color of the video.
 use std::sync::mpsc;
 
 use veecut_engine::{
@@ -21,8 +21,6 @@ pub(in crate::app) enum Part {
     #[default]
     Filters,
     Styles,
-    Mixes,
-    Lut,
     Adjust,
 }
 
@@ -189,33 +187,31 @@ impl Studio {
         let all = [
             (Part::Filters, "Filters"),
             (Part::Styles, "Styles"),
-            (Part::Mixes, "Mine"),
-            (Part::Lut, "LUT"),
             (Part::Adjust, "Adjust"),
         ];
-        let before = self.browse.looks.part;
         let mut room = parts(ui, &mut self.browse.looks.part, &all);
         match self.browse.looks.part {
-            Part::Filters => self.filters(&mut room, false),
-            Part::Lut => self.filters(&mut room, true),
+            Part::Filters => self.filters(&mut room),
             Part::Adjust => scroll(&mut room, "adjust", |ui| {
                 if let Some(doc) = &self.document {
                     let changes = inspector::adjust(ui, &doc.project);
                     self.apply(changes);
                 }
             }),
-            part @ (Part::Styles | Part::Mixes) => {
-                if part != before {
-                    self.services.show_mixes(part == Part::Mixes);
-                }
+            Part::Styles => {
                 let nav = self.services.style_search(&mut room);
+                // As in `scroll`, the bar has a room of its own beside the cards.
+                let width = room.available_width() - room.spacing().scroll.allocated_width();
                 let mut area = egui::ScrollArea::vertical()
-                    .id_salt(("styles", part == Part::Mixes))
+                    .id_salt("styles")
                     .auto_shrink([false, false]);
                 if nav.reset {
                     area = area.vertical_scroll_offset(0.0);
                 }
-                area.show(&mut room, |ui| self.styles(ui, nav));
+                area.show(&mut room, |ui| {
+                    ui.set_max_width(width);
+                    self.styles(ui, nav);
+                });
             }
         }
     }
@@ -241,8 +237,8 @@ impl Studio {
         under.or(main.last()).filter(|item| pictured(item))
     }
 
-    /// The built-in looks, or the project's color files, each on the person's own picture.
-    fn filters(&mut self, ui: &mut egui::Ui, luts: bool) {
+    /// The built-in looks and the project's color files, each on the person's own picture.
+    fn filters(&mut self, ui: &mut egui::Ui) {
         let clip = self.filtered_clip();
         let clip_at = clip.map(|item| (item.id.clone(), item.start, item.end()));
         let clip_filter = clip.and_then(|item| item.clip()?.filter.clone());
@@ -290,9 +286,7 @@ impl Studio {
         }
 
         let mut changes = Vec::new();
-        if let Some(filter) = current.clone()
-            && filter.lut().is_some() == luts
-        {
+        if let Some(filter) = current.clone() {
             let look = filter.look.clone();
             changes = inspector::strength(ui, filter.amount, |amount| {
                 set_filter(project, id.as_deref(), Some(Filter { look, amount }))
@@ -300,47 +294,38 @@ impl Studio {
         }
 
         let mut import = false;
-        let cubes: Vec<(Option<FilterLook>, String)> = if luts {
-            let assets = project.assets.iter();
-            assets
-                .filter(|asset| asset.kind == AssetKind::Lut)
-                .map(|asset| {
-                    let look = FilterLook::Lut {
-                        asset: asset.id.clone(),
-                    };
-                    let file = filename(&asset.path);
-                    let name = file.rsplit_once('.').map_or(&*file, |(stem, _)| stem);
-                    (Some(look), name.to_owned())
-                })
-                .collect()
-        } else {
-            FilterLook::ALL
-                .iter()
-                .map(|look| (Some(look.clone()), look.label().to_owned()))
-                .collect()
-        };
-        if luts {
-            if cubes.is_empty() {
-                let words = "No color files yet";
-                import = kit::empty(ui, Icon::PALETTE, words, Some("Import .cube"));
-            } else {
-                import = ui.button((Icon::PLUS, "Import .cube")).clicked();
-                ui.add_space(4.0);
-            }
-        }
-        let cards: Vec<(Option<FilterLook>, String)> = if luts && cubes.is_empty() {
-            Vec::new()
-        } else {
-            std::iter::once((None, "None".to_owned()))
-                .chain(cubes)
-                .collect()
-        };
+        // The person's own color files come first, right after the way to take a filter off.
+        let cubes = project.assets.iter();
+        let cubes = cubes.filter(|asset| asset.kind == AssetKind::Lut);
+        let cubes = cubes.map(|asset| {
+            let look = FilterLook::Lut {
+                asset: asset.id.clone(),
+            };
+            let file = filename(&asset.path);
+            let name = file.rsplit_once('.').map_or(&*file, |(stem, _)| stem);
+            (Some(look), name.to_owned())
+        });
+        let built_in = FilterLook::ALL.iter();
+        let built_in = built_in.map(|look| (Some(look.clone()), look.label().to_owned()));
+        let cards: Vec<(Option<FilterLook>, String)> = std::iter::once((None, "None".to_owned()))
+            .chain(cubes)
+            .chain(built_in)
+            .collect();
         let chosen = current.as_ref().map(|filter| &filter.look);
         let mut picked = None;
         let drawing = previews.job.is_some();
-        scroll(ui, ("filters", luts), |ui| {
-            kit::card_grid(ui, cards.len(), 1.0, None, |ui, i| {
-                let (look, name) = &cards[i];
+        scroll(ui, "filters", |ui| {
+            kit::card_grid(ui, cards.len() + 1, 1.0, None, |ui, i| {
+                let Some((look, name)) = cards.get(i) else {
+                    let card = kit::Card::new("Import .cube").without_plus();
+                    let card = card.detail("A color file from another program or a pack");
+                    let shown = card.show(ui, |ui, area| {
+                        let icon = Icon::PLUS.size(24.0);
+                        icon.paint(ui.painter(), area.center(), theme::TEXT_MUTED);
+                    });
+                    import = shown.once();
+                    return;
+                };
                 let card = kit::Card::new(name)
                     .selected(chosen == look.as_ref())
                     .without_plus();
@@ -443,7 +428,6 @@ impl Studio {
                 // A whole-style Apply must never sit beside a part-only browser.
                 self.finish_style_trial(false);
                 self.browse.looks.part = Part::Styles;
-                self.services.show_mixes(false);
                 self.services.browse_part(only, String::new());
                 ui.ctx().request_repaint();
             }
@@ -587,7 +571,6 @@ mod tests {
         let corners = "1 0 0\n".repeat(8);
         std::fs::write(&cube, format!("LUT_3D_SIZE 2\n{corners}")).unwrap();
         let before = rig.project().clone();
-        rig.studio.browse.looks.part = Part::Lut;
         let ctx = rig.ctx.clone();
         rig.studio.import_lut(&ctx, cube, None);
         let start = Instant::now();

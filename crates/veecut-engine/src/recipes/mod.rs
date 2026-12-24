@@ -186,7 +186,7 @@ pub(crate) fn clock(t: f64) -> String {
 }
 
 /// What [`edit_until`] returns when it is cancelled.
-pub const CANCELLED: &str = "auto-edit cancelled";
+pub const CANCELLED: &str = "The first cut was stopped";
 
 /// Runs the recipe for `req.kind`. It cannot be cancelled; use [`edit_until`] for Cancel.
 pub fn edit(

@@ -1401,7 +1401,7 @@ pub fn edit_until(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&s
 // edit_until: `cancel` (set from any thread) is read at every step and before saving, and a
 // picture batch (generate::pictures_for_lines_until) checks it before each price check, the
 // approval and every new paid job. Unfinished project folders the run created are deleted;
-// a project already saved stays. The error is recipes::CANCELLED ("auto-edit cancelled").
+// a project already saved stays. The error is recipes::CANCELLED ("The first cut was stopped").
 pub fn check(path: &Path) -> Result<QaReport>; // qa.rs: duration, size, fps, loudness, true peak, black frames, problems
 pub struct Loudness { pub integrated_lufs: Option<f32>, pub true_peak_db: Option<f32> }
 pub fn loudness(path: &Path) -> Result<Loudness>;                               // the audio alone, without decoding the picture

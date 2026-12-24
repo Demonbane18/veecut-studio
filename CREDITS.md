@@ -132,7 +132,7 @@ The sound kit in `.veecut/sfx/` and the music of `veecut music` are synthesized 
 
 ## Sample recording
 
-The voice of the sample recording (`crates/veecut-engine/assets/sample/voice.m4a`) was generated on 2026-12-11 with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), voice `af_heart`. The script is VeeCut's own. Its word timings (`transcript.json` beside it) come from whisper.cpp's large-v3-turbo model, with misheard words corrected by hand. VeeCut draws the picture on your computer when it installs the sample.
+The voice of the sample recording (`crates/veecut-engine/assets/sample/voice.m4a`) was generated on 2026-12-11, and its last sentence on 2026-12-24, with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0), voice `af_heart`. The script is VeeCut's own. Its word timings (`transcript.json` beside it) come from whisper.cpp's large-v3-turbo model, with misheard words corrected by hand. VeeCut draws the picture on your computer when it installs the sample.
 
 ## Main libraries
 

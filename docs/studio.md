@@ -20,11 +20,11 @@ Need a second version, say a 16:9 cut of a 9:16 edit? Point at a project, open i
 
 ## Check the first draft
 
-**1 to check** in the top bar opens what Auto-edit was unsure about. The button with a time plays that part, and **Fine** clears the note. **What VeeCut did**, under First steps, says what it changed in your recording.
+**1 to check** in the top bar opens what VeeCut was unsure about in the first cut. The button with a time plays that part, and **Fine** clears the note. **What VeeCut did**, under First steps, says what it changed in your recording.
 
-An automatic hook is always a complete short sentence. If none fits, Auto-edit leaves the hook out and asks for a line in review.
+An automatic hook is always a complete short sentence. If none fits, VeeCut leaves the hook out and asks you for one.
 
-Talking-head Auto-edit keeps face boxes over time and places captions clear of the mouth and chin through crops and punch-ins. It moves or shrinks crowded pages, tries an upper slot clear of the hook, and reports pages it cannot safely show or check. Older projects need Auto-edit again to collect face data.
+The first cut of a talking video keeps face boxes over time and places captions clear of the mouth and chin through crops and punch-ins. It moves or shrinks crowded pages, tries an upper slot clear of the hook, and reports pages it cannot safely show or check. Older projects need a new first cut to collect face data.
 
 ## The window
 
@@ -101,7 +101,7 @@ Each result shows its licence, author, length and why it is flagged, if it is. *
 
 ## Saving and earlier versions
 
-Studio saves as you work, and every way of closing it saves your last edit. It asks before it stops an export, an Auto-edit, Add captions or an agent.
+Studio saves as you work, and every way of closing it saves your last edit. It asks before it stops an export, a first cut, Add captions or an agent.
 
 **Earlier versions** is in the menu of the project's name. VeeCut keeps the project's last 50 saves, yours and your agent's. Each shows the picture at your playhead as it was then, its age and what changed since. **Go back to this** is one step that Undo takes back.
 

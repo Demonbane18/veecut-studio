@@ -22,7 +22,7 @@ mod cuts;
 mod place;
 
 pub(crate) use carry::speaks;
-pub use cuts::{EveryCut, every_cut};
+pub use cuts::{EveryCut, every_cut, longest, one_cut};
 pub use place::{added, free_track, time_for};
 
 const EPS: f64 = 1e-6;

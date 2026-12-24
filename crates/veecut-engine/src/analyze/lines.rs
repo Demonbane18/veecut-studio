@@ -316,6 +316,21 @@ impl Line {
         reacts(&self.tokens)
     }
 
+    /// "Is there a chance that you go together" is a question also when the speech model missed its
+    /// mark and ran on into the answer.
+    pub fn begins_to_ask(&self) -> bool {
+        const VERBS: [&str; 14] = [
+            "is", "are", "was", "were", "do", "does", "did", "can", "could", "would", "will",
+            "have", "has", "should",
+        ];
+        const WHO: [&str; 10] = [
+            "there", "you", "we", "they", "it", "he", "she", "i", "this", "that",
+        ];
+        let words = &self.tokens[mild(&self.tokens)..];
+        let inverted = |pair: &[String]| VERBS.contains(&&*pair[0]) && WHO.contains(&&*pair[1]);
+        self.asks() || words.get(..2).is_some_and(inverted)
+    }
+
     /// Said to somebody: "I know you two are friends."
     pub fn speaks_to_you(&self) -> bool {
         const YOU: [&str; 11] = [

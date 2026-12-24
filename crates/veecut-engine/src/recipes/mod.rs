@@ -1349,7 +1349,7 @@ pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
     } else {
         // Further in only a strong line says more than none.
         const EARLY: usize = 3;
-        const STRONG: f64 = 0.2;
+        const STRONG: f64 = 0.1;
         let strengths = analyze::strengths(transcript, &sentences);
         let lines = sentences.iter().zip(strengths).enumerate();
         let mut best: Option<(f64, &crate::transcript::Sentence)> = None;

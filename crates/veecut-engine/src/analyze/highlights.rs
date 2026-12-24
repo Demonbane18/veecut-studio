@@ -183,6 +183,8 @@ pub struct Strength {
     pub score: f64,
     /// It opens mid-thought ("And that's why…"), so it needs the sentence before it.
     pub follows: bool,
+    /// It answers a question asked just before it.
+    pub answers: bool,
     /// It asks something, or leads up to a question, so it needs the sentence after it.
     pub leads: bool,
     /// How much something new begins with it, 0 to 1. A cut hurts little there.
@@ -205,10 +207,11 @@ pub fn strengths(transcript: &Transcript, sentences: &[Sentence]) -> Vec<Strengt
             let topical = line.topics.iter().filter(known).count();
             let density = topical as f64 / line.topics.len().max(1) as f64;
             let next = talk.lines.get(at + 1);
-            let leads_up = || line.speaks_to_you() && next.is_some_and(Line::asks);
+            let leads_up = || line.speaks_to_you() && next.is_some_and(Line::begins_to_ask);
             Strength {
                 score: 0.6 * hook(&sentence.text).0 + 0.4 * density,
                 follows: stands_alone(&sentence.text) == 0.0,
+                answers: talk.answers(at),
                 leads: line.asks() || leads_up(),
                 begins: talk.begins(at),
             }

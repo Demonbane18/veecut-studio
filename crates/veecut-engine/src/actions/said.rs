@@ -21,6 +21,8 @@ pub(super) struct Said {
     who: Vec<usize>,
     /// Stretches where the recording of somebody who talks is on: only here is quiet a pause.
     pub voice: Vec<(f64, f64)>,
+    /// The same, with the muted clips of such a recording in which nobody says a word.
+    quiet: Vec<(f64, f64)>,
     /// Everything that sounds there, also recordings nobody speaks in.
     clips: Vec<Voice>,
 }
@@ -63,21 +65,19 @@ impl Said {
         words.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
         let (who, mut words): (Vec<usize>, Vec<TranscriptWord>) = words.into_iter().unzip();
         correct(project, &mut words);
-        talks.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut voice: Vec<(f64, f64)> = Vec::new();
-        for (start, end) in talks {
-            match voice.last_mut() {
-                Some(last) if start <= last.1 + 0.001 => last.1 = last.1.max(end),
-                _ => voice.push((start, end)),
-            }
-        }
         // Somebody may speak where nobody has listened.
-        for clip in clips.iter().filter(|clip| unknown.contains(&clip.asset)) {
-            voice = (voice.into_iter())
-                .flat_map(|(a, b)| [(a, b.min(clip.start)), (a.max(clip.end), b)])
-                .filter(|(a, b)| b > a)
-                .collect();
-        }
+        let known = |stretches: Vec<(f64, f64)>| {
+            let mut left = joined_up(stretches);
+            for clip in clips.iter().filter(|clip| unknown.contains(&clip.asset)) {
+                left = (left.into_iter())
+                    .flat_map(|(a, b)| [(a, b.min(clip.start)), (a.max(clip.end), b)])
+                    .filter(|(a, b)| b > a)
+                    .collect();
+            }
+            left
+        };
+        let quiet = known([talks.clone(), wordless(project, heard)].concat());
+        let voice = known(talks);
         Said {
             words: Transcript {
                 asset: String::new(),
@@ -88,6 +88,7 @@ impl Said {
             },
             who,
             voice,
+            quiet,
             clips,
         }
     }
@@ -151,10 +152,12 @@ impl Said {
 
     /// The parts of `from..to` where a voice was recorded.
     pub fn voiced(&self, from: f64, to: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
-        self.voice
-            .iter()
-            .map(move |&(a, b)| (a.max(from), b.min(to)))
-            .filter(|(a, b)| b > a)
+        within(&self.voice, from, to)
+    }
+
+    /// [`Said::voiced`] with the parts where the sound was turned off because nobody talks.
+    pub fn quiet(&self, from: f64, to: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+        within(&self.quiet, from, to)
     }
 
     /// Every place `phrase` is said, as word index ranges. Case, punctuation, contractions ("we
@@ -280,6 +283,40 @@ impl Said {
             super::quote(phrase, 60)
         )
     }
+}
+
+fn within(all: &[(f64, f64)], from: f64, to: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+    all.iter()
+        .map(move |&(a, b)| (a.max(from), b.min(to)))
+        .filter(|(a, b)| b > a)
+}
+
+/// `stretches` in order, those that touch as one.
+fn joined_up(mut stretches: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    stretches.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (start, end) in stretches {
+        match out.last_mut() {
+            Some(last) if start <= last.1 + 0.001 => last.1 = last.1.max(end),
+            _ => out.push((start, end)),
+        }
+    }
+    out
+}
+
+/// When the main track plays a part of one of these recordings without its sound and at its usual
+/// speed, and nobody says a word in it.
+fn wordless(project: &Project, heard: &[Transcript]) -> Vec<(f64, f64)> {
+    let clips = project.main().items.iter().filter_map(|item| {
+        let clip = item
+            .clip()
+            .filter(|clip| clip.muted && (clip.speed - 1.0).abs() < 0.01)?;
+        let words = &heard.iter().find(|words| words.asset == clip.asset)?.words;
+        let (from, to) = (clip.src_in + 0.1, clip.src_out(item.duration) - 0.1);
+        let talks = words.iter().any(|w| w.start < to && w.end > from);
+        (!talks).then(|| (item.start, item.end()))
+    });
+    clips.collect()
 }
 
 pub(super) fn clocks(times: &[(f64, f64)]) -> String {

@@ -44,7 +44,7 @@ fn apart(a: &[Vec<[f32; 3]>], b: &[Vec<[f32; 3]>]) -> f32 {
 }
 
 /// The talk without words on it, cut into three clips.
-fn three() -> Desk {
+pub(super) fn three() -> Desk {
     let mut desk = desk();
     desk.keep("remove_captions");
     for at in [6.0, 13.0] {

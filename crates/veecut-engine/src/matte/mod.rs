@@ -44,6 +44,11 @@ pub fn ready() -> bool {
     model::ready()
 }
 
+/// Bytes [`get_ready`] has to download. None when the model is there.
+pub fn download_size() -> Option<u64> {
+    model::download_size()
+}
+
 /// Downloads the model unless it is there. Everything here does so by itself; this way the caller
 /// hears how far it is.
 pub fn get_ready(progress: &mut dyn FnMut(&str), stop: &Stop) -> Result<()> {

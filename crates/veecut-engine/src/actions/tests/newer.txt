@@ -405,7 +405,7 @@ make the voice sound like a robot when i say "hello po" | voice_effect
 pwede ba gawing deep ang boses ko | voice_effect
 turn down the music so i can hear me | volume
 lakasan mo yung voice ko konti | volume
-mute the music pero keep yung voice | volume ; mute
+mute the music pero keep yung voice | mute
 can you remove the background noise, sobrang ingay | clean_voice
 linisin mo yung audio, may aircon noise | clean_voice
 read my script out loud with captions | voice_over

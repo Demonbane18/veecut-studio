@@ -18,8 +18,8 @@ make this clip louder | -
 make this clip cinematic | -
 make this clip vertical | -
 sync this clip to the beat | -
-delete this clip | -
-remove this | -
+delete this clip | cut_part from=9 to=18
+remove this | cut_part from=9 to=18
 slow this down | slow_motion
 slow this down by 10% | slow_motion speed=0.9
 slow this down to 20% | slow_motion speed=0.2
@@ -42,6 +42,8 @@ make this black and white | filter clips=this look=silver
 clean up the voice in this clip | clean_voice clips=this
 add a transition to this clip | transition cuts=here
 make this vertical | change_shape shape=9:16
+slow down this | slow_motion
+speed this up a bit | speed_up speed=1.25
 cut the pauses in this video | cut_pauses
 add captions to this video | add_captions
 make this reel shorter | make_shorter

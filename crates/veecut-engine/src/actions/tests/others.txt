@@ -21,7 +21,7 @@ change 'Studio' to 'Studios' in the captions | fix_word
 remove all the captions | remove_captions
 delete subtitles | remove_captions
 add a hook at the start | add_hook
-put a title on top | -
+put a title on top | add_title
 add a name tag with my name at the bottom | -
 end with an end card | end_card
 add background music | add_music
@@ -60,7 +60,7 @@ palitan yung font ng captions, gawing clean | caption_style
 lagay mo yung drone.mp4 sa simula | picture_here
 i-zoom in habang nagsasalita ako | punch_ins
 gawing slow mo ang 0:10 hanggang 0:12 | slow_motion
-lagyan ng title at end card | -
+lagyan ng title at end card | add_title ; end_card
 tanggalin ang pauses tapos lagyan ng captions na yellow | cut_pauses ; caption_style
 ilagay ang sunday-drive.mp3 bilang background | add_music
 ayusin yung mispelled na word sa captions | -
@@ -75,7 +75,7 @@ make the background blurry everywhere except my face | -
 add a laugh track after the joke | -
 reverse the clip at 0:10 | reverse
 make my voice deeper | voice_effect
-remove the second half of the video | -
+remove the second half of the video | cut_part
 put a flying logo animation at the end | -
 don't cut anything, just add captions | add_captions
 is there a way to export it as a gif | -
@@ -199,7 +199,7 @@ speed up the silences and remove um's | speed_silence ; cut_retakes
 make the captions minimal and add an end card | caption_style ; end_card
 make it look better overall | -
 can you make the ending more dramatic | -
-remove the last 3 seconds | -
+remove the last 3 seconds | cut_part
 cut the part about the long pauses out but keep the sentence about the recording | -
 make the voice sound deeper | voice_effect
 add a funny meme sound every time I say sample | -
@@ -207,7 +207,7 @@ put a sticker of a cat on the corner | -
 make the background blue | remove_background
 don't cut the pauses at all | -
 can you add subtitles in Spanish | -
-reverse the first clip | -
+reverse the first clip | reverse
 add a countdown timer at the start | -
 make it look like a 90s VHS tape | -
 which part is the best to post on IG | -
@@ -215,7 +215,7 @@ crop out my left hand | -
 add a lower third with my channel link | -
 smooth the audio and lower the background noise | -
 make the video loop three times | -
-change the speed of the whole video to 1.5x | -
+change the speed of the whole video to 1.5x | speed_up
 do not remove the sentence about the recording | -
 make the intro scarier | -
 add a green screen effect behind me | -
@@ -315,7 +315,7 @@ translate the captions to Japanese | -
 make my skin smoother | smooth_skin
 captions only on the last sentence | -
 there's an electric fan humming, clean up the audio | clean_voice
-put a title on it | -
+put a title on it | add_title
 blur the guy walking behind me | -
 have the earth spin around my head | -
 idk it just feels boring | -
@@ -329,7 +329,7 @@ gawin mong nakakatawa | -
 palitan mo ng pula yung damit ko | -
 wag mong galawin yung simula, yung dulo lang ang ayusin | -
 pwede ba lagyan ng boses ng babae na nagna-narrate? | -
-ang dilim ng mukha ko, paliwanagin mo naman | -
+ang dilim ng mukha ko, paliwanagin mo naman | colors
 cut the long pauses please | cut_pauses
 remove the ums and the repeated lines | cut_retakes
 can you make captions big and yellow | caption_style
@@ -340,7 +340,7 @@ put a name tag saying Ana Reyes | name_tag
 add an end card at the end | end_card
 add sunday-drive.mp3 as background music | add_music
 show earth.jpg at 5 seconds on the right side | picture_here
-put drone.mp4 in as b-roll when they say pauses | -
+put drone.mp4 in as b-roll when they say pauses | picture_here
 zoom in while talking | punch_ins
 slow motion from 10 to 14 seconds | slow_motion
 speed up the part from 20s to the end | speed_up
@@ -404,10 +404,10 @@ make the text font Comic Sans | -
 cut out the part where I say long pauses | cut_phrase
 remove the 'like that one' part | cut_phrase
 make captions bigger and yellow | caption_style
-change title to Ana's Vlog | -
+change title to Ana's Vlog | change_text
 put the drone footage between the two sentences | -
 add a name tag Mark Lim and a hook | name_tag ; add_hook
-make captions clean, then add a title | -
+make captions clean, then add a title | caption_style ; add_title
 speed up silence and add music | speed_silence ; add_music
 sayang, hindi mo na-caption yung last line, pa-add | -
 make the rest of the video in slow mo | -
@@ -458,7 +458,7 @@ mali yung spelling, dapat "VeeCut" hindi "Bikat" | fix_word
 wag na lagyan ng subtitle, tanggalin mo na | remove_captions
 lagyan mo ng title na Murang Ulam Ideas | add_title
 lagay mo name ko, Aling Nena ng Nena's Store | name_tag
-pa-add ng tugtog na masaya | -
+pa-add ng tugtog na masaya | add_music
 ang ingay ng music, alisin na lang | remove_music
 pakita mo yung earth.jpg sa kanan at 12 seconds | picture_here
 i-blur mo yung taas na kaliwa, kita yung plaka | hide_this
@@ -495,7 +495,7 @@ palitan mo yung boses ko ng boses babae | -
 show captions only when I say VeeCut Studio | -
 why does my video look so dark? | -
 add a health bar that drops every time I mess up | -
-move the captions to the top of the screen | -
+move the captions to the top of the screen | move
 split screen, me on one side and my code on the other | -
 don't touch the middle part, just fix the rest | -
 lagyan mo ng presyo yung bawat paninda na hawak ko | -
@@ -565,7 +565,7 @@ remove the person in the background | -
 make it sound like he is whispering | -
 hide his face with a emoji | -
 add a voiceover saying thanks for watching | voice_over
-make the second half go in reverse | -
+make the second half go in reverse | reverse
 how long is the video now? | -
 what does cinematic mean, will it change my colors? | -
 add a watermark with my church logo | -
@@ -657,4 +657,4 @@ blur the face of the guy walking behind me and follow him | -
 flip the video, the text on my shirt is backwards | -
 yung vibe na parang teleserye pag may nahuli | -
 put our church logo spinning in the corner | -
-it's too dark, brighten my face | -
+it's too dark, brighten my face | colors

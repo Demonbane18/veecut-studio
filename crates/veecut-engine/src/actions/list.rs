@@ -112,6 +112,27 @@ const CLIPS: Input = choice(
     "all",
 );
 
+/// Which of several things of a kind.
+const WHICH: Input = choice(
+    "which",
+    "Which",
+    &[
+        ("only", "The only one"),
+        ("first", "First"),
+        ("last", "Last"),
+        ("all", "All"),
+    ],
+    "only",
+);
+
+/// Which words on screen.
+const WORDS_OF: Input = choice(
+    "of",
+    "What",
+    &[("captions", "Captions"), ("titles", "Titles")],
+    "captions",
+);
+
 const COLOR: Input = Input {
     id: "color",
     label: "Color",
@@ -184,20 +205,22 @@ pub(super) static ACTIONS: &[Action] = &[
         icon: "text-strikethrough",
         group: Group::Cut,
         words: &["cut the part where I say", "tanggalin yung sinabi kong"],
-        inputs: &[
-            text("phrase", "Words", true),
-            choice(
-                "which",
-                "Which",
-                &[
-                    ("only", "The only one"),
-                    ("first", "First"),
-                    ("last", "Last"),
-                    ("all", "All"),
-                ],
-                "only",
-            ),
+        inputs: &[text("phrase", "Words", true), WHICH],
+        kinds: &[],
+    },
+    Action {
+        id: "cut_part",
+        name: "Cut a part",
+        about: "Takes a part out and closes the gap",
+        icon: "scissors",
+        group: Group::Cut,
+        words: &[
+            "cut the first 3 seconds",
+            "cut from 0:05 to 0:10",
+            "delete the last clip",
+            "tanggalin ang unang 3 seconds",
         ],
+        inputs: &[moment("from", "From"), moment("to", "To")],
         kinds: &[],
     },
     Action {
@@ -314,6 +337,13 @@ pub(super) static ACTIONS: &[Action] = &[
                 "big_yellow",
             ),
             COLOR,
+            Input {
+                id: "highlight",
+                label: "Spoken word",
+                kind: InputKind::Color { default: None },
+                required: false,
+            },
+            WORDS_OF,
         ],
         kinds: &[],
     },
@@ -329,12 +359,17 @@ pub(super) static ACTIONS: &[Action] = &[
             "add big captions",
             "lakihan ang captions",
         ],
-        inputs: &[choice(
-            "size",
-            "Size",
-            &[("bigger", "Bigger"), ("smaller", "Smaller")],
-            "bigger",
-        )],
+        inputs: &[
+            choice(
+                "size",
+                "Size",
+                &[("bigger", "Bigger"), ("smaller", "Smaller")],
+                "bigger",
+            ),
+            // A part of the height of the picture.
+            number("height", "Exact size", 0.02, 0.12, 0.045),
+            WORDS_OF,
+        ],
         kinds: &[],
     },
     Action {
@@ -389,9 +424,42 @@ pub(super) static ACTIONS: &[Action] = &[
         group: Group::Text,
         words: &["add a title", "title", "lagyan ng title"],
         inputs: &[
-            text("text", "Text", true),
+            text("text", "Text", false),
             moment("at", "From"),
             lasts(Some(3.0)),
+            choice(
+                "place",
+                "Place",
+                &[("top", "Top"), ("middle", "Middle"), ("bottom", "Bottom")],
+                "top",
+            ),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "change_text",
+        name: "Change text",
+        about: "Gives a title or a caption other words",
+        icon: "pencil-simple",
+        group: Group::Text,
+        words: &["change the title to", "palitan ang title ng"],
+        inputs: &[
+            text("text", "New words", true),
+            choice(
+                "what",
+                "What",
+                &[
+                    ("text", "Any text"),
+                    ("title", "Title"),
+                    ("hook", "Hook"),
+                    ("name_tag", "Name tag"),
+                    ("end_card", "End card"),
+                    ("captions", "Caption"),
+                ],
+                "text",
+            ),
+            WHICH,
+            moment("at", "At"),
         ],
         kinds: &[],
     },
@@ -1158,11 +1226,16 @@ pub(super) static ACTIONS: &[Action] = &[
     Action {
         id: "punch_ins",
         name: "Punch-ins",
-        about: "Zooms in and out as you talk",
+        about: "Zooms in and out as you talk, or once where you say",
         icon: "magnifying-glass-plus",
         group: Group::Motion,
         words: &["add punch-ins", "punch-ins", "lagyan ng zoom"],
-        inputs: &[STRENGTH],
+        inputs: &[
+            STRENGTH,
+            moment("at", "Only at"),
+            text("phrase", "Only while saying", false),
+            lasts(None),
+        ],
         kinds: &[TalkingHeadShort, TalkingHeadLong, Podcast, Clips],
     },
     Action {
@@ -1173,6 +1246,8 @@ pub(super) static ACTIONS: &[Action] = &[
         group: Group::Motion,
         words: &[
             "slow down",
+            "make it slower",
+            "play it slower",
             "make it slow motion",
             "play in slow motion",
             "bagalan",
@@ -1436,6 +1511,98 @@ pub(super) static ACTIONS: &[Action] = &[
             ),
             COLOR,
             file(FileKind::Picture, false),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "remove",
+        name: "Remove",
+        about: "Takes off a title, picture, zoom and more",
+        icon: "trash",
+        group: Group::Make,
+        words: &[
+            "remove the title",
+            "remove the picture",
+            "remove the zooms",
+            "remove the sound effects",
+            "undo the blur",
+            "tanggalin yung title",
+        ],
+        inputs: &[
+            choice(
+                "what",
+                "What",
+                &[
+                    ("title", "Title"),
+                    ("hook", "Hook"),
+                    ("name_tag", "Name tag"),
+                    ("end_card", "End card"),
+                    ("text", "Text"),
+                    ("sticker", "Sticker"),
+                    ("picture", "Picture"),
+                    ("zooms", "Zooms"),
+                    ("sounds", "Sound effects"),
+                    ("blur", "Blur"),
+                    ("bars", "Black bars"),
+                    ("captions", "Captions"),
+                    ("music", "Music"),
+                    ("filter", "Filter"),
+                    ("effect", "Effect"),
+                    ("transitions", "Transitions"),
+                ],
+                "title",
+            ),
+            WHICH,
+            moment("at", "At"),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "move",
+        name: "Move",
+        about: "Puts captions, a title or a picture somewhere else",
+        icon: "arrows-out",
+        group: Group::Make,
+        words: &[
+            "move the captions up",
+            "put the captions at the top",
+            "keep the captions off my face",
+            "move the title lower",
+            "ilipat ang captions sa taas",
+        ],
+        inputs: &[
+            choice(
+                "what",
+                "What",
+                &[
+                    ("captions", "Captions"),
+                    ("title", "Title"),
+                    ("hook", "Hook"),
+                    ("name_tag", "Name tag"),
+                    ("end_card", "End card"),
+                    ("text", "Text"),
+                    ("sticker", "Sticker"),
+                    ("picture", "Picture"),
+                ],
+                "captions",
+            ),
+            choice(
+                "to",
+                "To",
+                &[
+                    ("top", "Top"),
+                    ("middle", "Middle"),
+                    ("bottom", "Bottom"),
+                    ("left", "Left"),
+                    ("right", "Right"),
+                    ("higher", "Higher"),
+                    ("lower", "Lower"),
+                    ("clear", "Off the face"),
+                ],
+                "bottom",
+            ),
+            WHICH,
+            moment("at", "At"),
         ],
         kinds: &[],
     },

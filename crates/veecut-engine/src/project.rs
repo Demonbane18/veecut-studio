@@ -2845,12 +2845,15 @@ impl Project {
     /// Maps a time in a source file to the timeline through the main track, if that moment was
     /// kept. Used to place captions and markers recorded against the raw footage.
     pub fn source_to_timeline(&self, asset_id: &str, src_t: f64) -> Option<f64> {
-        self.main().items.iter().find_map(|item| {
+        let items = &self.main().items;
+        items.iter().enumerate().find_map(|(i, item)| {
             let clip = item.clip()?;
             if clip.asset != asset_id {
                 return None;
             }
-            let src_out = clip.src_out(item.duration);
+            // In a crossfade the later clip counts.
+            let end = items.get(i + 1).map_or(f64::INFINITY, |next| next.start);
+            let src_out = clip.src_out(item.end().min(end) - item.start);
             (src_t >= clip.src_in && src_t < src_out)
                 .then(|| item.start + (src_t - clip.src_in) / clip.speed)
         })
@@ -4035,6 +4038,11 @@ mod tests {
         assert_eq!(p.duration(), 5.5);
         assert_eq!(p.source_to_timeline("a", 11.0), Some(4.5));
         assert_eq!(p.source_to_timeline("a", 5.0), None);
+        assert_eq!(
+            p.source_to_timeline("a", 3.6),
+            None,
+            "borrowed for the blend"
+        );
         p.validate().unwrap();
     }
 

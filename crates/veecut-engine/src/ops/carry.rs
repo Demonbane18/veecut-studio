@@ -1,18 +1,8 @@
 //! A main clip that changes places takes along what belongs to it.
 
-use super::{EPS, slice, split_track_at};
+use super::{EPS, NOTE, after_word, slice, split_where};
 use crate::project::{Asset, AssetRole, Clip, Item, Project, Track, TrackKind, VideoKind};
-
-/// Whether people hear someone speak in this clip, as far as the project can tell: it is not
-/// muted, and no music, bed or effect.
-pub(crate) fn speaks(p: &Project, clip: &Clip) -> bool {
-    !clip.muted
-        && clip.volume > 0.0
-        && !clip.duck
-        && p.asset(&clip.asset).is_some_and(|asset| {
-            asset.has_audio && !matches!(asset.role, AssetRole::Music | AssetRole::Sfx)
-        })
-}
+use crate::voices::{heard_on, speaks};
 
 /// The main clips in order: id, start and end.
 type Spans = Vec<(String, f64, f64)>;
@@ -25,14 +15,14 @@ fn spans(p: &Project) -> Spans {
 /// What in an edit is about the pictures under it. Where a voice of its own or a song tells the
 /// story, the pictures follow it: its words stay where they are heard. A montage has no such
 /// voice, but its titles are about the pictures.
-struct Ties {
+pub(super) struct Ties {
     words: bool,
     titles: bool,
     assets: Vec<Asset>,
 }
 
 impl Ties {
-    fn of(p: &Project) -> Self {
+    pub(super) fn of(p: &Project) -> Self {
         let on_camera = (p.main().items.iter())
             .filter_map(Item::clip)
             .any(|clip| speaks(p, clip));
@@ -50,7 +40,7 @@ impl Ties {
         }
     }
 
-    fn belongs(&self, track: &Track, item: &Item) -> bool {
+    pub(super) fn belongs(&self, track: &Track, item: &Item) -> bool {
         let role = |clip: &Clip| {
             let asset = self.assets.iter().find(|a| a.id == clip.asset);
             asset.map(|a| a.role)
@@ -102,6 +92,11 @@ pub fn along(p: &Project, id: &str) -> Vec<String> {
     found
 }
 
+/// Whether an item is words: captions, or a voice people hear.
+fn said(p: &Project, track: &Track, item: &Item) -> bool {
+    track.kind == TrackKind::Captions || item.clip().is_some_and(|clip| heard_on(p, track, clip))
+}
+
 /// Moves the main clip at `from` to position `to`. Every clip that changes its place takes along
 /// the captions, titles, overlays and sounds that belong to it, and the notes pinned there.
 pub(super) fn reorder(p: &mut Project, from: usize, to: usize) {
@@ -112,16 +107,27 @@ pub(super) fn reorder(p: &mut Project, from: usize, to: usize) {
     let new = spans(p);
     let ties = Ties::of(p);
 
-    // Words that run over a cut stay with the clip they are said in.
+    // Words that run over a cut stay with the clip they begin in, and a voice of its own finishes
+    // the word it is in.
     let is_next = |a: &str, b: &str| new.windows(2).any(|w| w[0].0 == a && w[1].0 == b);
     for pair in old.windows(2).filter(|w| !is_next(&w[0].0, &w[1].0)) {
+        let cut = pair[1].1;
+        let voice = p.tracks[1..].iter().any(|track| {
+            track.kind != TrackKind::Captions
+                && track.items.iter().any(|item| {
+                    let over = item.start < cut - EPS && item.end() > cut + EPS;
+                    over && ties.belongs(track, item) && said(p, track, item)
+                })
+        });
+        let at = if voice { after_word(p, cut) } else { cut };
         for ti in 1..p.tracks.len() {
             let track = &p.tracks[ti];
-            if matches!(track.kind, TrackKind::Captions | TrackKind::Audio)
-                && track.items.iter().any(|item| ties.belongs(track, item))
-            {
-                split_track_at(p, ti, pair[1].1);
-            }
+            let sound = |item: &&Item| track.kind == TrackKind::Audio || said(p, track, item);
+            let goes: Vec<String> = (track.items.iter().filter(sound))
+                .filter(|item| ties.belongs(track, item))
+                .map(|item| item.id.clone())
+                .collect();
+            split_where(p, ti, at, |item| goes.contains(&item.id));
         }
     }
 
@@ -134,15 +140,23 @@ pub(super) fn reorder(p: &mut Project, from: usize, to: usize) {
     };
     let ends = |clips: &Spans| clips.last().map_or(0.0, |clip| clip.2);
     let (old_end, new_end) = (ends(&old), ends(&new));
-    for track in p.tracks.iter_mut().skip(1) {
-        let goes: Vec<bool> = track
-            .items
-            .iter()
-            .map(|item| ties.belongs(track, item))
+    for ti in 1..p.tracks.len() {
+        let track = &p.tracks[ti];
+        // Words go with the clip they begin in, other things with the one most of them lies on.
+        let goes: Vec<Option<f64>> = (track.items.iter())
+            .map(|item| {
+                let end = if said(p, track, item) {
+                    item.start
+                } else {
+                    item.end()
+                };
+                ties.belongs(track, item).then(|| shift(item.start, end))
+            })
             .collect();
-        for (item, _) in track.items.iter_mut().zip(goes).filter(|(_, goes)| *goes) {
+        for (item, shift) in p.tracks[ti].items.iter_mut().zip(goes) {
+            let Some(shift) = shift else { continue };
             let ended_inside = item.end() <= old_end + EPS;
-            item.start += shift(item.start, item.end());
+            item.start += shift;
             // What stood out over the edge of its clip has no room at the start or end of the edit.
             let (start, mut end) = (item.start.max(0.0), item.end());
             if ended_inside {
@@ -154,7 +168,7 @@ pub(super) fn reorder(p: &mut Project, from: usize, to: usize) {
         }
     }
     for marker in p.markers.iter_mut().filter(|marker| marker.at >= 0.0) {
-        marker.at += shift(marker.at, marker.at);
+        marker.at += shift(marker.at + NOTE, marker.at + NOTE);
     }
 }
 

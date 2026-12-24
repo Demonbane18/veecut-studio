@@ -10,9 +10,10 @@ use tiny_skia::{Color, Pixmap, Transform};
 
 use crate::graphics::{self, Animated, Graphics, transformed_region};
 use crate::project::{
-    Animate, Asset, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, Look, Mask, Point, Project,
-    Rect, Text, TextPreset, TrackKind, TransitionKind,
+    Animate, Asset, AssetRole, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, Look, Mask,
+    Point, Project, Rect, Text, TextPreset, TrackKind, TransitionKind,
 };
+use crate::stickers;
 
 use super::backdrop::{Backdrops, Hole, Source};
 use super::decode::{self, DecoderPool, FrameReq};
@@ -190,53 +191,38 @@ pub(crate) fn render_at(
     let behind = overlays()
         .find(|(_, tr)| tr.items.iter().any(|i| i.clip().is_some_and(Clip::cut_out)))
         .map(|(i, _)| i);
-    let fps = project.canvas.fps.max(1.0);
+    // A filter colours the footage. The stickers and shapes that lie over all of it keep their
+    // colours, as titles and captions do.
+    let filtered = project.look.filter.is_some();
+    let mut on_top: Vec<(&[Item], usize)> = Vec::new();
+    if filtered {
+        for (_, track) in overlays() {
+            for (i, item) in track.items.iter().enumerate() {
+                match item.contains(f.t) {
+                    true if drawn(project, item) => on_top.push((&track.items, i)),
+                    true => on_top.clear(),
+                    false => {}
+                }
+            }
+        }
+    }
+    let waits = |item: &Item| {
+        on_top
+            .iter()
+            .any(|(items, i)| std::ptr::eq(&items[*i], item))
+    };
     for (ti, track) in overlays() {
         if behind == Some(ti) {
             gfx.draw_behind(project, f.t, &mut pixmap.as_mut());
         }
         for (i, item) in track.items.iter().enumerate() {
-            if !item.contains(f.t) {
+            if !item.contains(f.t) || waits(item) {
                 continue;
             }
-            match &item.body {
-                ItemBody::Clip(_) => {
-                    draw_overlay(&mut pixmap, &f, &track.items, i, pool, scratch, gfx)?
-                }
-                ItemBody::Shape(shape) => layer::draw_shape(
-                    &mut pixmap,
-                    item,
-                    shape,
-                    math::pose_at(item, f.t - item.start),
-                    animation_at(item, shape.anim, f.t),
-                    &mut scratch.rgba,
-                    &mut scratch.wipe,
-                    f.t,
-                    fps,
-                    gfx,
-                ),
-                ItemBody::Adjust(adjust) => {
-                    let frame = frame_px(adjust.frame, f.w, f.h);
-                    layer::adjust(
-                        &mut pixmap,
-                        item,
-                        frame,
-                        math::pose_at(item, f.t - item.start).opacity,
-                        &Faces::on_canvas(project, item, f.t, (f.w, f.h), frame),
-                        &mut scratch.rgba,
-                        f.t,
-                        fps,
-                        gfx,
-                    )
-                }
-                ItemBody::Text(text) if text.preset != TextPreset::Mega => {
-                    draw_overlay_text(&mut pixmap, &f, gfx, item, text, &mut scratch.rgba);
-                }
-                ItemBody::Text(_) | ItemBody::Caption(_) => {}
-            }
+            draw_over(&mut pixmap, &f, &track.items, i, pool, scratch, gfx)?;
         }
     }
-    if behind.is_none() {
+    if behind.is_none() && !filtered {
         gfx.draw_behind(project, f.t, &mut pixmap.as_mut());
     }
     transitions::on_frame(&mut pixmap, &f);
@@ -258,9 +244,77 @@ pub(crate) fn render_at(
         filter.as_deref(),
         &mut scratch.vignette_cols,
     );
+    for &(items, i) in &on_top {
+        draw_over(&mut pixmap, &f, items, i, pool, scratch, gfx)?;
+    }
+    if behind.is_none() && filtered {
+        gfx.draw_behind(project, f.t, &mut pixmap.as_mut());
+    }
     gfx.draw(project, f.t, &mut pixmap.as_mut());
     pool.end_frame();
     Ok(pixmap)
+}
+
+/// Whether an item over the video was drawn for it and is no footage: a sticker, a shape, text or
+/// a logo.
+fn drawn(project: &Project, item: &Item) -> bool {
+    let logo = |clip: &Clip| {
+        let asset = project.asset(&clip.asset);
+        asset.is_some_and(|asset| asset.role == AssetRole::Logo)
+    };
+    match &item.body {
+        ItemBody::Clip(clip) => stickers::is_sticker(project, item) || logo(clip),
+        ItemBody::Adjust(_) => false,
+        ItemBody::Shape(_) | ItemBody::Text(_) | ItemBody::Caption(_) => true,
+    }
+}
+
+/// Draws item `i` of an overlay track.
+fn draw_over(
+    pixmap: &mut Pixmap,
+    f: &Frame,
+    items: &[Item],
+    i: usize,
+    pool: &mut DecoderPool,
+    scratch: &mut Scratch,
+    gfx: &mut Graphics,
+) -> Result<()> {
+    let item = &items[i];
+    let fps = f.project.canvas.fps.max(1.0);
+    match &item.body {
+        ItemBody::Clip(_) => draw_overlay(pixmap, f, items, i, pool, scratch, gfx)?,
+        ItemBody::Shape(shape) => layer::draw_shape(
+            pixmap,
+            item,
+            shape,
+            math::pose_at(item, f.t - item.start),
+            animation_at(item, shape.anim, f.t),
+            &mut scratch.rgba,
+            &mut scratch.wipe,
+            f.t,
+            fps,
+            gfx,
+        ),
+        ItemBody::Adjust(adjust) => {
+            let frame = frame_px(adjust.frame, f.w, f.h);
+            layer::adjust(
+                pixmap,
+                item,
+                frame,
+                math::pose_at(item, f.t - item.start).opacity,
+                &Faces::on_canvas(f.project, item, f.t, (f.w, f.h), frame),
+                &mut scratch.rgba,
+                f.t,
+                fps,
+                gfx,
+            )
+        }
+        ItemBody::Text(text) if text.preset != TextPreset::Mega => {
+            draw_overlay_text(pixmap, f, gfx, item, text, &mut scratch.rgba);
+        }
+        ItemBody::Text(_) | ItemBody::Caption(_) => {}
+    }
+    Ok(())
 }
 
 /// Capture geometry from the same decoded/masked layer that is being composited: a `w` x `h`
@@ -1583,6 +1637,36 @@ mod tests {
         assert_eq!(rgb(&f, 20, 40), [128, 0, 0]);
         let [r, g, b] = rgb(&f, 75, 40);
         assert!((63..=65).contains(&r) && g == 0 && (127..=129).contains(&b));
+    }
+
+    /// Black and white is for the footage: a red shape on top of it stays red. One with an effect
+    /// or a picture over it is a part of what that shows.
+    #[test]
+    fn a_filter_over_the_edit_leaves_what_is_drawn_on_top_in_colour() {
+        let mut p = layers(
+            r##"[
+            {"op":"add_item","track":"broll","item":{"id":"under","start":0,"duration":1,
+                "type":"shape","kind":"rect","frame":{"x":0,"y":0,"w":0.5,"h":0.5},
+                "fill":{"color":"#FF0000"}}},
+            {"op":"add_item","track":"broll","item":{"id":"effect","start":0,"duration":1,
+                "type":"adjust","frame":{"x":0,"y":0,"w":0.5,"h":0.5},
+                "effects":[{"fx":"tone","color":"#FF0000"}]}},
+            {"op":"add_item","track":"broll","item":{"id":"over","start":0,"duration":1,
+                "type":"shape","kind":"rect","frame":{"x":0.5,"y":0.5,"w":0.5,"h":0.5},
+                "fill":{"color":"#FF0000"}}}
+        ]"##,
+        );
+        p.canvas.background = crate::project::Color::rgb(40, 90, 200);
+        p.look.filter = Some(Filter {
+            look: FilterLook::Silver,
+            amount: 1.0,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let f = super::super::render_frame(&p, dir.path(), 0.0, 96, 96).unwrap();
+        let grey = |[r, g, b]: [u8; 3]| r.abs_diff(g) < 8 && g.abs_diff(b) < 8;
+        assert!(grey(rgb(&f, 72, 24)), "the footage: {:?}", rgb(&f, 72, 24));
+        assert!(grey(rgb(&f, 24, 24)), "below: {:?}", rgb(&f, 24, 24));
+        assert_eq!(rgb(&f, 72, 72), [255, 0, 0]);
     }
 
     #[test]

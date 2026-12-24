@@ -132,6 +132,23 @@ impl Gallery {
             .collect()
     }
 
+    /// Frames of a small project of one's own, for cards that show more than one effect or move.
+    pub fn frames(
+        &mut self,
+        project: &Project,
+        dir: &std::path::Path,
+        times: &[f64],
+        (w, h): (u32, u32),
+    ) -> Result<Vec<RgbaImage>> {
+        let grade = Grade::new(&project.look);
+        let mut frame = |&t: &f64| {
+            let (pool, scratch) = (&mut self.pool, &mut self.scratch);
+            let frame = render_at(project, dir, t, w, h, pool, scratch, &mut self.gfx, &grade)?;
+            Ok(RgbaImage::from_raw(w, h, frame.take()).expect("a frame of this size"))
+        };
+        times.iter().map(&mut frame).collect()
+    }
+
     fn project(&self, sample: &Sample) -> Project {
         let (w, h) = self.size;
         let mut p = Project::new("gallery", VideoKind::default(), Canvas::new(w, h));

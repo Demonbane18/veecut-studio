@@ -54,6 +54,7 @@ mod speed;
 mod text;
 
 pub(crate) use caption::captions;
+pub(crate) use effects::usual_effect;
 use fields::*;
 pub(crate) use fields::{draft, finish_frame, patch_op, take_draft};
 use moves::Phase;
@@ -830,6 +831,7 @@ mod tests {
                     width: 0.01,
                 }),
                 radius: 0.0,
+                anim: None,
             }),
         );
         let mut project = Project::new("t", VideoKind::default(), Canvas::vertical());

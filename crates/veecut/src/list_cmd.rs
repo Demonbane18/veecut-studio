@@ -22,6 +22,7 @@ pub enum Names {
     Filters,
     Animations,
     Shapes,
+    Stickers,
     Fonts,
 }
 
@@ -66,6 +67,7 @@ pub fn names(what: Names) -> Result<Out> {
             "Shapes. The kind of an add_item with \"type\":\"shape\".",
             rows(ShapeKind::ALL, |_| json!({}))?,
         ),
+        Names::Stickers => crate::sticker_cmd::list(None)?,
         Names::Fonts => fonts()?,
     })
 }

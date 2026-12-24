@@ -202,7 +202,7 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         Command::StopRequest,
         &[(CMD, Key::Period)],
     ),
-    // The browser's tabs, in the order they stand. 5, 6 and 8 wait for theirs.
+    // The browser's tabs, in the order they stand.
     (
         "Open Media",
         Command::LeftTab(Tab::Media),
@@ -224,9 +224,24 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         &[(CMD, Key::Num4)],
     ),
     (
+        "Open Effects",
+        Command::LeftTab(Tab::Effects),
+        &[(CMD, Key::Num5)],
+    ),
+    (
+        "Open Transitions",
+        Command::LeftTab(Tab::Transitions),
+        &[(CMD, Key::Num6)],
+    ),
+    (
         "Open Looks",
         Command::LeftTab(Tab::Looks),
         &[(CMD, Key::Num7)],
+    ),
+    (
+        "Open Stickers",
+        Command::LeftTab(Tab::Stickers),
+        &[(CMD, Key::Num8)],
     ),
     (
         "Shortcuts",

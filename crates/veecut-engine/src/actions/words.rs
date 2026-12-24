@@ -154,6 +154,7 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "title", "title it", "headline", "heading", "text overlay", "on screen text", "title card",
         "pamagat",
     ]),
+    ("STICKER", &["sticker", "emoji", "emoticon"]),
     ("NAMETAG", &[
         "name tag", "nametag", "lower third", "lowerthird", "name title", "name card", "name plate",
         "name label", "my name", "who i am", "who is talking", "who's talking", "name",

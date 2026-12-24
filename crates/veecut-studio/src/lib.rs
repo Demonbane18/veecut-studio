@@ -11,6 +11,7 @@ mod landing;
 mod motion;
 mod notes;
 mod playback;
+mod previews;
 mod services;
 mod sheet;
 mod strips;

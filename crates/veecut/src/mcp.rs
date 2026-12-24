@@ -230,7 +230,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "do",
-                description: "Try this first for a change to an edit. Does common edits from plain words, or by action id with inputs: cut pauses, retakes or a phrase, make it a length, captions and their style or size, fix a misheard word, hook, title, name tag, end card, music under the voice, sounds, a picture beside the speaker, B-roll, blur a spot, slow motion, speed up, shape, cinematic look, styles, start over, check. Text and pictures stay off the face, captions stay on the words, music fits the length. Several requests in one sentence are one undo step. When it cannot do all of it, it changes nothing and names the closest actions; use `ops` then.",
+                description: "Try this first for a change to an edit. Does common edits from plain words, or by action id with inputs: cut pauses, retakes or a phrase, make it a length, captions and their style or size, fix a misheard word, hook, title, sticker, name tag, end card, music under the voice, sounds, a picture beside the speaker, B-roll, blur a spot, slow motion, speed up, shape, cinematic look, styles, start over, check. Text and pictures stay off the face, captions stay on the words, music fits the length. Several requests in one sentence are one undo step. When it cannot do all of it, it changes nothing and names the closest actions; use `ops` then.",
                 schema: input_schema::<DoCallArgs>(),
             },
             Tool {
@@ -265,7 +265,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "schema",
-                description: "Every Editor API operation with its fields and types, one line each. Pass op only when you need the full JSON schema of that one. Pass names (transitions, effects, filters, animations, shapes or fonts) to list what you can use, with one line about each; never guess a name.",
+                description: "Every Editor API operation with its fields and types, one line each. Pass op only when you need the full JSON schema of that one. Pass names (transitions, effects, filters, animations, shapes, stickers or fonts) to list what you can use, with one line about each; never guess a name.",
                 schema: input_schema::<SchemaArgs>(),
             },
             Tool {

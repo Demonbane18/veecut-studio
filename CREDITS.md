@@ -100,6 +100,10 @@ Its icons are [Phosphor](https://github.com/phosphor-icons/web) 2.1.2, MIT, copy
 
 Deleted projects go to the system's Trash through the [trash](https://github.com/Byron/trash-rs) crate, MIT, copyright 2019 Artúr Barnabás Kovács.
 
+## Stickers
+
+The 157 sticker pictures in `crates/veecut-engine/assets/stickers/` are the 3D style of Microsoft's [Fluent Emoji](https://github.com/microsoft/fluentui-emoji/tree/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc), MIT, copyright Microsoft Corporation, at commit `1ffb34c752ecf5d402f04cfb4b392c77f57c54bc`. `scripts/stickers.py` fetches them from there and stores each as a 256 pixel WebP under its own file name; nothing else is changed. The licence is in `crates/veecut-engine/assets/stickers/LICENSE.txt`. A video made with them needs no credit. The arrows, marks and labels among the stickers are VeeCut's own, drawn from its shapes and text.
+
 ## Face detection model
 
 `crates/veecut-engine/assets/models/seeta_fd_frontal_v1.0.bin` is the SeetaFace frontal face detection model, the same file that ships with the rustface crate. It is under the BSD 2-Clause license, copyright the Visual Information Processing and Learning (VIPL) group, Institute of Computing Technology, Chinese Academy of Sciences. The license text is in `assets/models/LICENSE-seetaface.txt`.

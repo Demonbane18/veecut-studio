@@ -376,6 +376,7 @@ pub(crate) mod tests {
             fill: Some(Fill::Color(Color::WHITE)),
             stroke: None,
             radius: 0.0,
+            anim: None,
         };
         for (kind, id, body) in [
             (

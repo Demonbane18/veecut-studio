@@ -10,6 +10,7 @@ use super::words::*;
 use super::{Action, InputKind, Inputs, Match, Scene, all, clock, find, picture, quote, seconds};
 use crate::captions;
 use crate::project::{AssetKind, Canvas, Color, Item, ItemBody, Project, TrackKind};
+use crate::stickers;
 
 /// "#FFE100", or a colour by its name here: "yellow", "dilaw".
 pub(super) fn parse_color(text: &str) -> anyhow::Result<Color> {
@@ -54,6 +55,8 @@ enum Slot {
     /// The name of a file in the project or the workspace.
     File(String, AssetKind),
     Style(String),
+    /// The name of a sticker.
+    Sticker(&'static str),
     Here,
     This,
 }
@@ -385,6 +388,7 @@ pub fn understand(text: &str, scene: &Scene) -> Vec<Match> {
         styles: OnceCell::new(),
         files: OnceCell::new(),
     };
+    let about_stickers = lexemes.iter().any(is_sticker);
     let lexemes = corrected(lexemes, |word| {
         let holds = |name: &str| name.split(' ').any(|part| part == word);
         reader.files().iter().any(|(name, ..)| holds(name))
@@ -393,6 +397,7 @@ pub fn understand(text: &str, scene: &Scene) -> Vec<Match> {
                 .iter()
                 .any(|(id, short)| holds(short) || id == word)
             || reader.says(word)
+            || about_stickers && stickers::find(word).is_some()
     });
     // Why someone wants it changes nothing: "bigger captions because my mom can't read them".
     let because =
@@ -581,6 +586,14 @@ impl Reader<'_> {
 
     fn read(&self, words: &[Lexeme]) -> Option<Clause> {
         let mut clause = Clause::default();
+        let named = named_sticker(words);
+        let words = match &named {
+            Some((name, words)) => {
+                clause.slots.push(Slot::Sticker(name));
+                words
+            }
+            None => words,
+        };
         if let Some(found) = self.lead_in(words, &mut clause)? {
             self.collect(&found, &mut clause)?;
         } else {
@@ -1277,6 +1290,26 @@ impl Reader<'_> {
                     ask.rest.insert("TITLE");
                 }
             }
+            "add_sticker" => {
+                let Slot::Sticker(name) = ask.pull(|s| matches!(s, Slot::Sticker(_)))? else {
+                    unreachable!("pulled by kind");
+                };
+                ask.set("sticker", name.into());
+                if ask.take("ATSTART") {
+                    ask.set("at", "0".into());
+                }
+                match ask.pull(|s| matches!(s, Slot::At(_) | Slot::Here | Slot::Range(..))) {
+                    Some(Slot::At(t)) => ask.set("at", time(t)),
+                    Some(Slot::Range(a, b)) => {
+                        ask.set("at", time(a));
+                        ask.set("seconds", time(b - a));
+                    }
+                    _ => {}
+                }
+                if let Some(Slot::For(d)) = ask.pull(|s| matches!(s, Slot::For(_))) {
+                    ask.set("seconds", time(d));
+                }
+            }
             "name_tag" => {
                 ask.pull(|s| *s == Slot::Area("bottom"));
                 let mut texts = Vec::new();
@@ -1690,6 +1723,35 @@ impl Reader<'_> {
             Inputs::from([("wrong".into(), text(wrong)), ("right".into(), text(right))]),
         ))
     }
+}
+
+fn is_sticker(word: &Lexeme) -> bool {
+    let kinds = ["sticker", "stickers", "emoji", "emojis", "emoticon"];
+    !word.quoted && kinds.contains(&word.word.as_str())
+}
+
+/// The sticker named beside the word: "a fire sticker", "sticker na apoy". Its name, and the
+/// other words of the clause.
+fn named_sticker(words: &[Lexeme]) -> Option<(&'static str, Vec<Lexeme>)> {
+    const SMALL: &[&str] = &["a", "an", "the", "of", "na", "ng", "ang", "sa", "mga"];
+    let at = words.iter().position(is_sticker)?;
+    let small = |i: usize| SMALL.contains(&words[i].word.as_str());
+    let named = |range: std::ops::Range<usize>| {
+        let text: Vec<&str> = words[range.clone()]
+            .iter()
+            .map(|w| w.raw.as_str())
+            .collect();
+        Some((stickers::find(&text.join(" "))?.name, range))
+    };
+    // The most words that name one, so that "red heart" is not any heart.
+    let before = (at.saturating_sub(4)..at).filter(|&from| !small(from));
+    let after = (at + 2..=words.len().min(at + 6)).rev();
+    let (name, range) = before
+        .map(|from| from..at)
+        .chain(after.filter(|&to| !small(to - 1)).map(|to| at + 1..to))
+        .find_map(named)?;
+    let rest = [&words[..range.start], &words[range.end..]].concat();
+    Some((name, rest))
 }
 
 /// Whether the captions are the only words on screen.

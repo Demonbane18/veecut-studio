@@ -47,6 +47,7 @@ fn picture(kind: ShapeKind) -> Icon {
         ShapeKind::Triangle => Icon::TRIANGLE,
         ShapeKind::Heart => Icon::HEART,
         ShapeKind::Bubble => Icon::CHAT_CIRCLE,
+        ShapeKind::Tick => Icon::CHECK,
     }
 }
 

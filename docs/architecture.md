@@ -64,8 +64,9 @@ my-videos/
 Global state lives in `~/.veecut/` (override with `VEECUT_HOME`): `config.toml`,
 `catalog.json`, `higgsfield-spend.jsonl` (quoted spend across workspaces, rolling 24 hours)
 `models/` (whisper models, the MODNet cut-out model and the voices), `programs/` (llama.cpp, which
-runs one of the voice models), `speech/` (lines already spoken, for a month) and `voices/` (the
-person's own voice).
+runs one of the voice models), `speech/` (lines already spoken, for a month), `voices/` (the
+person's own voice), `stickers/` and `text-styles.json` (their own stickers and text styles) and
+`cache/cards/` (the pictures on Studio's cards, for one build).
 
 Workspace `.env` loads only `GROQ_API_KEY`, `PEXELS_API_KEY`, `GITHUB_TOKEN`, `GEMINI_VOICE_KEY`,
 `ELEVENLABS_API_KEY`, `PIXABAY_API_KEY` and `FREESOUND_API_KEY`. The last two are retained for
@@ -93,9 +94,10 @@ executable, configuration home or spend ledger.
   position), `Caption` (words timed from item start), `Shape` and `Adjust`.
 - Project files load as versions 1 through 5. Version 5 is written only when something it added
   is used: `canvas.backdrop`, `look.filter`, a LUT asset, `Track.locked`, `Item.group`, motion or
-  effects on a main clip, one of the clip fields after `mask`, `Text.anim_loop` or `anim_secs`, `TextStyle.shadow`, or
-  a later variant of `Fx`, `TransitionKind`, `Blend`, `Anim` or `ShapeKind`. Those variants follow
-  the older ones in each enum, because `needs_v5` compares by order; append new ones. Otherwise
+  effects on a main clip, one of the clip fields after `mask`, `Text.anim_loop` or `anim_secs`,
+  `TextStyle.shadow`, `Shape.anim`, or a later variant of `Fx`, `TransitionKind`, `Blend`, `Anim` or
+  `ShapeKind`. Those variants follow the older ones in each enum, because `needs_v5` compares by
+  order; append new ones. Otherwise
   version 4 is written when `style_parts` records installed pack sources, version 3 when a marker
   has a region or target IDs, version 2 for applied styles, `Shape` or `Adjust`, non-default item
   motion, effects or blend, or text using `plain`, `tracking` or `weight`.
@@ -217,6 +219,12 @@ speed, so they are cut or play on as far as the file lasts. Role `Sfx` keeps its
 that runs over the clip's end keeps its distance to that cut. Motion keys, zooms and fades keep
 their place in an item that changes length (`stretch`). Transition lengths never change, so going
 back to the first speed restores the edit when nothing had to be cut or split.
+
+Whatever adds something to an edit places it with `ops/place.rs`: `time_for` is when it starts and
+how long it stays, so that it never runs on past the picture, and `free_track` the lowest track with
+room above everything of its kind, or a new one. `added(base, next)` turns a finished copy into one
+`AddTrack`, `AddItem` or `Set` for each new thing. Studio applies those, so what an agent changed in
+between stays.
 
 Phrase edits use `Transcript::find_phrase(&Project, &str) -> Result<Vec<PhraseMatch>>` and
 `Transcript::cut_phrase(&mut Project, &str, Option<usize>) -> Result<PhraseCut>`.
@@ -457,8 +465,8 @@ them composes the same bytes as before.
   blurred and enlarged again around the picture (`backdrop.rs`).
 - Animations are one function of how far something has come in (`graphics/timing.rs`); leaving
   runs it backwards. Loops fit a whole number of rounds into the time between, so they start and
-  end at rest. Plain text and meters still ignore the old animations unless `anim_secs` is set, and text with keys
-  ignores all of them unless it is.
+  end at rest. Plain text and meters still ignore the old animations unless `anim_secs` is set, and
+  text with keys ignores all of them unless it is.
 - The ignored test `render::compose::tests::tool_bench` times each tool on real footage
   (`VEECUT_BENCH_VIDEO=clip.mp4`).
 The mix has four buses. `Voice` is speech that follows the project's `voice_cleanup` (a high-pass
@@ -799,6 +807,27 @@ pub fn run_all(steps: &[Match], scene: &Scene, progress, stop: &Stop) -> Result<
 - `suggest` must stay under 10 ms on a ten-minute edit. Call `measure` first, off the UI thread.
 
 A new action is one entry in `list.rs` and one arm in `run`.
+
+### `stickers`
+
+```rust
+pub fn all() -> impl Iterator<Item = &'static Sticker>;          // name, group, words; by Group
+pub fn search(words: &str) -> Vec<&'static Sticker>;             // English and Tagalog, half typed, closest first
+pub fn find(words: &str) -> Option<&'static Sticker>;            // whole words only, for requests
+pub struct Put<'a> { at, seconds, center: Option<Point>, repeat: LoopAnim, track: Option<&'a str> }
+pub fn add(project: &mut Project, dir: &Path, sticker: &Sticker, put: &Put) -> Result<String>;   // the item's id
+pub fn add_file(project: &mut Project, dir: &Path, file: &Path, put: &Put) -> Result<String>;    // a picture
+pub fn set_repeat(item: &Item, repeat: LoopAnim) -> Op;
+```
+
+- A picture sticker (`list.rs`) becomes an ordinary overlay clip. Its WebP is copied into the project's
+  `stickers/` folder once, so a project opens and renders without this module. The drawn ones
+  (`drawn.rs`) are one shape or one text each, so their words and colours stay editable.
+- Without a `center` it takes the first place in the safe area that is clear of the faces
+  (`graphics::clear_frame`), of overlays and titles at that time and of the captions. Without room it
+  gets smaller, and in the end covers as little as it can, a face least of all.
+- To add one: a line in `list.rs` with its Fluent file name, name, group and words, the closest first,
+  then `python3 scripts/stickers.py`, which fetches the picture at the pinned commit.
 
 ### `handoff`
 
@@ -1772,7 +1801,8 @@ during playback. "This clip" means the selected clip, or else the main clip unde
 `app.rs` holds the `Studio` struct, `new`, `poll`, the clipboard and the frame loop. Each cluster of
 `impl Studio` is a child module declared with `#[path]`, and the state of a part is a struct in that
 part's own file. The window is four cards: `browse/` (left: `media`, `audio`, `text`, `captions`,
-`looks`, one file a tab), `preview.rs` with `picture.rs` and the prompt box `ask.rs` with `ask/` (middle),
+`effects`, `transitions`, `looks`, `stickers`, one file a tab), `preview.rs` with `picture.rs` and the
+prompt box `ask.rs` with `ask/` (middle),
 `side_panel.rs` with `inspector/` (right) and `tools.rs` with `timeline.rs` and `timeline/` (bottom). `bars.rs` is
 the top bar with its menus and `toasts.rs` the messages over the picture. The rest are
 `welcome/` (the start screen: `mod.rs` with its state, `give.rs` the box, `files.rs` and `words.rs`
@@ -1809,6 +1839,17 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
 - **Clip tools.** `clip_tools.rs` runs what makes a file (freeze, reverse, curves, steady, cut out)
   one at a time off the UI thread, with its progress and Stop over the picture. When somebody went
   on editing meanwhile, it runs once more on the new edit, which finds the file there.
+- **Galleries.** `browse/thing.rs` is what the tabs Text, Effects and Stickers share: a `Thing`, its card,
+  and the three ways it gets on the video (`put` at the playhead, `carry` to the timeline as a
+  `timeline::Dragged`, `drop_on_picture`). `Fresh` remembers what a click added last: another text or
+  effect chosen right after takes its place as long as nobody touched it, the plus always adds, and the
+  next one starts where the playhead was before it moved on to show the last. Transitions work on
+  `current_cut`: the cut selected on the timeline until the playhead goes elsewhere, else the nearest.
+- **Moving cards.** `previews.rs` draws them on one worker, through `render::Gallery`, only while they are in
+  sight. A card at rest is one frame; under the pointer it gets all its frames, on a frame of the
+  person's own clip for effects and transitions. What never changes is kept as PNG under
+  `cache/cards/<version>-<time of the program>`, and another build removes it. The textures have a
+  budget of 24 MB beyond what is in sight.
 - **Quitting.** Every way out saves, including Quit in the menu or the Dock, which reach only
   `on_exit`, and an inspector field still being typed. Closing the window asks first, in one
   question, while an export, an Auto-edit, Add captions or an agent runs. Captures and the scripted
@@ -2637,7 +2678,10 @@ veecut ops JSON|--file F|-            apply Editor API ops atomically; layout ch
 veecut schema [OP]                    every op with its fields and types, one line each; OP prints that op's JSON
                                       schema; --json without OP is the full JSON schema
 veecut list KIND                      names to use in an edit with a line about each: transitions, effects,
-                                      filters, animations, shapes or fonts (MCP: `schema` with `names`)
+                                      filters, animations, shapes, stickers or fonts (MCP: `schema` with `names`)
+veecut sticker NAME|FILE [--at T] [--for S] [--loop MOVE]
+veecut sticker [--find WORDS]         put a sticker on the video, one undo step, or list the built-in ones; names in
+                                      English and Tagalog (MCP: `do` with `add_sticker`)
 veecut undo / veecut redo
 veecut record [--seconds N] [--at T] [--microphone NAME] | --list
                                       a voice-over from the microphone after a count of three; people only
@@ -2921,7 +2965,8 @@ editor ideas from OpenCut (MIT, name and logo excluded), workflow ideas from the
 awesome-claude-video-skills (list CC0; each project under its own license), the documentary
 edit's ideas and measurements from NextPhase Editor V1 (no code, text, tokens or sounds copied),
 and the arcade and editorial looks' timings, sizes and colours from Jad M.H's Arcade Motion
-Graphics and Motion Graphics V3 (no licence, so nothing copied). Skylight, Graphite, Archive
-Cutout and Eyeshine adapt styles from Final Phase's MIT skills. Bundled fonts such as Press Start
+Graphics and Motion Graphics V3 (no licence, so nothing copied). The sticker pictures are Microsoft's
+Fluent Emoji (MIT). Skylight, Graphite, Archive Cutout and Eyeshine adapt styles from Final Phase's
+MIT skills. Bundled fonts such as Press Start
 2P, DM Sans, Plus Jakarta Sans and Kaushan Script come from upstream Google Fonts under the OFL.
 The cut-out model is MODNet (Apache-2.0), downloaded on first use.

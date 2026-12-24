@@ -1,0 +1,284 @@
+//! What people do in the galleries: click a card, drag it, change their mind.
+use super::super::tests::Rig;
+use super::*;
+use crate::services::isolated;
+use crate::testing;
+use veecut_engine::project::{Asset, Clip};
+
+/// The editor on three pictures of four seconds each.
+fn rig() -> Rig {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let ws = Workspace::init(&home.join("videos")).unwrap();
+    let (dir, _) = ws
+        .create_project("Galleries", VideoKind::default(), Canvas::vertical())
+        .unwrap();
+    let path = dir.join(PROJECT_FILE);
+    let mut project = Project::load(&path).unwrap();
+    for (i, colour) in [[200, 40, 40], [40, 200, 40], [40, 40, 200]]
+        .iter()
+        .enumerate()
+    {
+        let name = format!("{i}.png");
+        image::RgbImage::from_pixel(90, 160, image::Rgb(*colour))
+            .save(dir.join(&name))
+            .unwrap();
+        project.assets.push(Asset {
+            id: name.clone(),
+            path: name.clone().into(),
+            kind: AssetKind::Image,
+            role: AssetRole::Source,
+            duration: 0.0,
+            width: 90,
+            height: 160,
+            fps: 0.0,
+            has_audio: false,
+        });
+        let clip = ItemBody::Clip(Clip::new(name, 0.0));
+        let item = Item::new(format!("clip-{}", i + 1), i as f64 * 4.0, 4.0, clip);
+        project.main_mut().items.push(item);
+    }
+    project.normalize();
+    project.save(&path).unwrap();
+    Rig::on(path)
+}
+
+fn open(rig: &mut Rig, tab: &str) {
+    rig.click(tab, false);
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+}
+
+/// What is not on the main track.
+fn added(rig: &Rig) -> Vec<Item> {
+    let tracks = rig.project().tracks.iter();
+    let others = tracks.filter(|track| track.kind != TrackKind::Main);
+    others.flat_map(|track| track.items.clone()).collect()
+}
+
+fn place(rig: &Rig, name: &str) -> egui::Pos2 {
+    let part = testing::find(&rig.parts, name);
+    part.unwrap_or_else(|| panic!("no {name}")).rect.center()
+}
+
+#[test]
+fn a_click_adds_at_the_playhead_and_one_undo_takes_it_away() {
+    if !isolated(
+        module_path!(),
+        "a_click_adds_at_the_playhead_and_one_undo_takes_it_away",
+    ) {
+        return;
+    }
+    let mut rig = rig();
+    let empty = rig.project().clone();
+    for (tab, card) in [
+        ("Text", "Quote"),
+        ("Effects", "VHS"),
+        ("Stickers", "Laughing"),
+    ] {
+        rig.studio.seek(1.0);
+        open(&mut rig, tab);
+        // Looking at a card changes nothing.
+        let over = place(&rig, card);
+        for _ in 0..4 {
+            rig.pointer(over, None);
+        }
+        assert!(*rig.project() == empty, "hovering {card} changed the edit");
+
+        rig.click(card, false);
+        let [item] = &added(&rig)[..] else {
+            panic!("{card} added {:?}", added(&rig));
+        };
+        assert_eq!((item.start, item.duration), (1.0, 3.0), "{card}");
+        assert_eq!(rig.studio.selection, HashSet::from([item.id.clone()]));
+        if tab == "Text" {
+            // It is ready to type over.
+            for _ in 0..3 {
+                rig.frame(vec![]);
+            }
+            rig.frame(vec![egui::Event::Text("Hello".into())]);
+            // Going on with something else keeps the words.
+            rig.click("Text", false);
+            rig.frame(vec![]);
+            let ItemBody::Text(text) = &added(&rig)[0].body else {
+                panic!("not a text");
+            };
+            assert_eq!(text.text, "Hello");
+            rig.studio.undo(false);
+        }
+        rig.studio.undo(false);
+        assert!(
+            rig.project().tracks == empty.tracks,
+            "{card} is still there"
+        );
+    }
+}
+
+#[test]
+fn another_style_right_after_replaces_the_first_and_the_plus_adds() {
+    if !isolated(
+        module_path!(),
+        "another_style_right_after_replaces_the_first_and_the_plus_adds",
+    ) {
+        return;
+    }
+    let mut rig = rig();
+    rig.studio.seek(1.0);
+    open(&mut rig, "Text");
+    rig.click("Label", false);
+    rig.click("Quote", false);
+    let items = added(&rig);
+    assert_eq!(items.len(), 1);
+    assert!(matches!(&items[0].body, ItemBody::Text(text) if text.preset == TextPreset::Quote));
+    assert_eq!(items[0].start, 1.0, "where the first was asked for");
+    // Changing their mind is one step too.
+    rig.studio.undo(false);
+    let items = added(&rig);
+    assert!(matches!(&items[0].body, ItemBody::Text(text) if text.preset == TextPreset::Label));
+
+    rig.studio.undo(false);
+    rig.click("Label", false);
+    let over = place(&rig, "Quote");
+    rig.pointer(over, None);
+    rig.pointer(over, None);
+    rig.click("Add Quote", false);
+    assert_eq!(added(&rig).len(), 2);
+    // Several stickers are what people want of stickers.
+    open(&mut rig, "Stickers");
+    rig.click("Laughing", false);
+    rig.click("Crying", false);
+    assert_eq!(added(&rig).len(), 4);
+}
+
+#[test]
+fn a_transition_goes_on_the_nearest_cut_on_every_cut_and_off_again() {
+    if !isolated(
+        module_path!(),
+        "a_transition_goes_on_the_nearest_cut_on_every_cut_and_off_again",
+    ) {
+        return;
+    }
+    let mut rig = rig();
+    rig.studio.seek(7.0);
+    open(&mut rig, "Transitions");
+    let on = |rig: &Rig| -> Vec<Option<TransitionKind>> {
+        let clips = rig.project().main().items.iter().skip(1);
+        let kinds = clips.map(|item| item.clip().unwrap().transition.as_ref());
+        kinds.map(|transition| transition.map(|t| t.kind)).collect()
+    };
+    let fade = Some(TransitionKind::Crossfade);
+    rig.click("Crossfade", false);
+    assert_eq!(on(&rig), [None, fade]);
+    // Still the same cut, although the edit now plays there.
+    rig.click("Dip to black", false);
+    assert!(on(&rig)[0].is_none() && on(&rig)[1] != fade);
+    rig.click("Crossfade", false);
+
+    // One drag of its length is one step.
+    let short = rig.project().clone();
+    let slider = place(&rig, "Length");
+    for x in 0..4 {
+        let to = slider + egui::vec2(x as f32 * 10.0, 0.0);
+        rig.pointer(to, (x == 0).then_some(true));
+    }
+    rig.pointer(slider + egui::vec2(30.0, 0.0), Some(false));
+    rig.frame(vec![]);
+    assert!(*rig.project() != short, "the length did not change");
+    rig.studio.undo(false);
+    assert!(*rig.project() == short, "a drag took several steps");
+
+    rig.click("On every cut", false);
+    assert_eq!(on(&rig), [fade, fade]);
+    rig.studio.undo(false);
+    assert_eq!(on(&rig), [None, fade]);
+    rig.click("None", false);
+    assert_eq!(on(&rig), [None, None]);
+}
+
+#[test]
+fn an_effect_goes_on_the_selected_clip_and_off_again() {
+    if !isolated(
+        module_path!(),
+        "an_effect_goes_on_the_selected_clip_and_off_again",
+    ) {
+        return;
+    }
+    let mut rig = rig();
+    rig.studio.selection = HashSet::from(["clip-2".to_owned()]);
+    open(&mut rig, "Effects");
+    rig.click("VHS", false);
+    rig.click("Glow", false);
+    let on = |rig: &Rig| -> Vec<Fx> {
+        let effects = &rig.project().item("clip-2").unwrap().effects;
+        effects.iter().map(|effect| effect.fx).collect()
+    };
+    assert_eq!(on(&rig), [Fx::Vhs, Fx::Glow]);
+    rig.click("VHS", false);
+    assert_eq!(on(&rig), [Fx::Glow]);
+    assert!(added(&rig).is_empty());
+    rig.click("Whole picture", false);
+    rig.click("VHS", false);
+    assert_eq!(added(&rig).len(), 1);
+}
+
+#[test]
+fn a_card_let_go_over_the_picture_lands_there() {
+    if !isolated(module_path!(), "a_card_let_go_over_the_picture_lands_there") {
+        return;
+    }
+    let mut rig = rig();
+    rig.studio.seek(2.0);
+    open(&mut rig, "Stickers");
+    let card = place(&rig, "Laughing");
+    let picture = rig.studio.browse.picture.unwrap();
+    let to = picture.lerp_inside(egui::vec2(0.3, 0.7));
+    rig.pointer(card, Some(true));
+    rig.pointer(card + egui::vec2(12.0, 0.0), None);
+    rig.pointer(to, None);
+    assert!(added(&rig).is_empty(), "nothing before letting go");
+    rig.pointer(to, Some(false));
+    let items = added(&rig);
+    let frame = items[0].clip().unwrap().frame.unwrap();
+    let center = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+    assert!(
+        (center.0 - 0.3).abs() < 0.01 && (center.1 - 0.7).abs() < 0.01,
+        "{center:?}"
+    );
+    assert_eq!(items[0].start, 2.0);
+
+    // Let go anywhere else it is only put back.
+    let card = place(&rig, "Crying");
+    rig.pointer(card, Some(true));
+    rig.pointer(card + egui::vec2(12.0, 0.0), None);
+    rig.pointer(egui::pos2(700.0, 20.0), None);
+    rig.pointer(egui::pos2(700.0, 20.0), Some(false));
+    assert_eq!(added(&rig).len(), 1);
+}
+
+#[test]
+fn a_narrow_card_reaches_its_last_kind_by_the_arrow() {
+    if !isolated(
+        module_path!(),
+        "a_narrow_card_reaches_its_last_kind_by_the_arrow",
+    ) {
+        return;
+    }
+    let mut rig = rig();
+    rig.size = egui::vec2(960.0, 640.0);
+    open(&mut rig, "Stickers");
+    for _ in 0..8 {
+        if !rig.sees("More kinds") {
+            break;
+        }
+        rig.click("More kinds", false);
+        for _ in 0..30 {
+            rig.frame(vec![]);
+        }
+    }
+    rig.click("Mine", false);
+    for _ in 0..30 {
+        rig.frame(vec![]);
+    }
+    assert!(rig.sees("Add a picture"));
+    assert!(rig.sees("Back") && !rig.sees("More kinds"));
+}

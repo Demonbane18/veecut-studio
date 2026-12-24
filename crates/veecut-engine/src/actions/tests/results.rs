@@ -942,3 +942,16 @@ fn suggestions_are_instant_on_a_long_edit() {
     println!("suggest on 10 minutes: {:.1} ms", fastest * 1000.0);
     assert!(fastest < 0.05, "{fastest} s");
 }
+
+#[test]
+fn a_sticker_lands_at_its_moment_clear_of_the_face() {
+    let mut desk = desk();
+    let done = desk.keep("add_sticker sticker=apoy at=5 seconds=2");
+    assert_eq!(done.title, "Added the Fire sticker");
+    let item = desk.p.item(&done.changed[0]).unwrap();
+    assert_eq!((item.start, item.duration), (5.0, 2.0));
+    assert!(!desk.p.faces.is_empty());
+    assert!(crate::graphics::covered_faces(&desk.p, &done.changed).is_empty());
+    let error = desk.refuses("add_sticker sticker=dinosaur");
+    assert!(error.contains("no sticker"), "{error}");
+}

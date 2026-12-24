@@ -10,36 +10,15 @@ use crate::look;
 use crate::ops::{self, Op};
 use crate::project::{
     Adjust, AssetKind, AssetRole, Canvas, CaptionMode, Color, Effect, Fit, Fx, Item, ItemBody,
-    LookPreset, Project, Rect, Shape, ShapeKind, Stroke, Track, TrackKind, VideoKind,
+    LookPreset, Project, Rect, Shape, ShapeKind, Stroke, TrackKind, VideoKind,
 };
 use crate::recipes::{self, Camera, count};
 use crate::skills;
+use crate::stickers;
 
 /// An overlay track above the others with nothing on it between `from` and `to`.
 fn free_track(p: &mut Project, name: &str, from: f64, to: f64) -> Result<String> {
-    let free = |track: &&Track| {
-        track.kind == TrackKind::Overlay
-            && !track.hidden
-            && track
-                .items
-                .iter()
-                .all(|item| item.end() <= from + 0.001 || item.start >= to - 0.001)
-    };
-    let last = p
-        .tracks
-        .iter()
-        .rposition(|track| track.kind == TrackKind::Overlay && !track.items.is_empty());
-    if let Some(track) = p.tracks.iter().skip(last.unwrap_or(0)).find(free) {
-        return Ok(track.id.clone());
-    }
-    let done = ops::apply(
-        p,
-        &Op::AddTrack {
-            kind: TrackKind::Overlay,
-            name: Some(name.into()),
-        },
-    )?;
-    Ok(done.items[0].clone())
+    ops::free_track(p, TrackKind::Overlay, name, from, to)
 }
 
 /// Puts the black bars back above everything after a picture went on top of them.
@@ -53,12 +32,49 @@ fn raise_bars(p: &mut Project) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn sticker(edit: &mut Edit) -> Result<Report> {
+    let words = edit.values.text("sticker").expect("required");
+    let Some(sticker) = stickers::find(&words) else {
+        let near: Vec<&str> = stickers::search(&words)
+            .iter()
+            .map(|s| s.name)
+            .take(3)
+            .collect();
+        if near.is_empty() {
+            bail!(
+                "There is no sticker for {}. `veecut sticker` lists them.",
+                quote(&words, 40)
+            );
+        }
+        bail!(
+            "There is no sticker for {}. Close ones: {}.",
+            quote(&words, 40),
+            near.join(", ")
+        );
+    };
+    edit.find_faces()?;
+    let put = stickers::Put {
+        seconds: edit.values.seconds("seconds").unwrap_or(3.0),
+        ..stickers::Put::at(edit.values.seconds("at").unwrap_or(edit.scene.at))
+    };
+    let id = stickers::add(&mut edit.p, edit.scene.dir(), sticker, &put)?;
+    let start = edit.p.item(&id).map_or(put.at, |item| item.start);
+    edit.changed.push(id);
+    edit.look_at = Some(start + 1.0);
+    raise_bars(&mut edit.p)?;
+    Ok((
+        format!("Added the {} sticker", sticker.name),
+        Some(format!("at {}", super::clock(start))),
+    ))
+}
+
 /// Pictures and clips in Files that nothing shows yet.
 pub(super) fn unused(p: &Project) -> Vec<&str> {
     p.assets
         .iter()
         .filter(|asset| {
             asset.kind != AssetKind::Audio
+                && !stickers::is_picture(asset)
                 && !matches!(
                     asset.role,
                     AssetRole::Mask | AssetRole::Logo | AssetRole::Voice
@@ -483,6 +499,7 @@ pub(super) fn cinematic(edit: &mut Edit) -> Result<Report> {
                     width: bar,
                 }),
                 radius: 0.0,
+                anim: None,
             }),
         );
         ops::apply(&mut edit.p, &Op::AddItem { track, item })?;

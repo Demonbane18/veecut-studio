@@ -29,7 +29,8 @@ pub struct CoveredFace {
     pub fix: Option<Op>,
 }
 
-fn overlap(a: Rect, b: Rect) -> f32 {
+/// The area two boxes share.
+pub(crate) fn overlap(a: Rect, b: Rect) -> f32 {
     let w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
     let h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
     w.max(0.0) * h.max(0.0)
@@ -37,7 +38,7 @@ fn overlap(a: Rect, b: Rect) -> f32 {
 
 /// The faces people see between `start` and `end`. None while footage other than `item` fills
 /// the canvas.
-fn faces(project: &Project, item: &str, (start, end): (f64, f64)) -> Vec<Rect> {
+pub(crate) fn faces(project: &Project, item: &str, (start, end): (f64, f64)) -> Vec<Rect> {
     let cutaway = (project.tracks.iter())
         .filter(|track| track.kind == TrackKind::Overlay && !track.hidden)
         .flat_map(|track| &track.items)
@@ -60,7 +61,7 @@ fn lies_on(place: Rect, faces: &[Rect]) -> bool {
 
 /// The band the captions run in between `start` and `end`. They step aside for a text, but
 /// nobody has to make them.
-fn captions(project: &Project, start: f64, end: f64) -> Option<Rect> {
+pub(crate) fn captions(project: &Project, start: f64, end: f64) -> Option<Rect> {
     let style = &project.captions;
     let on = (project.tracks.iter())
         .filter(|track| track.kind == TrackKind::Captions && !track.hidden)
@@ -162,6 +163,11 @@ fn measure(text: &Text, canvas: &Canvas) -> Option<(Point, Rect)> {
     ruler.draw(&p, 2.0, &mut picture.as_mut());
     let (_, seen) = ruler.targets.take()?.pop()?;
     Some((ruler.text_position(canvas, &item, size)?, seen))
+}
+
+/// The box people see a text in once it has come in, in fractions of the canvas.
+pub fn text_frame(text: &Text, canvas: &Canvas) -> Option<Rect> {
+    measure(text, canvas).map(|(_, seen)| seen)
 }
 
 /// Whether a text stands beside the speaker. The others stand behind them, fill the picture,

@@ -14,7 +14,7 @@ pub(super) enum Phase {
     Loop,
 }
 
-/// What a title and a clip both have, each in fields of its own.
+/// What a title, a clip and a shape have, each in fields of its own.
 #[derive(Clone, Copy, PartialEq)]
 struct Moves {
     enter: Anim,
@@ -25,19 +25,37 @@ struct Moves {
     round: Option<f64>,
 }
 
+impl From<Option<Animate>> for Moves {
+    fn from(anim: Option<Animate>) -> Self {
+        let anim = anim.unwrap_or_default();
+        Self {
+            enter: anim.enter,
+            exit: anim.exit,
+            repeat: anim.repeat,
+            seconds: anim.seconds,
+            round: Some(anim.loop_seconds),
+        }
+    }
+}
+
+impl From<Moves> for Option<Animate> {
+    fn from(moves: Moves) -> Self {
+        let still = [moves.enter, moves.exit] == [Anim::None; 2] && moves.repeat == LoopAnim::None;
+        (!still).then(|| Animate {
+            enter: moves.enter,
+            exit: moves.exit,
+            repeat: moves.repeat,
+            seconds: moves.seconds,
+            loop_seconds: moves.round.unwrap_or(1.2),
+        })
+    }
+}
+
 impl Moves {
     fn of(body: &ItemBody) -> Option<Self> {
         match body {
-            ItemBody::Clip(clip) => {
-                let anim = clip.anim.unwrap_or_default();
-                Some(Self {
-                    enter: anim.enter,
-                    exit: anim.exit,
-                    repeat: anim.repeat,
-                    seconds: anim.seconds,
-                    round: Some(anim.loop_seconds),
-                })
-            }
+            ItemBody::Clip(clip) => Some(clip.anim.into()),
+            ItemBody::Shape(shape) => Some(shape.anim.into()),
             ItemBody::Text(text) => Some(Self {
                 enter: text.anim_in,
                 exit: text.anim_out,
@@ -45,25 +63,15 @@ impl Moves {
                 seconds: text.anim_secs.unwrap_or(TEXT_SECONDS),
                 round: None,
             }),
-            ItemBody::Caption(_) | ItemBody::Shape(_) | ItemBody::Adjust(_) => None,
+            ItemBody::Caption(_) | ItemBody::Adjust(_) => None,
         }
     }
 
     fn write(self, item: &mut Item) {
         let posed = item.motion.is_some();
         match &mut item.body {
-            ItemBody::Clip(clip) => {
-                let moves = self.enter != Anim::None
-                    || self.exit != Anim::None
-                    || self.repeat != LoopAnim::None;
-                clip.anim = moves.then(|| Animate {
-                    enter: self.enter,
-                    exit: self.exit,
-                    repeat: self.repeat,
-                    seconds: self.seconds,
-                    loop_seconds: self.round.unwrap_or(1.2),
-                });
-            }
+            ItemBody::Clip(clip) => clip.anim = self.into(),
+            ItemBody::Shape(shape) => shape.anim = self.into(),
             ItemBody::Text(text) => {
                 (text.anim_in, text.anim_out) = (self.enter, self.exit);
                 text.anim_loop = self.repeat;
@@ -73,7 +81,7 @@ impl Moves {
                 let usual = self.seconds == TEXT_SECONDS;
                 text.anim_secs = (moves && (quiet || !usual)).then_some(self.seconds);
             }
-            ItemBody::Caption(_) | ItemBody::Shape(_) | ItemBody::Adjust(_) => {}
+            ItemBody::Caption(_) | ItemBody::Adjust(_) => {}
         }
     }
 }
@@ -114,7 +122,7 @@ pub(super) fn form(ui: &mut Ui, state: &mut Inspector, scene: &Scene, item: &mut
         kit::segments(ui, &mut state.phase, &phases);
     });
     ui.add_space(4.0);
-    let clip = matches!(item.body, ItemBody::Clip(_));
+    let clip = !matches!(item.body, ItemBody::Text(_));
     // Letters move over a drawn picture, a clip as itself.
     let own = item.clip().and_then(|clip| Footage::of(scene, item, clip));
     match state.phase {

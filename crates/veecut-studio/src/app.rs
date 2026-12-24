@@ -1019,7 +1019,8 @@ impl eframe::App for Studio {
             .capture
             .as_ref()
             .and_then(Capture::drop_zone)
-            .and_then(|zone| self.drop_aim(zone));
+            .and_then(|zone| self.drop_aim(zone))
+            .or_else(|| self.carry_aim());
         if let Some(capture) = &mut self.capture {
             capture.feed(ctx, raw_input, aim);
         }

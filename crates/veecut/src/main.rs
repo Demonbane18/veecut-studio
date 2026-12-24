@@ -15,6 +15,7 @@ mod record_cmd;
 mod schema_cmd;
 mod sfx_cmd;
 mod speak_cmd;
+mod sticker_cmd;
 mod verify_cmd;
 
 use std::io::Write;
@@ -89,11 +90,13 @@ enum Command {
     Clip(clip_cmd::ClipArgs),
     /// The beats of a song, cuts that land on them, and marks for them.
     Beats(clip_cmd::BeatsArgs),
+    /// Put a sticker on the video: `veecut sticker fire --at 0:05`. Without a name, list them.
+    Sticker(sticker_cmd::StickerArgs),
     /// Apply Editor API operations (JSON) atomically.
     Ops(OpsArgs),
     /// The Editor API operations, briefly; name one for its JSON schema (--json: all of it).
     Schema(schema_cmd::SchemaArgs),
-    /// Names to use in an edit: transitions, effects, filters, animations, shapes or fonts.
+    /// Names to use in an edit: transitions, effects, filters, animations, shapes, stickers or fonts.
     List(list_cmd::ListArgs),
     /// Restore the project as it was before the last change.
     Undo(ProjectArg),
@@ -225,6 +228,8 @@ fn main() -> ExitCode {
         Command::Rules { command } => Ctx::open(ws).and_then(|c| c.rules(command)),
         Command::Style { command } => Ctx::open(ws).and_then(|c| c.style(command)),
         Command::Skills { command } => skills(ws, command, &mut progress),
+        Command::Sticker(args) if args.name.is_none() => sticker_cmd::list(args.find.as_deref()),
+        Command::Sticker(args) => open_project().and_then(|c| c.sticker(args)),
         Command::Sfx { regenerate } => Ctx::open(ws).and_then(|c| c.sfx(regenerate)),
         Command::Music(args) if args.name.is_some() && args.out.is_none() => {
             open_project().and_then(|c| c.music(args))

@@ -105,16 +105,24 @@ pub(crate) struct Capture {
 }
 
 /// What the pointer does before the picture: it presses the controls named in
-/// `VEECUT_STUDIO_CLICK`, or the places given there as `x,y`, then rests on the one in `VEECUT_STUDIO_HOVER`. What has no name it
-/// takes by its place: `VEECUT_STUDIO_RIGHT=x,y` right-clicks, and `VEECUT_STUDIO_DRAG=x,y>x,y`
-/// presses at the first point and is held at the last.
+/// `VEECUT_STUDIO_CLICK`, or the places given there as `x,y`, then rests on the one in
+/// `VEECUT_STUDIO_HOVER`. `VEECUT_STUDIO_RIGHT=x,y` right-clicks at a place. `VEECUT_STUDIO_DRAG`
+/// presses and holds: `x,y>x,y` from the first point to the last, or a card by its name where the
+/// word after it says.
 struct Hand {
-    /// A name, and whether to press it.
-    steps: VecDeque<(String, bool)>,
+    /// A name or a place, and what to do with it.
+    steps: VecDeque<(String, Touch)>,
     places: Vec<egui::Event>,
     /// What is left of the step under way, one event a frame.
     events: VecDeque<egui::Event>,
     since: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Touch {
+    Press,
+    Rest,
+    Carry,
 }
 
 impl Hand {
@@ -130,8 +138,11 @@ impl Hand {
                 .collect();
             names.into_iter().filter(|name| !name.is_empty())
         };
-        let presses = names("VEECUT_STUDIO_CLICK").map(|name| (name, true));
-        let rests = names("VEECUT_STUDIO_HOVER").map(|name| (name, false));
+        let presses = names("VEECUT_STUDIO_CLICK").map(|name| (name, Touch::Press));
+        let rests = names("VEECUT_STUDIO_HOVER").map(|name| (name, Touch::Rest));
+        let by_place = switch("VEECUT_STUDIO_DRAG").is_some_and(|drag| drag.contains('>'));
+        let carried = names("VEECUT_STUDIO_DRAG").take(usize::from(!by_place));
+        let carried = carried.map(|name| (name, Touch::Carry));
         let points = |switch_name| -> Vec<egui::Pos2> {
             let points = switch(switch_name).unwrap_or_default();
             points.split('>').filter_map(point).collect()
@@ -155,17 +166,17 @@ impl Hand {
             }
         }
         Self {
-            steps: presses.chain(rests).collect(),
+            steps: presses.chain(rests).chain(carried).collect(),
             places,
             events: VecDeque::new(),
             since: Instant::now(),
         }
     }
 
-    fn act(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn act(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, aim: Option<egui::Pos2>) {
         if self.events.is_empty()
             && self.since.elapsed() >= Self::PAUSE
-            && let Some((name, press)) = self.steps.front()
+            && let Some((name, touch)) = self.steps.front()
             && let Some(pos) = point(name).or_else(|| {
                 let drawn = ctx.plugin::<Drawn>();
                 let drawn = drawn.lock();
@@ -174,13 +185,25 @@ impl Hand {
             })
         {
             self.events.push_back(egui::Event::PointerMoved(pos));
-            for pressed in [true, false].into_iter().filter(|_| *press) {
+            let touch = *touch;
+            let clicks: &[bool] = match touch {
+                Touch::Press => &[true, false],
+                Touch::Rest => &[],
+                Touch::Carry => &[true],
+            };
+            for &pressed in clicks {
                 self.events.push_back(egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
                 });
+            }
+            if let Some(aim) = aim.filter(|_| touch == Touch::Carry) {
+                for part in [0.3, 1.0, 1.0] {
+                    let way = egui::Event::PointerMoved(pos.lerp(aim, part));
+                    self.events.push_back(way);
+                }
             }
             self.steps.pop_front();
         } else if self.events.is_empty() && self.steps.is_empty() {
@@ -345,6 +368,12 @@ impl Capture {
         }))
     }
 
+    /// Where the card in `VEECUT_STUDIO_DRAG` is held: `picture`, or seconds on the main track.
+    pub fn carry_to(&self) -> Option<String> {
+        let wish = switch("VEECUT_STUDIO_DRAG")?;
+        Some(wish.split_once('|')?.1.trim().to_owned())
+    }
+
     /// The zone a drop capture aims at.
     pub fn drop_zone(&self) -> Option<Zone> {
         self.drop_shot.as_ref().map(|shot| shot.zone)
@@ -355,7 +384,7 @@ impl Capture {
     /// whole window), then drop there.
     pub fn feed(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, aim: Option<egui::Pos2>) {
         if matches!(self.stage, Stage::Hand) {
-            self.hand.act(ctx, raw);
+            self.hand.act(ctx, raw, aim);
         }
         let Some(shot) = &self.drop_shot else { return };
         let hovering = matches!(self.stage, Stage::Hover | Stage::AwaitHover);

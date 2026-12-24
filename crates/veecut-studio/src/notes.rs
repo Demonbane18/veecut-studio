@@ -1076,7 +1076,10 @@ fn rank(project: &Project, region: Rect, painted: Vec<(String, Rect)>) -> Vec<Ca
                     .and_then(|asset| asset.path.file_name())
                     .map_or_else(|| "Clip".into(), |name| name.to_string_lossy().into_owned()),
                 ItemBody::Shape(_) => "Shape".into(),
-                ItemBody::Adjust(_) => "Adjustment".into(),
+                ItemBody::Adjust(_) => {
+                    let effect = item.effects.first();
+                    effect.map_or("Adjustment", |e| e.fx.label()).into()
+                }
             };
             Some((
                 Candidate {

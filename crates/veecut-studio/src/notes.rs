@@ -24,7 +24,7 @@ use crate::{playback, theme};
 
 const DIR: &str = ".veecut/notes";
 const LIMIT: usize = 64;
-const NO_CHANGE: &str = "No timeline change saved.";
+pub(crate) const NO_CHANGE: &str = "No timeline change saved.";
 
 pub(crate) const EXAMPLE_PROMPTS: [&str; 3] = [
     "Make the captions bigger",

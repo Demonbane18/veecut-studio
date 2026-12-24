@@ -3,6 +3,7 @@
 //! to bring back when it is opened again.
 
 use super::*;
+use crate::kit;
 
 /// Why the window stayed open when it was asked to close.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,24 +23,13 @@ pub(super) enum Work {
 }
 
 impl Work {
+    /// The question, and what is lost or kept by saying yes when the question does not say it.
     fn question(self) -> [&'static str; 2] {
         match self {
-            Self::Export => [
-                "An export is still running",
-                "If you quit now it stops and no video is saved.",
-            ],
-            Self::AutoEdit => [
-                "An Auto-edit is still running",
-                "If you quit now it stops and you start it again next time.",
-            ],
-            Self::Listening => [
-                "VeeCut is still listening for captions",
-                "If you quit now it stops and you add the captions again next time.",
-            ],
-            Self::Agent => [
-                "An agent is still working",
-                "If you quit now it stops. What it changed so far stays, and Undo takes it back.",
-            ],
+            Self::Export => ["Stop the export and quit?", ""],
+            Self::AutoEdit => ["Stop the first cut and quit?", ""],
+            Self::Listening => ["Stop adding captions and quit?", ""],
+            Self::Agent => ["Stop the agent and quit?", "What it changed so far stays."],
         }
     }
 }
@@ -143,31 +133,32 @@ impl Studio {
         let Some(closing) = self.closing.clone() else {
             return;
         };
-        let [title, text] = match &closing {
-            Closing::Unsaved(error) => ["The project was not saved", error],
-            Closing::Working(work) => work.question(),
-        };
         // The work can end while the question is up.
         if matches!(closing, Closing::Working(_)) && self.unfinished().is_none() {
             self.closing = None;
             return;
         }
+        let ([title, text], keep, go) = match &closing {
+            Closing::Unsaved(error) => {
+                let title = "Keep a copy and quit?";
+                ([title, error.as_str()], "Keep editing", "Quit")
+            }
+            Closing::Working(work) => (work.question(), "Keep going", "Quit"),
+        };
         let (mut stay, mut quit) = (false, false);
-        crate::kit::modal(ctx, "closing").show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            ui.label(egui::RichText::new(title).text_style(theme::title()));
-            ui.label(text);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let (keep, go) = match closing {
-                    Closing::Unsaved(_) => ("Keep editing", "Keep a copy and quit"),
-                    Closing::Working(_) => ("Keep it running", "Stop it and quit"),
-                };
-                stay = ui.add(crate::kit::filled(keep)).clicked();
+        let dialog = kit::dialog(ctx, title, 380.0, |ui| {
+            if matches!(closing, Closing::Unsaved(_)) {
+                ui.label("The project could not be saved.");
+            }
+            if !text.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(text).color(theme::TEXT_MUTED)).wrap());
+            }
+            kit::buttons(ui, |ui| {
+                stay = ui.add(kit::filled(keep)).clicked();
                 quit = ui.button(go).clicked();
             });
-            stay |= ui.input(|input| input.key_pressed(egui::Key::Escape));
         });
+        stay |= dialog.close;
         if stay {
             self.closing = None;
         } else if quit {

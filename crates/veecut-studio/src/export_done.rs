@@ -28,8 +28,10 @@ impl Studio {
             .lock()
             .map_or(("", 0.0), |state| (state.stage, state.part));
         let stopping = export.cancel.load(Ordering::Relaxed);
-        // Only the picture says how far it is, and it is nearly all of the work.
+        // Only the picture says how far it is, and it is nearly all of the work. The sound alone
+        // is told once each part of it is done.
         let part = (stage == "Making the picture" && !stopping).then_some(part);
+        let sound = !export.save.video && export.test_range.is_none();
         let words = match stage {
             _ if stopping => "Stopping",
             "" => "Getting ready",
@@ -37,9 +39,11 @@ impl Studio {
         };
         let height = (ctx.content_rect().height() - 220.0).clamp(140.0, 380.0);
         let mut hide = false;
-        let dialog = kit::dialog(ctx, title, 460.0, |ui| {
-            export.picture_ui(ui, egui::vec2(ui.available_width(), height));
-            ui.add_space(8.0);
+        let dialog = kit::dialog(ctx, title, if sound { 380.0 } else { 460.0 }, |ui| {
+            if !sound {
+                export.picture_ui(ui, egui::vec2(ui.available_width(), height));
+                ui.add_space(8.0);
+            }
             kit::progress(ui, part.map(|part| part as f32));
             ui.horizontal(|ui| {
                 ui.label(match part {
@@ -173,8 +177,11 @@ impl Studio {
             .max_height((height - 100.0).max(80.0))
             .show(ui, |ui| {
                 for file in self.export.beside.clone() {
-                    let icon = match file.extension().and_then(|end| end.to_str()) {
+                    let ending = file.extension().and_then(|end| end.to_str());
+                    let sound = SOUND_FILES.iter().any(|(end, _)| Some(*end) == ending);
+                    let icon = match ending {
                         Some("jpg") => Icon::IMAGE,
+                        _ if sound => Icon::MUSIC_NOTES,
                         _ => Icon::SUBTITLES,
                     };
                     ui.horizontal(|ui| {
@@ -185,6 +192,10 @@ impl Studio {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.add(show).clicked() {
                                 self.export.show_file(&file);
+                            }
+                            let play = kit::icon_button(Icon::PLAY, "Play");
+                            if sound && ui.add(play).clicked() {
+                                self.export.play(&file);
                             }
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),

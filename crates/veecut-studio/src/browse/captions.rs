@@ -125,7 +125,7 @@ impl Studio {
             return;
         }
         let mut listen = false;
-        let words = "Somebody speaks without captions";
+        let words = "Not every clip has captions";
         kit::finding(ui, kit::Tone::Plain, words, |ui| {
             listen = ui.button("Add them").clicked();
         });

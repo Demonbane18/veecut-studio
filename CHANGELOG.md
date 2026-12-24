@@ -9,6 +9,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Change a clip's speed and its length follows: `set_speed` in `veecut ops` and over MCP keeps the part of the video you chose, moves everything after it, and keeps captions, text and sounds on the picture they belong to.
 - Crop a clip to part of its picture, or mirror it left and right or upside down. Captions keep clear of faces after both.
 - Twenty filters, your own `.cube` color files, and per-clip color: brightness, contrast, saturation, warmth, tint, highlights, shadows, sharpen and fade.
+- Green screen: pick the color to remove, even from an unevenly lit screen, with soft edges and its glow taken off the subject.
+- Cut a clip to a circle, rectangle, band, half, heart or star, soft-edged, turned or inside out.
+- Twelve more blend modes, and arrow, star, triangle, heart and speech bubble shapes.
 
 ### Changed
 

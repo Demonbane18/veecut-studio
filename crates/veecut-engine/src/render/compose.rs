@@ -53,6 +53,7 @@ struct Tools {
     luts: Luts,
     /// The untouched copy sharpening reads.
     spare: Vec<u8>,
+    shapes: layer::Shapes,
 }
 
 pub(crate) struct Scratch {
@@ -75,6 +76,7 @@ impl Scratch {
                 work: fx::Work::new(),
                 luts: Luts::default(),
                 spare: Vec::new(),
+                shapes: layer::Shapes::default(),
             },
             rgba: RgbaImage::default(),
             wipe: None,
@@ -526,6 +528,11 @@ fn layer(
         alpha = true;
     }
     layer::flip(dest, w as usize, clip.flip_x, clip.flip_y);
+    // The shape belongs to the clip's box, so mirroring the picture does not mirror it.
+    if let Some(shape) = &clip.shape {
+        tools.shapes.cut(dest, w, h, shape);
+        alpha = true;
+    }
     if let Some(bounds) = &f.clip_bounds {
         bounds.set(content.map(|c| Rect {
             x: if clip.flip_x { 1.0 - c.x - c.w } else { c.x },
@@ -1047,7 +1054,7 @@ mod tests {
     use super::*;
     use crate::media;
     use crate::project::{
-        AssetKind, AssetRole, Canvas, ColorKey, FilterLook, Fit, KenBurns, LookPreset, Tune, VideoKind, Zoom,
+        AssetKind, AssetRole, Canvas, ColorKey, FilterLook, Fit, KenBurns, LookPreset, MaskShape, ShapeMask, Tune, VideoKind, Zoom,
     };
 
     fn layers(src: &str) -> Project {
@@ -1731,6 +1738,126 @@ mod tests {
             for x in 40..56 {
                 let [r, g, b] = rgb(&f, x, y);
                 assert!(g <= r.max(b) + 6, "green rim at {x},{y}: {r} {g} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shape_cuts_the_clip_and_what_is_below_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let flat = RgbaImage::from_pixel(96, 96, image::Rgba([220, 30, 30, 255]));
+        let mut p = still(dir.path(), (96, 96), &flat);
+        let half = |kind| ShapeMask {
+            kind,
+            width: 0.5,
+            height: 0.5,
+            ..ShapeMask::default()
+        };
+        let mut at = |shape: ShapeMask, x, y| {
+            edit(&mut p, |c| c.shape = Some(shape));
+            rgb(&frame(&p, dir.path(), 0.5), x, y)[0]
+        };
+        // The middle, a corner of the shape's box, and the frame's corner.
+        for (kind, box_corner) in [
+            (MaskShape::Circle, 0),
+            (MaskShape::Rect, 220),
+            (MaskShape::Heart, 0),
+            (MaskShape::Star, 0),
+        ] {
+            assert_eq!(at(half(kind), 48, 48), 220, "{kind:?}");
+            assert_eq!(at(half(kind), 26, 70), box_corner, "{kind:?}");
+            assert_eq!(at(half(kind), 2, 2), 0, "{kind:?}");
+            let inverted = ShapeMask {
+                invert: true,
+                ..half(kind)
+            };
+            assert_eq!(at(inverted, 48, 48), 0, "{kind:?}");
+            assert_eq!(at(inverted, 2, 2), 220, "{kind:?}");
+        }
+        // A band reaches the sides; a half is all that is above its line.
+        let band = half(MaskShape::Band);
+        assert_eq!(
+            (at(band, 2, 48), at(band, 93, 48), at(band, 48, 8)),
+            (220, 220, 0)
+        );
+        let top = half(MaskShape::Half);
+        assert_eq!((at(top, 48, 4), at(top, 48, 90)), (220, 0));
+        // Turned a quarter, above becomes right.
+        let turned = ShapeMask {
+            rotate: 90.0,
+            ..top
+        };
+        assert_eq!((at(turned, 4, 48), at(turned, 90, 48)), (0, 220));
+        // A soft edge is half way on the line and still solid well inside.
+        let soft = ShapeMask {
+            feather: 1.0,
+            ..half(MaskShape::Rect)
+        };
+        let edge = at(soft, 24, 48);
+        assert!((90..130).contains(&edge), "{edge}");
+        assert_eq!(at(soft, 48, 48), 220);
+        assert!(at(soft, 21, 48) > 0, "the fade reaches outside");
+    }
+
+    #[test]
+    fn blends_match_the_w3c_formulas() {
+        let dir = tempfile::tempdir().unwrap();
+        let below = RgbaImage::from_pixel(32, 32, image::Rgba([100, 60, 200, 255]));
+        let above = RgbaImage::from_pixel(32, 32, image::Rgba([60, 180, 128, 255]));
+        let mut p = still(dir.path(), (32, 32), &below);
+        p.assets.push(picture(dir.path(), "above", &above));
+        let broll = p.tracks.iter().position(|t| t.id == "broll").unwrap();
+        p.tracks[broll].items.push(Item::new(
+            "o",
+            0.0,
+            2.0,
+            ItemBody::Clip(Clip::new("above", 0.0)),
+        ));
+        // Worked by hand from the W3C compositing formulas.
+        for (blend, want) in [
+            (Blend::Darken, [60, 60, 128]),
+            (Blend::Lighten, [100, 180, 200]),
+            (Blend::ColorDodge, [131, 204, 255]),
+            (Blend::ColorBurn, [0, 0, 145]),
+            (Blend::HardLight, [47, 140, 200]),
+            (Blend::SoftLight, [68, 86, 200]),
+            (Blend::Difference, [40, 120, 72]),
+            (Blend::Exclusion, [113, 155, 127]),
+            (Blend::Hue, [0, 134, 76]),
+            (Blend::Saturation, [98, 64, 184]),
+            (Blend::Color, [9, 129, 77]),
+            (Blend::Luminosity, [151, 111, 251]),
+        ] {
+            p.tracks[broll].items[0].blend = blend;
+            let got = rgb(&frame(&p, dir.path(), 0.5), 16, 16);
+            let off = got.iter().zip(want).map(|(&a, b)| a.abs_diff(b)).max();
+            assert!(off <= Some(3), "{blend:?}: {got:?}, not {want:?}");
+        }
+    }
+
+    #[test]
+    fn the_new_shapes_fill_their_box() {
+        let dir = tempfile::tempdir().unwrap();
+        // Points inside and outside each, in a box from 16 to 112 of 128.
+        for (kind, inside, outside) in [
+            ("arrow", [(30, 64), (100, 64)], [(30, 24), (110, 24)]),
+            ("triangle", [(64, 40), (30, 104)], [(24, 30), (104, 30)]),
+            ("star", [(64, 30), (64, 64)], [(24, 24), (64, 108)]),
+            ("heart", [(40, 40), (64, 96)], [(64, 18), (22, 104)]),
+            ("bubble", [(64, 40), (35, 104)], [(100, 104), (18, 18)]),
+        ] {
+            let mut p = layers(&format!(
+                r##"[{{"op":"add_item","track":"broll","item":{{"id":"s","start":0,"duration":1,
+                    "type":"shape","kind":"{kind}","fill":{{"color":"#FFFFFF"}},
+                    "frame":{{"x":0.125,"y":0.125,"w":0.75,"h":0.75}}}}}}]"##
+            ));
+            p.canvas = Canvas::new(128, 128);
+            let f = super::super::render_frame(&p, dir.path(), 0.0, 128, 128).unwrap();
+            for (x, y) in inside {
+                assert_eq!(rgb(&f, x, y), [255; 3], "{kind} at {x},{y}");
+            }
+            for (x, y) in outside {
+                assert_eq!(rgb(&f, x, y), [0; 3], "{kind} at {x},{y}");
             }
         }
     }

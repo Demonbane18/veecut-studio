@@ -378,7 +378,7 @@ impl Services {
             self.key_card(ui, service, ws);
         }
         ui.add_space(6.0);
-        self.agent_skills(ui)
+        self.agent_skill_rows(ui)
     }
 
     fn agent_card(&mut self, ui: &mut egui::Ui, kind: AgentKind, installed: bool, ws: &Workspace) {

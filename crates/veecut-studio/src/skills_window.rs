@@ -475,7 +475,7 @@ impl Services {
 
     /// The skills that only an agent uses, in Connections: what each is for, and with a press its
     /// facts.
-    pub(super) fn agent_skills(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+    pub(super) fn agent_skill_rows(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         let mut act = None;
         ui.horizontal(|ui| {
             ui.heading("Skills for your agent");

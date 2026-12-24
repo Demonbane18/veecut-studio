@@ -409,6 +409,11 @@ impl Studio {
 
     /// Does a suggestion at once. What is being written in the box stays there.
     pub(super) fn run_suggestion(&mut self, suggestion: &actions::Suggestion) {
+        if suggestion.action == "add_title" {
+            // Its words are only an example: here they are typed on the picture.
+            self.add_opening_title();
+            return;
+        }
         self.run_step(Step {
             action: suggestion.action.into(),
             inputs: suggestion.inputs.clone(),

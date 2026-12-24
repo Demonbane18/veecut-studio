@@ -230,9 +230,8 @@ fn add_hook(
                 text.replace('*', "")
             ));
         }
-    } else {
-        job.report.check("No opening title yet", Fix::OpeningTitle);
     }
+    // Without one nothing is wrong: `actions::suggest` offers a title.
     Ok(())
 }
 
@@ -1706,7 +1705,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_hook_omits_long_or_unfinished_sentences_and_requests_review() {
+    fn automatic_hook_omits_long_or_unfinished_sentences_and_nothing_is_wrong_then() {
         let ws = crate::workspace::Workspace { root: ".".into() };
         let req = super::super::EditRequest::new(VideoKind::TalkingHeadShort);
         for text in [
@@ -1726,7 +1725,7 @@ mod tests {
             let mut p = Project::new("t", req.kind, Canvas::vertical());
             add_hook(&mut job, &mut p, &t, None).unwrap();
             assert!(p.tracks.iter().all(|track| track.items.is_empty()));
-            assert_eq!(job.report.review.len(), 1);
+            assert!(job.report.review.is_empty(), "a title is a choice");
         }
     }
 

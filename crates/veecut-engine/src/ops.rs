@@ -15,7 +15,10 @@ use crate::project::{
 };
 use crate::render::math::pose_at;
 
+mod carry;
 mod clock;
+
+pub(crate) use carry::speaks;
 
 const EPS: f64 = 1e-6;
 
@@ -46,8 +49,9 @@ pub enum Op {
         #[serde(default)]
         end: Option<f64>,
     },
-    /// Move an item. Main-track clips move by `index` (their position in the sequence); other
-    /// items by `start`. `track` moves the item to another track.
+    /// Move an item. Main-track clips move by `index` (their position in the sequence) and take
+    /// their captions, titles, overlays, sounds and notes along; music stays. Other items move by
+    /// `start`. `track` moves the item to another track.
     Move {
         item: String,
         #[serde(default)]
@@ -368,13 +372,7 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                         .unwrap_or(items.len()),
                     (None, None) => items.len(),
                 };
-                // Inserting before the end of the main track pushes everything after it along;
-                // appending moves nothing.
-                let insert_at = items.get(at).map(|it| it.start);
-                p.tracks[0].items.insert(at, item);
-                if let Some(t) = insert_at {
-                    ripple_insert(p, t, dur);
-                }
+                insert_main(p, at, item);
             } else {
                 p.tracks[ti].items.push(item);
             }
@@ -790,17 +788,26 @@ fn move_item(
         let Some(index) = index else {
             bail!("main-track clips sit back to back; move them with \"index\" (0 is first)");
         };
-        let item = p.tracks[0].items.remove(ii);
-        let at = index.min(p.tracks[0].items.len());
-        p.tracks[0].items.insert(at, item);
+        let at = index.min(p.tracks[0].items.len() - 1);
+        carry::reorder(p, ii, at);
         return Ok(applied(
             format!("moved {id} to position {at} on the main track"),
             vec![id.into()],
         ));
     }
     let mut item = p.tracks[ti].items.remove(ii);
+    let (from, to) = (item.start, item.end());
     if let Some(s) = start {
         item.start = s;
+    }
+    if ti == 0 {
+        // As when it is deleted, its words and its time go. What it is put on closes up too.
+        cut_tracks(p, from, to, false);
+        if item.start >= to - EPS {
+            item.start -= to - from;
+        } else {
+            item.start = item.start.min(from);
+        }
     }
     if target == 0 {
         let items = &p.tracks[0].items;
@@ -812,12 +819,22 @@ fn move_item(
                     .unwrap_or(items.len())
             })
             .min(items.len());
-        p.tracks[0].items.insert(at, item);
+        insert_main(p, at, item);
     } else {
         p.tracks[target].items.push(item);
     }
     let name = p.tracks[target].id.clone();
     Ok(applied(format!("moved {id} on {name}"), vec![id.into()]))
+}
+
+/// Puts a clip among the main clips. Everything after it moves along on every track; at the end
+/// of the main track nothing moves.
+fn insert_main(p: &mut Project, at: usize, item: Item) {
+    let (next, len) = (p.tracks[0].items.get(at).map(|it| it.start), item.duration);
+    p.tracks[0].items.insert(at, item);
+    if let Some(t) = next {
+        ripple_insert(p, t, len);
+    }
 }
 
 /// Validate patch keys and JSON shapes before serde can discard unknown fields. The model's

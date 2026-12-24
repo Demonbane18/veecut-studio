@@ -80,7 +80,8 @@ executable, configuration home or spend ledger.
 
 - Times are seconds (f64) on the timeline; positions and sizes are fractions of the canvas.
 - `tracks[0]` is the magnetic main track: clips play back to back, `normalize()` recomputes
-  their starts, crossfades overlap the previous clip.
+  their starts, crossfades overlap the previous clip. A clip that changes places takes along what
+  most of lies on it (`ops/carry.rs`); music, and the words of a narration, stay.
 - Other tracks keep absolute starts. See [Primitives](#primitives) for visual track order.
 - Item bodies: `Clip` (an asset with its timing and treatment), `Text` (preset, style and
   position), `Caption` (words timed from item start), `Shape` and `Adjust`.

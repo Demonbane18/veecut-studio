@@ -22,7 +22,7 @@ This file is long. For one change, search it for the op's name, or for the user'
 - Sizes of text are fractions of the frame height. `0.045` is a medium caption.
 - `veecut status --json` lists every track with its items. Each item has an `id`, a `start` and a `duration`. Clip ids look like `clip-3`, text ids like `text-1`, caption pages like `cap-12`. Assets have ids like `asset-1`.
 - The standard tracks are `main` (the magnetic main track), `broll`, `text`, `captions`, `music` and `sfx`. Some recipes add a `voice` track. On the main track, clips play back to back and their starts are computed, so you change their order, not their start.
-- Edits on the main track keep every track in sync. `cut_range`, deleting a main clip and trimming one shorter cut that time from all tracks. Inserting a main clip before the end (`add_clip` with `index` or `start`, `duplicate`) or trimming one longer pushes later items on every track along; appending at the end moves nothing. Items that start at or after that point move; an item that runs across it stays where it is, so `split` that track there first if its second half should move too. Reordering main clips with `move` does not move the other tracks, so run `veecut captions --rebuild` after reordering. When the voice is on its own track (podcasts with `--voice` or several cameras, explainers), new picture time has no voice under it; add the matching voice piece with `add_clip` on the `voice` track.
+- Edits on the main track keep every track in sync. `cut_range`, deleting a main clip and trimming one shorter cut that time from all tracks. Inserting a main clip before the end (`add_clip` with `index` or `start`, `duplicate`) or trimming one longer pushes later items on every track along; appending at the end moves nothing. Items that start at or after that point move; an item that runs across it stays where it is, so `split` that track there first if its second half should move too. A main clip that changes places with `move` takes along what belongs to it (see [move](#move)). When the voice is on its own track (podcasts with `--voice` or several cameras, explainers), new picture time has no voice under it; add the matching voice piece with `add_clip` on the `voice` track.
 
 ## Cutting spoken words
 
@@ -72,6 +72,10 @@ Moves an item's edges, in timeline seconds. On a main-track clip the change ripp
 ### move
 
 Main-track clips move by `index` (their place in the sequence, 0 is first). Other items move by `start`. `track` moves an item to another track.
+
+A main clip takes along what belongs to it: the captions of its words, its voice when that is on a track of its own, and the titles, overlays, sound effects and notes that lie on it. Music stays, and so does anything that runs over the whole of another clip. Where a narration or a song sets the times (explainer, documentary, promo, music video), the captions, voice and titles stay with the sound and only overlays go along. There is nothing to rebuild after a move.
+
+A clip that leaves the main track for another one closes the gap, as `delete` does; a clip that joins the main track makes room for itself.
 
 ```json
 {"op":"move","item":"clip-7","index":0}

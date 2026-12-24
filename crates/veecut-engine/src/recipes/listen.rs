@@ -15,12 +15,9 @@ pub(super) fn speakers(project: &Project) -> Vec<&Asset> {
             .iter()
             .filter(|track| track.kind == kind && !track.muted)
             .flat_map(|track| track.items.iter().filter_map(Item::clip))
-            .filter(|clip| !clip.muted && clip.volume > 0.0 && !clip.duck);
+            .filter(|clip| ops::speaks(project, clip));
         for asset in clips.filter_map(|clip| project.asset(&clip.asset)) {
-            if asset.has_audio
-                && !matches!(asset.role, AssetRole::Music | AssetRole::Sfx)
-                && !found.iter().any(|known| known.id == asset.id)
-            {
+            if !found.iter().any(|known| known.id == asset.id) {
                 found.push(asset);
             }
         }

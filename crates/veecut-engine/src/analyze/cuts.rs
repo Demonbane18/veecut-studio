@@ -1217,7 +1217,7 @@ mod tests {
         );
         let loud = plan_cuts(&t, &pcm, SR, &CutSettings::natural());
         // Speech at -47 dBFS in the same room.
-        let room = |i: usize| if i % 2 == 0 { 1e-4 } else { -1e-4 };
+        let room = |i: usize| if i.is_multiple_of(2) { 1e-4 } else { -1e-4 };
         let quiet: Vec<f32> = (pcm.iter().enumerate())
             .map(|(i, s)| s * 0.02 + room(i))
             .collect();

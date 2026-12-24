@@ -953,14 +953,19 @@ mod tests {
             error.downcast::<Missing>().unwrap()
         };
         let bare = missing(&EditRequest::new(VideoKind::Promo));
-        assert_eq!(bare.needs.len(), 2);
-        assert_eq!(bare.needs[0].give, ["--music", "inbox/song.wav"]);
-        assert!(bare.needs[0].found && !bare.needs[1].found);
-        let vlog = missing(&EditRequest::new(VideoKind::Vlog));
+        assert_eq!(bare.needs.len(), 1);
+        assert!(!bare.needs[0].found);
+        let clip = missing(&EditRequest::new(VideoKind::MusicVideo));
+        assert_eq!(clip.needs[0].give, ["--music", "inbox/song.wav"]);
         assert_eq!(
-            vlog.needs[1].give,
+            clip.needs[1].give,
             ["inbox/beach_trip/a.png", "inbox/beach_trip/b.png"]
         );
+        assert!(clip.needs[0].found && clip.needs[1].found);
+        // VeeCut makes the music of a vlog when nobody gave a song.
+        let vlog = missing(&EditRequest::new(VideoKind::Vlog));
+        assert_eq!(vlog.needs.len(), 1);
+        assert_eq!(vlog.needs[0].give, clip.needs[1].give);
         let film = missing(&EditRequest::new(VideoKind::Documentary));
         assert_eq!(film.needs.len(), 2, "{film}");
         assert!(film.needs[0].what.starts_with("a recording"));

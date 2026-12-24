@@ -1075,7 +1075,7 @@ fn suggestions_follow_the_edit() {
     let vague = desk();
     let mut words = vague.words();
     for word in &mut words.words {
-        word.text = plain(&word.text);
+        word.text = "it".into();
     }
     words
         .save(&vague.file.with_file_name("transcript.json"))

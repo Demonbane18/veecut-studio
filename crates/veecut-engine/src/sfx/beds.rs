@@ -105,8 +105,8 @@ impl Bed {
     /// The loop of the sound kit it is, and what brings that to [`BED_LUFS`]; measured.
     fn kit(self) -> Option<(Sound, f32)> {
         match self {
-            Bed::Arcade => Some((Sound::Chiptune, 0.61)),
-            Bed::Forest => Some((Sound::ForestNight, 0.89)),
+            Bed::Arcade => Some((Sound::Chiptune, 0.44)),
+            Bed::Forest => Some((Sound::ForestNight, 0.63)),
             Bed::Pads | Bed::Plucks | Bed::Beat => None,
         }
     }

@@ -24,6 +24,10 @@ struct Version {
     /// When the next save replaced it.
     until: Option<SystemTime>,
     project: Project,
+    /// The last thing that was done in it: "Music added".
+    did: String,
+    /// Where that shows. None when it concerns the whole video.
+    at: Option<f64>,
     /// What was changed from then to now, when that can be put into words.
     since: String,
 }
@@ -55,6 +59,27 @@ impl Version {
     }
 }
 
+/// What `project` did to the version before it, the most noticeable part of it, and where to look.
+fn last_done(before: Option<&Project>, project: &Project, dir: &Path) -> (String, Option<f64>) {
+    let empty = |project: &Project| project.main().items.is_empty();
+    match before {
+        _ if empty(project) => ("Empty".into(), None),
+        Some(before) if !empty(before) => {
+            let changes = changes::between(before, project, dir);
+            let words = changes.lines.first().map(std::slice::from_ref);
+            let words = match Changes::sentence(words.unwrap_or_default()) {
+                // All it leaves out are the marks on the timeline.
+                words if words.is_empty() => "Marker".into(),
+                words => words,
+            };
+            (words, changes.times.first().copied())
+        }
+        Some(_) => ("First cut".into(), None),
+        // The ones before it are gone.
+        None => ("The earliest".into(), None),
+    }
+}
+
 fn since(then: &Project, now: &Project, dir: &Path) -> String {
     let changes = changes::between(then, now, dir).lines;
     if changes.is_empty() {
@@ -67,20 +92,22 @@ fn since(then: &Project, now: &Project, dir: &Path) -> String {
 /// The versions' pictures, each drawn once its card is in sight, on a worker that ends with the
 /// window.
 struct Pictures {
-    ask: mpsc::Sender<(usize, Project)>,
+    ask: mpsc::Sender<(usize, Project, Option<f64>)>,
     drawn: mpsc::Receiver<(usize, Option<egui::ColorImage>)>,
     /// By version: nothing until it was asked for, then nothing in it until it is drawn.
     ready: HashMap<usize, Option<egui::TextureHandle>>,
 }
 
 impl Pictures {
-    /// Of the project in `dir`, all at `at` so that they show what changed there.
+    /// Of the project in `dir`, each where its last change shows, and else at `at`.
     fn start(dir: PathBuf, at: f64) -> Self {
-        let (ask, jobs) = mpsc::channel::<(usize, Project)>();
+        let (ask, jobs) = mpsc::channel::<(usize, Project, Option<f64>)>();
         let (done, drawn) = mpsc::channel();
         thread::spawn(move || {
-            for (index, project) in jobs {
+            for (index, project, change) in jobs {
                 let [width, height] = playback::preview_size(&project.canvas, PICTURE);
+                // A little into it: most things come in with a movement.
+                let at = change.map_or(at, |at| at + 0.7);
                 let at = playback::paused_frame_time(&project, at);
                 let frame = render::render_frame(&project, &dir, at, width, height);
                 if done
@@ -109,7 +136,7 @@ impl Pictures {
 
     fn of(&mut self, index: usize, version: &Version) -> Option<&egui::TextureHandle> {
         let ready = self.ready.entry(index).or_insert_with(|| {
-            let _ = self.ask.send((index, version.project.clone()));
+            let _ = self.ask.send((index, version.project.clone(), version.at));
             None
         });
         ready.as_ref()
@@ -130,8 +157,15 @@ fn read(snapshots: Vec<PathBuf>, current: &Project, dir: &Path) -> Vec<Version> 
                 until: mtime(&path),
                 since: since(&project, current, dir),
                 project,
+                did: String::new(),
+                at: None,
             });
         }
+    }
+    for index in 0..found.len() {
+        let before = found.get(index + 1).map(|version| &version.project);
+        let (did, at) = last_done(before, &found[index].project, dir);
+        (found[index].did, found[index].at) = (did, at);
     }
     found
 }
@@ -194,12 +228,13 @@ impl Studio {
                 .min_scrolled_height(height)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width() - 8.0);
-                    kit::card_grid(ui, rows.len(), 1.0, None, |ui, index| {
+                    kit::card_grid_from(ui, 128.0, rows.len(), 1.1, None, |ui, index| {
                         let version = &rows[index];
                         let picture = versions.pictures.of(index, version);
                         let (when, length) =
                             (version.when(), short_duration(version.project.duration()));
-                        let card = kit::Card::new(&when)
+                        let card = kit::Card::new(&version.did)
+                            .under(&when)
                             .note(&length)
                             .selected(index == versions.chosen)
                             .without_plus();
@@ -231,7 +266,7 @@ impl Studio {
                 value: json!(version.project),
             }])
         {
-            let title = format!("Back to {}", version.when());
+            let title = format!("Back to “{}”", version.did);
             self.say_done(title, version.contents());
             return;
         }
@@ -258,9 +293,47 @@ mod tests {
         }
         std::fs::write(dir.join(".history/999999.json"), "{").unwrap();
         let found = read(ws.snapshots(&dir).unwrap(), &project, &dir);
+        assert_eq!(found[0].did, "Empty");
         let names: Vec<&str> = found.iter().map(|v| v.project.name.as_str()).collect();
         assert_eq!(names, ["Three", "Two", "One"]);
         assert_eq!(found[0].contents(), "0 clips, 0 captions, 0:00");
         assert_eq!(found[0].when(), "just now");
+    }
+
+    #[test]
+    fn a_version_is_called_after_what_was_done_last_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        let (dir, mut project) = ws
+            .create_project("Trip", VideoKind::default(), Canvas::square())
+            .unwrap();
+        project.assets.push(Asset {
+            id: "sea".into(),
+            path: "sea.png".into(),
+            kind: AssetKind::Image,
+            role: AssetRole::Source,
+            duration: 0.0,
+            width: 64,
+            height: 64,
+            fps: 0.0,
+            has_audio: false,
+        });
+        let clip = ItemBody::Clip(Clip::new("sea", 0.0));
+        project
+            .main_mut()
+            .items
+            .push(Item::new("c", 0.0, 9.0, clip));
+        ws.save_project(&dir, &project).unwrap();
+        let title = crate::timeline::preset_text(TextPreset::Hook, 4.0);
+        ops::apply(&mut project, &title).unwrap();
+        ws.save_project(&dir, &project).unwrap();
+        project.canvas = Canvas::vertical();
+        ws.save_project(&dir, &project).unwrap();
+        project.name = "Trip to Siargao".into();
+        let found = read(ws.snapshots(&dir).unwrap(), &project, &dir);
+        let named: Vec<_> = found.iter().map(|v| (v.did.as_str(), v.at)).collect();
+        assert!(named[0].0.ends_with("added"), "{named:?}");
+        assert_eq!(named[0].1, Some(4.0), "its picture shows the title");
+        assert_eq!(named[1..], [("First cut", None), ("Empty", None)]);
     }
 }

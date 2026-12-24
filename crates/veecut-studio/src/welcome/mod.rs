@@ -906,7 +906,9 @@ mod tests {
             cmd.arg("-y").args(args.split_whitespace());
             media::run(cmd.arg(trip.join(name))).unwrap();
         };
-        run("-f lavfi -i testsrc=s=64x36:r=10:d=2 -c:v mpeg4", "sea.mp4");
+        // Noise, like water filmed: a test pattern would pass for a screen recording.
+        let sea = "nullsrc=s=64x36:r=10:d=2,geq=random(1)*255:128:128";
+        run(&format!("-f lavfi -i {sea} -c:v mpeg4"), "sea.mp4");
         run("-f lavfi -i sine=d=4", "song.wav");
         screen.studio.start.give(vec![trip.clone()]);
         screen.settle();

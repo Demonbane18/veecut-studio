@@ -1073,8 +1073,8 @@ pub enum Fx {
     Posterize,
     // Since format 5 (`Item::needs_v5` goes by the order). Where size or speed is 0 these use the
     // default that `params` lists.
-    /// An old video tape: colors smear sideways and a noisy band rolls through. Speed sets the
-    /// refresh rate, seed the pattern.
+    /// An old video tape: colors smear sideways and a noisy band rolls through. Speed sets how
+    /// many times a second it comes by, seed the pattern.
     Vhs,
     /// Bulges the middle of the picture, like a very wide lens.
     Fisheye,
@@ -1272,8 +1272,11 @@ pub struct Shape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ShapeKind {
+    /// A rectangle; `radius` rounds its corners.
     Rect,
+    /// An ellipse, or a circle in a square frame.
     Ellipse,
+    /// A straight line across the middle of its frame; it needs a stroke.
     Line,
     // Since format 5 (`Item::needs_v5` goes by the order).
     /// A block arrow pointing right.
@@ -1282,6 +1285,7 @@ pub enum ShapeKind {
     Star,
     /// A triangle with its point up.
     Triangle,
+    /// A heart.
     Heart,
     /// A speech bubble with its tail at the lower left.
     Bubble,
@@ -1401,7 +1405,7 @@ pub enum TransitionKind {
     /// The previous picture zooms out faster and faster over its last frames, then this clip
     /// cuts in.
     Whip,
-    /// Resolves from large nearest-colour blocks to sharp in six steps (typically 0.4 s).
+    /// Resolves from large nearest-colour blocks to sharp in six steps.
     Pixelate,
     // Since format 5 (`Clip::needs_v5` goes by the order).
     /// Dip through white.
@@ -1494,8 +1498,8 @@ impl TransitionKind {
 /// overlay track it is how the clip enters over the picture below it (crossfade fades it in,
 /// flash is a white box in its frame, tiles reveal it pane by pane). Only crossfade overlaps the
 /// previous main-track clip; the others are cut effects whose `duration` is the effect length.
-/// Typical lengths at 30 fps: flash 1 frame, negative 4 (2 out, 2 in), glitch 4, tiles 9,
-/// focus 9, whip 4.
+/// `TransitionKind::usual_length` has the length for each kind. Moves that show both clips, dips
+/// and fades have the cut in their middle; the clip that is not playing there is held still.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Transition {
     pub kind: TransitionKind,
@@ -2100,15 +2104,24 @@ impl TextPreset {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Anim {
+    /// Is simply there.
     None,
+    /// Fades in.
     #[default]
     Fade,
+    /// Pops up to size, a little too far at first.
     Pop,
+    /// Slides up into place.
     SlideUp,
+    /// Slides down into place.
     SlideDown,
+    /// Slides to the left into place.
     SlideLeft,
+    /// Slides to the right into place.
     SlideRight,
+    /// Is typed out from the first letter to the last.
     Typewriter,
+    /// Is uncovered from left to right.
     Wipe,
     // Since format 5 (`Item::needs_v5` goes by the order).
     /// Grows into place.
@@ -2169,6 +2182,7 @@ impl Anim {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LoopAnim {
+    /// Stays still.
     #[default]
     None,
     /// Swells and shrinks a little.

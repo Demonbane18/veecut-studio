@@ -155,18 +155,49 @@
       "description": "How something comes in. Leaving plays the same move backwards.",
       "oneOf": [
         {
+          "description": "Is simply there.",
           "type": "string",
-          "enum": [
-            "none",
-            "fade",
-            "pop",
-            "slide_up",
-            "slide_down",
-            "slide_left",
-            "slide_right",
-            "typewriter",
-            "wipe"
-          ]
+          "const": "none"
+        },
+        {
+          "description": "Fades in.",
+          "type": "string",
+          "const": "fade"
+        },
+        {
+          "description": "Pops up to size, a little too far at first.",
+          "type": "string",
+          "const": "pop"
+        },
+        {
+          "description": "Slides up into place.",
+          "type": "string",
+          "const": "slide_up"
+        },
+        {
+          "description": "Slides down into place.",
+          "type": "string",
+          "const": "slide_down"
+        },
+        {
+          "description": "Slides to the left into place.",
+          "type": "string",
+          "const": "slide_left"
+        },
+        {
+          "description": "Slides to the right into place.",
+          "type": "string",
+          "const": "slide_right"
+        },
+        {
+          "description": "Is typed out from the first letter to the last.",
+          "type": "string",
+          "const": "typewriter"
+        },
+        {
+          "description": "Is uncovered from left to right.",
+          "type": "string",
+          "const": "wipe"
         },
         {
           "description": "Grows into place.",
@@ -1332,7 +1363,7 @@
           "const": "posterize"
         },
         {
-          "description": "An old video tape: colors smear sideways and a noisy band rolls through. Speed sets the\nrefresh rate, seed the pattern.",
+          "description": "An old video tape: colors smear sideways and a noisy band rolls through. Speed sets how\nmany times a second it comes by, seed the pattern.",
           "type": "string",
           "const": "vhs"
         },
@@ -1701,10 +1732,9 @@
       "description": "A small move that repeats for as long as something is on screen.",
       "oneOf": [
         {
+          "description": "Stays still.",
           "type": "string",
-          "enum": [
-            "none"
-          ]
+          "const": "none"
         },
         {
           "description": "Swells and shrinks a little.",
@@ -1987,13 +2017,19 @@
     "ShapeKind": {
       "oneOf": [
         {
+          "description": "A rectangle; `radius` rounds its corners.",
           "type": "string",
-          "enum": [
-            "rect",
-            "ellipse",
-            "line",
-            "heart"
-          ]
+          "const": "rect"
+        },
+        {
+          "description": "An ellipse, or a circle in a square frame.",
+          "type": "string",
+          "const": "ellipse"
+        },
+        {
+          "description": "A straight line across the middle of its frame; it needs a stroke.",
+          "type": "string",
+          "const": "line"
         },
         {
           "description": "A block arrow pointing right.",
@@ -2009,6 +2045,11 @@
           "description": "A triangle with its point up.",
           "type": "string",
           "const": "triangle"
+        },
+        {
+          "description": "A heart.",
+          "type": "string",
+          "const": "heart"
         },
         {
           "description": "A speech bubble with its tail at the lower left.",
@@ -2479,7 +2520,7 @@
       ]
     },
     "Transition": {
-      "description": "How a clip comes in. On the main track it is a transition from the previous clip; on an\noverlay track it is how the clip enters over the picture below it (crossfade fades it in,\nflash is a white box in its frame, tiles reveal it pane by pane). Only crossfade overlaps the\nprevious main-track clip; the others are cut effects whose `duration` is the effect length.\nTypical lengths at 30 fps: flash 1 frame, negative 4 (2 out, 2 in), glitch 4, tiles 9,\nfocus 9, whip 4.",
+      "description": "How a clip comes in. On the main track it is a transition from the previous clip; on an\noverlay track it is how the clip enters over the picture below it (crossfade fades it in,\nflash is a white box in its frame, tiles reveal it pane by pane). Only crossfade overlaps the\nprevious main-track clip; the others are cut effects whose `duration` is the effect length.\n`TransitionKind::usual_length` has the length for each kind. Moves that show both clips, dips\nand fades have the cut in their middle; the clip that is not playing there is held still.",
       "type": "object",
       "properties": {
         "duration": {
@@ -2538,7 +2579,7 @@
           "const": "whip"
         },
         {
-          "description": "Resolves from large nearest-colour blocks to sharp in six steps (typically 0.4 s).",
+          "description": "Resolves from large nearest-colour blocks to sharp in six steps.",
           "type": "string",
           "const": "pixelate"
         },

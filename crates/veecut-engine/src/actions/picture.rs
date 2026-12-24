@@ -10,7 +10,7 @@ use crate::look;
 use crate::ops::{self, Op};
 use crate::project::{
     Adjust, AssetKind, AssetRole, Backdrop, Canvas, CaptionMode, Color, Effect, Fit, Fx, Item,
-    ItemBody, LookPreset, Project, Rect, Shape, ShapeKind, Stroke, TrackKind, VideoKind,
+    ItemBody, LookPreset, Project, Rect, Shape, ShapeKind, Stroke, TrackKind, VideoKind, Zoom,
 };
 use crate::recipes::{self, Camera, count};
 use crate::skills;
@@ -379,6 +379,19 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
         _ => 1.0,
     };
     let mut camera = Camera::for_kind(edit.p.kind);
+    // The zooms people made stay. Those VeeCut put there make room for the new ones.
+    let own: std::collections::BTreeMap<String, Vec<Zoom>> = (edit.p.main().items.iter())
+        .filter_map(|item| {
+            let clip = item.clip()?;
+            let faces = edit.p.faces.contains_key(&clip.asset);
+            let own = clip
+                .zooms
+                .iter()
+                .filter(|z| !punched(z, camera.scale, faces));
+            Some((item.id.clone(), own.cloned().collect::<Vec<_>>()))
+        })
+        .filter(|(_, zooms)| !zooms.is_empty())
+        .collect();
     camera.scale = 1.0 + (camera.scale - 1.0) * stronger;
     let gaps: Vec<(f64, bool)> = said
         .words
@@ -418,28 +431,53 @@ pub(super) fn punch_ins(edit: &mut Edit) -> Result<Report> {
         let Some(clip) = item.clip().filter(|clip| voices.contains(&clip.asset)) else {
             continue;
         };
-        n += clip.zooms.len();
+        let own = own.get(&item.id).map_or(&[][..], Vec::as_slice);
+        let free = |zoom: &&Zoom| {
+            let apart = |o: &Zoom| o.at + o.duration <= zoom.at || o.at >= zoom.at + zoom.duration;
+            own.iter().all(apart)
+        };
+        let new: Vec<&Zoom> = clip.zooms.iter().filter(free).collect();
+        n += new.len();
+        if let Some(first) = new.first() {
+            edit.changed.push(item.id.clone());
+            edit.look_at.get_or_insert(item.start + first.at);
+        }
+        let mut zooms: Vec<&Zoom> = own.iter().chain(new).collect();
+        zooms.sort_by(|a, b| a.at.total_cmp(&b.at));
         ops.push(Op::Patch {
             item: item.id.clone(),
-            patch: json!({ "zooms": clip.zooms, "focus": clip.focus }),
+            patch: json!({ "zooms": zooms, "focus": clip.focus }),
         });
-        if !clip.zooms.is_empty() {
-            edit.changed.push(item.id.clone());
-            edit.look_at.get_or_insert(item.start + clip.zooms[0].at);
-        }
     }
     if n == 0 {
-        return nothing("The shots are too short for punch-ins.");
+        return nothing(match own.is_empty() {
+            true => "The shots are too short for punch-ins.",
+            false => "Your own zooms leave no room for more.",
+        });
     }
     ops::apply_all(&mut edit.p, &ops)?;
     if edit.p.main() == edit.scene.project.main() {
         return nothing("The punch-ins are already there.");
     }
     reframe(edit)?;
-    Ok((
-        format!("Added {}", count(n, "punch-in")),
-        Some(String::new()),
-    ))
+    let kept: usize = own.values().map(Vec::len).sum();
+    let detail = match kept {
+        0 => String::new(),
+        1 => "your own zoom stays".into(),
+        _ => "your own zooms stay".into(),
+    };
+    Ok((format!("Added {}", count(n, "punch-in")), Some(detail)))
+}
+
+/// Whether VeeCut made this zoom: it jumps in at the face, by an amount that `strength` gives, or
+/// by the part of it that [`reframe`] left for a caption. `scale` is the usual one.
+fn punched(zoom: &Zoom, scale: f32, faces: bool) -> bool {
+    let amount = |strength: f32, left: f32| 1.0 + (scale - 1.0) * strength * left;
+    let usual = [0.55, 1.0, 1.6].into_iter().any(|strength| {
+        let near = |left: f32| (zoom.scale - amount(strength, left)).abs() < 0.002;
+        [1.0, 0.5, 0.25, 0.0].into_iter().any(near)
+    });
+    usual && zoom.ease == 0.0 && (zoom.focus.is_some() || !faces)
 }
 
 /// Nudges shots whose new framing left no place for a caption, the way a recipe finishes.

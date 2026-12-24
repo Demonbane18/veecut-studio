@@ -22,7 +22,7 @@ use crate::media;
 use crate::ops::{self, Op};
 use crate::project::{
     AssetKind, AssetRole, CaptionMode, Color, KenBurns, Point, Project, TextPreset, Transition,
-    TransitionKind, TreatLook, Treatment,
+    TransitionKind, TreatLook, Treatment, VideoKind,
 };
 use crate::sfx::{self, Cue, Sound};
 use crate::style::Sound as StyleSound;
@@ -1024,8 +1024,9 @@ fn bind_picture_lines(
 }
 
 pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
-    // The voice of a script, or a person on camera.
-    let narration = job.req.script.as_ref().and(job.req.voice.clone());
+    // The voice of a script or of a faceless video, or a person on camera.
+    let faceless = job.req.script.is_some() || job.req.kind == VideoKind::Explainer;
+    let narration = job.req.voice.clone().filter(|_| faceless);
     let narrated = narration.is_some();
     let source = match narration {
         Some(voice) => voice,
@@ -1050,6 +1051,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     progress("Planning cuts");
     let mut plan = narration_cuts(job, &p, &transcript, &samples)?;
     if narrated {
+        note_reviews(job, &plan.removed);
         lay_voice(&mut p, &src, &plan.keep)?;
     } else {
         super::edges::settle(&source, &transcript, &mut plan.keep);
@@ -1110,6 +1112,14 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             progress,
         );
         if materials.is_empty() && !make_pictures {
+            if job.req.kind == VideoKind::Explainer {
+                // The words can carry it, and the voice is there already.
+                super::discard_unfinished(job.ws, &job.report);
+                job.report.started.clear();
+                let none = "Looked for free pictures and found none that fit";
+                job.report.summary.push(none.into());
+                return super::speech::explainer(job, progress);
+            }
             if narrated {
                 bail!(Stuck::new(
                     "VeeCut found no free pictures for this script. Add your own.",

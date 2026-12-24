@@ -100,12 +100,7 @@ impl Start {
             Means::Lines | Means::Lyrics => request.copy = Some(words.to_owned()),
             Means::Nothing | Means::Wish => {}
         }
-        if self.finds(kind) {
-            // The recipe that looks for pictures. A faceless video keeps its own shape.
-            request.canvas = Some(self.canvas(kind));
-            request.kind = VideoKind::Documentary;
-            request.find = true;
-        }
+        request.find = self.finds(kind);
         if request.kind == VideoKind::Explainer {
             request.motion = options.motion;
         }

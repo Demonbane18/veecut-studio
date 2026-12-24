@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use super::{
-    Job, Recording, SAMPLE_RATE, add_captions, audio_track, edges, hear, hook, hook_from, lay_main,
-    music_bed, pcm, place_audio, place_broll, text_sfx, track_face,
+    EditRequest, Job, Recording, SAMPLE_RATE, add_captions, audio_track, edges, hear, hook,
+    hook_from, lay_main, music_bed, pcm, place_audio, place_broll, text_sfx, track_face,
 };
 use crate::analyze::{self, CutReason};
 use crate::fix::Fix;
@@ -758,11 +758,13 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
 
 /// Faceless explainer: narration on a voice track, one visual per sentence (images drift with a
 /// slow push, videos play muted), captions as the main text, a ducked music bed.
-pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
+/// The narration of an explainer, and what is seen meanwhile. Bad files are refused before there is
+/// a project that could become the default.
+pub(super) fn narration(req: &EditRequest) -> Result<(PathBuf, Vec<PathBuf>)> {
     let mut visuals: Vec<PathBuf> = Vec::new();
-    let mut voice = job.req.voice.clone();
+    let mut voice = req.voice.clone();
     let mut first_video = None;
-    for s in &job.req.sources {
+    for s in &req.sources {
         let info = media::probe(s)?;
         if info.kind == AssetKind::Audio && voice.is_none() {
             voice = Some(s.clone());
@@ -775,23 +777,21 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
     }
     if voice.is_none() {
         voice = first_video;
-        if !job.req.broll.is_empty() {
+        if !req.broll.is_empty() {
             visuals.retain(|path| Some(path) != voice.as_ref());
         }
     }
-    visuals.extend(job.req.broll.iter().cloned());
+    visuals.extend(req.broll.iter().cloned());
     let voice = voice.context("an explainer needs a narration")?;
-    let voice_info = media::probe(&voice)?;
-    if job.req.picture_style.is_some() {
+    if req.picture_style.is_some() {
         visuals.retain(|path| path != &voice);
     }
-    if !voice_info.has_audio {
+    if !media::probe(&voice)?.has_audio {
         bail!(
             "{} has no sound, so there is no narration.",
             voice.display()
         );
     }
-    // Reject bad B-roll before creating a project that could become the default.
     for visual in &visuals {
         if media::probe(visual)?.kind == AssetKind::Audio {
             bail!(
@@ -800,8 +800,13 @@ pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result
             );
         }
     }
+    Ok((voice, visuals))
+}
+
+pub(super) fn explainer(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
+    let (voice, visuals) = narration(job.req)?;
     let synced_picture =
-        voice_info.kind == AssetKind::Video && visuals.len() == 1 && visuals[0] == voice;
+        visuals.len() == 1 && visuals[0] == voice && media::probe(&voice)?.kind == AssetKind::Video;
     let name = job.req.name.clone().unwrap_or_else(|| stem(&voice));
     let canvas = job.canvas(30.0);
     let (dir, mut p) = job.start(&name, canvas)?;

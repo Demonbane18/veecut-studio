@@ -114,8 +114,8 @@ pub struct EditArgs {
     /// workspace for agents). VeeCut speaks it, and the files and --broll are its pictures.
     #[arg(long)]
     pub script: Option<String>,
-    /// With --script: the person said yes to the download its voice needs.
-    #[arg(long, requires = "script")]
+    /// With a script: the person said yes to the download its voice needs.
+    #[arg(long)]
     pub download: bool,
     /// Explainer visual motion: hold, push or glide. Omit to keep recipe defaults.
     #[arg(long, value_name = "MOTION")]
@@ -1172,6 +1172,9 @@ impl Ctx {
         let chosen = recipes::choose(&self.ws, &files, kind, &mut req, progress)?;
         for line in &chosen {
             progress(line);
+        }
+        if let Some(script) = &mut req.script {
+            script.download = args.download;
         }
         let made = recipes::edit(&self.ws, &req, progress, &mut |quote| {
             let mut output = std::io::stderr().lock();

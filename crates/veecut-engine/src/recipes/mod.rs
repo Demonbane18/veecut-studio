@@ -12,7 +12,7 @@ mod listen;
 mod receipt;
 pub mod sample;
 mod speech;
-pub use choose::{Missing, Need, choose, quoted, quoted_path};
+pub use choose::{Missing, Need, choose, folder, quoted, quoted_path};
 pub use listen::{NobodySpeaks, heard, listen, unheard};
 pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
@@ -247,6 +247,20 @@ pub fn edit_until(
         None => None,
     };
     let req = narrated.as_ref().unwrap_or(req);
+    // The recipe that looks for pictures also does it for a faceless video, in the shape of that.
+    let looking = match req.kind == VideoKind::Explainer && req.find {
+        true => {
+            let (voice, broll) = speech::narration(req)?;
+            Some(EditRequest {
+                voice: Some(voice),
+                broll,
+                sources: Vec::new(),
+                ..req.clone()
+            })
+        }
+        false => None,
+    };
+    let req = looking.as_ref().unwrap_or(req);
     let mut job = Job {
         ws,
         req,
@@ -262,11 +276,11 @@ pub fn edit_until(
         }
         VideoKind::Podcast => speech::podcast(&mut job, &mut forward),
         VideoKind::Clips => speech::clips(&mut job, &mut forward),
-        VideoKind::Explainer => speech::explainer(&mut job, &mut forward),
+        VideoKind::Explainer if !req.find => speech::explainer(&mut job, &mut forward),
         VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => {
             beat::edit(&mut job, &mut forward)
         }
-        VideoKind::Documentary => documentary::edit(&mut job, &mut forward),
+        VideoKind::Documentary | VideoKind::Explainer => documentary::edit(&mut job, &mut forward),
     };
     if cancel.is_stopped() {
         discard_unfinished(ws, &job.report);

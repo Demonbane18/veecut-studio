@@ -507,7 +507,7 @@ fn card(ui: &mut Ui, item: &Item, held: bool, busy: bool, can_add: bool) -> Opti
     } else {
         c.title.trim()
     };
-    let length = if c.kind == MediaKind::Video && c.duration > 0.0 {
+    let length = if c.kind != MediaKind::Image && c.duration > 0.0 {
         short_duration(c.duration)
     } else if c.kind == MediaKind::Video {
         "Video".into()

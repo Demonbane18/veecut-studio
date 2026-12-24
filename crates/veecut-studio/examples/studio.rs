@@ -5,6 +5,7 @@
 //!
 fn main() -> anyhow::Result<()> {
     veecut_engine::transcribe::serve_speech_model();
+    veecut_engine::sound::serve();
     let mut args = std::env::args_os().skip(1);
     let workspace = args
         .next()

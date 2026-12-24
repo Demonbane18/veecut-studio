@@ -9,8 +9,8 @@ rust-version.workspace = true
 
 [features]
 default = ["studio", "whisper"]
-# The desktop editor (`veecut studio`).
-studio = ["dep:veecut-studio"]
+# The desktop editor (`veecut studio`), and `veecut record`, which needs the same audio library.
+studio = ["dep:veecut-studio", "veecut-engine/microphone"]
 # Local transcription through whisper.cpp.
 whisper = ["veecut-engine/whisper", "veecut-studio?/whisper"]
 

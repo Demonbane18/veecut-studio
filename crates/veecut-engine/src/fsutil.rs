@@ -78,6 +78,26 @@ fn replace(path: &Path, bytes: &[u8], like: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+/// A file in `folder` to make a new file in before it gets its name. It goes when it is dropped,
+/// and has the permissions of any new file, not tempfile's 0600.
+pub(crate) fn part_file(
+    folder: &Path,
+    prefix: &str,
+    suffix: &str,
+) -> Result<tempfile::NamedTempFile> {
+    fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix).suffix(suffix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    builder
+        .tempfile_in(folder)
+        .with_context(|| format!("creating a file in {}", folder.display()))
+}
+
 /// Refuses a regular file marked read-only or one this user has no write access to. Replacing it
 /// through its folder would bypass that protection. Missing files and non-regular entries,
 /// including leaf symlinks, pass without following them.

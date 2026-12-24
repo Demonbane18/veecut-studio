@@ -28,6 +28,14 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Type words and get a voice-over: `veecut say "…"` puts it on the timeline, with captions in exactly your words. English and Filipino voices run on your computer, free and offline after one download that VeeCut asks about first. `veecut voices` lists them, and you can add your own voice.
 - Turn a script into a finished explainer or documentary without recording anything: `veecut edit --script script.txt --voice Ximena --broll …`.
 
+- A video laid over the main one can be heard: set `heard` on it, for reactions and picture in picture. It keeps its volume, fades and speed, and a voice in it turns the music down.
+- Clean up the voice in one clip, from a little to completely: `clean` takes hiss, hum and traffic away and evens out the words. It is worked out once for a recording, so playback starts right after a change.
+- Record a voice-over from your microphone with `veecut record`. It counts to three, shows how loud you are and puts the take on the voice track. The recording stays on your computer.
+- Save only the sound of an edit: `veecut render --audio talk.mp3`, or `.m4a` or `.wav`. It sounds exactly like the video.
+- Calm music that VeeCut plays itself, free to use anywhere: `veecut music pads`, `plucks` or `beat`. It is made for the length of your edit and ends with it.
+- Search free music and sound effects: `veecut find "calm piano" --music` and `--sounds` show only what a published video may use, and keep the credit line.
+- Nine voices for a clip: deep, high, robot, phone, megaphone, radio, echo, cave and underwater. The words stay on the picture.
+
 ### Changed
 
 - A project that uses anything new since 0.3.1 is saved in project format 5. Older versions say it needs a newer VeeCut instead of dropping parts of it. Other projects are saved exactly as before.
@@ -35,6 +43,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 ### Fixed
 
 - A project with hundreds of files no longer reads pictures of all of them into memory when it opens.
+- Speech with **Clean up voice** on came 25 ms after the picture. It is on the picture now.
+- The last moment of a clip with a changed speed is no longer silent.
+- The sound of an edit with a crossfade over music could end early.
+- Music under somebody who speaks quietly was louder than the voice. It stays below it now when you add it.
 - An edit handed to DaVinci Resolve or Final Cut Pro no longer plays the sound of clips over the main track, which is silent in VeeCut.
 - Simple edits without an agent: `veecut do "cut the pauses and add captions"` understands plain English and Taglish, `veecut do` suggests what to improve next with real numbers, and `veecut do --list` shows all 28 actions. Each request is one step to undo.
 - Agents get the same as the MCP tools `do` and `actions`, so a common change takes one call instead of five to thirteen. MCP clients also list ten ready requests.

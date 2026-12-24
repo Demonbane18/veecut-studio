@@ -5,13 +5,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::media::{self, ffmpeg};
-use crate::project::{AssetKind, AssetRole, AudioMix, Clip, Item, Project, TrackKind};
+use crate::project::{AssetKind, AssetRole, AudioMix, Clip, Item, Project, TrackKind, VoiceFx};
 use crate::qa::Loudness;
-
-use super::math::atempo_chain;
+use crate::sound::{clean, voice};
 
 pub fn mix_audio(
     project: &Project,
@@ -28,10 +27,11 @@ pub fn mix_audio(
         std::fs::create_dir_all(parent)
             .with_context(|| format!("creating {}", parent.display()))?;
     }
-    let clips = collect(project, project_dir, start, end)?;
+    let mut clips = collect(project, project_dir, start, end)?;
     if clips.is_empty() {
         return write_silence(out_wav, dur);
     }
+    clean::make(&find_cleaned(&mut clips, project_dir)?)?;
     if normalize {
         let tmp = tempfile::NamedTempFile::new().context("creating a temp wav for loudness")?;
         run_mix(clips, tmp.path(), dur, &project.audio)?;
@@ -58,15 +58,17 @@ pub fn mix_audio(
 /// reusable. The folder it is made in is chosen after looking up the cache.
 pub struct PreviewMix {
     pub key: Option<u64>,
+    project_dir: PathBuf,
     clips: Vec<Aud>,
     seconds: f64,
     audio: AudioMix,
 }
 
 impl PreviewMix {
-    /// The ffmpeg runs, in order, that leave the mix in `dir/mix.wav`: one, or for hundreds of
-    /// clips also the batches before it, whose files stay in `dir`.
-    pub fn commands(self, dir: &Path) -> Result<Vec<Command>> {
+    /// The runs, in order, that leave the mix in `dir/mix.wav`: one of ffmpeg, before it the
+    /// clean-up of voices that were not heard yet, and for hundreds of clips also their batches,
+    /// whose files stay in `dir`.
+    pub fn commands(mut self, dir: &Path) -> Result<Vec<Command>> {
         let out = dir.join("mix.wav");
         if self.clips.is_empty() {
             let mut cmd = media::ffmpeg_command()?;
@@ -76,8 +78,17 @@ impl PreviewMix {
                 .arg(out);
             return Ok(vec![cmd]);
         }
+        let missing = find_cleaned(&mut self.clips, &self.project_dir)?;
+        let mut first = Vec::new();
+        if !missing.is_empty() {
+            match clean::command(&missing)? {
+                Some(command) => first.push(command),
+                None => clean::make(&missing)?,
+            }
+        }
         let graph = |clips: &[Aud]| preview_graph(clips, self.seconds, &self.audio);
-        runs(self.clips, MOST_CLIPS, dir, &out, graph)
+        first.extend(runs(self.clips, MOST_CLIPS, dir, &out, graph)?);
+        Ok(first)
     }
 }
 
@@ -104,6 +115,7 @@ pub fn preview_mix(
             arg.hash(&mut hash);
         }
         preview_graph(&clips, seconds, &audio).hash(&mut hash);
+        clean::VERSION.hash(&mut hash);
         clips
             .iter()
             .try_for_each(|clip| {
@@ -116,6 +128,7 @@ pub fn preview_mix(
     };
     Ok(PreviewMix {
         key,
+        project_dir: project_dir.to_owned(),
         clips,
         seconds,
         audio,
@@ -142,8 +155,29 @@ struct Aud {
     fade_in: f64,
     fade_out_st: f64,
     fade_out: f64,
-    duck: bool,
-    voice: bool,
+    bus: Bus,
+    fx: Option<VoiceFx>,
+    wet: Option<Wet>,
+}
+
+/// The cleaned-up sound that is laid over a clip's own.
+struct Wet {
+    /// How much of it is heard, up to 1 for nothing else.
+    amount: f32,
+    /// Where it is. A mix knows that when it is about to run.
+    file: Option<clean::Cleaned>,
+}
+
+/// Where a clip goes in the mix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bus {
+    /// Speech that is cleaned up when the project says so. Speech is never ducked.
+    Voice,
+    /// Speech whose clip says how much it is cleaned up.
+    OwnVoice,
+    /// Goes down while somebody speaks.
+    Ducked,
+    Dry,
 }
 
 fn range_of(project: &Project, range: Option<(f64, f64)>) -> Result<(f64, f64)> {
@@ -155,20 +189,47 @@ fn range_of(project: &Project, range: Option<(f64, f64)>) -> Result<(f64, f64)> 
     Ok((a.max(0.0), b))
 }
 
+/// Names the file with the cleaned-up sound of every clip that wants one, and returns those that
+/// are not made yet.
+fn find_cleaned(clips: &mut [Aud], project_dir: &Path) -> Result<Vec<clean::Missing>> {
+    let wanted: Vec<clean::Stretch> = clips
+        .iter()
+        .filter(|c| c.wet.is_some())
+        .map(|c| clean::Stretch {
+            source: c.path.clone(),
+            stamp: c.stamp,
+            from: c.src_in,
+            to: c.src_in + c.src_len,
+        })
+        .collect();
+    let (files, missing) = clean::plan(&project_dir.join(".cache"), &wanted)?;
+    let wet = clips.iter_mut().filter_map(|c| c.wet.as_mut());
+    for (wet, file) in wet.zip(files) {
+        wet.file = Some(file);
+    }
+    Ok(missing)
+}
+
+/// Seconds a mix goes on past its end before it is cut there. `afftdn` looks that far ahead, so a
+/// mix of a part ends like the whole mix sounds there.
+const AHEAD: f64 = 0.05;
+
 fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Aud>> {
+    let end = end + AHEAD;
     let sample = |t: f64| ((t - start) * RATE).round() as i64;
     let mut out = Vec::new();
     for track in &project.tracks {
         if track.hidden || track.muted {
             continue;
         }
-        if !matches!(track.kind, TrackKind::Main | TrackKind::Audio) {
-            continue;
-        }
         let main = track.kind == TrackKind::Main;
         for (i, item) in track.items.iter().enumerate() {
             let Some(clip) = item.clip() else { continue };
-            if clip.muted || clip.volume <= 0.0 {
+            let plays = match track.kind {
+                TrackKind::Main | TrackKind::Audio => true,
+                _ => clip.heard,
+            };
+            if !plays || clip.muted || clip.volume <= 0.0 {
                 continue;
             }
             let Some(asset) = project.asset(&clip.asset) else {
@@ -191,8 +252,11 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
             let local = hear_start - item.start;
             let hear_dur = hear_end - hear_start;
             // Narration and podcast mics live on audio tracks with role Voice. They are speech:
-            // side-chain key and voice cleanup, never ducked.
-            let voice = main || asset.role == AssetRole::Voice;
+            // side-chain key and voice cleanup, never ducked. So is a recording laid over the
+            // picture, as in a reaction video.
+            let voice = main
+                || asset.role == AssetRole::Voice
+                || (track.kind == TrackKind::Overlay && asset.role == AssetRole::Source);
             let (overlap_in, overlap_out) = if main {
                 overlaps(&track.items, i)
             } else {
@@ -208,20 +272,34 @@ fn collect(project: &Project, dir: &Path, start: f64, end: f64) -> Result<Vec<Au
                     asset.id
                 );
             };
+            let speed = clip.speed.max(0.01);
+            // `atempo`, and with it a voice effect, keeps the last moment of what it gets to
+            // itself, so it gets more than the clip plays.
+            let shifted = clip.voice.is_some() || (speed - 1.0).abs() > 1e-6;
+            let spare = if shifted { 0.25 } else { 0.0 };
             out.push(Aud {
                 path,
                 stamp: file.modified().ok().map(|mtime| (file.len(), mtime)),
                 src_in: clip.src_in + local * clip.speed,
-                src_len: (hear_dur * clip.speed).max(0.01),
-                speed: clip.speed.max(0.01),
+                src_len: ((hear_dur + spare) * speed).max(0.01),
+                speed,
                 volume: clip.volume,
                 at: sample(hear_start),
                 samples: sample(hear_end) - sample(hear_start),
                 fade_in,
                 fade_out_st,
                 fade_out,
-                duck: clip.duck && !voice,
-                voice,
+                bus: match (voice, clip.duck) {
+                    (true, _) if clip.clean.is_some() => Bus::OwnVoice,
+                    (true, _) => Bus::Voice,
+                    (false, true) => Bus::Ducked,
+                    (false, false) => Bus::Dry,
+                },
+                fx: clip.voice,
+                wet: clip.clean.filter(|&amount| amount > 0.0).map(|amount| Wet {
+                    amount: amount.min(1.0),
+                    file: None,
+                }),
             });
         }
     }
@@ -281,7 +359,7 @@ const MOST_CLIPS: usize = 100;
 const MOST_CHARS: usize = 28_000;
 
 /// The ffmpeg runs, in order, that mix `clips` into the WAV `out`. As long as there are more than
-/// one run takes, the most crowded of voice, ducked and dry is first summed in batches, each into
+/// one run takes, the most crowded [`Bus`] is first summed in batches, each into
 /// a file in `dir`, which is one more clip to the last run and its whole `graph`. The files hold
 /// floats, and every clip starts and ends on its own sample, so batches do not change the sound.
 fn runs(
@@ -291,22 +369,24 @@ fn runs(
     out: &Path,
     graph: impl Fn(&[Aud]) -> String,
 ) -> Result<Vec<Command>> {
-    let bus = |c: &Aud| (c.voice, c.duck);
     let mut runs = Vec::new();
-    while clips.len() > most || clips.iter().map(chars).sum::<usize>() > MOST_CHARS {
-        let crowded = [(true, false), (false, true), (false, false)]
+    let files = |c: &Aud| 1 + usize::from(c.wet.is_some());
+    while clips.iter().map(files).sum::<usize>() > most
+        || clips.iter().map(chars).sum::<usize>() > MOST_CHARS
+    {
+        let crowded = [Bus::Voice, Bus::OwnVoice, Bus::Ducked, Bus::Dry]
             .into_iter()
-            .max_by_key(|b| clips.iter().filter(|c| bus(c) == *b).count())
-            .expect("there are three");
-        let (mut crowd, rest): (Vec<_>, Vec<_>) =
-            clips.into_iter().partition(|c| bus(c) == crowded);
+            .max_by_key(|b| clips.iter().filter(|c| c.bus == *b).count())
+            .expect("there are four");
+        let (mut crowd, rest): (Vec<_>, Vec<_>) = clips.into_iter().partition(|c| c.bus == crowded);
         crowd.sort_by_key(|c| c.at);
         clips = rest;
         while !crowd.is_empty() {
-            let mut size = 0;
-            let fit = crowd.iter().take(most).take_while(|c| {
+            let (mut size, mut open) = (0, 0);
+            let fit = crowd.iter().take_while(|c| {
                 size += chars(c);
-                size <= MOST_CHARS
+                open += files(c);
+                size <= MOST_CHARS && open <= most
             });
             let batch: Vec<Aud> = crowd.drain(..fit.count().max(1)).collect();
             let file = dir.join(format!("batch-{}.w64", runs.len()));
@@ -334,8 +414,9 @@ fn runs(
                 fade_in: 0.0,
                 fade_out_st: 0.0,
                 fade_out: 0.0,
-                duck: crowded.1,
-                voice: crowded.0,
+                bus: crowded,
+                fx: None,
+                wet: None,
             });
         }
     }
@@ -349,45 +430,72 @@ fn runs(
 
 /// What a clip takes of a command: its filters, its path and the options around them.
 fn chars(c: &Aud) -> usize {
-    let filters = clip_chain(999, c, "[c999]", c.at, c.at + c.samples);
-    filters.len() + c.path.as_os_str().len() + 60
+    let filters = clip_chain((999, 999), c, "[c999]", c.at, c.at + c.samples);
+    let wet = c.wet.as_ref().and_then(|wet| wet.file.as_ref());
+    let wet = wet.map_or(0, |file| file.path.as_os_str().len() + 100);
+    filters.len() + c.path.as_os_str().len() + wet + 60
 }
 
-/// An ffmpeg command that reads each clip's stretch of its file.
+/// An ffmpeg command that reads each clip's stretch of its file, and after all of those the same
+/// stretches cleaned up, for the clips that have them.
 fn read(clips: &[Aud]) -> Result<Command> {
     let mut cmd = media::ffmpeg_command()?;
     cmd.arg("-y");
+    let open = |cmd: &mut Command, path: &Path, from: f64, seconds: f64| {
+        cmd.arg("-ss").arg(format!("{:.6}", from.max(0.0)));
+        cmd.arg("-t").arg(format!("{seconds:.6}"));
+        cmd.arg("-i").arg(path);
+    };
     for c in clips {
-        cmd.arg("-ss").arg(format!("{:.6}", c.src_in.max(0.0)));
-        cmd.arg("-t").arg(format!("{:.6}", c.src_len));
-        cmd.arg("-i").arg(&c.path);
+        open(&mut cmd, &c.path, c.src_in, c.src_len);
+    }
+    for c in clips {
+        if let Some(file) = c.wet.as_ref().and_then(|wet| wet.file.as_ref()) {
+            cmd.args(["-f", "s16le", "-ar", "48000", "-ac", "2"]);
+            open(&mut cmd, &file.path, c.src_in - file.from, c.src_len);
+        }
     }
     Ok(cmd)
 }
 
+/// Speech louder than this takes the music down.
+const DUCK_FROM: f32 = 0.02;
+
+fn duck_ratio(duck_db: f32) -> f32 {
+    (duck_db / 2.0).clamp(1.5, 20.0)
+}
+
+/// By how many dB speech of `voice` LUFS takes the music down: little when it is quiet.
+pub(crate) fn ducked_by(voice: f32, duck_db: f32) -> f32 {
+    if duck_db <= 0.1 {
+        return 0.0;
+    }
+    (voice - 20.0 * DUCK_FROM.log10()).max(0.0) * (1.0 - 1.0 / duck_ratio(duck_db))
+}
+
 fn graph(clips: &[Aud], dur: f64, audio: &AudioMix, out: &str) -> String {
     let mut parts = Vec::new();
-    let group = |pick: fn(&Aud) -> bool| -> Vec<usize> {
-        (0..clips.len()).filter(|&i| pick(&clips[i])).collect()
-    };
-    let whole = (0, (dur * RATE).round() as i64);
-    let voice = lane_streams(&mut parts, clips, group(|c| c.voice), "v", whole);
-    let ducked = lane_streams(&mut parts, clips, group(|c| !c.voice && c.duck), "d", whole);
-    let dry = lane_streams(
-        &mut parts,
-        clips,
-        group(|c| !c.voice && !c.duck),
-        "y",
-        whole,
-    );
+    let on = |bus| -> Vec<usize> { (0..clips.len()).filter(|&i| clips[i].bus == bus).collect() };
+    let length = ((dur + AHEAD) * RATE).round() as i64;
+    let whole = (0, length);
+    let voice = lane_streams(&mut parts, clips, on(Bus::Voice), "v", whole);
+    let ducked = lane_streams(&mut parts, clips, on(Bus::Ducked), "d", whole);
+    let dry = lane_streams(&mut parts, clips, on(Bus::Dry), "y", whole);
     let voice_l = mix_into(&mut parts, &voice, "voice");
     let voice_l = match voice_l {
         Some(v) if audio.voice_cleanup => {
-            parts.push(format!("{v}highpass=f=80,afftdn=nr=8:nf=-45[vclean]"));
+            // `afftdn` gives everything back 1,200 samples later, and speech came 25 ms after the
+            // picture before those were cut off.
+            parts.push(format!(
+                "{v}highpass=f=80,afftdn=nr=8:nf=-45,atrim=start_sample=1200,asetpts=N/SR/TB,apad=whole_len={length}[vclean]"
+            ));
             Some("[vclean]".into())
         }
         other => other,
     };
+    let own = lane_streams(&mut parts, clips, on(Bus::OwnVoice), "o", whole);
+    let speech: Vec<String> = voice_l.into_iter().chain(own).collect();
+    let voice_l = mix_into(&mut parts, &speech, "speech");
     let duck_l = mix_into(&mut parts, &ducked, "duckbed");
     let dry_l = mix_into(&mut parts, &dry, "dry");
     let mut tails = Vec::new();
@@ -396,9 +504,9 @@ fn graph(clips: &[Aud], dur: f64, audio: &AudioMix, out: &str) -> String {
             // Fixed 1,024-sample frames into the side-chain compressor: fed whatever frames
             // the threads delivered, it differed by up to 0.07 from one run to the next.
             parts.push(format!("{v}asetnsamples=n=1024:p=0,asplit=2[vout][sc]"));
-            let ratio = (audio.duck_db as f64 / 2.0).clamp(1.5, 20.0);
+            let ratio = duck_ratio(audio.duck_db);
             parts.push(format!(
-                "{d}asetnsamples=n=1024:p=0[dbed];[dbed][sc]sidechaincompress=threshold=0.02:ratio={ratio:.2}:attack=15:release=280:makeup=1[dout]"
+                "{d}asetnsamples=n=1024:p=0[dbed];[dbed][sc]sidechaincompress=threshold={DUCK_FROM}:ratio={ratio:.2}:attack=15:release=280:makeup=1[dout]"
             ));
             tails.push("[vout]".into());
             tails.push("[dout]".into());
@@ -486,7 +594,9 @@ fn lane_streams(
                     .get(k + 1)
                     .map_or(until.max(c.at + c.samples), |&next| clips[next].at);
                 let label = format!("[c{i}]");
-                parts.push(clip_chain(i, c, &label, start, end));
+                let wet_before = clips[..i].iter().filter(|c| c.wet.is_some()).count();
+                let inputs = (i, clips.len() + wet_before);
+                parts.push(clip_chain(inputs, c, &label, start, end));
                 segments.push_str(&label);
                 start = end;
             }
@@ -501,15 +611,24 @@ fn lane_streams(
 }
 
 /// The mix from sample `start` to `end` with one clip's sound in it and silence around that.
-fn clip_chain(i: usize, c: &Aud, label: &str, start: i64, end: i64) -> String {
+/// `inputs` are the clip's file and its cleaned-up sound, if it has one.
+fn clip_chain((dry, wet): (usize, usize), c: &Aud, label: &str, start: i64, end: i64) -> String {
+    let stereo = "aformat=sample_rates=48000:channel_layouts=stereo";
     let mut chain = vec![format!(
-        "[{i}:{}]{},aformat=sample_rates=48000:channel_layouts=stereo",
+        "[{dry}:{}]{},{stereo}",
         media::SOUND,
         media::IN_TIME
     )];
-    for t in atempo_chain(c.speed) {
-        chain.push(format!("atempo={t:.6}"));
+    if let Some(Wet { amount, .. }) = c.wet {
+        // Equally long: an `amix` that feeds another one must not lose an input early.
+        let samples = (c.src_len * RATE).ceil() as i64;
+        let long = format!("apad=whole_len={samples},atrim=end_sample={samples}");
+        chain.push(format!(
+            "{long},volume={:.4}[dry{dry}];[{wet}:a]{stereo},{long},volume={amount:.4}[wet{dry}];[dry{dry}][wet{dry}]amix=inputs=2:normalize=0",
+            1.0 - amount
+        ));
     }
+    chain.extend(voice::filters(c.fx, c.speed));
     chain.push(format!("volume={:.6}", c.volume.max(0.0)));
     if c.fade_in > 1e-4 {
         chain.push(format!("afade=t=in:st=0:d={:.6}", c.fade_in));
@@ -697,12 +816,17 @@ fn limiter_chain(limit_db: f32) -> String {
     )
 }
 
-/// If AAC pushed the file over `ceiling_db`, limit the mix lower and remux until it fits.
-/// Returns the finished file's loudness, or None when it could not be measured.
-pub(crate) fn fit_true_peak(mp4: &Path, wav: &Path, ceiling_db: f32) -> Result<Option<Loudness>> {
+/// If AAC or MP3 pushed `file` over `ceiling_db`, have `redo` write it again with its mix limited
+/// to a lower level, until it fits. Returns the finished file's loudness, or None when it could
+/// not be measured.
+pub(crate) fn fit_true_peak(
+    file: &Path,
+    ceiling_db: f32,
+    redo: impl Fn(f32) -> Result<()>,
+) -> Result<Option<Loudness>> {
     let mut limit_db = ceiling_db - 1.0;
     for _ in 0..3 {
-        let measured = file_loudness(mp4);
+        let measured = file_loudness(file);
         let Some(tp) = measured.and_then(|l| l.true_peak_db) else {
             return Ok(measured);
         };
@@ -710,9 +834,9 @@ pub(crate) fn fit_true_peak(mp4: &Path, wav: &Path, ceiling_db: f32) -> Result<O
             return Ok(measured);
         }
         limit_db -= (tp - ceiling_db) + 0.5;
-        remux_limited(mp4, wav, limit_db)?;
+        redo(limit_db)?;
     }
-    let measured = file_loudness(mp4);
+    let measured = file_loudness(file);
     if let Some(tp) = measured.and_then(|l| l.true_peak_db)
         && tp > ceiling_db + 0.1
     {
@@ -753,7 +877,39 @@ pub(crate) fn add_sound(video: &Path, wav: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn remux_limited(mp4: &Path, wav: &Path, limit_db: f32) -> Result<()> {
+/// Writes the finished mix `wav` as an `extension` file, no louder than `ceiling_db` when it is
+/// played. An M4A holds the same samples as the sound of a video.
+pub(crate) fn write_sound(
+    wav: &Path,
+    out: &Path,
+    extension: &str,
+    ceiling_db: f32,
+) -> Result<Option<Loudness>> {
+    let codec: &[&str] = match extension {
+        "m4a" => &["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"],
+        "mp3" => &["-c:a", "libmp3lame", "-b:a", "192k"],
+        _ => &["-c:a", "pcm_s16le"],
+    };
+    let write = |limit_db: Option<f32>| -> Result<()> {
+        let mut cmd = media::ffmpeg_command()?;
+        cmd.args(["-y", "-f", "wav", "-i"]).arg(wav);
+        if let Some(limit_db) = limit_db {
+            cmd.args(["-af", &limiter_chain(limit_db)]);
+        }
+        cmd.args(codec).arg(out);
+        media::run(&mut cmd).map_err(|error| match extension {
+            "mp3" if format!("{error:#}").contains("libmp3lame") => {
+                anyhow!("this ffmpeg cannot write MP3; choose a name ending in .m4a or .wav")
+            }
+            _ => error.context("saving the sound"),
+        })?;
+        Ok(())
+    };
+    write(None)?;
+    fit_true_peak(out, ceiling_db, |limit_db| write(Some(limit_db)))
+}
+
+pub(crate) fn remux_limited(mp4: &Path, wav: &Path, limit_db: f32) -> Result<()> {
     let tmp = tempfile::Builder::new()
         .suffix(".mp4")
         .tempfile()
@@ -928,7 +1084,8 @@ mod tests {
         crate::media::run(&mut cmd).unwrap();
         let before = crate::qa::check(&mp4).unwrap().true_peak_db.unwrap();
         let ceiling = before - 1.5;
-        let measured = super::fit_true_peak(&mp4, &wav, ceiling).unwrap();
+        let redo = |limit| super::remux_limited(&mp4, &wav, limit);
+        let measured = super::fit_true_peak(&mp4, ceiling, redo).unwrap();
         let after = crate::qa::check(&mp4).unwrap();
         // The audio-only measurement is the full check's, so a caller can reuse it.
         assert!(measured.is_some());
@@ -1149,22 +1306,9 @@ mod preview_tests {
         // With the voice as it is and a clip sped up, it went wrong in one mix of three.
         project.audio.voice_cleanup = false;
         let tone = "0.2*sin(2*PI*300*t)";
-        sound(
-            &mut project,
-            dir.path(),
-            "voice",
-            tone,
-            6.0,
-            AssetRole::Source,
-        );
-        sound(
-            &mut project,
-            dir.path(),
-            "song",
-            tone,
-            6.0,
-            AssetRole::Music,
-        );
+        for (id, role) in [("voice", AssetRole::Source), ("song", AssetRole::Music)] {
+            sound(&mut project, dir.path(), id, tone, 6.0, role);
+        }
         place(&mut project, "main", "a", "voice", 0.0, 0.0, 2.0);
         place(&mut project, "main", "b", "voice", 1.5, 1.0, 3.0);
         project.item_mut("b").unwrap().clip_mut().unwrap().speed = 1.5;
@@ -1172,8 +1316,317 @@ mod preview_tests {
         for _ in 0..12 {
             let mix = left(&project, dir.path(), None);
             assert_eq!(mix.len(), 216_000);
-            assert!(mix[215_000..].iter().any(|s| s.abs() > 0.05));
+            // The sped-up clip is alone here: it must not run dry before its end.
+            assert!(peak(&mix[215_000..]) > 0.1, "{}", peak(&mix[215_000..]));
         }
+    }
+
+    fn peak(samples: &[f32]) -> f32 {
+        samples.iter().fold(0.0, |peak, s| peak.max(s.abs()))
+    }
+
+    /// Picture in picture: silent as it always was, and with `heard` in the mix with its own
+    /// level, fades and speed. A recording laid over the picture turns the music down, B-roll
+    /// does not.
+    #[test]
+    fn an_overlay_is_heard_only_when_asked() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new("overlay", VideoKind::Vlog, Canvas::vertical());
+        project.audio.voice_cleanup = false;
+        // Loud for half a second, from 1 s on.
+        let talk = "0.4*sin(2*PI*300*t)*between(t\\,1\\,1.5)";
+        sound(
+            &mut project,
+            dir.path(),
+            "react",
+            talk,
+            4.0,
+            AssetRole::Source,
+        );
+        sound(
+            &mut project,
+            dir.path(),
+            "bed",
+            "0.1*sin(2*PI*900*t)",
+            4.0,
+            AssetRole::Music,
+        );
+        place(&mut project, "main", "base", "react", 0.0, 2.0, 2.0);
+        place(&mut project, "broll", "pip", "react", 0.5, 0.0, 1.5);
+        let silent = left(&project, dir.path(), None);
+        assert_eq!(peak(&silent), 0.0);
+
+        let pip = project.item_mut("pip").unwrap().clip_mut().unwrap();
+        (pip.heard, pip.speed, pip.volume) = (true, 2.0, 0.5);
+        let level = |mix: &[f32], from: f64, to: f64| {
+            peak(&mix[(from * 48_000.0) as usize..(to * 48_000.0) as usize])
+        };
+        let heard = left(&project, dir.path(), None);
+        // At twice the speed it plays from 0.5 + 0.5 to 0.5 + 0.75 s.
+        assert!(level(&heard, 0.0, 0.95) < 0.01);
+        // A mono sound is 3 dB quieter on each of two channels.
+        assert!((level(&heard, 1.05, 1.2) - 0.5 * 0.4 * 0.707).abs() < 0.01);
+        assert!(level(&heard, 1.3, 2.0) < 0.01);
+
+        project
+            .item_mut("pip")
+            .unwrap()
+            .clip_mut()
+            .unwrap()
+            .fade_out = 1.5;
+        let faded = left(&project, dir.path(), None);
+        let half = level(&faded, 1.05, 1.2);
+        assert!((0.06..0.11).contains(&half), "{half}");
+
+        place(&mut project, "music", "song", "bed", 0.0, 0.0, 2.0);
+        project.item_mut("song").unwrap().clip_mut().unwrap().duck = true;
+        let song = |project: &Project| {
+            let mix = left(project, dir.path(), None);
+            // The music alone, 5 ms after the talk.
+            level(&mix, 1.27, 1.29) / level(&mix, 0.5, 0.9)
+        };
+        let ducked = song(&project);
+        project.assets[0].role = AssetRole::Broll;
+        project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "main")
+            .unwrap()
+            .items
+            .clear();
+        place(&mut project, "main", "base", "bed", 0.0, 0.0, 2.0);
+        project.item_mut("base").unwrap().clip_mut().unwrap().muted = true;
+        let level_beside = song(&project);
+        assert!(
+            ducked < 0.7,
+            "a voice over the picture ducks the music: {ducked}"
+        );
+        assert!(level_beside > 0.95, "B-roll does not: {level_beside}");
+        project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "broll")
+            .unwrap()
+            .hidden = true;
+        project.item_mut("song").unwrap().clip_mut().unwrap().muted = true;
+        assert_eq!(peak(&left(&project, dir.path(), None)), 0.0);
+    }
+
+    /// Cleaning speech up must not move it: lips and words belong together.
+    #[test]
+    fn cleaned_speech_stays_on_the_picture() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new("lips", VideoKind::Vlog, Canvas::vertical());
+        // A word from 1 s to the very end.
+        let word = "0.4*sin(2*PI*300*t)*gte(t\\,1)";
+        sound(
+            &mut project,
+            dir.path(),
+            "voice",
+            word,
+            2.0,
+            AssetRole::Source,
+        );
+        place(&mut project, "main", "a", "voice", 0.0, 0.0, 2.0);
+        assert!(project.audio.voice_cleanup);
+        let mix = left(&project, dir.path(), None);
+        let begins = mix.iter().position(|s| s.abs() > 0.15).unwrap() as f64 / 48_000.0;
+        assert!((begins - 1.0).abs() < 0.004, "{begins}");
+        assert!(peak(&mix[95_000..]) > 0.25, "the end is missing");
+    }
+
+    /// The sample recording with a hiss on the main track.
+    fn hissing(dir: &Path) -> Project {
+        let mut project = Project::new("hiss", VideoKind::Vlog, Canvas::vertical());
+        let path = crate::sound::clean::tests::speech(dir, "hiss.wav", 0.03);
+        let duration = media::probe(&path).unwrap().duration;
+        project.assets.push(Asset {
+            id: "mic".into(),
+            path,
+            kind: AssetKind::Audio,
+            role: AssetRole::Source,
+            duration,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_audio: true,
+        });
+        project.audio.voice_cleanup = false;
+        place(&mut project, "main", "talk", "mic", 0.0, 1.0, 8.0);
+        project
+    }
+
+    /// The level of the hiss between the words, in dB.
+    fn hiss(mix: &[f32]) -> f32 {
+        let levels = crate::sound::clean::tests::levels(mix);
+        levels[levels.len() / 20]
+    }
+
+    #[test]
+    fn a_clip_is_cleaned_up_as_much_as_it_says() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = hissing(dir.path());
+        let mut cleaned = |amount: Option<f32>, whole_project: bool| {
+            project.item_mut("talk").unwrap().clip_mut().unwrap().clean = amount;
+            project.audio.voice_cleanup = whole_project;
+            left(&project, dir.path(), None)
+        };
+        let input = cleaned(None, false);
+        // The clip's own word counts: 0 is the recording as it is, whatever the project does.
+        assert!(cleaned(Some(0.0), true) == input);
+        assert!(cleaned(None, true) != input);
+        let (half, whole) = (cleaned(Some(0.5), true), cleaned(Some(1.0), true));
+        let (input, half, whole) = (hiss(&input), hiss(&half), hiss(&whole));
+        assert!((input - half - 6.0).abs() < 1.0, "{input} to {half} dB");
+        assert!(input - whole > 20.0, "{input} to {whole} dB");
+        // Another amount needs no other cleaning.
+        let files = std::fs::read_dir(dir.path().join(".cache"))
+            .unwrap()
+            .count();
+        assert_eq!(files, 1);
+    }
+
+    /// A voice effect changes how words sound, not when they are said, how long the clip is or
+    /// how loud it is.
+    #[test]
+    fn every_voice_keeps_its_words_in_place() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = hissing(dir.path());
+        project.assets[0].path = crate::sound::clean::tests::speech(dir.path(), "voice.wav", 0.0);
+        let mut said = |voice: Option<VoiceFx>, speed: f64| {
+            let clip = project.item_mut("talk").unwrap().clip_mut().unwrap();
+            (clip.voice, clip.speed) = (voice, speed);
+            left(&project, dir.path(), None)
+        };
+        // How loud each 5 ms are.
+        let shape = |mix: &[f32]| -> Vec<f32> {
+            let power = |w: &[f32]| (w.iter().map(|s| s * s).sum::<f32>() / 240.0).sqrt();
+            mix.as_chunks::<240>().0.iter().map(|w| power(w)).collect()
+        };
+        for speed in [1.0, 1.5] {
+            let plain = said(None, speed);
+            let words = shape(&plain);
+            for voice in VoiceFx::ALL {
+                let mix = said(Some(*voice), speed);
+                assert_eq!(mix.len(), 8 * 48_000, "{voice:?}");
+                assert!(mix != plain, "{voice:?} changes nothing");
+                let shape = shape(&mix);
+                let fits = |by: i64| -> f32 {
+                    (40..words.len() - 40)
+                        .map(|i| words[i] * shape[(i as i64 + by) as usize])
+                        .sum()
+                };
+                let late = (-20..=20)
+                    .max_by(|a, b| fits(*a).total_cmp(&fits(*b)))
+                    .unwrap();
+                assert!(
+                    late.abs() <= 5,
+                    "{voice:?} is {} ms late at {speed}x",
+                    late * 5
+                );
+                let loud = |mix: &[f32]| 10.0 * mix.iter().map(|s| s * s).sum::<f32>().log10();
+                let change = loud(&mix) - loud(&plain);
+                assert!(change.abs() < 3.0, "{voice:?} is {change} dB louder");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sound_file_is_the_sound_of_the_video() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = hissing(dir.path());
+        // The recording has no picture for the main track.
+        project.assets[0].role = AssetRole::Voice;
+        let talk = project.tracks[0].items.remove(0);
+        project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == "sfx")
+            .unwrap()
+            .items
+            .push(talk);
+        (project.canvas.width, project.canvas.height) = (64, 64);
+        project.canvas.fps = 10.0;
+        project.item_mut("talk").unwrap().clip_mut().unwrap().clean = Some(0.7);
+        let song = "0.3*sin(2*PI*330*t)";
+        sound(
+            &mut project,
+            dir.path(),
+            "song",
+            song,
+            9.0,
+            AssetRole::Music,
+        );
+        place(&mut project, "music", "bed", "song", 0.0, 0.0, 8.0);
+        // Not a whole number of frames: a video ends with its last one.
+        let range = Some((1.0, 6.04));
+        let video = dir.path().join("video.mp4");
+        let options = crate::render::RenderOptions {
+            range,
+            ..crate::render::RenderOptions::for_canvas(
+                &project.canvas,
+                crate::render::Quality::Draft,
+            )
+        };
+        let made = crate::render::export(&project, dir.path(), &video, &options, &mut |_| true);
+        let made = made.unwrap();
+        let heard = |path: &Path| media::pcm(path, 48_000, 2, None).unwrap();
+        for extension in crate::render::SOUND_FILES {
+            let out = dir.path().join(format!("sound.{extension}"));
+            let save = |replace| {
+                let mut on = |_: &crate::render::Progress| true;
+                crate::render::export_sound(&project, dir.path(), &out, range, replace, &mut on)
+            };
+            let report = save(false).unwrap();
+            assert_eq!(report.duration, made.duration);
+            let (file, of_video) = (report.loudness.unwrap(), made.loudness.unwrap());
+            let off = file.integrated_lufs.unwrap() - of_video.integrated_lufs.unwrap();
+            assert!(off.abs() <= 0.2, "{extension} is {off} LU louder");
+            assert!(file.true_peak_db.unwrap() <= -0.9, "{extension}: {file:?}");
+            let (sound, video) = (heard(&out), heard(&video));
+            assert!(sound.len().abs_diff(video.len()) < 2 * 2_400, "{extension}");
+            if extension == "m4a" {
+                let same = sound.iter().zip(&video).all(|(a, b)| a == b);
+                assert!(same, "the same encoder got another mix");
+            }
+            // A file that is there stays, unless it may be replaced.
+            assert!(
+                save(false)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("already exists")
+            );
+            save(true).unwrap();
+        }
+        let wrong = crate::render::export_sound(
+            &project,
+            dir.path(),
+            &dir.path().join("sound.flac"),
+            None,
+            false,
+            &mut |_| true,
+        );
+        assert!(
+            wrong
+                .unwrap_err()
+                .to_string()
+                .contains(".mp3, .m4a or .wav")
+        );
     }
 
     /// A recorder that opens its microphone late: the click 1 s into the recording is there in

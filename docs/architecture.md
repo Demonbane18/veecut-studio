@@ -309,19 +309,24 @@ impl FrameStream { pub fn new(project: &Project, project_dir: &Path, from: f64, 
 impl Iterator for FrameStream { type Item = Result<(f64, tiny_skia::Pixmap)>; }
 /// The project's mixed audio as 48 kHz stereo 16-bit WAV.
 pub fn mix_audio(project: &Project, project_dir: &Path, out_wav: &Path, range: Option<(f64, f64)>, normalize: bool) -> Result<()>;
+/// The sound alone, as .mp3, .m4a or .wav: the mix and loudness a video of the same range gets. An
+/// .m4a holds the same samples as that video's sound.
+pub fn export_sound(project: &Project, project_dir: &Path, out: &Path, range: Option<(f64, f64)>, replace_existing: bool,
+                    progress: &mut dyn FnMut(&Progress) -> bool) -> Result<ExportReport>;
 pub fn preview_mix(project: &Project, project_dir: &Path, range: Option<(f64, f64)>) -> Result<PreviewMix>;
-/// The ffmpeg runs, in order, that leave the preview mix in `dir/mix.wav`.
+/// The runs, in order, that leave the preview mix in `dir/mix.wav`: ffmpeg, and first the clean-up of voices.
 impl PreviewMix { pub fn commands(self, dir: &Path) -> Result<Vec<Command>>; }
 // Export and preview share one filter graph. Clips that never overlap share a lane: each is cut or
 // padded with silence to the exact sample where the next one starts and the lane is concatenated,
 // so a mix sums a few lanes instead of one silence-padded stream per clip (mixing time used to grow
 // with clips × length). Overlapping clips, such as crossfades, take another lane. The tail pads
 // only up to the edit's length, because an endless `apad` after amix over concat can spin in ffmpeg 9.
+// Every lane lasts to the end of the mix: ffmpeg 9 ended some mixes with the first `amix` input that did.
 // The voice and the ducked music reach the side-chain compressor in fixed 1,024-sample frames
 // (`asetnsamples`); fed whatever frames the threads delivered, ducked mixes differed run to run.
 // One run opens at most 100 files and its clips take at most 28,000 characters, so hundreds of clips
 // mix under macOS's 256 open files and Windows' 32,767-character commands. Longer edits first sum the
-// most crowded of voice, ducked and dry in batches, each into a float file that the last run mixes
+// most crowded `Bus` in batches, each into a float file that the last run mixes
 // like any clip. Clips start and end on whole samples, and a test holds a batched mix to within one
 // 16-bit step of a single run.
 /// Maps a normalized source rectangle through the compositor's crop, focus and zoom.
@@ -455,6 +460,44 @@ them composes the same bytes as before.
   end at rest. Plain text and meters still ignore the old animations unless `anim_secs` is set.
 - The ignored test `render::compose::tests::tool_bench` times each tool on real footage
   (`VEECUT_BENCH_VIDEO=clip.mp4`).
+The mix has four buses. `Voice` is speech that follows the project's `voice_cleanup` (a high-pass
+and `afftdn`, whose 25 ms delay is cut off again), `OwnVoice` speech whose clip has its own `clean`,
+`Ducked` goes down under both and `Dry` does neither. Speech is every clip on the main track, role
+`Voice` anywhere and a `heard` overlay clip of a recording (role `Source`). Other overlay clips that
+are `heard` play as they are. A mix of a part collects 50 ms past its end, because `afftdn` looks
+ahead. A clip that `atempo` touches reads a quarter of a second more than it plays, because the
+filter keeps the last moment to itself.
+
+### `sound`
+
+What a clip's sound can go through, beside the mix.
+
+- **Clean-up** (`clean.rs`). `Clip.clean` lays a cleaned-up copy of the recording over the recording
+  by that amount. The copy: RNNoise (the `nnnoiseless` crate, model inside) on each channel, then an
+  80 Hz high-pass, a de-esser and a 2.5:1 compressor. The last two are judged against the speech
+  within three seconds, so quiet and loud recordings get the same treatment, and the loudness stays.
+  It is made in pieces of 30 s on four threads, each with three seconds around it that are thrown
+  away, and kept as `.cache/clean-<recording>-<first piece>-<end piece>.pcm` (raw 16-bit stereo,
+  11.5 MB a minute). A file that covers a clip is used whatever its name says beyond that, so
+  trimming and another amount cost nothing. Files nobody played for two weeks go when the next one
+  is made. It takes about 0.4 s for a minute on an M6 Mac mini.
+- A preview starts it as a child of its own (`__clean-voice`, answered by `sound::serve`, the second
+  call in every `main`) before ffmpeg, so Stop ends it and nothing waits for it on the UI thread. A
+  program that does not call `serve`, such as a test, cleans up before the mix starts.
+- `voice_cleanup` stays the project's default. RNNoise is made for speech: it took a cheering crowd
+  at a rocket launch down by 18 dB, where the old filter takes 0.1. A person chooses it per clip.
+- **Voices** (`voice.rs`). `Clip.voice` as ffmpeg filters that every build has. Deep and High shift
+  the pitch with `asetrate` and give the length back with `atempo`, together with the clip's speed.
+  Each keeps its words within a frame of where they were and its loudness within 3 dB.
+- **Recording** (`record.rs`, feature `microphone`, through `cpal`, which the editor's playback uses
+  already). `Recording::start` opens a microphone and writes a 48 kHz mono WAV, at the microphone's
+  own rate first when it cannot do 48 kHz. `level` is for a meter, `pause` for breaks and for the
+  count-in, during which the microphone is open already. Dropped without `stop`, it leaves no file.
+  macOS gives an app without permission silence and no error, so `problem` tells after one second of
+  perfect silence. `headphones` says whether the voice would be recorded together with the video;
+  it is for a warning, never a refusal. `next_file` and `place` put a take in the project's
+  `media/` folder and on its voice track. Studio's Info.plist has the text macOS shows when it asks.
+  Agents cannot record: `veecut record` refuses inside an agent run and is no MCP tool.
 
 ### `graphics`
 
@@ -1368,6 +1411,7 @@ pub fn listen(ws: &Workspace, dir: &Path, project: &Project, cancel: &generate::
 pub fn heard(dir: &Path, project: &Project) -> Result<Vec<Transcript>>; // the saved words captions come from
 pub fn unheard(dir: &Path, project: &Project) -> Result<bool>; // someone speaks whose words are not saved: listen first
 // Music under the whole edit the way recipes lay it: repeated, faded, ducked when someone speaks.
+// It gets 11 dB down, or more when that leaves it less than 14 dB under a quiet voice.
 pub fn music(project: &Project) -> Option<&Asset>;
 pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path) -> Result<()>;
 pub fn remove_music(project: &mut Project) -> Result<()>;
@@ -1555,6 +1599,12 @@ pub fn used_assets(project: &Project) -> BTreeSet<&str>;
 // that mention copyright, and Archive items with no licence outside Prelinger, are flagged too.
 
 // sfx: a synthesized sound kit and its placement grammar
+/// Music VeeCut plays itself (`beds.rs`), about -18 LUFS. The bars stretch a little so that the last
+/// chord falls where it has to and rings out to the end. A long bed is one round of its chords copied:
+/// the second round already has the first one ringing in it, so there is no seam.
+pub enum Bed { Pads, Plucks, Beat }
+pub fn bed(folder: &Path, bed: Bed, seconds: f64) -> Result<PathBuf>;   // 48 kHz stereo WAV of exactly that length
+pub fn lay_bed(ws: &Workspace, project: &mut Project, dir: &Path, bed: Bed) -> Result<PathBuf>;   // under the whole edit, in its media/ folder
 pub enum Sound {
     Click, Tick, PaneClick, Swish, Glitch, Riser, SubTone, SubBoom, Impact, Hit, Outro,
     Chiptune, Coin, Blip, TonalPop, Shimmer, ForestNight, HeartThud, BreathIn, BreathOut, TwigSnap,
@@ -2539,6 +2589,11 @@ veecut schema [OP]                    every op with its fields and types, one li
 veecut list KIND                      names to use in an edit with a line about each: transitions, effects,
                                       filters, animations, shapes or fonts (MCP: `schema` with `names`)
 veecut undo / veecut redo
+veecut record [--seconds N] [--at T] [--microphone NAME] | --list
+                                      a voice-over from the microphone after a count of three; people only
+veecut music [pads|plucks|beat] [--seconds N --out FILE.wav]
+                                      built-in music under the whole edit, or in a file; without a name the list
+veecut render --audio FILE [--range A-B]   the sound alone as .mp3, .m4a or .wav
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]
                                       draft to outbox/<slug>-v<n>.mp4, final to outbox/<slug>-final.mp4
                                       optional shape suffix before .mp4: -9x16, -16x9, -4x5 or -1x1;
@@ -2589,7 +2644,7 @@ veecut qa FILE [--words]              --words also re-transcribes the render (lo
                                       and lists missing or changed words, with a cut within 0.25 s or a sound
                                       starting within 0.15 s, and a verdict; --json then carries the words report
                                       and the standard report's fields in one object
-veecut find "IDEA" [--images|--videos] [--from nasa,commons,archive,openverse,pexels] [--count N]
+veecut find "IDEA" [--images|--videos|--music|--sounds] [--from nasa,commons,archive,openverse,pexels] [--count N]
                                       numbered candidates with licence and flags (N per provider, 1 to 20,
                                       default 4), saved to .veecut/find/last.json with the contact sheet last.png
 veecut fetch N|ID [--role broll|image|music]

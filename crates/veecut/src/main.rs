@@ -10,6 +10,8 @@ mod footage_cmd;
 mod generate_cmd;
 mod list_cmd;
 mod mcp;
+#[cfg(feature = "studio")]
+mod record_cmd;
 mod schema_cmd;
 mod sfx_cmd;
 mod speak_cmd;
@@ -112,6 +114,9 @@ enum Command {
     Voices(speak_cmd::VoicesArgs),
     /// Speak typed words with one of the voices and add them to a project.
     Say(speak_cmd::SayArgs),
+    /// Record a voice-over from your microphone, after a count of three.
+    #[cfg(feature = "studio")]
+    Record(record_cmd::RecordArgs),
     /// Pin a note to a moment; --rule also saves it as a lasting rule.
     Note(NoteArgs),
     /// List or add lasting rules (my-rules.md).
@@ -150,6 +155,9 @@ enum Command {
         #[arg(long)]
         regenerate: bool,
     },
+    /// Put calm music under the edit that VeeCut plays itself: pads, plucks or beat. No rights to
+    /// clear, and it ends with the edit.
+    Music(sfx_cmd::MusicArgs),
     /// Search free, licence-tracked footage and pictures; numbered results and a contact sheet.
     Find(footage_cmd::FindArgs),
     /// Download a found file into footage/ and add it to the project with its licence.
@@ -162,6 +170,7 @@ enum Command {
 
 fn main() -> ExitCode {
     veecut_engine::transcribe::serve_speech_model();
+    veecut_engine::sound::serve();
     veecut_engine::media::raise_open_file_limit();
     let cli = Cli::parse();
     let ws = cli.workspace.as_deref();
@@ -208,11 +217,19 @@ fn main() -> ExitCode {
         }
         .and_then(|c| c.say(args, &mut progress))
         .map_err(speak_cmd::ask_first),
+        #[cfg(feature = "studio")]
+        Command::Record(args) if args.only_lists() => Ok(record_cmd::list()),
+        #[cfg(feature = "studio")]
+        Command::Record(args) => open_project().and_then(|c| c.record(args)),
         Command::Note(args) => open_project().and_then(|c| c.note(args)),
         Command::Rules { command } => Ctx::open(ws).and_then(|c| c.rules(command)),
         Command::Style { command } => Ctx::open(ws).and_then(|c| c.style(command)),
         Command::Skills { command } => skills(ws, command, &mut progress),
         Command::Sfx { regenerate } => Ctx::open(ws).and_then(|c| c.sfx(regenerate)),
+        Command::Music(args) if args.name.is_some() && args.out.is_none() => {
+            open_project().and_then(|c| c.music(args))
+        }
+        Command::Music(args) => Ctx::open(ws).and_then(|c| c.music(args)),
         Command::Find(args) => Ctx::open(ws).and_then(|c| c.find(args)),
         Command::Fetch(args) => open_project().and_then(|c| c.fetch(args, &mut progress)),
         Command::Sources(args) => open_project().and_then(|c| c.sources(args)),

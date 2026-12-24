@@ -116,11 +116,11 @@ pub fn level(samples: &[f32]) -> f32 {
 }
 
 /// splitmix64, so noise is the same on every run and every machine.
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
     /// Uniform in [-1, 1).
-    fn next(&mut self) -> f64 {
+    pub(super) fn next(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -131,7 +131,7 @@ impl Rng {
 }
 
 #[derive(Clone, Copy)]
-enum Pass {
+pub(crate) enum Pass {
     Low,
     High,
     Band,
@@ -139,7 +139,7 @@ enum Pass {
 
 /// RBJ cookbook biquad in transposed direct form II.
 #[derive(Clone, Copy)]
-struct Biquad {
+pub(crate) struct Biquad {
     b0: f64,
     b1: f64,
     b2: f64,
@@ -150,7 +150,7 @@ struct Biquad {
 }
 
 impl Biquad {
-    fn new(pass: Pass, freq: f64, q: f64) -> Self {
+    pub(crate) fn new(pass: Pass, freq: f64, q: f64) -> Self {
         let mut f = Biquad {
             b0: 0.0,
             b1: 0.0,
@@ -188,7 +188,7 @@ impl Biquad {
         self.a2 = (1.0 - alpha) / a0;
     }
 
-    fn run(&mut self, x: f64) -> f64 {
+    pub(crate) fn run(&mut self, x: f64) -> f64 {
         let y = self.b0 * x + self.z1;
         self.z1 = self.b1 * x - self.a1 * y + self.z2;
         self.z2 = self.b2 * x - self.a2 * y;

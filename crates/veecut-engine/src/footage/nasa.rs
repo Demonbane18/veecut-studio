@@ -55,8 +55,8 @@ struct Link {
 pub(super) fn search(query: &str, kind: Option<MediaKind>, count: usize) -> Result<Vec<Candidate>> {
     let media = match kind {
         None => "image,video",
-        Some(MediaKind::Image) => "image",
         Some(MediaKind::Video) => "video",
+        Some(_) => "image",
     };
     let size = count.to_string();
     let answer: Search = get_json(
@@ -135,7 +135,7 @@ fn pick(files: &[String], kind: MediaKind) -> Vec<String> {
             "~orig.mp4",
             "~orig.mov",
         ],
-        MediaKind::Image => &[
+        _ => &[
             "~large.jpg",
             "~orig.jpg",
             "~orig.jpeg",

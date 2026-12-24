@@ -96,7 +96,9 @@ Each search pairs a line's own name or concrete word with the video's subject (t
 
 `veecut find "IDEA"` searches the NASA Image and Video Library, Wikimedia Commons, the Internet Archive and Openverse, plus Pexels when you have connected it or `PEXELS_API_KEY` is set. It numbers the results and saves a contact sheet to `.veecut/find/last.png`. Studio has the same search in **Media > Find footage**.
 
-`veecut fetch N` downloads number N into `footage/` (at most 150 MB for a video, 40 MB for a picture, preferring medium-size renditions), checks that it really is a picture or a video, and adds it to the project with its source, licence and credit line. `--find` does the same for each run of pictures, up to 12 files per edit, and skips anything flagged. A fetched file keeps its licence record (`<file>.source.json`) wherever you use it later, for example as `--broll` in another edit.
+`veecut find "calm piano" --music` and `veecut find "door slam" --sounds` search Openverse and Wikimedia Commons for songs and sound effects. They list only what a published video may use, with the page where you can listen. Share-alike music is left out: a video that plays it would have to go out under the same licence.
+
+`veecut fetch N` downloads number N into `footage/` (at most 150 MB for a video, 80 MB for music, 40 MB for a picture, preferring medium-size renditions), checks that it really is what it says it is, and adds it to the project with its source, licence and credit line. `--find` does the same for each run of pictures, up to 12 files per edit, and skips anything flagged. A fetched file keeps its licence record (`<file>.source.json`) wherever you use it later, for example as `--broll` in another edit.
 
 Each file keeps its own licence, recorded in the project. `veecut sources` shows the rights table; `veecut sources --credits` prints credit lines for the video description.
 
@@ -142,6 +144,14 @@ The cut-out runs MODNet (Apache-2.0) in Rust with tract. The first cut-out downl
 VeeCut synthesizes its sound kit and writes the WAVs to `.veecut/sfx/v3/`. `veecut sfx` lists the files, including clicks, film cues, a chiptune loop, `calm` (a quiet music bed for talking), Graphite's `tonal_pop` and `shimmer`, and Eyeshine's `forest_night`, `heart_thud`, `breath_in`, `breath_out` and `twig_snap`. In Studio, the Audio tab plays them and adds them at the playhead.
 
 The documentary edit places each hit 8 ms after its picture change at a fixed level under your voice (clicks 4.5 dB under). Other recipes use your files from `my-sounds/sfx/` when text lands, or the kit's tick when that folder is empty.
+
+## Built-in music
+
+VeeCut plays three calm beds itself: `veecut music pads` (soft chords), `plucks` (a gentle string) and `beat` (light drums and electric piano). A bed is made for the length of your edit and ends with a last chord, so run the command again after you change the length. Nobody holds rights in this music. `veecut music pads --seconds 30 --out intro.wav` saves one as a file.
+
+## Voice-overs from your microphone
+
+`veecut record` counts to three, records until you press Enter, and puts the take on the voice track after the one before; `--at 12` puts it at 12 seconds. Music under it goes down. Wear headphones when the video plays while you talk. The recordings are in the project's `media/` folder.
 
 ## The words check
 

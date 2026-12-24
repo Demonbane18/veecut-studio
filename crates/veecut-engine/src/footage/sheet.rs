@@ -96,6 +96,8 @@ pub fn contact_sheet(candidates: &[Candidate], out: &Path) -> Result<()> {
             (MediaKind::Video, false, _) => "video".to_string(),
             (MediaKind::Image, _, true) => format!("picture {}x{}", c.width, c.height),
             (MediaKind::Image, _, false) => "picture".to_string(),
+            (MediaKind::Music, ..) => "music".to_string(),
+            (MediaKind::Sound, ..) => "sound".to_string(),
         };
         let provider = match c.provider {
             Provider::Commons => "Commons",

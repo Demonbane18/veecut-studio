@@ -37,7 +37,7 @@ use crate::style::{Format, Pace, Sound, Style};
 use crate::transcribe::{self, Provider, TranscribeOptions};
 use crate::transcript::Transcript;
 use crate::workspace::Workspace;
-use crate::{captions, media, qa, sfx};
+use crate::{captions, look, media, qa, sfx};
 
 /// Restrained native camera motion for faceless explainers.
 #[derive(
@@ -1028,6 +1028,19 @@ pub fn set_music(ws: &Workspace, project: &mut Project, dir: &Path, file: &Path)
     Ok(())
 }
 
+/// The volume that keeps the music in `file` under the voice. A finished song is far louder than
+/// somebody talking quietly, and quiet speech takes the music down less.
+fn under_voice(project: &Project, dir: &Path, file: &Path) -> f32 {
+    /// Right for most voices and songs, in dB. It never gets louder.
+    const USUAL: f32 = -11.0;
+    /// How far the music stays below somebody speaking, in dB.
+    const BELOW: f32 = 14.0;
+    let voice = look::voice_level(project, dir);
+    let ducked = render::ducked_by(voice, project.audio.duck_db);
+    let volume = sfx::loudness(file, None).map_or(USUAL, |song| voice - BELOW + ducked - song);
+    10f32.powf(volume.min(USUAL) / 20.0)
+}
+
 /// Repeats `file` on the music track to the end of the edit, faded in and out. False when either
 /// is too short.
 fn lay_music(
@@ -1044,7 +1057,7 @@ fn lay_music(
         return Ok(false);
     }
     let volume = if ducked {
-        10f32.powf(-11.0 / 20.0)
+        under_voice(project, dir, file)
     } else {
         1.0
     };

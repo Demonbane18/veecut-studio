@@ -122,10 +122,13 @@ Deleted projects go to the system's Trash through the [trash](https://github.com
 Asis, O. P. (2026). *Offline Filipino Speech on iOS with Quantized VoxCPM2* [Preprint]. Zenodo. https://doi.org/10.5281/zenodo.24022272
 
 The Gemini and ElevenLabs voices run at Google and ElevenLabs with the user's own key and under their terms. ElevenLabs' free plan asks for a credit and allows no commercial use.
+## Voice clean-up
+
+A clip's clean-up uses [nnnoiseless](https://github.com/jneem/nnnoiseless) by Joe Neeman, a Rust port of [RNNoise](https://github.com/xiph/rnnoise) by Jean-Marc Valin, Mozilla and the Xiph.Org Foundation, with its trained network inside. Both are under the BSD 3-Clause license.
 
 ## Sound effects
 
-The sound kit in `.veecut/sfx/` is synthesized by VeeCut's own code. It contains no recorded or third-party samples.
+The sound kit in `.veecut/sfx/` and the music of `veecut music` are synthesized by VeeCut's own code. They contain no recorded or third-party samples, and the music follows no existing song.
 
 ## Sample recording
 
@@ -142,8 +145,10 @@ Licenses as reported by `cargo metadata --format-version 1`.
 | tiny-skia | 0.12.0 | BSD-3-Clause | drawing frames, text and captions |
 | whisper-rs and whisper-rs-sys | 0.16.0, 0.15.0 | Unlicense | local transcription |
 | whisper.cpp (bundled in whisper-rs-sys) | | MIT, The ggml authors | the speech recognition engine |
+| nnnoiseless | 0.5.2 | BSD-3-Clause | cleaning up voices |
 | rustface | 0.1.7 | BSD-2-Clause | face detection for framing |
 | fast_image_resize | 6.1.0 | MIT OR Apache-2.0 | scaling video frames |
+| cpal | 0.18.2 | Apache-2.0 | recording voice-overs (and, inside rodio, playback) |
 | ureq | 3.5.0 | MIT OR Apache-2.0 | downloads: models, the catalog, skills, Groq, found footage |
 | tract-onnx | 0.23.9 | MIT OR Apache-2.0 | running the cut-out model in Rust |
 | ptts, with xn | 0.10.1, 0.2.16 | MIT OR Apache-2.0 | running the English voices in Rust |
@@ -165,7 +170,7 @@ VeeCut bundles no footage. `veecut fetch`, `veecut edit --find` and Studio's Foo
 - NASA Image and Video Library: NASA's media usage guidelines (https://www.nasa.gov/nasa-brand-center/images-and-media/). NASA's own media is public domain; files credited to others are flagged.
 - Wikimedia Commons: each file has its own licence.
 - Internet Archive: each item has its own licence; the Prelinger collection is public domain.
-- Openverse: each picture carries its own Creative Commons licence or public domain mark.
+- Openverse: each picture, track and sound carries its own Creative Commons licence or public domain mark. The music is mostly from Jamendo, the sounds from Freesound.
 - Pexels: the Pexels License (https://www.pexels.com/license/).
 
 Each downloaded file keeps its own licence. VeeCut records it with the source page, author and credit line in the project's `sources` and in a `.source.json` file beside the download.

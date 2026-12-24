@@ -37,6 +37,7 @@ use decode::DecoderPool;
 pub use decode::canvas_rect;
 pub use gallery::{Gallery, Sample};
 
+pub(crate) use audio::ducked_by;
 pub use audio::{PreviewMix, mix_audio, preview_mix};
 
 /// Encode speed. Draft is a fast preview file; Final is the delivered file.
@@ -122,42 +123,17 @@ pub fn export_shown(
 ) -> Result<ExportReport> {
     let started = Instant::now();
     refuse_asset_overwrite(project, project_dir, out)?;
-    let (start, end) = timeline_range(project, opts.range)?;
+    let (start, frames, duration) = span(project, opts.range)?;
     let fps = project.canvas.fps;
-    if !(1.0..=120.0).contains(&fps) {
-        bail!("canvas fps {fps} must be between 1 and 120");
-    }
     let width = math::round_even(opts.width);
     let height = math::round_even(opts.height);
-    let frames = ((end - start) * fps).round().max(1.0) as u64;
-    let duration = frames as f64 / fps;
 
     // The sound mixes on its own thread while the frames render, then joins the finished video
     // without re-encoding it, so its loudness passes no longer wait in front of the frames.
-    let mut sound = opts.audio.then(|| {
-        let (project, dir) = (project.clone(), project_dir.to_path_buf());
-        Sound::Mixing(std::thread::spawn(move || {
-            let began = Instant::now();
-            let wav =
-                tempfile::NamedTempFile::new().context("creating a temp wav for the export")?;
-            mix_audio(
-                &project,
-                &dir,
-                wav.path(),
-                Some((start, start + duration)),
-                true,
-            )
-            .context("mixing audio for the export")?;
-            Ok((wav, began.elapsed()))
-        }))
-    });
+    let mut sound = opts
+        .audio
+        .then(|| Sound::mix(project, project_dir, start, duration));
 
-    if let Some(parent) = out.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
-    }
     let unfinished = Unfinished::beside(out)?;
     let tmp = unfinished.file("video", out);
     // With sound, the frames are encoded to a file of their own first.
@@ -227,8 +203,10 @@ pub fn export_shown(
         None => (None, Duration::ZERO),
     };
     let loudness = match &wav {
-        Some(wav) => audio::fit_true_peak(&tmp, wav.path(), project.audio.true_peak_db)
-            .context("bringing the exported audio under its true-peak ceiling")?,
+        Some(wav) => audio::fit_true_peak(&tmp, project.audio.true_peak_db, |limit| {
+            audio::remux_limited(&tmp, wav.path(), limit)
+        })
+        .context("bringing the exported audio under its true-peak ceiling")?,
         None => None,
     };
     // Cancel can arrive while the encoder flushes, the sound is joined or AAC peaks are checked.
@@ -264,6 +242,66 @@ pub fn export_shown(
         seconds_taken: started.elapsed().as_secs_f64(),
         loudness,
     })
+}
+
+/// The files [`export_sound`] writes, by their extension.
+pub const SOUND_FILES: [&str; 3] = ["mp3", "m4a", "wav"];
+
+/// Writes the project's sound alone: the very mix a video of the same `range` gets, at the same
+/// loudness, as `.mp3` or `.m4a` (192 kbit/s) or as `.wav`. Refuses, replaces and publishes files
+/// like [`export`]. The report has no picture size and no frames.
+pub fn export_sound(
+    project: &Project,
+    project_dir: &Path,
+    out: &Path,
+    range: Option<(f64, f64)>,
+    replace_existing: bool,
+    progress: &mut dyn FnMut(&Progress) -> bool,
+) -> Result<ExportReport> {
+    let started = Instant::now();
+    let extension = out.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let extension = extension.to_ascii_lowercase();
+    if !SOUND_FILES.contains(&extension.as_str()) {
+        bail!(
+            "cannot save sound as {}; choose a file name ending in .mp3, .m4a or .wav",
+            out.display()
+        );
+    }
+    refuse_asset_overwrite(project, project_dir, out)?;
+    let (start, _, duration) = span(project, range)?;
+    let unfinished = Unfinished::beside(out)?;
+    let tmp = unfinished.file("sound", out);
+    let (wav, _) = Sound::mix(project, project_dir, start, duration).wait(progress)?;
+    let ceiling = project.audio.true_peak_db;
+    let loudness = audio::write_sound(wav.path(), &tmp, &extension, ceiling)?;
+    if !progress(&Progress {
+        stage: "publish",
+        done: 1.0,
+        total: 1.0,
+    }) {
+        bail!("export cancelled");
+    }
+    publish(tmp, out, replace_existing)?;
+    Ok(ExportReport {
+        path: out.to_path_buf(),
+        duration,
+        width: 0,
+        height: 0,
+        frames: 0,
+        seconds_taken: started.elapsed().as_secs_f64(),
+        loudness,
+    })
+}
+
+/// Where a render of `range` starts, how many frames it has and how long those are.
+fn span(project: &Project, range: Option<(f64, f64)>) -> Result<(f64, u64, f64)> {
+    let (start, end) = timeline_range(project, range)?;
+    let fps = project.canvas.fps;
+    if !(1.0..=120.0).contains(&fps) {
+        bail!("canvas fps {fps} must be between 1 and 120");
+    }
+    let frames = ((end - start) * fps).round().max(1.0) as u64;
+    Ok((start, frames, frames as f64 / fps))
 }
 
 /// One fully composited frame at timeline time `t`. The last decoder is kept so a nearby
@@ -528,6 +566,8 @@ impl Unfinished {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
         sweep(parent);
         loop {
             let dir = tempfile::Builder::new()
@@ -713,6 +753,19 @@ enum Sound {
 }
 
 impl Sound {
+    fn mix(project: &Project, project_dir: &Path, start: f64, duration: f64) -> Self {
+        let (project, dir) = (project.clone(), project_dir.to_path_buf());
+        Sound::Mixing(std::thread::spawn(move || {
+            let began = Instant::now();
+            let wav =
+                tempfile::NamedTempFile::new().context("creating a temp wav for the export")?;
+            let range = Some((start, start + duration));
+            mix_audio(&project, &dir, wav.path(), range, true)
+                .context("mixing audio for the export")?;
+            Ok((wav, began.elapsed()))
+        }))
+    }
+
     /// Takes a finished mix; its error, if it failed.
     fn poll(&mut self) -> Result<()> {
         if matches!(self, Sound::Mixing(handle) if handle.is_finished()) {

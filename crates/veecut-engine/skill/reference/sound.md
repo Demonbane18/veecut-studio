@@ -39,6 +39,10 @@ A `voice_only` style places none of them.
 - Each sound's loudest 50 ms sits a fixed distance under the voice's loudness: clicks 4.5 dB, tick, swish and glitch 5.5, pane clicks 9 (nine land inside a third of a second), riser, impact and hit 1.5, outro 8, sub boom 15, sub tone 18. Editor V1 measured clicks 2 to 7 dB under the voice. A gain never lifts a sound's own peak above -1 dBFS. When the voice cannot be measured, VeeCut assumes -20 LUFS.
 - The sounds go on the `sfx` track, one clip each. Patch a clip's `volume` to change one; delete clips for fewer.
 
+## Built-in music
+
+`veecut music` lists three beds that VeeCut plays itself: `pads` (calm chords, under a serious or quiet voice), `plucks` (a gentle string, for a tutorial or a story) and `beat` (light drums and electric piano, for a vlog or a product). `veecut music pads` lays one under the whole edit in place of its music; over MCP it is the `music` tool. It lasts as long as the edit and ends with a last chord, so run it again after the length changed. It goes down while somebody speaks. Nobody holds rights in it. The user's own music in `my-sounds/music/` still comes first when they have some.
+
 ## Your own sounds
 
 Every recipe except the documentary puts a sound where text lands. It cycles through the files in `my-sounds/sfx/` at half volume, starting 0.05 s before the text, so repeats do not sound like a loop. With no files there, it uses the kit's `tick`. The user's own sounds always win for these text moments.

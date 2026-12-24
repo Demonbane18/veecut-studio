@@ -301,7 +301,7 @@ Each is optional. `null` takes it off, and fields left out of an object keep the
 | `shape` | Cuts the clip to a shape: `{"kind":"circle","center":{"x":0.5,"y":0.5},"width":0.8,"height":0.8,"rotate":0,"feather":0,"invert":false}`, in fractions of the clip's own box. Kinds: `circle`, `rect`, `band`, `half`, `heart`, `star`. |
 | `key` | Green screen: `{"color":"#00B140","similarity":0.4,"smooth":0.1,"spill":0.5}`, each 0 to 1. |
 | `heard` | `true` plays an overlay clip's own sound. Overlay tracks only; other clips always play theirs. |
-| `clean` | Voice clean-up for this clip, 0 (off) to 1. Without it the clip follows `/audio/voice_cleanup`. |
+| `clean` | Voice clean-up for this clip, 0 (off) to 1; 0.7 suits most recordings. Stronger than `/audio/voice_cleanup`, which the clip follows without it. For speech only: it also takes music, applause and engines away. |
 | `voice` | Voice effect: `deep`, `high`, `robot`, `phone`, `megaphone`, `radio`, `echo`, `cave` or `underwater`. |
 | `anim` | `{"enter":"none","exit":"none","repeat":"none","seconds":0.5,"loop_seconds":1.2}`. `enter` and `exit` take the text animations, `repeat` takes `pulse`, `float`, `wiggle`, `spin`, `blink` or `shake`. |
 
@@ -358,7 +358,7 @@ After changing `max_words` or `max_chars`, run `veecut captions --rebuild` so th
 
 Look (`/look/...`): `preset` is `natural`, `warm`, `cool`, `black_white`, `teal_orange`, `vivid` or `matte`. The adjustments `brightness`, `contrast`, `saturation` and `temperature` run from -1 to 1, and `vignette` from 0 to 1. They add to what the preset does. `/look/filter` puts a [filter](#more-clip-fields) on the whole edit.
 
-Audio (`/audio/...`): `target_lufs` (default -14, which suits Reels, TikTok, YouTube and Facebook), `true_peak_db` (default -1.0), `duck_db` (how many dB ducked music drops under speech, default 12) and `voice_cleanup` (`true` adds a high-pass and gentle noise reduction on the voice).
+Audio (`/audio/...`): `target_lufs` (default -14, which suits Reels, TikTok, YouTube and Facebook), `true_peak_db` (default -1.0), `duck_db` (how many dB ducked music drops under speech, default 12) and `voice_cleanup` (`true` adds a high-pass and gentle noise reduction on the voice; for a noisy recording set `clean` on its clips instead).
 
 Canvas (`/canvas/...`): `width`, `height` (even numbers from 16 to 8192), `fps`, `background` and `backdrop`, which replaces the background color behind a picture that does not fill the canvas: `{"blur":{"amount":0.6}}` (the picture itself, blurred), `{"image":{"asset":"asset-4"}}` or `{"gradient":{"from":"#101820","to":"#F2E6CB","angle":90}}`. To render another shape once, use `veecut render --aspect 9:16` (or `16:9`, `4:5`, `1:1`) instead; text and captions re-place themselves. To change the project itself, set both sides in one array:
 

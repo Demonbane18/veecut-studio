@@ -283,6 +283,9 @@ pub struct RenderArgs {
     /// Output .mp4, .mov or .mkv file; default outbox/. Sections need a new, non-delivery name.
     #[arg(long)]
     pub out: Option<PathBuf>,
+    /// Save only the sound, as the video has it, in this .mp3, .m4a or .wav file.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["out", "aspect"])]
+    pub audio: Option<PathBuf>,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: ProjectArg,
@@ -892,6 +895,20 @@ fn preview_size(canvas: &Canvas, width: u32) -> Result<(u32, u32)> {
         (canvas.width as f64 * scale).round().max(1.0) as u32,
         (canvas.height as f64 * scale).round().max(1.0) as u32,
     ))
+}
+
+/// A `--range` such as `2.5-8` on a timeline of `length` seconds.
+fn section(range: &str, length: f64) -> Result<(f64, f64)> {
+    let (from, to) = range
+        .match_indices('-')
+        .find_map(|(i, _)| {
+            let from = range[..i].trim().parse::<f64>().ok()?;
+            Some((from, range[i + 1..].trim().parse::<f64>().ok()?))
+        })
+        .with_context(|| {
+            format!("invalid --range {range:?}; use START-END in seconds, like 0-5 (project length {length:.3} s)")
+        })?;
+    Ok((timeline_time(from, length)?, timeline_time(to, length)?))
 }
 
 /// Timeline positions share one boundary across CLI and MCP commands.
@@ -2008,6 +2025,14 @@ impl Ctx {
         if args.final_ {
             veecut_engine::footage::check_final(&p)?;
         }
+        let range = args.range.as_deref();
+        let range = range.map(|r| section(r, p.duration())).transpose()?;
+        if let Some(file) = &args.audio {
+            if args.out.is_some() || args.aspect.is_some() {
+                bail!("`audio` saves the sound alone; remove `out` and `aspect`");
+            }
+            return self.render_sound(&dir, &p, file, range, progress);
+        }
         let slug = dir
             .file_name()
             .unwrap_or_default()
@@ -2026,21 +2051,9 @@ impl Ctx {
             Quality::Draft
         };
         let mut opts = RenderOptions::for_canvas(&p.canvas, quality);
-        opts.replace_existing = args.range.is_none() && (args.final_ || args.out.is_some());
-        if let Some(r) = &args.range {
-            let (a, b) = r
-                .match_indices('-')
-                .find_map(|(i, _)| {
-                    Some((
-                        r[..i].trim().parse::<f64>().ok()?,
-                        r[i + 1..].trim().parse::<f64>().ok()?,
-                    ))
-                })
-                .with_context(|| format!("invalid --range {r:?}; use START-END in seconds, like 0-5 (project length {:.3} s)", p.duration()))?;
-            opts.range = Some((
-                timeline_time(a, p.duration())?,
-                timeline_time(b, p.duration())?,
-            ));
+        opts.replace_existing = range.is_none() && (args.final_ || args.out.is_some());
+        opts.range = range;
+        if range.is_some() {
             suffix.push_str("-section");
         }
         let custom = args.out.is_some();
@@ -2125,6 +2138,37 @@ impl Ctx {
             text,
             json!({ "path": path, "duration": report.duration, "width": report.width, "height": report.height,
                 "range": opts.range.map(|(from, to)| json!({ "from": from, "to": to })), "qa": check }),
+        ))
+    }
+
+    /// `veecut render --audio`: the sound of the edit, or of a part of it, in a file of its own.
+    fn render_sound(
+        &self,
+        dir: &Path,
+        p: &Project,
+        file: &Path,
+        range: Option<(f64, f64)>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Out> {
+        self.check_named(file)?;
+        let out = output_path(&self.ws, file)?;
+        progress("Making the sound");
+        let report = render::export_sound(p, dir, &out, range, range.is_none(), &mut |_| true)?;
+        let path = rel(&self.ws, &out);
+        let loudness = report.loudness.and_then(|l| l.integrated_lufs);
+        let mut text = format!(
+            "Saved the sound to {path} ({:.1} s) in {:.1} s.",
+            report.duration, report.seconds_taken
+        );
+        if let Some(lufs) = loudness {
+            let _ = write!(text, " It is {lufs:.1} LUFS loud.");
+        }
+        Ok(Out::new(
+            text,
+            json!({ "path": path, "duration": report.duration,
+                "range": range.map(|(from, to)| json!({ "from": from, "to": to })),
+                "integrated_lufs": loudness,
+                "true_peak_db": report.loudness.and_then(|l| l.true_peak_db) }),
         ))
     }
 

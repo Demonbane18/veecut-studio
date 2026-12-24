@@ -493,22 +493,30 @@ fn layer(
     let canvas_h = f.h as f32 * w as f32 / size.0.max(1) as f32;
     let (req, scale, focus) = clip_req(f, item, clip, t, size.0, size.1, pool)?;
     let scale = scale * zoom;
-    let alpha = pool.fill_with_bounds(&req, scale, focus, w, h, dest, f.clip_bounds.as_ref())?;
+    let (mut alpha, content) = pool.fill_framed(&req, scale, focus, w, h, dest)?;
     if let Some(g) = &clip.grade {
         Treat::new(g).apply(dest, w, h, canvas_h.round() as u32);
     }
-    let Some(m) = &clip.mask else {
-        return Ok(alpha);
-    };
-    if mask_frame(f, m, &req, scale, focus, w, h, pool, mask_buf)? {
-        fx::apply_mask(dest, mask_buf, w as usize);
-        if m.outline > 0.0 {
-            work.outline(dest, w, h, m.outline * canvas_h);
+    if let Some(m) = &clip.mask {
+        if mask_frame(f, m, &req, scale, focus, w, h, pool, mask_buf)? {
+            fx::apply_mask(dest, mask_buf, w as usize);
+            if m.outline > 0.0 {
+                work.outline(dest, w, h, m.outline * canvas_h);
+            }
+        } else {
+            dest.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0);
         }
-    } else {
-        dest.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0);
+        alpha = true;
     }
-    Ok(true)
+    layer::flip(dest, w as usize, clip.flip_x, clip.flip_y);
+    if let Some(bounds) = &f.clip_bounds {
+        bounds.set(content.map(|c| Rect {
+            x: if clip.flip_x { 1.0 - c.x - c.w } else { c.x },
+            y: if clip.flip_y { 1.0 - c.y - c.h } else { c.y },
+            ..c
+        }));
+    }
+    Ok(alpha)
 }
 
 /// The decode request, zoom and focus that put `clip` at `t` into a `w` x `h` layer.
@@ -533,6 +541,7 @@ fn clip_req(
         image: decode::is_image(asset.kind),
         src_w,
         src_h,
+        crop: clip.crop.map(|r| decode::source_crop(r, src_w, src_h)),
         src_t: clip.src_in + local * clip.speed,
         src_out: clip.src_out(item.duration),
         speed: clip.speed.max(0.01),
@@ -956,7 +965,7 @@ fn apply_grade(data: &mut [u8], width: u32, height: u32, grade: &Grade, cols: &m
 mod tests {
     use super::*;
     use crate::media;
-    use crate::project::{AssetKind, AssetRole, Canvas, KenBurns, LookPreset, VideoKind, Zoom};
+    use crate::project::{AssetKind, AssetRole, Canvas, Fit, KenBurns, LookPreset, VideoKind, Zoom};
 
     fn layers(src: &str) -> Project {
         let mut canvas = Canvas::new(96, 96);
@@ -1407,5 +1416,257 @@ mod tests {
 
     fn render_frame_ok(p: &Project, dir: &Path, t: f64) -> Pixmap {
         super::super::render_frame(p, dir, t, 180, 320).unwrap()
+    }
+
+    /// A picture asset made from `img`, saved in `dir`.
+    fn picture(dir: &Path, id: &str, img: &RgbaImage) -> Asset {
+        let path = dir.join(format!("{id}.png"));
+        img.save(&path).unwrap();
+        Asset {
+            id: id.into(),
+            path,
+            kind: AssetKind::Image,
+            role: AssetRole::Broll,
+            duration: 0.0,
+            width: img.width(),
+            height: img.height(),
+            fps: 0.0,
+            has_audio: false,
+        }
+    }
+
+    /// A project of `canvas` pixels on black whose main track shows `img` for two seconds as
+    /// item "c".
+    fn still(dir: &Path, canvas: (u32, u32), img: &RgbaImage) -> Project {
+        let mut p = layers("[]");
+        p.canvas = Canvas::new(canvas.0, canvas.1);
+        p.assets.push(picture(dir, "still", img));
+        p.main_mut().items.push(Item::new(
+            "c",
+            0.0,
+            2.0,
+            ItemBody::Clip(Clip::new("still", 0.0)),
+        ));
+        p
+    }
+
+    fn edit(p: &mut Project, f: impl FnOnce(&mut Clip)) {
+        f(p.main_mut().items[0].clip_mut().unwrap());
+    }
+
+    fn frame(p: &Project, dir: &Path, t: f64) -> Pixmap {
+        super::super::render_frame(p, dir, t, p.canvas.width, p.canvas.height).unwrap()
+    }
+
+    fn near(got: [u8; 3], want: [u8; 3]) -> bool {
+        got.iter().zip(want).all(|(&a, b)| a.abs_diff(b) <= 4)
+    }
+
+    const RED: [u8; 3] = [220, 30, 30];
+    const GREEN: [u8; 3] = [30, 200, 60];
+    const BLUE: [u8; 3] = [30, 60, 220];
+    const WHITE: [u8; 3] = [240, 240, 240];
+
+    /// Red top left, green top right, blue bottom left, white bottom right.
+    fn quarters(w: u32, h: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| {
+            let [r, g, b] = match (x < w / 2, y < h / 2) {
+                (true, true) => RED,
+                (false, true) => GREEN,
+                (true, false) => BLUE,
+                (false, false) => WHITE,
+            };
+            image::Rgba([r, g, b, 255])
+        })
+    }
+
+    #[test]
+    fn a_clip_mirrors_both_ways() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = still(dir.path(), (64, 64), &quarters(64, 64));
+        let corners = |p: &Project| {
+            let f = frame(p, dir.path(), 0.5);
+            [rgb(&f, 8, 8), rgb(&f, 56, 8), rgb(&f, 8, 56), rgb(&f, 56, 56)]
+        };
+        assert_eq!(corners(&p), [RED, GREEN, BLUE, WHITE]);
+        edit(&mut p, |c| c.flip_x = true);
+        assert_eq!(corners(&p), [GREEN, RED, WHITE, BLUE]);
+        edit(&mut p, |c| c.flip_y = true);
+        assert_eq!(corners(&p), [WHITE, BLUE, GREEN, RED]);
+    }
+
+    #[test]
+    fn crop_cuts_before_the_fit_and_focus_stays_on_its_spot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = still(dir.path(), (64, 64), &quarters(128, 128));
+        edit(&mut p, |c| {
+            c.crop = Some(Rect {
+                x: 0.5,
+                y: 0.0,
+                w: 0.5,
+                h: 0.5,
+            })
+        });
+        let f = frame(&p, dir.path(), 0.5);
+        for (x, y) in [(2, 2), (61, 2), (2, 61), (61, 61), (32, 32)] {
+            assert_eq!(rgb(&f, x, y), GREEN);
+        }
+
+        // A wide picture with a dot at 0.7 across, in a square: the focus keeps the dot in the
+        // middle, with and without a crop around it.
+        let dot = RgbaImage::from_fn(256, 64, |x, y| {
+            let on = x.abs_diff(179) < 6 && y.abs_diff(32) < 6;
+            image::Rgba(if on { [255; 4] } else { [0, 0, 0, 255] })
+        });
+        let mut p = still(dir.path(), (64, 64), &dot);
+        edit(&mut p, |c| c.focus = Some(Point::new(0.7, 0.5)));
+        assert_eq!(rgb(&frame(&p, dir.path(), 0.5), 32, 32), [255; 3]);
+        edit(&mut p, |c| {
+            c.crop = Some(Rect {
+                x: 0.25,
+                y: 0.0,
+                w: 0.6,
+                h: 1.0,
+            })
+        });
+        assert_eq!(rgb(&frame(&p, dir.path(), 0.5), 32, 32), [255; 3]);
+        // Fitted inside, the same crop shows its own left edge and bars above and below.
+        edit(&mut p, |c| c.fit = Fit::Contain);
+        let f = frame(&p, dir.path(), 0.5);
+        assert_eq!(rgb(&f, 32, 2), [0; 3]);
+        // The dot is (179 - 64) / 153.6 of the way across the cropped part.
+        assert_eq!(rgb(&f, 48, 32), [255; 3]);
+    }
+
+    /// Milliseconds per 1080 x 1920 frame of real footage, one clip tool at a time, decoding
+    /// included: `VEECUT_BENCH_VIDEO=clip.mp4 cargo test -p veecut-engine tool_bench -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore = "benchmark"]
+    fn tool_bench() {
+        use crate::project::*;
+        const FRAMES: usize = 90;
+        let video = PathBuf::from(std::env::var("VEECUT_BENCH_VIDEO").unwrap());
+        let info = media::probe(&video).unwrap();
+        let cinema = || {
+            Some(Filter {
+                look: FilterLook::Cinema,
+                amount: 1.0,
+            })
+        };
+        let tune = || {
+            Some(Tune {
+                brightness: 0.1,
+                contrast: 0.2,
+                saturation: 0.2,
+                temperature: 0.2,
+                highlights: -0.3,
+                shadows: 0.3,
+                ..Tune::default()
+            })
+        };
+        type Set = Box<dyn Fn(&mut Project)>;
+        let clip = |f: fn(&mut Clip)| -> Set { Box::new(move |p| f(p.main_mut().items[0].clip_mut().unwrap())) };
+        let cases: Vec<(&str, Set)> = vec![
+            ("plain", Box::new(|_| {})),
+            ("flip", clip(|c| c.flip_x = true)),
+            ("crop", clip(|c| c.crop = Some(Rect { x: 0.1, y: 0.1, w: 0.6, h: 0.8 }))),
+            ("tune", {
+                let t = tune();
+                Box::new(move |p| p.main_mut().items[0].clip_mut().unwrap().tune = t)
+            }),
+            ("sharpen", clip(|c| {
+                c.tune = Some(Tune {
+                    sharpen: 0.8,
+                    ..Tune::default()
+                })
+            })),
+            ("filter", {
+                let f = cinema();
+                Box::new(move |p| p.main_mut().items[0].clip_mut().unwrap().filter = f.clone())
+            }),
+            ("project filter", {
+                let f = cinema();
+                Box::new(move |p| p.look.filter = f.clone())
+            }),
+            ("shape", clip(|c| {
+                c.shape = Some(ShapeMask {
+                    kind: MaskShape::Heart,
+                    feather: 0.4,
+                    ..ShapeMask::default()
+                })
+            })),
+            ("key", clip(|c| c.key = Some(ColorKey::default()))),
+            ("motion", Box::new(|p| {
+                p.main_mut().items[0].motion = Some(Motion {
+                    keys: vec![
+                        Key { t: 0.0, x: 0.0, y: 0.0, scale: 0.8, scale_x: 1.0, rotate: 0.0, opacity: 1.0, reveal: 1.0, ease: Ease::default() },
+                        Key { t: 3.0, x: 0.1, y: 0.0, scale: 0.9, scale_x: 1.0, rotate: 8.0, opacity: 1.0, reveal: 1.0, ease: Ease::default() },
+                    ],
+                    ..Motion::default()
+                })
+            })),
+            ("anim", clip(|c| {
+                c.anim = Some(Animate {
+                    repeat: LoopAnim::Float,
+                    ..Animate::default()
+                })
+            })),
+            ("contain", clip(|c| c.fit = Fit::Contain)),
+            ("contain blur", Box::new(|p| {
+                p.main_mut().items[0].clip_mut().unwrap().fit = Fit::Contain;
+                p.canvas.backdrop = Some(Backdrop::Blur { amount: 0.5 });
+            })),
+            ("tune+filter+blur", {
+                let (t, f) = (tune(), cinema());
+                Box::new(move |p| {
+                    let c = p.main_mut().items[0].clip_mut().unwrap();
+                    c.fit = Fit::Contain;
+                    c.tune = t;
+                    c.filter = f.clone();
+                    p.canvas.backdrop = Some(Backdrop::Blur { amount: 0.5 });
+                })
+            }),
+            ("cover tune+filter", {
+                let (t, f) = (tune(), cinema());
+                Box::new(move |p| {
+                    let c = p.main_mut().items[0].clip_mut().unwrap();
+                    c.tune = t;
+                    c.filter = f.clone();
+                })
+            }),
+        ];
+        for (name, set) in &cases {
+            let mut p = Project::new("bench", VideoKind::default(), Canvas::vertical());
+            p.assets.push(Asset {
+                id: "v".into(),
+                path: video.clone(),
+                kind: AssetKind::Video,
+                role: AssetRole::Source,
+                duration: info.duration,
+                width: info.width,
+                height: info.height,
+                fps: info.fps,
+                has_audio: false,
+            });
+            p.main_mut().items.push(Item::new(
+                "c",
+                0.0,
+                (FRAMES + 2) as f64 / 30.0,
+                ItemBody::Clip(Clip::new("v", 2.0)),
+            ));
+            set(&mut p);
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let mut stream = super::super::FrameStream::new(&p, Path::new("."), 0.0, 1080, 1920).unwrap();
+                stream.next().unwrap().unwrap();
+                let t0 = std::time::Instant::now();
+                for _ in 0..FRAMES {
+                    stream.next().unwrap().unwrap();
+                }
+                best = best.min(t0.elapsed().as_secs_f64() * 1000.0 / FRAMES as f64);
+            }
+            println!("tool_bench {name:<18} {best:7.2} ms/frame");
+        }
     }
 }

@@ -13,6 +13,28 @@ use crate::project::{self, Blend, Fill, Item, Motion, Shape, ShapeKind};
 use super::fx;
 use super::math::Pose;
 
+/// Mirrors an RGBA layer: `x` left and right, `y` top and bottom.
+pub(super) fn flip(px: &mut [u8], w: usize, x: bool, y: bool) {
+    let stride = w * 4;
+    if x {
+        fx::par_rows(px, stride, |_, band| {
+            for row in band.chunks_exact_mut(stride) {
+                row.as_chunks_mut::<4>().0.reverse();
+            }
+        });
+    }
+    if y {
+        let h = px.len() / stride;
+        let (top, bottom) = px.split_at_mut(h / 2 * stride);
+        for (a, b) in top
+            .chunks_exact_mut(stride)
+            .zip(bottom.chunks_exact_mut(stride).rev())
+        {
+            a.swap_with_slice(b);
+        }
+    }
+}
+
 /// Maps item-local pixels into the canvas, then applies the keyed pose around its pivot.
 pub(crate) fn affine(
     (x, y, w, h): (f32, f32, f32, f32),

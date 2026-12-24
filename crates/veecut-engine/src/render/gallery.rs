@@ -11,9 +11,9 @@ use tiny_skia::{
 
 use crate::graphics::Graphics;
 use crate::project::{
-    Adjust, Anim, Animate, Asset, AssetKind, AssetRole, Canvas, Clip, Color, Effect, Filter, FilterLook, Fx,
-    Item, ItemBody, LoopAnim, ParamField, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind,
-    Transition, TransitionKind, VideoKind,
+    Adjust, Anim, Animate, Asset, AssetKind, AssetRole, Canvas, Clip, Color, Effect, Filter,
+    FilterLook, Fx, Item, ItemBody, LoopAnim, ParamField, Point, Project, Rect, Text, TextPreset,
+    TextStyle, TrackKind, Transition, TransitionKind, VideoKind,
 };
 
 use super::compose::{Grade, Scratch, render_at};

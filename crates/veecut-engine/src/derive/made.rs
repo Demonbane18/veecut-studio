@@ -330,6 +330,8 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op> {
         base.sources != next.sources,
     );
     set("/faces", json!(next.faces), base.faces != next.faces);
+    set("/canvas", json!(next.canvas), base.canvas != next.canvas);
+    set("/look", json!(next.look), base.look != next.look);
     set("/tracks", json!(next.tracks), base.tracks != next.tracks);
     set(
         "/markers",

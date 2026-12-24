@@ -6,7 +6,8 @@ mod model;
 use crate::derive::{Job, Made, TimeMap};
 use crate::ops::{self, Op};
 use crate::project::{
-    Anim, Asset, AssetKind, AssetRole, Clip, Item, ItemBody, Mask, Project, Track, TrackKind,
+    Anim, Asset, AssetKind, AssetRole, Clip, Item, ItemBody, Mask, Project, TextPreset, Track,
+    TrackKind,
 };
 use crate::{media, workspace::Workspace};
 use anyhow::{Context, Result, bail, ensure};
@@ -45,6 +46,28 @@ pub fn cutout(
     outline: f32,
     progress: &mut dyn FnMut(&str),
 ) -> Result<CutoutReport> {
+    let mut hear = |step: Step| {
+        match step {
+            Step::Said(line) => progress(line),
+            Step::Frame(done, all) if done == 1 || done % 10 == 0 => {
+                progress(&format!("Cut-out mask: {done}/{all} frames"));
+            }
+            Step::Frame(..) => {}
+        }
+        Ok(())
+    };
+    lay_over(ws, project, project_dir, from, to, outline, &mut hear)
+}
+
+fn lay_over(
+    ws: &Workspace,
+    project: &mut Project,
+    project_dir: &Path,
+    from: f64,
+    to: f64,
+    outline: f32,
+    hear: &mut dyn FnMut(Step) -> Result<()>,
+) -> Result<CutoutReport> {
     let started = Instant::now();
     ensure!(
         (0.0..=0.05).contains(&outline),
@@ -62,17 +85,7 @@ pub fn cutout(
     let source = project.asset_path(project_dir, asset);
     let source_from = clip.src_in;
     let source_to = clip.src_out(to - from);
-    let mut hear = |step: Step| {
-        match step {
-            Step::Said(line) => progress(line),
-            Step::Frame(done, all) if done == 1 || done % 10 == 0 => {
-                progress(&format!("Cut-out mask: {done}/{all} frames"));
-            }
-            Step::Frame(..) => {}
-        }
-        Ok(())
-    };
-    let (mask_path, frames) = make_mask(&source, project_dir, source_from, source_to, &mut hear)?;
+    let (mask_path, frames) = make_mask(&source, project_dir, source_from, source_to, hear)?;
     let mut next = project.clone();
     let mask_asset = if let Some(existing) = next
         .assets
@@ -157,12 +170,7 @@ pub fn person(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
             to = to.min(asset.duration);
         }
         let dir = job.dir;
-        let mut hear = |step: Step| match step {
-            Step::Said(line) => job.step(DOWNLOAD * fraction(line).unwrap_or(0.0)),
-            Step::Frame(done, all) => {
-                job.step(DOWNLOAD + (1.0 - DOWNLOAD) * done as f64 / all.max(1) as f64)
-            }
-        };
+        let mut hear = |step: Step| told(job, step);
         (make_mask(&source, dir, from, to, &mut hear)?.0, from)
     };
     let mut next = project.clone();
@@ -187,6 +195,56 @@ pub fn person(job: &mut Job, project: &Project, item: &str) -> Result<Made> {
         items: vec![item.into()],
         moved: TimeMap::default(),
     })
+}
+
+/// Puts huge `words` between the person of a main clip and what is behind them, from `at` on for
+/// `seconds` or to the end of the clip. Like the clip tools it saves nothing.
+pub fn behind(
+    job: &mut Job,
+    project: &Project,
+    item: &str,
+    at: f64,
+    seconds: f64,
+    words: &str,
+) -> Result<Made> {
+    let shot = project
+        .item(item)
+        .with_context(|| format!("There is no clip {item:?} in this project."))?;
+    let from = if shot.contains(at) { at } else { shot.start };
+    let to = (from + seconds).min(shot.end());
+    let mut next = project.clone();
+    let (ws, dir) = (job.ws, job.dir);
+    let mut hear = |step: Step| told(job, step);
+    lay_over(ws, &mut next, dir, from, to, 0.0, &mut hear)?;
+    let added = ops::apply(
+        &mut next,
+        &Op::AddText {
+            text: words.to_owned(),
+            start: from,
+            duration: to - from,
+            preset: TextPreset::Mega,
+            position: None,
+            style: None,
+            anim_in: None,
+            anim_out: None,
+            track: None,
+        },
+    )?;
+    Ok(Made {
+        project: next,
+        said: "Put words behind the person".into(),
+        items: added.items,
+        moved: TimeMap::default(),
+    })
+}
+
+fn told(job: &mut Job, step: Step) -> Result<()> {
+    match step {
+        Step::Said(line) => job.step(DOWNLOAD * fraction(line).unwrap_or(0.0)),
+        Step::Frame(done, all) => {
+            job.step(DOWNLOAD + (1.0 - DOWNLOAD) * done as f64 / all.max(1) as f64)
+        }
+    }
 }
 
 /// Seconds of the file cut out past both ends of a clip.
@@ -214,7 +272,12 @@ fn still_mask(source: &Path, job: &mut Job) -> Result<PathBuf> {
     let meta = fs::metadata(&source)?;
     let mut hash = Sha256::new();
     hash.update(source.as_os_str().as_encoded_bytes());
-    let state = format!("|{}|{:?}|{}|still-v1", meta.len(), meta.modified()?, model::SHA);
+    let state = format!(
+        "|{}|{:?}|{}|still-v1",
+        meta.len(),
+        meta.modified()?,
+        model::SHA
+    );
     hash.update(state);
     let cache = job.dir.join(".cache/masks");
     fs::create_dir_all(&cache)?;
@@ -238,7 +301,8 @@ fn still_mask(source: &Path, job: &mut Job) -> Result<PathBuf> {
     model.infer(&rgb, &mut mask)?;
     let mut full = FullSize::new(w, h);
     full.mask(&rgb, &model, &mask);
-    let gray = image::GrayImage::from_raw(w, h, full.gray).context("the mask has the wrong size")?;
+    let gray =
+        image::GrayImage::from_raw(w, h, full.gray).context("the mask has the wrong size")?;
     let part = tempfile::Builder::new()
         .prefix("mask-")
         .suffix(".part")

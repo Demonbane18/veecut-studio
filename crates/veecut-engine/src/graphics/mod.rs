@@ -51,7 +51,7 @@ use tiny_skia::{
 use crate::captions::{caption_text, word_lead};
 use crate::project::{
     Align, Anim, Canvas, CaptionMode, CaptionStyle, Color, Item, ItemBody, Point, Project, Rect,
-    Text, TextPreset, TrackKind, Word,
+    Text, TextPreset, TextStyle, TrackKind, Word,
 };
 use crate::render::layer::affine;
 use crate::render::math::{Pose, pose_at};
@@ -82,6 +82,9 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/PlusJakartaSans/PlusJakartaSans[wght].ttf"),
     include_bytes!("../../assets/fonts/KaushanScript/KaushanScript-Regular.ttf"),
 ];
+
+/// The band behind marker text.
+const MARKER: Color = Color::rgb(217, 119, 87);
 
 /// Shaping and raster caches shared across frames. Keep one instance per playback/export.
 pub struct Graphics {
@@ -599,7 +602,7 @@ impl Graphics {
                 .style
                 .accent
                 .unwrap_or(if text.preset == TextPreset::Marker {
-                    Color::rgb(217, 119, 87)
+                    MARKER
                 } else {
                     ACCENT
                 });
@@ -735,6 +738,32 @@ impl Graphics {
             bounds,
             1.0,
         ))
+    }
+
+    /// How a preset dresses its words, as the overrides that would say the same.
+    pub fn preset_style(preset: TextPreset) -> TextStyle {
+        let p = Preset::for_kind(preset, Rect::FULL);
+        let bare = matches!(
+            preset,
+            TextPreset::Marker | TextPreset::Meter | TextPreset::Plain
+        );
+        TextStyle {
+            font: Some(p.font.into()),
+            size: Some(p.size),
+            color: Some(p.color),
+            accent: Some(if preset == TextPreset::Marker {
+                MARKER
+            } else {
+                ACCENT
+            }),
+            background: p.background,
+            stroke: Some(p.stroke),
+            uppercase: Some(p.uppercase),
+            align: Some(p.align),
+            tracking: None,
+            weight: Some(p.weight),
+            shadow: Some(!bare),
+        }
     }
 
     /// The type size a text item is set in, as a fraction of the canvas height.
@@ -957,7 +986,7 @@ impl Graphics {
                     } else {
                         1.0 - 2.0 * (1.0 - p).powi(2)
                     };
-                    (text.style.accent.unwrap_or(Color::rgb(217, 119, 87)), eased)
+                    (text.style.accent.unwrap_or(MARKER), eased)
                 }),
             );
             if let Some(frame) = painted {

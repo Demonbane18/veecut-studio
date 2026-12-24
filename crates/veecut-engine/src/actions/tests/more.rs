@@ -420,6 +420,7 @@ fn say(desk: &Desk, at: f64, inputs: &str, text: &str) -> Result<Done> {
         changed: Vec::new(),
         look_at: None,
         warnings: Vec::new(),
+        transcripts: Vec::new(),
         progress: &mut quiet,
         stop: &stop,
     };
@@ -432,6 +433,7 @@ fn say(desk: &Desk, at: f64, inputs: &str, text: &str) -> Result<Done> {
         changed: edit.changed,
         look_at: edit.look_at,
         warnings: edit.warnings,
+        transcripts: edit.transcripts,
     })
 }
 

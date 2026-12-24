@@ -7,8 +7,13 @@ use std::ops::RangeInclusive;
 use eframe::egui::{
     self, Align, Align2, Button, Color32, Id, IntoAtoms, Layout, Popup, PopupCloseBehavior, Rect,
     Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui,
-    UiBuilder, Vec2, Widget, WidgetInfo, WidgetText, class::HasClasses as _,
-    collapsing_header::CollapsingState, emath::Numeric, pos2, vec2,
+    UiBuilder, Vec2, Widget, WidgetInfo, WidgetText,
+    class::HasClasses as _,
+    collapsing_header::CollapsingState,
+    emath::Numeric,
+    pos2,
+    text::{LayoutJob, TextFormat},
+    vec2,
 };
 
 use crate::{
@@ -187,12 +192,12 @@ pub(crate) fn tabs<T: Copy + PartialEq>(ui: &mut Ui, current: &mut T, all: &[(T,
     let gaps = 2.0 * (all.len() as f32 - 1.0);
     let room = (ui.available_width() - words - gaps) / (2.0 * all.len() as f32);
     // Large text in a narrow panel takes a second row. Cut off words cannot be pressed.
-    let wrap = room < 3.0;
+    let wrap = room < 2.0;
     let layout = Layout::left_to_right(Align::Center).with_main_wrap(wrap);
     let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
     ui.allocate_ui_with_layout(size, layout, |ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(2.0);
-        ui.spacing_mut().button_padding.x = room.floor().clamp(3.0, 10.0);
+        ui.spacing_mut().button_padding.x = room.floor().clamp(2.0, 10.0);
         for (value, word) in all {
             let on = *value == *current;
             let tab = ui.add(Button::selectable(on, *word).with_class(theme::QUIET));
@@ -231,7 +236,7 @@ pub(crate) fn icon_tabs<T: Copy + PartialEq>(
         .collect();
     let total = ui.available_width();
     let spare = (total - widths.iter().sum::<f32>()) / all.len() as f32;
-    let words = spare >= 8.0;
+    let words = spare >= 6.0;
     let height = if words { 50.0 } else { 38.0 };
     let (bar, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
     let mut left = bar.left();
@@ -382,6 +387,42 @@ pub(crate) fn line(
     let elided = galley.elided;
     ui.painter().galley(place.min, galley, color);
     elided
+}
+
+/// `words` with every digit in a cell as wide as a zero, so that a running clock stands still.
+pub(crate) fn digits(
+    ctx: &egui::Context,
+    words: &str,
+    font: egui::FontId,
+    color: Color32,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let format = TextFormat::simple(font.clone(), color);
+    ctx.fonts_mut(|fonts| {
+        let cell = fonts.glyph_width(&font, '0');
+        // What the cell before leaves at its right.
+        let mut left = 0.0;
+        for letter in words.chars() {
+            let spare = if letter.is_ascii_digit() {
+                (cell - fonts.glyph_width(&font, letter)) / 2.0
+            } else {
+                0.0
+            };
+            job.append(
+                letter.encode_utf8(&mut [0; 4]),
+                left + spare,
+                format.clone(),
+            );
+            left = spare;
+        }
+    });
+    job
+}
+
+/// A time that people watch go by.
+pub(crate) fn clock(ui: &mut Ui, time: &str, color: Color32) -> Response {
+    let font = TextStyle::Body.resolve(ui.style());
+    ui.label(digits(ui.ctx(), time, font, color))
 }
 
 /// A line and a quieter one under it, each cut to the room there is and whole in a tooltip.

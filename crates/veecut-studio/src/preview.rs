@@ -27,7 +27,7 @@ impl Studio {
                     .on_hover_text(&trial.title);
                     let (apply, cancel) = ui
                         .horizontal(|ui| {
-                            let apply = ui.add(theme::primary("Apply")).clicked();
+                            let apply = ui.add(crate::kit::filled("Apply")).clicked();
                             (apply, ui.button("Cancel").clicked())
                         })
                         .inner;
@@ -345,7 +345,7 @@ fn transport_button(ui: &mut egui::Ui, kind: Transport) -> bool {
         Transport::Forward => ("Forward one frame", Command::ForwardFrame),
     };
     let response = match kind {
-        Transport::Play(_) => ui.add_sized([64.0, 26.0], theme::primary("")),
+        Transport::Play(_) => ui.add_sized([64.0, 26.0], crate::kit::filled("")),
         _ => ui.add_sized([28.0, 26.0], egui::Button::new("")),
     }
     .on_hover_ui(|ui| {
@@ -377,7 +377,7 @@ fn transport_button(ui: &mut egui::Ui, kind: Transport) -> bool {
             triangle(-1.5, 6.0);
         }
         Transport::Play(playing) => {
-            let ink = theme::ACCENT_INK;
+            let ink = egui::Color32::WHITE;
             let icon = response.rect.left_center() + egui::vec2(15.0, 0.0);
             if playing {
                 for x in [-2.5, 2.5] {

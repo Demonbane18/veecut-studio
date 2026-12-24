@@ -17,7 +17,7 @@ use veecut_engine::{
 use super::{LookPack, Project, Services, SkillJob, VideoKind, egui, look, skills};
 use crate::{
     app::{InboxKind, filename, inbox_files, paint_texture, pixmap_image},
-    theme::{ACCENT, BG_RAISED, CARD_RADIUS, LINE, OK, WARN, content_color, primary},
+    theme::{ACCENT, BG_RAISED, CARD_RADIUS, LINE, OK, WARN, content_color},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1617,7 +1617,9 @@ impl Services {
                 && !self.skills_busy
                 && !dialog.selected.is_empty();
             ui.horizontal(|ui| {
-                let save = ui.add_enabled(can_save, primary("Save mix")).clicked();
+                let save = ui
+                    .add_enabled(can_save, crate::kit::filled("Save mix"))
+                    .clicked();
                 let cancel = ui.button("Cancel").clicked();
                 ui.weak(format!("{} selected", dialog.selected.len()));
                 (
@@ -1684,7 +1686,7 @@ impl Services {
                 .show(ui, |ui| dialog.edit(ui));
             ui.horizontal(|ui| {
                 (
-                    ui.add(primary("Apply")).clicked(),
+                    ui.add(crate::kit::filled("Apply")).clicked(),
                     ui.button("Cancel").clicked(),
                 )
             })

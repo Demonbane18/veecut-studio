@@ -201,7 +201,7 @@ impl Comparison {
             ui.horizontal(|ui| {
                 ui.weak("Preview only. Your timeline stays as it is.");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(theme::primary("Done")).clicked()
+                    ui.add(crate::kit::filled("Done")).clicked()
                 })
                 .inner
             })

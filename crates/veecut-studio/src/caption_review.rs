@@ -289,7 +289,7 @@ impl Studio {
             }
             ui.separator();
             ui.horizontal(|ui| {
-                let apply = can_apply && ui.add(theme::primary("Rebuild captions")).clicked();
+                let apply = can_apply && ui.add(crate::kit::filled("Rebuild captions")).clicked();
                 (
                     apply,
                     ui.button(if can_apply { "Cancel" } else { "Close" })

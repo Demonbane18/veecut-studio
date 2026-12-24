@@ -163,7 +163,7 @@ impl Studio {
                     Closing::Unsaved(_) => ("Keep editing", "Keep a copy and quit"),
                     Closing::Working(_) => ("Keep it running", "Stop it and quit"),
                 };
-                stay = ui.add(theme::primary(keep)).clicked();
+                stay = ui.add(crate::kit::filled(keep)).clicked();
                 quit = ui.button(go).clicked();
             });
             stay |= ui.input(|input| input.key_pressed(egui::Key::Escape));

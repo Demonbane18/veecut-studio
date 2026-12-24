@@ -1131,14 +1131,14 @@ pub(crate) fn draw(ui: &egui::Ui, picture: egui::Rect, r: Rect, dashed: bool) {
         }
         painter.line_segment(
             [pt(i as f32 * step), pt((i + 1) as f32 * step)],
-            egui::Stroke::new(2.0, theme::PLAYHEAD),
+            egui::Stroke::new(2.0, theme::HOT),
         );
     }
 }
 
 fn annotate(picture: &mut RgbaImage, r: Rect) {
     let (w, h) = picture.dimensions();
-    let rgb = theme::PLAYHEAD;
+    let rgb = theme::HOT;
     let color = image::Rgba([rgb.r(), rgb.g(), rgb.b(), 255]);
     let steps = ((r.w * w as f32 + r.h * h as f32) * 3.2).ceil().max(36.0) as usize;
     for i in 0..steps {

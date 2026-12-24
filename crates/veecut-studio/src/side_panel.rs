@@ -140,7 +140,7 @@ impl Studio {
         } else {
             "Back to guide"
         };
-        if ui.add(theme::primary(back)).clicked() {
+        if ui.add(crate::kit::filled(back)).clicked() {
             self.leave_review();
             return;
         }

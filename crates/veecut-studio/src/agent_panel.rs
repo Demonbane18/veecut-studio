@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     app::note_field,
-    theme::{BAD, BG_RAISED, CARD_RADIUS, LINE, OK, TEXT, TEXT_MUTED, WARN, primary},
+    theme::{BAD, BG_RAISED, CARD_RADIUS, LINE, OK, TEXT, TEXT_MUTED, WARN},
 };
 
 pub(super) struct StepRow {
@@ -688,7 +688,7 @@ impl Services {
         let label = if self.agent_busy { "Queue" } else { "Send" };
         // Disabled Send stays unfilled, the same way a blocked Auto-edit does.
         let button = if reason.is_none() {
-            primary(label)
+            crate::kit::filled(label)
         } else {
             egui::Button::new(label)
         };
@@ -723,7 +723,7 @@ impl Services {
                 );
                 let choose = ui
                     .horizontal_wrapped(|ui| {
-                        let choose = ui.add(primary("Choose an agent"));
+                        let choose = ui.add(crate::kit::filled("Choose an agent"));
                         ui.weak("Optional");
                         choose
                     })

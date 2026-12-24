@@ -193,7 +193,7 @@ impl Studio {
                     },
                     |ui| {
                         export = ui
-                            .add_sized([72.0, CONTROL], theme::primary("Export"))
+                            .add_sized([72.0, CONTROL], crate::kit::filled("Export"))
                             .on_hover_ui(|ui| {
                                 ui.label(shortcut_tip(ui.ctx(), Command::Export));
                             })

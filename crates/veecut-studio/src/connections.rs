@@ -22,7 +22,7 @@ use super::{
     egui, title,
 };
 use crate::theme::{
-    BG_APP, BG_RAISED, CARD_RADIUS, LINE_STRONG, OK, PANEL_MARGIN, TEXT_MUTED, WARN, primary,
+    BG_APP, BG_RAISED, CARD_RADIUS, LINE_STRONG, OK, PANEL_MARGIN, TEXT_MUTED, WARN,
 };
 
 /// Two columns once each card gets this much.
@@ -385,7 +385,7 @@ impl Services {
             }
             if let Some(login) = sign_in {
                 let button = if must_sign_in {
-                    primary("Sign in")
+                    crate::kit::filled("Sign in")
                 } else {
                     egui::Button::new("Sign in")
                 };
@@ -930,7 +930,7 @@ impl Services {
         ui.horizontal(|ui| {
             // Disabled accent text on the accent fill is unreadable, so a blocked button is unfilled.
             let button = if ready {
-                primary(agree)
+                crate::kit::filled(agree)
             } else {
                 egui::Button::new(agree)
             };

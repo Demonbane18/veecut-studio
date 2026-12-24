@@ -124,7 +124,7 @@ impl Studio {
         } else {
             ready.and_then(|ready| ready.speech.as_deref())
         };
-        let mut add = theme::primary("Add captions");
+        let mut add = crate::kit::filled("Add captions");
         if blocked.is_some() {
             // Disabled accent text on the accent fill is unreadable.
             add = egui::Button::new("Add captions");

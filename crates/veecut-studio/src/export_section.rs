@@ -111,11 +111,7 @@ impl Section {
         for mark in [left, right] {
             painter.vline(mark, rect.y_range(), egui::Stroke::new(2.0, theme::ACCENT));
         }
-        painter.vline(
-            x(at),
-            rect.y_range(),
-            egui::Stroke::new(2.0, theme::PLAYHEAD),
-        );
+        painter.vline(x(at), rect.y_range(), egui::Stroke::new(2.0, theme::HOT));
     }
 }
 
@@ -211,7 +207,7 @@ impl Studio {
             });
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                let start = ui.add_enabled(valid, theme::primary("Export section")).clicked();
+                let start = ui.add_enabled(valid, crate::kit::filled("Export section")).clicked();
                 let ask = ui.add_enabled(valid, egui::Button::new("Ask agent…"))
                     .on_hover_text("Pin these frames to an empty note. Nothing is exported or sent.")
                     .clicked();

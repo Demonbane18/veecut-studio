@@ -920,7 +920,7 @@ impl Studio {
                     None => {
                         ui.strong(drop_title(self.new_kind));
                         choose = ui
-                            .add(theme::primary(choose_label(self.new_kind)))
+                            .add(crate::kit::filled(choose_label(self.new_kind)))
                             .clicked();
                         ui.weak("VeeCut never changes your original file.");
                     }
@@ -997,7 +997,7 @@ impl Studio {
         let auto_blocked = self.blocked(true);
         // Disabled accent text on the accent fill is unreadable, so a blocked button is unfilled.
         let button = match auto_blocked {
-            None => theme::primary("Auto-edit"),
+            None => crate::kit::filled("Auto-edit"),
             Some(_) => egui::Button::new("Auto-edit"),
         };
         let width = ui.available_width();

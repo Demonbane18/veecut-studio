@@ -362,7 +362,7 @@ impl Studio {
             if let Some(title) = &trying {
                 ui.label(format!("You’re previewing {title}. Include it in the export?"));
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add(theme::primary("Apply and continue")).clicked() {
+                    if ui.add(crate::kit::filled("Apply and continue")).clicked() {
                         settle = Some(true);
                     }
                     if ui.button("Continue without it").clicked() {
@@ -394,7 +394,7 @@ impl Studio {
                             .show(ui, |ui| {
                                 self.export_form_ui(ui, &project_canvas, &blockers);
                                 start = ui
-                                    .add_enabled(blockers.is_empty(), theme::primary("Export"))
+                                    .add_enabled(blockers.is_empty(), crate::kit::filled("Export"))
                                     .clicked();
                             });
                     } else {
@@ -407,12 +407,12 @@ impl Studio {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
                 if saved {
-                    close = ui.add(theme::primary("Done")).clicked();
+                    close = ui.add(crate::kit::filled("Done")).clicked();
                 } else {
                     start = ui
                         .add_enabled(
                             !self.export.running && blockers.is_empty(),
-                            theme::primary("Export"),
+                            crate::kit::filled("Export"),
                         )
                         .clicked();
                     close = ui.button("Close").clicked();

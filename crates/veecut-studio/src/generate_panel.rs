@@ -212,7 +212,7 @@ pub(crate) fn limit_reason(
 pub(crate) fn invitation(ui: &mut egui::Ui) -> bool {
     ui.label("Higgsfield makes pictures and video from your words.");
     ui.label("Every job uses credits from your plan; you see the price first.");
-    ui.add(theme::primary("Connect Higgsfield")).clicked()
+    ui.add(crate::kit::filled("Connect Higgsfield")).clicked()
 }
 
 impl GeneratePanel {
@@ -484,7 +484,7 @@ impl GeneratePanel {
             if ui
                 .add_enabled(
                     !self.busy() && !self.checking && reason.is_none(),
-                    theme::primary(format!("Generate for {} credits", credits(price))),
+                    crate::kit::filled(format!("Generate for {} credits", credits(price))),
                 )
                 .clicked()
             {
@@ -570,7 +570,7 @@ impl GeneratePanel {
             Some(Readiness::SignedOut) => {
                 ui.label("Higgsfield is signed out.");
                 if ui
-                    .add_enabled(!self.busy(), theme::primary("Sign in to Higgsfield"))
+                    .add_enabled(!self.busy(), crate::kit::filled("Sign in to Higgsfield"))
                     .clicked()
                 {
                     action = Some(Account::Login);

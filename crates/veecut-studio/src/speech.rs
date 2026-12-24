@@ -245,7 +245,11 @@ impl Speech {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().button_padding.x = 6.0;
                 if ui
-                    .add(theme::primary(if playing { "Stop" } else { "Play line" }))
+                    .add(crate::kit::filled(if playing {
+                        "Stop"
+                    } else {
+                        "Play line"
+                    }))
                     .on_hover_text("Hear the line with a little context on each side.")
                     .clicked()
                 {

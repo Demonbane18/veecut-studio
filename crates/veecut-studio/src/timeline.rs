@@ -1781,7 +1781,7 @@ fn paint_look_group(
     painter.rect(
         rect,
         4.0,
-        TRACK_LOOK,
+        TRACK_EFFECT,
         Stroke::new(
             1.0,
             if response.hovered() || response.has_focus() {
@@ -1833,10 +1833,10 @@ fn paint_item(
     let asset = item.clip().and_then(|c| project.asset(&c.asset));
     let color = match (&item.body, kind) {
         (ItemBody::Shape(_), _) => TRACK_SHAPE,
-        (ItemBody::Adjust(_), _) => TRACK_ADJUST,
+        (ItemBody::Adjust(_), _) => TRACK_EFFECT,
         (_, TrackKind::Text) => TRACK_TEXT,
         (_, TrackKind::Captions) => TRACK_CAPTION,
-        (_, TrackKind::Audio) => TRACK_AUDIO,
+        (_, TrackKind::Audio) => TRACK_SOUND,
         (_, TrackKind::Main | TrackKind::Overlay) => TRACK_CLIP,
     };
     painter.rect_filled(rect, 4.0, color);

@@ -92,6 +92,12 @@ DM Sans Light and Bold are static instances (optical size 14, weights 300 and 70
 
 Graphite uses the unmodified [Plus Jakarta Sans variable face](https://github.com/google/fonts/tree/25a276f3bd3151971e8af3d56f43c9f9a168ee07/ofl/plusjakartasans) at weights 700 and 800 and [Kaushan Script Regular](https://github.com/google/fonts/tree/9b91478f6de1e970b829614c356f6491b97f118d/ofl/kaushanscript), both from Google Fonts under SIL OFL 1.1.
 
+## The editor's typeface and icons
+
+VeeCut Studio's interface is set in [Inter](https://github.com/rsms/inter) 4.1 by Rasmus Andersson, SIL OFL 1.1: the unmodified Regular, Medium and SemiBold files of the [release](https://github.com/rsms/inter/releases/tag/v4.1), with its licence in `crates/veecut-studio/assets/fonts/Inter/OFL.txt`. Release ZIP SHA-256: `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`.
+
+Its icons are [Phosphor](https://github.com/phosphor-icons/web) 2.1.2, MIT, copyright 2020-2021 Phosphor Icons: the regular and fill fonts of the npm package `@phosphor-icons/web`, cut down to the icons Studio draws by `scripts/icons.py`, with the licence in `crates/veecut-studio/assets/fonts/Phosphor/LICENSE.txt`. Package SHA-256: `40e3096099ca818c047979cece6a3764944d5200c67b64092f7bcd8bcd1d2b08`.
+
 ## Face detection model
 
 `crates/veecut-engine/assets/models/seeta_fd_frontal_v1.0.bin` is the SeetaFace frontal face detection model, the same file that ships with the rustface crate. It is under the BSD 2-Clause license, copyright the Visual Information Processing and Learning (VIPL) group, Institute of Computing Technology, Chinese Academy of Sciences. The license text is in `assets/models/LICENSE-seetaface.txt`.

@@ -43,8 +43,8 @@ const PLACES: [Place; 4] = [
 const SHOT_EDGE: u32 = 800;
 const CARD_EDGE: u32 = 200;
 
-/// What a file saved beside the video ends in.
-const BESIDE: [&str; 3] = ["srt", "vtt", "jpg"];
+/// What a file saved beside the video, or without one, ends in.
+const BESIDE: [&str; 6] = ["srt", "vtt", "jpg", "mp3", "m4a", "wav"];
 
 type Checked = Result<QaReport, String>;
 
@@ -91,6 +91,8 @@ struct Save {
     video: bool,
     captions: bool,
     cover: bool,
+    /// The sound alone, in place of the video.
+    sound: bool,
 }
 
 impl Save {
@@ -98,7 +100,13 @@ impl Save {
         video: true,
         captions: false,
         cover: false,
+        sound: false,
     };
+
+    /// Whether something is saved that every file of the edit goes into, and its rights with it.
+    fn whole(self) -> bool {
+        self.video || self.sound
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +114,9 @@ enum CaptionFile {
     Srt,
     Vtt,
 }
+
+/// The kinds of sound files, each by its ending.
+const SOUND_FILES: [(&str, &str); 3] = [("mp3", "MP3"), ("m4a", "M4A"), ("wav", "WAV")];
 
 /// The files an export wrote.
 #[derive(Default)]
@@ -164,6 +175,8 @@ pub(super) struct Export {
     level: Level,
     save: Save,
     caption_file: CaptionFile,
+    /// The ending of the file the sound alone goes into.
+    sound_file: &'static str,
     /// Where the files go, and their name without its ending.
     folder: PathBuf,
     name: String,
@@ -212,6 +225,7 @@ impl Default for Export {
             level: Level::Best,
             save: Save::VIDEO,
             caption_file: CaptionFile::Srt,
+            sound_file: SOUND_FILES[0].0,
             folder: PathBuf::new(),
             name: String::new(),
             custom_path: false,
@@ -357,6 +371,7 @@ impl Export {
         let wanted = [
             (self.save.captions && has_captions(project), captions),
             (self.save.cover, "jpg"),
+            (self.save.sound, self.sound_file),
         ];
         let wanted = wanted.into_iter().filter(|(wanted, _)| *wanted);
         wanted.map(|(_, end)| video.with_extension(end)).collect()
@@ -628,7 +643,8 @@ impl Studio {
         let Some(doc) = &self.document else { return };
         let canvas = doc.project.canvas.clone();
         let seconds = doc.project.duration();
-        let blockers = if self.export.save.video && self.export.level.quality() == Quality::Final {
+        let last = self.export.save.sound || self.export.level.quality() == Quality::Final;
+        let blockers = if self.export.save.whole() && last {
             veecut_engine::footage::blocking_sources(&doc.project)
         } else {
             Vec::new()
@@ -673,11 +689,13 @@ impl Studio {
                 ui.weak(self.facts(&canvas, seconds));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let save = self.export.save;
-                    let why = if save.video && !missing.is_empty() {
+                    let why = if save.whole() && !missing.is_empty() {
                         Some("Find the missing file first.")
+                    } else if !blockers.is_empty() && save.sound {
+                        Some("Check the rights first.")
                     } else if !blockers.is_empty() {
                         Some("Check the rights first, or choose Quick draft.")
-                    } else if !(save.video || save.captions || save.cover) {
+                    } else if !(save.whole() || save.captions || save.cover) {
                         Some("Choose what to save first.")
                     } else {
                         None
@@ -725,10 +743,13 @@ impl Studio {
 
     /// "1:09, about 45 MB".
     fn facts(&self, canvas: &Canvas, seconds: f64) -> String {
+        let length = short_duration(seconds);
+        if self.export.save.sound {
+            return length;
+        }
         if !self.export.save.video {
             return String::new();
         }
-        let length = short_duration(seconds);
         let output = self.export.output_canvas(canvas);
         match self.export.expected_bytes(&output, seconds) {
             Some(bytes) => format!("{length}, about {}", rounded(bytes * self.export.weight)),
@@ -815,7 +836,22 @@ impl Studio {
         });
         ui.separator();
         let save = &mut self.export.save;
-        kit::toggle_row(ui, "Video", &mut save.video);
+        if kit::toggle_row(ui, "Video", &mut save.video).changed() && save.video {
+            save.sound = false;
+        }
+        let row = kit::toggle_row(ui, "Sound only", &mut save.sound)
+            .on_hover_text("For a podcast, or to use under another video");
+        if save.sound {
+            // The video has the sound in it.
+            save.video = false;
+            let mut place = row.rect;
+            place.max.x -= 44.0;
+            place.min.x = place.max.x - 152.0;
+            ui.place(place, |ui: &mut egui::Ui| {
+                kit::segments(ui, &mut self.export.sound_file, &SOUND_FILES);
+                ui.response()
+            });
+        }
         if self
             .document
             .as_ref()
@@ -1116,10 +1152,13 @@ impl Studio {
             .map_err(str::to_owned)?;
         // A part is a test: only ever a video, under a name that says so.
         let video = range.is_some() || self.export.save.video;
-        if video && let Some(name) = self.missing_media().first() {
+        let sound = !video && self.export.save.sound;
+        if (video || sound)
+            && let Some(name) = self.missing_media().first()
+        {
             return Err(format!("{name} is missing. Find it first."));
         }
-        if video && self.export.level.quality() == Quality::Final {
+        if sound || video && self.export.level.quality() == Quality::Final {
             veecut_engine::footage::check_final(&doc.project)
                 .map_err(|error| format!("{error:#}"))?;
         }
@@ -1209,10 +1248,20 @@ impl Studio {
                     loudness = report.loudness;
                     saved.video = Some(report.path);
                 }
-                say("Saving", 0.0);
                 let mut problems = Vec::new();
                 for file in beside {
-                    match save_beside(&project, &dir, at, &file) {
+                    let ending = file.extension().and_then(|end| end.to_str());
+                    let written = if SOUND_FILES.iter().any(|(end, _)| Some(*end) == ending) {
+                        save_sound(&project, &dir, &file, &mut |update| {
+                            let part = update.done / update.total.max(f64::MIN_POSITIVE);
+                            say("Making the sound", part.clamp(0.0, 1.0));
+                            !cancel.load(Ordering::Relaxed)
+                        })
+                    } else {
+                        say("Saving", 0.0);
+                        save_beside(&project, &dir, at, &file)
+                    };
+                    match written {
                         Ok(()) => saved.beside.push(file),
                         Err(error) => problems.push(format!(
                             "{} could not be saved: {error:#}.",
@@ -1367,6 +1416,20 @@ fn checks(
         rows.push((words, "Look", Act::Review));
     }
     rows
+}
+
+/// Writes the sound of the edit alone, at the loudness it has in the video.
+fn save_sound(
+    project: &Project,
+    dir: &Path,
+    file: &Path,
+    progress: &mut dyn FnMut(&render::Progress) -> bool,
+) -> Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    render::export_sound(project, dir, file, None, false, progress)?;
+    Ok(())
 }
 
 /// Writes the captions or the cover, by what `file` ends in, and never over another file.
@@ -1759,6 +1822,60 @@ mod tests {
                 assert!(error.contains(problem), "{error}");
             }
             assert_eq!(names(&ws.outbox()).len(), 2);
+        }
+
+        #[test]
+        fn the_sound_alone_is_saved_in_place_of_the_video() {
+            let name = "the_sound_alone_is_saved_in_place_of_the_video";
+            if !testing::with_ffmpeg(module_path!(), name, &[]) {
+                return;
+            }
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let ws = Workspace::init(&home.join("videos")).unwrap();
+            let kind = VideoKind::default();
+            let (dir, mut project) = ws
+                .create_project("Podcast", kind, Canvas::square())
+                .unwrap();
+            let clip = ws.inbox().join("talk.mp4");
+            let made = std::process::Command::new(veecut_engine::media::ffmpeg().unwrap())
+                .args(["-v", "error", "-f", "lavfi", "-i", "color=s=128x72:d=3"])
+                .args(["-f", "lavfi", "-i", "sine=f=220:d=3", "-pix_fmt", "yuv420p"])
+                .arg(&clip)
+                .status();
+            assert!(made.unwrap().success());
+            let role = AssetRole::Source;
+            let asset = ws.add_asset(&mut project, &dir, &clip, role).unwrap();
+            ops::apply(&mut project, &add_clip(asset, 0.0)).unwrap();
+            ws.save_project(&dir, &project).unwrap();
+            let slug = filename(&dir);
+            let mut rig = Rig::on(dir.join(PROJECT_FILE));
+            rig.studio.open_export();
+            press(&mut rig, "Sound only");
+            let save = rig.studio.export.save;
+            assert!(save.sound && !save.video, "one or the other");
+            for (kind, ending) in [("MP3", "mp3"), ("WAV", "wav")] {
+                press(&mut rig, kind);
+                press(&mut rig, "Export");
+                until(&mut rig, "the sound", |studio| studio.export.receipt);
+                let [file] = &rig.studio.export.beside[..] else {
+                    panic!("{:?}", rig.studio.export.beside);
+                };
+                assert_eq!(file.extension().unwrap(), ending);
+                let sound = veecut_engine::media::probe(file).unwrap();
+                assert_eq!((sound.kind, sound.has_audio), (AssetKind::Audio, true));
+                assert!((sound.duration - 3.0).abs() < 0.1, "{}", sound.duration);
+                rig.frame(vec![]);
+                assert!(rig.sees("Play"));
+                press(&mut rig, "Export another");
+            }
+            assert_eq!(
+                names(&ws.outbox()),
+                [format!("{slug}-v1.mp3"), format!("{slug}-v2.wav")]
+            );
+            assert!(rig.studio.guide.exported.is_none(), "that was no video");
+            // With the video there is no second file for its sound.
+            press(&mut rig, "Video");
+            assert!(!rig.studio.export.save.sound);
         }
 
         /// Exercise actual egui input and the async renderer, without touching the open project.

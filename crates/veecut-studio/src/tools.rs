@@ -53,6 +53,7 @@ const FACES: &[(Command, Icon, &str)] = &[
     (Command::ZoomIn, Icon::PLUS, "Zoom in"),
     (Command::ZoomOut, Icon::MINUS, "Zoom out"),
     (Command::Snap, Icon::MAGNET_STRAIGHT, "Magnet"),
+    (Command::Record, Icon::MICROPHONE, "Record your voice"),
 ];
 
 /// The left end of the row in groups. What a narrow window has no room for goes in More.
@@ -158,6 +159,7 @@ impl Studio {
         self.tool(&mut right, Command::ZoomOut, &mut run);
         kit::divider(&mut right);
         self.tool(&mut right, Command::Snap, &mut run);
+        self.tool(&mut right, Command::Record, &mut run);
 
         // A tool is 30 points wide, a divider 9, with 2 between; the dots need a place too.
         let mut room = right.min_rect().left() - row.left() - 32.0 - 10.0;
@@ -335,6 +337,7 @@ impl Studio {
         let clip = || self.selected_clip().map(|(_, clip)| clip);
         match command {
             Command::Snap => Some(self.timeline.snapping),
+            Command::Record => Some(self.browse.audio.record.running()),
             Command::Speed => Some(self.tools.speed_open),
             Command::Mirror => Some(clip().is_some_and(|clip| clip.flip_x)),
             Command::Reverse => Some(clip().is_some_and(|clip| made_with(clip, "reverse"))),

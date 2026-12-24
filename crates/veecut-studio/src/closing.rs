@@ -19,6 +19,9 @@ pub(super) enum Work {
     Export,
     AutoEdit,
     Listening,
+    Recording,
+    /// A song, a sound or a voice is on its way into the edit.
+    Sound,
     Agent,
 }
 
@@ -29,6 +32,11 @@ impl Work {
             Self::Export => ["Stop the export and quit?", ""],
             Self::AutoEdit => ["Stop the first cut and quit?", ""],
             Self::Listening => ["Stop adding captions and quit?", ""],
+            Self::Recording => [
+                "Stop recording and quit?",
+                "What you said so far is a take when you open the project again.",
+            ],
+            Self::Sound => ["Stop adding the sound and quit?", ""],
             Self::Agent => ["Stop the agent and quit?", "What it changed so far stays."],
         }
     }
@@ -104,6 +112,10 @@ impl Studio {
             Some(Work::AutoEdit)
         } else if self.browse.captions.listening.is_some() {
             Some(Work::Listening)
+        } else if self.browse.audio.record.running() {
+            Some(Work::Recording)
+        } else if self.browse.audio.making() {
+            Some(Work::Sound)
         } else if self.services.agent_busy {
             Some(Work::Agent)
         } else {

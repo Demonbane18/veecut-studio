@@ -67,6 +67,7 @@ pub(super) enum Command {
     Sound,
     Follow,
     Marker,
+    Record,
 }
 
 const PLAIN: Modifiers = Modifiers::NONE;
@@ -508,6 +509,7 @@ impl Studio {
                     | Command::Sound
                     | Command::Follow
                     | Command::Marker
+                    | Command::Record
             )
         {
             return;
@@ -616,6 +618,12 @@ impl Studio {
                 ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(field)));
             }
             Command::FocusAgent => self.open_ask(ctx),
+            // The first press shows where a voice is recorded; the microphone waits for the next.
+            Command::Record if self.browse.audio.record.running() => self.toggle_recording(ctx),
+            Command::Record => {
+                self.browse.tab = Tab::Audio;
+                self.browse.audio.part = browse::audio::Part::Record;
+            }
             Command::Escape => {}
             Command::Delete
             | Command::Duplicate
@@ -668,11 +676,9 @@ impl Studio {
         } else if std::mem::take(&mut self.picture.point) {
             // Also in the middle of a circle, without discarding the previous note.
             self.note_draft.drag = None;
-        } else if self.browse.captions.speech.confirming {
-            self.browse.captions.speech.confirming = false;
-        } else if left(egui::Id::unique(speech::SEARCH)) {
-            self.browse.captions.speech.clear_query();
-            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(speech::SEARCH)));
+        } else if left(egui::Id::unique(captions::SEARCH)) {
+            self.browse.captions.words.find(String::new());
+            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(captions::SEARCH)));
         } else if left(egui::Id::unique(crate::services::STYLE_SEARCH)) {
             self.services.clear_style_search();
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(crate::services::STYLE_SEARCH)));

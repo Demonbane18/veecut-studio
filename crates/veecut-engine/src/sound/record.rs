@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, DeviceType, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use serde_json::json;
@@ -23,6 +24,10 @@ use crate::workspace::Workspace;
 
 /// Samples a second of a finished recording, as in every mix.
 const RATE: u32 = 48_000;
+/// How long the pieces are that a file is heard in.
+const BLOCK: Duration = Duration::from_millis(10);
+/// What the file of a recording is called until it is finished.
+const PART: &str = ".recording-";
 
 const NONE: &str = "There is no microphone. Plug one in and try again.";
 const UNPLUGGED: &str = "The microphone is gone. What it heard until then is kept.";
@@ -105,9 +110,16 @@ pub struct Take {
     pub seconds: f64,
 }
 
+/// Where the sound comes from.
+enum Source {
+    Microphone(cpal::Stream),
+    /// A sound file, until this is set.
+    File(Arc<AtomicBool>),
+}
+
 /// A microphone that is open. Dropped without [`Recording::stop`], it leaves no file.
 pub struct Recording {
-    stream: cpal::Stream,
+    source: Source,
     tape: Tape,
 }
 
@@ -149,7 +161,51 @@ impl Recording {
         }
         .map_err(refused)?;
         stream.play().map_err(refused)?;
-        Ok(Recording { stream, tape })
+        Ok(Recording {
+            source: Source::Microphone(stream),
+            tape,
+        })
+    }
+
+    /// Hears the WAV file `sound` as it plays instead of a microphone, then silence: for tests and
+    /// screenshots, where nobody speaks and nothing may ask for permission.
+    pub fn of_file(wav: &Path, sound: &Path) -> Result<Recording> {
+        let mut file = hound::WavReader::open(sound)
+            .with_context(|| format!("opening {}", sound.display()))?;
+        let spec = file.spec();
+        ensure!(
+            (spec.sample_format, spec.bits_per_sample) == (hound::SampleFormat::Int, 16),
+            "{} is not a 16-bit WAV file",
+            sound.display()
+        );
+        let samples: Vec<i16> = file.samples().collect::<Result<_, _>>()?;
+        let (tape, tx) = Tape::new(wav, spec.sample_rate)?;
+        let ear = Ear {
+            heard: Arc::clone(&tape.heard),
+            channels: usize::from(spec.channels).max(1),
+            tx,
+        };
+        let over = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&over);
+        // As many blocks a second as a microphone sends.
+        let block = (spec.sample_rate / 100) as usize * ear.channels;
+        std::thread::spawn(move || {
+            let began = Instant::now();
+            for n in 0u32.. {
+                std::thread::sleep((began + BLOCK * n).saturating_duration_since(Instant::now()));
+                if stopped.load(Relaxed) {
+                    return;
+                }
+                let from = (n as usize * block).min(samples.len());
+                let heard = &samples[from..(from + block).min(samples.len())];
+                let quiet = std::iter::repeat_n(1e-4, block - heard.len());
+                ear.hear(heard.iter().map(|&s| f32::from(s) / 32768.0).chain(quiet));
+            }
+        });
+        Ok(Recording {
+            source: Source::File(over),
+            tape,
+        })
     }
 
     /// The loudest it was since the last call, from 0 to 1, also while paused.
@@ -177,9 +233,25 @@ impl Recording {
     /// Ends the recording and saves it. When nothing at all was heard there is no file, and the
     /// error is [`Recording::problem`]'s sentence.
     pub fn stop(self) -> Result<Take> {
-        let _ = self.stream.pause();
-        drop(self.stream);
+        self.source.end();
         self.tape.finish()
+    }
+}
+
+impl Source {
+    fn end(&self) {
+        match self {
+            Source::Microphone(stream) => {
+                let _ = stream.pause();
+            }
+            Source::File(over) => over.store(true, Relaxed),
+        }
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -283,7 +355,7 @@ impl Tape {
             Some(folder) if !folder.as_os_str().is_empty() => folder,
             _ => Path::new("."),
         };
-        let part = fsutil::part_file(folder, ".recording-", ".wav")?;
+        let part = fsutil::part_file(folder, PART, ".wav")?;
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: rate,
@@ -294,10 +366,17 @@ impl Tape {
         let mut out = hound::WavWriter::new(std::io::BufWriter::new(file), spec)?;
         let (tx, rx) = mpsc::channel::<Vec<f32>>();
         let writer = std::thread::spawn(move || {
+            let mut unsaved = 0;
             for block in rx {
+                unsaved += block.len();
                 for sample in block {
                     out.write_sample((sample.clamp(-1.0, 1.0) * 32767.0) as i16)
                         .context("saving the recording")?;
+                }
+                // Once a second, so that a computer that goes off takes no more than that along.
+                if unsaved >= rate as usize {
+                    out.flush().context("saving the recording")?;
+                    unsaved = 0;
                 }
             }
             out.finalize().context("saving the recording")
@@ -336,10 +415,7 @@ impl Tape {
         }
         written?;
         if self.rate != RATE {
-            let mut cmd = media::ffmpeg_command()?;
-            cmd.args(["-y", "-i"]).arg(&self.part);
-            cmd.args(["-ar", &RATE.to_string(), "-c:a", "pcm_s16le"]);
-            media::run(cmd.arg(&self.path)).context("saving the recording")?;
+            convert(&self.part, &self.path)?;
         } else {
             (self.part.persist(&self.path))
                 .with_context(|| format!("saving {}", self.path.display()))?;
@@ -349,6 +425,62 @@ impl Tape {
             seconds,
         })
     }
+}
+
+/// Saves the recording `from` at 48 kHz as `to`.
+fn convert(from: &Path, to: &Path) -> Result<()> {
+    let mut cmd = media::ffmpeg_command()?;
+    cmd.args(["-y", "-i"]).arg(from);
+    cmd.args(["-ar", &RATE.to_string(), "-c:a", "pcm_s16le"]);
+    media::run(cmd.arg(to)).context("saving the recording")?;
+    Ok(())
+}
+
+/// Finishes the recordings of a project that were cut off, by a computer that went off or a VeeCut
+/// that crashed, and returns them as takes. One that somebody still makes is left alone.
+pub fn recover(project_dir: &Path) -> Vec<Take> {
+    let cut_off = |path: &Path| {
+        let name = path.file_name()?.to_str()?;
+        let idle = std::fs::metadata(path)
+            .ok()?
+            .modified()
+            .ok()?
+            .elapsed()
+            .ok()?;
+        (name.starts_with(PART) && idle > Duration::from_secs(10)).then_some(())
+    };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(project_dir.join("media"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| cut_off(path).is_some())
+        .collect();
+    found.sort();
+    let save = |part: &PathBuf| {
+        let wav = hound::WavReader::open(part)?;
+        let (rate, samples) = (wav.spec().sample_rate, wav.duration());
+        drop(wav);
+        ensure!(samples > 0, "nothing was recorded");
+        let path = next_file(project_dir);
+        if rate == RATE {
+            std::fs::rename(part, &path)?;
+        } else {
+            convert(part, &path)?;
+        }
+        Ok(Take {
+            path,
+            seconds: f64::from(samples) / f64::from(rate),
+        })
+    };
+    found
+        .iter()
+        .filter_map(|part| {
+            let take: Result<Take> = save(part);
+            let _ = std::fs::remove_file(part);
+            take.ok()
+        })
+        .collect()
 }
 
 /// The file the next voice-over of a project is recorded into.
@@ -509,6 +641,59 @@ mod tests {
         assert_eq!(tape.problem().as_deref(), Some(UNPLUGGED));
         drop(ear);
         assert_eq!(tape.finish().unwrap().seconds, 0.1);
+    }
+
+    #[test]
+    fn a_recording_that_was_cut_off_is_a_take_the_next_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tape, ear) = tape(dir.path(), 48_000);
+        ear.hear(std::iter::repeat_n(0.3, 2 * 60_000));
+        // The computer goes off: nobody ends the recording or tidies up.
+        let part = tape.part.to_path_buf();
+        for _ in 0..200 {
+            if fs::metadata(&part).unwrap().len() > 100_000 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::mem::forget((tape, ear));
+        assert!(recover(dir.path()).is_empty(), "it may still be going on");
+        let earlier = std::time::SystemTime::now() - Duration::from_secs(60);
+        let file = fs::File::options().write(true).open(&part).unwrap();
+        file.set_modified(earlier).unwrap();
+        // One that never heard anything is only in the way.
+        let empty = dir.path().join("media/.recording-x.wav");
+        fs::write(&empty, "").unwrap();
+        let file = fs::File::options().write(true).open(&empty).unwrap();
+        file.set_modified(earlier).unwrap();
+        let takes = recover(dir.path());
+        assert_eq!(takes.len(), 1);
+        assert_eq!(takes[0].seconds, 1.25);
+        assert_eq!(files(dir.path()), ["voice-over-1.wav"]);
+    }
+
+    #[test]
+    fn a_sound_file_stands_in_for_the_microphone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tape, ear) = tape(dir.path(), 48_000);
+        ear.hear(std::iter::repeat_n(0.5, 2 * 9_600));
+        drop(ear);
+        let sound = tape.finish().unwrap().path;
+        let recording = Recording::of_file(&dir.path().join("media/copy.wav"), &sound).unwrap();
+        while recording.seconds() < 0.1 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!((recording.level() - 0.5).abs() < 0.01);
+        while recording.seconds() < 0.25 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let take = recording.stop().unwrap();
+        assert!((0.25..0.6).contains(&take.seconds), "{}", take.seconds);
+        let wav = hound::WavReader::open(&take.path).unwrap();
+        let loud = wav
+            .into_samples::<i16>()
+            .filter(|s| s.as_ref().unwrap().abs() > 1000);
+        assert_eq!(loud.count(), 9_600);
     }
 
     #[test]

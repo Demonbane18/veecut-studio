@@ -155,7 +155,7 @@ impl Studio {
     }
 
     /// The field while it listens: what it is doing, how loud it is, Cancel and Done.
-    pub(super) fn voice_ui(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn dictation_ui(&mut self, ui: &mut egui::Ui) {
         let key = |ui: &egui::Ui, key| {
             ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
         };

@@ -297,7 +297,7 @@ impl Studio {
                     self.pointing_ui(ui);
                     None
                 } else if self.ask.voice.busy() {
-                    self.voice_ui(ui);
+                    self.dictation_ui(ui);
                     None
                 } else if self.ask.open {
                     self.open_ui(ui)

@@ -96,6 +96,26 @@ pub struct Voice {
     pub credit: Option<&'static str>,
 }
 
+/// A few seconds of a voice, to choose it by ear before anything is downloaded.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sample {
+    /// An Ogg file that comes with VeeCut.
+    Bundled(&'static [u8]),
+    /// The recording the person made of their own voice.
+    File(PathBuf),
+}
+
+impl Voice {
+    /// How it sounds. A voice that needs a key has none.
+    pub fn sample(&self) -> Option<Sample> {
+        if self.name == MY_VOICE {
+            return my_voice().map(Sample::File);
+        }
+        let own = SAMPLES.iter().find(|sample| sample.0 == self.id);
+        own.map(|sample| Sample::Bundled(sample.1))
+    }
+}
+
 /// The name of the person's own voice in the list.
 const MY_VOICE: &str = "My voice";
 /// Whose recording comes with the Filipino voice.
@@ -171,6 +191,32 @@ const CATALOGUE: &[Entry] = &[
     entry(Engine::ElevenLabs, "Liam", "TX3LPaxmHKxFdv7VOQHJ", "", "Young man, energetic"),
     entry(Engine::ElevenLabs, "Brian", "nPczCjzI2devNBz1zQrb", "", "Man, deep"),
     entry(Engine::ElevenLabs, "Bill", "pqHfZKP75CvOlQylNhV4", "", "Older man, wise"),
+];
+
+/// Each voice that runs on this computer saying hello, by its id. `scripts/voice-samples.sh` made
+/// them.
+#[rustfmt::skip]
+const SAMPLES: &[(&str, &[u8])] = &[
+    ("phonon/harper", include_bytes!("../../assets/voices/harper.ogg")),
+    ("phonon/zoey", include_bytes!("../../assets/voices/zoey.ogg")),
+    ("phonon/delia", include_bytes!("../../assets/voices/delia.ogg")),
+    ("phonon/everly", include_bytes!("../../assets/voices/everly.ogg")),
+    ("phonon/easton", include_bytes!("../../assets/voices/easton.ogg")),
+    ("phonon/miles", include_bytes!("../../assets/voices/miles.ogg")),
+    ("phonon/sterling", include_bytes!("../../assets/voices/sterling.ogg")),
+    ("phonon/maeve", include_bytes!("../../assets/voices/maeve.ogg")),
+    ("phonon/hugh", include_bytes!("../../assets/voices/hugh.ogg")),
+    ("phonon/old-mortlake", include_bytes!("../../assets/voices/old-mortlake.ogg")),
+    ("zonos/ximena", include_bytes!("../../assets/voices/ximena.ogg")),
+    ("zonos/rodrigo", include_bytes!("../../assets/voices/rodrigo.ogg")),
+    ("zonos/ananya", include_bytes!("../../assets/voices/ananya.ogg")),
+    ("zonos/arjun", include_bytes!("../../assets/voices/arjun.ogg")),
+    ("zonos/minjun", include_bytes!("../../assets/voices/minjun.ogg")),
+    ("zonos/meilin", include_bytes!("../../assets/voices/meilin.ogg")),
+    ("zonos/thiago", include_bytes!("../../assets/voices/thiago.ogg")),
+    ("zonos/thaddeus", include_bytes!("../../assets/voices/thaddeus.ogg")),
+    ("zonos/willow", include_bytes!("../../assets/voices/willow.ogg")),
+    ("zonos/tala", include_bytes!("../../assets/voices/tala.ogg")),
 ];
 
 /// A voice with what its engine needs to speak in it.
@@ -552,15 +598,34 @@ pub(super) fn install(
         }
         .into());
     }
-    for need in needs(voice.engine) {
-        let mut quiet = |_: &str| {};
-        // Nobody needs a line for each of the small files.
-        let tell: &mut dyn FnMut(&str) = if need.pin.bytes < 1_000_000 {
-            &mut quiet
-        } else {
-            progress
+    // The person agreed to one download, so its files count to 100% once, together.
+    let (mut before, mut told) = (0, 0);
+    if bytes > 0 {
+        progress("Voice download 0%");
+    }
+    let mut fetch = |pin: &Pinned, url: &str, path: &Path| {
+        let mut tell = |line: &str| {
+            let part = line.strip_prefix("Model download ");
+            let part = part.and_then(|part| part.strip_suffix('%')?.parse::<u64>().ok());
+            if let Some(part) = part {
+                let done = (before + pin.bytes * part / 100) * 100 / bytes.max(1);
+                if done > told {
+                    told = done;
+                    progress(&format!("Voice download {done}%"));
+                }
+            } else if !line.starts_with("Downloading the ") {
+                progress(line);
+            }
         };
-        ensure_file(&need.pin, &need.url, &need.path, tell, cancel)?;
+        let missing = !pin.is_at(path);
+        ensure_file(pin, url, path, &mut tell, cancel)?;
+        if missing {
+            before += pin.bytes;
+        }
+        anyhow::Ok(())
+    };
+    for need in needs(voice.engine) {
+        fetch(&need.pin, &need.url, &need.path)?;
     }
     if voice.engine == Engine::Zonos && !server().is_file() {
         let archive = program().context("this computer cannot run the voice model")?;
@@ -569,7 +634,7 @@ pub(super) fn install(
             archive.file
         );
         let path = program_dir().with_file_name(archive.file);
-        ensure_file(&archive, &url, &path, progress, cancel)?;
+        fetch(&archive, &url, &path)?;
         unpack(&path, &program_dir())?;
         crate::download::discard(&path);
     }

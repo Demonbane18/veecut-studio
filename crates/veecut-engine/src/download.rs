@@ -198,7 +198,7 @@ fn download(
         .open(&part)
         .with_context(|| format!("creating {}", part.display()))?;
     let mut done = file.metadata()?.len();
-    let mut tenth = 0;
+    let mut told = done * 100 / pin.bytes;
     let (send, chunks) = sync_channel(16);
     if done < pin.bytes {
         // Reads block, so they have a thread of their own: Cancel does not wait for them.
@@ -227,9 +227,9 @@ fn download(
         file.seek(SeekFrom::Start(at))?;
         file.write_all(&bytes)?;
         done = at + bytes.len() as u64;
-        if done * 10 / pin.bytes > tenth {
-            tenth = done * 10 / pin.bytes;
-            progress(&format!("Model download {}%", tenth * 10));
+        if done * 100 / pin.bytes > told {
+            told = done * 100 / pin.bytes;
+            progress(&format!("Model download {told}%"));
         }
     }
     file.sync_all()?;

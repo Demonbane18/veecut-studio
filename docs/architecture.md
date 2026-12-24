@@ -505,6 +505,7 @@ What a clip's sound can go through, beside the mix.
   already). `Recording::start` opens a microphone and writes a 48 kHz mono WAV, at the microphone's
   own rate first when it cannot do 48 kHz. `level` is for a meter, `pause` for breaks and for the
   count-in, during which the microphone is open already. Dropped without `stop`, it leaves no file.
+  The header is written anew every second, so `recover` can finish a take that a crash cut off.
   macOS gives an app without permission silence and no error, so `problem` tells after one second of
   perfect silence. `headphones` says whether the voice would be recorded together with the video;
   it is for a warning, never a refusal. `next_file` and `place` put a take in the project's
@@ -619,7 +620,10 @@ pub enum State { Ready, Download { bytes: u64 }, NeedsKey { name: &'static str }
 pub struct Voice { pub id: String, pub name: String, pub about: &'static str, pub engine: Engine, pub languages: Vec<&'static str>, pub state: State, pub credit: Option<&'static str> }
 pub fn voices() -> Vec<Voice>; // a few stat calls: cheap enough for a list on screen
 pub fn voices_for(text: &str) -> Vec<Voice>; // those that speak its language, first the one it gets when nobody chooses
-pub struct Speak { pub text: String, pub voice: Option<String> /* name or id */, pub speed: f64 /* 0.5 to 2 */, pub download: bool /* the person agreed */ }
+pub fn language(text: &str) -> &'static str; // its code, one of LANGUAGES
+pub fn voices_in(language: &str) -> Vec<Voice>;
+impl Voice { pub fn sample(&self) -> Option<Sample>; } // Bundled(&[u8]) or File(PathBuf), to hear it before a download
+pub struct Speak { pub text: String, pub voice: Option<String> /* name or id */, pub language: Option<String>, pub speed: f64 /* 0.5 to 2 */, pub download: bool /* the person agreed */ }
 pub struct Spoken { pub wav: PathBuf, pub transcript: Transcript, pub seconds: f64, pub voice: Voice, pub review: Vec<String> /* sentences to listen to */ }
 pub struct NeedsDownload { pub voice: String, pub bytes: u64 } // travels inside anyhow::Error; downcast_ref::<NeedsDownload>()
 pub fn speak(request: &Speak, progress: &mut dyn FnMut(&str), cancel: &generate::Stop) -> Result<Spoken>; // slow: call it off the UI thread
@@ -649,7 +653,8 @@ written "ee-" for ZONOS3-Mini, which reads it as the English letter otherwise.
 
 Lines are cached in `speech/` by voice, model and text, so a script with one new sentence has that
 one said. Models and programs come from pinned addresses through `download.rs`, which transcription
-uses too: size and SHA-256 are checked, and a download goes on where it stopped.
+uses too: size and SHA-256 are checked, and a download goes on where it stopped. The files of a voice
+count to 100% once, together ("Voice download 40%").
 
 `llama-server` runs only while lines are spoken (`zonos.rs`). It listens on 127.0.0.1 on a random
 port, wants a key made for that run (in its environment, not on its command line), and gets no
@@ -776,6 +781,14 @@ pub fn to_srt(project: &Project) -> String;
 pub fn to_vtt(project: &Project) -> String; // `&` and `<` escaped, as WebVTT asks
 ```
 
+`subtitles` is the way back. `import` reads SubRip and WebVTT, any line ending and Windows' older
+text encodings (`decode`), and keeps the lines of the file as pages. A cue at the time of a page with
+as many words keeps the times of its words and what is marked, so a file VeeCut wrote changes nothing.
+In other cues each word gets time by its length. `second_line` puts another language on a text track
+named "Second language", smaller and right under the box of each caption. Captions near the bottom go
+up for it, and it goes over them only where a face leaves no other room; done again it replaces that
+track.
+
 ### `actions`
 
 One list of everything simple VeeCut can do to an edit, for Studio, `veecut do` and MCP.
@@ -790,6 +803,11 @@ pub fn understand(text: &str, scene: &Scene) -> Vec<Match>;          // empty = 
 pub fn nearest(text: &str, scene: &Scene, limit: usize) -> Vec<&'static Action>;
 pub fn run(id: &str, inputs: &Inputs, scene: &Scene, progress, stop: &Stop) -> Result<Done>;
 pub fn run_all(steps: &[Match], scene: &Scene, progress, stop: &Stop) -> Result<Done>;
+// For an editor that works on the words themselves (`spoken.rs`):
+pub fn spoken(scene: &Scene) -> Option<Spoken>;             // words() on the timeline, pauses, search()
+pub fn cut(project: &Project, parts: Vec<(f64, f64)>) -> Result<Project>;
+pub fn caption_looks() -> Vec<(&'static str, CaptionStyle)>;
+pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Project>;
 ```
 
 - `run` works on a copy, only through `ops`, and never writes `project.json`: the caller saves
@@ -1827,6 +1845,38 @@ text or captions, is rendered at 240 px off the UI thread and graded once per bu
 color file with `render::filter_rgba`. It is drawn again when the edit or the playhead moves, not
 during playback. "This clip" means the selected clip, or else the main clip under the playhead.
 
+### Studio Audio and Captions tabs
+
+`browse/audio.rs` has the four parts of Audio, each in a file of its own under `browse/audio/`.
+
+- Whatever has to be fetched or made goes through `Studio::make`: a closure that changes a copy of the
+  project on a worker, with a strip that shows how far it is and a Stop. The result is one `Set "/"`,
+  so one undo step. When somebody went on editing meanwhile, the closure runs again on the edit as it
+  is; what took long is cached by then.
+- `player.rs` is the one player for songs, sounds, voices and takes. ffmpeg decodes, rodio plays.
+  Another sound or the edit's own playback stops it, and tests and captures hear nothing.
+- `voice.rs` keeps nothing of a voice but what is typed and chosen. `speak::Sample` says hello before
+  any download: 20 short Ogg files in the engine, or the person's own recording.
+- `record.rs` counts, starts the picture and the microphone together, and lists takes. `mic.rs` holds
+  the open microphone; its `Drop` saves what it heard. A take is a file `media/voice-over-N.wav` from
+  its first second on, shown as long as the project does not use it, so undo makes a kept one a take
+  again and `record::recover` finds one that was cut off. `VEECUT_STUDIO_MIC` puts a WAV in place of
+  the microphone (`Recording::of_file`); tests and captures never open a real one.
+
+`browse/captions.rs` has Styles, Words and Lines.
+
+- `styles.rs` draws the looks of `actions::caption_looks` with the engine, over the edit's own frame
+  and with the words at the playhead. Each card is a sheet of its states, played while the cards are
+  new or under the pointer. `actions::restyle_captions` groups the words anew for the look.
+- `words.rs` shows `actions::spoken`: the transcripts through the time map of the edit, and its pauses
+  (`actions::measure` finds the real ones in the sound). It is read on a worker for each state of the
+  project, and a cut waits until the words on screen are of the edit as it is. Only rows in sight are
+  drawn. `actions::cut` and `fix_word` do the work.
+- `lines.rs` edits pages through `captions::replacement_ops`. Words that stay keep their times; new
+  ones share the time of those they replace.
+- `files.rs` saves and imports subtitles. Translating is a request in the prompt box: the agent sends
+  the lines back through `captions` with `import`.
+
 ### Studio shell and the first edit
 
 `app.rs` holds the `Studio` struct, `new`, `poll`, the clipboard and the frame loop. Each cluster of
@@ -1837,12 +1887,13 @@ prompt box `ask.rs` with `ask/` (middle),
 `side_panel.rs` with `inspector/` (right) and `tools.rs` with `timeline.rs` and `timeline/` (bottom). `bars.rs` is
 the top bar with its menus and `toasts.rs` the messages over the picture. The rest are
 `welcome/` (the start screen: `mod.rs` with its state, `give.rs` the box, `files.rs` and `words.rs`
-what is given and typed, `kinds.rs` the ten kinds, `pictures.rs` the price of Higgsfield pictures,
-`run.rs` the first cut, `projects.rs`), `guide.rs` (First steps), `document.rs` (the open project,
-undo, save and reload), `export.rs`, `note_flow.rs` (what becomes of a request), `compare.rs`, `speech.rs`
-(spoken lines), `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`, `closing.rs`
-(quitting and unsaved edits), `versions.rs`, `listening.rs` (Add captions), `sounds.rs` (music and
-the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flow.rs`.
+what is given and typed, `choose.rs` the kind that suits it, `kinds.rs` the ten kinds, `pictures.rs`
+the price of Higgsfield pictures, `run.rs` the first cut, `projects.rs`), `guide.rs` (First steps),
+`document.rs` (the open project, undo, save and reload), `export.rs`, `note_flow.rs` (what becomes of
+a request), `compare.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`,
+`closing.rs` (quitting and unsaved edits), `versions.rs`, `listening.rs` (Add captions),
+`caption_review.rs` (Listen again), `handoff.rs`, `capture.rs` (pictures for documentation) and
+`flow.rs`.
 `services.rs` holds what runs outside the edit (`Services`: agents, skills, Generate) with
 `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its own children.
 
@@ -2195,8 +2246,8 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   at a time; the output dimensions, frame time and document revision identify the result. The cards'
   pictures come from one worker after it.
   `Save` is what gets written: the video, its captions (`captions::to_srt`, `to_vtt`) and the shown
-  frame as a JPEG in the project's size, all under one name and never over a file. Without the video
-  nothing needs ffmpeg. A number held only by captions or a cover is skipped for the next name.
+  frame as a JPEG in the project's size, all under one name and never over a file. Sound only takes the
+  place of the video and goes through `render::export_sound`. Without either, nothing needs ffmpeg. A number held only by captions or a cover is skipped for the next name.
   Export waits for missing media the edit uses, and in final quality for flagged footage, whose row
   links to its page.
   While it runs the window shows the frames `export_shown` hands out; closing it leaves the export
@@ -2734,6 +2785,7 @@ veecut frames [--every S] [--out FILE]            contact sheet; default interva
                                       check PNGs default to project .cache; inbox/outbox destinations, including
                                       symlink aliases, and names not ending in .png are refused before rendering
 veecut captions [--rebuild [--keep-matching]] [--mode word_pop|highlight|pills|subtitle|off]   (the parser also takes reveal)
+                [--import FILE.srt|FILE.vtt [--second]]   subtitles in place of the captions, or under them
                                       --keep-matching keeps the words of pages whose start and end match; a
                                       rebuild refuses another recording's transcript and never replaces pages
                                       with none. An edit without a transcript is listened to first, before

@@ -267,6 +267,23 @@ impl Sheet {
                     .paint(ui.painter(), rect.center(), ink);
             });
         });
+        let wave: Vec<f32> = (0..96).map(|at| (at as f32 * 0.37).sin().abs()).collect();
+        let rows = [
+            kit::SoundRow::new("At rest").note("0:32").wave(&wave),
+            kit::SoundRow::new("Playing, chosen")
+                .note("0:32")
+                .wave(&wave)
+                .heard(Some(0.4))
+                .selected(true),
+            kit::SoundRow::new("On its way").under("CC0").busy(true),
+            kit::SoundRow::new("A voice to choose")
+                .under("Woman, soft and relaxed")
+                .color(theme::TRACK_VOICE)
+                .without_plus(),
+        ];
+        for row in rows {
+            row.show(ui);
+        }
         kit::empty(
             ui,
             Icon::STICKER,

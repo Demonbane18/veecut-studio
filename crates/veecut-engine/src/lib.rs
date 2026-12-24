@@ -28,6 +28,7 @@ pub mod speak;
 pub mod stickers;
 pub mod strip;
 pub mod style;
+pub mod subtitles;
 pub mod transcribe;
 pub mod transcript;
 pub mod workspace;

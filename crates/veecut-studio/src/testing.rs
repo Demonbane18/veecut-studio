@@ -39,6 +39,42 @@ pub(crate) fn key(key: Key, modifiers: Modifiers) -> Event {
     }
 }
 
+/// Runs the calling test again, by its `module_path!()` and name, in a process and a home of its
+/// own that has ffmpeg, with the environment `with`. True in that process. Without ffmpeg on this
+/// computer the test is left out.
+pub(crate) fn with_ffmpeg(module: &str, test: &str, with: &[(&str, &str)]) -> bool {
+    const CHILD: &str = "VEECUT_TEST_WITH_FFMPEG";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let Ok(ffmpeg) = veecut_engine::media::ffmpeg() else {
+        return false;
+    };
+    let home = tempfile::tempdir().unwrap();
+    // The skill catalog would come from the network.
+    let config = "[skills]\nauto_sync_hours = 0\n";
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    let module = module.split_once("::").unwrap().1;
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{test}"), "--nocapture"])
+        .env_clear()
+        .env(CHILD, "1")
+        .env("HOME", home.path())
+        .env("VEECUT_HOME", home.path())
+        .env("PATH", ffmpeg.parent().unwrap())
+        .envs(with.iter().copied())
+        .current_dir(home.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && said.contains("1 passed"),
+        "{said}\n{errors}"
+    );
+    false
+}
+
 /// A small screen that draws one piece of the interface, frame by frame.
 pub(crate) struct Stage {
     pub ctx: egui::Context,

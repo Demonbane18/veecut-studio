@@ -73,10 +73,6 @@ mod preview;
 mod shortcuts;
 #[path = "side_panel.rs"]
 mod side_panel;
-#[path = "sounds.rs"]
-mod sounds;
-#[path = "speech.rs"]
-mod speech;
 #[path = "toasts.rs"]
 mod toasts;
 #[path = "tools.rs"]
@@ -365,6 +361,7 @@ impl Studio {
         self.notices.clear_status();
         self.selection.clear();
         self.browse.media.reopen();
+        self.browse.audio.reopen();
         self.browse.captions.reopen();
         self.caption_review = None;
         self.expanded_preview = false;
@@ -852,7 +849,6 @@ impl Studio {
         }
         self.poll_welcome(ctx);
         self.poll_listening();
-        self.poll_sounds();
         self.poll_export();
         // The guide's last step stays done when Export starts over.
         if let Some(Ok(path)) = &self.export.result
@@ -928,11 +924,8 @@ impl Studio {
             self.note_draft.at.map(|at| (at, section.until))
         } else if let Some(part) = self.note_draft.part() {
             Some(part)
-        } else if captions.lines(self.browse.tab) {
-            let line = captions.speech.range(doc.revision);
-            line.map(|line| (line.from, line.to))
         } else {
-            None
+            captions.marked(self.browse.tab)
         };
         let changes = self.timeline.show(
             ui,

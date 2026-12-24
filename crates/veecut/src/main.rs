@@ -171,6 +171,11 @@ enum Command {
     Sources(footage_cmd::SourcesArgs),
 }
 
+/// A download counts every percent for a progress bar. Lines need only every tenth of them.
+fn worth_a_line(progress: &str) -> bool {
+    (progress.strip_suffix('%')).is_none_or(|counted| counted.ends_with('0'))
+}
+
 fn main() -> ExitCode {
     veecut_engine::transcribe::serve_speech_model();
     veecut_engine::sound::serve();
@@ -179,7 +184,9 @@ fn main() -> ExitCode {
     let ws = cli.workspace.as_deref();
     let open_project = || Ctx::open_project(ws, cli.project.as_deref());
     let mut progress = |msg: &str| {
-        let _ = writeln!(std::io::stderr(), "  {msg}");
+        if worth_a_line(msg) {
+            let _ = writeln!(std::io::stderr(), "  {msg}");
+        }
     };
     let result = match cli.command {
         Command::Init { dir } => init(dir.as_deref().or(ws)),

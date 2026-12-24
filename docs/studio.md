@@ -65,21 +65,30 @@ Moved or renamed a recording? Studio names the missing file and offers **Look in
 
 An edit you made by hand has no captions at first. Open **Captions** and press **Add captions**. VeeCut listens to the recordings in the edit and writes what is said, timed to the words. You can go on editing meanwhile, and one Undo takes the captions back. `veecut captions --rebuild` does the same from the terminal.
 
-- **Captions > Style** has how they look. **Words** has the page at the playhead: **Previous** and **Next** find another, **Edit words** opens it at the right.
-- **Captions > Lines** searches spoken words, so you can play or cut that line. See [Cutting a phrase](agents.md#cutting-a-phrase).
-- **Words a page** and **Letters a line**, under **For the next rebuild**, take effect when you rebuild.
+- **Styles** shows your own words in six looks: Big yellow, Clean, Karaoke, Bold pop, Subtitle and Minimal. One click changes all captions. **Adjust** has the font, size, colors and place.
+- **Words** is everything that is said, as text. Click a word to go there, or drag over some and press **Cut** (or Delete): they leave the picture, the sound and the captions together. **Fix** puts the right spelling in every caption and title at once. The small times between words are pauses. Click one to cut it, or **Cut pauses** for all of them. The search finds words, or what comes closest.
+- **Lines** is the captions one below the other. Click one to type in it. Enter splits it at the cursor, Backspace at its start joins it to the one before, and the plus adds a caption at the playhead. With some styles you can mark a word so that it always has the color.
+- The three dots have **Translate**, **Import subtitles**, **Save as .srt** or **.vtt**, **Listen again** and **Remove captions**.
 - Captions and hook text have an outline, so they read on any picture without a box. Text without a clear outline gets a dark or light box only where the footage would make it hard to read. Your colors are never changed.
 
-A clip you drag to another place takes its captions, titles, overlays and sounds along. After duplicating a spoken clip, choose **Captions > Words > Rebuild from speech**. Compare the current pages with the proposed words and times. When a page starts and ends at the same time in both lists, **Keep** preserves its current words, word timing and emphasis. **Keep all matching** does this for every such page. **Rebuild captions** replaces the rest of the first caption track, including manual edits. **Cancel** leaves everything alone. Undo restores the previous pages.
+A clip you drag to another place takes its captions, titles, overlays and sounds along. After duplicating a spoken clip, open the three dots in **Captions** and choose **Listen again**. Compare the current pages with the proposed words and times. When a page starts and ends at the same time in both lists, **Keep** preserves its current words, word timing and emphasis. **Keep all matching** does this for every such page. **Rebuild captions** replaces the rest of the first caption track, including manual edits. **Cancel** leaves everything alone. Undo restores the previous pages.
+
+**Translate** writes a request for your AI agent in the prompt box: into which language, and whether it goes under your captions as a smaller second line or takes their place. Read it, then send it.
+
+**Import subtitles** reads `.srt` and `.vtt` files, also from other programs. You can drop one on the window, too. An edit that has captions asks whether to replace them or to add the file as the second line. Captions you saved and import again come back as they were, with the time of every word. `veecut captions --import FILE` does the same from the terminal, with `--second` for the second line.
 
 `veecut captions --rebuild -p SLUG` rebuilds the first caption track without a review and says how many pages were added, removed, retimed or reworded. Add `--keep-matching` to keep the current words wherever a page still starts and ends at the same time. Use `veecut undo -p SLUG` to restore the previous pages.
 
 ## Music and sounds
 
-The **Audio** tab has two parts:
+The **Audio** tab has four parts. Click anything to hear it; its plus adds it. One Undo takes it away again.
 
-- **Music** lays a file under the whole edit. It repeats when it is short and gets quieter while someone speaks. Under it, **Levels** has voice cleanup, how much the music goes down under speech, and the loudness of the finished video.
-- **Sounds** plays each sound of the [sound kit](recipes.md#the-sound-kit). Its plus puts it at the playhead.
+- **Music** has your own songs, five loops that come with VeeCut, and a search for free music on the web. Songs you put in `my-sounds/music` are there in every project. Music plays under the whole edit, repeats when it is short, ends with it, and gets quieter while someone speaks. **Cut to the beat** moves your cuts onto the nearest beats. **Levels** has voice cleanup, how much the music goes down under speech, and the loudness of the finished video.
+- **Sounds** has the [sound kit](recipes.md#the-sound-kit). Type to search it, and press **Find online** for free sounds from the web. The plus puts a sound at the playhead.
+- **AI voice** reads what you type or paste, in English, Filipino, Taglish and seven more languages. Each voice says hello before you choose it, without a download. The first time you use one, VeeCut says how large the download is (68 MB for the English voices, 2.0 GB for the others) and asks. After that they work without internet. With **Captions** on, your own words come along as captions. Sentences that did not come out clearly are named, so you can listen to them. **Add my voice** makes a voice of your own from twenty seconds of you reading aloud. It stays on your computer.
+- **Record** counts to three, then records your microphone while the picture plays. You see how loud you are before it starts. Space or **Stop** ends it, and you hear the take over the picture. **Keep** puts it on the timeline, **Again** starts over. Takes you do not keep stay in the list, also after VeeCut was closed in the middle of one. Turn **Hear the video** on only with headphones.
+
+Songs and sounds from the web show one word about their licence: Free, Credit (VeeCut keeps the line for your description) or Check. Point at one for the whole licence.
 
 ## Text
 
@@ -154,6 +163,7 @@ Press **Export** (Cmd+E), pick where the video goes, and press **Export** again.
 - **Best quality** is the default. **Quick draft** is faster and softer, for checking the edit. **Sharp 4K** makes a larger file and takes longest; text gets sharper, and so does footage that was filmed in 4K.
 - The length and about how large the file will be stand at the bottom.
 - **Captions file** saves the captions as `.srt` or `.vtt`, for YouTube's own captions. **Cover picture** saves the moment you see as a `.jpg`. Drag below the picture to choose it. Both get the video's name. Turn **Video** off to save only them.
+- **Sound only** saves the sound as `.mp3`, `.m4a` or `.wav` instead of the video, for a podcast. It sounds exactly like the video.
 - What is left to check is listed with a button that goes there. **Back to export** or Esc brings the form back as it was. A video with a missing file waits until you find it.
 - If found footage is flagged and nobody approved it, Best quality lists it and waits until you allow each one or stop using it. Quick draft still works.
 
@@ -242,11 +252,13 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | --- | --- |
 | `VEECUT_STUDIO_TAB=media\|audio\|text\|captions\|effects\|transitions\|looks\|stickers` | Opens that tab of the left card, by the word under its icon |
 | `VEECUT_STUDIO_TAB=footage\|sources\|generate` | Opens a part of Media; `sources` is Rights |
-| `VEECUT_STUDIO_TAB=sounds`, `words\|speech`, `filters\|styles\|mixes\|lut\|look` | Opens a part of Audio, Captions or Looks; `speech` is Lines, `look` is Adjust |
+| `VEECUT_STUDIO_TAB=music\|sounds\|voice\|record`, `words\|lines`, `filters\|styles\|mixes\|lut\|look` | Opens a part of Audio, Captions or Looks; `look` is Adjust |
 | `VEECUT_STUDIO_TAB=ask\|guide\|preview` | Opens the prompt box, First steps or full screen |
-| `VEECUT_STUDIO_QUERY=<words>` | Searches `media`, `speech`, `styles` or `mixes`, runs the `footage` search (default `moon`), or fills the prompt of `generate` or `ask`. Captures wait for thumbnails. |
+| `VEECUT_STUDIO_QUERY=<words>` | Searches `media`, `words`, `sounds`, `styles` or `mixes`, runs the `footage` search (default `moon`) or the one for `music`, or fills the text of `voice`, the prompt of `generate` or `ask`, or the box of the first screen. Captures wait for thumbnails. |
+| `VEECUT_STUDIO_FOUND=<file>` | Takes this saved answer (`veecut find --json`) for the search in `music` or `sounds`, without the network |
+| `VEECUT_STUDIO_MIC=<16-bit WAV>` | Stands in for the microphone in `record` and My voice. Captures and tests never open a real one. |
 | `VEECUT_STUDIO_SELECT=<item id>` | Selects that item, so the right card shows it. Several ids go between commas. |
-| `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there. With `speech` it selects the line at that time. |
+| `VEECUT_STUDIO_AT=<seconds>` | Moves the playhead there |
 | `VEECUT_STUDIO_CLICK=<name>\|<name>` | Presses these controls one after another, by the names a screen reader says, such as `Help\|Shortcuts`. Where two have the same name, give the place in the window instead, such as `306,595`. |
 | `VEECUT_STUDIO_HOVER=<name>` | Then rests the pointer on this one |
 | `VEECUT_STUDIO_RIGHT=<x>,<y>` | Then right-clicks at this point of the window |

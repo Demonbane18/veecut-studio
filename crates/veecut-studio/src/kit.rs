@@ -1019,6 +1019,217 @@ fn cover_at(ui: &Ui, rect: Rect, picture: &egui::TextureHandle, from: Rect, midd
     ui.painter().add(shape.with_texture(picture.id(), part));
 }
 
+/// The height of a [`SoundRow`].
+pub(crate) const SOUND_ROW: f32 = 48.0;
+
+/// Something to hear, in a list: a press plays it or stops it, its plus adds it.
+#[must_use = "show it with `show`"]
+pub(crate) struct SoundRow<'a> {
+    name: &'a str,
+    under: &'a str,
+    note: &'a str,
+    detail: &'a str,
+    wave: &'a [f32],
+    heard: Option<f32>,
+    color: Color32,
+    selected: bool,
+    busy: bool,
+    plus: bool,
+}
+
+impl<'a> SoundRow<'a> {
+    pub fn new(name: &'a str) -> Self {
+        Self {
+            name,
+            under: "",
+            note: "",
+            detail: "",
+            wave: &[],
+            heard: None,
+            color: theme::TRACK_SOUND,
+            selected: false,
+            busy: false,
+            plus: true,
+        }
+    }
+
+    /// A quieter line below the name, where there is no [`SoundRow::wave`].
+    pub fn under(mut self, under: &'a str) -> Self {
+        self.under = under;
+        self
+    }
+
+    /// A few letters at the right of the name: its length.
+    pub fn note(mut self, note: &'a str) -> Self {
+        self.note = note;
+        self
+    }
+
+    /// More about it, in the tooltip.
+    pub fn detail(mut self, detail: &'a str) -> Self {
+        self.detail = detail;
+        self
+    }
+
+    /// How loud it is over time, each from 0 to 1.
+    pub fn wave(mut self, wave: &'a [f32]) -> Self {
+        self.wave = wave;
+        self
+    }
+
+    /// How much of it was heard, from 0 to 1, while it plays.
+    pub fn heard(mut self, heard: Option<f32>) -> Self {
+        self.heard = heard;
+        self
+    }
+
+    /// The colour of its kind, as on the timeline.
+    pub fn color(mut self, color: Color32) -> Self {
+        self.color = color;
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// It is being added.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
+    /// For sounds that are chosen, not added.
+    pub fn without_plus(mut self) -> Self {
+        self.plus = false;
+        self
+    }
+
+    /// Fills the width it is given.
+    pub fn show(self, ui: &mut Ui) -> Picked {
+        let size = vec2(ui.available_width(), SOUND_ROW);
+        let (rect, row) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let on = self.selected || self.heard.is_some();
+        row.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, self.name));
+        let near = row.contains_pointer() || row.has_focus();
+        let fill = if near {
+            theme::BG_HOVER
+        } else {
+            theme::BG_RAISED
+        };
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, CARD_RADIUS, fill);
+        let center = pos2(rect.left() + 22.0, rect.center().y);
+        let (disc, glyph) = match self.heard {
+            Some(_) => (theme::FILL, Icon::STOP),
+            None => (self.color, Icon::PLAY),
+        };
+        painter.circle_filled(center, 14.0, disc);
+        glyph
+            .filled(true)
+            .size(13.0)
+            .paint(&painter, center, Color32::WHITE);
+        let mut room = rect.shrink2(vec2(0.0, 7.0));
+        room.min.x += 44.0;
+        room.max.x -= if self.plus { 32.0 } else { 12.0 };
+        let (mut name, below) = room.split_top_bottom_at_fraction(0.54);
+        if !self.note.is_empty() {
+            let words = RichText::new(self.note).small();
+            let wide = WidgetText::from(words.clone()).into_galley(
+                ui,
+                Some(TextWrapMode::Extend),
+                f32::INFINITY,
+                TextStyle::Small,
+            );
+            line(ui, name, words, theme::TEXT_MUTED, Align::Max);
+            name.max.x -= wide.size().x + 6.0;
+        }
+        let words = RichText::new(self.name).text_style(TextStyle::Button);
+        let mut cut = line(ui, name, words, theme::TEXT, Align::Min);
+        if self.wave.is_empty() {
+            let words = RichText::new(self.under).small();
+            cut |= line(ui, below, words, theme::TEXT_MUTED, Align::Min);
+            if let Some(heard) = self.heard {
+                let edge = rect.bottom() - 2.0;
+                let to = egui::lerp(room.x_range(), heard.clamp(0.0, 1.0));
+                let done = Rect::from_min_max(pos2(room.left(), edge - 2.0), pos2(to, edge));
+                painter.rect_filled(done, 1, theme::ACCENT);
+            }
+        } else {
+            wave(ui, below.shrink2(vec2(0.0, 1.0)), self.wave, self.heard);
+        }
+        if self.selected {
+            let edge = Stroke::new(2.0, theme::ACCENT);
+            painter.rect_stroke(rect, CARD_RADIUS, edge, StrokeKind::Inside);
+        }
+        ring(ui, &row, rect, CARD_RADIUS);
+        let mut add = false;
+        let center = pos2(rect.right() - 18.0, rect.center().y);
+        let hit = Rect::from_center_size(center, Vec2::splat(28.0));
+        if self.busy {
+            ui.place(hit, |ui: &mut Ui| theme::busy(ui));
+        } else if self.plus {
+            let button = ui.interact(hit, row.id.with("plus"), Sense::click());
+            let name = format!("Add {}", self.name);
+            button.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &name));
+            let ink = if button.hovered() {
+                painter.circle_filled(center, 12.0, theme::FILL);
+                Color32::WHITE
+            } else {
+                theme::TEXT_MUTED
+            };
+            Icon::PLUS.size(16.0).paint(&painter, center, ink);
+            if button.has_focus() {
+                painter.circle_stroke(center, 13.0, theme::RING);
+            }
+            add = button.on_hover_text("Add").clicked();
+        }
+        let row = if cut || !self.detail.is_empty() {
+            row.on_hover_ui(|ui| {
+                ui.label(self.name);
+                for more in [self.under, self.detail] {
+                    if !more.is_empty() {
+                        ui.weak(more);
+                    }
+                }
+            })
+        } else {
+            row
+        };
+        Picked { card: row, add }
+    }
+}
+
+/// Paints how loud something is over time as bars across `rect`, the part that was heard
+/// brighter.
+pub(crate) fn wave(ui: &Ui, rect: Rect, levels: &[f32], heard: Option<f32>) {
+    const STEP: f32 = 4.0;
+    let bars = (rect.width() / STEP) as usize;
+    if bars == 0 || levels.is_empty() {
+        return;
+    }
+    let most = levels.iter().copied().fold(0.05, f32::max);
+    for bar in 0..bars {
+        let from = bar * levels.len() / bars;
+        let to = ((bar + 1) * levels.len() / bars).max(from + 1);
+        // Half as loud as a number is nearly as loud to the ear.
+        let loud = (levels[from..to].iter().copied().fold(0.0, f32::max) / most).sqrt();
+        let height = (loud * rect.height()).max(2.0);
+        let center = pos2(
+            rect.left() + (bar as f32 + 0.5) * STEP - 1.0,
+            rect.center().y,
+        );
+        let ink = if heard.is_some_and(|heard| (bar as f32) < heard * bars as f32) {
+            theme::ACCENT
+        } else {
+            theme::RAIL
+        };
+        let bar = Rect::from_center_size(center, vec2(2.0, height));
+        ui.painter().rect_filled(bar, 1, ink);
+    }
+}
+
 /// The other things a card can do: under a button at its top right while the pointer or the
 /// keyboard is on it, and on a right-click. `name` is the card's.
 pub(crate) fn card_menu(ui: &mut Ui, card: &Response, name: &str, mut rows: impl FnMut(&mut Ui)) {

@@ -305,7 +305,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "captions",
-                description: "Change caption mode, or rebuild caption pages from the words in the edit. An edit without a transcript is listened to first, which can take minutes. With rebuild, keep_matching keeps the current words on pages whose start and end still match, so hand corrections survive. Reports added, removed, retimed and reworded pages. Saves an undo step.",
+                description: "Change caption mode, or rebuild caption pages from the words in the edit. An edit without a transcript is listened to first, which can take minutes. With rebuild, keep_matching keeps the current words on pages whose start and end still match, so hand corrections survive. import puts subtitles (a file, or the SRT/VTT text itself) in place of the captions; with second=true they go under them as a second line, for a translation. Reports added, removed, retimed and reworded pages. Saves an undo step.",
                 schema: input_schema::<CaptionsArgs>(),
             },
             Tool {
@@ -664,7 +664,9 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
     validate_args(name, args)?;
     let ws = workspace.as_deref();
     let mut progress = |msg: &str| {
-        let _ = writeln!(std::io::stderr(), "veecut: {msg}");
+        if crate::worth_a_line(msg) {
+            let _ = writeln!(std::io::stderr(), "veecut: {msg}");
+        }
     };
     match name {
         "status" => project_call(ws, args, Ctx::status),

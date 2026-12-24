@@ -485,7 +485,7 @@ fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
 
 /// The licence in one word; all of it shows on hover. Anything that may stop a video from being
 /// published, such as a flag or a no-commercial licence, says to check.
-fn license_word(license: &str, flag: bool) -> &'static str {
+pub(super) fn license_word(license: &str, flag: bool) -> &'static str {
     let license = license.to_ascii_lowercase();
     let parts: Vec<&str> = license.split([' ', '-']).collect();
     let limited = parts

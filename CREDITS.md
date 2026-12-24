@@ -114,7 +114,7 @@ The 157 sticker pictures in `crates/veecut-engine/assets/stickers/` are the 3D s
 
 ## Voices
 
-`veecut say` and scripts in `veecut edit` speak with these on the user's own computer. None is bundled. After the user agrees to the size, VeeCut downloads them from the pinned releases into `~/.veecut/models/` and `~/.veecut/programs/` and checks each file against its size and SHA-256 (`crates/veecut-engine/src/speak/voices.rs`). A video made with them needs no credit.
+`veecut say` and scripts in `veecut edit` speak with these on the user's own computer. No model is bundled. What comes with VeeCut is one short sentence said by each of them (`crates/veecut-engine/assets/voices/`, 20 files of about 15 KB, made on 2026-12-24 with `scripts/voice-samples.sh`), to choose a voice by ear. After the user agrees to the size, VeeCut downloads them from the pinned releases into `~/.veecut/models/` and `~/.veecut/programs/` and checks each file against its size and SHA-256 (`crates/veecut-engine/src/speak/voices.rs`). A video made with them needs no credit.
 
 | What | By | License | Used for |
 | --- | --- | --- | --- |

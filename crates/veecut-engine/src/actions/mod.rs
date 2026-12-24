@@ -13,6 +13,7 @@ mod picture;
 mod place;
 mod said;
 mod sound;
+mod spoken;
 mod suggest;
 #[cfg(test)]
 mod tests;
@@ -32,8 +33,10 @@ use crate::project::{Color, Project, VideoKind};
 use crate::recipes::CANCELLED;
 use crate::workspace::Workspace;
 
+pub use captions::named_looks as caption_looks;
 pub use inputs::{check, parse_seconds};
 pub use loudness::measure;
+pub use spoken::{Spoken, cut, regroup_captions, restyle_captions, spoken};
 pub use suggest::suggest;
 pub use understand::{nearest, understand};
 

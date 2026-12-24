@@ -139,6 +139,15 @@ impl Said {
     /// Every place `phrase` is said, as word index ranges. Case, punctuation, contractions ("we
     /// have" is "we've") and spaces inside a word ("rail cars" is "railcars") do not matter.
     pub fn find(&self, phrase: &str) -> Vec<std::ops::Range<usize>> {
+        self.places(phrase, false)
+    }
+
+    /// [`Said::find`] for a phrase whose last word may be unfinished: "trans" is in "transcript".
+    pub fn starting(&self, phrase: &str) -> Vec<std::ops::Range<usize>> {
+        self.places(phrase, true)
+    }
+
+    fn places(&self, phrase: &str, unfinished: bool) -> Vec<std::ops::Range<usize>> {
         let wanted = joined(phrase.split_whitespace());
         if wanted.is_empty() {
             return Vec::new();
@@ -157,15 +166,31 @@ impl Said {
                         break;
                     }
                     Some(left) => rest = left,
-                    None => break,
+                    None => {
+                        if unfinished && word.starts_with(rest) {
+                            found.push(first..i + 1);
+                        }
+                        break;
+                    }
                 }
             }
         }
         found
     }
 
-    /// The words said that look most like `phrase`, when something does.
+    /// The words said that look most like `phrase`, when something does, and when they are said.
     pub fn nearest(&self, phrase: &str) -> Option<(String, f64)> {
+        let near = &self.words.words[self.nearest_words(phrase)?];
+        let text: Vec<&str> = near.iter().map(|w| w.text.trim()).collect();
+        Some((
+            text.join(" ")
+                .trim_matches(|c: char| ",.;:!?".contains(c))
+                .to_string(),
+            near[0].start,
+        ))
+    }
+
+    pub fn nearest_words(&self, phrase: &str) -> Option<std::ops::Range<usize>> {
         let wanted = joined(phrase.split_whitespace());
         let len = phrase.split_whitespace().count().max(1);
         let words = &self.words.words;
@@ -180,16 +205,8 @@ impl Said {
                 }
             }
         }
-        best.filter(|b| b.0 <= 0.4).map(|(_, first, size)| {
-            let near = &words[first..first + size];
-            let text: Vec<&str> = near.iter().map(|w| w.text.trim()).collect();
-            (
-                text.join(" ")
-                    .trim_matches(|c: char| ",.;:!?".contains(c))
-                    .to_string(),
-                near[0].start,
-            )
-        })
+        best.filter(|b| b.0 <= 0.4)
+            .map(|(_, first, size)| first..first + size)
     }
 
     /// Timeline start and end of the words `range`.

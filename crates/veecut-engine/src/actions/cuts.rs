@@ -11,6 +11,7 @@ use crate::project::{
     Anim, AssetKind, AssetRole, Item, Point, Project, TextPreset, TrackKind, VideoKind,
 };
 use crate::recipes::count;
+use crate::transcript::TranscriptWord;
 
 /// A cut that saves less than this is a splice for nothing, and running the action again would
 /// find the same one.
@@ -158,8 +159,7 @@ pub(super) fn retakes(edit: &mut Edit) -> Result<Report> {
 }
 
 /// The stretch to cut for words said from `a` to `b`: with the pauses around them, less a breath.
-fn with_gap(said: &Said, a: f64, b: f64, end: f64) -> (f64, f64) {
-    let words = &said.words.words;
+pub(super) fn with_gap(words: &[TranscriptWord], a: f64, b: f64, end: f64) -> (f64, f64) {
     let before = words
         .iter()
         .filter(|w| w.start < a - 1e-6)
@@ -208,7 +208,7 @@ pub(super) fn phrase(edit: &mut Edit) -> Result<Report> {
     let spans = merged(
         chosen
             .iter()
-            .map(|&(a, b)| with_gap(&said, a, b, end))
+            .map(|&(a, b)| with_gap(&said.words.words, a, b, end))
             .collect(),
     );
     edit.reshape(&spans)?;

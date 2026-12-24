@@ -28,6 +28,7 @@ use veecut_engine::render::{self, Quality, RenderOptions};
 use veecut_engine::skills;
 use veecut_engine::speak::Speak;
 use veecut_engine::style::{self, Style};
+use veecut_engine::subtitles;
 use veecut_engine::transcript::Transcript;
 use veecut_engine::workspace::{Conflict, ExportName, ReadOnly, Workspace};
 use veecut_engine::{captions, fsutil, generate, handoff, look, media, qa, transcribe};
@@ -338,6 +339,14 @@ pub struct CaptionsArgs {
     /// word_pop, highlight, pills, subtitle or off.
     #[arg(long)]
     pub mode: Option<String>,
+    /// Put these subtitles in place of the captions: an .srt or .vtt file, or its text. Lines at
+    /// the times of a caption keep the times of its words.
+    #[arg(long, value_name = "FILE", conflicts_with = "rebuild")]
+    pub import: Option<String>,
+    /// With --import: keep the captions and show the subtitles as a smaller second line under
+    /// them, for another language. Done again, it replaces that line.
+    #[arg(long, requires = "import")]
+    pub second: bool,
     #[command(flatten)]
     #[serde(flatten)]
     pub project: ProjectArg,
@@ -2314,6 +2323,21 @@ impl Ctx {
         if args.keep_matching && !args.rebuild {
             bail!("--keep-matching only works with --rebuild");
         }
+        if args.import.is_some() && args.rebuild {
+            bail!("--import and --rebuild both replace the captions; use one of them");
+        }
+        if args.second && args.import.is_none() {
+            bail!("--second needs --import with the subtitles to show");
+        }
+        let subtitles = args.import.as_deref().map(|given| {
+            // An agent that cannot write files sends the text itself.
+            if given.contains("-->") {
+                return Ok(given.to_owned());
+            }
+            let bytes = std::fs::read(given).with_context(|| format!("reading {given}"))?;
+            subtitles::decode(&bytes)
+        });
+        let subtitles = subtitles.transpose()?;
         let dir = self.ws.resolve_project(args.project.project.as_deref())?;
         if args.rebuild {
             // An edit made by hand has no words yet. Listening can take minutes, so it is done
@@ -2341,7 +2365,24 @@ impl Ctx {
                 .any(|t| t.kind == TrackKind::Captions && !t.items.is_empty());
             let mut text = format!("Captions: {:?}", p.captions.mode);
             let mut rebuilt = Value::Null;
-            if args.rebuild
+            let mut imported = Value::Null;
+            if let Some(given) = &subtitles {
+                let (changes, lines, late) = if args.second {
+                    let (changes, lines) = subtitles::second_line(p, &dir, given)?;
+                    (changes, lines, 0)
+                } else {
+                    let found = subtitles::import(p, given)?;
+                    let lines = found.pages.len();
+                    (subtitles::import_ops(p, found.pages)?, lines, found.late)
+                };
+                ops::apply_all(p, &changes)?;
+                let place = if args.second { " as a second line" } else { "" };
+                text = format!("Captions: {:?}, imported {lines} lines{place}", p.captions.mode);
+                if late > 0 {
+                    let _ = write!(text, ". {late} after the end of the edit were left out");
+                }
+                imported = json!({ "lines": lines, "late": late, "second": args.second });
+            } else if args.rebuild
                 || (!has_pages && before == CaptionMode::Off && p.captions.mode != CaptionMode::Off)
             {
                 let transcripts = recipes::heard(&dir, p)?;
@@ -2405,7 +2446,11 @@ impl Ctx {
                     "kept": kept,
                 });
             }
-            Ok(Out::new(text, json!({ "mode": p.captions.mode, "rebuilt": rebuilt })))
+            let mut data = json!({ "mode": p.captions.mode, "rebuilt": rebuilt });
+            if !imported.is_null() {
+                data["imported"] = imported;
+            }
+            Ok(Out::new(text, data))
         }).map_err(project_error)
     }
 
@@ -4382,6 +4427,46 @@ pub(crate) mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn captions_saved_as_subtitles_come_back_the_same_or_as_a_second_language() {
+        let (_temp, ctx, dir) = speech_project();
+        ctx.captions(CaptionsArgs {
+            rebuild: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let load = || Project::load(&dir.join(PROJECT_FILE)).unwrap();
+        let import = |given: &str, second| {
+            ctx.captions(CaptionsArgs {
+                import: Some(given.into()),
+                second,
+                ..Default::default()
+            })
+        };
+        let before = load();
+        let srt = captions::to_srt(&before);
+        let file = dir.join("mine.srt");
+        std::fs::write(&file, &srt).unwrap();
+        import(&file.display().to_string(), false).unwrap();
+        assert_eq!(load().tracks, before.tracks);
+        // An agent sends the text itself.
+        let done = import(&srt.replace("Hello", "Kumusta"), false).unwrap();
+        assert_eq!(done.json["imported"]["late"], 0);
+        assert!(captions::to_srt(&load()).contains("Kumusta"));
+        let done = import(&srt, true).unwrap();
+        let second = load();
+        let last = second.tracks.last().unwrap();
+        assert_eq!(done.json["imported"]["lines"], last.items.len());
+        assert_eq!(last.kind, TrackKind::Text);
+        assert!(captions::to_srt(&second).contains("Kumusta"));
+        assert!(import("no such file.srt", false).is_err());
+        let alone = CaptionsArgs {
+            second: true,
+            ..Default::default()
+        };
+        assert!(ctx.captions(alone).is_err());
     }
 
     #[test]

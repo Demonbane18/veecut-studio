@@ -15,10 +15,27 @@ use crate::project::{
 use crate::recipes::{self, count};
 use crate::transcript::{Transcript, TranscriptWord};
 
-/// Id, name and the caption settings of each look. Everything else about captions stays.
+/// The caption looks by the names people know them by, for whoever shows them to choose from.
+pub fn named_looks() -> Vec<(&'static str, CaptionStyle)> {
+    let action = super::find("caption_style").expect("an action of its own");
+    let names = action.inputs.iter().find_map(|input| match &input.kind {
+        super::InputKind::Choice { options, .. } => Some(*options),
+        _ => None,
+    });
+    let name = |id| names?.iter().find(|(known, _)| *known == id).map(|n| n.1);
+    looks()
+        .into_iter()
+        .map(|(id, look)| (name(id).unwrap_or(id), look))
+        .collect()
+}
+
+/// Id and the caption settings of each look. Everything else about captions stays.
 pub(super) fn looks() -> [(&'static str, CaptionStyle); 6] {
     const LEMON: Color = Color::rgb(0xFF, 0xE1, 0x00);
     const LIME: Color = Color::rgb(0x4A, 0xF2, 0x6C);
+    // The word that is said is white and the others a shade darker. With both white, the renderer
+    // gives the others the accent colour, so that the word can be told at all.
+    const SOFT: Color = Color::rgb(0xCF, 0xD3, 0xDB);
     let base = CaptionStyle::default();
     [
         (
@@ -41,6 +58,7 @@ pub(super) fn looks() -> [(&'static str, CaptionStyle); 6] {
                 mode: CaptionMode::Highlight,
                 font: "Poppins".into(),
                 size: 0.04,
+                color: SOFT,
                 highlight: Color::WHITE,
                 stroke: 0.05,
                 uppercase: false,
@@ -93,6 +111,7 @@ pub(super) fn looks() -> [(&'static str, CaptionStyle); 6] {
                 mode: CaptionMode::Highlight,
                 font: "DM Sans".into(),
                 size: 0.03,
+                color: SOFT,
                 highlight: Color::WHITE,
                 stroke: 0.0,
                 uppercase: false,
@@ -168,6 +187,42 @@ fn need_captions(edit: &mut Edit) -> Result<()> {
     Ok(())
 }
 
+/// Changes the captions to `look`, at the place where they are. Only subtitles belong at the
+/// bottom, so going to them and back is the one time a look moves the captions.
+fn in_place(now: &CaptionStyle, look: &CaptionStyle) -> CaptionStyle {
+    let position = if look.mode == CaptionMode::Subtitle {
+        look.position
+    } else if now.mode == CaptionMode::Subtitle {
+        CaptionStyle::default().position
+    } else {
+        now.position
+    };
+    CaptionStyle {
+        position,
+        ..look.clone()
+    }
+}
+
+/// Puts `look` on the captions, and their words on new pages when it needs other ones.
+pub(super) fn wear(p: &mut Project, look: &CaptionStyle) -> Result<()> {
+    let before = p.captions.clone();
+    let next = in_place(&before, look);
+    let regroup = next.mode != before.mode
+        || (next.max_words, next.max_chars) != (before.max_words, before.max_chars);
+    let path = "/captions".into();
+    ops::apply(
+        p,
+        &Op::Set {
+            path,
+            value: json!(next),
+        },
+    )?;
+    if regroup {
+        repage(p)?;
+    }
+    Ok(())
+}
+
 pub(super) fn style(edit: &mut Edit) -> Result<Report> {
     let color = edit.values.color("color");
     let named = edit.values.given("style");
@@ -181,15 +236,7 @@ pub(super) fn style(edit: &mut Edit) -> Result<Report> {
             .into_iter()
             .find(|(known, _)| *known == id)
             .expect("a checked choice");
-        // Only subtitles belong at the bottom; a look must not move the others.
-        let position = if look.mode == CaptionMode::Subtitle {
-            look.position
-        } else if before.mode == CaptionMode::Subtitle {
-            CaptionStyle::default().position
-        } else {
-            before.position
-        };
-        next = CaptionStyle { position, ..look };
+        next = in_place(&before, &look);
     }
     if let Some(color) = color {
         next.color = color;
@@ -203,18 +250,7 @@ pub(super) fn style(edit: &mut Edit) -> Result<Report> {
     if next == before {
         return nothing("The captions already look like that.");
     }
-    let regroup = next.mode != before.mode
-        || (next.max_words, next.max_chars) != (before.max_words, before.max_chars);
-    ops::apply(
-        &mut edit.p,
-        &Op::Set {
-            path: "/captions".into(),
-            value: json!(next),
-        },
-    )?;
-    if regroup {
-        repage(&mut edit.p)?;
-    }
+    wear(&mut edit.p, &next)?;
     look_at_page(edit);
     let label = |id: &str| super::list::choice_label("caption_style", "style", id);
     Ok((
@@ -240,7 +276,7 @@ fn look_at_page(edit: &mut Edit) {
 
 /// Groups the words on the captions track into new pages for the caption settings. The words stay
 /// as they are, with every correction and time.
-fn repage(p: &mut Project) -> Result<()> {
+pub(super) fn repage(p: &mut Project) -> Result<()> {
     let mut words = caption_words(p);
     words.sort_by(|a, b| a.start.total_cmp(&b.start));
     let Some(end) = words.last().map(|w| w.end.max(super::length(p)) + 1.0) else {
@@ -249,7 +285,11 @@ fn repage(p: &mut Project) -> Result<()> {
     // The page builder reads a recording through the cuts. Here the recording is the timeline
     // itself, so a page still ends where a clip does.
     let mut timeline = p.clone();
-    let starts: Vec<f64> = p.main().items.iter().map(|item| item.start).collect();
+    let mut starts: Vec<f64> = p.main().items.iter().map(|item| item.start).collect();
+    if starts.is_empty() {
+        // Only a voice so far.
+        starts.push(0.0);
+    }
     timeline.tracks = vec![Track {
         items: starts
             .iter()

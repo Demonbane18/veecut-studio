@@ -430,6 +430,7 @@ Look up ids with `veecut status --json` and times with `veecut transcript --json
 | "Vertical version" | `veecut render --aspect 9:16` |
 | "Horizontal version" | `veecut render --aspect 16:9` |
 | "I want to finish it in Resolve / Final Cut" | `veecut handoff`. Tell the user which file to import and what stays in VeeCut (`left_out`). |
+| "Translate the captions", "lagyan mo ng English subtitles" | `veecut transcript --srt` prints them. Translate only the text lines, keep every number and time, save the result as a file and run `veecut captions --import FILE`. For a second line under the captions add `--second`; then you may join lines so that each is a whole phrase. In MCP, `transcript` with `srt` and `captions` with `import` set to the translated text |
 | "Caption this edit" (made by hand, no transcript yet) | `veecut captions --rebuild`. It listens to the edit first, which can take minutes. |
 | "Undo that", "ibalik mo" | `veecut undo` |
 | "Wrong picture here" (documentary) | `veecut find "IDEA"`, look at the contact sheet, `veecut fetch N`, then patch the B-roll clip at that time: `{"op":"patch","item":"clip-12","patch":{"asset":"asset-15","src_in":0}}`. Keep the clip; delete it only when they want their face there. |

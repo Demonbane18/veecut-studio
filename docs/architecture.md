@@ -1606,8 +1606,8 @@ All changes use ops, and preview/export share the Rust transform. Character gene
 external renderers and depth/parallax models are outside this recipe.
 
 In Studio the box of the start screen takes the same request: a script or a narration, pictures and
-clips, a song, and More for the shape, style, voice and movement. A script with **Find free
-pictures** runs the Documentary recipe with `find` in the shape of a faceless video, because this
+clips, a song, a voice, and More for the shape, style and movement. A script with **Find free
+ones** runs the Documentary recipe with `find` in the shape of a faceless video, because this
 recipe does not search. To see the start screen without starting anything, run
 `VEECUT_STUDIO_SHOTS=<empty-dir> VEECUT_STUDIO_NEW_KIND=auto veecut --workspace <ws> studio`; a kind
 such as `explainer` instead of `auto` chooses it.
@@ -1866,16 +1866,17 @@ and pulls it 8 dB under black cards.
 
 #### Studio additions
 
-Footage (`footage_panel.rs`): one `footage::search` worker and at most 3 thumbnail downloads,
+Stock (`footage_panel.rs`): one `footage::search` worker and at most 3 thumbnail downloads,
 answers tagged by search generation. Results are kit cards with the licence in one word ("Free",
 "Credit", or "Check" for a flag or a no-commercial, no-derivatives or unknown licence); hovering
 gives all of it. The plus fetches to the playhead and the card's menu to the files; a result whose
-page is already among the project's sources says "Added". Sources are chips, and without a key the
-Pexels chip opens its card in Connections; Pexels turns on without a restart. Sources that did not
-answer are named in one line, with the raw errors on hover. When every asked source fails, the
-empty result says so instead of suggesting other words. Fetching runs on a background thread and
+page is already among the project's sources says "Added". Sources are chips behind the filter icon,
+and without a key the Pexels chip opens its card in Connections; Pexels turns on without a restart.
+Only a search that found nothing says which sources did not answer, with the raw errors on hover.
+When every asked source fails, the empty result says so instead of suggesting other words. Fetching runs on a background thread and
 merges only `assets`, `sources` and `tracks` through the undo path, refusing if those changed
-meanwhile. Rights (`browse/media/rights.rs`): every found file with a tick or a warning, Approve and
+meanwhile. Credits (`browse/media/credits.rs`), a part that shows once the project has a source,
+with a count while one is flagged: every found file with a tick or a warning, Approve and
 Flag through `set` ops on `/sources/<asset>/...`, and the credits with Copy. Final-quality
 export lists `blocking_sources` with Approve buttons and calls `check_final`. Inspector: Grade
 (look, halftone, vignette, recolor), Mask (outline, remove), all transition kinds with per-kind
@@ -1884,7 +1885,7 @@ focus 9, capped at the clip), "Cut out the speaker" on a selected main-track vid
 documentary text presets, the Reveal caption mode and Ink on light. New edit with the Documentary
 kind takes B-roll files and a find switch. Capture hook: `VEECUT_STUDIO_TAB=media|sources|footage`
 saves only `00-paused.png` of that tab and quits; `VEECUT_STUDIO_SELECT` selects an item id,
-`VEECUT_STUDIO_AT` seeks (seconds), `VEECUT_STUDIO_QUERY` is the Footage search (default `moon`) and
+`VEECUT_STUDIO_AT` seeks (seconds), `VEECUT_STUDIO_QUERY` is the Stock search (default `moon`) and
 the capture waits for its thumbnails.
 
 Generate (`generate_panel.rs`, workers in `services.rs`) uses the engine's Higgsfield CLI adapter.
@@ -1928,11 +1929,17 @@ measures it). The one video under the pointer gets a `strip::strip` of 24 pictur
 hard link with the new name beside the old file, so undo and other projects still find it), show in
 folder, delete (the asset with its clips and any filter, mask or backdrop that used it, one step),
 import a folder and add a `.cube` file. These run on a worker, one at a time, and are dropped if
-another project was opened meanwhile.
+another project was opened meanwhile. A sound is a tile with its waveform, a video the picture a third
+into it, around the face when `project.faces` knows one. `own_business` leaves out what is VeeCut's
+own, and `audio::sound_name` gives the kit's sounds and loops the names they have in Audio.
 
-`browse/looks.rs` draws the filter cards: one frame of the edit, without the filter being chosen,
-text or captions, is rendered at 240 px off the UI thread and graded once per built-in look and
-color file with `render::filter_rgba`. It is drawn again when the edit or the playhead moves, not
+An edit with nothing in it (`duration() <= 0`) shows `welcome/empty.rs` in place of the picture. What is
+dropped or imported there goes through `Studio::add_first` onto the main track in order
+(`Place::InOrder`), as one undo step; the right card has only the shape until then.
+
+Looks has Filters, Styles and Adjust. `browse/looks.rs` draws the filter cards: one frame of the edit, without the filter being chosen,
+text or captions, is rendered at 240 px off the UI thread and graded once per color file and
+built-in look with `render::filter_rgba`; the last card imports a `.cube` file. It is drawn again when the edit or the playhead moves, not
 during playback. "This clip" means the selected clip, or else the main clip under the playhead.
 
 ### Studio Audio and Captions tabs
@@ -1957,7 +1964,11 @@ during playback. "This clip" means the selected clip, or else the main clip unde
 
 - `styles.rs` draws the looks of `actions::caption_looks` with the engine, over the edit's own frame
   and with the words at the playhead. Each card is a sheet of its states, played while the cards are
-  new or under the pointer. `actions::restyle_captions` groups the words anew for the look.
+  new or under the pointer. `actions::restyle_captions` groups the words anew for the look and, when
+  its letters are in the way of a head, weighs the other places and two smaller sizes
+  (`off_the_heads`). Captions that look like none of the cards get one of their own, "Yours", which
+  stays until the project closes. All looks but Subtitle have an outline of at least 0.08 or no
+  outline and dark ink on light, so the contrast guard never puts a box behind them.
 - `words.rs` shows `actions::spoken`: the transcripts through the time map of the edit, and its pauses
   (`actions::measure` finds the real ones in the sound). It is read on a worker for each state of the
   project, and a cut waits until the words on screen are of the edit as it is. Only rows in sight are
@@ -1978,7 +1989,8 @@ prompt box `ask.rs` with `ask/` (middle),
 the top bar with its menus and `toasts.rs` the messages over the picture. The rest are
 `welcome/` (the start screen: `mod.rs` with its state, `give.rs` the box, `files.rs` and `words.rs`
 what is given and typed, `choose.rs` the kind that suits it, `kinds.rs` the ten kinds, `pictures.rs`
-the price of Higgsfield pictures, `run.rs` the first cut, `projects.rs`), `guide.rs` (First steps),
+the price of Higgsfield pictures, `run.rs` the first cut, `projects.rs`, `empty.rs` an edit with
+nothing in it), `shapes.rs` (what people call the shapes of a video), `guide.rs` (First steps),
 `document.rs` (the open project, undo, save and reload), `export.rs`, `note_flow.rs` (what becomes of
 a request), `compare.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`,
 `closing.rs` (quitting and unsaved edits), `versions.rs`, `listening.rs` (Add captions),
@@ -2040,7 +2052,7 @@ children.
   log, with the home folder shortened to `~`. Nothing is sent. The newest five logs of each kind stay.
 
 - **Connections** (`connections.rs`). A modal with one card for each agent and service, opened from
-  Settings, the agent's chip, the prompt box, First steps, Generate, Footage's Sources, New edit's
+  Settings, the agent's chip, the prompt box, First steps, Generate, Stock's Sources, New edit's
   picture row and the welcome screen. Nothing is chosen, checked or started for the person, and no warning colour
   shows, until they connect something. A card always says whose account it uses and what leaves the
   computer. Agents that are not on this computer wait under "2 more". Connect opens the terms:
@@ -2061,7 +2073,7 @@ children.
 - **Top bar.** One 46-point row: home, the name with its menu (it gives way first), the saved sign,
   then what waits for a look, help, settings, the connected agent and Export. `bars::tests` and
   `tools::fits` keep every row whole in a 960-point window at Large text.
-- **Project cards** show one frame, the length, the name and the day of the last change, with a
+- **Project cards** show one frame, a tall one whole over itself blurred (`projects::on_card`), the length, the name and the day of the last change, with a
   search from nine projects on. The menu (the dots, or a right-click) has Show in folder, Rename (a
   `/name` set through `edit_project`, so it is one undo step in that project), Duplicate
   (`copy_project`, the copy is marked New), Copy for older editors when `style_parts` has entries,
@@ -2071,7 +2083,8 @@ children.
   Replace it when a system changes its Trash or an advisory names it.
 - **Start screen.** One box, "What are you making?". `files.rs` reads what is dropped or chosen on a
   worker: folders one level deep, streams and length of each file, a picture of it; a text file
-  becomes the words. Files are used where they are; `inbox/` has its own icon. `words.rs` tells a
+  becomes the words. Files are used where they are. Recent recordings lists `inbox/`, newest first, and reads the picture
+  and length of the ones in sight. `words.rs` tells a
   wish ("gawan mo ako ng vlog") from a script, by its verbs and length, in English and Filipino.
   `Start::means` decides what the words are for a kind: a script, the lines of a promo, lyrics, or a
   wish. `Start::kind_now` is the kind somebody chose, else the one the words name, else the one that
@@ -2079,8 +2092,9 @@ children.
   waits for them. What this computer lacks (ffmpeg from `media`, speech to text from
   `transcribe::status`) is one line with one button, only when the video needs it. Downloads, uploads
   and searches are said in the box before anything starts. A voice that is not here yet comes back
-  as `NeedsDownload`, and a dialog asks with its size. A voice of a service says "may cost" in the
-  list, and a line under it and in the box says who gets the script.
+  as `NeedsDownload`, and a dialog asks with its size. The voice of a script is a tile beside
+  its pictures; its list plays each voice (`speak::Sample`) as it is chosen. A voice of a service says
+  "may cost" there, and a line in the box says who gets the script.
 - **First cut.** The box shows a picture of the recording, one plain step (`run::plain`), how far the
   latest `NN%` or `N of M` line is, the time, and Stop. Stop sets the `generate::Stop` that
   `edit_until` reads; everything in the box stays, so it can start again. A stopped run deletes
@@ -2606,14 +2620,15 @@ the manifest describe the style itself.
 Studio lists uninstalled first-party add-ons in Styles and Skills > Find more, with a preview image
 when available. It keeps search and category controls above the scroll area.
 For this video includes unrestricted mixes as well as styles matching the project kind.
-Mine selects `parts_only` cards. Cmd/Ctrl+F in Styles focuses this field. Up and Down
+Saved looks (`parts_only`) stand first, under Mine, whose plus opens Save this look; Mine in the
+category menu shows them alone. Cmd/Ctrl+F in Styles focuses this field. Up and Down
 select a result, Enter previews it, Escape clears the query. Studio caches filtered and sorted
 indices until the search, category, kind, base style or installed list changes and only lays out
 visible cards. A card shows the style on the frame at the playhead: a click tries it, a
 double-click applies it, and its menu (the three dots or a right-click) has Try, Apply, Use
 only… and Info, which names the affected parts. Look again, in Skills, reloads local styles and discards
-stale thumbnails without downloading anything. `VEECUT_STUDIO_TAB=mixes` and `styles` accept
-`VEECUT_STUDIO_QUERY`. For `styles`, `VEECUT_STUDIO_PART` selects a declared section name.
+stale thumbnails without downloading anything. `VEECUT_STUDIO_TAB=styles` accepts
+`VEECUT_STUDIO_QUERY`, and `VEECUT_STUDIO_PART` selects a declared section name.
 
 The Parts menu shows the last sources and browses a single part across all installed styles
 and mixes. Switching scope cancels the old audition, clears search and resets scroll. Closing

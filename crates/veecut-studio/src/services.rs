@@ -976,7 +976,7 @@ impl Services {
                         .as_ref()
                         .and_then(|look| look.pack.as_ref()?.name.clone())
                         .unwrap_or_else(|| style_title(&name));
-                    skills::new_skill(&ws, &name, &description, look)
+                    skills::new_skill(&ws, &name, &description, look.map(|look| *look))
                         .map(|_| (format!("Saved {title}. Find it in Looks."), vec![name]))
                 }
                 SkillJob::Sync => skills::sync().map(|_| Default::default()),
@@ -1019,7 +1019,7 @@ pub(crate) enum SkillJob {
     New {
         name: String,
         description: String,
-        look: Option<LookPack>,
+        look: Option<Box<LookPack>>,
     },
 }
 

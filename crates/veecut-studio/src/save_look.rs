@@ -256,7 +256,7 @@ impl Services {
         let job = SkillJob::New {
             name: folder,
             description: description.to_owned(),
-            look,
+            look: look.map(Box::new),
         };
         self.skill_job(ws, job);
     }

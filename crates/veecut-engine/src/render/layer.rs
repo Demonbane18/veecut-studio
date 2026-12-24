@@ -93,6 +93,34 @@ pub(super) fn composite(
     opacity: f32,
     blend: Blend,
 ) {
+    draw_image(&mut target.as_mut(), img, transform, opacity, blend);
+}
+
+/// [`composite`] on up to eight threads, each drawing its own rows of the frame.
+fn composite_banded(
+    target: &mut Pixmap,
+    img: &RgbaImage,
+    transform: Transform,
+    opacity: f32,
+    blend: Blend,
+) {
+    let w = target.width();
+    fx::par_rows(target.data_mut(), w as usize * 4, |first, band| {
+        let rows = (band.len() / (w as usize * 4)) as u32;
+        if let Some(mut part) = PixmapMut::from_bytes(band, w, rows) {
+            let moved = transform.post_translate(0.0, -(first as f32));
+            draw_image(&mut part, img, moved, opacity, blend);
+        }
+    });
+}
+
+fn draw_image(
+    target: &mut PixmapMut<'_>,
+    img: &RgbaImage,
+    transform: Transform,
+    opacity: f32,
+    blend: Blend,
+) {
     if opacity <= 0.0 || !transform.is_finite() {
         return;
     }
@@ -160,35 +188,49 @@ pub(super) fn effects_on_premultiplied(
     }
 }
 
+/// Where and how a clip's finished layer goes onto the frame.
+pub(super) struct Placed {
+    /// Layer pixels to canvas pixels.
+    pub transform: Transform,
+    pub opacity: f32,
+    /// The part of the layer shown from the left, 0 to 1.
+    pub reveal: f32,
+    /// Corner radius in layer pixels.
+    pub radius: f32,
+    /// The canvas height the layer's effects are sized for, in layer pixels.
+    pub canvas_h: u32,
+    /// Composite in parallel row bands. Off for what older projects draw, whose pixels stay.
+    pub banded: bool,
+}
+
+/// Runs the item's effects on the layer, shapes its edge and composites it.
 pub(super) fn draw_clip(
     target: &mut Pixmap,
     item: &Item,
     img: &mut RgbaImage,
-    (x, y): (i32, i32),
-    gain: f32,
-    radius: f32,
+    placed: Placed,
     alpha: bool,
     t: f64,
     fps: f64,
-    pose: Pose,
 ) {
     let (w, h) = img.dimensions();
-    let (cw, ch) = (target.width(), target.height());
-    let transform = affine(
-        (x as f32, y as f32, w as f32, h as f32),
-        (cw, ch),
-        item.motion.as_ref(),
-        pose,
-    );
+    let Placed {
+        transform,
+        opacity,
+        reveal,
+        radius,
+        canvas_h,
+        banded,
+    } = placed;
     if !transform.is_finite() {
         return;
     }
     let has_effects = item.effects.iter().any(|e| e.amount > 0.0);
-    effects(img, item, ch, t, fps);
+    effects(img, item, canvas_h, t, fps);
     let r = radius.clamp(0.0, w.min(h) as f32 * 0.5);
-    if r >= 0.5 || pose.reveal < 1.0 {
+    if r >= 0.5 || reveal < 1.0 {
         let stride = w as usize * 4;
-        let edge = pose.reveal * w as f32;
+        let edge = reveal * w as f32;
         fx::par_rows(img, stride, |first, band| {
             for (i, row) in band.chunks_exact_mut(stride).enumerate() {
                 let y = (first + i) as u32;
@@ -207,7 +249,11 @@ pub(super) fn draw_clip(
     } else if alpha || has_effects {
         fx::premultiply(img, w as usize);
     }
-    composite(target, img, transform, gain * pose.opacity, item.blend);
+    if banded {
+        composite_banded(target, img, transform, opacity, item.blend);
+    } else {
+        composite(target, img, transform, opacity, item.blend);
+    }
 }
 
 pub(super) fn draw_shape(
@@ -684,7 +730,7 @@ fn color(c: project::Color, opacity: f32) -> Color {
     Color::from_rgba8(c.r, c.g, c.b, (c.a as f32 * opacity).round() as u8)
 }
 
-fn fill_shader(fill: Fill, w: f32, h: f32, opacity: f32) -> Option<Shader<'static>> {
+pub(super) fn fill_shader(fill: Fill, w: f32, h: f32, opacity: f32) -> Option<Shader<'static>> {
     let (from, to, angle, radial) = match fill {
         Fill::Color(c) => return Some(Shader::SolidColor(color(c, opacity))),
         Fill::Gradient {

@@ -2,6 +2,7 @@
 //! transitions and the color look, draws graphics, mixes audio and encodes through ffmpeg.
 
 mod audio;
+mod backdrop;
 mod compose;
 mod decode;
 mod fx;

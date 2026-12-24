@@ -218,7 +218,8 @@ impl Studio {
             .panel()
             .map_or(window.bottom(), |panel| panel.top());
         let gap = f32::from(theme::GAP);
-        let short = bottom - window.top() < 480.0;
+        // All of them only over the few files a first cut has, not over cards someone looks at.
+        let short = bottom - window.top() < 480.0 || self.browse.tab != Tab::Media;
         let act = egui::Area::new(egui::Id::unique("first_steps"))
             .kind(egui::UiKind::Popup)
             .order(egui::Order::Middle)

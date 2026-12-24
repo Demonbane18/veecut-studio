@@ -44,7 +44,12 @@ pub enum ExportName {
     Draft(u64),
     Section(u64),
     Final,
+    /// One a person exported under a name of its own, in the order they were made.
+    Named(u64),
 }
+
+/// Where a project notes the [`ExportName::Named`] ones. Copies of the project leave it behind.
+const EXPORTED: &str = ".veecut/exports.json";
 
 impl ExportName {
     /// Parse from the right so a project named `talk-v2` or `talk-final` keeps its full slug.
@@ -803,8 +808,27 @@ impl Workspace {
                 exports.push((version, entry.path()));
             }
         }
+        let noted = noted_exports(&self.projects().join(slug));
+        for (n, path) in (1..).zip(noted) {
+            if path.is_file() && exports.iter().all(|(_, known)| *known != path) {
+                exports.push((ExportName::Named(n), path));
+            }
+        }
         exports.sort_unstable();
         Ok(exports)
+    }
+
+    /// Notes that `video` was exported from the project in `dir`, for [`Self::project_exports`]:
+    /// a name of its own does not say so.
+    pub fn note_export(&self, dir: &Path, video: &Path) -> Result<()> {
+        let mut noted = noted_exports(dir);
+        noted.retain(|old| old != video);
+        noted.push(video.to_owned());
+        let stored = noted.iter().map(|path| self.stored_path(dir, path));
+        let stored = stored.collect::<Result<Vec<_>>>()?;
+        let file = dir.join(EXPORTED);
+        fs::create_dir_all(file.parent().expect("in a folder"))?;
+        fsutil::write_atomic(&file, &serde_json::to_vec_pretty(&stored)?)
     }
 
     /// All automatically named shapes share one sequence. Even a link or a directory
@@ -824,6 +848,16 @@ impl Workspace {
             .context("No draft number left. Choose a different output name.")?;
         Ok(outbox.join(format!("{slug}-v{next}.mp4")))
     }
+}
+
+/// The videos [`Workspace::note_export`] noted, oldest first. A list nobody can read is an empty one.
+fn noted_exports(dir: &Path) -> Vec<PathBuf> {
+    let noted = fs::read(dir.join(EXPORTED)).unwrap_or_default();
+    let noted: Vec<PathBuf> = serde_json::from_slice(&noted).unwrap_or_default();
+    noted
+        .iter()
+        .map(|path| relink::lexical(&dir.join(path)))
+        .collect()
 }
 
 /// The words in a text file: a script, lines or lyrics. A hidden file is refused, also behind a
@@ -1250,6 +1284,41 @@ pub(crate) fn relative(from: &Path, to: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_export_with_a_name_of_its_own_belongs_to_its_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(&tmp.path().join("videos")).unwrap();
+        let kind = VideoKind::default();
+        let make = |name| ws.create_project(name, kind, Canvas::vertical()).unwrap().0;
+        let (one, other) = (make("Trip"), make("Trip"));
+        let slug = |dir: &Path| dir.file_name().unwrap().to_str().unwrap().to_owned();
+        let outbox = ws.outbox();
+        for name in ["Trip.mp4", "Trip 2.mp4", "Trip 3.mp4"] {
+            fs::write(outbox.join(name), b"x").unwrap();
+        }
+        ws.note_export(&one, &outbox.join("Trip 2.mp4")).unwrap();
+        ws.note_export(&one, &outbox.join("Trip.mp4")).unwrap();
+        ws.note_export(&other, &outbox.join("Trip 3.mp4")).unwrap();
+        let named = |ws: &Workspace, dir: &Path| -> Vec<String> {
+            let exports = ws.project_exports(&slug(dir)).unwrap();
+            let names = exports.iter().map(|(_, path)| path.file_stem().unwrap());
+            names
+                .map(|name| name.to_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(named(&ws, &one), ["Trip 2", "Trip"]);
+        assert_eq!(named(&ws, &other), ["Trip 3"]);
+        // A copy made nothing yet, and a file that is gone is no export.
+        let copy = ws.copy_project(&one, "Trip again").unwrap();
+        assert!(named(&ws, &copy).is_empty());
+        fs::remove_file(outbox.join("Trip.mp4")).unwrap();
+        // The workspace can move.
+        let moved = tmp.path().join("moved");
+        fs::rename(&ws.root, &moved).unwrap();
+        let ws = Workspace { root: moved };
+        assert_eq!(named(&ws, &one), ["Trip 2"]);
+    }
+
     #[test]
     fn project_selectors_accept_slugs_folders_and_project_files() {
         let tmp = tempfile::tempdir().unwrap();

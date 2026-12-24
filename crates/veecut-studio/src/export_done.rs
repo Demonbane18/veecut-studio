@@ -7,7 +7,12 @@ struct Finding {
     words: String,
     /// The moment in the file it is about.
     at: Option<f64>,
+    /// How loud it is, when it is too quiet.
+    quiet: Option<f32>,
 }
+
+/// How loud videos on TikTok and YouTube are, in LUFS.
+const USUAL: f32 = -14.0;
 
 impl Studio {
     /// A running export. Closing the window leaves it running.
@@ -118,6 +123,7 @@ impl Studio {
             self.export.open = false;
         } else if again {
             self.export.receipt = false;
+            self.export.quiet = None;
         }
         match act {
             Some(Look::Review) => {
@@ -125,7 +131,35 @@ impl Studio {
                 self.expanded_preview = false;
             }
             Some(Look::Moment(at)) => self.seek(at + from.unwrap_or(0.0)),
+            Some(Look::Louder(quiet)) => self.export_louder(quiet, ctx),
             None => {}
+        }
+    }
+
+    /// Brings the edit to the usual loudness, as one step to undo, and exports it again.
+    fn export_louder(&mut self, quiet: f32, ctx: &egui::Context) {
+        let Some(doc) = &self.document else { return };
+        let now = doc.project.audio.target_lufs;
+        // One that is set to the usual already falls short because of a few loud moments.
+        let target = if now < USUAL - 0.5 {
+            USUAL
+        } else {
+            (now + USUAL - quiet).clamp(USUAL, -8.0)
+        };
+        let louder = Op::Set {
+            path: "/audio/target_lufs".into(),
+            value: json!(target),
+        };
+        if !self.apply(vec![louder]) {
+            return;
+        }
+        self.export.open = true;
+        self.export.receipt = false;
+        (self.export.preset, self.export.level, self.export.save) = self.export.made;
+        self.suggest_next_export();
+        match self.start_export(ctx) {
+            Ok(()) => self.export.quiet = Some(quiet),
+            Err(problem) => self.export.problem = Some(problem),
         }
     }
 
@@ -231,9 +265,21 @@ impl Studio {
                 });
             }
             Some(Check::Done(Ok(report))) => {
+                let before = self.export.quiet.zip(report.integrated_lufs);
+                if let Some(words) = before.and_then(|(before, now)| louder(before, now)) {
+                    kit::finding(ui, Tone::Good, &words, |_| {});
+                }
                 let found = findings(report);
                 for finding in &found {
                     kit::finding(ui, Tone::Warn, &finding.words, |ui| {
+                        // A part is only a test, and the second try is the last.
+                        if let Some(quiet) = finding.quiet
+                            && self.export.quiet.is_none()
+                            && self.export.test_range.is_none()
+                            && ui.small_button("Make it louder").clicked()
+                        {
+                            act = Some(Look::Louder(quiet));
+                        }
                         if let Some(at) = finding.at
                             && ui.small_button("Look").clicked()
                         {
@@ -296,6 +342,8 @@ impl Studio {
 enum Look {
     Review,
     Moment(f64),
+    /// Export again, louder than this.
+    Louder(f32),
 }
 
 impl Export {
@@ -387,13 +435,14 @@ fn findings(report: &QaReport) -> Vec<Finding> {
         .iter()
         .filter(|dark| dark.end - dark.start >= 0.4);
     let word = |problem: &String| {
+        let mut quiet = None;
         let (words, at) = if problem.starts_with("the file has no audio") {
             ("It has no sound".into(), None)
         } else if problem.starts_with("true peak") {
             ("The loudest parts may crackle".into(), None)
         } else if problem.starts_with("integrated loudness") {
-            let quiet = report.integrated_lufs.is_some_and(|loud| loud < -14.0);
-            let than = if quiet { "quieter" } else { "louder" };
+            quiet = report.integrated_lufs.filter(|loud| *loud < USUAL);
+            let than = if quiet.is_some() { "quieter" } else { "louder" };
             (format!("It is {than} than most videos"), None)
         } else if problem.starts_with("black from")
             && let Some(dark) = black.next()
@@ -407,9 +456,16 @@ fn findings(report: &QaReport) -> Vec<Finding> {
         } else {
             (sentence(problem), None)
         };
-        Finding { words, at }
+        Finding { words, at, quiet }
     };
     report.problems.iter().map(word).collect()
+}
+
+/// "25% louder than before", from two readings in LUFS. None when nobody would hear it.
+fn louder(before: f32, now: f32) -> Option<String> {
+    let times = 10_f32.powf((now - before) / 20.0);
+    let percent = ((times - 1.0) * 100.0).round();
+    (percent >= 5.0).then(|| format!("{percent:.0}% louder than before"))
 }
 
 /// `text` with a capital first letter.

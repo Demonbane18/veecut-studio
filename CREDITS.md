@@ -126,6 +126,7 @@ The 157 sticker pictures in `crates/veecut-engine/assets/stickers/` are the 3D s
 Asis, O. P. (2026). *Offline Filipino Speech on iOS with Quantized VoxCPM2* [Preprint]. Zenodo. https://doi.org/10.5281/zenodo.24022272
 
 The Gemini and ElevenLabs voices run at Google and ElevenLabs with the user's own key and under their terms. ElevenLabs' free plan asks for a credit and allows no commercial use.
+
 ## Voice clean-up
 
 A clip's clean-up uses [nnnoiseless](https://github.com/jneem/nnnoiseless) by Joe Neeman, a Rust port of [RNNoise](https://github.com/xiph/rnnoise) by Jean-Marc Valin, Mozilla and the Xiph.Org Foundation, with its trained network inside. Both are under the BSD 3-Clause license.
@@ -133,6 +134,10 @@ A clip's clean-up uses [nnnoiseless](https://github.com/jneem/nnnoiseless) by Jo
 ## Sound effects
 
 The sound kit in `.veecut/sfx/` and the music of `veecut music` are synthesized by VeeCut's own code. They contain no recorded or third-party samples, and the music follows no existing song.
+
+## Logo
+
+The logo is VeeCut's own drawing. Its letters started as [Plus Jakarta Sans](https://github.com/tokotype/PlusJakartaSans) (SIL OFL 1.1), redrawn to match the mark.
 
 ## Sample recording
 

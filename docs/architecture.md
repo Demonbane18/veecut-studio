@@ -1966,8 +1966,9 @@ a request), `compare.rs`, `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage
 `services.rs` holds what runs outside the edit (`Services`: agents, skills, Generate) with
 `agent_panel.rs`, `connections.rs` and `styles_panel.rs` as its own children.
 
-- **Look.** `theme.rs` has the colours, type and spacing, `icons.rs` the Phosphor icons as two small
-  fonts that `scripts/icons.py` makes, and `kit.rs` every part a panel is built from: tools, rows,
+- **Look.** `brand.rs` shows the logo; its SVGs are in `assets/brand/`, and `scripts/brand.py` makes the
+  app icon and the pictures from them. `theme.rs` has the colours, type and spacing, `icons.rs` the
+  Phosphor icons as two small fonts that `scripts/icons.py` makes, and `kit.rs` every part a panel is built from: tools, rows,
   cards, menus, dialogs, messages. A panel uses these and egui's own widgets, never its own fill or
   outline. Every control has a name for screen readers, also when only an icon shows, and tests find
   it by that name (`testing.rs`). `cargo run -p veecut-studio --example kit` draws all of it.

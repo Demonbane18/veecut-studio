@@ -6,6 +6,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Added
 
+- VeeCut has a logo: one long take on the left, the same take cut into clips on the right. The Dock and the taskbar show it while VeeCut runs.
 - A timeline that works like the one on your phone. Drag clips into another order and their captions, titles and sounds go along, lift a clip up to lay it over the video, draw a box around things, group them, copy them with their distances, or paste only a look.
 - Freeze, reverse, speed with five curves, mirror, steady, markers and a quarter turn for footage filmed on its side in one row of tools, and the same words in every right-click menu.
 - Fades and volume are dragged on the clip itself, a cut takes a transition with one click, and music shows its beats to cut on.
@@ -126,6 +127,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Settings for the selected item use one kind of row. Double-click a slider to reset it.
 ### Fixed
 
+- A first cut no longer starts on, or flashes with, a title card or another shot that stands between two answers.
 - A quiet recording keeps its words. A microphone far away made VeeCut take most of the speech for silence and cut it.
 - No clip of an automatic cut is shorter than 0.4 seconds.
 - After every edit that cuts speech, VeeCut listens to the result and names the words that are missing.

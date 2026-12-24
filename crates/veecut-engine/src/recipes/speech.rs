@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use super::{
-    Job, Recording, SAMPLE_RATE, add_captions, audio_track, hear, hook, hook_from, lay_main,
+    Job, Recording, SAMPLE_RATE, add_captions, audio_track, edges, hear, hook, hook_from, lay_main,
     music_bed, pcm, place_audio, place_broll, text_sfx, track_face,
 };
 use crate::analyze::{self, CutReason};
@@ -269,11 +269,12 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
             transcript => transcript?,
         };
         progress("Planning cuts");
-        let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
+        let mut plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
         note_reviews(job, &plan.removed);
         if kind == VideoKind::Tutorial {
             lay_tutorial(&mut p, &src, &plan, &transcript)?;
         } else {
+            edges::settle(source, &transcript, &mut plan.keep);
             lay_main(&mut p, &src, &plan.keep)?;
             // Framing: keep the face in a cover crop and at the center of punch-ins, and track it
             // so captions stay off the eyes, mouth and chin. Screen recordings have no face to
@@ -517,10 +518,11 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
     let speech_pcm = pcm(&p, &dir, &speech)?;
     let transcript = job.transcript(&dir, &p, &speech, &speech_pcm, progress)?;
     progress("Planning cuts");
-    let plan = analyze::plan_cuts(&transcript, &speech_pcm, SAMPLE_RATE, &job.cut_settings());
+    let mut plan = analyze::plan_cuts(&transcript, &speech_pcm, SAMPLE_RATE, &job.cut_settings());
     note_reviews(job, &plan.removed);
 
     if !multi {
+        edges::settle(&sources[0], &transcript, &mut plan.keep);
         lay_main(&mut p, &cams[0], &plan.keep)?;
         if speech != cams[0] {
             mute_main(&mut p)?;
@@ -701,7 +703,8 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
     };
     let opts = job.transcribe_options()?;
     let transcript = hear(job.ws, &recording, "source", &opts, &job.cancel, progress)?;
-    let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
+    let mut plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
+    edges::settle(&source, &transcript, &mut plan.keep);
     let moments =
         analyze::highlights_with_cuts(&transcript, &plan.keep, 20.0, 60.0, job.req.clips.max(1));
     if moments.is_empty() {

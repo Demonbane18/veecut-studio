@@ -59,7 +59,7 @@ impl Studio {
                             self.project_name(ui);
                         } else {
                             ui.add_space(4.0);
-                            ui.label(egui::RichText::new("VeeCut").font(theme::semibold(15.0)));
+                            crate::brand::name(ui, 21.0);
                         }
                     });
                 });

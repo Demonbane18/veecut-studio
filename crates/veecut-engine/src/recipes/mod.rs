@@ -7,6 +7,7 @@
 mod beat;
 mod choose;
 mod documentary;
+mod edges;
 mod listen;
 mod receipt;
 pub mod sample;

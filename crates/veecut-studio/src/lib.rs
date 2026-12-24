@@ -1,6 +1,7 @@
 //! Native desktop editor for the project files shared with VeeCut's CLI and agents.
 
 mod app;
+mod brand;
 mod changes;
 mod diagnostics;
 mod generate_panel;
@@ -67,6 +68,7 @@ fn show(app: impl eframe::App + 'static) -> anyhow::Result<()> {
     let native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("VeeCut Studio")
+            .with_icon(brand::icon())
             .with_active(!automated)
             .with_inner_size(size)
             .with_decorations(!exact_capture)

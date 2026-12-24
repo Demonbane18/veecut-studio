@@ -1,4 +1,9 @@
-# VeeCut Studio
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="crates/veecut-studio/assets/brand/lockup.svg">
+    <img src="crates/veecut-studio/assets/brand/lockup-light.svg" alt="VeeCut Studio" height="64">
+  </picture>
+</h1>
 
 **Drop in a video of yourself talking. Get back a cut, captioned draft you can edit.**
 

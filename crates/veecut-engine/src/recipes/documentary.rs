@@ -1048,10 +1048,11 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     let samples = pcm(&p, &dir, &src)?;
     let transcript = job.transcript(&dir, &p, &src, &samples, progress)?;
     progress("Planning cuts");
-    let plan = narration_cuts(job, &p, &transcript, &samples)?;
+    let mut plan = narration_cuts(job, &p, &transcript, &samples)?;
     if narrated {
         lay_voice(&mut p, &src, &plan.keep)?;
     } else {
+        super::edges::settle(&source, &transcript, &mut plan.keep);
         note_reviews(job, &plan.removed);
         super::lay_main(&mut p, &src, &plan.keep)?;
         cut_summary(job, &plan.removed, info.duration, p.duration());

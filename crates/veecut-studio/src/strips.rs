@@ -21,14 +21,16 @@ pub(crate) struct Pictures {
 
 impl Pictures {
     /// Fills `rect` with the pictures of a clip that starts at `src_in` in its file and plays
-    /// `per_point` seconds of it for each point of width. They start at the clip's left edge, so
-    /// they hold still while the view pans. Only what `painter` shows is drawn.
+    /// `per_point` seconds of it for each point of width, the last `lent` seconds only under the
+    /// next clip. They start at the clip's left edge, so they hold still while the view pans. Only
+    /// what `painter` shows is drawn.
     pub(crate) fn paint(
         &self,
         painter: &egui::Painter,
         rect: egui::Rect,
         src_in: f64,
         per_point: f64,
+        lent: f64,
     ) {
         let width = rect.height() * self.strip.width as f32 / self.strip.height as f32;
         let shown = rect.intersect(painter.clip_rect());
@@ -36,7 +38,7 @@ impl Pictures {
             return;
         }
         let painter = painter.with_clip_rect(shown);
-        let src_out = src_in + f64::from(rect.width()) * per_point;
+        let src_out = src_in + (f64::from(rect.width()) * per_point - lent).max(0.0);
         let mut n = ((shown.left() - rect.left()) / width).floor().max(0.0);
         loop {
             let left = rect.left() + n * width;
@@ -189,7 +191,7 @@ mod tests {
         let tiles = |left: f32| -> Vec<(f32, f32)> {
             let output = ctx.run_ui(Default::default(), |ui| {
                 let clip = egui::Rect::from_min_size(egui::pos2(left, 0.0), egui::vec2(1e6, 50.0));
-                pictures.paint(&ui.painter().with_clip_rect(view), clip, 5.0, 0.1);
+                pictures.paint(&ui.painter().with_clip_rect(view), clip, 5.0, 0.1, 0.0);
             });
             let tiles = output
                 .shapes

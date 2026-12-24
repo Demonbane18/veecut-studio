@@ -64,9 +64,9 @@ impl<'a> Face<'a> {
         pictures.or_else(|| ink.cards.get(&clip.asset).map(Self::Card))
     }
 
-    fn paint(self, painter: &egui::Painter, rect: Rect, clip: &Clip, per_point: f64) {
+    fn paint(self, painter: &egui::Painter, rect: Rect, clip: &Clip, per_point: f64, lent: f64) {
         match self {
-            Self::Pictures(pictures) => pictures.paint(painter, rect, clip.src_in, per_point),
+            Self::Pictures(pictures) => pictures.paint(painter, rect, clip.src_in, per_point, lent),
             Self::Card(card) => stand_in(painter, rect, card),
         }
     }
@@ -81,6 +81,8 @@ pub(super) struct Lit {
     /// Its fades and its volume while they are dragged.
     pub fades: Option<(f64, f64)>,
     pub volume: Option<f32>,
+    /// Seconds at its end that a crossfade shows under the next clip. They are from after the cut.
+    pub lent: f64,
 }
 
 pub(super) fn color(item: &Item, kind: TrackKind, project: &Project) -> Color32 {
@@ -161,7 +163,7 @@ pub(super) fn item(
         let at = rect.min + Vec2::splat(3.0);
         let once = Rect::from_min_size(at, Vec2::new((side * shape).floor() - 0.5, side));
         let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-        pictures.paint(&inside, once, clip, 0.0);
+        pictures.paint(&inside, once, clip, 0.0, 0.0);
         name_from = once.right();
     } else if let Some((clip, pictures)) = shown {
         let bottom = if heard {
@@ -170,7 +172,8 @@ pub(super) fn item(
             rect.bottom()
         };
         let body = rect.with_max_y(bottom);
-        pictures.paint(painter, body, clip, clip.speed / f64::from(pps));
+        let per_point = clip.speed / f64::from(pps);
+        pictures.paint(painter, body, clip, per_point, lit.lent * clip.speed);
         // The pictures have corners of their own. This covers them.
         let inside = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         let edge = Stroke::new(3.0, BG_PANEL);

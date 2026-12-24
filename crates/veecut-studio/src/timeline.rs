@@ -951,7 +951,17 @@ impl Timeline {
                     });
                 box_of(start, start + duration, top + below, row.item_height, g)
             };
+            let mut lent: HashMap<&str, f64> = HashMap::new();
+            if track.kind == TrackKind::Main {
+                for pair in track.items.windows(2) {
+                    let over = pair[0].end() - pair[1].start;
+                    if over > 1e-3 {
+                        lent.insert(&pair[0].id, over);
+                    }
+                }
+            }
             let lit = |item: &Item| draw::Lit {
+                lent: lent.get(item.id.as_str()).copied().unwrap_or(0.0),
                 selected: selection.contains(&item.id),
                 hovered: hovered
                     .filter(|hit| hit.item.id == item.id && !track.locked)

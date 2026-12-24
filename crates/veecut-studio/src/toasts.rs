@@ -236,7 +236,7 @@ impl Studio {
                 if !self.in_dialog() && shows(Line::Waiting) {
                     act = self.edit_toast(ui, room - 70.0);
                     if act.is_none() && (line.is_none() || self.unsaved.is_none()) {
-                        act = self.missing_toast(ui, width - 320.0);
+                        act = self.missing_toast(ui, width - 340.0);
                     }
                 }
                 if shows(Line::Error) {

@@ -617,6 +617,10 @@ impl Studio {
         if self.has_section() {
             return "What should change in this part?".into();
         }
+        if self.ask.narrow && !self.ask.open {
+            // What is selected can be seen; the next steps need the room.
+            return "What should change?".into();
+        }
         let scope = self.scope_items();
         match (self.note_draft.things.as_slice(), scope.as_slice()) {
             ([], []) => "What should change?".into(),

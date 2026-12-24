@@ -5,6 +5,7 @@ use std::fmt;
 
 use super::*;
 use crate::analyze::Shows;
+use crate::fix::{Fix, Stuck};
 
 /// Seconds of a file that are listened to when it is not clear who talks in it.
 const LISTEN: f64 = 90.0;
@@ -370,7 +371,7 @@ pub struct Missing {
 
 impl fmt::Display for Missing {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{} still needs:", self.kind.slug())?;
+        write!(f, "This video still needs:")?;
         for need in &self.needs {
             write!(f, "\n- {}", need.what)?;
         }
@@ -383,7 +384,6 @@ impl std::error::Error for Missing {}
 /// Refuses an edit that cannot start, or that would leave out something it was given, before any
 /// work is done.
 pub(super) fn check(ws: &Workspace, req: &EditRequest) -> Result<()> {
-    let slug = req.kind.slug();
     let kind_of = |path: &PathBuf| media::kind_by_name(path).unwrap_or(AssetKind::Video);
     let given = || req.sources.iter().chain(&req.broll);
     let sound = req
@@ -434,27 +434,24 @@ pub(super) fn check(ws: &Workspace, req: &EditRequest) -> Result<()> {
         return Err(Missing { kind, needs }.into());
     }
     if talks && req.kind != VideoKind::Podcast && req.voice.is_some() {
-        bail!(
-            "{slug} uses the sound of the recording itself. For a separate microphone use --kind podcast"
-        );
+        bail!(Stuck::new(
+            "This kind of video uses the sound of the recording itself. A podcast can take a separate microphone.",
+            Fix::Podcast
+        ));
     }
     if req.kind == VideoKind::Clips && req.sources.len() > 1 {
-        let each: Vec<String> = (req.sources.iter())
-            .map(|path| {
-                format!(
-                    "veecut edit {} --kind clips",
-                    quoted(&path.to_string_lossy())
-                )
-            })
+        let files = req.sources.iter();
+        let files = files
+            .map(|path| path.to_string_lossy().into_owned())
             .collect();
-        bail!(
-            "clips cuts up one recording at a time. Run it for each:\n{}",
-            each.join("\n")
-        );
+        bail!(Stuck::new(
+            "Clips come from one recording at a time.",
+            Fix::OneByOne { files }
+        ));
     }
     if req.kind == VideoKind::Podcast && req.sources.len() > speech::CAMERAS {
         bail!(
-            "podcast takes up to {} cameras, and these are {}. Leave some out, or give cutaways with --broll",
+            "A podcast takes up to {} cameras, and these are {}. Leave some out, or give them as pictures to show in between.",
             speech::CAMERAS,
             req.sources.len()
         );
@@ -510,37 +507,37 @@ fn need(ws: &Workspace, req: &EditRequest, wants: Wants) -> Need {
     let seen = || free(AssetKind::Video).chain(free(AssetKind::Image)).take(6);
     let (what, flag, files, made_up): (_, _, Vec<String>, &[&str]) = match wants {
         Wants::Recording => (
-            "a recording of someone talking: name the file, or put it in inbox/",
+            "a recording of someone talking",
             None,
             Vec::new(),
             &["talk.mp4"],
         ),
         Wants::Song => (
-            "music, which it is cut to: --music FILE, or a song in my-sounds/music",
+            "music, which it is cut to",
             Some("--music"),
             sound(false).map(shown).into_iter().collect(),
             &["song.mp3"],
         ),
         Wants::Footage => (
-            "footage: videos or pictures, by name or as a folder",
+            "videos or pictures",
             None,
             seen().map(shown).collect(),
             &["clip1.mp4", "clip2.mp4"],
         ),
         Wants::Copy => (
-            "the lines it shows: --copy \"Line one\\nLine two\", or a text file",
+            "the lines it shows",
             Some("--copy"),
             Vec::new(),
             &["Line one\\nLine two"],
         ),
         Wants::Narration => (
-            "a narration: --voice FILE, or a video in which someone talks",
+            "a narration, or a video in which someone talks",
             Some("--voice"),
             sound(true).map(shown).into_iter().collect(),
             &["narration.m4a"],
         ),
         Wants::Pictures => (
-            "pictures for what is said: --broll FILES, or --find to search free footage",
+            "pictures for what is said, your own or free ones",
             Some("--broll"),
             seen().map(shown).collect(),
             &[],
@@ -812,19 +809,17 @@ mod tests {
         talk.sources = vec!["a.mp4".into()];
         check(&ws, &talk).unwrap();
         talk.voice = Some("mic.wav".into());
-        assert!(
-            check(&ws, &talk)
+        let way_out = |req| {
+            check(&ws, req)
                 .unwrap_err()
-                .to_string()
-                .contains("--kind podcast")
-        );
+                .downcast::<Stuck>()
+                .unwrap()
+                .fix
+        };
+        assert_eq!(way_out(&talk), Fix::Podcast);
         let mut clips = EditRequest::new(VideoKind::Clips);
         clips.sources = vec!["a.mp4".into(), "my talk.mp4".into()];
-        let error = check(&ws, &clips).unwrap_err().to_string();
-        assert!(
-            error.contains("veecut edit \"my talk.mp4\" --kind clips"),
-            "{error}"
-        );
+        assert!(matches!(way_out(&clips), Fix::OneByOne { files } if files.len() == 2));
         let mut run = |req: &EditRequest| edit(&ws, req, &mut quiet, &mut |q| Ok(q.credits));
         assert!(run(&EditRequest::new(VideoKind::Vlog)).is_err());
         assert!(!ws.projects().exists() || ws.list_projects().unwrap().is_empty());

@@ -417,7 +417,7 @@ fn length(p: &Project) -> f64 {
 }
 
 /// "1:09"
-fn clock(t: f64) -> String {
+pub(crate) fn clock(t: f64) -> String {
     let t = t.max(0.0).round() as u64;
     format!("{}:{:02}", t / 60, t % 60)
 }

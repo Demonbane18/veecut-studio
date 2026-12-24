@@ -6,6 +6,7 @@ mod commands;
 mod connect_cmd;
 mod cutout_cmd;
 mod do_cmd;
+mod fix_cmd;
 mod footage_cmd;
 mod generate_cmd;
 mod list_cmd;
@@ -282,10 +283,10 @@ fn print_result(
                 writeln!(
                     stdout,
                     "{}",
-                    serde_json::json!({ "error": format!("{error:#}") })
+                    serde_json::json!({ "error": fix_cmd::printed(&error) })
                 )
             } else {
-                writeln!(stderr, "error: {error:#}")
+                writeln!(stderr, "error: {}", fix_cmd::printed(&error))
             },
             ExitCode::FAILURE,
         ),

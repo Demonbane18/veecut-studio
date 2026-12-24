@@ -959,7 +959,7 @@ fn tool_result(out: Result<Out>) -> Value {
             result
         }
         Err(e) => {
-            json!({ "content": [{ "type": "text", "text": format!("{e:#}") }], "isError": true })
+            json!({ "content": [{ "type": "text", "text": crate::fix_cmd::printed(&e) }], "isError": true })
         }
     }
 }

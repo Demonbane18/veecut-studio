@@ -10,6 +10,7 @@ use super::text::LANGUAGES;
 use super::{my_voice, zonos};
 use crate::config;
 use crate::download::{Pinned, ensure_file};
+use crate::fix::{Fix, Stuck};
 use crate::generate::Stop;
 
 /// What makes the sound.
@@ -287,10 +288,14 @@ fn find(all: &[Chosen], name: &str) -> Result<usize> {
     });
     match found {
         Some(at) => Ok(at),
-        None if slug == "my-voice" => bail!(
-            "there is no recording of your voice yet; add one with `veecut voices --my-voice FILE`"
-        ),
-        None => bail!("there is no voice named \"{name}\"; `veecut voices` lists them"),
+        None if slug == "my-voice" => bail!(Stuck::new(
+            "There is no recording of your voice yet.",
+            Fix::RecordMyVoice
+        )),
+        None => bail!(Stuck::new(
+            format!("There is no voice named \"{name}\"."),
+            Fix::PickVoice
+        )),
     }
 }
 

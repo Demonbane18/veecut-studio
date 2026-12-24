@@ -205,7 +205,7 @@ impl super::Edit<'_> {
                 .into_iter()
                 .find(|path| path.is_file())
                 .with_context(|| {
-                    format!("{name} was not found. Put it in inbox/ or give its full path.")
+                    format!("{name} was not found. Add it to your media, or give its full path.")
                 })?;
                 let dir = self.scene.dir();
                 let real = std::fs::canonicalize(&path).ok();

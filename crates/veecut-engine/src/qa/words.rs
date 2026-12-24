@@ -152,9 +152,7 @@ pub fn check_words(
         .collect();
     expected.sort_by(|a, b| a.start.total_cmp(&b.start));
     if expected.is_empty() {
-        bail!(
-            "no transcript words play on this project's timeline; the words check needs the transcript.json that `veecut edit` writes"
-        );
+        bail!("none of the words VeeCut knows play in this edit");
     }
     let mut opts = opts.clone();
     if opts.language.is_none() {
@@ -188,10 +186,7 @@ pub fn check_words(
 fn transcripts(dir: &Path) -> Result<Vec<Transcript>> {
     let paths = Transcript::paths(dir)?;
     if paths.is_empty() {
-        bail!(
-            "{} has no transcript.json; the words check compares the render with the transcript `veecut edit` writes",
-            dir.display()
-        );
+        bail!("VeeCut has not listened to this edit yet, so it has no words to compare");
     }
     paths.iter().map(|p| Transcript::load(p)).collect()
 }

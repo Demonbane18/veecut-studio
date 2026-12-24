@@ -1192,6 +1192,10 @@ impl Ctx {
             let _ = writeln!(text, "Needs a look:");
             for r in &report.review {
                 let _ = writeln!(text, "- {r}");
+                if let Some((_, fix)) = report.fixes.iter().find(|(line, _)| line == r) {
+                    let how = crate::fix_cmd::how(fix).replace('\n', "\n  ");
+                    let _ = writeln!(text, "  {how}");
+                }
             }
         }
         text.push_str(match report.drafts.len() {

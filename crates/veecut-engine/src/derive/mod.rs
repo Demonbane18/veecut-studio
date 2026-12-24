@@ -29,6 +29,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::fix::{Fix, Stuck};
 use crate::generate::Stop;
 use crate::media;
 use crate::project::{Asset, AssetKind, Clip, Item, Project, TrackKind};
@@ -180,10 +181,14 @@ impl Shot {
             .clone();
         let file = p.asset_path(dir, &asset);
         if !file.is_file() {
-            bail!(
-                "{} is missing. `veecut relink` finds a file that moved.",
-                file.display()
-            );
+            let name = file
+                .file_name()
+                .unwrap_or(file.as_os_str())
+                .to_string_lossy();
+            bail!(Stuck::new(
+                format!("{name} is missing. If it moved, show VeeCut where it is."),
+                Fix::Relink
+            ));
         }
         if asset.kind != AssetKind::Audio && (asset.width == 0 || asset.height == 0) {
             // A project written by hand may leave them out.

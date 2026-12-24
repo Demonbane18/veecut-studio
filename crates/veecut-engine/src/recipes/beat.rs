@@ -8,6 +8,7 @@ use super::documentary::{black_at, past_opening};
 use super::speech::lay_explainer_visuals;
 use super::{Job, SAMPLE_RATE, add_captions, audio_files, audio_track, pcm, place_audio, text_sfx};
 use crate::analyze;
+use crate::fix::Fix;
 use crate::generate::PictureLine;
 use crate::media;
 use crate::ops::{self, Op};
@@ -282,7 +283,6 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     let beats = analyze::beats(&samples, SAMPLE_RATE);
     let music_len = p.asset(&music_id).map(|a| a.duration).unwrap_or(0.0);
     let (grid, spb) = grid(&beats, music_len);
-    let tempo = 60.0 / spb;
 
     let length = match kind {
         // Each line holds two bars, plus a bar for the end card to land.
@@ -412,7 +412,9 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         // Checked after the crossfade overlaps are applied, so they cannot hide a short timeline.
         if used < length - 0.5 {
             job.report.review.push(format!(
-                "The footage ran out at {used:.1}s of {length:.1}s of music; the video ends there. Add more clips to fill the song."
+                "Your clips end at {}, and the song goes on to {}. Add more clips to fill it.",
+                super::clock(used),
+                super::clock(length)
             ));
         }
     }
@@ -555,8 +557,9 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                                 job.pictures(&dir, &mut p, &picture_lines, &track, progress)?;
                             lay_pictures(&mut p, &picture_lines, &pictures)?;
                         }
-                        job.report.review.push(
-                            "No lyrics: transcription found no clear vocals. Pass timed lyrics as LRC with --copy.".into(),
+                        job.report.check(
+                            "There are no lyrics: VeeCut heard no clear singing. You can add them with their times.",
+                            Fix::Lyrics,
                         );
                     }
                 },
@@ -565,7 +568,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         _ => {}
     }
     job.report.summary.push(format!(
-        "Cut to the beat at {tempo:.0} BPM, {per_shot} beats per shot"
+        "Cut to the beat, a new shot every {}",
+        super::count(per_shot, "beat")
     ));
     text_sfx(job, &dir, &mut p)?;
     job.finish(&dir, &mut p, progress)

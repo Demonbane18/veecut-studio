@@ -14,6 +14,7 @@ use super::speech::{
 };
 use super::{Job, add_captions, audio_files, pcm, track_face};
 use crate::analyze;
+use crate::fix::{Fix, Stuck};
 use crate::footage::{self, MediaKind, Provider, SearchOptions};
 use crate::generate::PictureLine;
 use crate::matte;
@@ -1109,7 +1110,10 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         );
         if materials.is_empty() && !make_pictures {
             if narrated {
-                bail!("found no footage for this script; pass your own pictures with --broll");
+                bail!(Stuck::new(
+                    "VeeCut found no free pictures for this script. Add your own.",
+                    Fix::Pictures
+                ));
             }
             beats = plan_beats(&onsets, total, false);
         }
@@ -1123,16 +1127,21 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         let lines = missing_picture_lines(&beats, &existing, &sentences);
         let topic = sentences.first().map_or("", |sentence| sentence.2.as_str());
         let pictures = job.pictures(&dir, &mut p, &lines, topic, progress)?;
-        let pictures: Vec<_> = lines.iter().zip(pictures)
-            .map(|(line, picture)| picture.map(|id| {
-                job.report.review.push(format!(
-                    "AI-generated picture for \"{}\" at {:.1}-{:.1}s; check that it fits the narration.",
-                    line.text, line.start, line.end,
-                ));
-                let index = materials.len();
-                materials.push(material(&p, &id));
-                index
-            }))
+        let pictures: Vec<_> = lines
+            .iter()
+            .zip(pictures)
+            .map(|(line, picture)| {
+                picture.map(|id| {
+                    job.report.review.push(format!(
+                        "Check that the AI picture at {} fits \"{}\".",
+                        super::clock(line.start),
+                        line.text,
+                    ));
+                    let index = materials.len();
+                    materials.push(material(&p, &id));
+                    index
+                })
+            })
             .collect();
         (beats, bindings) = bind_picture_lines(&beats, &existing, &lines, &pictures)
             .into_iter()
@@ -1142,7 +1151,10 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             without_face(&mut beats);
             let mut last = bindings.iter().flatten().next().copied();
             if last.is_none() {
-                bail!("made no pictures for this script; pass your own with --broll");
+                bail!(Stuck::new(
+                    "No pictures were made for this script. Add your own.",
+                    Fix::Pictures
+                ));
             }
             for binding in &mut bindings {
                 last = binding.or(last);
@@ -1155,8 +1167,6 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         .filter(|i| !by_run.values().any(|v| v.contains(i)))
         .collect::<Vec<_>>()
         .into_iter();
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut looks: BTreeMap<String, usize> = BTreeMap::new();
     let mut cues: Vec<Cue> = Vec::new();
     let (mut shot, mut index_in_run, mut last_whip, mut first_picture, mut reused) =
         (0usize, 0usize, -100.0, true, 0usize);
@@ -1238,9 +1248,6 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             last_whip = beat.start;
         }
         let grade = grade_for(&word_refs, shot, m.is_image);
-        *looks
-            .entry(format!("{:?}", grade.look).to_lowercase())
-            .or_default() += 1;
         let push = (1.0 + PUSH_PER_SECOND * len).min(1.2) as f32;
         let (from_focus, to_focus) = if shot % 2 == 0 {
             (Point::new(0.47, 0.5), Point::new(0.53, 0.5))
@@ -1268,7 +1275,6 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         });
         if let Some(t) = &transition {
             patch["transition"] = serde_json::to_value(t)?;
-            *counts.entry(transition_name(t.kind)).or_default() += 1;
         }
         ops::apply(
             &mut p,
@@ -1410,51 +1416,32 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         let face = if narrated {
             String::new()
         } else {
-            format!("; the face is on screen {face_share:.0}% of the time")
+            format!(", and you for {face_share:.0}% of the time")
         };
-        job.report.summary.push(format!(
-            "Documentary edit: {pictures} pictures in {} runs, average {:.2} s each{face}",
-            beats
-                .iter()
-                .filter(|b| b.kind == BeatKind::Material && b.first_in_run)
-                .count(),
-            (total - face_time) / pictures as f64,
-        ));
-        job.report.summary.push(format!(
-            "Grades: {}; cut effects: {}",
-            looks
-                .iter()
-                .map(|(k, v)| format!("{k} {v}"))
-                .collect::<Vec<_>>()
-                .join(", "),
-            counts
-                .iter()
-                .map(|(k, v)| format!("{k} {v}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        job.report
+            .summary
+            .push(format!("Shows {}{face}", super::count(pictures, "picture")));
     } else {
-        job.report.review.push(
-            "No found material, so the speaker stays on screen. The documentary edit needs pictures: pass them with --broll, or add --find to search free, licence-tracked footage.".into(),
+        job.report.check(
+            "There are no pictures, so you stay on screen the whole time. Add some for this kind of video.",
+            Fix::Pictures,
         );
     }
     if reused > 0 {
-        job.report.review.push(format!(
-            "{reused} picture beats reuse material because there were only {} files for {pictures} pictures. Add more with --broll or --find.",
-            materials.len()
-        ));
+        job.report.check(
+            format!(
+                "Some pictures show more than once: there were {} for {pictures} places. Add more.",
+                materials.len()
+            ),
+            Fix::Pictures,
+        );
     }
     if !displays.is_empty() {
         job.report.summary.push(format!(
-            "Display words: {}",
+            "Large words: {}",
             displays
                 .iter()
-                .map(|d| format!(
-                    "{} \"{}\" at {:.1} s",
-                    preset_name(d.preset),
-                    d.text,
-                    d.start
-                ))
+                .map(|d| format!("\"{}\" at {}", d.text, super::clock(d.start)))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -1462,20 +1449,28 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     job.report.summary.extend(megas);
     if placed > 0 {
         job.report.summary.push(format!(
-            "{placed} clicks and effects from the built-in sound kit"
+            "Added {} on cuts and words",
+            super::count(placed, "small sound")
         ));
     }
     match (&bed, &punch) {
         (Some(file), Some((_, _, line))) => job.report.summary.push(format!(
-            "Music bed {file} about {BED_UNDER_LU} LU under the voice, cut out under the punchline \"{line}\""
+            "Put {file} quietly under your voice, and left \"{line}\" without music"
         )),
-        (Some(file), None) => job.report.summary.push(format!("Music bed {file} about {BED_UNDER_LU} LU under the voice")),
-        (None, _) => job.report.review.push(
-            "No music bed. The documentary style runs a bed under the voice and cuts it under the punchline: pass --music FILE (a track you have the rights to) or put one in my-sounds/music.".into(),
+        (Some(file), None) => job
+            .report
+            .summary
+            .push(format!("Put {file} quietly under your voice")),
+        (None, _) => job.report.check(
+            "There is no music yet. This kind of video has some under the voice.",
+            Fix::Music,
         ),
     }
-    if let Some((_, _, line)) = &punch {
-        job.report.review.push(format!("Punchline picked for the bed cut-out: \"{line}\". Change it if another line lands harder."));
+    if let (Some(_), Some((from, _, line))) = (&bed, &punch) {
+        job.report.review.push(format!(
+            "The music stops at {} for \"{line}\". Check that this is your strongest line.",
+            super::clock(*from)
+        ));
     }
     job.finish(&dir, &mut p, progress)
 }
@@ -1537,28 +1532,6 @@ pub(super) fn black_at(path: &Path, t: f64) -> bool {
     };
     let dark = img.pixels().filter(|p| luma(p) < 25.5).count();
     dark * 100 >= (img.width() * img.height()).max(1) as usize * 95
-}
-
-/// What a transition is called in the report about the edit.
-fn transition_name(kind: TransitionKind) -> String {
-    match kind {
-        TransitionKind::Dip => "dip".into(),
-        TransitionKind::Flash => "white box".into(),
-        TransitionKind::Glitch => "datamosh".into(),
-        TransitionKind::Tiles => "tile reveal".into(),
-        TransitionKind::Focus => "rack focus".into(),
-        other => other.label().to_lowercase(),
-    }
-}
-
-fn preset_name(preset: TextPreset) -> &'static str {
-    match preset {
-        TextPreset::Keyword => "keyword",
-        TextPreset::Shock => "shock",
-        TextPreset::BlackCard => "black card",
-        TextPreset::Mega => "mega",
-        _ => "text",
-    }
 }
 
 /// Sentences with their timeline start and end, for the ones that play.
@@ -1777,12 +1750,17 @@ fn find_material(
         job.report
             .summary
             .push(format!("Found {fetched} files for: {}", queries.join(", ")));
-        job.report.review.push(
-            "Found footage is matched by keywords, so check that each picture fits its line; `veecut sources` lists every source and licence, and `veecut find` plus `veecut fetch` swap one in.".into(),
+        job.report.check(
+            "VeeCut found the free pictures by a few words. Check that each one fits what is said.",
+            Fix::SwapFound,
         );
     }
-    for w in warnings.into_iter().take(4) {
-        job.report.review.push(format!("Footage search: {w}"));
+    if !warnings.is_empty() {
+        warnings.truncate(4);
+        job.report.check(
+            "Some free pictures could not be reached, so there was less to choose from.",
+            Fix::SearchFailed { why: warnings },
+        );
     }
 }
 
@@ -1828,12 +1806,18 @@ fn mega_words(
         return Vec::new();
     }
     if !matte::ready() {
-        job.report.review.push(format!(
-            "For the huge red word behind your head (Editor V1's mega word), run `veecut cutout --at {:.2} --dur {:.2} --mega \"{}\"` once; it downloads the cut-out model the first time.",
-            candidates[0].0,
-            candidates[0].1 - candidates[0].0,
-            candidates[0].2
-        ));
+        let (at, end, word) = candidates[0].clone();
+        job.report.check(
+            format!(
+                "\"{word}\" could stand large behind your head at {}. That needs one download.",
+                super::clock(at)
+            ),
+            Fix::BigWord {
+                at,
+                seconds: end - at,
+                word,
+            },
+        );
         return Vec::new();
     }
     let mut out = Vec::new();

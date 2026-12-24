@@ -187,7 +187,7 @@ fn a_faceless_video_is_offered_music_and_then_pictures() {
         "hanapan mo ng litrato",
         "look for photos",
     ] {
-        let steps = understand(words, &desk.scene(0.0, &[])).unwrap();
+        let steps = understand(words, &desk.scene(0.0, &[]));
         let steps: Vec<&str> = steps.iter().map(|step| step.action).collect();
         assert_eq!(steps, ["find_pictures"], "{words}");
     }

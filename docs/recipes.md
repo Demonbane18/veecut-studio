@@ -12,7 +12,7 @@ Start with the first three. They are the dependable ones. The other seven are ex
 | `talking-head-long` | YouTube, Facebook feed | Natural cuts, 1.10x punch-ins about every 7 s, captions off the face, B-roll from `--broll` |
 | `tutorial` | Screen recordings | Natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
 | `podcast` (experimental) | Podcasts, interviews | One camera: gentle punch-ins. Two to four cameras: synced by sound, cuts to whoever speaks |
-| `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment. Optional `--broll` cutaways follow each clip's own sentences. |
+| `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments that make sense by themselves, a question together with its answer, and makes one vertical draft per moment. When there are fewer than you asked for, it makes fewer. Optional `--broll` cutaways follow each clip's own sentences. |
 | `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed |
 | `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; big centered captions without visuals |
 | `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action |

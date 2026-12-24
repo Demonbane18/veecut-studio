@@ -588,5 +588,5 @@ fn quote(text: &str, max: usize) -> String {
         }
         short.push_str(word);
     }
-    format!("“{short}…”")
+    format!("“{}…”", short.trim_end_matches(['.', ',']))
 }

@@ -104,6 +104,11 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A crossfade no longer brings back what you cut out. Where something was cut, the last picture stands still while the two clips blend, and nothing of the cut part is heard. Put the crossfade on again in an edit you already have.
 - "Make it vertical" shows a screen recording whole, with soft sides and the captions under it. Before, it cut the words off at both sides. Other wide footage is aimed at the person or the action.
 - A vlog, a promo and a music video keep the shape of your footage. Wide clips made a tall video with most of each shot cut off.
+- **Best moments** makes clips that somebody understands who saw nothing else: each opens on a line that stands alone, or on the question with its answer, and ends after the point. A last word is no longer clipped. When only two parts make sense alone, you get two clips.
+- An answer you gave twice in other words is found, also when the takes are a minute long. "Cut the parts I repeat" keeps the second one, and the first cut tells you both times. A line you repeat on purpose stays.
+- "The, the, the" is cut to one, and doubled words no longer fill **Needs a look**. The same line is there once.
+- An opening title VeeCut picks is a whole line that makes sense alone, or the question of an interview, or there is none.
+- A shorter talk keeps whole thoughts and whole answers together instead of single lines, and tells nothing twice.
 - "Make it shorter" keeps the line that says what the video is about, drops a line together with the one that leans on it, keeps a question with its answer, and stays under the time you ask for.
 - A shorter music video, vlog or promo ends with the song at a good place. The lyrics stay on the song, and the lines of a promo stay in order, one at a time, up to the last.
 - Montages skip title cards and slates, and shots with black in them.

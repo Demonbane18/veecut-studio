@@ -127,8 +127,10 @@ fn what_may_be_said_twice_is_offered_with_both_times() {
     for line in ["The queen", "Every single"] {
         let mut pairs = heard.words.windows(2);
         let said = pairs.find(|w| format!("{} {}", w[0].text, w[1].text) == line);
-        let at = clock(said.unwrap()[0].start);
-        assert!(why.contains(&at), "{at} is not in {why}");
+        // The time given is that of the cut, which begins in the pause before.
+        let start = said.unwrap()[0].start;
+        let times = [start, start - 0.4].map(clock);
+        assert!(times.iter().any(|at| why.contains(at)), "{times:?}: {why}");
     }
     let done = desk.run("cut_retakes which=all");
     let kept = says(&desk, &done.project, text).join(" ");

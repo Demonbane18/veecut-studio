@@ -85,7 +85,9 @@ Each search pairs a line's own name or concrete word with the video's subject (t
 
 `veecut find "IDEA"` searches the NASA Image and Video Library, Wikimedia Commons, the Internet Archive and Openverse, plus Pexels when you have connected it or `PEXELS_API_KEY` is set. It numbers the results and saves a contact sheet to `.veecut/find/last.png`. Studio has the same search in **Media > Find footage**.
 
-`veecut fetch N` downloads number N into `footage/` (at most 150 MB for a video, 40 MB for a picture, preferring medium-size renditions), checks that it really is a picture or a video, and adds it to the project with its source, licence and credit line. `--find` does the same for each run of pictures, up to 12 files per edit, and skips anything flagged. A fetched file keeps its licence record (`<file>.source.json`) wherever you use it later, for example as `--broll` in another edit.
+`veecut find "calm piano" --music` and `veecut find "door slam" --sounds` search Openverse and Wikimedia Commons for songs and sound effects. They list only what a published video may use, with the page where you can listen. Share-alike music is left out: a video that plays it would have to go out under the same licence.
+
+`veecut fetch N` downloads number N into `footage/` (at most 150 MB for a video, 80 MB for music, 40 MB for a picture, preferring medium-size renditions), checks that it really is what it says it is, and adds it to the project with its source, licence and credit line. `--find` does the same for each run of pictures, up to 12 files per edit, and skips anything flagged. A fetched file keeps its licence record (`<file>.source.json`) wherever you use it later, for example as `--broll` in another edit.
 
 Each file keeps its own licence, recorded in the project. `veecut sources` shows the rights table; `veecut sources --credits` prints credit lines for the video description.
 

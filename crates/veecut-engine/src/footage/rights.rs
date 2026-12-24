@@ -108,13 +108,26 @@ pub(crate) fn classify(text: &str) -> Rights {
     )
 }
 
+/// [`classify`] for music and sounds. Share-alike is flagged there: Creative Commons counts a
+/// video that plays a track as a new version of the track, so the whole video would have to go
+/// out under the same licence.
+pub(crate) fn classify_audio(text: &str) -> Rights {
+    let rights = classify(text);
+    if rights.flag.is_none() && rights.license.contains("-SA") {
+        let reason =
+            "share-alike (SA): a video with this sound must be shared under the same licence";
+        return Rights::flagged(rights.license, reason);
+    }
+    rights
+}
+
 /// A credit line ready for the video description.
 pub(crate) fn credit(c: &Candidate) -> String {
     let author = c.author.as_deref().filter(|a| !a.trim().is_empty());
     if c.provider == Provider::Pexels {
         let what = match c.kind {
             MediaKind::Image => "Photo",
-            MediaKind::Video => "Video",
+            _ => "Video",
         };
         return format!(
             "{what} by {} on Pexels: {}",
@@ -128,10 +141,10 @@ pub(crate) fn credit(c: &Candidate) -> String {
         _ => c.license.clone(),
     };
     // CC BY and BY-SA ask to say whether the work was changed; VeeCut always changes it.
-    let changes = if c.license.starts_with("CC BY") {
-        " Changes: re-coloured, cropped and cut."
-    } else {
-        ""
+    let changes = match c.license.starts_with("CC BY") {
+        true if c.kind.is_audio() => " Changes: cut and mixed with other sounds.",
+        true => " Changes: re-coloured, cropped and cut.",
+        false => "",
     };
     format!(
         "\"{}\"{by}, {license}, via {}: {}{changes}",

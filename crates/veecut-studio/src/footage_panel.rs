@@ -612,6 +612,8 @@ fn card(ui: &mut Ui, item: &Item, w: f32, can_add: bool) -> Option<(String, bool
         MediaKind::Video if c.duration > 0.0 => format!("Video, {}", short_duration(c.duration)),
         MediaKind::Video => "Video, length unknown".to_string(),
         MediaKind::Image => "Picture".to_string(),
+        MediaKind::Music => format!("Music, {}", short_duration(c.duration)),
+        MediaKind::Sound => format!("Sound, {}", short_duration(c.duration)),
     };
     if c.width > 0 && c.height > 0 {
         size.push_str(&format!(", {}x{}", c.width, c.height));

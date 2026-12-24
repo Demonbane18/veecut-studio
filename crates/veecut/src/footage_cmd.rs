@@ -1,4 +1,4 @@
-//! `veecut find`, `veecut fetch` and `veecut sources`: free, licence-tracked footage.
+//! `veecut find`, `veecut fetch` and `veecut sources`: free, licence-tracked footage and music.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -31,6 +31,14 @@ pub struct FindArgs {
     #[arg(long)]
     #[serde(default)]
     pub videos: bool,
+    /// Music, only what a published video may use. From openverse.
+    #[arg(long, conflicts_with_all = ["images", "videos", "sounds"])]
+    #[serde(default)]
+    pub music: bool,
+    /// Sound effects, only what a published video may use. From openverse.
+    #[arg(long, conflicts_with_all = ["images", "videos"])]
+    #[serde(default)]
+    pub sounds: bool,
     /// Providers, comma separated: nasa, commons, archive, openverse, pexels. Default: every
     /// keyless one, plus pexels when PEXELS_API_KEY is set.
     #[arg(long, value_name = "LIST")]
@@ -46,7 +54,7 @@ pub struct FindArgs {
 pub struct FetchArgs {
     /// A number from the last `veecut find`, or a candidate id such as nasa:PIA01637.
     pub item: String,
-    /// What it is for: broll, image or music. Default: broll for video, image for pictures.
+    /// What it is for: broll, image, music or sfx. Default: what it is.
     #[arg(long)]
     #[serde(default)]
     pub role: Option<String>,
@@ -94,10 +102,13 @@ impl Ctx {
     /// `.veecut/find/last.png`, and lists the numbered candidates.
     pub fn find(&self, args: FindArgs) -> Result<Out> {
         let mut opts = SearchOptions {
-            kind: match (args.images, args.videos) {
-                (true, false) => Some(MediaKind::Image),
-                (false, true) => Some(MediaKind::Video),
-                _ => None,
+            kind: match (args.images, args.videos, args.music, args.sounds) {
+                (true, false, false, false) => Some(MediaKind::Image),
+                (false, true, false, false) => Some(MediaKind::Video),
+                (false, false, true, false) => Some(MediaKind::Music),
+                (false, false, false, true) => Some(MediaKind::Sound),
+                (_, _, false, false) => None,
+                _ => bail!("music and sounds are searched on their own; ask for one thing"),
             },
             ..SearchOptions::default()
         };
@@ -114,8 +125,12 @@ impl Ctx {
         let result = footage::search(&args.idea, &opts)?;
         let dir = find_dir(&self.ws);
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        // There is nothing to see on music.
+        let pictures = !opts.kind.is_some_and(MediaKind::is_audio);
         let sheet = dir.join("last.png");
-        footage::contact_sheet(&result.candidates, &sheet)?;
+        if pictures {
+            footage::contact_sheet(&result.candidates, &sheet)?;
+        }
         let last = LastFind {
             query: args.idea.trim().to_string(),
             candidates: result.candidates.clone(),
@@ -126,7 +141,7 @@ impl Ctx {
             .with_context(|| format!("writing {}", file.display()))?;
 
         let mut counts = BTreeMap::new();
-        for p in &opts.providers {
+        for p in opts.providers.iter().filter(|p| pictures || p.has_audio()) {
             counts.insert(p.as_str(), 0usize);
         }
         for c in &result.candidates {
@@ -157,6 +172,9 @@ impl Ctx {
                     .unwrap_or_default(),
                 c.id
             );
+            if !pictures {
+                let _ = writeln!(text, "   listen: {}", c.page_url);
+            }
             if c.flag {
                 let _ = writeln!(
                     text,
@@ -168,11 +186,17 @@ impl Ctx {
         for w in &result.warnings {
             let _ = writeln!(text, "Warning: {w}");
         }
-        let _ = write!(
-            text,
-            "Contact sheet: {}\nNext: look at the sheet, then `veecut fetch <number>`. Flagged files need the user's rights check before a final render.",
-            rel(&self.ws, &sheet)
-        );
+        if pictures {
+            let _ = write!(
+                text,
+                "Contact sheet: {}\nNext: look at the sheet, then `veecut fetch <number>`. Flagged files need the user's rights check before a final render.",
+                rel(&self.ws, &sheet)
+            );
+        } else if result.candidates.is_empty() {
+            text += "Try other words, in English.";
+        } else {
+            text += "Next: listen, then `veecut fetch <number>`. `veecut sources --credits` has the credit line that goes with it.";
+        }
         let numbered: Vec<_> = result
             .candidates
             .iter()
@@ -190,10 +214,12 @@ impl Ctx {
                 "candidates": numbered,
                 "counts": counts,
                 "warnings": result.warnings,
-                "sheet": rel(&self.ws, &sheet),
+                "sheet": pictures.then(|| rel(&self.ws, &sheet)),
             }),
         );
-        out.png = Some(std::fs::read(&sheet)?);
+        if pictures {
+            out.png = Some(std::fs::read(&sheet)?);
+        }
         Ok(out)
     }
 
@@ -227,9 +253,13 @@ impl Ctx {
         let fetched = footage::fetch(&self.ws, &id)?;
         let role = match &args.role {
             Some(r) => serde_json::from_value::<AssetRole>(json!(r.trim().to_lowercase()))
-                .map_err(|_| anyhow!("unknown role {r:?}; use broll, image or music"))?,
-            None if fetched.candidate.kind == MediaKind::Image => AssetRole::Image,
-            None => AssetRole::Broll,
+                .map_err(|_| anyhow!("unknown role {r:?}; use broll, image, music or sfx"))?,
+            None => match fetched.candidate.kind {
+                MediaKind::Image => AssetRole::Image,
+                MediaKind::Video => AssetRole::Broll,
+                MediaKind::Music => AssetRole::Music,
+                MediaKind::Sound => AssetRole::Sfx,
+            },
         };
         let asset = footage::add_to_project(&self.ws, &mut p, &dir, &fetched, role)?;
         let list = media_ops(&base, &p);
@@ -448,11 +478,13 @@ impl Ctx {
     }
 }
 
-/// "video 34 s 1920x1080" or "picture 5978x3977".
+/// "video 34 s 1920x1080", "picture 5978x3977" or "music 184 s".
 fn describe(c: &Candidate) -> String {
     let mut s = match c.kind {
         MediaKind::Video => "video".to_string(),
         MediaKind::Image => "picture".to_string(),
+        MediaKind::Music => "music".to_string(),
+        MediaKind::Sound => "sound".to_string(),
     };
     if c.duration > 0.0 {
         let _ = write!(s, " {:.1} s", c.duration);

@@ -795,6 +795,7 @@ fn media_file(path: &Path) -> Result<MediaKind> {
     let read = file.read(&mut head)?;
     footage::sniff(&head[..read])
         .map(|(_, kind)| kind)
+        .filter(|kind| !kind.is_audio())
         .context("the start image must be a picture or video, not a document")
 }
 
@@ -853,12 +854,10 @@ pub fn snapshot_image(ws: &Workspace, path: &Path) -> Result<ConfinedUpload> {
     );
     let mut head = [0; 16];
     let count = input.read(&mut head)?;
-    let (ext, kind) =
-        footage::sniff(&head[..count]).context("the start image must be a picture or video")?;
-    let cap = match kind {
-        MediaKind::Image => footage::IMAGE_CAP,
-        MediaKind::Video => footage::VIDEO_CAP,
-    };
+    let (ext, kind) = footage::sniff(&head[..count])
+        .filter(|(_, kind)| !kind.is_audio())
+        .context("the start image must be a picture or video")?;
+    let cap = kind.cap();
     ensure!(
         input.metadata()?.len() <= cap,
         "the start image is over the {} MB upload limit",

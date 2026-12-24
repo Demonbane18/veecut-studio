@@ -144,7 +144,7 @@ VeeCut bundles no footage. `veecut fetch`, `veecut edit --find` and Studio's Foo
 - NASA Image and Video Library: NASA's media usage guidelines (https://www.nasa.gov/nasa-brand-center/images-and-media/). NASA's own media is public domain; files credited to others are flagged.
 - Wikimedia Commons: each file has its own licence.
 - Internet Archive: each item has its own licence; the Prelinger collection is public domain.
-- Openverse: each picture carries its own Creative Commons licence or public domain mark.
+- Openverse: each picture, track and sound carries its own Creative Commons licence or public domain mark. The music is mostly from Jamendo, the sounds from Freesound.
 - Pexels: the Pexels License (https://www.pexels.com/license/).
 
 Each downloaded file keeps its own licence. VeeCut records it with the source page, author and credit line in the project's `sources` and in a `.source.json` file beside the download.

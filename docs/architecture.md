@@ -2345,7 +2345,7 @@ veecut qa FILE [--words]              --words also re-transcribes the render (lo
                                       and lists missing or changed words, with a cut within 0.25 s or a sound
                                       starting within 0.15 s, and a verdict; --json then carries the words report
                                       and the standard report's fields in one object
-veecut find "IDEA" [--images|--videos] [--from nasa,commons,archive,openverse,pexels] [--count N]
+veecut find "IDEA" [--images|--videos|--music|--sounds] [--from nasa,commons,archive,openverse,pexels] [--count N]
                                       numbered candidates with licence and flags (N per provider, 1 to 20,
                                       default 4), saved to .veecut/find/last.json with the contact sheet last.png
 veecut fetch N|ID [--role broll|image|music]

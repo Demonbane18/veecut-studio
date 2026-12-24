@@ -1,4 +1,4 @@
-//! Free, licence-tracked footage and pictures: search, contact sheets, download and provenance.
+//! Free, licence-tracked footage, pictures, music and sounds: search, contact sheets, download and provenance.
 //!
 //! Providers: NASA Image and Video Library, Wikimedia Commons, Internet Archive, Openverse (all
 //! keyless) and Pexels (only with `PEXELS_API_KEY`). Every candidate carries its licence and a
@@ -37,6 +37,8 @@ pub use sheet::contact_sheet;
 pub const VIDEO_CAP: u64 = 150 * 1024 * 1024;
 /// Largest picture file `fetch` downloads.
 pub const IMAGE_CAP: u64 = 40 * 1024 * 1024;
+/// Largest music or sound file `fetch` downloads: half an hour of good MP3.
+pub const AUDIO_CAP: u64 = 80 * 1024 * 1024;
 
 /// Wikimedia asks every client for a descriptive User-Agent with a contact.
 const USER_AGENT: &str = "VeeCutStudio/0.1 (https://github.com/Demonbane18/veecut-studio)";
@@ -102,6 +104,12 @@ impl Provider {
             })
     }
 
+    /// Whether it has music and sounds.
+    pub fn has_audio(self) -> bool {
+        matches!(self, Provider::Openverse | Provider::Commons)
+    }
+
+    /// Asks for sounds only where [`Provider::has_audio`].
     fn search(self, query: &str, kind: Option<MediaKind>, count: usize) -> Result<Vec<Candidate>> {
         let list = match self {
             Provider::Nasa => nasa::search(query, kind, count),
@@ -131,6 +139,43 @@ impl Provider {
 pub enum MediaKind {
     Image,
     Video,
+    Music,
+    /// A sound effect.
+    Sound,
+}
+
+impl MediaKind {
+    /// Something to hear, not to see.
+    pub fn is_audio(self) -> bool {
+        matches!(self, MediaKind::Music | MediaKind::Sound)
+    }
+
+    /// The id of a music or sound file with what it is in front, `music/123`: no provider can tell
+    /// a song from a sound effect by the file, so what it was found as is what it is.
+    fn audio_id(self, id: &str) -> String {
+        match self {
+            MediaKind::Sound => format!("sound/{id}"),
+            _ => format!("music/{id}"),
+        }
+    }
+
+    /// What [`MediaKind::audio_id`] made, apart again. `None` is a picture or a video.
+    fn of_audio(id: &str) -> Option<(MediaKind, &str)> {
+        match id.split_once('/')? {
+            ("music", id) => Some((MediaKind::Music, id)),
+            ("sound", id) => Some((MediaKind::Sound, id)),
+            _ => None,
+        }
+    }
+
+    /// The most bytes a file of this kind may have.
+    pub(crate) fn cap(self) -> u64 {
+        match self {
+            MediaKind::Video => VIDEO_CAP,
+            MediaKind::Image => IMAGE_CAP,
+            MediaKind::Music | MediaKind::Sound => AUDIO_CAP,
+        }
+    }
 }
 
 /// One search result.
@@ -143,11 +188,12 @@ pub struct Candidate {
     pub title: String,
     /// The page that describes the file.
     pub page_url: String,
+    /// A small picture of it. For music and sounds the file itself, to listen to it first.
     pub thumb_url: String,
     /// Pixels; 0 when the provider does not say before download.
     pub width: u32,
     pub height: u32,
-    /// Seconds; 0 for pictures or when unknown before download.
+    /// Seconds; 0 for pictures, or when unknown before download.
     pub duration: f64,
     /// VeeCut's short form: "public domain", "CC0", "CC BY 4.0", "Pexels License", "unknown"...
     pub license: String,
@@ -161,7 +207,10 @@ pub struct Candidate {
 impl Candidate {
     /// Fills the licence fields from any licence text (see [`rights::classify`]).
     fn set_rights(&mut self, text: &str) {
-        let r = rights::classify(text);
+        let r = match self.kind.is_audio() {
+            true => rights::classify_audio(text),
+            false => rights::classify(text),
+        };
         self.license = r.license;
         self.flag = r.flag.is_some();
         self.flag_reason = r.flag;
@@ -232,7 +281,7 @@ pub fn check_pexels_key(key: &str) -> Result<bool> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SearchOptions {
-    /// Pictures, videos, or both (`None`).
+    /// `None` is pictures and videos. Music and sounds are only found when asked for.
     pub kind: Option<MediaKind>,
     /// Empty means [`Provider::available`].
     pub providers: Vec<Provider>,
@@ -265,11 +314,19 @@ pub fn search(query: &str, opts: &SearchOptions) -> Result<SearchResult> {
         !query.is_empty(),
         "say what to look for, for example \"rocket launch\""
     );
-    let providers = if opts.providers.is_empty() {
+    let mut providers = if opts.providers.is_empty() {
         Provider::available()
     } else {
         opts.providers.clone()
     };
+    let audio = opts.kind.is_some_and(MediaKind::is_audio);
+    if audio {
+        providers.retain(|p| p.has_audio());
+        ensure!(
+            !providers.is_empty(),
+            "music and sounds come from openverse and commons; leave the other providers out"
+        );
+    }
     let count = opts.per_provider.clamp(1, 20);
     let answers: Vec<(Provider, Result<Vec<Candidate>>)> = std::thread::scope(|s| {
         let jobs: Vec<_> = providers
@@ -292,6 +349,8 @@ pub fn search(query: &str, opts: &SearchOptions) -> Result<SearchResult> {
             Ok(list) => out.candidates.extend(
                 list.into_iter()
                     .filter(|c| opts.kind.is_none_or(|k| k == c.kind))
+                    // There is enough music that needs nothing but a credit.
+                    .filter(|c| !(audio && c.flag))
                     .filter(|c| seen.insert(c.id.clone()))
                     .take(count),
             ),
@@ -364,12 +423,9 @@ pub fn fetch(ws: &Workspace, id: &str) -> Result<Fetched> {
     let (mut candidate, urls) = provider.resolve(key)?;
     ensure!(
         !urls.is_empty(),
-        "{id} has no file VeeCut can download (it wants jpg, png or webp pictures and mp4, webm or ogv videos); pick another candidate"
+        "{id} has no file VeeCut can download (it wants jpg, png or webp pictures, mp4, webm or ogv videos, and mp3, ogg, flac, m4a or wav sound); pick another candidate"
     );
-    let cap = match candidate.kind {
-        MediaKind::Video => VIDEO_CAP,
-        MediaKind::Image => IMAGE_CAP,
-    };
+    let cap = candidate.kind.cap();
     let part = dir.join(format!("{stem}.part"));
     let mut errors = Vec::new();
     let mut got = None;
@@ -432,10 +488,7 @@ pub(crate) fn fetch_generated(
     let dir = download_dir(ws)?;
     let stem = format!("higgsfield-{}", file_safe(id));
     let part = dir.join(format!("{stem}.part"));
-    let cap = match kind {
-        MediaKind::Image => IMAGE_CAP,
-        MediaKind::Video => VIDEO_CAP,
-    };
+    let cap = kind.cap();
     let result = (|| {
         let ext = download(url, &part, cap, kind, true, Some(stop), Some(deadline))?;
         ensure!(
@@ -458,6 +511,7 @@ fn check_download(path: &Path, kind: MediaKind) -> Result<media::MediaInfo> {
     let want = match kind {
         MediaKind::Image => AssetKind::Image,
         MediaKind::Video => AssetKind::Video,
+        MediaKind::Music | MediaKind::Sound => AssetKind::Audio,
     };
     match media::probe(path) {
         Ok(info) if info.kind == want => Ok(info),
@@ -805,12 +859,19 @@ fn download(
         file.write_all(&buf[..n])?;
     }
     file.flush()?;
-    match sniff(&head) {
+    let found = match sniff(&head) {
+        // One container for both; `check_download` sees what is in it.
+        Some(("ogv", _)) if kind.is_audio() => Some(("ogg", kind)),
+        Some(("mp4", _)) if kind.is_audio() => Some(("m4a", kind)),
+        Some((ext, found)) if kind.is_audio() && found.is_audio() => Some((ext, kind)),
+        found => found,
+    };
+    match found {
         Some((ext, k)) if k == kind => Ok(ext),
         Some((ext, _)) => bail!("{label} sent a {ext} file, not the expected {kind:?}"),
         None => {
             bail!(
-                "{label} did not send a picture or video (it may be a check page or an error page)"
+                "{label} did not send a picture, video or sound (it may be a check page or an error page)"
             )
         }
     }
@@ -818,7 +879,7 @@ fn download(
 
 /// The file type from its first bytes.
 pub(crate) fn sniff(head: &[u8]) -> Option<(&'static str, MediaKind)> {
-    use MediaKind::{Image, Video};
+    use MediaKind::{Image, Music, Video};
     let at = |i: usize, s: &[u8]| head.get(i..i + s.len()) == Some(s);
     Some(if at(0, &[0xFF, 0xD8, 0xFF]) {
         ("jpg", Image)
@@ -838,6 +899,13 @@ pub(crate) fn sniff(head: &[u8]) -> Option<(&'static str, MediaKind)> {
         ("mpg", Video)
     } else if at(0, b"RIFF") && at(8, b"AVI ") {
         ("avi", Video)
+    } else if at(0, b"RIFF") && at(8, b"WAVE") {
+        ("wav", Music)
+    } else if at(0, b"fLaC") {
+        ("flac", Music)
+    } else if at(0, b"ID3") || (at(0, &[0xFF]) && head.get(1).is_some_and(|b| b & 0xE6 == 0xE2)) {
+        // A tag, or the sync word of MPEG layer 3.
+        ("mp3", Music)
     } else {
         return None;
     })

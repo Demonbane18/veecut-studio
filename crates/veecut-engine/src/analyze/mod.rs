@@ -4,6 +4,7 @@ mod beats;
 mod cuts;
 mod face;
 mod highlights;
+mod lines;
 mod looks;
 
 use std::cmp::Reverse;
@@ -11,7 +12,8 @@ use std::cmp::Reverse;
 pub use beats::{Beats, beats};
 pub use cuts::{CutPlan, CutReason, CutSettings, MIN_PIECE, Removal, plan_cuts};
 pub use face::{face_track, focus};
-pub use highlights::{Highlight, Strength, highlights, highlights_with_cuts, strengths};
+pub use highlights::{Highlight, Strength, highlights, strengths};
+pub use lines::{stands_alone, whole_sentences};
 pub use looks::{Shows, shows, sounds_like_speech};
 
 use crate::transcript::TranscriptWord;

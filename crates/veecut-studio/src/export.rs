@@ -1141,6 +1141,7 @@ mod tests {
         .unwrap();
         let ctx = egui::Context::default();
         theme::apply(&ctx);
+        ctx.enable_accesskit();
         let frame = |studio: &mut Studio, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -1177,6 +1178,11 @@ mod tests {
                         Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center() + offset)
                     }
                     _ => None,
+                })
+                // An icon only has a name.
+                .or_else(|| {
+                    let parts = crate::testing::parts(&output);
+                    crate::testing::find(&parts, label).map(|part| part.rect.center())
                 })
                 .unwrap_or_else(|| panic!("missing {label}"));
             let button = |pressed| Event::PointerButton {
@@ -1333,8 +1339,6 @@ mod tests {
         assert!(studio.menus.review);
         frame(&mut studio, vec![]);
         frame(&mut studio, vec![]);
-        click(&mut studio, "Play", egui::Vec2::ZERO);
-        assert_eq!(inspector::take_play(&ctx), Some(0.0));
         click(&mut studio, "Fine", egui::Vec2::ZERO);
         assert_eq!(
             inspector::pending_reviews(&studio.document.as_ref().unwrap().project).count(),

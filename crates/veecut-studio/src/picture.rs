@@ -811,10 +811,10 @@ mod tests {
             "no second circle"
         );
 
-        // M still starts a note about the moment, without a circle.
+        // M points at the moment too, beside the circle.
         desk.rig.key(Key::M);
         assert!(desk.rig.studio.ask.is_open());
         let draft = &desk.rig.studio.note_draft;
-        assert!(draft.at.is_some() && draft.region.is_none());
+        assert!(draft.region == region && draft.things.len() == 2);
     }
 }

@@ -77,12 +77,7 @@ impl Studio {
 
     /// Show opens the receipt again, including the range of a section test.
     pub(super) fn post_exported(&mut self) {
-        let message = if self.export.test_range.is_some() {
-            "Section saved."
-        } else {
-            "Video exported."
-        };
-        self.post_status(StatusKind::Success, message);
+        self.post_status(StatusKind::Success, self.export.said());
         if let Some(status) = &mut self.notices.status {
             status.exported = true;
         }
@@ -112,7 +107,10 @@ impl Studio {
             .fixed_pos(corner)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
-                act = self.edit_toast(ui, room).or(self.missing_toast(ui, room));
+                // What waits to be dealt with waits for the window over the editor too.
+                if !self.in_dialog() {
+                    act = self.edit_toast(ui, room).or(self.missing_toast(ui, room));
+                }
                 self.error_toast(ui, room);
                 if let Some(work) = self.work_line().filter(|_| self.document.is_none()) {
                     kit::toast(ui, Tone::Plain, &work, room, |ui| {
@@ -146,7 +144,7 @@ impl Studio {
             status.at = Instant::now();
         }
         match act {
-            Some(Act::ShowExport) => self.open_export(),
+            Some(Act::ShowExport) => self.show_exported(),
             Some(Act::LookIn) => {
                 if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                     self.relink_from(folder);

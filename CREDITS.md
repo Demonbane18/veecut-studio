@@ -148,6 +148,7 @@ Licenses as reported by `cargo metadata --format-version 1`.
 | zyphra-textnorm | 0.4.3 | MIT AND Apache-2.0 AND Unicode-3.0 | numbers, dates and prices as words for a voice |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | sound to and from the voice programs and services |
 | zip | 2.6.1 | MIT | reading `.zip` skill archives |
+| arboard | 3.7.0 | MIT OR Apache-2.0 | copying a finished video as a file (egui already uses it for text) |
 
 `cargo metadata` lists every other dependency with its license. The macOS and Windows ZIPs carry every license text in `THIRD_PARTY_NOTICES`, written by `scripts/third-party-notices.py`.
 

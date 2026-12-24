@@ -5854,6 +5854,7 @@ name = "veecut-studio"
 version = "0.3.1"
 dependencies = [
  "anyhow",
+ "arboard",
  "eframe",
  "hound",
  "image",

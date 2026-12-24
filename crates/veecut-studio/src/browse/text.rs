@@ -103,7 +103,9 @@ fn styles() -> Vec<(Part, Style)> {
     add(Basic, "List", "First\nSecond\nThird", Preset::List, &as_is);
     add(Basic, "Callout", "Look here", Preset::Callout, &as_is);
     add(Basic, "Counter", "1", Preset::Counter, &as_is);
-    add(Basic, "Marker", "Your point", Preset::Marker, &as_is);
+    add(Basic, "Marker", "Your point", Preset::Marker, &|t| {
+        t.style.accent = Some(YELLOW);
+    });
     add(Basic, "Keyword", "keyword", Preset::Keyword, &as_is);
     add(Basic, "Meter", "Step 2", Preset::Meter, &as_is);
 

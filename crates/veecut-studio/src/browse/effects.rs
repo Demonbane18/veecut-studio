@@ -2,6 +2,7 @@
 use super::thing::Thing;
 use super::*;
 use crate::previews::{self, Subject};
+use std::sync::LazyLock;
 use veecut_engine::{render::Sample, stickers};
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -18,7 +19,7 @@ pub(in crate::app) enum Part {
 impl Part {
     fn holds(self) -> &'static [Fx] {
         match self {
-            Self::All => Fx::ALL,
+            Self::All => &EVERY,
             Self::Retro => &[
                 Fx::Vhs,
                 Fx::Dust,
@@ -42,6 +43,25 @@ impl Part {
         }
     }
 }
+
+/// All of them, the most telling first.
+static EVERY: LazyLock<Vec<Fx>> = LazyLock::new(|| {
+    let parts = [
+        Part::Retro,
+        Part::Light,
+        Part::Moving,
+        Part::Art,
+        Part::Focus,
+    ];
+    let sorted = parts.iter().flat_map(|part| part.holds());
+    let mut every = Vec::new();
+    for fx in sorted.chain(Fx::ALL) {
+        if !every.contains(fx) {
+            every.push(*fx);
+        }
+    }
+    every
+});
 
 #[derive(Default)]
 pub(in crate::app) struct Effects {

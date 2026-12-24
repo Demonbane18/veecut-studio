@@ -1,5 +1,5 @@
 //! The browser card at the left: everything that can go into the edit. A tab is one kind of
-//! thing; its parts stand in a column beside what they hold, or above it in a narrow card.
+//! thing; its parts stand in a column beside what they hold, or above it in a small card.
 //!
 //! A new tab is a file here with its own state, a line in `Tab`, `TABS`, `Browse` and
 //! `Studio::browser`, and a shortcut in `shortcuts.rs`.
@@ -119,16 +119,20 @@ impl Studio {
 /// The parts of a tab, and the room for what the chosen one holds.
 fn parts<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, all: &[(T, &str)]) -> egui::Ui {
     const COLUMN: f32 = 86.0;
+    const LINE: f32 = 30.0;
     const GAP: f32 = 8.0;
     let mut room = ui.available_rect_before_wrap();
-    if ui.available_width() < 364.0 {
+    if room.width() < 364.0 || room.height() < LINE * all.len() as f32 {
         // One row that scrolls sideways leaves the height to what the part holds.
-        ui.scope(|ui| {
+        let row = ui.scope(|ui| {
             ui.style_mut().always_scroll_the_only_direction = true;
             egui::ScrollArea::horizontal()
                 .id_salt(("parts", all[0].1, all.len()))
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
+                    if let Some(step) = ui.data_mut(|data| data.remove_temp(step_id())) {
+                        ui.scroll_with_delta(egui::vec2(step, 0.0));
+                    }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         for (value, word) in all {
@@ -141,8 +145,9 @@ fn parts<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, all: &[(T, &st
                             }
                         }
                     });
-                });
+                })
         });
+        arrows(ui, &row.inner);
         ui.add_space(4.0);
         room.min.y = ui.cursor().top();
     } else {
@@ -152,7 +157,7 @@ fn parts<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, all: &[(T, &st
         for (value, word) in all {
             let on = *value == *current;
             let (rect, row) =
-                side.allocate_exact_size(egui::vec2(COLUMN, 30.0), egui::Sense::click());
+                side.allocate_exact_size(egui::vec2(COLUMN, LINE), egui::Sense::click());
             row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *word));
             if on {
                 side.painter()
@@ -178,6 +183,38 @@ fn parts<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, all: &[(T, &st
         room.min.x += COLUMN + GAP;
     }
     ui.new_child(egui::UiBuilder::new().id_salt("part").max_rect(room))
+}
+
+/// Where an arrow leaves how far the row of parts goes.
+fn step_id() -> egui::Id {
+    egui::Id::unique("parts step")
+}
+
+/// An arrow at each end of the row behind which there is more of it.
+fn arrows(ui: &mut egui::Ui, row: &egui::scroll_area::ScrollAreaOutput<()>) {
+    let (seen, at) = (row.inner_rect, row.state.clamped_offset().x);
+    let left = egui::Rect::from_min_size(seen.min, egui::vec2(28.0, row.content_size.y));
+    let right = left.translate(egui::vec2(seen.width() - left.width(), 0.0));
+    let step = seen.width() * 0.7;
+    let end = row.content_size.x - seen.width();
+    for (more, place, icon, name, step) in [
+        (at > 1.0, left, Icon::CARET_LEFT, "Back", step),
+        (
+            at < end - 1.0,
+            right,
+            Icon::CARET_RIGHT,
+            "More kinds",
+            -step,
+        ),
+    ] {
+        if !more {
+            continue;
+        }
+        ui.painter().rect_filled(place, 0, theme::BG_PANEL);
+        if ui.place(place, kit::icon_button(icon, name)).clicked() {
+            ui.data_mut(|data| data.insert_temp(step_id(), step));
+        }
+    }
 }
 
 /// Scrolls what a part holds. `id` keeps the place of each.

@@ -18,7 +18,8 @@ use image::RgbaImage;
 use veecut_engine::{
     config, fsutil, graphics, media,
     project::{
-        AssetKind, Canvas, Color, Item, ItemBody, Point, Project, TextPreset, TrackKind, VideoKind,
+        AssetKind, Canvas, Color, Item, ItemBody, Point, Project, TextPreset, TrackKind,
+        TransitionKind, VideoKind,
     },
     render::{Gallery, Sample},
     stickers::{self, Put, Sticker},
@@ -471,6 +472,15 @@ impl Artist {
         if job.moving.is_none() && frames.len() > 1 {
             let rest = rest(&job.subject, &frames);
             frames = vec![frames.swap_remove(rest)];
+            if let Subject::Sample(Sample::Transition(
+                TransitionKind::FadeWhite | TransitionKind::Flash,
+            )) = job.subject
+            {
+                // Its frames are all picture or all white, and neither says what it does.
+                for byte in frames[0].iter_mut() {
+                    *byte = byte.midpoint(255);
+                }
+            }
         }
         Ok(frames)
     }
@@ -679,7 +689,7 @@ pub(crate) fn grid(ui: &mut egui::Ui, count: usize, card: impl FnMut(&mut egui::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use veecut_engine::project::{Fx, TransitionKind};
+    use veecut_engine::project::Fx;
 
     fn job(subject: Subject, moving: Option<Option<Footage>>) -> Job {
         Job {

@@ -254,3 +254,31 @@ fn a_card_let_go_over_the_picture_lands_there() {
     rig.pointer(egui::pos2(700.0, 20.0), Some(false));
     assert_eq!(added(&rig).len(), 1);
 }
+
+#[test]
+fn a_narrow_card_reaches_its_last_kind_by_the_arrow() {
+    if !isolated(
+        module_path!(),
+        "a_narrow_card_reaches_its_last_kind_by_the_arrow",
+    ) {
+        return;
+    }
+    let mut rig = rig();
+    rig.size = egui::vec2(960.0, 640.0);
+    open(&mut rig, "Stickers");
+    for _ in 0..8 {
+        if !rig.sees("More kinds") {
+            break;
+        }
+        rig.click("More kinds", false);
+        for _ in 0..30 {
+            rig.frame(vec![]);
+        }
+    }
+    rig.click("Mine", false);
+    for _ in 0..30 {
+        rig.frame(vec![]);
+    }
+    assert!(rig.sees("Add a picture"));
+    assert!(rig.sees("Back") && !rig.sees("More kinds"));
+}

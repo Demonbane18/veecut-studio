@@ -67,6 +67,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Calm music that VeeCut plays itself, free to use anywhere: `veecut music pads`, `plucks` or `beat`. It is made for the length of your edit and ends with it.
 - Search free music and sound effects: `veecut find "calm piano" --music` and `--sounds` show only what a published video may use, and keep the credit line.
 - Twenty-three more simple edits in plain words, free and without an agent, in the box under the picture, `veecut do` and MCP: add a voice-over, clean or change a voice, volume, mute, put a clip's sound on its own track, save only the sound, freeze, reverse, speed ramp, steady a shaky shot, keep a face in the middle, cut to the beat, mark the beat, transitions, filters, colors, effects, mirror, crop, a picture in a corner, two videos side by side, and fill the empty sides. "Pabagalin mo yung gitna tapos gawing black and white" is one request and one undo.
+- The next request can change or take off what is in the edit: "remove the title", "change the title to What GOLD can see", "make the title bigger", "move the captions up", "no zooms", "remove the sound effects".
+- Cut out or keep a part by its times: "cut from 0:05 to 0:08", "delete the first 3 seconds", "keep only the first minute", or "delete this clip". Speed the whole video up or slow it down: "make it 1.2x faster".
+- Zoom in at one moment: "zoom in when I say long pauses" or "zoom in on my face at 0:05".
+- When VeeCut can't do exactly what you typed, the box offers the closest edits as buttons, and they come first in the list while you type. `veecut do` and MCP answer with words that work, such as `veecut do "cut 0:09 to 0:19"`.
 - Suggestions fit the kind of video: blend the shots of a vlog, cut them to the beat, blur empty sides, clean a voice when there is noise behind it, save a podcast's sound.
 - Nine voices for a clip: deep, high, robot, phone, megaphone, radio, echo, cave and underwater. The words stay on the picture.
 
@@ -110,6 +114,11 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Commands that VeeCut suggests can be pasted whatever is in the name of a file.
 - Remarks and questions no longer change the edit: "the music is ok now" and "do we need music?" put another song in, and "I like the pauses" cut them. "Keep it", "too many zooms", "trim the music" and "cut to where I say …" no longer do the opposite of what you mean either.
 - "This clip" is the clip you selected, or the one at the playhead. "Cut the pauses in this clip" changed the whole video; what cannot be done to one clip now goes to your agent.
+- "Add a title Moon facts at the start" shows "Moon facts" at the start. The place was written on the picture too, and "at the end" landed at 0:00. Signs you type, such as ?, ! and hyphens, stay in titles, hooks and name tags.
+- Everyday additions no longer send a simple request to an agent: "add calm music, not too loud", "add chill music but keep it quiet", "blur the background but keep me sharp".
+- "Add calm music and make it quieter" turns the music down, not the whole video.
+- A filter over the whole video, such as black and white, leaves the colors of stickers, shapes and text on top of it.
+- Trying a request out never downloads anything. It names every model the request needs first, with its size, also the one for cutting people out.
 - "Slow this down by 20%" plays at 80% of the speed, not at 20%.
 - "Add music" says which song it replaced, and "add punch-ins" keeps the zooms you made yourself.
 - "Start over" brings back the first draft after any change, also of a color or the sound, and Undo brings your edit back with the words you corrected in it. An edit you made by hand says that it has no first draft. Trying it with `veecut do --dry-run` changes nothing and says first when it would have to download something.

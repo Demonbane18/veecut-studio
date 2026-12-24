@@ -463,8 +463,8 @@ fn footer(ui: &mut Ui, scene: &Scene, item: &Item) {
     let asset = item
         .clip()
         .and_then(|clip| scene.project.asset(&clip.asset));
-    if let Some(name) = asset.and_then(|asset| asset.path.file_name()) {
-        words = format!("{}, {words}", name.to_string_lossy());
+    if let Some(asset) = asset {
+        words = format!("{}, {words}", crate::app::asset_name(asset));
     }
     let words = egui::RichText::new(words).small().color(theme::TEXT_MUTED);
     ui.add(egui::Label::new(words).truncate())

@@ -498,7 +498,7 @@ impl Studio {
         }
         choices.add("In the video", items);
         let files = doc.project.assets.iter().filter_map(|asset| {
-            let name = filename(&asset.path);
+            let name = asset_name(asset);
             let icon = match asset.kind {
                 AssetKind::Video => Icon::FILE_VIDEO,
                 AssetKind::Audio => Icon::FILE_AUDIO,

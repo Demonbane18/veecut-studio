@@ -487,8 +487,7 @@ fn title(project: &Project, item: &Item) -> String {
         ItemBody::Text(text) => quote(&strip_emphasis(&text.text)),
         ItemBody::Clip(clip) => project
             .asset(&clip.asset)
-            .and_then(|asset| asset.path.file_name())
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+            .map_or_else(String::new, crate::app::asset_name),
         _ => String::new(),
     }
 }

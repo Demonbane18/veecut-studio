@@ -382,7 +382,7 @@ impl Studio {
                     AssetKind::Image | AssetKind::Lut => String::new(),
                     AssetKind::Video | AssetKind::Audio => media_length(asset.duration),
                 };
-                let name = filename(&asset.path);
+                let name = asset_name(asset);
                 let mut detail = asset_details(asset);
                 if used {
                     detail.push_str("\nIn the video");

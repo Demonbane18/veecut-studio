@@ -1227,6 +1227,17 @@ pub(crate) fn filename(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
+
+/// What a file of the project is called. A sticker's file is VeeCut's own business.
+pub(crate) fn asset_name(asset: &Asset) -> String {
+    let path = &asset.path;
+    if veecut_engine::stickers::is_picture(asset) {
+        filename(&path.with_extension(""))
+    } else {
+        filename(path)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InboxKind {
     Video,

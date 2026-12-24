@@ -426,9 +426,25 @@ impl Transcript {
     }
 
     pub fn speech_index(&self, project: &Project) -> SpeechIndex {
+        self.index(self.raw_placed(project))
+    }
+
+    /// Every word at its own time in the recording, whatever an edit keeps of it.
+    fn recorded(&self) -> SpeechIndex {
+        let words = self.words.iter().enumerate();
+        let words = words.map(|(index, word)| Raw {
+            index,
+            span: 0,
+            t_start: word.start,
+            t_end: word.end,
+            joined: index > 0,
+        });
+        self.index(words.collect())
+    }
+
+    fn index(&self, words: Vec<Raw>) -> SpeechIndex {
         let mut run = 0;
-        let tokens = self
-            .raw_placed(project)
+        let tokens = words
             .into_iter()
             .filter_map(|word| {
                 // A cut through even a punctuation-only token breaks adjacency.
@@ -471,6 +487,17 @@ impl Transcript {
             near.occurrence = place.map_or(1, |m| m.occurrence);
         }
         found
+    }
+
+    /// Every place `phrase` is said in the recording itself, whatever an edit keeps of it, or the
+    /// nearest words when nobody says it like that. All times are those of the recording.
+    pub fn find_in_recording(&self, phrase: &str) -> Result<Vec<PhraseMatch>> {
+        let index = self.recorded();
+        let mut found = self.describe(index.matching(phrase)?.map(|(_, win)| win));
+        if found.is_empty() {
+            found = self.describe(index.near(phrase).into_iter().map(|(_, win)| win));
+        }
+        Ok(found.into_iter().map(|m| m.0).collect())
     }
 
     fn describe<'a>(

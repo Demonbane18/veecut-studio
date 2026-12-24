@@ -69,7 +69,11 @@ pub fn studio_prompt(
     let before = annotation.as_ref().and_then(|a| a.before);
     let mut prompt = format!(
         "This note comes from VeeCut Studio. The editor is open on this project and previews every change as soon as you apply it.\n\
-         Apply the note with veecut commands. To remove spoken words, run veecut cut-phrase \"exact words\" (add --occurrence N when the words repeat; veecut transcript-search \"exact words\" lists the matches; the MCP tools are cut_phrase and transcript_search). Use veecut ops for every other edit. To check the result you may run veecut frame, which saves a PNG in the project's .cache folder.\n\
+         Apply the note with veecut commands, or with the MCP tools of the same names:\n\
+         1. Try veecut do \"THE NOTE\" first. It makes the common changes from plain words, without ids or times, and changes nothing when it does not understand. Leave out what only says to keep the rest. veecut do --list has every action with its inputs.\n\
+         2. To remove spoken words, run veecut cut-phrase \"exact words\" (add --occurrence N when the words repeat; veecut transcript-search \"exact words\" lists the matches).\n\
+         3. For anything else use veecut ops. veecut status --json has the ids and values, veecut schema every op with its fields on one page.\n\
+         To check the result you may run veecut frame, which saves a PNG in the project's .cache folder.\n\
          Do not run veecut render and do not open any file unless the note asks for a video.\n\
          Answer in one or two lines, then stop.\n\
          Project: {}\n",
@@ -139,7 +143,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn studio_prompt_sends_spoken_phrase_cuts_to_the_phrase_tools() {
+    fn studio_prompt_names_the_simplest_way_first() {
         let prompt = studio_prompt(
             Path::new("/work/projects/talk"),
             "cut the part about pricing",
@@ -147,19 +151,17 @@ mod tests {
             &[],
             None,
         );
+        let ways = ["veecut do \"", "veecut cut-phrase \"", "veecut ops"];
+        let places = ways.map(|way| prompt.find(way).expect(way));
+        assert!(places.is_sorted(), "{prompt}");
         for needle in [
-            "veecut cut-phrase \"exact words\"",
             "--occurrence N",
             "veecut transcript-search",
-            "cut_phrase and transcript_search",
-            "Use veecut ops for every other edit",
             "Do not run veecut render",
             "Project: /work/projects/talk\nScope: Whole project.\n\nNote: cut the part about pricing",
         ] {
             assert!(prompt.contains(needle), "missing {needle:?} in {prompt}");
         }
-        // The old blanket instruction sent phrase cuts through manual ops.
-        assert!(!prompt.contains("Apply the note with veecut ops"));
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use super::*;
 use crate::derive;
 use crate::transcribe::NoSpeech;
+use crate::transcript::TranscriptWord;
 use crate::voices;
 
 /// The recordings that carry the speech of `project`: those people hear, whichever track they are
@@ -40,7 +41,10 @@ fn words_of(
     saved: &[Transcript],
 ) -> Option<Transcript> {
     if let Some(own) = saved.iter().find(|t| t.asset == asset.id) {
-        return Some(own.clone());
+        return match plays_more(project, own) {
+            true => whole(dir, own),
+            false => Some(own.clone()),
+        };
     }
     let made = derive::made_from(project, dir, &asset.id).filter(|made| made.tool.keeps_time())?;
     let mut words = match project.asset(&made.asset) {
@@ -58,6 +62,54 @@ fn words_of(
     words.asset.clone_from(&asset.id);
     words.duration = made.to - made.from;
     Some(words)
+}
+
+/// Whether a clip of a long recording by now plays a part outside the stretch it came with, whose
+/// words are the only ones it has.
+fn plays_more(project: &Project, own: &Transcript) -> bool {
+    /// Nobody starts or ends a clip right on a word.
+    const BESIDE: f64 = 1.0;
+    let (Some(first), Some(last)) = (own.words.first(), own.words.last()) else {
+        return false;
+    };
+    project.kind == VideoKind::Clips
+        && voices::of(project, &own.asset)
+            .iter()
+            .any(|part| part.src_in < first.start - BESIDE || part.src_out > last.end + BESIDE)
+}
+
+/// All the words of the recording that `own` has a stretch of, as the workspace keeps them (see
+/// [`hear`]). A clip of a long recording comes with its own stretch only. Words that were corrected
+/// in the clip stay corrected. None when the workspace has no more than `own`.
+pub fn whole(dir: &Path, own: &Transcript) -> Option<Transcript> {
+    /// The same moment, written by the same program.
+    const SAME: f64 = 1e-3;
+    let (first, last) = (own.words.first()?, own.words.last()?);
+    let is_whole = |all: &Transcript| {
+        let has = |word: &TranscriptWord| {
+            let at = (all.words).partition_point(|other| other.start < word.start - SAME);
+            (all.words.get(at)).is_some_and(|other| other.start < word.start + SAME)
+        };
+        // A correction can join or split words, so a few may be gone.
+        (all.duration - own.duration).abs() < SAME
+            && all.words.len() > own.words.len()
+            && own.words.iter().filter(|word| has(word)).count() * 2 > own.words.len()
+    };
+    let kept = std::fs::read_dir(dir.parent()?.join(".sources")).ok()?;
+    let mut all = kept
+        .flatten()
+        .filter_map(|entry| Transcript::load(&entry.path().join("transcript.json")).ok())
+        .find(is_whole)?;
+    let after = all
+        .words
+        .partition_point(|word| word.start <= last.start + SAME);
+    let before = all
+        .words
+        .partition_point(|word| word.start < first.start - SAME);
+    all.words.splice(before..after, own.words.iter().cloned());
+    all.asset.clone_from(&own.asset);
+    all.provider.clone_from(&own.provider);
+    Some(all)
 }
 
 /// What [`listen`] has to hear: the recordings VeeCut has not listened to. When it has listened to
@@ -185,7 +237,6 @@ pub fn unheard(dir: &Path, project: &Project) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::TranscriptWord;
 
     fn asset(id: &str, role: AssetRole, has_audio: bool) -> Asset {
         Asset {
@@ -303,6 +354,48 @@ mod tests {
             .collect();
         ids.sort();
         assert_eq!(ids, ["ana", "ben", "over"]);
+    }
+
+    /// A clip of a recording has the words of its own stretch. The others are found again when it
+    /// plays another part, and a correction stays.
+    #[test]
+    fn a_clip_that_plays_another_part_of_its_recording_has_the_words_of_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join("clip");
+        let said = "one two three four five six seven eight nine ten";
+        let said: Vec<&str> = said.split(' ').collect();
+        let all = words("elsewhere", &said);
+        let mut own = words("ana", &said);
+        own.words = own.words[6..9].to_vec();
+        own.words[1].text = "ATE".into();
+        own.save(&dir.join("transcript.json")).unwrap();
+        let mut project = Project::new("Clip", VideoKind::Clips, Canvas::vertical());
+        project.assets = vec![asset("ana", AssetRole::Source, true)];
+        ops::apply(&mut project, &clip("ana", "main", 6.5)).unwrap();
+        let text = |project: &Project| -> Vec<String> {
+            let heard = heard(&dir, project).unwrap();
+            heard.iter().map(|t| t.text()).collect()
+        };
+        assert_eq!(text(&project), ["seven ATE nine"]);
+
+        ops::apply(&mut project, &clip("ana", "main", 1.0)).unwrap();
+        assert!(unheard(&dir, &project).unwrap(), "nobody kept those words");
+        let kept = folder.path().join(".sources");
+        all.save(&kept.join("abc/transcript.json")).unwrap();
+        // Another recording, as long and with as many words.
+        let mut other = all.clone();
+        for word in &mut other.words {
+            word.start += 0.3;
+        }
+        other.save(&kept.join("abd/transcript.json")).unwrap();
+        assert!(!unheard(&dir, &project).unwrap());
+        let found = "one two three four five six seven ATE nine ten";
+        assert_eq!(text(&project), [found]);
+        assert_eq!(whole(&dir, &own).unwrap().asset, "ana");
+        // The whole recording has no more than itself.
+        assert!(whole(&dir, &all).is_none());
+        let pages = captions::build_all(&project, &heard(&dir, &project).unwrap());
+        assert!(pages.iter().any(|page| page.start >= 2.0), "the new part");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use anyhow::{Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -252,13 +253,20 @@ const FRAME: f64 = 1.0 / 30.0;
 /// skipped only when the next one restarts it with the same opening words.
 /// It grows by later sentences until kept time is at least `min_len`, and is
 /// dropped if that would pass `max_len`.
+///
+/// `said` are the moments a clip has to have one of (see [`about`]); without any, every window may
+/// become a clip.
 pub fn highlights_with_cuts(
     transcript: &Transcript,
     keep: &[(f64, f64)],
     min_len: f64,
     max_len: f64,
     count: usize,
+    said: &[(f64, f64)],
 ) -> Vec<Highlight> {
+    /// What each time the topic comes up adds to a score, for as many as [`OFTEN`].
+    const TOPIC: f64 = 0.1;
+    const OFTEN: usize = 4;
     let sentences = transcript.sentences();
     let words = &transcript.words;
     if sentences.is_empty() || count == 0 || max_len <= 0.0 {
@@ -304,6 +312,13 @@ pub fn highlights_with_cuts(
         let Some((end, end_word, kept)) = chosen else {
             continue;
         };
+        let heard = |&&(from, to): &&(f64, f64)| {
+            from >= start && to <= end && kept_len(keep, from, to) > (to - from) / 2.0
+        };
+        let topical = said.iter().filter(heard).count();
+        if topical == 0 && !said.is_empty() {
+            continue;
+        }
         let window = &words[first.first..end_word];
         let content: Vec<String> = window
             .iter()
@@ -324,7 +339,11 @@ pub fn highlights_with_cuts(
         let shouts = window.iter().filter(|w| w.text.ends_with('!')).count() as f64;
         let energy = ((rate / mean_rate - 0.7) / 0.6 + 0.1 * shouts - dead_air / kept.max(1e-6))
             .clamp(0.0, 1.0);
-        let score = 0.45 * hook.0 + 0.25 * density.min(1.0) + 0.2 * energy + 0.1;
+        let score = 0.45 * hook.0
+            + 0.25 * density.min(1.0)
+            + 0.2 * energy
+            + 0.1
+            + TOPIC * topical.min(OFTEN) as f64;
         let mut reason = hook.1.clone();
         topics.sort_unstable();
         topics.dedup();
@@ -369,6 +388,30 @@ pub fn highlights_with_cuts(
         }
     }
     out
+}
+
+/// The moments of a recording at which somebody says what clips should be about: words or phrases
+/// with commas between them, "navigation, descent". An error when nobody says any of them.
+pub fn about(transcript: &Transcript, topic: &str) -> Result<Vec<(f64, f64)>> {
+    let listed = topic.replace([';', '\n', '&'], ",");
+    let listed = listed.replace(" and ", ",").replace(" or ", ",");
+    let phrases = listed.split(',').map(str::trim);
+    let phrases: Vec<&str> = phrases
+        .filter(|phrase| phrase.contains(char::is_alphanumeric))
+        .collect();
+    if phrases.is_empty() {
+        bail!("Say what the clips should be about, for example \"navigation, descent\".");
+    }
+    let mut said = Vec::new();
+    for phrase in phrases {
+        let found = transcript.find_in_recording(phrase)?;
+        said.extend(found.iter().map(|m| (m.source_start, m.source_end)));
+    }
+    if said.is_empty() {
+        bail!("Nobody says {topic:?} or anything like it in this recording.");
+    }
+    said.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(said)
 }
 
 fn kept_len(keep: &[(f64, f64)], start: f64, end: f64) -> f64 {
@@ -478,7 +521,7 @@ mod tests {
              We repeat that measurement before we go down.",
         );
         let keep = vec![(0.0, t.duration)];
-        let found = highlights_with_cuts(&t, &keep, 1.0, 30.0, 1);
+        let found = highlights_with_cuts(&t, &keep, 1.0, 30.0, 1, &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0].title.starts_with("We have done"),
@@ -488,10 +531,37 @@ mod tests {
     }
 
     #[test]
+    fn clips_about_a_topic_are_those_in_which_it_is_said() {
+        let talk = "Why do 90% of you never stop here? Creators always win big. \
+                    We looked at the map. Navigation takes us down slowly. \
+                    The food was good. We ate dinner late. \
+                    Then came the descents. They were long and dark.";
+        let t = words_of(talk);
+        let keep = [(0.0, t.duration)];
+        let titles = |topic: Option<&str>| -> Vec<String> {
+            let said = topic.map_or(Vec::new(), |topic| about(&t, topic).unwrap());
+            let found = highlights_with_cuts(&t, &keep, 2.0, 5.0, 3, &said);
+            found.into_iter().map(|clip| clip.title).collect()
+        };
+        assert!(titles(None)[0].starts_with("Why do 90%"));
+        let clips = titles(Some("navigation and descent"));
+        assert_eq!(clips.len(), 2, "{clips:?}");
+        assert!(
+            clips.iter().all(|clip| !clip.starts_with("Why")),
+            "{clips:?}"
+        );
+        // A word that was cut out is in no clip.
+        let map = about(&t, "Navigation").unwrap();
+        let without = [(0.0, map[0].0), (map[0].1, t.duration)];
+        assert!(highlights_with_cuts(&t, &without, 2.0, 5.0, 3, &map).is_empty());
+        assert!(about(&t, "rockets").is_err() && about(&t, " , ").is_err());
+    }
+
+    #[test]
     fn window_extends_until_kept_time_meets_the_floor() {
         let t = words_of(&"Creators can learn. ".repeat(50));
         let keep: Vec<_> = t.words.iter().map(|w| (w.start, w.end)).collect();
-        let found = highlights_with_cuts(&t, &keep, 20.0, 60.0, 1);
+        let found = highlights_with_cuts(&t, &keep, 20.0, 60.0, 1, &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         let kept: f64 = keep
             .iter()
@@ -545,7 +615,7 @@ mod tests {
             duration: 380.38,
             words,
         };
-        let found = highlights_with_cuts(&t, &[(371.92, 380.38)], 1.0, 30.0, 1);
+        let found = highlights_with_cuts(&t, &[(371.92, 380.38)], 1.0, 30.0, 1, &[]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(
             found[0].title.starts_with("And"),

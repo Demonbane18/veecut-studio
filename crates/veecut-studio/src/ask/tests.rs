@@ -489,6 +489,35 @@ fn real_requests_on_a_real_edit() {
 }
 
 #[test]
+fn while_it_listens_the_box_shows_only_that_and_escape_ends_it() {
+    let name = "while_it_listens_the_box_shows_only_that_and_escape_ends_it";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    write(&mut rig, "make it");
+    until(&mut rig, "next steps", |studio| studio.ask.mind.ready());
+    // No microphone is opened: this one never answers.
+    let waits = Job::spawn(|_| {
+        thread::sleep(Duration::from_secs(60));
+        Ok(())
+    });
+    rig.studio.ask.voice = super::voice::Voice::Fetching(waits);
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    assert!(rig.sees("Cancel") && !rig.sees("Send") && !rig.sees("Make it square"));
+    // Enter ends what is said; it does not go to the start of the video, as elsewhere.
+    rig.studio.seek(5.0);
+    rig.key(egui::Key::Enter);
+    assert_eq!(rig.studio.playhead, 5.0);
+    rig.key(egui::Key::Escape);
+    rig.frame(vec![]);
+    assert!(!rig.studio.ask.voice.busy() && rig.sees("Send"));
+    assert_eq!(rig.studio.services.prompt, "make it", "the words stay");
+}
+
+#[test]
 fn a_recording_is_read_on_this_computer_or_says_what_is_missing() {
     let tmp = tempfile::tempdir().unwrap();
     let wav = tmp.path().join("said.wav");

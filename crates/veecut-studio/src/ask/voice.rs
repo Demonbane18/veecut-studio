@@ -28,6 +28,24 @@ impl Voice {
     }
 }
 
+impl super::Ask {
+    /// The microphone, or what comes after it, has the box and its keys.
+    pub(in crate::app) fn listens(&self) -> bool {
+        self.voice.busy()
+    }
+
+    /// Escape, or Cancel. False when it does not listen.
+    pub(in crate::app) fn stop_voice(&mut self) -> bool {
+        if !self.voice.busy() {
+            return false;
+        }
+        // Dropped, a job is cancelled and a recording leaves no file.
+        self.voice = Voice::Off;
+        self.edit();
+        true
+    }
+}
+
 /// The words in the recording `wav`, which goes away.
 pub(super) fn words_in(
     wav: &Path,
@@ -141,7 +159,7 @@ impl Studio {
         let key = |ui: &egui::Ui, key| {
             ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
         };
-        let (mut stop, mut done) = (key(ui, egui::Key::Escape), false);
+        let (mut stop, mut done) = (false, false);
         let size = egui::vec2(ui.available_width(), super::REST - 18.0);
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         ui.allocate_ui_with_layout(size, layout, |ui| {
@@ -174,9 +192,7 @@ impl Studio {
             );
         });
         if stop {
-            // Dropped, a job is cancelled and a recording leaves no file.
-            self.ask.voice = Voice::Off;
-            self.ask.edit();
+            self.ask.stop_voice();
         } else if done {
             self.read_voice();
         }

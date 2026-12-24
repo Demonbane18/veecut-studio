@@ -490,6 +490,8 @@ impl Studio {
         });
         if let Some(kind) = self.services.agent
             && self.reader() == Some(Reader::Agent(kind))
+            // The row over the box says it already.
+            && !matches!(self.ask.says, Some(Says::CannotRun(_)))
             && let Some(warning) = self.services.agent_warning(kind)
         {
             let warning = egui::RichText::new(warning).small().color(theme::WARN);

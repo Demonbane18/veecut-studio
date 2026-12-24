@@ -270,6 +270,8 @@ impl Studio {
                 || self.versions.is_some()
                 || self.services.style_dialog_open();
             let open = self.document.is_some();
+            // Enter ends what is said.
+            let listens = self.ask.listens();
             let command = ctx.input_mut(|input| {
                 let (index, command) =
                     input.events.iter().enumerate().find_map(|(index, event)| {
@@ -289,7 +291,7 @@ impl Studio {
                                 {
                                     return None;
                                 }
-                                if focused.is_some()
+                                if (focused.is_some() || listens)
                                     && matches!(key, Key::Enter | Key::Space)
                                     && command != Command::SendNote
                                 {
@@ -524,6 +526,8 @@ impl Studio {
             self.closing = None;
         } else if self.versions.take().is_some() {
             // Closed; the project is as it was.
+        } else if self.ask.stop_voice() {
+            // What was typed before stays in the box.
         } else if std::mem::take(&mut self.picture.point) {
             // Also in the middle of a circle, without discarding the previous note.
             self.note_draft.drag = None;

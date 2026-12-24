@@ -314,8 +314,8 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         visual_ids.push(job.ws.add_asset(&mut p, &dir, v, AssetRole::Broll)?);
     }
     progress("Finding the beat");
-    let samples = pcm(&p, &dir, &music_id)?;
-    let beats = analyze::beats(&samples, SAMPLE_RATE);
+    // The same beats that the timeline shows and that cuts are moved to later.
+    let beats = crate::derive::beats(job.ws, &music)?;
     let music_len = p.asset(&music_id).map(|a| a.duration).unwrap_or(0.0);
     let (grid, spb) = grid(&beats, music_len);
 

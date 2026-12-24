@@ -712,12 +712,7 @@ impl Graphics {
 
     /// The box a text item fills once its entrance is over, in fractions of the canvas. None when
     /// it has no words to draw.
-    pub fn text_box(
-        &mut self,
-        canvas: &Canvas,
-        item: &Item,
-        (w, h): (u32, u32),
-    ) -> Option<Rect> {
+    pub fn text_box(&mut self, canvas: &Canvas, item: &Item, (w, h): (u32, u32)) -> Option<Rect> {
         let ItemBody::Text(text) = &item.body else {
             return None;
         };

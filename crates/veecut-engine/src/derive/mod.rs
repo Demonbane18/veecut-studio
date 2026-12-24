@@ -73,7 +73,7 @@ impl Job<'_> {
         Ok(())
     }
 
-    fn step(&mut self, done: f64) -> Result<()> {
+    pub(crate) fn step(&mut self, done: f64) -> Result<()> {
         self.check()?;
         (self.progress)(done.clamp(0.0, 1.0));
         Ok(())

@@ -100,6 +100,21 @@ Graphite uses the unmodified [Plus Jakarta Sans variable face](https://github.co
 
 `veecut cutout` uses MODNet by Zhanghan Ke et al. ([github.com/ZHKKKe/MODNet](https://github.com/ZHKKKe/MODNet)), Apache-2.0, through the ONNX export [Xenova/modnet](https://huggingface.co/Xenova/modnet) (Apache-2.0 on its model card). VeeCut pins revision `fa2fa546052fba4c08921230a26cc69a333fca12`, file `onnx/model.onnx`, 25,888,640 bytes, SHA-256 `07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9`. The model is not bundled: it is downloaded on first use to `~/.veecut/models/` and checked against that size and hash.
 
+## Voices
+
+`veecut say` and scripts in `veecut edit` speak with these on the user's own computer. None is bundled. After the user agrees to the size, VeeCut downloads them from the pinned releases into `~/.veecut/models/` and `~/.veecut/programs/` and checks each file against its size and SHA-256 (`crates/veecut-engine/src/speak/voices.rs`). A video made with them needs no credit.
+
+| What | By | License | Used for |
+| --- | --- | --- | --- |
+| [Phonon 31M English](https://huggingface.co/gradium/phonon-31m-en) and ten of its [voices](https://huggingface.co/gradium/phonon-voices) | Gradium | Apache-2.0 | English |
+| [ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) with its built-in voices, in the [GGUF copy by ggml-org](https://huggingface.co/ggml-org/ZONOS3-Mini-GGUF) | Zyphra | Apache-2.0 | Filipino, English and seven more languages |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) release b13368 | The ggml authors | MIT | runs ZONOS3-Mini, as a separate program |
+| The [recording behind the voice Tala](https://huggingface.co/CholoAsis/qnvoice-filipino-voxcpm2-gguf), a synthetic speaker | O. P. Asis | free to use, also commercially, when the app cites the work below | Filipino |
+
+Asis, O. P. (2026). *Offline Filipino Speech on iOS with Quantized VoxCPM2* [Preprint]. Zenodo. https://doi.org/10.5281/zenodo.24022272
+
+The Gemini and ElevenLabs voices run at Google and ElevenLabs with the user's own key and under their terms. ElevenLabs' free plan asks for a credit and allows no commercial use.
+
 ## Sound effects
 
 The sound kit in `.veecut/sfx/` is synthesized by VeeCut's own code. It contains no recorded or third-party samples.
@@ -123,6 +138,9 @@ Licenses as reported by `cargo metadata --format-version 1`.
 | fast_image_resize | 6.1.0 | MIT OR Apache-2.0 | scaling video frames |
 | ureq | 3.5.0 | MIT OR Apache-2.0 | downloads: models, the catalog, skills, Groq, found footage |
 | tract-onnx | 0.23.9 | MIT OR Apache-2.0 | running the cut-out model in Rust |
+| ptts, with xn | 0.10.1, 0.2.16 | MIT OR Apache-2.0 | running the English voices in Rust |
+| zyphra-textnorm | 0.4.3 | MIT AND Apache-2.0 AND Unicode-3.0 | numbers, dates and prices as words for a voice |
+| base64 | 0.23.1 | MIT OR Apache-2.0 | sound to and from the voice programs and services |
 | zip | 2.6.1 | MIT | reading `.zip` skill archives |
 
 `cargo metadata` lists every other dependency with its license. The macOS and Windows ZIPs carry every license text in `THIRD_PARTY_NOTICES`, written by `scripts/third-party-notices.py`.

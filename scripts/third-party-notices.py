@@ -35,8 +35,9 @@ ACCEPTED = {
 }
 
 # Texts in licenses/ for crates published without one: the repository they apply to, the licences
-# they cover and their files. Copied from objc2 at 7ae07cf, harfrust at d7d1526, nom at 51c3c4e and
-# AccessKit at e3d1bcf (its parts from Chromium); rust-dispatch has no licence file anywhere.
+# they cover and their files. Copied from objc2 at 7ae07cf, harfrust at d7d1526, nom at 51c3c4e, pulp
+# at 5eb07fd and AccessKit at e3d1bcf (its parts from Chromium); rust-dispatch has no licence file
+# anywhere.
 WITHOUT_FILES = [
     ("https://github.com/AccessKit/accesskit", {"Apache-2.0"}, ["Apache-2.0", "accesskit-chromium"]),
     # The font licences are inside the crate, beside the fonts.
@@ -48,6 +49,7 @@ WITHOUT_FILES = [
     ("https://github.com/harfbuzz/harfrust", {"MIT"}, ["harfrust", "harfrust-unicode"]),
     ("https://github.com/madsmtm/objc2", {"MIT"}, ["objc2"]),
     ("https://github.com/rust-bakery/nom", {"MIT"}, ["nom"]),
+    ("https://github.com/sarah-quinones/pulp/", {"MIT"}, ["pulp"]),
     ("http://github.com/SSheldon/rust-dispatch", {"MIT"}, ["dispatch"]),
     # These read the same for every project.
     (None, {"Apache-2.0"}, ["Apache-2.0"]),
@@ -103,7 +105,9 @@ def licence_files(folder):
     for path in sorted(folder.rglob("*")):
         if not path.is_file() or NOT_BUILT.intersection(path.relative_to(folder).parts):
             continue
-        named = LICENCE_NAME.search(path.name) and path.suffix != ".rs"
+        # Some crates keep the texts of what they build on in a folder: licenses/nemo-Apache-2.0.txt.
+        parts = path.relative_to(folder).parts
+        named = any(map(LICENCE_NAME.search, parts)) and path.suffix != ".rs"
         if named or (path.suffix == ".txt" and any(p.suffix in FONTS for p in path.parent.iterdir())):
             yield path
 

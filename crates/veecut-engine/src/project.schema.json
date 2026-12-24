@@ -1058,13 +1058,13 @@
           "minimum": 0
         },
         "size": {
-          "description": "Fraction of the canvas height, with meaning set by the effect.",
+          "description": "Fraction of the canvas height, with meaning set by the effect. 0 is its usual size.",
           "type": "number",
           "format": "float",
           "default": 0.0
         },
         "speed": {
-          "description": "Updates per second, with zero updating every frame unless specified otherwise.",
+          "description": "Updates per second. 0 is the effect's usual speed, for the older ones every frame.",
           "type": "number",
           "format": "float",
           "default": 0.0

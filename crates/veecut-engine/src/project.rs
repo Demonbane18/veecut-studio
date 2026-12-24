@@ -1043,10 +1043,10 @@ pub struct Effect {
     pub fx: Fx,
     #[serde(default = "one_f32")]
     pub amount: f32,
-    /// Fraction of the canvas height, with meaning set by the effect.
+    /// Fraction of the canvas height, with meaning set by the effect. 0 is its usual size.
     #[serde(default)]
     pub size: f32,
-    /// Updates per second, with zero updating every frame unless specified otherwise.
+    /// Updates per second. 0 is the effect's usual speed, for the older ones every frame.
     #[serde(default)]
     pub speed: f32,
     #[serde(default)]
@@ -1078,8 +1078,7 @@ pub enum Fx {
     Sketch,
     /// Reduces tonal levels. Higher amounts produce fewer levels.
     Posterize,
-    // Since format 5 (`Item::needs_v5` goes by the order). Where size or speed is 0 these use the
-    // default that `params` lists.
+    // Since format 5 (`Item::needs_v5` goes by the order).
     /// An old video tape: colors smear sideways and a noisy band rolls through. Speed sets how
     /// many times a second it comes by, seed the pattern.
     Vhs,
@@ -1212,13 +1211,16 @@ impl Fx {
         use ParamField::*;
 
         const STRENGTH: Param = Param::number(Amount, "Strength", 1.0, 1.0);
-        const RADIUS: Param = Param::number(Size, "Radius", 0.1, 0.0);
-        const PITCH: Param = Param::number(Size, "Spacing", 0.05, 0.0);
-        const OFFSET: Param = Param::number(Size, "Offset", 0.1, 0.0);
-        const RATE: Param = Param::number(Speed, "Refresh rate", 120.0, 0.0);
+        const BLUR: Param = Param::number(Size, "Size", 0.1, 0.01);
+        const GLOW: Param = Param::number(Size, "Size", 0.1, 0.02);
+        const PITCH: Param = Param::number(Size, "Size", 0.05, 0.0015);
+        const LINES: Param = Param::number(Size, "Size", 0.05, 0.006);
+        const JOLT: Param = Param::number(Size, "Size", 0.1, 0.025);
+        const OFFSET: Param = Param::number(Size, "Size", 0.1, 0.008);
+        // 0 is every frame of the video.
+        const RATE: Param = Param::number(Speed, "Speed", 120.0, 0.0);
         const RANDOM_SEED: Param = Param::number(Seed, "Seed", u32::MAX as f64, 0.0);
-        const LINE_WEIGHT: Param = Param::number(Size, "Line weight", 0.02, 0.0);
-        const BOIL_RATE: Param = Param::number(Speed, "Boil rate", 120.0, 0.0);
+        const LINE_WEIGHT: Param = Param::number(Size, "Size", 0.02, 0.003);
         const TINT: Param = Param {
             field: Color,
             label: "Tint",
@@ -1243,15 +1245,15 @@ impl Fx {
         const BLOCK: Param = Param::number(Size, "Size", 0.2, 0.03);
 
         match self {
-            Self::Blur => &[STRENGTH, RADIUS],
+            Self::Blur => &[STRENGTH, BLUR],
             Self::Grain => &[STRENGTH, PITCH, RATE, RANDOM_SEED],
             Self::Tone => &[STRENGTH, TINT],
-            Self::Shake => &[STRENGTH, OFFSET, RATE, RANDOM_SEED],
+            Self::Shake => &[STRENGTH, JOLT, RATE, RANDOM_SEED],
             Self::Flicker => &[STRENGTH, RATE, RANDOM_SEED],
-            Self::Glow => &[STRENGTH, RADIUS, TINT],
+            Self::Glow => &[STRENGTH, GLOW, TINT],
             Self::RgbSplit => &[STRENGTH, OFFSET],
-            Self::Scanlines => &[STRENGTH, PITCH],
-            Self::Sketch => &[STRENGTH, LINE_WEIGHT, BOIL_RATE],
+            Self::Scanlines => &[STRENGTH, LINES],
+            Self::Sketch => &[STRENGTH, LINE_WEIGHT, RATE],
             Self::Posterize => &[STRENGTH],
             Self::Vhs => &[STRENGTH, ROLL],
             Self::Fisheye | Self::Mirror | Self::Vignette | Self::Sharpen => &[STRENGTH],

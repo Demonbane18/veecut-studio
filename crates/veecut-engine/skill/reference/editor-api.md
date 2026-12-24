@@ -167,19 +167,19 @@ Any item can have a `group`: items with the same name move, duplicate and delete
 
 #### Effects
 
-`effects` is an array of up to eight objects, run in order. Each takes an `fx` slug. `amount` defaults to `1` (range `0` to `1`); `size`, `speed` and `seed` default to `0`. Sizes are fractions of canvas height; `speed` is in updates per second (up to `120`, with `0` using the effect's default). `seed` is an unsigned 32-bit integer for reproducible variation. Optional `color` is `#RRGGBB` or `#RRGGBBAA`. `veecut list effects` prints the names with their settings.
+`effects` is an array of up to eight objects, run in order. Each takes an `fx` slug. `amount` defaults to `1` (range `0` to `1`); `size`, `speed` and `seed` default to `0`. Sizes are fractions of canvas height, and `0` is the default in the table; `speed` is in updates per second (up to `120`), and `0` is the default in the table or every frame. `seed` is an unsigned 32-bit integer for reproducible variation. Optional `color` is `#RRGGBB` or `#RRGGBBAA`. `veecut list effects` prints the names with their settings.
 
 | `fx` | Parameters |
 | --- | --- |
-| `blur` | `amount` mixes in the blur; `size` sets the radius (up to `0.1`). |
-| `grain` | `amount` sets noise strength; `size` sets grain spacing (up to `0.05`); `speed` sets refresh rate; `seed` sets the pattern. |
+| `blur` | `amount` mixes in the blur; `size` sets the radius (up to `0.1`, default `0.01`). |
+| `grain` | `amount` sets noise strength; `size` sets grain spacing (up to `0.05`, default `0.0015`); `speed` sets refresh rate; `seed` sets the pattern. |
 | `tone` | `amount` mixes in a tint set by `color`. |
-| `shake` | `amount` scales the jitter; `size` sets its offset (up to `0.1`); `speed` sets refresh rate; `seed` sets the pattern. |
+| `shake` | `amount` scales the jitter; `size` sets its offset (up to `0.1`, default `0.025`); `speed` sets refresh rate; `seed` sets the pattern. |
 | `flicker` | `amount` sets exposure variation; `speed` sets refresh rate; `seed` sets the pattern. |
-| `glow` | `amount` sets bloom strength; `size` sets the radius (up to `0.1`); `color` tints the glow. |
-| `rgb_split` | `amount` mixes in separated channels; `size` sets their offset (up to `0.1`). |
-| `scanlines` | `amount` sets contrast; `size` sets line pitch (up to `0.05`). |
-| `sketch` | `amount` mixes in edges and hatching; `size` sets line weight (up to `0.02`); `speed` sets the rate of the line animation. |
+| `glow` | `amount` sets bloom strength; `size` sets the radius (up to `0.1`, default `0.02`); `color` tints the glow. |
+| `rgb_split` | `amount` mixes in separated channels; `size` sets their offset (up to `0.1`, default `0.008`). |
+| `scanlines` | `amount` sets contrast; `size` sets line pitch (up to `0.05`, default `0.006`). |
+| `sketch` | `amount` mixes in edges and hatching; `size` sets line weight (up to `0.02`, default `0.003`); `speed` sets the rate of the line animation. |
 | `posterize` | `amount` sets how far to reduce tonal levels; higher values leave fewer levels. |
 | `vhs` | Old video tape; `speed` sets how often the noisy band rolls by each second (up to `2`, default `0.25`); `seed` sets the pattern. |
 | `fisheye` | Bulges the middle like a very wide lens. |

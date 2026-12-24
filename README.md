@@ -36,13 +36,13 @@ Compare before and after. One Undo takes the whole request back.
 
 ## What is in it
 
-- **Cut:** split, trim, crop, speed, freeze, reverse, steady a shaky shot, or cut by selecting words
+- **Cut:** split, trim, crop, speed, freeze, reverse, stabilize a shaky shot, or cut by selecting words
 - **Captions:** written from what you say, in moving styles, with `.srt` files in and out
 - **Voice and sound:** AI voices in English and Filipino, voice-over, noise cleanup, music, sound effects, cuts on the beat
 - **Text and stickers:** titles, name tags, labels, and 178 stickers you can search in English or Tagalog
 - **Effects and transitions:** VHS, glow, light leak, neon, crossfade, slide, spin, zoom
 - **Looks:** color filters, your own `.cube` files, and styles for the whole video
-- **Background:** blur it, replace it, or remove a green screen
+- **Background and skin:** blur what is behind you, remove it, use a green screen, or smooth your skin
 - **Export:** TikTok, YouTube, feed or square, up to 4K, or only the sound
 
 ![Captions, text, effects, transitions, filters and stickers in VeeCut](docs/images/tabs.png)

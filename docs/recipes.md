@@ -88,13 +88,13 @@ veecut edit inbox/take.mp4 --kind documentary --find --music my-sounds/music/bed
 veecut edit inbox/take.mp4 --kind documentary --broll inbox/office.mp4 inbox/chart.png
 ```
 
-`--broll` brings your own pictures, which go first. `--find` searches free footage for the rest of the lines. In Studio's New edit these are **Choose videos or pictures** and **Find free footage online**.
+`--broll` brings your own pictures, which go first. `--find` searches free footage for the rest of the lines. On the first screen of the app these are **Add pictures** and **Find free ones**.
 
 Each search pairs a line's own name or concrete word with the video's subject (the things you say more than once), so "the test" becomes "sls test" in a video about the SLS. Results only go in when their title matches the search, and titles about abuse, violence or sex are left out. **Found footage is still matched by words, so look at every picture before you publish.**
 
 ## Found footage and rights
 
-`veecut find "IDEA"` searches the NASA Image and Video Library, Wikimedia Commons, the Internet Archive and Openverse, plus Pexels when you have connected it or `PEXELS_API_KEY` is set. It numbers the results and saves a contact sheet to `.veecut/find/last.png`. Studio has the same search in **Media > Find footage**.
+`veecut find "IDEA"` searches the NASA Image and Video Library, Wikimedia Commons, the Internet Archive and Openverse, plus Pexels when you have connected it or `PEXELS_API_KEY` is set. It numbers the results and saves a contact sheet to `.veecut/find/last.png`. The app has the same search in **Media > Stock**.
 
 `veecut find "calm piano" --music` and `veecut find "door slam" --sounds` search Openverse and Wikimedia Commons for songs and sound effects. They list only what a published video may use, with the page where you can listen. Share-alike music is left out: a video that plays it would have to go out under the same licence.
 
@@ -113,7 +113,7 @@ Each file keeps its own licence, recorded in the project. `veecut sources` shows
 | Fair use, non-free, unknown or missing | Flagged: a person must decide |
 | NASA files whose credit names someone else or that mention copyright | Flagged: only NASA's own media is public domain |
 
-A final render refuses flagged files you have not approved; drafts still render. Check the file's page and licence, then press **Approve rights** in Studio's **Media > Rights**, or run `veecut sources --approve ASSET` yourself in a terminal. Approval is yours alone: `--approve` needs an interactive terminal, agent `ops` cannot approve or unflag a source, and the MCP `sources` tool has no approve option.
+A final render refuses flagged files you have not approved; drafts still render. Check the file's page and licence, then press **Approve** in **Media > Credits** in the app, or run `veecut sources --approve ASSET` yourself in a terminal. Approval is yours alone: `--approve` needs an interactive terminal, agent `ops` cannot approve or unflag a source, and the MCP `sources` tool has no approve option.
 
 To make missing pictures instead of finding them, see [Pictures and video with Higgsfield](generate.md).
 

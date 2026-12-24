@@ -1708,8 +1708,10 @@ fn the_ruler_and_the_track_heads_stay_while_the_tracks_scroll() {
     assert_eq!(g.ruler, ruler);
     let moved = place(&rig, "Hide Main");
     assert_eq!(moved.left(), main.left());
+    assert!(moved.top() < main.top() - 20.0);
+    let row = rig.timeline.row_span(0).unwrap();
     assert!(
-        (moved.top() - main.top() - (g.first - first)).abs() < 1.0,
+        (moved.center().y - row.center()).abs() < 1.0,
         "beside its row"
     );
     // A press on the ruler goes to its time, whatever row is behind it.

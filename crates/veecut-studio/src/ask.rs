@@ -432,14 +432,14 @@ impl Studio {
             words.size().x
         };
         let hint = long(self.hint(), egui::TextStyle::Body);
-        let mut room = ui.available_width() - hint - 20.0;
+        let mut room = ui.available_width() - hint - 8.0;
         let mut fits = Vec::new();
         for suggestion in self.ask.mind.suggestions(self.ask.last) {
             if fits.len() == 3 {
                 break;
             }
             // Where a long one does not fit, the next may.
-            let wide = long(suggestion.text.clone(), egui::TextStyle::Button) + 48.0;
+            let wide = long(suggestion.text.clone(), egui::TextStyle::Button) + 50.0;
             if wide <= room {
                 room -= wide;
                 fits.push(suggestion.clone());

@@ -267,6 +267,12 @@ impl Studio {
                     }
                 }
             });
+        // It is placed by the size it had, so another message is drawn again in this frame.
+        let (key, size) = (egui::Id::unique("toasts size"), area.response.rect.size());
+        if ctx.data(|data| data.get_temp::<egui::Vec2>(key)) != Some(size) {
+            ctx.data_mut(|data| data.insert_temp(key, size));
+            ctx.request_discard("another message has another size");
+        }
         // Someone reading a message keeps it.
         if area.response.contains_pointer()
             && let Some(status) = &mut self.notices.status

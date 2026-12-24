@@ -701,11 +701,11 @@ impl Studio {
         let first = note.steps.first();
         let note_steps: Vec<String> = note.steps.iter().map(|s| s.action.clone()).collect();
         self.ask.last = first.and_then(|step| Some(actions::find(&step.action)?.group));
-        // Asked for again, it is only the last answer that counts.
+        // Done once more, it is only the last answer that counts.
         let again = |note: u64| {
             let steps = self.notes.get(note).map_or(&[][..], |old| &old.steps);
             let mut steps = steps.iter();
-            steps.any(|old| note_steps.contains(&old.action))
+            done.skipped.is_empty() && steps.any(|old| note_steps.contains(&old.action))
         };
         self.ask.findings.retain(|finding| !again(finding.note));
         let words = done.warnings.iter().cloned();

@@ -6,6 +6,7 @@ mod compose;
 mod decode;
 mod effects;
 mod fx;
+mod gallery;
 mod grade;
 pub(crate) mod hdr;
 pub(crate) mod layer;
@@ -30,6 +31,7 @@ use crate::project::{Canvas, Project};
 use compose::{Grade, Scratch};
 use decode::DecoderPool;
 pub use decode::canvas_rect;
+pub use gallery::{Gallery, Sample};
 
 pub use audio::{PreviewMix, mix_audio, preview_mix};
 

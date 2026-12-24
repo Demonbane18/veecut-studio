@@ -2193,6 +2193,10 @@ Graphics V3 (see CREDITS.md); the code is new.
   half of the shorter clip, leaves out cuts where less than half the length would fit, and spaces
   flashing kinds at least 0.4 s apart. A crossfade lengthens the clip before it by the blend, so
   nothing on the timeline moves; a cut whose file has no more to show is left out.
+- `render::Gallery` draws cards of 12 small frames (`Sample::{Effect, Transition, Text, TextLoop,
+  Filter}`) through `render_at`, about 5 ms each. Keep one per worker thread; `STILL` is the frame
+  to show at rest and `SECONDS` the length of a round. The pictures are drawn in code, or the first
+  is a frame of the person's edit.
 - Press Start 2P (OFL, from upstream Google Fonts) is embedded and preferred over an installed copy.
 - Kit sounds `chiptune` (a seamless 27.4 s loop, 16 bars at 140 BPM), `coin` (0.25 s, 988 to
   1319 Hz) and `blip` (a 45 ms pip). Kit v3 adds `tonal_pop` and `shimmer` for Graphite,

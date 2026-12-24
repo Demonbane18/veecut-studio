@@ -947,6 +947,13 @@
             }
           ]
         },
+        "turn": {
+          "description": "Quarter turns to the right, 0 to 3, for footage filmed on its side. The picture is turned\nbefore it is fitted and mirrored; `focus`, `crop` and zooms still count in it as filmed.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
         "voice": {
           "description": "Change how the voice sounds.",
           "anyOf": [

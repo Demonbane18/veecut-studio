@@ -744,7 +744,7 @@ fn video_framing(req: &FrameReq, info: Picture) -> (FocusMap, String) {
 
 /// Where `r`, a rectangle of the source picture (fractions of the source), lands on the canvas
 /// (fractions of the canvas) when `clip` is `local` seconds into its item: the same crop, focus
-/// and zoom window `DecoderPool::fill` draws with, and the same mirroring. The result may reach
+/// and zoom window `DecoderPool::fill` draws with, turned and mirrored like it. The result may reach
 /// past the canvas edges.
 pub fn canvas_rect(
     clip: &Clip,
@@ -755,6 +755,7 @@ pub fn canvas_rect(
     r: Rect,
 ) -> Rect {
     let (scale, view) = math::view_at(clip, local, duration);
+    let canvas = math::lying(clip, canvas);
     let (dec_w, dec_h) = math::decode_size(clip, canvas.0, canvas.1);
     let (map, _) = video_map(
         clip.fit,
@@ -774,12 +775,13 @@ pub fn canvas_rect(
     };
     let (x0, y0) = corner(r.x, r.y);
     let (x1, y1) = corner(r.x + r.w, r.y + r.h);
-    Rect {
-        x: if clip.flip_x { 1.0 - x1 } else { x0 },
-        y: if clip.flip_y { 1.0 - y1 } else { y0 },
+    let seen = Rect {
+        x: x0,
+        y: y0,
         w: x1 - x0,
         h: y1 - y0,
-    }
+    };
+    math::mirrored(math::turned(seen, clip.turn), clip)
 }
 
 fn frame_image(req: &FrameReq) -> Result<(Vec<u8>, FocusMap)> {
@@ -1060,6 +1062,33 @@ mod tests {
         clip.zooms[0].at = 3.0;
         let before = canvas_rect(&clip, src, canvas, 1.0, 4.0, face);
         assert!((before.y - 0.3).abs() < 1e-3);
+        // Filmed on its side and turned upright, all of the picture is there, and what was near
+        // the top is at the right.
+        let mut clip = Clip::new("a", 0.0);
+        clip.turn = 1;
+        let near = |a: Rect, b: [f32; 4]| {
+            let a = [a.x, a.y, a.w, a.h];
+            let off = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(off < 2e-3, "{a:?} is not {b:?}");
+        };
+        near(
+            canvas_rect(&clip, src, canvas, 1.0, 4.0, face),
+            [0.5, 0.45, 0.2, 0.1],
+        );
+        clip.flip_x = true;
+        near(
+            canvas_rect(&clip, src, canvas, 1.0, 4.0, face),
+            [0.3, 0.45, 0.2, 0.1],
+        );
+        (clip.turn, clip.flip_x) = (3, false);
+        near(
+            canvas_rect(&clip, src, canvas, 1.0, 4.0, face),
+            [0.3, 0.45, 0.2, 0.1],
+        );
     }
 
     /// Makes `out` with ffmpeg from `args`, split at spaces.

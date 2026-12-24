@@ -39,7 +39,7 @@ fn errors_never_echo_account_json_or_email() {
 fn an_unreachable_service_is_named_as_a_connection_problem() {
     assert_eq!(
         safe_error("Error: request failed (no response received)\n"),
-        "Could not reach Higgsfield: request failed (no response received). Check your internet connection, then check again."
+        "Could not reach Higgsfield: request failed (no response received). Check your internet connection, then check again. If other websites open, try another network."
     );
     assert_eq!(
         safe_error("Error: Not authenticated.\n"),
@@ -420,7 +420,14 @@ fn resolves_npm_launcher_to_vendor_and_refuses_bare_cmd() {
 const FAKE: &str = r##"#!/bin/sh
 case "$1 $2" in
   'account status')
+    echo asked >> "$HIGGSFIELD_TEST_WS/asked"
     case "$HIGGSFIELD_TEST_CASE" in
+      lost)
+        case $(($(wc -l < "$HIGGSFIELD_TEST_WS/asked"))) in
+          1) exec sleep 5;;
+          2) echo 'Error: request failed (no response received)' >&2; exit 1;;
+        esac;;
+      offline) echo 'Error: request failed (no response received)' >&2; exit 1;;
       signedout) echo 'Error: Not authenticated.' >&2; exit 2;;
       no-workspace) echo 'Error: No workspace selected.' >&2; exit 4;;
       failure) echo 'Error: Failed for owner@example.test' >&2; echo 'Hint: Check again' >&2; exit 1;;
@@ -436,7 +443,10 @@ case "$1 $2" in
       printf '%s\n' '{"display_name":"GPT Image 2.6","type":"image","params":[{"name":"prompt","type":"string","required":true},{"name":"aspect_ratio","type":"string","enum":["9:16","16:9","3:4","1:1"]}]}'
     fi ;;
   'generate cost') printf '%s\n' '{"credits":0.75}' ;;
-  'generate create') printf '%s\n' created >> "$HIGGSFIELD_TEST_WS/created"; printf '%s\n' '["fake-job-1"]' ;;
+  'generate create')
+    printf '%s\n' created >> "$HIGGSFIELD_TEST_WS/created"
+    if test "$HIGGSFIELD_TEST_CASE" = lost; then echo 'Error: request failed (no response received)' >&2; exit 1; fi
+    printf '%s\n' '["fake-job-1"]' ;;
   'generate wait')
     test -s "$HIGGSFIELD_TEST_WS/.veecut/higgsfield-jobs.json" || exit 1
     printf '%s\n' waited >> "$HIGGSFIELD_TEST_WS/waited"
@@ -498,6 +508,13 @@ fn fake_cli_readiness_mapping_and_filtered_environment() {
     for case in ["ready", "signedout", "no-workspace", "failure", "missing"] {
         subprocess(case);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn fake_cli_asks_again_when_a_try_is_lost_but_creates_once() {
+    subprocess("lost");
+    subprocess("offline");
 }
 
 #[cfg(unix)]
@@ -567,6 +584,34 @@ fn fake_cli_process() {
                 panic!("expected check failure")
             };
             assert!(!message.contains("owner@"));
+        }
+        "lost" => {
+            let lines = |name| {
+                let text = fs::read_to_string(ws.root.join(name)).unwrap();
+                text.lines().count()
+            };
+            let start = Instant::now();
+            assert!(matches!(hf.status(), Readiness::Ready { .. }));
+            // The first try sleeps for five seconds and the second is lost.
+            assert!(start.elapsed() < Duration::from_secs(4), "waited for it");
+            assert!(lines("asked") >= 3);
+            let limits = Limits {
+                per_job: 40.0,
+                per_day: 200.0,
+            };
+            let (wait, stop) = (Duration::ZERO, Stop::default());
+            let error =
+                generate(&ws, &hf, &job, 0.75, &limits, wait, &stop, &mut |_| {}).unwrap_err();
+            assert!(error.to_string().contains("Could not reach"), "{error:#}");
+            assert_eq!(lines("created"), 1, "a request that spends was repeated");
+        }
+        "offline" => {
+            let Readiness::CheckFailed(message) = hf.status() else {
+                panic!("expected check failure")
+            };
+            assert!(message.contains("Could not reach"), "{message}");
+            let asked = fs::read_to_string(ws.root.join("asked")).unwrap();
+            assert_eq!(asked.lines().count(), TRIES as usize);
         }
         "missing" => {
             let missing = Higgsfield {

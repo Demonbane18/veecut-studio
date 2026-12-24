@@ -7,7 +7,7 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,9 @@ pub use pictures::{
 /// The CLI's own account and workspace calls can take over 15 seconds.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(40);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+/// Higgsfield answers a free question in one to four seconds. After that, `ask` tries once more.
+const AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 4 });
+const TRIES: u32 = 6;
 const LEDGER: &str = "higgsfield-spend.jsonl";
 const JOBS: &str = "higgsfield-jobs.json";
 const RECOVERY_CHANGED: &str = "The pending Higgsfield creation changed or was resolved; run `veecut generate jobs --reconcile` again for a fresh confirmation.";
@@ -249,7 +252,7 @@ impl Higgsfield {
     }
 
     pub fn status(&self) -> Readiness {
-        let result = self.run(&args(&["account", "status", "--json"]), CHECK_TIMEOUT, None);
+        let result = self.ask(&args(&["account", "status", "--json"]), CHECK_TIMEOUT, None);
         match result {
             Ok(Some(output)) if output.status.code() == Some(2) => Readiness::SignedOut,
             Ok(Some(output)) if output.status.code() == Some(4) => Readiness::NoWorkspace,
@@ -353,9 +356,13 @@ impl Higgsfield {
 
     fn quote_with(&self, job: &Job, schema: &ModelInfo) -> Result<f64> {
         let command = job_args("cost", job, &schema.params)?;
-        let output = self
-            .run(&command, REQUEST_TIMEOUT, None)?
-            .context("Higgsfield price check timed out; no job was created")?;
+        // A start image is uploaded for its price, so that request is sent once.
+        let output = if job.start_image.is_some() {
+            self.run(&command, REQUEST_TIMEOUT, None)
+        } else {
+            self.ask(&command, REQUEST_TIMEOUT, None)
+        }?
+        .context("Higgsfield price check timed out; no job was created")?;
         let value = decode(output)?;
         let credits = value
             .get("credits")
@@ -372,9 +379,43 @@ impl Higgsfield {
         let mut argv = args(argv);
         argv.push("--json".into());
         decode(
-            self.run(&argv, timeout, None)?
+            self.ask(&argv, timeout, None)?
                 .context("Higgsfield did not answer in time")?,
         )
+    }
+
+    /// Asks something free. Some routes lose part of the new connections and the CLI waits 30
+    /// seconds on a lost one, so a silent try gets another beside it and the first answer counts.
+    /// No try is cut short, because the CLI may be renewing its sign-in. Never use this for a
+    /// request that spends credits, uploads or changes the account.
+    fn ask(
+        &self,
+        argv: &[OsString],
+        timeout: Duration,
+        stop: Option<&Stop>,
+    ) -> Result<Option<Output>> {
+        let (tx, rx) = mpsc::channel();
+        let start = Instant::now();
+        let mut latest = start;
+        let (mut begun, mut ended, mut unheard) = (0, 0, None);
+        while ended < TRIES && start.elapsed() < timeout && !stop.is_some_and(Stop::is_stopped) {
+            if begun < TRIES && (begun == ended || latest.elapsed() >= AGAIN) {
+                begun += 1;
+                latest = Instant::now();
+                let (hf, argv, tx) = (self.clone(), argv.to_vec(), tx.clone());
+                thread::spawn(move || tx.send(hf.run(&argv, timeout, None)));
+            }
+            match rx.recv_timeout(Duration::from_millis(25)) {
+                Ok(Ok(Some(output))) if lost(&output) => {
+                    ended += 1;
+                    unheard = Some(output);
+                }
+                Ok(Ok(None)) => ended += 1,
+                Ok(answer) => return answer,
+                Err(_) => {}
+            }
+        }
+        Ok(unheard)
     }
 
     fn run(
@@ -492,6 +533,19 @@ fn unreachable(line: &str) -> bool {
     .any(|words| lower.contains(words))
 }
 
+fn error_line(stderr: &str) -> Option<&str> {
+    stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("Error:") || line.starts_with("error:"))
+}
+
+/// The request never reached Higgsfield, or its answer never came back.
+fn lost(output: &Output) -> bool {
+    !output.status.success()
+        && error_line(&String::from_utf8_lossy(&output.stderr)).is_some_and(unreachable)
+}
+
 /// Only the error line and hint reach the UI. Account JSON and sensitive lines never do.
 pub fn safe_error(stderr: &str) -> String {
     static EMAIL: LazyLock<Regex> =
@@ -522,17 +576,13 @@ pub fn safe_error(stderr: &str) -> String {
             .take(400)
             .collect()
     };
-    let error = stderr
-        .lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("Error:") || line.starts_with("error:"));
     let hint = stderr
         .lines()
         .map(str::trim)
         .find(|line| line.starts_with("Hint:"));
-    let mut message = match error {
+    let mut message = match error_line(stderr) {
         Some(line) if unreachable(line) => format!(
-            "Could not reach Higgsfield: {}. Check your internet connection, then check again.",
+            "Could not reach Higgsfield: {}. Check your internet connection, then check again. If other websites open, try another network.",
             clean(
                 line.split_once(':')
                     .map_or(line, |(_, detail)| detail)
@@ -1490,7 +1540,7 @@ pub fn resume(
         // The CLI can time out before our clock. Check only within the caller's remaining wait.
         let remaining = wait.saturating_sub(started.elapsed());
         let argv = args(&["generate", "get", job_id, "--json"]);
-        let check = hf.run(&argv, remaining.min(CHECK_TIMEOUT), Some(stop))?;
+        let check = hf.ask(&argv, remaining.min(CHECK_TIMEOUT), Some(stop))?;
         match check {
             Some(output) if output.status.success() => decode(output)?,
             None => {

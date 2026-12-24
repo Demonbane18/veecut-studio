@@ -671,7 +671,15 @@ shared asset reader and validated ops; generation itself does not edit or save a
 CLI errors expose only the first error line and hint, with private details removed, never raw
 account output. An error line that means the request never left the computer (no response,
 DNS, refused or reset connections) becomes "Could not reach Higgsfield: … Check your internet
-connection, then check again." CLI unlimited plans still spend credits on generated media.
+connection, then check again. If other websites open, try another network." CLI unlimited plans
+still spend credits on generated media.
+
+Some routes lose part of the new connections, and the CLI waits 30 seconds on a lost one. So
+`Higgsfield::ask` sends a free request (account, workspaces, models, a price, job lookups) again
+when it has been silent for four seconds, up to six times beside each other, and takes the first
+answer. The time limit is the same as for one try. An answer such as "signed out" ends it at once.
+No try is cut short, because the CLI may be renewing its sign-in. Creating a job, a price with a
+start image (which uploads it) and account changes go out once.
 
 `pictures_for_lines` quotes one default-model image for each ordered timed line. Its prompt
 joins the style, the topic (the recipe's opening line or the track name, as "A scene about

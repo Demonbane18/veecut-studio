@@ -1,0 +1,347 @@
+//! What is said in the edit as it plays now: every kept word at its timeline time, whichever
+//! recording it comes from. Cut decisions are made on this, so they hold after hand edits.
+
+use std::path::Path;
+
+use anyhow::{Result, bail};
+
+use super::{Edit, Scene, loudness};
+use crate::analyze::{self, CutPlan, CutSettings};
+use crate::captions;
+use crate::project::{Item, ItemBody, Project, TrackKind};
+use crate::recipes;
+use crate::transcript::{Transcript, TranscriptWord};
+
+/// The words on the timeline and the clips that carry them.
+pub(super) struct Said {
+    /// Timeline times. The asset name means nothing.
+    pub words: Transcript,
+    /// Stretches where a listened-to recording plays at normal speed: only here is quiet a pause.
+    pub voice: Vec<(f64, f64)>,
+    clips: Vec<Voice>,
+}
+
+struct Voice {
+    asset: String,
+    start: f64,
+    end: f64,
+    src_in: f64,
+    speed: f64,
+}
+
+impl Said {
+    /// `None` when VeeCut has not listened to this edit yet.
+    pub fn saved(dir: &Path, project: &Project) -> Option<Said> {
+        let heard = recipes::heard(dir, project).ok()?;
+        (!heard.is_empty()).then(|| Said::new(project, &heard))
+    }
+
+    pub fn new(project: &Project, heard: &[Transcript]) -> Said {
+        let mut words = Vec::new();
+        let mut clips = Vec::new();
+        for transcript in heard {
+            let spans = captions::spans(project, &transcript.asset);
+            transcript.visit_words(&spans, |_, i, start, end| {
+                words.push(TranscriptWord {
+                    start,
+                    end,
+                    ..transcript.words[i].clone()
+                });
+            });
+            clips.extend(spans.iter().map(|span| Voice {
+                asset: transcript.asset.clone(),
+                start: span.start,
+                end: span.end,
+                src_in: span.src_in,
+                speed: span.speed,
+            }));
+        }
+        words.sort_by(|a, b| a.start.total_cmp(&b.start));
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        correct(project, &mut words);
+        let mut voice: Vec<(f64, f64)> = Vec::new();
+        for clip in &clips {
+            // A sped-up stretch was kept on purpose, to show what happens while nobody talks.
+            if (clip.speed - 1.0).abs() > 0.01 || muted(project, clip) {
+                continue;
+            }
+            match voice.last_mut() {
+                Some(last) if clip.start <= last.1 + 0.001 => last.1 = last.1.max(clip.end),
+                _ => voice.push((clip.start, clip.end)),
+            }
+        }
+        Said {
+            words: Transcript {
+                asset: String::new(),
+                provider: String::new(),
+                language: heard.first().and_then(|t| t.language.clone()),
+                duration: super::length(project),
+                words,
+            },
+            voice,
+            clips,
+        }
+    }
+
+    /// The loudness of the voice along the timeline, silent where nobody was recorded. `None` when
+    /// a recording has not been measured and `measure` is off.
+    fn loudness(&self, dir: &Path, project: &Project, measure: bool) -> Option<Vec<f32>> {
+        let rate = f64::from(loudness::RATE);
+        let mut out = vec![0.0; (self.words.duration * rate).ceil() as usize];
+        let mut known = std::collections::BTreeMap::new();
+        for clip in &self.clips {
+            let levels = match known.entry(clip.asset.as_str()) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let asset = project.asset(&clip.asset)?;
+                    entry.insert(if measure {
+                        loudness::of(dir, project, asset).ok()?
+                    } else {
+                        loudness::saved(dir, project, asset)?
+                    })
+                }
+            };
+            let first = (clip.start * rate).round() as usize;
+            let last = ((clip.end * rate).round() as usize).min(out.len());
+            for (k, value) in out.iter_mut().enumerate().take(last).skip(first) {
+                let t = (k as f64 + 0.5) / rate;
+                let source = clip.src_in + (t - clip.start) * clip.speed;
+                *value = levels
+                    .get((source * rate) as usize)
+                    .copied()
+                    .unwrap_or_default();
+            }
+        }
+        Some(out)
+    }
+
+    /// The cuts a careful editor would make in the edit as it is now, in timeline seconds. Without
+    /// the loudness of the recordings the words' own times are trusted.
+    pub fn plan(
+        &self,
+        dir: &Path,
+        project: &Project,
+        settings: &CutSettings,
+        measure: bool,
+    ) -> CutPlan {
+        let levels = self.loudness(dir, project, measure).unwrap_or_default();
+        analyze::plan_cuts(&self.words, &levels, loudness::RATE, settings)
+    }
+
+    /// The parts of `from..to` where a voice was recorded.
+    pub fn voiced(&self, from: f64, to: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.voice
+            .iter()
+            .map(move |&(a, b)| (a.max(from), b.min(to)))
+            .filter(|(a, b)| b > a)
+    }
+
+    /// Every place `phrase` is said, as word index ranges. Case, punctuation, contractions ("we
+    /// have" is "we've") and spaces inside a word ("rail cars" is "railcars") do not matter.
+    pub fn find(&self, phrase: &str) -> Vec<std::ops::Range<usize>> {
+        let wanted = joined(phrase.split_whitespace());
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let spoken: Vec<String> = self.words.words.iter().map(|w| plain(&w.text)).collect();
+        let mut found: Vec<std::ops::Range<usize>> = Vec::new();
+        for first in 0..spoken.len() {
+            if spoken[first].is_empty() || found.last().is_some_and(|f| first < f.end) {
+                continue;
+            }
+            let mut rest = wanted.as_str();
+            for (i, word) in spoken.iter().enumerate().skip(first) {
+                match rest.strip_prefix(word.as_str()) {
+                    Some("") => {
+                        found.push(first..i + 1);
+                        break;
+                    }
+                    Some(left) => rest = left,
+                    None => break,
+                }
+            }
+        }
+        found
+    }
+
+    /// The words said that look most like `phrase`, when something does.
+    pub fn nearest(&self, phrase: &str) -> Option<(String, f64)> {
+        let wanted = joined(phrase.split_whitespace());
+        let len = phrase.split_whitespace().count().max(1);
+        let words = &self.words.words;
+        let mut best: Option<(f64, usize, usize)> = None;
+        for size in len.saturating_sub(1).max(1)..=len + 1 {
+            for first in 0..(words.len() + 1).saturating_sub(size) {
+                let said = joined(words[first..first + size].iter().map(|w| w.text.as_str()));
+                let long = wanted.chars().count().max(said.chars().count()).max(1);
+                let far = super::understand::distance(&wanted, &said) as f64 / long as f64;
+                if best.is_none_or(|b| far < b.0) {
+                    best = Some((far, first, size));
+                }
+            }
+        }
+        best.filter(|b| b.0 <= 0.4).map(|(_, first, size)| {
+            let near = &words[first..first + size];
+            let text: Vec<&str> = near.iter().map(|w| w.text.trim()).collect();
+            (
+                text.join(" ")
+                    .trim_matches(|c: char| ",.;:!?".contains(c))
+                    .to_string(),
+                near[0].start,
+            )
+        })
+    }
+
+    /// Timeline start and end of the words `range`.
+    pub fn time(&self, range: &std::ops::Range<usize>) -> (f64, f64) {
+        let words = &self.words.words[range.clone()];
+        (
+            words[0].start,
+            words.iter().map(|w| w.end).fold(0.0, f64::max),
+        )
+    }
+
+    /// The one time `phrase` is said, or the one the playhead is on when it is said more often.
+    pub fn once(&self, phrase: &str, at: f64) -> Result<(f64, f64)> {
+        let found = self.find(phrase);
+        let times: Vec<_> = found.iter().map(|range| self.time(range)).collect();
+        match times.as_slice() {
+            [] => bail!(self.not_said(phrase)),
+            [only] => Ok(*only),
+            several => several
+                .iter()
+                .find(|(a, b)| (*a..=*b).contains(&at))
+                .copied()
+                .map_or_else(
+                    || {
+                        bail!(
+                            "{} is said {} times, at {}. Give a few more words around the one you mean.",
+                            super::quote(phrase, 40),
+                            several.len(),
+                            clocks(several)
+                        )
+                    },
+                    Ok,
+                ),
+        }
+    }
+
+    pub fn not_said(&self, phrase: &str) -> String {
+        let near = self
+            .nearest(phrase)
+            .map(|(text, at)| {
+                format!(
+                    " The closest is {} at {}.",
+                    super::quote(&text, 60),
+                    super::clock(at)
+                )
+            })
+            .unwrap_or_default();
+        format!(
+            "Nobody says {} in this edit.{near}",
+            super::quote(phrase, 60)
+        )
+    }
+}
+
+pub(super) fn clocks(times: &[(f64, f64)]) -> String {
+    times
+        .iter()
+        .map(|t| super::clock(t.0))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn muted(project: &Project, clip: &Voice) -> bool {
+    project
+        .tracks
+        .iter()
+        .filter(|track| matches!(track.kind, TrackKind::Main | TrackKind::Audio))
+        .flat_map(|track| &track.items)
+        .filter(|item| (item.start - clip.start).abs() < 1e-6)
+        .filter_map(Item::clip)
+        .any(|c| c.asset == clip.asset && c.src_in == clip.src_in && c.muted)
+}
+
+/// Words corrected in the captions replace the misheard ones, so a search, a hook and a cut see
+/// what the person sees.
+fn correct(project: &Project, words: &mut [TranscriptWord]) {
+    let mut shown = captions::current(project)
+        .iter()
+        .filter_map(|item| match &item.body {
+            ItemBody::Caption(page) => Some((item.start, page)),
+            _ => None,
+        })
+        .flat_map(|(start, page)| {
+            page.words
+                .iter()
+                .map(move |w| (start + w.start, start + w.end, w.text.as_str()))
+        })
+        .peekable();
+    for word in words {
+        while shown.next_if(|s| s.1 <= word.start + 0.001).is_some() {}
+        if let Some(s) = shown.peek()
+            && (s.0 - word.start).abs() < 0.05
+            && (s.1 - word.end).abs() < 0.05
+            && s.2 != word.text
+        {
+            word.text = s.2.to_string();
+        }
+    }
+}
+
+const CONTRACTIONS: [(&str, &str); 9] = [
+    ("n't", "not"),
+    ("'ve", "have"),
+    ("'re", "are"),
+    ("'ll", "will"),
+    ("'m", "am"),
+    ("'d", "would"),
+    ("'s", "is"),
+    ("gonna", "goingto"),
+    ("wanna", "wantto"),
+];
+
+/// Lowercase letters and digits of a word with its contraction written out.
+fn plain(word: &str) -> String {
+    let word = word.to_lowercase().replace(['’', '‘'], "'");
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let long = match word {
+        "can't" => "cannot".to_string(),
+        "won't" => "willnot".to_string(),
+        "let's" => "letus".to_string(),
+        _ => CONTRACTIONS
+            .iter()
+            .find_map(|(short, long)| Some(format!("{}{long}", word.strip_suffix(short)?)))
+            .unwrap_or_else(|| word.to_string()),
+    };
+    long.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+fn joined<'w>(words: impl Iterator<Item = &'w str>) -> String {
+    words.map(plain).collect()
+}
+
+impl Scene<'_> {
+    pub(super) fn said(&self) -> Option<Said> {
+        Said::saved(self.dir(), self.project)
+    }
+}
+
+impl Edit<'_> {
+    /// The words of the working copy. Listens first when nobody has.
+    pub(super) fn said(&mut self) -> Result<Said> {
+        let dir = self.scene.dir();
+        if let Some(said) = Said::saved(dir, &self.p) {
+            return Ok(said);
+        }
+        (self.progress)("Listening to the words first");
+        let heard = recipes::listen(self.scene.ws, dir, &self.p, self.stop, self.progress)?;
+        Ok(Said::new(&self.p, &heard))
+    }
+
+    /// [`Said::plan`] on the working copy, with the sound measured.
+    pub(super) fn plan(&self, said: &Said, settings: &CutSettings) -> CutPlan {
+        said.plan(self.scene.dir(), &self.p, settings, true)
+    }
+}

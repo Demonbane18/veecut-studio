@@ -7,7 +7,7 @@ use crate::transcribe::NoSpeech;
 /// The recordings that carry the speech of `project`, in timeline order: clips with sound on the
 /// main track or, when none is heard there, voices on the audio tracks (narration over
 /// pictures). Music, ducked beds and sound effects do not count.
-pub(super) fn speakers(project: &Project) -> Vec<&Asset> {
+pub(crate) fn speakers(project: &Project) -> Vec<&Asset> {
     let on = |kind: TrackKind| {
         let mut found: Vec<&Asset> = Vec::new();
         let clips = project

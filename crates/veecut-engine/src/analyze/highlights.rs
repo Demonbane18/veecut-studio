@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{clean_token, ends_sentence};
-use crate::transcript::Transcript;
+use crate::transcript::{Sentence, Transcript};
 
 /// A candidate clip, in source seconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -146,6 +146,44 @@ pub fn highlights(
         }
     }
     out
+}
+
+/// What one sentence is worth on its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strength {
+    /// 0 to 1; higher is better.
+    pub score: f64,
+    /// It opens mid-thought ("And that's why…"), so it needs the sentence before it.
+    pub follows: bool,
+}
+
+/// How much each of `sentences` of `transcript` gives a viewer, by the same signs [`highlights`]
+/// looks for: a strong opening and the video's topic words.
+pub fn strengths(transcript: &Transcript, sentences: &[Sentence]) -> Vec<Strength> {
+    let mut freq: HashMap<String, usize> = HashMap::new();
+    for w in &transcript.words {
+        let t = clean_token(&w.text);
+        if is_content(&t) {
+            *freq.entry(t).or_default() += 1;
+        }
+    }
+    sentences
+        .iter()
+        .map(|sentence| {
+            let content: Vec<String> = transcript.words[sentence.first..sentence.end_word]
+                .iter()
+                .map(|w| clean_token(&w.text))
+                .filter(|t| is_content(t))
+                .collect();
+            let topical = content.iter().filter(|t| freq[*t] >= 2).count();
+            let density = topical as f64 / content.len().max(1) as f64;
+            let opener = sentence.text.split_whitespace().next().map(clean_token);
+            Strength {
+                score: 0.6 * hook(&sentence.text).0 + 0.4 * density,
+                follows: opener.is_some_and(|t| CONNECTORS.contains(&t.as_str())),
+            }
+        })
+        .collect()
 }
 
 fn is_content(token: &str) -> bool {

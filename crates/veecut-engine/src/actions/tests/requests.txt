@@ -1,0 +1,319 @@
+# What people type, and what it must mean. "-" means nothing here does all of it, so an agent gets it.
+# The edit: 27 s of talking with captions, earth.jpg and drone.mp4 unused, chill.mp3 in Files, playhead at 4 s.
+
+# Cut pauses
+cut the pauses | cut_pauses
+Cut pauses | cut_pauses
+remove silence | cut_pauses
+remove the silences please | cut_pauses
+can you get rid of the dead air? | cut_pauses
+take out all the awkward pauses | cut_pauses
+delete long pauses | cut_pauses
+cut the puases | cut_pauses
+remove the silent parts | cut_pauses
+trim the gaps | cut_pauses
+tighten it up | cut_pauses pace=tight
+make it tighter | cut_pauses pace=tight
+make it snappier | cut_pauses pace=tight
+tanggalin ang patay na oras | cut_pauses
+tanggalin mo yung mga pause | cut_pauses
+pakicut yung mga pauses | cut_pauses
+alisin ang mga tahimik na part | cut_pauses
+i-cut mo yung mga silence | cut_pauses
+paki tanggal ng mga dead air | cut_pauses
+cut out the quiet parts | cut_pauses
+
+# Cut retakes
+cut the retakes | cut_retakes
+remove the repeated lines | cut_retakes
+remove the ums | cut_retakes
+take out the ums and uhs | cut_retakes
+remove filler words | cut_retakes
+get rid of my mistakes | cut_retakes
+cut the bad takes | cut_retakes
+tanggalin ang mga paulit-ulit | cut_retakes
+alisin yung mga "um" | cut_retakes
+remove the parts i repeated | cut_retakes
+
+# Cut phrase
+cut "you leave long pauses" | cut_phrase phrase=you leave long pauses
+cut the part where I say you leave long pauses | cut_phrase phrase=you leave long pauses
+remove the part where i say when you record yourself | cut_phrase phrase=when you record yourself
+remove the word "sometimes" everywhere | cut_phrase phrase=sometimes which=all
+delete the phrase "hi this is the sample" | cut_phrase phrase=hi this is the sample
+tanggalin yung sinabi kong long pauses | cut_phrase phrase=long pauses
+tanggalin mo yung "sample recording" | cut_phrase phrase=sample recording
+cut the first "you say a line" | cut_phrase phrase=you say a line which=first
+remove "sample recording" and the last "you say a line" | cut_phrase phrase=sample recording ; cut_phrase phrase=you say a line which=last
+cut the last sentence | -
+cut the part where I say something about bananas | -
+
+# Make shorter
+make it 30 seconds | make_shorter length=30
+make this 15 seconds long | make_shorter length=15
+shorten it to 20 seconds | make_shorter length=20
+cut it down to 15 seconds | make_shorter length=15
+cut to 20s | make_shorter length=20
+make it shorter | make_shorter
+make it 10 seconds shorter | make_shorter length=18
+trim it to under 20 seconds | make_shorter length=20
+turn this into a 15 second reel | make_shorter length=15
+trim it down to under a minute for reels | make_shorter length=60
+15 second version | make_shorter length=15
+paikliin mo | make_shorter
+paikliin mo to 15 seconds | make_shorter length=15
+gawin mong 15 seconds | make_shorter length=15
+gawing 20 seconds lang | make_shorter length=20
+make it half a minute | make_shorter length=30
+make it one minute | make_shorter length=60
+make it 1 minute and 30 seconds | make_shorter length=90
+
+# Captions
+add captions | add_captions
+add subtitles | add_captions
+captions please | add_captions
+put captions on it | add_captions
+add cpations | add_captions
+i want subtitles | add_captions
+lagyan ng captions | add_captions
+lagyan mo ng subtitle | add_captions
+pa-caption naman | add_captions
+big yellow captions | caption_style style=big_yellow
+make the captions big and yellow | caption_style style=big_yellow
+big TikTok captions, yellow | caption_style style=big_yellow
+use karaoke captions | caption_style style=karaoke
+change the captions to karaoke style | caption_style style=karaoke
+clean captions | caption_style style=clean
+make the captions clean | caption_style style=clean
+minimal captions please | caption_style style=minimal
+one word at a time captions | caption_style style=bold_pop
+tiktok style captions | caption_style style=bold_pop
+netflix style subtitles | caption_style style=subtitle
+make the captions yellow | caption_style color=#FFE100
+make captions white | caption_style color=#FFFFFF
+gawing dilaw ang captions | caption_style color=#FFE100
+change caption color to pink | caption_style color=#FF6FB5
+make the captions bigger | caption_size size=bigger
+bigger captions | caption_size size=bigger
+bigger subtitles please | caption_size size=bigger
+make the subtitles a bit larger | caption_size size=bigger
+smaller captions | caption_size size=smaller
+make captions smaller | caption_size size=smaller
+lakihan ang captions | caption_size size=bigger
+lakihan mo yung subtitle | caption_size size=bigger
+liitan ang captions | caption_size size=smaller
+palakihin mo yung text ng captions | caption_size size=bigger
+increase caption size | caption_size size=bigger
+remove the captions | remove_captions
+delete subtitles | remove_captions
+tanggalin ang captions | remove_captions
+hide the captions | remove_captions
+
+# Fix a word
+change "sample" to "example" | fix_word wrong=sample right=example
+change VeeCut to VeeCut Studio | fix_word wrong=VeeCut right=VeeCut Studio
+replace "Studio" with "STUDIO" | fix_word wrong=Studio right=STUDIO
+fix veecut to VeeCut in the captions | fix_word wrong=veecut right=VeeCut
+sample should be demo | fix_word wrong=sample right=demo
+it says sample but it should be demo | fix_word wrong=sample right=demo
+it should say demo, not sample | fix_word wrong=sample right=demo
+it's demo, not sample | fix_word wrong=sample right=demo
+palitan ang sample ng demo | fix_word wrong=sample right=demo
+the caption says "sample" but I said "simple" | fix_word right=simple wrong=sample
+dapat "VeeCut" hindi "Bikat" | fix_word right=VeeCut wrong=Bikat
+change banana to mango | -
+
+# Text
+add a hook | add_hook
+add hook "Stop wasting money" | add_hook text=Stop wasting money
+put a hook that says stop doing this | add_hook text=stop doing this
+add a hook: You are editing wrong | add_hook text=You are editing wrong
+lagyan mo ng hook | add_hook
+add a title "Day 1" | add_title text=Day 1
+add title "Space weather" at 0:03 | add_title text=Space weather at=3
+put "Day 1" at 0:05 for 2 seconds | add_title text=Day 1 at=5 seconds=2
+pop in a title "Space weather" at 3 seconds | add_title text=Space weather at=3
+add text that says subscribe now at 0:10 | add_title text=subscribe now at=10
+lagyan ng title na "Araw 1" | add_title text=Araw 1
+add a title Day 1 in Baguio | add_title text=Day 1 in Baguio
+add a title | -
+add a name tag for Juan dela Cruz, Founder | name_tag name=Juan dela Cruz role=Founder
+name tag "Ana Reyes" "Chef" | name_tag name=Ana Reyes role=Chef
+add my name Juan dela Cruz | name_tag name=Juan dela Cruz
+put a lower third that says Ana Reyes | name_tag name=Ana Reyes
+lagyan ng name tag na "Ana Reyes" | name_tag name=Ana Reyes
+add an end card | end_card
+add an end screen "Follow for part 2" | end_card text=Follow for part 2
+put "Follow me" at the end | end_card text=Follow me
+lagyan ng outro | end_card
+
+# Sound
+add music | add_music
+add some background music | add_music
+add chill music | add_music
+add chill music that gets quieter when I talk | add_music
+put music under my voice | add_music
+lagyan ng music | add_music
+lagyan mo ng background music | add_music
+lagyan ng tugtog | add_music
+add sunday-drive.mp3 | add_music file=asset-4
+use sunday-drive.mp3 as the music | add_music file=asset-4
+remove the music | remove_music
+tanggalin mo yung music | remove_music
+take out the background music | remove_music
+add sound effects | add_sounds
+add sfx | add_sounds
+lagyan ng sound effects | add_sounds
+add whooshes | add_sounds
+
+# Picture
+put this picture here | picture_here file=asset-2
+add earth.jpg | picture_here file=asset-2
+show earth.jpg on the left | picture_here file=asset-2 side=left
+put earth.jpg on the right when I say long pauses | picture_here file=asset-2 phrase=long pauses side=right
+show earth.jpg at 0:05 for 3 seconds | picture_here file=asset-2 at=5 seconds=3
+show the picture while I say sample recording | picture_here file=asset-2 phrase=sample recording
+ilagay ang earth.jpg sa kaliwa | picture_here file=asset-2 side=left
+ipakita ang picture kapag sinabi ko long pauses | picture_here file=asset-2 phrase=long pauses
+add b-roll | add_broll
+use my b-roll | add_broll
+add some cutaways | add_broll
+lagyan ng b-roll | add_broll
+add drone.mp4 as b-roll | add_broll file=asset-3
+blur the top right corner | hide_this area=top_right
+hide the bottom left | hide_this area=bottom_left
+blur the top left corner from 0:05 to 0:10 | hide_this area=top_left from=5 to=10
+takpan ang baba | hide_this area=bottom
+censor the middle between 2 and 4 seconds | hide_this area=center from=2 to=4
+make it cinematic | cinematic
+give it a cinematic look | cinematic
+make it look like a movie | cinematic
+cinematic please | cinematic
+gawin mong cinematic | cinematic
+use the arcade theme | apply_style style=veecut-arcade
+use the arcade style | apply_style style=veecut-arcade
+apply graphite | apply_style style=veecut-graphite
+make it skylight style | apply_style style=veecut-skylight
+
+# Motion
+zoom in while she talks | punch_ins
+add punch-ins | punch_ins
+add zooms | punch_ins
+add some zoom ins | punch_ins
+lagyan ng zoom | punch_ins
+slow down 0:05 to 0:07 | slow_motion from=5 to=7
+slow motion from 5 to 7 seconds | slow_motion from=5 to=7
+slow down from 0:05 to 0:07 to half speed | slow_motion from=5 speed=0.5 to=7
+play 0:05-0:07 in slow motion | slow_motion from=5 to=7
+slow down when I say long pauses | slow_motion phrase=long pauses
+bagalan ang 0:05 hanggang 0:07 | slow_motion from=5 to=7
+speed up 0:05 to 0:10 | speed_up from=5 to=10
+speed up from 5 to 10 seconds by 3x | speed_up from=5 speed=3 to=10
+play 0:05 to 0:10 at 2x | speed_up from=5 speed=2 to=10
+bilisan mo 0:05 to 0:10 | speed_up from=5 to=10
+speed up from 20s to the end | speed_up from=20 to=28
+speed up the part where he says long pauses | speed_up phrase=long pauses
+speed up the first 3 seconds | speed_up from=0 to=3
+speed up the silence | speed_silence
+fast forward the quiet parts | speed_silence
+speed up the waiting parts | speed_silence
+
+# Shape
+make it square | change_shape shape=1:1
+make it 1:1 | change_shape shape=1:1
+make it 9:16 | change_shape shape=9:16
+convert to 16:9 | change_shape shape=16:9
+make it vertical | change_shape shape=9:16
+vertical version | change_shape shape=9:16
+make a square version | change_shape shape=1:1
+gawing vertical | change_shape shape=9:16
+gawin mong pang tiktok | change_shape shape=9:16
+make it widescreen without cropping | change_shape fill=whole shape=16:9
+
+# The whole edit
+start over | start_over
+go back to the first draft | start_over
+ibalik sa umpisa | start_over
+check the video | check_video
+i-check mo | check_video
+is it ready? | check_video
+
+# More than one
+cut the pauses and add captions | cut_pauses ; add_captions
+cut the pauses and make captions bigger | cut_pauses ; caption_size size=bigger
+remove the pauses and the music | cut_pauses ; remove_music
+add captions, music and a hook | add_captions ; add_music ; add_hook
+make it 15 seconds, add music and make it cinematic | make_shorter length=15 ; add_music ; cinematic
+tanggalin ang mga pause tapos lagyan ng captions | cut_pauses ; add_captions
+lagyan ng music at captions | add_music ; add_captions
+make it square then add big yellow captions | change_shape shape=1:1 ; caption_style style=big_yellow
+make it 15 seconds and punchier | make_shorter length=15 ; cut_pauses pace=tight ; punch_ins
+cut the pauses, big yellow captions, add an end card | cut_pauses ; caption_style style=big_yellow ; end_card
+make the captions yellow and bigger | caption_style style=big_yellow
+use karaoke captions and make them bigger | caption_style style=karaoke ; caption_size size=bigger
+cut the pauses and add a name tag for Ana Reyes | cut_pauses ; name_tag name=Ana Reyes
+
+# For an agent
+make it feel like a Wes Anderson film | -
+rewrite my script | -
+make it better | -
+make it more engaging | -
+make it go viral | -
+fix the lighting | -
+blur the background | -
+blur my face | -
+remove the background | -
+make me look younger | -
+translate the captions to Tagalog | -
+add captions in Spanish | -
+dub it in English | -
+find the best moments and make 3 clips | -
+cut the pauses but keep the one before the joke | -
+don't cut the pauses | -
+cut everything except the intro | -
+cut the first 5 seconds | -
+cut from 0:05 to 0:10 | -
+swap the first two clips | -
+move the captions to the top | -
+change the font to Comic Sans | -
+make the title blue | -
+move the title to the left | -
+lower the music | -
+make the music louder | -
+change the music to something happier | -
+fade out the music at the end | -
+add music only at the start | -
+cut the music at 0:10 | -
+replace the picture with a cat | -
+find footage of a rocket launch | -
+generate a picture of a dog | -
+make a thumbnail | -
+post it on TikTok | -
+export it | -
+how do I cut the pauses? | -
+what does punch-in mean? | -
+why is the video so long | -
+make it slower | -
+remove "sample" and "long pauses" | cut_phrase phrase=sample ; cut_phrase phrase=long pauses
+put the "sample" clip after the "pauses" clip | -
+make the video faster | -
+zoom in on my face at 0:05 | -
+zoom in on her face | -
+add a voice over | -
+freeze the last frame | -
+play it backwards | -
+add a transition between every clip | -
+ayusin mo yung kulay | -
+gawin mong mas maganda | -
+pagandahin mo | -
+ano ang problema dito | -
+huwag mong tanggalin ang captions | -
+make a joke about my boss | -
+tell me what I should improve | -
+sync the cuts to the beat | -
+add emojis to the captions | -
+remove the captions from 0:05 to 0:10 | -
+make it 30 seconds but keep the part about space | -
+hello | -
+thanks | -
+undo that | -

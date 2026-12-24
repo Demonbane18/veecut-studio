@@ -1,0 +1,941 @@
+//! The list itself, and the two actions about the edit as a whole: starting over and checking it.
+//!
+//! Voice-over, Blur background, Freeze and Reverse join this list when the parts they need are in;
+//! an action is listed only when [`super::run`] can do it.
+
+use anyhow::{Context, Result, bail};
+
+use super::said::Said;
+use super::{Action, Edit, FileKind, Group, Input, InputKind, Report, clock, nothing, quote};
+use crate::captions;
+use crate::graphics::{self, FaceFit};
+use crate::project::{AssetRole, ItemBody, Project, TrackKind, VideoKind};
+use crate::recipes::{self, EditRequest, REVIEW_PREFIX, SUMMARY_PREFIX, count};
+use crate::render::{self, Quality, RenderOptions};
+use crate::transcript::Transcript;
+use crate::workspace::relink;
+use crate::{footage, qa};
+
+use VideoKind::{
+    Clips, Documentary, Explainer, Podcast, Promo, TalkingHeadLong, TalkingHeadShort, Tutorial,
+    Vlog,
+};
+
+const DAY: f64 = 24.0 * 60.0 * 60.0;
+
+/// A moment on the timeline, worked out when left out.
+const fn moment(id: &'static str, label: &'static str) -> Input {
+    Input {
+        id,
+        label,
+        kind: InputKind::Seconds {
+            min: 0.0,
+            max: DAY,
+            default: None,
+        },
+        required: false,
+    }
+}
+
+const fn lasts(default: Option<f64>) -> Input {
+    Input {
+        id: "seconds",
+        label: "Seconds",
+        kind: InputKind::Seconds {
+            min: 0.5,
+            max: 600.0,
+            default,
+        },
+        required: false,
+    }
+}
+
+const fn text(id: &'static str, label: &'static str, required: bool) -> Input {
+    Input {
+        id,
+        label,
+        kind: InputKind::Text { default: None },
+        required,
+    }
+}
+
+const fn choice(
+    id: &'static str,
+    label: &'static str,
+    options: &'static [(&'static str, &'static str)],
+    default: &'static str,
+) -> Input {
+    Input {
+        id,
+        label,
+        kind: InputKind::Choice { options, default },
+        required: false,
+    }
+}
+
+const fn number(id: &'static str, label: &'static str, min: f64, max: f64, default: f64) -> Input {
+    Input {
+        id,
+        label,
+        kind: InputKind::Number { min, max, default },
+        required: false,
+    }
+}
+
+const fn file(what: FileKind, required: bool) -> Input {
+    Input {
+        id: "file",
+        label: "File",
+        kind: InputKind::File { what },
+        required,
+    }
+}
+
+const STRENGTH: Input = choice(
+    "strength",
+    "Strength",
+    &[("soft", "Soft"), ("medium", "Medium"), ("strong", "Strong")],
+    "medium",
+);
+
+pub(super) static ACTIONS: &[Action] = &[
+    Action {
+        id: "cut_pauses",
+        name: "Cut pauses",
+        about: "Removes the silences between words",
+        icon: "scissors",
+        group: Group::Cut,
+        words: &[
+            "cut the pauses",
+            "tighten the video",
+            "pauses",
+            "tanggalin ang patay na oras",
+        ],
+        inputs: &[choice(
+            "pace",
+            "Pace",
+            &[("natural", "Natural"), ("tight", "Tight")],
+            "natural",
+        )],
+        kinds: &[
+            TalkingHeadShort,
+            TalkingHeadLong,
+            Tutorial,
+            Podcast,
+            Clips,
+            Explainer,
+            Documentary,
+        ],
+    },
+    Action {
+        id: "cut_retakes",
+        name: "Cut retakes",
+        about: "Removes lines said twice, false starts and ums",
+        icon: "repeat",
+        group: Group::Cut,
+        words: &[
+            "cut the retakes",
+            "remove the ums",
+            "remove ums and repeats",
+            "remove filler words and mistakes",
+            "tanggalin ang paulit-ulit",
+        ],
+        inputs: &[choice(
+            "which",
+            "Which",
+            &[("sure", "Clear ones"), ("all", "All")],
+            "sure",
+        )],
+        kinds: &[
+            TalkingHeadShort,
+            TalkingHeadLong,
+            Tutorial,
+            Podcast,
+            Clips,
+            Explainer,
+            Documentary,
+        ],
+    },
+    Action {
+        id: "cut_phrase",
+        name: "Cut phrase",
+        about: "Removes words by what is said",
+        icon: "text-strikethrough",
+        group: Group::Cut,
+        words: &["cut the part where I say", "tanggalin yung sinabi kong"],
+        inputs: &[
+            text("phrase", "Words", true),
+            choice(
+                "which",
+                "Which",
+                &[
+                    ("only", "The only one"),
+                    ("first", "First"),
+                    ("last", "Last"),
+                    ("all", "All"),
+                ],
+                "only",
+            ),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "make_shorter",
+        name: "Make shorter",
+        about: "Keeps the strongest lines up to a length",
+        icon: "arrows-in-line-horizontal",
+        group: Group::Cut,
+        words: &[
+            "make it shorter",
+            "shorten the video",
+            "paikliin mo",
+            "a shorter version",
+            "make a shorter cut",
+        ],
+        inputs: &[Input {
+            id: "length",
+            label: "Length",
+            kind: InputKind::Seconds {
+                min: 5.0,
+                max: 3600.0,
+                default: None,
+            },
+            required: false,
+        }],
+        kinds: &[
+            TalkingHeadShort,
+            TalkingHeadLong,
+            Podcast,
+            Clips,
+            Documentary,
+            Vlog,
+        ],
+    },
+    Action {
+        id: "add_captions",
+        name: "Add captions",
+        about: "Writes what is said on the picture",
+        icon: "closed-captioning",
+        group: Group::Captions,
+        words: &[
+            "add captions",
+            "captions",
+            "lagyan ng captions",
+            "captions on",
+        ],
+        inputs: &[],
+        kinds: &[],
+    },
+    Action {
+        id: "caption_style",
+        name: "Caption style",
+        about: "Changes how the captions look",
+        icon: "text-aa",
+        group: Group::Captions,
+        words: &[
+            "big yellow captions",
+            "clean captions",
+            "karaoke captions",
+            "bold pop captions",
+            "minimal captions",
+            "subtitle style captions",
+            "make the captions yellow",
+        ],
+        inputs: &[
+            choice(
+                "style",
+                "Style",
+                &[
+                    ("big_yellow", "Big yellow"),
+                    ("clean", "Clean"),
+                    ("karaoke", "Karaoke"),
+                    ("bold_pop", "Bold pop"),
+                    ("subtitle", "Subtitle"),
+                    ("minimal", "Minimal"),
+                ],
+                "big_yellow",
+            ),
+            Input {
+                id: "color",
+                label: "Color",
+                kind: InputKind::Color { default: None },
+                required: false,
+            },
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "caption_size",
+        name: "Caption size",
+        about: "Makes the captions bigger or smaller",
+        icon: "text-t",
+        group: Group::Captions,
+        words: &[
+            "bigger captions",
+            "make the captions bigger",
+            "add big captions",
+            "lakihan ang captions",
+        ],
+        inputs: &[choice(
+            "size",
+            "Size",
+            &[("bigger", "Bigger"), ("smaller", "Smaller")],
+            "bigger",
+        )],
+        kinds: &[],
+    },
+    Action {
+        id: "fix_word",
+        name: "Fix a word",
+        about: "Corrects a misheard word everywhere",
+        icon: "pencil-simple",
+        group: Group::Captions,
+        words: &["fix the word", "correct the spelling", "itama ang salita"],
+        inputs: &[
+            text("wrong", "Wrong word", true),
+            text("right", "Right word", true),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "remove_captions",
+        name: "Remove captions",
+        about: "Takes the captions off",
+        icon: "x-square",
+        group: Group::Captions,
+        words: &[
+            "remove the captions",
+            "hide the captions",
+            "tanggalin ang captions",
+        ],
+        inputs: &[],
+        kinds: &[],
+    },
+    Action {
+        id: "add_hook",
+        name: "Add hook",
+        about: "Opens with big text that makes people stay",
+        icon: "lightning",
+        group: Group::Text,
+        words: &["add a hook", "hook", "lagyan ng hook"],
+        inputs: &[text("text", "Text", false)],
+        kinds: &[
+            TalkingHeadShort,
+            TalkingHeadLong,
+            Clips,
+            Explainer,
+            Documentary,
+            Podcast,
+        ],
+    },
+    Action {
+        id: "add_title",
+        name: "Add title",
+        about: "Pops in text, clear of the face",
+        icon: "text-h",
+        group: Group::Text,
+        words: &["add a title", "title", "lagyan ng title"],
+        inputs: &[
+            text("text", "Text", true),
+            moment("at", "From"),
+            lasts(Some(3.0)),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "name_tag",
+        name: "Name tag",
+        about: "Shows who is talking",
+        icon: "identification-badge",
+        group: Group::Text,
+        words: &["add a name tag", "name tag", "lagyan ng pangalan"],
+        inputs: &[
+            text("name", "Name", true),
+            text("role", "Role", false),
+            moment("at", "From"),
+        ],
+        kinds: &[
+            TalkingHeadShort,
+            TalkingHeadLong,
+            Podcast,
+            Documentary,
+            Clips,
+        ],
+    },
+    Action {
+        id: "end_card",
+        name: "End card",
+        about: "Asks people to follow at the end",
+        icon: "flag-checkered",
+        group: Group::Text,
+        words: &["add an end card", "end card", "lagyan ng outro"],
+        inputs: &[
+            Input {
+                id: "text",
+                label: "Text",
+                kind: InputKind::Text {
+                    default: Some("Follow for more"),
+                },
+                required: false,
+            },
+            lasts(Some(3.0)),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "add_music",
+        name: "Add music",
+        about: "Plays under the video, quieter while you talk",
+        icon: "music-notes",
+        group: Group::Sound,
+        words: &["add music", "music", "lagyan ng music", "use this song"],
+        inputs: &[file(FileKind::Audio, false)],
+        kinds: &[
+            TalkingHeadShort,
+            TalkingHeadLong,
+            Tutorial,
+            Podcast,
+            Clips,
+            Explainer,
+            Documentary,
+            Vlog,
+            Promo,
+        ],
+    },
+    Action {
+        id: "remove_music",
+        name: "Remove music",
+        about: "Takes the music out",
+        icon: "speaker-slash",
+        group: Group::Sound,
+        words: &["remove the music", "tanggalin ang music"],
+        inputs: &[],
+        kinds: &[],
+    },
+    Action {
+        id: "add_sounds",
+        name: "Add sounds",
+        about: "A small sound when text or a picture lands",
+        icon: "speaker-high",
+        group: Group::Sound,
+        words: &[
+            "add sound effects",
+            "sound effects",
+            "lagyan ng sound effects",
+        ],
+        inputs: &[choice(
+            "level",
+            "Level",
+            &[("soft", "Soft"), ("loud", "Loud")],
+            "soft",
+        )],
+        kinds: &[],
+    },
+    Action {
+        id: "picture_here",
+        name: "Picture here",
+        about: "Puts a picture beside the speaker",
+        icon: "image",
+        group: Group::Picture,
+        words: &["put this picture", "add picture", "ilagay ang picture"],
+        inputs: &[
+            file(FileKind::Any, true),
+            text("phrase", "While saying", false),
+            moment("at", "From"),
+            lasts(None),
+            choice(
+                "side",
+                "Side",
+                &[
+                    ("clear", "Clear side"),
+                    ("left", "Left"),
+                    ("right", "Right"),
+                    ("top", "Top"),
+                    ("bottom", "Bottom"),
+                    ("full", "Full screen"),
+                ],
+                "clear",
+            ),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "add_broll",
+        name: "Add B-roll",
+        about: "Covers lines with your own footage",
+        icon: "film-strip",
+        group: Group::Picture,
+        words: &["add b-roll", "b-roll", "use my b-roll", "lagyan ng b-roll"],
+        inputs: &[file(FileKind::Any, false)],
+        kinds: &[],
+    },
+    Action {
+        id: "hide_this",
+        name: "Hide this",
+        about: "Blurs a spot people should not see",
+        icon: "eye-slash",
+        group: Group::Picture,
+        words: &["blur this", "takpan ito"],
+        inputs: &[
+            choice(
+                "area",
+                "Area",
+                &[
+                    ("center", "Center"),
+                    ("top_left", "Top left"),
+                    ("top", "Top"),
+                    ("top_right", "Top right"),
+                    ("left", "Left"),
+                    ("right", "Right"),
+                    ("bottom_left", "Bottom left"),
+                    ("bottom", "Bottom"),
+                    ("bottom_right", "Bottom right"),
+                ],
+                "center",
+            ),
+            number("x", "Left edge", 0.0, 1.0, 0.0),
+            number("y", "Top edge", 0.0, 1.0, 0.0),
+            number("w", "Width", 0.0, 1.0, 1.0),
+            number("h", "Height", 0.0, 1.0, 1.0),
+            moment("from", "From"),
+            moment("to", "To"),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "cinematic",
+        name: "Cinematic look",
+        about: "Film colors and black bars",
+        icon: "film-slate",
+        group: Group::Picture,
+        words: &["make it cinematic", "cinematic", "add a cinematic look"],
+        inputs: &[
+            STRENGTH,
+            choice("bars", "Bars", &[("on", "On"), ("off", "Off")], "on"),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "apply_style",
+        name: "Apply style",
+        about: "Restyles the whole video with a look you have",
+        icon: "paint-brush",
+        group: Group::Picture,
+        words: &["use the style"],
+        inputs: &[text("style", "Style", true)],
+        kinds: &[],
+    },
+    Action {
+        id: "punch_ins",
+        name: "Punch-ins",
+        about: "Zooms in and out as you talk",
+        icon: "magnifying-glass-plus",
+        group: Group::Motion,
+        words: &["add punch-ins", "punch-ins", "lagyan ng zoom"],
+        inputs: &[STRENGTH],
+        kinds: &[TalkingHeadShort, TalkingHeadLong, Podcast, Clips],
+    },
+    Action {
+        id: "slow_motion",
+        name: "Slow motion",
+        about: "Slows a part down; captions stay on the words",
+        icon: "timer",
+        group: Group::Motion,
+        words: &[
+            "slow down",
+            "make it slow motion",
+            "play in slow motion",
+            "bagalan",
+        ],
+        inputs: &[
+            moment("from", "From"),
+            moment("to", "To"),
+            text("phrase", "While saying", false),
+            number("speed", "Speed", 0.1, 0.9, 0.5),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "speed_up",
+        name: "Speed up",
+        about: "Plays a part faster; captions stay on the words",
+        icon: "fast-forward",
+        group: Group::Motion,
+        words: &["speed up", "make it faster", "play faster", "bilisan"],
+        inputs: &[
+            moment("from", "From"),
+            moment("to", "To"),
+            text("phrase", "While saying", false),
+            number("speed", "Speed", 1.1, 8.0, 2.0),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "speed_silence",
+        name: "Speed up silence",
+        about: "Fast-forwards the parts where nobody talks",
+        icon: "skip-forward",
+        group: Group::Motion,
+        words: &[
+            "speed up the silence",
+            "make the silence faster",
+            "bilisan ang tahimik",
+        ],
+        inputs: &[
+            Input {
+                id: "from",
+                label: "Longer than",
+                kind: InputKind::Seconds {
+                    min: 1.0,
+                    max: 60.0,
+                    default: Some(2.0),
+                },
+                required: false,
+            },
+            number("speed", "Up to", 2.0, 16.0, 8.0),
+        ],
+        kinds: &[Tutorial, TalkingHeadLong],
+    },
+    Action {
+        id: "change_shape",
+        name: "Change shape",
+        about: "Vertical, wide, square or for the feed",
+        icon: "frame-corners",
+        group: Group::Shape,
+        words: &["make it vertical", "gawing vertical"],
+        inputs: &[
+            choice(
+                "shape",
+                "Shape",
+                &[
+                    ("9:16", "Vertical"),
+                    ("16:9", "Wide"),
+                    ("1:1", "Square"),
+                    ("4:5", "Feed"),
+                ],
+                "9:16",
+            ),
+            choice(
+                "fill",
+                "Fill",
+                &[("crop", "Crop"), ("whole", "Whole picture")],
+                "crop",
+            ),
+        ],
+        kinds: &[],
+    },
+    Action {
+        id: "start_over",
+        name: "Start over",
+        about: "Goes back to the first draft; Undo brings this back",
+        icon: "arrow-counter-clockwise",
+        group: Group::Make,
+        words: &["start over", "make it from scratch", "ibalik sa umpisa"],
+        inputs: &[],
+        kinds: &[],
+    },
+    Action {
+        id: "check_video",
+        name: "Check video",
+        about: "Looks for lost words, covered faces and sound problems",
+        icon: "check-circle",
+        group: Group::Check,
+        words: &["check the video", "i-check mo", "check for problems"],
+        inputs: &[choice(
+            "listen",
+            "Listen to it",
+            &[("no", "No"), ("yes", "Yes, takes minutes")],
+            "no",
+        )],
+        kinds: &[],
+    },
+];
+
+pub(super) fn choice_label(action: &str, input: &str, id: &str) -> &'static str {
+    let kind = &super::find(action)
+        .and_then(|action| action.inputs.iter().find(|i| i.id == input))
+        .expect("a listed input")
+        .kind;
+    match kind {
+        InputKind::Choice { options, .. } => options
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map_or("", |(_, label)| *label),
+        _ => "",
+    }
+}
+
+/// Goes back to the draft the recipe made. While the first saved versions are still there that is
+/// the very same draft; after that the recipe runs again on the same recordings.
+pub(super) fn start_over(edit: &mut Edit) -> Result<Report> {
+    let made = |p: &Project| p.markers.iter().any(|m| m.note.starts_with(SUMMARY_PREFIX));
+    let dir = edit.scene.dir();
+    let snapshots = edit.scene.ws.snapshots(dir)?;
+    let intact = snapshots
+        .first()
+        .and_then(|first| first.file_stem()?.to_str()?.parse::<u64>().ok())
+        == Some(1);
+    let draft = if intact {
+        snapshots
+            .iter()
+            .filter_map(|file| Project::load(file).ok())
+            .find(|p| made(p) && !p.main().items.is_empty())
+    } else {
+        None
+    };
+    let was = made(&edit.p);
+    if let Some(draft) = draft {
+        if draft.tracks == edit.p.tracks && draft.canvas == edit.p.canvas {
+            return nothing("This still is the first draft.");
+        }
+        edit.p = Project {
+            name: edit.p.name.clone(),
+            ..draft
+        };
+    } else if intact && was {
+        return nothing("This still is the first draft.");
+    } else {
+        again(edit)?;
+    }
+    edit.look_at = Some(0.0);
+    Ok(("Back to the first draft".into(), None))
+}
+
+/// Runs the recipe for this kind of video on the same recordings and takes over its draft.
+fn again(edit: &mut Edit) -> Result<()> {
+    let (ws, dir) = (edit.scene.ws, edit.scene.dir());
+    let p = &edit.p;
+    if p.kind == VideoKind::Clips {
+        bail!("This clip was cut from a longer video. Make the clips again from that recording.");
+    }
+    let of = |role: AssetRole| {
+        p.assets
+            .iter()
+            .filter(move |asset| asset.role == role)
+            .map(|asset| p.asset_path(dir, asset))
+            .collect::<Vec<_>>()
+    };
+    let request = EditRequest {
+        sources: of(AssetRole::Source),
+        broll: [of(AssetRole::Broll), of(AssetRole::Image)].concat(),
+        music: of(AssetRole::Music).into_iter().next(),
+        voice: of(AssetRole::Voice).into_iter().next(),
+        canvas: Some(p.canvas.clone()),
+        name: Some(p.name.clone()),
+        render: false,
+        ..EditRequest::new(p.kind)
+    };
+    let report = recipes::edit_until(
+        ws,
+        &request,
+        edit.progress,
+        &mut |_| bail!("Starting over does not make new pictures."),
+        edit.stop,
+    )?;
+    let made = report.projects.first().context("the recipe made nothing")?;
+    let taken = (|| -> Result<Project> {
+        let draft = Project::load(&made.join(crate::project::PROJECT_FILE))?;
+        // The draft's words belong to its assets, so they come along.
+        for file in Transcript::paths(made)? {
+            let name = file.file_name().context("a transcript has a name")?;
+            std::fs::copy(&file, dir.join(name))?;
+        }
+        Ok(draft)
+    })();
+    // The recipe's own folder was only a place to work in.
+    for folder in &report.projects {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    edit.p = Project {
+        name: edit.p.name.clone(),
+        ..taken?
+    };
+    Ok(())
+}
+
+/// Problems a viewer would notice, in plain words, found without rendering anything.
+pub(super) fn problems(edit: &Edit) -> Vec<String> {
+    let p = &edit.p;
+    let dir = edit.scene.dir();
+    let mut found = Vec::new();
+    let end = edit.length();
+    let missing = relink::missing(p, dir);
+    if !missing.is_empty() {
+        let names: Vec<String> = missing
+            .iter()
+            .map(|asset| {
+                asset
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        found.push(format!(
+            "{} cannot be found: {}.",
+            count(names.len(), "file"),
+            names.join(", ")
+        ));
+    }
+    if p.duration() > end + 0.3 {
+        found.push(format!(
+            "Something runs on for {} after the picture ends, over black.",
+            super::seconds(p.duration() - end)
+        ));
+    }
+    let mut graphics = edit.graphics();
+    let hidden: Vec<f64> = graphics
+        .caption_placements(p)
+        .iter()
+        .filter(|page| page.face == FaceFit::Hidden)
+        .map(|page| page.start)
+        .collect();
+    if let Some(first) = hidden.first() {
+        found.push(format!(
+            "{} no room beside the face or text, the first at {}.",
+            match hidden.len() {
+                1 => "1 caption has".to_string(),
+                n => format!("{n} captions have"),
+            },
+            clock(*first)
+        ));
+    }
+    let size = (p.canvas.width, p.canvas.height);
+    for track in p
+        .tracks
+        .iter()
+        .filter(|t| !t.hidden && matches!(t.kind, TrackKind::Text | TrackKind::Overlay))
+    {
+        for item in &track.items {
+            let (place, what) = match &item.body {
+                ItemBody::Text(text) => (
+                    graphics.text_box(&p.canvas, item, size),
+                    quote(&text.text.replace('*', ""), 30),
+                ),
+                ItemBody::Clip(clip) => (clip.frame, super::picture::file_name(p, &clip.asset)),
+                _ => continue,
+            };
+            let Some(place) = place else { continue };
+            let covered = graphics::faces_between(p, item.start, item.end())
+                .iter()
+                .any(|face| {
+                    let w = (place.x + place.w).min(face.x + face.w) - place.x.max(face.x);
+                    let h = (place.y + place.h).min(face.y + face.h) - place.y.max(face.y);
+                    w > 0.0 && h > 0.0 && w * h > 0.15 * face.w * face.h
+                });
+            if covered {
+                found.push(format!("{what} covers the face at {}.", clock(item.start)));
+            }
+        }
+    }
+    found.extend(clipped_words(dir, p));
+    let flagged = footage::blocking_sources(p).len();
+    if flagged > 0 {
+        found.push(format!(
+            "{} a rights check before the final export.",
+            match flagged {
+                1 => "1 file needs".to_string(),
+                n => format!("{n} files need"),
+            }
+        ));
+    }
+    found
+}
+
+/// Words a cut goes through.
+fn clipped_words(dir: &std::path::Path, p: &Project) -> Vec<String> {
+    const LOST: f64 = 0.12;
+    let mut lost = Vec::new();
+    for transcript in recipes::heard(dir, p).unwrap_or_default() {
+        let spans = captions::spans(p, &transcript.asset);
+        transcript.visit_words(&spans, |span, i, start, _| {
+            let (word, span) = (&transcript.words[i], &spans[span]);
+            let gone = (word.end - span.src_out).max(span.src_in - word.start);
+            // The next clip may go on exactly where this one stops.
+            let goes_on = spans.iter().any(|other| {
+                (other.src_in - span.src_out).abs() < 0.02 && word.end > span.src_out
+                    || (span.src_in - other.src_out).abs() < 0.02 && word.start < span.src_in
+            });
+            if gone > LOST.max((word.end - word.start) * 0.3) && !goes_on {
+                lost.push((start, word.text.clone()));
+            }
+        });
+    }
+    lost.sort_by(|a, b| a.0.total_cmp(&b.0));
+    lost.iter()
+        .take(3)
+        .map(|(at, word)| format!("A cut goes through {} at {}.", quote(word, 30), clock(*at)))
+        .collect()
+}
+
+pub(super) fn check_video(edit: &mut Edit) -> Result<Report> {
+    let mut found = problems(edit);
+    let dir = edit.scene.dir();
+    if edit.values.choice("listen") == "yes" {
+        (edit.progress)("Exporting a test copy to listen to");
+        let folder = tempfile::tempdir().context("making a place for the test copy")?;
+        let file = folder.path().join("check.mp4");
+        let options = RenderOptions::for_canvas(&edit.p.canvas, Quality::Draft);
+        let stop = edit.stop;
+        let made = render::export(&edit.p, dir, &file, &options, &mut |_| !stop.is_stopped())?;
+        found.extend(qa::check_with(&file, made.loudness)?.problems);
+        if Said::saved(dir, &edit.p).is_some() {
+            let words = qa::check_words(
+                &edit.p,
+                dir,
+                &file,
+                &recipes::transcribe_options(None)?,
+                edit.progress,
+            )?;
+            if words.missing > 0 {
+                found.push(format!(
+                    "{} of {} words cannot be heard, the first at {}.",
+                    words.missing,
+                    words.expected,
+                    words
+                        .issues
+                        .iter()
+                        .find(|issue| issue.missing)
+                        .map(|issue| clock(issue.at))
+                        .unwrap_or_default()
+                ));
+            }
+        }
+    } else if relink::missing(&edit.p, dir).is_empty() {
+        (edit.progress)("Checking the sound");
+        let wav = tempfile::NamedTempFile::new().context("making a place for the sound")?;
+        render::mix_audio(&edit.p, dir, wav.path(), None, true)?;
+        let loud = qa::loudness(wav.path())?;
+        let target = edit.p.audio.target_lufs;
+        match loud.integrated_lufs.filter(|lufs| *lufs > -60.0) {
+            None => found.push("The video has no sound.".into()),
+            Some(lufs) if (lufs - target).abs() > 2.0 => found.push(format!(
+                "The sound is {} than usual for social media.",
+                if lufs < target { "quieter" } else { "louder" }
+            )),
+            Some(_) => {}
+        }
+    }
+    let open = edit
+        .p
+        .markers
+        .iter()
+        .filter(|m| !m.done && m.note.starts_with(REVIEW_PREFIX))
+        .count();
+    if open > 0 {
+        found.push(format!(
+            "{} from the first draft still open.",
+            match open {
+                1 => "1 note is".to_string(),
+                n => format!("{n} notes are"),
+            }
+        ));
+    }
+    let title = match found.len() {
+        0 => "Nothing to fix".to_string(),
+        n => count(n, "thing") + " to check",
+    };
+    edit.warnings = found;
+    Ok((title, Some(String::new())))
+}

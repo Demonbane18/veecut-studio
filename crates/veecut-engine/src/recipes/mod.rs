@@ -10,8 +10,11 @@ mod listen;
 mod receipt;
 pub mod sample;
 mod speech;
+pub(crate) use listen::speakers;
 pub use listen::{heard, listen};
 pub use receipt::save_edit_receipt;
+pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
+pub(crate) use speech::{Camera, punch_between};
 
 use std::path::{Path, PathBuf};
 
@@ -596,7 +599,7 @@ fn skill_look_dir(ws: &Workspace, name: &str) -> Result<PathBuf> {
 /// punch-ins inside it follow a speaker who moves, and one false detection cannot drag them off.
 /// Only clips a recipe already aimed (focus set) and whose source has face boxes change. A zoom
 /// without its own focus gets the face over its own stretch.
-fn aim_clips_at_faces(project: &mut Project) {
+pub(crate) fn aim_clips_at_faces(project: &mut Project) {
     let faces = project.faces.clone();
     for item in &mut project.main_mut().items {
         let len = item.duration;
@@ -650,7 +653,7 @@ fn style_language(style: &Style) -> Option<String> {
 }
 
 /// How config.toml says to transcribe.
-fn transcribe_options(language: Option<String>) -> Result<TranscribeOptions> {
+pub(crate) fn transcribe_options(language: Option<String>) -> Result<TranscribeOptions> {
     let config = Config::load()?;
     Ok(TranscribeOptions {
         provider: match config.transcribe.provider.as_str() {
@@ -914,7 +917,25 @@ pub(crate) fn text_sfx(job: &mut Job, dir: &Path, project: &mut Project) -> Resu
     if starts.is_empty() {
         return Ok(());
     }
-    let files = audio_files(&job.ws.root.join("my-sounds/sfx"));
+    let own = sounds_at(job.ws, project, dir, &starts, 0.0)?;
+    job.report.summary.push(if own {
+        format!("Sound effects on {}", count(starts.len(), "text moment"))
+    } else {
+        "Put a soft tick where text appears".into()
+    });
+    Ok(())
+}
+
+/// A sound at each of `starts`: the user's own from `my-sounds/sfx` in turn (then true), else the
+/// kit's soft tick set against the voice. `louder` moves both up or down in dB.
+pub(crate) fn sounds_at(
+    ws: &Workspace,
+    project: &mut Project,
+    dir: &Path,
+    starts: &[f64],
+    louder: f32,
+) -> Result<bool> {
+    let files = audio_files(&ws.root.join("my-sounds/sfx"));
     if files.is_empty() {
         let cues: Vec<sfx::Cue> = starts
             .iter()
@@ -927,16 +948,14 @@ pub(crate) fn text_sfx(job: &mut Job, dir: &Path, project: &mut Project) -> Resu
             .assets
             .iter()
             .find(|a| matches!(a.role, AssetRole::Source | AssetRole::Voice) && a.has_audio)
-            .and_then(|a| sfx::loudness(&project.asset_path(dir, a), None).ok());
-        sfx::place(job.ws, project, dir, &cues, voice)?;
-        job.report
-            .summary
-            .push("Put a soft tick where text appears".into());
-        return Ok(());
+            .and_then(|a| sfx::loudness(&project.asset_path(dir, a), None).ok())
+            .unwrap_or(sfx::DEFAULT_VOICE_LUFS);
+        sfx::place(ws, project, dir, &cues, Some(voice + louder))?;
+        return Ok(false);
     }
     let mut ids = Vec::new();
     for file in &files {
-        ids.push(job.ws.add_asset(project, dir, file, AssetRole::Sfx)?);
+        ids.push(ws.add_asset(project, dir, file, AssetRole::Sfx)?);
     }
     let track = audio_track(project, "sfx", "Sound effects")?;
     for (n, start) in starts.iter().enumerate() {
@@ -954,20 +973,16 @@ pub(crate) fn text_sfx(job: &mut Job, dir: &Path, project: &mut Project) -> Resu
                 (start - 0.05).max(0.0),
                 0.0,
                 len,
-                0.5,
+                0.5 * 10f32.powf(louder / 20.0),
                 false,
             )?;
         }
     }
-    job.report.summary.push(format!(
-        "Sound effects on {}",
-        count(starts.len(), "text moment")
-    ));
-    Ok(())
+    Ok(true)
 }
 
 /// "1 pause", "5 pauses": a count with its noun, for the lines a recipe reports.
-pub(super) fn count(n: usize, noun: &str) -> String {
+pub(crate) fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -1286,42 +1301,7 @@ pub(crate) fn place_broll(
     let placed = ids.len().min(moments.len());
     for (k, id) in ids.iter().take(placed).enumerate() {
         let (a, b) = moments[k * moments.len() / placed];
-        let asset = project.asset(id).context("B-roll asset vanished")?.clone();
-        let is_image = asset.kind == AssetKind::Image;
-        let len = (b - a)
-            .clamp(1.5, 3.0)
-            .min(if is_image { 3.0 } else { asset.duration });
-        let src_in = if is_image {
-            0.0
-        } else {
-            (asset.duration * 0.1).min(asset.duration - len).max(0.0)
-        };
-        let done = ops::apply(
-            project,
-            &Op::AddClip {
-                asset: id.clone(),
-                track: Some("broll".into()),
-                start: Some(a),
-                index: None,
-                src_in,
-                duration: Some(len),
-                frame: None,
-                volume: None,
-                duck: None,
-            },
-        )?;
-        let patch = if is_image {
-            serde_json::json!({ "muted": true, "ken_burns": KenBurns { from_scale: 1.0, to_scale: 1.08, from_focus: None, to_focus: None, smooth: false, phase: [0.0, 1.0] } })
-        } else {
-            serde_json::json!({ "muted": true })
-        };
-        ops::apply(
-            project,
-            &Op::Patch {
-                item: done.items[0].clone(),
-                patch,
-            },
-        )?;
+        cut_away(project, id, "broll", a, (b - a).clamp(1.5, 3.0))?;
     }
     if placed < ids.len() {
         job.report.review.push(format!("{} B-roll file(s) were not placed: there are more files than sentences after the hook.", ids.len() - placed));
@@ -1332,6 +1312,58 @@ pub(crate) fn place_broll(
             .push(format!("{placed} B-roll cutaways at sentence starts"));
     }
     Ok(())
+}
+
+/// One full-frame cutaway over `track` from `start`, for `len` seconds or as long as the footage
+/// lasts. Footage plays muted; stills get a slow push-in. Returns the new item's id.
+pub(crate) fn cut_away(
+    project: &mut Project,
+    asset: &str,
+    track: &str,
+    start: f64,
+    len: f64,
+) -> Result<String> {
+    let footage = project.asset(asset).context("B-roll asset vanished")?;
+    let is_image = footage.kind == AssetKind::Image;
+    let (len, src_in) = if is_image {
+        (len, 0.0)
+    } else {
+        let len = len.min(footage.duration);
+        (
+            len,
+            (footage.duration * 0.1)
+                .min(footage.duration - len)
+                .max(0.0),
+        )
+    };
+    let done = ops::apply(
+        project,
+        &Op::AddClip {
+            asset: asset.into(),
+            track: Some(track.into()),
+            start: Some(start),
+            index: None,
+            src_in,
+            duration: Some(len),
+            frame: None,
+            volume: None,
+            duck: None,
+        },
+    )?;
+    let id = done.items[0].clone();
+    let patch = if is_image {
+        serde_json::json!({ "muted": true, "ken_burns": KenBurns { from_scale: 1.0, to_scale: 1.08, from_focus: None, to_focus: None, smooth: false, phase: [0.0, 1.0] } })
+    } else {
+        serde_json::json!({ "muted": true })
+    };
+    ops::apply(
+        project,
+        &Op::Patch {
+            item: id.clone(),
+            patch,
+        },
+    )?;
+    Ok(id)
 }
 
 pub(crate) fn audio_files(dir: &Path) -> Vec<PathBuf> {
@@ -1352,7 +1384,7 @@ pub(crate) fn audio_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn first_audio(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn first_audio(dir: &Path) -> Option<PathBuf> {
     audio_files(dir).into_iter().next()
 }
 

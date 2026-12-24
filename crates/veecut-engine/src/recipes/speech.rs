@@ -20,22 +20,9 @@ use crate::transcript::Transcript;
 /// Herk Edit Kit's camera for talking heads: alternate wide and punched-in framing, switching
 /// at cuts and phrase boundaries, falling back to word gaps before `max_shot` (its measured
 /// reels: shots 1.1-1.4 s on average, none over about 2.8 s). Long-form uses slower numbers.
-pub(super) fn punch_ins(
-    project: &mut Project,
-    transcript: &Transcript,
-    min_shot: f64,
-    target: f64,
-    max_shot: f64,
-    scale: f32,
-) {
+pub(super) fn punch_ins(project: &mut Project, transcript: &Transcript, camera: Camera) {
     let asset = transcript.asset.as_str();
-    let mut points: Vec<(f64, bool, bool)> = project
-        .main()
-        .items
-        .iter()
-        .skip(1)
-        .map(|i| (i.start, true, true))
-        .collect();
+    let mut gaps = Vec::new();
     for pair in transcript.words.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
         let phrase_end =
@@ -48,9 +35,54 @@ pub(super) fn punch_ins(
         if let (Some(ta), Some(tb)) = (ta, tb)
             && (0.0..0.6).contains(&(tb - ta))
         {
-            points.push(((ta + tb) / 2.0, false, phrase_end));
+            gaps.push(((ta + tb) / 2.0, phrase_end));
         }
     }
+    punch_between(project, &gaps, camera);
+}
+
+/// How often a talking head's framing changes, in seconds, and how far a punch-in goes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Camera {
+    pub min_shot: f64,
+    pub target: f64,
+    pub max_shot: f64,
+    pub scale: f32,
+}
+
+impl Camera {
+    pub(crate) fn for_kind(kind: VideoKind) -> Self {
+        let (min_shot, target, max_shot, scale) = match kind {
+            VideoKind::TalkingHeadLong => (4.0, 7.0, 10.0, 1.10),
+            VideoKind::Podcast => (5.0, 8.0, 12.0, 1.08),
+            _ => (1.2, 2.0, 2.8, 1.15),
+        };
+        Camera {
+            min_shot,
+            target,
+            max_shot,
+            scale,
+        }
+    }
+}
+
+/// [`punch_ins`] from the pauses between words on the timeline: each one's middle, and whether a
+/// phrase ends there. The clips' own cuts count as well.
+pub(crate) fn punch_between(project: &mut Project, gaps: &[(f64, bool)], camera: Camera) {
+    let Camera {
+        min_shot,
+        target,
+        max_shot,
+        scale,
+    } = camera;
+    let mut points: Vec<(f64, bool, bool)> = project
+        .main()
+        .items
+        .iter()
+        .skip(1)
+        .map(|i| (i.start, true, true))
+        .chain(gaps.iter().map(|&(t, phrase_end)| (t, false, phrase_end)))
+        .collect();
     points.sort_by(|x, y| x.0.total_cmp(&y.0));
     let end = project.duration();
     let (mut punched, mut shot_start) = (false, 0.0);
@@ -234,8 +266,9 @@ pub(super) fn talking_head(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Res
     };
     set_focus(&mut p, face);
     match kind {
-        VideoKind::TalkingHeadShort => punch_ins(&mut p, &transcript, 1.2, 2.0, 2.8, 1.15),
-        VideoKind::TalkingHeadLong => punch_ins(&mut p, &transcript, 4.0, 7.0, 10.0, 1.10),
+        VideoKind::TalkingHeadShort | VideoKind::TalkingHeadLong => {
+            punch_ins(&mut p, &transcript, Camera::for_kind(kind))
+        }
         _ => {}
     }
     if kind == VideoKind::Tutorial && p.captions.mode != CaptionMode::Off {
@@ -420,7 +453,7 @@ pub(super) fn podcast(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<(
             mute_main(&mut p)?;
             lay_voice(&mut p, &speech, &plan.keep)?;
         }
-        punch_ins(&mut p, &transcript, 5.0, 8.0, 12.0, 1.08);
+        punch_ins(&mut p, &transcript, Camera::for_kind(VideoKind::Podcast));
         job.report
             .summary
             .push("One camera: natural cuts with gentle punch-ins".into());
@@ -607,7 +640,7 @@ pub(super) fn clips(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()>
         lay_main(&mut p, &src, &keeps)?;
         let face = track_face(job, &mut p, &src, &source, (m.start, m.end));
         set_focus(&mut p, face);
-        punch_ins(&mut p, &t, 1.2, 2.0, 2.8, 1.15);
+        punch_ins(&mut p, &t, Camera::for_kind(VideoKind::Clips));
         add_hook(job, &mut p, &t, face)?;
         job.report.summary.push(format!(
             "Clip {}: {} ({:.0} s), score {:.2}: {}",
@@ -1885,7 +1918,7 @@ mod tests {
                     word.text.push(',');
                 }
             }
-            punch_ins(&mut p, &t, 1.2, 2.0, 2.8, 1.15);
+            punch_ins(&mut p, &t, Camera::for_kind(VideoKind::Clips));
             let zooms = &p.main().items[0].clip().unwrap().zooms;
             assert!(zooms.len() >= 2, "{zooms:?}");
             // Wide and punched shots alternate, so punched intervals never touch.

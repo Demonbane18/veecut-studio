@@ -1,0 +1,436 @@
+//! Every one-step edit a person can ask for in plain words. The Studio's prompt box and buttons,
+//! `veecut do` and the MCP tools `actions` and `do` all read this list, so a request works the
+//! same everywhere, without any AI. [`suggest`] picks the next steps for an edit, [`understand`]
+//! turns typed words into actions and [`run`] does one. An action works on a copy of the project
+//! through `ops`; the caller saves the result as one undo step.
+
+mod captions;
+mod cuts;
+mod inputs;
+mod list;
+mod loudness;
+mod picture;
+mod place;
+mod said;
+mod sound;
+mod suggest;
+#[cfg(test)]
+mod tests;
+mod text;
+mod timemap;
+mod understand;
+mod words;
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+
+use crate::generate::Stop;
+use crate::project::{Color, Project, VideoKind};
+use crate::recipes::CANCELLED;
+use crate::workspace::Workspace;
+
+pub use inputs::{check, parse_seconds};
+pub use loudness::measure;
+pub use suggest::suggest;
+pub use understand::{nearest, understand};
+
+use inputs::Values;
+
+/// One edit people can ask for.
+#[derive(Debug)]
+pub struct Action {
+    pub id: &'static str,
+    /// At most three words.
+    pub name: &'static str,
+    /// One short line on what a viewer notices.
+    pub about: &'static str,
+    /// Phosphor icon name.
+    pub icon: &'static str,
+    pub group: Group,
+    /// How people ask for it, in English and Taglish. [`understand`] matches these.
+    pub words: &'static [&'static str],
+    pub inputs: &'static [Input],
+    /// Where it makes sense; empty means everywhere.
+    pub kinds: &'static [VideoKind],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    Cut,
+    Captions,
+    Text,
+    Sound,
+    Picture,
+    Motion,
+    Shape,
+    Make,
+    Check,
+}
+
+#[derive(Debug)]
+pub struct Input {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub kind: InputKind,
+    /// Without it the action refuses to run. Every other input has a default or is worked out.
+    pub required: bool,
+}
+
+#[derive(Debug)]
+pub enum InputKind {
+    Choice {
+        /// Id and label.
+        options: &'static [(&'static str, &'static str)],
+        default: &'static str,
+    },
+    /// Timeline seconds or a length. `None`: worked out from the project.
+    Seconds {
+        min: f64,
+        max: f64,
+        default: Option<f64>,
+    },
+    Number {
+        min: f64,
+        max: f64,
+        default: f64,
+    },
+    /// `None`: worked out, for example the best hook line.
+    Text {
+        default: Option<&'static str>,
+    },
+    /// An asset id or file name of the project, or a path.
+    File {
+        what: FileKind,
+    },
+    /// `#RRGGBB`. `None`: left as it is.
+    Color {
+        default: Option<Color>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    Picture,
+    Video,
+    Audio,
+    /// A picture or a video.
+    Any,
+}
+
+/// Input ids and their values as text. Unknown ids and bad values are refused with the valid ones.
+pub type Inputs = BTreeMap<String, String>;
+
+/// What the person is looking at.
+pub struct Scene<'a> {
+    pub ws: &'a Workspace,
+    pub project: &'a Project,
+    /// The project's `project.json`.
+    pub file: &'a Path,
+    /// The playhead, in timeline seconds.
+    pub at: f64,
+    /// Ids of the selected items.
+    pub selection: &'a [String],
+}
+
+impl Scene<'_> {
+    fn dir(&self) -> &Path {
+        self.file.parent().unwrap_or(Path::new("."))
+    }
+}
+
+/// A good next step. `text` and `detail` hold real numbers of this edit.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Suggestion {
+    pub action: &'static str,
+    /// "Cut 6 pauses"
+    pub text: String,
+    /// "saves 9 s"; may be empty.
+    pub detail: String,
+    pub inputs: Inputs,
+}
+
+/// One action that typed words ask for.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Match {
+    pub action: &'static str,
+    pub inputs: Inputs,
+    /// "Cut pauses, tight"
+    pub text: String,
+}
+
+/// What an action did.
+#[derive(Clone, Debug)]
+pub struct Done {
+    pub project: Project,
+    /// "Cut 6 pauses"
+    pub title: String,
+    /// "1:09 → 1:00"; may be empty.
+    pub detail: String,
+    /// Ids of new and changed items.
+    pub changed: Vec<String>,
+    /// Where to put the playhead to see it.
+    pub look_at: Option<f64>,
+    /// Things to check, in plain words.
+    pub warnings: Vec<String>,
+}
+
+/// The edit already is what the action would make it, so nothing changed. Travels inside
+/// `anyhow::Error`; find it with `error.downcast_ref::<NothingToDo>()`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NothingToDo(pub String);
+
+impl fmt::Display for NothingToDo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NothingToDo {}
+
+fn nothing<T>(why: impl Into<String>) -> Result<T> {
+    Err(NothingToDo(why.into()).into())
+}
+
+/// Every action that runs today, by group.
+pub fn all() -> &'static [Action] {
+    list::ACTIONS
+}
+
+pub fn find(id: &str) -> Option<&'static Action> {
+    all().iter().find(|action| action.id == id)
+}
+
+/// A run in progress: the working copy and what to report about it.
+struct Edit<'a> {
+    scene: &'a Scene<'a>,
+    values: Values<'a>,
+    p: Project,
+    changed: Vec<String>,
+    look_at: Option<f64>,
+    warnings: Vec<String>,
+    progress: &'a mut dyn FnMut(&str),
+    stop: &'a Stop,
+}
+
+impl Edit<'_> {
+    fn gate(&self) -> Result<()> {
+        if self.stop.is_stopped() {
+            bail!(CANCELLED);
+        }
+        Ok(())
+    }
+
+    /// Where the picture ends. Music that runs past it does not count.
+    fn length(&self) -> f64 {
+        length(&self.p)
+    }
+}
+
+/// Runs one action on a copy of the project. The caller saves [`Done::project`] as one undo step;
+/// nothing here writes `project.json`. An edit without words may be listened to first, which can
+/// take minutes and saves the transcript beside the project.
+pub fn run(
+    id: &str,
+    inputs: &Inputs,
+    scene: &Scene,
+    progress: &mut dyn FnMut(&str),
+    stop: &Stop,
+) -> Result<Done> {
+    let action = find(id).with_context(|| unknown(id))?;
+    let mut edit = Edit {
+        scene,
+        values: Values::new(action, inputs)?,
+        p: scene.project.clone(),
+        changed: Vec::new(),
+        look_at: None,
+        warnings: Vec::new(),
+        progress,
+        stop,
+    };
+    if edit.p.main().items.is_empty() {
+        bail!("Add a video first; this edit is still empty.");
+    }
+    edit.gate()?;
+    let title = match action.id {
+        "cut_pauses" => cuts::pauses(&mut edit),
+        "cut_retakes" => cuts::retakes(&mut edit),
+        "cut_phrase" => cuts::phrase(&mut edit),
+        "make_shorter" => cuts::shorter(&mut edit),
+        "slow_motion" => cuts::slow_motion(&mut edit),
+        "speed_up" => cuts::speed_up(&mut edit),
+        "speed_silence" => cuts::speed_silence(&mut edit),
+        "add_captions" => captions::add(&mut edit),
+        "caption_style" => captions::style(&mut edit),
+        "caption_size" => captions::size(&mut edit),
+        "fix_word" => captions::fix_word(&mut edit),
+        "remove_captions" => captions::remove(&mut edit),
+        "add_hook" => text::hook(&mut edit),
+        "add_title" => text::title(&mut edit),
+        "name_tag" => text::name_tag(&mut edit),
+        "end_card" => text::end_card(&mut edit),
+        "add_music" => sound::add_music(&mut edit),
+        "remove_music" => sound::remove_music(&mut edit),
+        "add_sounds" => sound::add_sounds(&mut edit),
+        "picture_here" => picture::here(&mut edit),
+        "add_broll" => picture::broll(&mut edit),
+        "hide_this" => picture::hide(&mut edit),
+        "cinematic" => picture::cinematic(&mut edit),
+        "apply_style" => picture::apply_style(&mut edit),
+        "punch_ins" => picture::punch_ins(&mut edit),
+        "change_shape" => picture::change_shape(&mut edit),
+        "start_over" => list::start_over(&mut edit),
+        "check_video" => list::check_video(&mut edit),
+        other => unreachable!("action {other} has no code"),
+    }?;
+    edit.gate()?;
+    let Edit {
+        mut p,
+        mut changed,
+        look_at,
+        warnings,
+        ..
+    } = edit;
+    p.normalize();
+    p.validate()
+        .with_context(|| format!("{} would leave the project invalid", action.name))?;
+    changed.retain(|id| p.item(id).is_some());
+    changed.dedup();
+    let end = length(&p);
+    let detail = match title.1 {
+        Some(detail) => detail,
+        None => length_change(length(scene.project), end),
+    };
+    Ok(Done {
+        title: title.0,
+        detail,
+        changed,
+        look_at: look_at.map(|t| t.clamp(0.0, (end - 0.05).max(0.0))),
+        warnings,
+        project: p,
+    })
+}
+
+/// What an action reports: its title, and its detail when that is not the change in length.
+type Report = (String, Option<String>);
+
+/// Runs `steps` in order as one change. A step with nothing left to do is skipped and named among
+/// the warnings; any other error, or nothing at all to do, changes nothing.
+pub fn run_all(
+    steps: &[Match],
+    scene: &Scene,
+    progress: &mut dyn FnMut(&str),
+    stop: &Stop,
+) -> Result<Done> {
+    let mut merged: Option<Done> = None;
+    let mut skipped = Vec::new();
+    for step in steps {
+        let before = merged.as_ref().map_or(scene.project, |done| &done.project);
+        let now = Scene {
+            project: before,
+            at: scene.at.min(before.duration()),
+            ..*scene
+        };
+        let done = match run(step.action, &step.inputs, &now, progress, stop) {
+            Ok(done) => done,
+            Err(error) if error.is::<NothingToDo>() && steps.len() > 1 => {
+                skipped.push(error.to_string());
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        merged = Some(match merged {
+            None => done,
+            Some(first) => Done {
+                title: format!("{}. {}", first.title, done.title),
+                detail: String::new(),
+                changed: first
+                    .changed
+                    .into_iter()
+                    .chain(done.changed)
+                    .filter(|id| done.project.item(id).is_some())
+                    .collect(),
+                look_at: done.look_at.or(first.look_at),
+                warnings: first.warnings.into_iter().chain(done.warnings).collect(),
+                project: done.project,
+            },
+        });
+    }
+    let Some(mut done) = merged else {
+        return nothing(match skipped.as_slice() {
+            [] => "There is nothing to do.".to_string(),
+            all => all.join(" "),
+        });
+    };
+    if steps.len() > 1 {
+        done.detail = length_change(length(scene.project), length(&done.project));
+    }
+    done.warnings.extend(skipped);
+    Ok(done)
+}
+
+fn unknown(id: &str) -> String {
+    format!(
+        "There is no action {id:?}. Use one of: {}.",
+        all()
+            .iter()
+            .map(|action| action.id)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+fn length(p: &Project) -> f64 {
+    p.main().items.last().map_or(0.0, |item| item.end())
+}
+
+/// "1:09"
+fn clock(t: f64) -> String {
+    let t = t.max(0.0).round() as u64;
+    format!("{}:{:02}", t / 60, t % 60)
+}
+
+/// "9 s", "0.6 s"
+fn seconds(t: f64) -> String {
+    if t < 9.95 && (t - t.round()).abs() >= 0.05 {
+        format!("{t:.1} s")
+    } else {
+        format!("{:.0} s", t.max(0.0))
+    }
+}
+
+fn length_change(before: f64, after: f64) -> String {
+    let (a, b) = (clock(before), clock(after));
+    if (before - after).abs() < 0.05 {
+        String::new()
+    } else if a != b {
+        format!("{a} → {b}")
+    } else if after < before {
+        format!("{} shorter", seconds(before - after))
+    } else {
+        format!("{} longer", seconds(after - before))
+    }
+}
+
+/// "“some words…”", at most `max` characters of them.
+fn quote(text: &str, max: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= max {
+        return format!("“{text}”");
+    }
+    let mut short = String::new();
+    for word in text.split_whitespace() {
+        if short.chars().count() + word.chars().count() + 1 > max {
+            break;
+        }
+        if !short.is_empty() {
+            short.push(' ');
+        }
+        short.push_str(word);
+    }
+    format!("“{short}…”")
+}

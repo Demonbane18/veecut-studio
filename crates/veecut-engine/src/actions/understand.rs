@@ -1,0 +1,1912 @@
+//! What typed words mean, in English and Taglish, without a model. Strict on purpose: every word
+//! of a request must be accounted for, or the whole request goes back to the caller for an agent.
+
+use std::cell::OnceCell;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::LazyLock;
+
+use super::said::Said;
+use super::words::*;
+use super::{Action, InputKind, Inputs, Match, Scene, all, clock, find, picture, quote, seconds};
+use crate::captions;
+use crate::project::{AssetKind, Canvas, Color, Item, ItemBody, Project, TrackKind};
+
+/// "#FFE100", or a colour by its name here: "yellow", "dilaw".
+pub(super) fn parse_color(text: &str) -> anyhow::Result<Color> {
+    let name = text.trim().to_lowercase();
+    match COLORS.iter().find(|(known, _)| *known == name) {
+        Some((_, color)) => Ok(*color),
+        None => Color::parse(text).map_err(|_| {
+            anyhow::anyhow!(
+                "{text:?} is not a color. Write it as #RRGGBB or as a name such as yellow."
+            )
+        }),
+    }
+}
+
+pub(super) fn color_name(color: Color) -> String {
+    COLORS
+        .iter()
+        .find(|(_, known)| *known == color)
+        .map_or_else(|| color.to_string(), |(name, _)| (*name).to_string())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Slot {
+    /// A quoted text nobody said what for.
+    Quote(String),
+    /// Something said in the video.
+    Spoken(String),
+    /// Text to put on screen.
+    Written(String),
+    At(f64),
+    /// "for 3 seconds"
+    For(f64),
+    /// "30 seconds"; true after "to", "in" or "under".
+    Length(f64, bool),
+    /// "10 seconds shorter"
+    By(f64),
+    Range(f64, f64),
+    Times(f64),
+    Shape(&'static str),
+    Color(Color),
+    Area(&'static str),
+    /// The name of a file in the project or the workspace.
+    File(String, AssetKind),
+    Style(String),
+    Here,
+    This,
+}
+
+/// One word of a request: as typed, and lowercase without punctuation around it.
+#[derive(Clone, Debug)]
+struct Lexeme {
+    raw: String,
+    word: String,
+    quoted: bool,
+}
+
+struct Dictionary {
+    /// Lowercase forms, one or more words, to their meaning.
+    forms: HashMap<Vec<String>, &'static str>,
+    longest: usize,
+    /// Every word the reader knows, by stem: what a typo may stand for.
+    words: HashMap<String, &'static str>,
+}
+
+static DICTIONARY: LazyLock<Dictionary> = LazyLock::new(|| {
+    let mut forms = HashMap::new();
+    let mut longest = 1;
+    for (meaning, ways) in MEANINGS {
+        for way in *ways {
+            let words: Vec<&str> = way.split(' ').collect();
+            let key = form(&words);
+            longest = longest.max(key.len());
+            forms.entry(key).or_insert(*meaning);
+        }
+    }
+    let ways = MEANINGS.iter().flat_map(|(_, ways)| ways.iter().copied());
+    let words = ways
+        .chain(SHAPES.iter().chain(AREAS).map(|(name, _)| *name))
+        .chain(COLORS.iter().map(|(name, _)| *name))
+        .chain([SPOKEN, WRITTEN, FILLING, REFUSED, JOINS].concat())
+        .chain([
+            "seconds", "minutes", "first", "last", "speed", "under", "from", "until",
+        ])
+        .flat_map(|way| way.split(' '))
+        .map(|word| (stem(word), word))
+        .collect();
+    Dictionary {
+        forms,
+        longest,
+        words,
+    }
+});
+
+type Pattern = (&'static Action, Vec<BTreeSet<String>>);
+
+/// The meanings of every way to ask for each action.
+static PATTERNS: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
+    all()
+        .iter()
+        .map(|action| {
+            let ways = action
+                .words
+                .iter()
+                .map(|way| {
+                    let lexemes = lex(way);
+                    let mut meanings = BTreeSet::new();
+                    let mut i = 0;
+                    while i < lexemes.len() {
+                        let (meaning, used) = meaning(&lexemes[i..]);
+                        meanings.extend(meaning);
+                        i += used;
+                    }
+                    meanings
+                })
+                .collect();
+            (action, ways)
+        })
+        .collect()
+});
+
+/// What a form is looked up by: its stems, without the particles inside it.
+fn form(words: &[&str]) -> Vec<String> {
+    let last = words.len() - 1;
+    let inside = |i: &usize| *i == 0 || *i == last || !PARTICLES.contains(&words[*i]);
+    (0..words.len())
+        .filter(inside)
+        .map(|i| stem(first_person(words[i])))
+        .collect()
+}
+
+/// People speak of who is on screen as I, she, he or they.
+fn first_person(word: &str) -> &str {
+    match word {
+        "he" | "she" | "they" | "we" => "i",
+        other => other,
+    }
+}
+
+/// Lowercase, without a plural or a verb ending.
+fn stem(word: &str) -> String {
+    let word = word.trim_end_matches("'s");
+    let long = word.chars().count();
+    if !word.is_ascii() || long < 4 {
+        return word.to_string();
+    }
+    let bare = if let Some(root) = word.strip_suffix("ing").filter(|r| r.len() >= 3) {
+        root
+    } else if let Some(root) = word.strip_suffix("ed").filter(|r| r.len() >= 3) {
+        root
+    } else if let Some(root) = word
+        .strip_suffix('s')
+        .filter(|r| !r.ends_with(['s', 'u', 'i']))
+    {
+        root
+    } else {
+        word
+    };
+    let bytes = bare.as_bytes();
+    let n = bytes.len();
+    let doubled = bare.len() < word.len()
+        && n >= 4
+        && bytes[n - 1] == bytes[n - 2]
+        && !b"aeiouls".contains(&bytes[n - 1]);
+    let bare = if doubled { &bare[..n - 1] } else { bare };
+    bare.strip_suffix('e')
+        .filter(|r| r.len() >= 3)
+        .unwrap_or(bare)
+        .to_string()
+}
+
+/// Edits between two words, a swap of neighbours counting as one.
+pub(super) fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut before: Vec<usize> = Vec::new();
+    let mut last: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let same = a[i - 1] == b[j - 1];
+            let mut cost = (last[j] + 1)
+                .min(row[j - 1] + 1)
+                .min(last[j - 1] + usize::from(!same));
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                cost = cost.min(before[j - 2] + 1);
+            }
+            row.push(cost);
+        }
+        before = std::mem::replace(&mut last, row);
+    }
+    last[b.len()]
+}
+
+fn lex(text: &str) -> Vec<Lexeme> {
+    let text = text
+        .replace(['“', '”', '„', '«', '»'], "\"")
+        .replace(['’', '‘'], "'");
+    let mut out = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let c = rest.chars().next().expect("not empty");
+        if c.is_whitespace() {
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        // A quote opens at the start of a word and closes at the end of one.
+        if matches!(c, '"' | '\'')
+            && let Some(end) = rest[1..].char_indices().map(|(i, _)| i + 1).find(|&i| {
+                rest[i..].starts_with(c)
+                    && rest[i + 1..]
+                        .chars()
+                        .next()
+                        .is_none_or(|next| !next.is_alphanumeric())
+            })
+            && end > 1
+        {
+            let inside = rest[1..end].trim().to_string();
+            out.push(Lexeme {
+                raw: inside.clone(),
+                word: String::new(),
+                quoted: true,
+            });
+            rest = &rest[end + 1..];
+            continue;
+        }
+        let end = rest
+            .char_indices()
+            .find(|(_, c)| c.is_whitespace() || *c == '"')
+            .map_or(rest.len(), |(i, _)| i)
+            .max(c.len_utf8());
+        push_word(&mut out, &rest[..end]);
+        rest = &rest[end..];
+    }
+    out
+}
+
+fn push_word(out: &mut Vec<Lexeme>, raw: &str) {
+    let mut push = |raw: &str, word: String| {
+        out.push(Lexeme {
+            raw: raw.to_string(),
+            word,
+            quoted: false,
+        });
+    };
+    let outside = |c: char| ",;.!?()[]…".contains(c);
+    let body = raw.trim_matches(outside);
+    let body = body.strip_suffix(':').unwrap_or(body);
+    if !body.is_empty() {
+        let lower = body.to_lowercase();
+        // "30-second", "slow-mo" and "i-cut" are two words; "0:05-0:10" is a range.
+        let dashed = lower.contains(['-', '–', '/']) && !lower.contains('.');
+        if dashed {
+            let ranged = lower.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && lower
+                    .split(['-', '–'])
+                    .all(|part| super::parse_seconds(part).is_some());
+            for (i, part) in body.split(['-', '–', '/']).enumerate() {
+                if i > 0 && ranged {
+                    push("-", "-".into());
+                }
+                if !part.is_empty() {
+                    push(part, part.to_lowercase());
+                }
+            }
+        } else {
+            push(body, lower);
+        }
+    }
+    let tail = &raw[raw.trim_end_matches(outside).len()..];
+    if raw.trim_matches(outside).ends_with(':') {
+        push(":", ":".into());
+    }
+    if tail.contains([',', ';', '.', '!', '…']) && !body.is_empty() {
+        push(",", ",".into());
+    }
+}
+
+/// The meaning at the start of `words` and how many of them it takes. Nothing for filling words,
+/// the word itself when it is unknown.
+fn meaning(words: &[Lexeme]) -> (Option<String>, usize) {
+    let dictionary = &*DICTIONARY;
+    // Room for a few particles inside the longest form.
+    let plain: Vec<&str> = words
+        .iter()
+        .take_while(|w| !w.quoted)
+        .take(dictionary.longest + 3)
+        .map(|w| w.word.as_str())
+        .collect();
+    for n in (1..=plain.len()).rev() {
+        if let Some(meaning) = dictionary.forms.get(&form(&plain[..n])) {
+            return (Some((*meaning).to_string()).filter(|m| m != "ASIDE"), n);
+        }
+    }
+    let word = words[0].word.as_str();
+    if FILLING.contains(&word) {
+        return (None, 1);
+    }
+    for prefix in PREFIXES {
+        if let Some(root) = word.strip_prefix(*prefix).filter(|r| r.len() >= 3)
+            && let Some(meaning) = dictionary.forms.get(&vec![stem(root)])
+        {
+            return (Some((*meaning).to_string()), 1);
+        }
+    }
+    (Some(word.to_string()), 1)
+}
+
+/// Reads slips of the finger as the word they are close to: "titel", "akward". `known` tells the
+/// names of files and styles and what is said in the video, which are never slips.
+fn corrected(mut lexemes: Vec<Lexeme>, known: impl Fn(&str) -> bool) -> Vec<Lexeme> {
+    for lexeme in lexemes.iter_mut().filter(|l| !l.quoted) {
+        if !known(&lexeme.word)
+            && let Some(word) = misspelled(&lexeme.word)
+        {
+            lexeme.word = word.to_string();
+        }
+    }
+    lexemes
+}
+
+/// The one known word that `word` is a slip away from.
+fn misspelled(word: &str) -> Option<&'static str> {
+    let long = word.chars().count();
+    let words = &DICTIONARY.words;
+    let root = |prefix| {
+        word.strip_prefix(prefix)
+            .is_some_and(|r| words.contains_key(&stem(r)))
+    };
+    if long < 5
+        || word.chars().any(|c| !c.is_alphabetic())
+        || words.contains_key(&stem(word))
+        || PREFIXES.iter().any(root)
+    {
+        return None;
+    }
+    let slips = if long >= 8 { 2 } else { 1 };
+    let mut found = None;
+    for (stem, known) in words {
+        // Plurals and endings are typed wrong too.
+        let near = known.len() >= 4
+            && [*known, stem, &format!("{known}s")].iter().any(|form| {
+                form.chars().next() == word.chars().next() && distance(form, word) <= slips
+            });
+        if near && found.replace(*known).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
+/// What a clause says: its meanings and its values.
+#[derive(Clone, Debug, Default)]
+struct Clause {
+    meanings: BTreeSet<String>,
+    slots: Vec<Slot>,
+}
+
+struct Reader<'a> {
+    scene: &'a Scene<'a>,
+    said: OnceCell<Option<Said>>,
+    styles: OnceCell<Vec<(String, String)>>,
+    files: OnceCell<Vec<(String, String, AssetKind)>>,
+}
+
+pub fn understand(text: &str, scene: &Scene) -> Vec<Match> {
+    let lexemes = lex(text);
+    let words: Vec<&str> = lexemes.iter().map(|l| l.word.as_str()).collect();
+    if words.is_empty() || words.len() > 60 || QUESTIONS.contains(&words[0]) {
+        return Vec::new();
+    }
+    let reader = Reader {
+        scene,
+        said: OnceCell::new(),
+        styles: OnceCell::new(),
+        files: OnceCell::new(),
+    };
+    let lexemes = corrected(lexemes, |word| {
+        let holds = |name: &str| name.split(' ').any(|part| part == word);
+        reader.files().iter().any(|(name, ..)| holds(name))
+            || reader
+                .styles()
+                .iter()
+                .any(|(id, short)| holds(short) || id == word)
+            || reader.says(word)
+    });
+    // Why someone wants it changes nothing: "bigger captions because my mom can't read them".
+    let because =
+        |l: &Lexeme| !l.quoted && ["because", "cuz", "coz", "bc"].contains(&l.word.as_str());
+    let reason = lexemes.iter().skip(1).position(because);
+    let lexemes = &lexemes[..reason.map_or(lexemes.len(), |at| at + 1)];
+    // Where one request may end and the next begin. "1 minute and 30 seconds" is one time.
+    let mut within = 0;
+    let mut parts: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut from = 0;
+    for (i, lexeme) in lexemes.iter().enumerate() {
+        if let Some((_, used)) = reader.time(&lexemes[i..]) {
+            within = within.max(i + used);
+        }
+        // "at 0:05" is a time; the Tagalog "at" joins two requests.
+        let joins = i >= within
+            && !lexeme.quoted
+            && JOINS.contains(&lexeme.word.as_str())
+            && (lexeme.word != "at"
+                || lexemes.get(i + 1).is_some_and(|next| {
+                    !next.word.starts_with(|c: char| c.is_ascii_digit()) && next.word != "the"
+                }));
+        if joins {
+            if i > from {
+                parts.push(from..i);
+            }
+            from = i + 1;
+        }
+    }
+    if from < lexemes.len() {
+        parts.push(from..lexemes.len());
+    }
+    if parts.is_empty() || parts.len() > 10 {
+        return Vec::new();
+    }
+    let mut found = reader.requests(lexemes, &parts, false);
+    if found.is_empty() {
+        found = reader.requests(lexemes, &parts, true);
+    }
+    // "Too long, 20 seconds max" asks once: the one that says more stays.
+    let says_less = |a: &Match, b: &Match| {
+        a.action == b.action
+            && a.inputs
+                .iter()
+                .all(|(id, value)| b.inputs.get(id) == Some(value))
+    };
+    for i in (0..found.len()).rev() {
+        let repeated = found.iter().enumerate().any(|(j, other)| {
+            j != i && says_less(&found[i], other) && (j < i || !says_less(other, &found[i]))
+        });
+        if repeated {
+            found.remove(i);
+        }
+    }
+    found
+}
+
+/// The actions whose wording is closest to `text`, best first, for when nothing was understood.
+pub fn nearest(text: &str, scene: &Scene, limit: usize) -> Vec<&'static Action> {
+    let lexemes = corrected(lex(text), |_| false);
+    let mut asked = BTreeSet::new();
+    let mut i = 0;
+    while i < lexemes.len() {
+        let (meaning, used) = meaning(&lexemes[i..]);
+        asked.extend(meaning);
+        i += used;
+    }
+    let generic = ["REMOVE", "ADD", "MAKE", "USE"];
+    let mut scored: Vec<(f64, &'static Action)> = PATTERNS
+        .iter()
+        .map(|(action, ways)| {
+            let score = ways
+                .iter()
+                .map(|way| {
+                    let weigh = |words: &mut dyn Iterator<Item = &String>| {
+                        words
+                            .map(|w| {
+                                if generic.contains(&w.as_str()) {
+                                    0.2
+                                } else {
+                                    1.0
+                                }
+                            })
+                            .sum::<f64>()
+                    };
+                    let shared = weigh(&mut way.intersection(&asked));
+                    shared / weigh(&mut way.union(&asked)).max(0.1)
+                })
+                .fold(0.0, f64::max);
+            (score, *action)
+        })
+        .filter(|(score, _)| *score > 0.1)
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut out: Vec<&'static Action> = scored.into_iter().map(|s| s.1).take(limit).collect();
+    for next in super::suggest(scene, limit) {
+        if out.len() < limit
+            && let Some(action) = find(next.action)
+            && !out.iter().any(|a| a.id == action.id)
+        {
+            out.push(action);
+        }
+    }
+    out
+}
+
+const VERBS: [&str; 5] = ["REMOVE", "ADD", "MAKE", "USE", "HIDE"];
+
+impl Reader<'_> {
+    /// As many separate requests as make sense, each of one or more neighbouring parts. `loose`
+    /// also takes "karaoke captions and bigger", where nothing says what should be bigger.
+    fn requests(
+        &self,
+        lexemes: &[Lexeme],
+        parts: &[std::ops::Range<usize>],
+        loose: bool,
+    ) -> Vec<Match> {
+        let n = parts.len();
+        let mut best: Vec<Option<Vec<Match>>> = vec![None; n + 1];
+        let mut verbs: Vec<Option<&'static str>> = vec![None; n + 1];
+        best[0] = Some(Vec::new());
+        for end in 1..=n {
+            for start in 0..end {
+                let Some(before) = best[start].clone() else {
+                    continue;
+                };
+                let whole = &lexemes[parts[start].start..parts[end - 1].end];
+                let comma = start > 0
+                    && lexemes[parts[start - 1].end..parts[start].start]
+                        .iter()
+                        .all(|l| l.word == ",");
+                // "add captions and make them bigger" is still about the captions.
+                let topic = before.last().is_some_and(|m| {
+                    ["add_captions", "caption_style", "caption_size"].contains(&m.action)
+                }) && (loose
+                    || whole.iter().any(|w| PRONOUNS.contains(&w.word.as_str())));
+                let Some((found, verb)) = self.request(whole, verbs[start], topic, comma) else {
+                    continue;
+                };
+                let mut all = before;
+                all.extend(found);
+                if best[end].as_ref().is_none_or(|b| b.len() < all.len()) {
+                    best[end] = Some(all);
+                    verbs[end] = verb.or(verbs[start]);
+                }
+            }
+        }
+        best.pop().flatten().unwrap_or_default()
+    }
+
+    /// One request. A list goes on with the verb before it: "remove the pauses and the music".
+    fn request(
+        &self,
+        words: &[Lexeme],
+        verb: Option<&'static str>,
+        captions: bool,
+        comma: bool,
+    ) -> Option<(Vec<Match>, Option<&'static str>)> {
+        if let Some(fix) = self.respelled(words) {
+            return Some((vec![fix], None));
+        }
+        let clause = self.read(words)?;
+        let own = VERBS
+            .into_iter()
+            .find(|verb| clause.meanings.contains(*verb));
+        let mut alone = self.fit(&clause);
+        if alone.is_none() && captions {
+            let mut more = clause.clone();
+            more.meanings.insert("CAPTION".into());
+            alone = self
+                .fit(&more)
+                .filter(|found| found[0].action.starts_with("caption_"));
+        }
+        let Some(verb) = verb.filter(|_| own.is_none()) else {
+            return alone.map(|found| (found, own));
+        };
+        let mut carried = clause;
+        carried.meanings.insert(verb.to_string());
+        match (self.fit(&carried), alone) {
+            // "cut the pauses, captions": take the captions out or put them in?
+            (Some(with), Some(alone)) if comma && verb == "REMOVE" && with != alone => None,
+            (Some(with), _) => Some((with, Some(verb))),
+            (None, alone) => alone.map(|found| (found, None)),
+        }
+    }
+
+    fn read(&self, words: &[Lexeme]) -> Option<Clause> {
+        let mut clause = Clause::default();
+        if let Some(found) = self.lead_in(words, &mut clause)? {
+            self.collect(&found, &mut clause)?;
+        } else {
+            self.collect(words, &mut clause)?;
+        }
+        Some(clause)
+    }
+
+    /// Text that follows words such as "where I say" or "that says" is taken as typed, up to a
+    /// time or a place at its end. Returns the words around it.
+    fn lead_in(&self, words: &[Lexeme], clause: &mut Clause) -> Option<Option<Vec<Lexeme>>> {
+        let lower: Vec<&str> = words.iter().map(|w| w.word.as_str()).collect();
+        let spoken_by_me: Vec<&str> = lower
+            .iter()
+            .map(|word| match first_person(word) {
+                "says" => "say",
+                "mentions" => "mention",
+                word => word,
+            })
+            .collect();
+        let mut best: Option<(usize, usize, bool)> = None;
+        for (leads, spoken) in [(SPOKEN, true), (WRITTEN, false)] {
+            for lead in leads {
+                let lead: Vec<&str> = lead.split(' ').collect();
+                let words_said = if spoken { &spoken_by_me } else { &lower };
+                if let Some(at) = words_said.windows(lead.len()).position(|w| w == lead.as_slice())
+                    && at + lead.len() < words.len()
+                    // "As I say them" and "the line I said twice" quote nothing.
+                    && !["them", "it", "i"].contains(&words_said[at + lead.len()])
+                    && best.is_none_or(|(b, n, _)| at < b || at == b && lead.len() > n)
+                {
+                    best = Some((at, lead.len(), spoken));
+                }
+            }
+        }
+        let Some((at, len, spoken)) = best.or_else(|| typed(words)) else {
+            return Some(None);
+        };
+        let rest = &words[at + len..];
+        let (text, tail) = if rest[0].quoted {
+            (rest[0].raw.clone(), 1)
+        } else {
+            // The longest ending that is only times, places and sizes is not part of the text.
+            let end = (1..rest.len())
+                .find(|&k| {
+                    let mut tail = Clause::default();
+                    (!FILLING.contains(&rest[k].word.as_str())
+                        || self.time(&rest[k..]).is_some()
+                        || self.value(&rest[k..]).is_some())
+                        && self.collect(&rest[k..], &mut tail).is_some()
+                        && !tail.slots.is_empty()
+                        && tail.meanings.iter().all(|m| {
+                            ["ALL", "ONLYFIRST", "ONLYLAST", "ATEND", "ATSTART"]
+                                .contains(&m.as_str())
+                        })
+                        && !tail
+                            .slots
+                            .iter()
+                            .any(|s| matches!(s, Slot::Color(_) | Slot::Quote(_) | Slot::File(..)))
+                })
+                .unwrap_or(rest.len());
+            let text: Vec<&str> = rest[..end].iter().map(|w| w.raw.as_str()).collect();
+            (text.join(" ").replace(" ,", ","), end)
+        };
+        let text = text.trim().trim_end_matches(',').to_string();
+        if text.is_empty() || !rest[0].quoted && !spoken && goes_on(rest) {
+            return None;
+        }
+        if spoken {
+            // Only what is really said in the video counts, unless it was quoted.
+            if !rest[0].quoted && !self.says(&text) {
+                // "Make the words pop" is no quote either.
+                return lower[at + len - 1].starts_with("word").then_some(None);
+            }
+            clause.slots.push(Slot::Spoken(text));
+        } else {
+            clause.slots.push(Slot::Written(text));
+        }
+        Some(Some(
+            words[..at].iter().chain(&rest[tail..]).cloned().collect(),
+        ))
+    }
+
+    fn has_shape(&self, slot: &Slot) -> bool {
+        let canvas = &self.scene.project.canvas;
+        matches!(slot, Slot::Shape(shape) if Canvas::from_aspect(shape)
+            .is_some_and(|c| (c.width, c.height) == (canvas.width, canvas.height)))
+    }
+
+    fn said(&self) -> Option<&Said> {
+        self.said.get_or_init(|| self.scene.said()).as_ref()
+    }
+
+    fn says(&self, phrase: &str) -> bool {
+        self.said()
+            .is_some_and(|said| !said.find(phrase).is_empty())
+    }
+
+    /// Reads every word into meanings and values. `None` when the clause says something the
+    /// actions have no word for.
+    fn collect(&self, words: &[Lexeme], clause: &mut Clause) -> Option<()> {
+        let mut i = 0;
+        while i < words.len() {
+            let here = &words[i..];
+            if here[0].quoted {
+                // The ums in 'remove the "um"' are not one phrase to find.
+                let filler = matches!(
+                    meaning(&lex(&here[0].raw)),
+                    (Some(m), used) if m == "FILLER" && used == here[0].raw.split(' ').count()
+                );
+                if filler {
+                    clause.meanings.insert("FILLER".into());
+                } else {
+                    clause.slots.push(Slot::Quote(here[0].raw.clone()));
+                }
+                i += 1;
+                continue;
+            }
+            if let Some((_, shape)) = SHAPES.iter().find(|(name, _)| *name == here[0].word) {
+                clause.slots.push(Slot::Shape(shape));
+                i += 1;
+                continue;
+            }
+            if let Some((slot, used)) = self.time(here).or_else(|| self.value(here)) {
+                clause.slots.push(slot);
+                i += used;
+                continue;
+            }
+            let (meaning, used) = meaning(here);
+            if used == 1 && REFUSED.contains(&here[0].word.as_str()) {
+                return None;
+            }
+            if let Some(meaning) = meaning {
+                clause.meanings.insert(meaning);
+            }
+            i += used;
+        }
+        Some(())
+    }
+
+    fn value(&self, words: &[Lexeme]) -> Option<(Slot, usize)> {
+        let phrase = |n: usize| {
+            words
+                .get(..n)
+                .filter(|w| w.iter().all(|l| !l.quoted))
+                .map(|w| {
+                    w.iter()
+                        .map(|l| l.word.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+        };
+        for n in (1..=5).rev() {
+            let Some(text) = phrase(n) else { continue };
+            // "black bars" and "clean" mean more than a colour or a corner.
+            let known = n < 5
+                && (n + 1..=5).any(|m| {
+                    phrase(m).is_some_and(|longer| {
+                        let longer: Vec<&str> = longer.split(' ').collect();
+                        DICTIONARY.forms.contains_key(&form(&longer))
+                    })
+                });
+            if known {
+                continue;
+            }
+            if let Some((_, shape)) = SHAPES.iter().find(|(name, _)| *name == text) {
+                return Some((Slot::Shape(shape), n));
+            }
+            if let Some((_, area)) = AREAS.iter().find(|(name, _)| *name == text) {
+                return Some((Slot::Area(area), n));
+            }
+            if let Some((_, color)) = COLORS.iter().find(|(name, _)| *name == text) {
+                return Some((Slot::Color(*color), n));
+            }
+            if let Some((id, _)) = self
+                .styles()
+                .iter()
+                .find(|(id, short)| *short == text || *id == text)
+            {
+                return Some((Slot::Style(id.clone()), n));
+            }
+            if let Some((_, file, kind)) = self.files().iter().find(|(name, ..)| *name == text) {
+                return Some((Slot::File(file.clone(), *kind), n));
+            }
+        }
+        let word = words[0].word.as_str();
+        if let Some(hex) = word.strip_prefix('#').filter(|h| h.len() == 6) {
+            return Color::parse(hex).ok().map(|c| (Slot::Color(c), 1));
+        }
+        if ["here", "dito", "rito"].contains(&word)
+            || word == "right" && phrase(2).as_deref() == Some("right here")
+        {
+            return Some((Slot::Here, if word == "right" { 2 } else { 1 }));
+        }
+        let selected = !self.scene.selection.is_empty();
+        if selected && ["this", "ito"].contains(&word) {
+            let more = words.get(1).is_some_and(|w| {
+                ["clip", "part", "shot", "scene", "bit"].contains(&w.word.as_str())
+            });
+            return Some((Slot::This, 1 + usize::from(more)));
+        }
+        None
+    }
+
+    fn time(&self, words: &[Lexeme]) -> Option<(Slot, usize)> {
+        let word = |i: usize| {
+            words
+                .get(i)
+                .filter(|w| !w.quoted)
+                .map_or("", |w| w.word.as_str())
+        };
+        let end = super::length(self.scene.project);
+        // "first 3 seconds", "last 5 seconds"
+        let skip = usize::from(["the", "yung", "ang"].contains(&word(0)));
+        if ["first", "last", "unang", "huling"].contains(&word(skip))
+            && let Some((d, n)) = length(&words[skip + 1..])
+        {
+            let last = ["last", "huling"].contains(&word(skip));
+            let range = if last {
+                Slot::Range((end - d).max(0.0), end)
+            } else {
+                Slot::Range(0.0, d.min(end))
+            };
+            return Some((range, skip + 1 + n));
+        }
+        // "from 0:05 to 0:10", "between 5 and 10 seconds", "0:05-0:10"
+        let lead = usize::from(["from", "between", "mula", "sa"].contains(&word(0)));
+        // "seconds 10 to 16"
+        let named = usize::from(["second", "seconds"].contains(&word(lead)));
+        let lead = lead + named;
+        // A bare "5" starts a range when its end is clearly a time: "5 to 10 seconds".
+        let ranged = lead > 0
+            || ["to", "-", "hanggang"].contains(&word(1))
+                && moment(words.get(2..).unwrap_or_default(), false).is_some();
+        if let Some((a, _, n)) = moment(&words[lead..], ranged) {
+            let mid = lead + n;
+            if ["to", "and", "until", "-", "till", "hanggang", "at"].contains(&word(mid))
+                && let Some((b, _, m)) = moment(&words[mid + 1..], true)
+                && b > a
+            {
+                return Some((Slot::Range(a, b), mid + 1 + m));
+            }
+            // "from 20s to the end", "mula 0:20 hanggang dulo"
+            let skip = mid + 1 + usize::from(["the", "sa"].contains(&word(mid + 1)));
+            if ["to", "until", "till", "hanggang"].contains(&word(mid))
+                && ["end", "dulo"].contains(&word(skip))
+                && a < end
+            {
+                return Some((Slot::Range(a, end), skip + 1));
+            }
+        }
+        match word(0) {
+            "at" | "sa" | "starting" | "from" | "around" | "@" => {
+                let skip = 1 + usize::from(["at", "from", "the"].contains(&word(1)));
+                if let Some((t, clear, n)) = moment(&words[skip..], true) {
+                    // "at 2x" is a speed, "at 5" is not a time by itself.
+                    let mark = usize::from(["mark"].contains(&word(skip + n)));
+                    if clear || mark == 1 {
+                        return Some((Slot::At(t), skip + n + mark));
+                    }
+                }
+                if let Some((x, n)) = times(&words[1..]) {
+                    return Some((Slot::Times(x), 1 + n));
+                }
+            }
+            "for" | "ng" | "nang" => {
+                if let Some((d, n)) = length(&words[1..]) {
+                    return Some((Slot::For(d), 1 + n));
+                }
+            }
+            "to" | "into" | "in" | "under" | "within" | "around about" | "about" | "max"
+            | "only" => {
+                let skip = 1 + usize::from(
+                    ["under", "about", "around", "just", "only"].contains(&word(1)),
+                );
+                if let Some((d, n)) = length(&words[skip..]) {
+                    return Some((Slot::Length(d, true), skip + n + long(word(skip + n))));
+                }
+                if let Some((x, n)) = times(&words[1..]) {
+                    return Some((Slot::Times(x), 1 + n));
+                }
+            }
+            "by" => {
+                if let Some((d, n)) = length(&words[1..]) {
+                    return Some((Slot::By(d), 1 + n));
+                }
+                if let Some((x, n)) = times(&words[1..]) {
+                    return Some((Slot::Times(x), 1 + n));
+                }
+            }
+            _ => {}
+        }
+        if let Some((d, n)) = length(words) {
+            if ["shorter", "less", "off"].contains(&word(n)) {
+                return Some((Slot::By(d), n + 1));
+            }
+            return Some((Slot::Length(d, false), n + long(word(n))));
+        }
+        if let Some((x, n)) = times(words) {
+            return Some((Slot::Times(x), n));
+        }
+        if word(0).contains(':')
+            && let Some((t, true, n)) = moment(words, false)
+        {
+            return Some((Slot::At(t), n));
+        }
+        None
+    }
+
+    fn styles(&self) -> &[(String, String)] {
+        self.styles.get_or_init(|| {
+            picture::styles(self.scene.ws)
+                .into_iter()
+                .map(|(id, short)| (id, short.to_lowercase()))
+                .collect()
+        })
+    }
+
+    /// Lowercase names of the files a request may mean, with and without their extension.
+    fn files(&self) -> &[(String, String, AssetKind)] {
+        self.files.get_or_init(|| {
+            let mut found: Vec<(String, String, AssetKind)> = Vec::new();
+            let mut add = |path: &std::path::Path, value: String, kind: AssetKind| {
+                for part in [path.file_name(), path.file_stem()].into_iter().flatten() {
+                    // As typed words: "my-photo.jpg" is lexed like that.
+                    let name = part.to_string_lossy().to_lowercase();
+                    let lexed: Vec<String> = lex(&name).into_iter().map(|l| l.word).collect();
+                    found.push((lexed.join(" "), value.clone(), kind));
+                }
+            };
+            let project = self.scene.project;
+            for asset in &project.assets {
+                add(&asset.path, asset.id.clone(), asset.kind);
+            }
+            let ws = self.scene.ws;
+            for folder in [ws.inbox(), ws.root.join("my-sounds/music"), ws.footage()] {
+                for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    let Some(kind) = kind_of(&path) else { continue };
+                    let known = project
+                        .assets
+                        .iter()
+                        .any(|a| a.path.file_name() == path.file_name() && a.kind == kind);
+                    if !known {
+                        add(&path, path.display().to_string(), kind);
+                    }
+                }
+            }
+            // A name two files share, or that is an everyday word here, names neither.
+            let names: Vec<String> = found.iter().map(|f| f.0.clone()).collect();
+            found.retain(|(name, ..)| {
+                name.len() >= 3
+                    && names.iter().filter(|n| *n == name).count() == 1
+                    && !FILLING.contains(&name.as_str())
+                    && !DICTIONARY
+                        .forms
+                        .contains_key(&name.split(' ').map(stem).collect::<Vec<_>>())
+            });
+            found
+        })
+    }
+
+    /// The actions a clause asks for, when every part of it has a place.
+    fn fit(&self, clause: &Clause) -> Option<Vec<Match>> {
+        let meanings: BTreeSet<&str> = clause.meanings.iter().map(String::as_str).collect();
+        if meanings.contains("PUNCHY") {
+            let rest: BTreeSet<&str> =
+                &meanings - &BTreeSet::from(["PUNCHY", "MAKE", "MORE", "BIT"]);
+            if rest.is_empty()
+                && clause.slots.is_empty()
+                && super::cuts::on_camera(self.scene.project)
+            {
+                return Some(vec![
+                    self.matched(
+                        "cut_pauses",
+                        Inputs::from([("pace".into(), "tight".into())]),
+                    ),
+                    self.matched("punch_ins", Inputs::new()),
+                ]);
+            }
+            return None;
+        }
+        let mut found = None;
+        for action in all() {
+            let Some(inputs) = self.inputs(action, &meanings, &clause.slots) else {
+                continue;
+            };
+            if found.is_some() {
+                return None;
+            }
+            found = Some(vec![self.matched(action.id, inputs)]);
+        }
+        found
+    }
+
+    fn matched(&self, id: &'static str, inputs: Inputs) -> Match {
+        let action = find(id).expect("listed");
+        let mut text = action.name.to_string();
+        for input in action.inputs {
+            let Some(value) = inputs.get(input.id) else {
+                continue;
+            };
+            let shown = match input.kind {
+                InputKind::Choice { options, .. } => options
+                    .iter()
+                    .find(|(id, _)| id == value)
+                    .map_or(value.clone(), |(_, label)| label.to_lowercase()),
+                InputKind::Seconds { .. } => {
+                    let t = super::parse_seconds(value).unwrap_or_default();
+                    match input.id {
+                        "at" | "from" => format!("from {}", clock(t)),
+                        "to" => format!("to {}", clock(t)),
+                        _ => seconds(t),
+                    }
+                }
+                InputKind::Number { .. } => format!("{value}×"),
+                InputKind::Text { .. } => quote(value, 40),
+                InputKind::File { .. } => match picture::file_name(self.scene.project, value) {
+                    name if name.is_empty() => std::path::Path::new(value)
+                        .file_name()
+                        .map_or(value.clone(), |n| n.to_string_lossy().into_owned()),
+                    name => name,
+                },
+                InputKind::Color { .. } => Color::parse(value).map_or(value.clone(), color_name),
+            };
+            text.push_str(", ");
+            text.push_str(&shown);
+        }
+        Match {
+            action: id,
+            inputs,
+            text,
+        }
+    }
+
+    /// The inputs of `action` when the clause asks for it and nothing else.
+    fn inputs(
+        &self,
+        action: &'static Action,
+        meanings: &BTreeSet<&str>,
+        slots: &[Slot],
+    ) -> Option<Inputs> {
+        let mut ask = Ask {
+            rest: meanings.clone(),
+            slots: slots
+                .iter()
+                .filter(|slot| **slot != Slot::This)
+                // "For Reels" says nothing new about a vertical edit.
+                .filter(|slot| action.id == "change_shape" || !self.has_shape(slot))
+                .cloned()
+                .collect(),
+            inputs: Inputs::new(),
+        };
+        let time = |t: f64| ((t * 1000.0).round() / 1000.0).to_string();
+        let project = self.scene.project;
+        // "The text" is the captions, unless other words are on screen or are being written.
+        let means = match action.id {
+            "caption_style" | "caption_size" if only_captions(project) => Some("CAPTION"),
+            "add_title" => Some("TITLE"),
+            _ => None,
+        };
+        if let Some(means) = means
+            && ask.take("TEXT")
+        {
+            ask.rest.insert(means);
+        }
+        match action.id {
+            "cut_pauses" => {
+                ask.take("ALL");
+                if ask.take("TIGHT") {
+                    ask.set("pace", "tight".into());
+                    if ask.rest.is_empty()
+                        || ask
+                            .rest
+                            .iter()
+                            .all(|m| ["PAUSE", "MAKE", "REMOVE", "ADD", "BIT"].contains(m))
+                    {
+                        ask.rest = BTreeSet::from(["PAUSE", "REMOVE"]);
+                    }
+                }
+            }
+            "cut_retakes" => {
+                if ask.rest.contains("RETAKE") {
+                    ask.take("FILLER");
+                }
+                if ask.take("ALL") && ask.rest.contains("RETAKE") {
+                    ask.set("which", "all".into());
+                }
+            }
+            "remove_captions" | "remove_music" => {
+                ask.take("ALL");
+            }
+            "cut_phrase" => {
+                if !ask.take("REMOVE") {
+                    return None;
+                }
+                let words = match ask.pull(|s| matches!(s, Slot::Spoken(_) | Slot::Quote(_)))? {
+                    Slot::Spoken(text) | Slot::Quote(text) => text,
+                    _ => unreachable!("pulled by kind"),
+                };
+                ask.set("phrase", words);
+                for (meaning, which) in
+                    [("ALL", "all"), ("ONLYFIRST", "first"), ("ONLYLAST", "last")]
+                {
+                    if ask.take(meaning) {
+                        ask.set("which", which.into());
+                    }
+                }
+                return (ask.rest.is_empty() && ask.slots.is_empty()).then_some(ask.inputs);
+            }
+            "make_shorter" => {
+                ask.take("BIT");
+                ask.take("VERSION");
+                let now = super::length(project);
+                match ask.pull(|s| matches!(s, Slot::Length(..) | Slot::By(_) | Slot::For(_))) {
+                    Some(Slot::Length(d, to)) => {
+                        // "cut 30 seconds" takes them out; "cut it to 30 seconds" keeps them.
+                        if ask.take("REMOVE") && !to {
+                            return None;
+                        }
+                        ask.take("MAKE");
+                        ask.take("SHORT");
+                        ask.set("length", time(d));
+                        return (ask.rest.is_empty() && ask.slots.is_empty()).then_some(ask.inputs);
+                    }
+                    Some(Slot::By(d)) if now - d >= 5.0 => {
+                        if !ask.take("SHORT") && !ask.take("REMOVE") && !ask.take("MAKE") {
+                            return None;
+                        }
+                        ask.take("MAKE");
+                        ask.set("length", time(now - d));
+                        return (ask.rest.is_empty() && ask.slots.is_empty()).then_some(ask.inputs);
+                    }
+                    Some(_) => return None,
+                    None => {}
+                }
+            }
+            "slow_motion" | "speed_up" => {
+                let slow = action.id == "slow_motion";
+                let speed = ask.pull(|s| matches!(s, Slot::Times(_)));
+                if let Some(Slot::Times(x)) = speed {
+                    // "2x slower" is half the speed; "at 0.5x" is it already.
+                    let x = if slow && x > 1.0 && ask.rest.contains("SLOW") {
+                        1.0 / x
+                    } else {
+                        x
+                    };
+                    if slow != (x < 1.0) {
+                        return None;
+                    }
+                    ask.set("speed", ((x * 100.0).round() / 100.0).to_string());
+                    // A speed says which way by itself: "play 0:05 to 0:08 at 2x".
+                    if ["MAKE", "SPEED", "play"]
+                        .iter()
+                        .any(|m| ask.rest.contains(m))
+                        || ask.rest.is_empty()
+                    {
+                        ask.take("MAKE");
+                        ask.take("SPEED");
+                        ask.take("play");
+                        ask.rest.insert(if slow { "SLOW" } else { "FAST" });
+                    }
+                }
+                let mut scoped = self
+                    .scene
+                    .selection
+                    .iter()
+                    .any(|id| project.main().items.iter().any(|item| item.id == *id));
+                if let Some(slot) = ask.pull(|s| {
+                    matches!(
+                        s,
+                        Slot::Range(..)
+                            | Slot::At(_)
+                            | Slot::Here
+                            | Slot::Spoken(_)
+                            | Slot::Quote(_)
+                    )
+                }) {
+                    scoped = true;
+                    match slot {
+                        Slot::Range(a, b) => {
+                            ask.set("from", time(a));
+                            ask.set("to", time(b));
+                        }
+                        Slot::Spoken(text) | Slot::Quote(text) => {
+                            ask.set("phrase", text);
+                        }
+                        slot => {
+                            let at = if let Slot::At(t) = slot {
+                                t
+                            } else {
+                                self.scene.at
+                            };
+                            let lasts =
+                                match ask.pull(|s| matches!(s, Slot::For(_) | Slot::Length(..))) {
+                                    Some(Slot::For(d) | Slot::Length(d, _)) => d,
+                                    _ => 2.0,
+                                };
+                            ask.set("from", time(at));
+                            ask.set("to", time(at + lasts));
+                        }
+                    }
+                }
+                // Without a place it would mean the whole video, which this does not do.
+                if !scoped {
+                    return None;
+                }
+            }
+            "add_captions" => {}
+            "caption_style" => {
+                if !ask.take("CAPTION") && !ask.rest.contains("SUBTITLESTYLE") {
+                    return None;
+                }
+                for verb in ["ADD", "MAKE", "USE", "STYLE"] {
+                    ask.take(verb);
+                }
+                let color = ask.pull(|s| matches!(s, Slot::Color(_)));
+                let yellow = color == Some(Slot::Color(COLORS[0].1));
+                let big = ask.take("BIG");
+                ask.take("FONT");
+                if color.is_some() {
+                    ask.take("COLOR");
+                }
+                if ask.rest.contains("MINIMAL") {
+                    ask.take("CLEAN");
+                }
+                let look = match ask.rest.iter().copied().collect::<Vec<_>>().as_slice() {
+                    [] if big && color.is_some() => Some("big_yellow"),
+                    [] if color.is_some() => None,
+                    ["WORDPOP"] if yellow => Some("big_yellow"),
+                    ["WORDPOP"] => Some("bold_pop"),
+                    ["CLEAN"] if !big => Some("clean"),
+                    ["KARAOKE"] if !big => Some("karaoke"),
+                    ["MINIMAL"] if !big => Some("minimal"),
+                    ["SUBTITLESTYLE"] if !big => Some("subtitle"),
+                    _ => return None,
+                };
+                if let Some(look) = look {
+                    ask.set("style", look.into());
+                }
+                if let Some(Slot::Color(color)) = color
+                    && !(yellow && look == Some("big_yellow"))
+                {
+                    ask.set("color", color.to_string());
+                }
+                return ask.slots.is_empty().then_some(ask.inputs);
+            }
+            "caption_size" => {
+                ask.take("SIZE");
+                ask.take("BIT");
+                ask.take("MORE");
+                if ask.rest.contains("BIG") {
+                    ask.set("size", "bigger".into());
+                } else if ask.take("SMALL") {
+                    ask.set("size", "smaller".into());
+                    ask.rest.insert("BIG");
+                }
+            }
+            // Read before anything else, by `respelled`.
+            "fix_word" => return None,
+            "add_hook" => {
+                ask.take("ATSTART");
+                let text = ask.pull(|s| matches!(s, Slot::Quote(_) | Slot::Written(_)));
+                if let Some(Slot::Quote(text) | Slot::Written(text)) = text {
+                    ask.set("text", text);
+                }
+            }
+            "add_title" => {
+                let text = ask.pull(|s| matches!(s, Slot::Quote(_) | Slot::Written(_)))?;
+                if let Slot::Quote(text) | Slot::Written(text) = text {
+                    ask.set("text", text);
+                }
+                if ask.take("ATSTART") {
+                    ask.set("at", "0".into());
+                }
+                // Where titles go anyway.
+                ask.pull(|s| *s == Slot::Area("top"));
+                match ask.pull(|s| matches!(s, Slot::At(_) | Slot::Here | Slot::Range(..))) {
+                    Some(Slot::At(t)) => {
+                        ask.set("at", time(t));
+                    }
+                    Some(Slot::Range(a, b)) => {
+                        ask.set("at", time(a));
+                        ask.set("seconds", time(b - a));
+                    }
+                    _ => {}
+                }
+                if let Some(Slot::For(d)) = ask.pull(|s| matches!(s, Slot::For(_))) {
+                    ask.set("seconds", time(d));
+                }
+                // 'Put "Day 1" at 0:05' needs no word for it.
+                if ask.rest.len() == 1 && ask.rest.contains("ADD") && ask.inputs.contains_key("at")
+                {
+                    ask.rest.insert("TITLE");
+                }
+            }
+            "name_tag" => {
+                ask.pull(|s| *s == Slot::Area("bottom"));
+                let mut texts = Vec::new();
+                while let Some(Slot::Quote(text) | Slot::Written(text)) =
+                    ask.pull(|s| matches!(s, Slot::Quote(_) | Slot::Written(_)))
+                {
+                    texts.push(text);
+                }
+                let (name, role) = match texts.as_slice() {
+                    [both] => match both
+                        .split_once(", ")
+                        .or_else(|| both.split_once(" - "))
+                        .or_else(|| both.split_once(" as "))
+                    {
+                        Some((name, role)) => (name.to_string(), Some(role.to_string())),
+                        None => (both.clone(), None),
+                    },
+                    [name, role] => (name.clone(), Some(role.clone())),
+                    _ => return None,
+                };
+                ask.set("name", name.trim().to_string());
+                if let Some(role) = role {
+                    ask.set("role", role.trim().to_string());
+                }
+                if let Some(Slot::At(t)) = ask.pull(|s| matches!(s, Slot::At(_))) {
+                    ask.set("at", time(t));
+                }
+            }
+            "end_card" => {
+                let ends = ask.take("ATEND");
+                let text = ask.pull(|s| matches!(s, Slot::Quote(_) | Slot::Written(_)));
+                if let Some(Slot::Quote(text) | Slot::Written(text)) = text {
+                    ask.set("text", text);
+                    if ends {
+                        ask.take("TITLE");
+                        ask.rest.insert("ENDCARD");
+                    }
+                }
+                if let Some(Slot::For(d)) = ask.pull(|s| matches!(s, Slot::For(_))) {
+                    ask.set("seconds", time(d));
+                }
+                ask.take("ATEND");
+                if ask.take("ENDWITH") {
+                    ask.rest.extend(["ADD", "ENDCARD"]);
+                }
+            }
+            "add_music" => {
+                ask.take("DUCK");
+                if let Some(Slot::File(file, kind)) = ask.pull(|s| matches!(s, Slot::File(..))) {
+                    if kind != AssetKind::Audio {
+                        return None;
+                    }
+                    if ask.take("play") {
+                        ask.rest.insert("ADD");
+                    }
+                    ask.set("file", file);
+                    ask.rest.insert("MUSIC");
+                } else if ask.take("CALM") {
+                    // "chill music" is a file by that name, or the built-in bed, which is calm.
+                    if crate::recipes::first_audio(&self.scene.ws.root.join("my-sounds/music"))
+                        .is_some()
+                    {
+                        return None;
+                    }
+                }
+            }
+            "add_sounds" => {
+                ask.take("ONTEXT");
+            }
+            "picture_here" => {
+                let file = ask.pull(|s| matches!(s, Slot::File(..)));
+                let side = ask.pull(|s| matches!(s, Slot::Area(_)));
+                let when = ask.pull(|s| {
+                    matches!(
+                        s,
+                        Slot::At(_) | Slot::Here | Slot::Spoken(_) | Slot::Range(..)
+                    )
+                });
+                let lasts = ask.pull(|s| matches!(s, Slot::For(_)));
+                match file {
+                    Some(Slot::File(file, kind)) => {
+                        let bare =
+                            side.is_none() && when.is_none() && !ask.rest.contains("ATSTART");
+                        if kind == AssetKind::Audio || kind == AssetKind::Video && bare {
+                            return None;
+                        }
+                        ask.set("file", file);
+                    }
+                    _ => {
+                        // "this picture" is the one nothing shows yet.
+                        if !ask.rest.contains("PICTURE") {
+                            return None;
+                        }
+                        let pictures: Vec<&str> = picture::unused(project)
+                            .into_iter()
+                            .filter(|id| {
+                                project
+                                    .asset(id)
+                                    .is_some_and(|a| a.kind == AssetKind::Image)
+                            })
+                            .collect();
+                        let [only] = pictures.as_slice() else {
+                            return None;
+                        };
+                        ask.set("file", (*only).to_string());
+                    }
+                }
+                ask.rest.insert("PICTURE");
+                ask.rest.insert("ADD");
+                match side {
+                    None => {}
+                    Some(Slot::Area(side @ ("left" | "right" | "top" | "bottom" | "full"))) => {
+                        ask.set("side", side.into());
+                    }
+                    Some(_) => return None,
+                }
+                match when {
+                    None if ask.take("ATSTART") => {
+                        ask.set("at", "0".into());
+                    }
+                    Some(Slot::At(t)) => {
+                        ask.set("at", time(t));
+                    }
+                    Some(Slot::Spoken(text)) => {
+                        ask.set("phrase", text);
+                    }
+                    Some(Slot::Range(a, b)) => {
+                        ask.set("at", time(a));
+                        ask.set("seconds", time(b - a));
+                    }
+                    _ => {}
+                }
+                if let Some(Slot::For(d)) = lasts {
+                    ask.set("seconds", time(d));
+                }
+            }
+            "add_broll" => {
+                ask.take("MORE");
+                ask.take("TALKING");
+                match ask.pull(|s| matches!(s, Slot::File(..))) {
+                    Some(Slot::File(file, kind)) if kind != AssetKind::Audio => {
+                        if kind == AssetKind::Image && !ask.rest.contains("BROLL") {
+                            return None;
+                        }
+                        ask.set("file", file);
+                        ask.take("USE");
+                        ask.take("clip");
+                        ask.rest.insert("BROLL");
+                        ask.rest.insert("ADD");
+                    }
+                    Some(_) => return None,
+                    // Footage nobody has yet has to be found first.
+                    None if picture::unused(project).is_empty() => return None,
+                    None => {}
+                }
+            }
+            "hide_this" => {
+                match ask.pull(|s| matches!(s, Slot::Area(_)))? {
+                    Slot::Area("full") => return None,
+                    Slot::Area(area) => ask.set("area", area.into()),
+                    _ => unreachable!("pulled by kind"),
+                };
+                match ask.pull(|s| matches!(s, Slot::Range(..) | Slot::At(_))) {
+                    Some(Slot::Range(a, b)) => {
+                        ask.set("from", time(a));
+                        ask.set("to", time(b));
+                    }
+                    Some(Slot::At(t)) => {
+                        let lasts = match ask.pull(|s| matches!(s, Slot::For(_))) {
+                            Some(Slot::For(d)) => d,
+                            _ => return None,
+                        };
+                        ask.set("from", time(t));
+                        ask.set("to", time(t + lasts));
+                    }
+                    _ => {}
+                }
+            }
+            "change_shape" => {
+                let Some(Slot::Shape(shape)) = ask.pull(|s| matches!(s, Slot::Shape(_))) else {
+                    return None;
+                };
+                // "Vertical 9:16 for TikTok" says it three times.
+                while ask.pull(|s| *s == Slot::Shape(shape)).is_some() {}
+                ask.set("shape", shape.into());
+                ask.take("PLATFORM");
+                ask.take("VERSION");
+                ask.take("MAKE");
+                if ask.take("WHOLE") {
+                    ask.set("fill", "whole".into());
+                }
+                return (ask.rest.is_empty() && ask.slots.is_empty()).then_some(ask.inputs);
+            }
+            "cinematic" => {
+                if ask.take("WHOLE") {
+                    ask.set("bars", "on".into());
+                }
+                if ask.take("BIT") {
+                    ask.set("strength", "soft".into());
+                }
+            }
+            "apply_style" => {
+                let Some(Slot::Style(style)) = ask.pull(|s| matches!(s, Slot::Style(_))) else {
+                    return None;
+                };
+                ask.set("style", style);
+                for word in ["USE", "ADD", "MAKE", "STYLE"] {
+                    ask.take(word);
+                }
+                return (ask.rest.is_empty() && ask.slots.is_empty()).then_some(ask.inputs);
+            }
+            "punch_ins" => {
+                ask.take("BIT");
+                ask.take("MORE");
+                // "Zoom in on me" alone is one zoom at one moment.
+                if ask.take("TALKING") {
+                    ask.take("ONFACE");
+                }
+            }
+            _ => {}
+        }
+        if !ask.slots.is_empty() {
+            return None;
+        }
+        let ways = &PATTERNS.iter().find(|(a, _)| a.id == action.id)?.1;
+        ways.iter()
+            .any(|way| {
+                way.len() == ask.rest.len() && way.iter().all(|m| ask.rest.contains(m.as_str()))
+            })
+            .then_some(ask.inputs)
+    }
+
+    /// "change “Cold” to “GOLD”", "it says “Cold” but I said “GOLD”", "it's “GOLD”, not “Cold”".
+    fn respelled_quotes(&self, words: &[Lexeme]) -> Option<Match> {
+        const ABOUT: &[&str] = &[
+            "change",
+            "replace",
+            "fix",
+            "correct",
+            "spell",
+            "spelled",
+            "spelling",
+            "should",
+            "word",
+            "words",
+            "say",
+            "says",
+            "said",
+            "heard",
+            "hears",
+            "caption",
+            "captions",
+            "subtitle",
+            "subtitles",
+            "everywhere",
+            "instead",
+            "wrong",
+            "actually",
+            "must",
+            "read",
+            "reads",
+            "palitan",
+            "itama",
+            "ayusin",
+            "dapat",
+            "mali",
+            "hindi",
+            "not",
+            "but",
+            "pero",
+            "lahat",
+            "all",
+            "salitang",
+            "sinabi",
+        ];
+        const TURNED: &[&str] = &["not", "hindi", "instead"];
+        let quotes: Vec<usize> = (0..words.len()).filter(|&i| words[i].quoted).collect();
+        let &[first, second] = quotes.as_slice() else {
+            return None;
+        };
+        let around = || words.iter().filter(|w| !w.quoted).map(|w| w.word.as_str());
+        if !around().all(|w| ABOUT.contains(&w) || FILLING.contains(&w))
+            || !around().any(|w| ABOUT.contains(&w))
+        {
+            return None;
+        }
+        // "GOLD, not Cold" names the right word first.
+        let turned = words[first..second]
+            .iter()
+            .any(|w| TURNED.contains(&w.word.as_str()));
+        let (wrong, right) = if turned {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        Some(self.matched(
+            "fix_word",
+            Inputs::from([
+                ("wrong".into(), words[wrong].raw.clone()),
+                ("right".into(), words[right].raw.clone()),
+            ]),
+        ))
+    }
+
+    /// "change Cold to GOLD", "Cold should be GOLD", "it's GOLD, not Cold", without quotes: only
+    /// when the captions or titles show the wrong word, and it is no word for something else here.
+    fn respelled(&self, words: &[Lexeme]) -> Option<Match> {
+        if words.iter().any(|w| w.quoted) {
+            return self.respelled_quotes(words);
+        }
+        let mut words = words;
+        while let Some(last) = words.last() {
+            let trailing = [
+                "everywhere",
+                "please",
+                "captions",
+                "caption",
+                "in",
+                "the",
+                "sa",
+                "lahat",
+                ",",
+                "ng",
+                "po",
+                "pls",
+            ];
+            if !trailing.contains(&last.word.as_str()) {
+                break;
+            }
+            words = &words[..words.len() - 1];
+        }
+        let lower: Vec<&str> = words.iter().map(|w| w.word.as_str()).collect();
+        let find = |wanted: &[&str], from: usize| {
+            lower
+                .iter()
+                .enumerate()
+                .skip(from)
+                .find(|(_, w)| wanted.contains(w))
+                .map(|(i, _)| i)
+        };
+        let start = lower
+            .iter()
+            .take_while(|w| {
+                ["please", "pls", "paki", "can", "you", "could", "and", ","].contains(w)
+            })
+            .count();
+        let (wrong, right) = if ["change", "replace", "fix", "correct", "palitan", "itama"]
+            .contains(lower.get(start)?)
+        {
+            let skip = lower[start + 1..]
+                .iter()
+                .take_while(|w| ["the", "word", "words", "yung", "ang", "salitang"].contains(w))
+                .count();
+            let from = start + 1 + skip;
+            let to = find(&["to", "with", "into", "by", "ng", "sa"], from + 1)?;
+            (from..to, to + 1..words.len())
+        } else if lower.get(start..start + 2) == Some(&["it", "says"])
+            && let Some(but) = find(&["but", "instead"], start + 3)
+        {
+            // "It says Cold but it's GOLD", "it says Cold instead of GOLD"
+            let skip = lower[but + 1..]
+                .iter()
+                .take_while(|w| {
+                    [
+                        "it", "it's", "its", "is", "should", "be", "spelled", "of", "i", "said",
+                    ]
+                    .contains(w)
+                })
+                .count();
+            (start + 2..but, but + 1 + skip..words.len())
+        } else if let Some(from) = ["it's", "its", "it should be", "it should say"]
+            .into_iter()
+            .map(|lead| lead.split(' ').collect::<Vec<_>>())
+            .find(|lead| lower[start..].starts_with(lead))
+            .map(|lead| start + lead.len())
+            && let Some(not) = find(&["not"], from)
+        {
+            let end = if lower.get(not - 1) == Some(&",") {
+                not - 1
+            } else {
+                not
+            };
+            (not + 1..words.len(), from..end)
+        } else {
+            let mid = lower.windows(2).position(|w| w == ["should", "be"])?;
+            (start..mid, mid + 2..words.len())
+        };
+        if wrong.is_empty() || wrong.len() > 3 || right.is_empty() || right.len() > 4 {
+            return None;
+        }
+        // "change the music to …" is about the music, however often the word is said.
+        let about = |range: &std::ops::Range<usize>| {
+            let stems: Vec<String> = words[range.clone()].iter().map(|w| stem(&w.word)).collect();
+            (1..=stems.len()).any(|n| stems.windows(n).any(|w| DICTIONARY.forms.contains_key(w)))
+        };
+        let text = |range: std::ops::Range<usize>| {
+            words[range]
+                .iter()
+                .map(|w| w.raw.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let small = words[wrong.clone()]
+            .iter()
+            .all(|w| FILLING.contains(&w.word.as_str()) && w.word != "veecut");
+        if small || about(&wrong) || !shown(self.scene, &text(wrong.clone())) {
+            return None;
+        }
+        Some(self.matched(
+            "fix_word",
+            Inputs::from([("wrong".into(), text(wrong)), ("right".into(), text(right))]),
+        ))
+    }
+}
+
+/// Whether the captions are the only words on screen.
+fn only_captions(project: &Project) -> bool {
+    super::captions::shown(project)
+        && !project.tracks.iter().any(|track| {
+            track.kind != TrackKind::Captions
+                && track
+                    .items
+                    .iter()
+                    .any(|item| matches!(item.body, ItemBody::Text(_)))
+        })
+}
+
+/// Whether another request follows in the same breath: "… that says Demo tapos lagyan ng music".
+fn goes_on(words: &[Lexeme]) -> bool {
+    words.iter().enumerate().any(|(i, w)| {
+        JOINS.contains(&w.word.as_str()) && w.word != "," && {
+            let mut i = i + 1;
+            let mut asks = false;
+            while i < words.len() {
+                let (known, used) = meaning(&words[i..]);
+                asks |= known.is_some_and(|m| m.chars().all(char::is_uppercase));
+                i += used;
+            }
+            asks
+        }
+    })
+}
+
+/// Where text for the screen starts that nothing leads into, by its capital letter: "add name tag
+/// Juan dela Cruz", "show my name at the bottom, Ana Reyes".
+fn typed(words: &[Lexeme]) -> Option<(usize, usize, bool)> {
+    let mut i = 0;
+    while i < words.len() {
+        if words[i].quoted {
+            return None;
+        }
+        let (known, used) = meaning(&words[i..]);
+        i += used;
+        if known.is_some_and(|m| ["TITLE", "TEXT", "NAMETAG", "HOOK"].contains(&m.as_str())) {
+            let places = [
+                "for", "is", "ay", "ni", "na", ":", ",", "at", "the", "in", "on", "sa", "screen",
+                "with", "of", "ko", "as",
+            ];
+            let skip = words[i..]
+                .iter()
+                .take_while(|w| {
+                    !w.quoted
+                        && (places.contains(&w.word.as_str())
+                            || AREAS.iter().any(|(name, _)| *name == w.word))
+                })
+                .count();
+            let first = words.get(i + skip)?;
+            let capital = !first.quoted && first.raw.starts_with(char::is_uppercase);
+            return capital.then_some((i + skip, 0, false));
+        }
+    }
+    None
+}
+
+/// What is left of a clause while an action takes the parts it knows.
+struct Ask<'m> {
+    rest: BTreeSet<&'m str>,
+    slots: Vec<Slot>,
+    inputs: Inputs,
+}
+
+impl Ask<'_> {
+    fn take(&mut self, meaning: &str) -> bool {
+        self.rest.remove(meaning)
+    }
+
+    fn pull(&mut self, want: impl Fn(&Slot) -> bool) -> Option<Slot> {
+        let at = self.slots.iter().position(want)?;
+        Some(self.slots.remove(at))
+    }
+
+    fn set(&mut self, id: &str, value: String) {
+        self.inputs.insert(id.to_string(), value);
+    }
+}
+
+fn kind_of(path: &std::path::Path) -> Option<AssetKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "webp" => Some(AssetKind::Image),
+        "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "aiff" => Some(AssetKind::Audio),
+        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "mts" | "mpg" => Some(AssetKind::Video),
+        _ => None,
+    }
+}
+
+/// "30 seconds long"
+fn long(word: &str) -> usize {
+    usize::from(["long", "lang", "max", "or"].contains(&word))
+}
+
+fn number(word: &str) -> Option<f64> {
+    word.parse()
+        .ok()
+        .filter(|_| word.starts_with(|c: char| c.is_ascii_digit()))
+        .or_else(|| NUMBERS.iter().find(|(name, _)| *name == word).map(|n| n.1))
+}
+
+fn unit(word: &str) -> Option<f64> {
+    match word {
+        "s" | "sec" | "secs" | "second" | "seconds" | "segundo" | "segundos" => Some(1.0),
+        "m" | "min" | "mins" | "minute" | "minutes" | "minuto" | "minutos" => Some(60.0),
+        _ => None,
+    }
+}
+
+/// A length with its unit: "30 seconds", "30s", "half a minute", "1 minute and 30 seconds".
+fn length(words: &[Lexeme]) -> Option<(f64, usize)> {
+    let word = |i: usize| {
+        words
+            .get(i)
+            .filter(|w| !w.quoted)
+            .map_or("", |w| w.word.as_str())
+    };
+    let split = word(0)
+        .find(|c: char| c.is_ascii_alphabetic())
+        .filter(|&i| i > 0)
+        .map(|i| word(0).split_at(i));
+    let (mut total, mut n) = if let Some((digits, letters)) = split {
+        (number(digits)? * unit(letters)?, 1)
+    } else if word(0) == "half" && ["a", "ng"].contains(&word(1)) {
+        (0.5 * unit(word(2))?, 3)
+    } else {
+        (number(word(0))? * unit(word(1))?, 2)
+    };
+    let more = n + usize::from(["and", "at"].contains(&word(n)));
+    if total >= 60.0
+        && let Some((rest, m)) = length(&words[more.min(words.len())..])
+        && rest < 60.0
+    {
+        total += rest;
+        n = more + m;
+    }
+    Some((total, n))
+}
+
+/// A moment: "0:05", "5 seconds", "5s", or a bare "5" where one is expected. True when it is
+/// clearly a time.
+fn moment(words: &[Lexeme], bare: bool) -> Option<(f64, bool, usize)> {
+    let word = words.first().filter(|w| !w.quoted)?.word.as_str();
+    if word.contains(':') {
+        return super::parse_seconds(word).map(|t| (t, true, 1));
+    }
+    if let Some((d, n)) = length(words) {
+        return Some((d, true, n));
+    }
+    let digits = word.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    (bare && digits)
+        .then(|| super::parse_seconds(word))
+        .flatten()
+        .map(|t| (t, false, 1))
+}
+
+/// A speed: "2x", "x2", "half speed", "twice as fast", "50%".
+fn times(words: &[Lexeme]) -> Option<(f64, usize)> {
+    let word = |i: usize| {
+        words
+            .get(i)
+            .filter(|w| !w.quoted)
+            .map_or("", |w| w.word.as_str())
+    };
+    let speed = |i: usize| usize::from(["speed", "bilis"].contains(&word(i)));
+    if let Some(x) = word(0)
+        .strip_suffix(['x', '×'])
+        .or_else(|| word(0).strip_prefix(['x', '×']))
+        .and_then(|digits| digits.parse::<f64>().ok())
+    {
+        return Some((x, 1 + speed(1)));
+    }
+    if let Some(p) = word(0)
+        .strip_suffix('%')
+        .and_then(|digits| digits.parse::<f64>().ok())
+    {
+        return Some((p / 100.0, 1 + speed(1)));
+    }
+    if word(1) == "x"
+        && let Some(x) = number(word(0))
+    {
+        return Some((x, 2 + speed(2)));
+    }
+    match (word(0), word(1)) {
+        ("half", "speed") => Some((0.5, 2)),
+        ("half", "the") if word(2) == "speed" => Some((0.5, 3)),
+        ("double", "speed") => Some((2.0, 2)),
+        ("double", "the") if word(2) == "speed" => Some((2.0, 3)),
+        ("quarter", "speed") => Some((0.25, 2)),
+        ("twice", "as") if word(2) == "fast" => Some((2.0, 3)),
+        ("twice", "the") if word(2) == "speed" => Some((2.0, 3)),
+        ("triple", "speed") => Some((3.0, 2)),
+        _ => None,
+    }
+}
+
+/// Whether `text` is shown in the captions or titles of the edit.
+fn shown(scene: &Scene, text: &str) -> bool {
+    let letters = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let wanted = letters(text);
+    let words: Vec<String> = captions::current(scene.project)
+        .iter()
+        .filter_map(|item: &Item| match &item.body {
+            ItemBody::Caption(page) => Some(page.words.iter().map(|w| letters(&w.text))),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let n = text.split_whitespace().count().max(1);
+    !wanted.is_empty() && words.windows(n).any(|w| w.concat() == wanted)
+}

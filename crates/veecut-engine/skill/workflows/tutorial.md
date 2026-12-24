@@ -8,7 +8,7 @@ The main recording is a screen capture (with or without a small face cam) and th
 
 ## Ask first
 
-- Does the screen show anything private: emails, names, client data, API keys, tokens? VeeCut cannot blur. If it does, cut those stretches with `cut_range` or ask the user to re-record with demo data before anything leaves their computer.
+- Does the screen show anything private: emails, names, client data, API keys, tokens? If it does, cut those stretches with `cut_range`, or hide the place with a blurred box: an adjustment layer with a `frame` and a `blur` effect (`add_item` in `reference/editor-api.md`). The box stays where it is, so check every frame of that stretch with `veecut frames` before anything leaves their computer. For keys and tokens, cut or re-record with demo data.
 - Where it goes. The default is 16:9 for YouTube; pass `--aspect 9:16` only if they really want it vertical, because small UI text is hard to read on a phone.
 
 ## Command

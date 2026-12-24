@@ -6,6 +6,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Added
 
+- Clips about something: `veecut edit talk.mp4 --kind clips --about "navigation, descent"` makes clips only of moments in which one of these words is said. Agents have the same as `about`.
+- Search a whole recording from a clip of it: `veecut transcript-search "words" --source`, and `veecut transcript --source`. When a clip does not say something, the search tells you where the recording does.
 - VeeCut has a logo: one long take on the left, the same take cut into clips on the right. The Dock and the taskbar show it while VeeCut runs.
 - A timeline that works like the one on your phone. Drag clips into another order and their captions, titles and sounds go along, lift a clip up to lay it over the video, draw a box around things, group them, copy them with their distances, or paste only a look.
 - Freeze, reverse, speed with five curves, mirror, stabilize, markers and a quarter turn for footage filmed on its side in one row of tools, and the same words in every right-click menu.
@@ -89,6 +91,11 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Fixed
 
+- Stop ends everything the AI agent started. A first cut it had left running in the background could go on for minutes and still change the project.
+- A clip that shows another part of its recording gets captions for it.
+- `veecut ops` says when a text lies over another text, and how to move it off. `veecut status` names pictures that hide other pictures.
+- A caption takes its new words as plain text in `veecut ops`: `{"words":"What it should say"}`.
+- An answer over MCP names the tool to call and not a command for a terminal.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
 - Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.

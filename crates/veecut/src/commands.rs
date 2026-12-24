@@ -4366,6 +4366,126 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn status_names_pictures_that_hide_others() {
+        let (_temp, ctx, dir) = speech_project();
+        let file = dir.join(PROJECT_FILE);
+        let mut project = Project::load(&file).unwrap();
+        for id in ["one", "two"] {
+            project.assets.push(
+                serde_json::from_value(json!({
+                    "id": id, "path": format!("{id}.png"), "kind": "image", "role": "image",
+                    "duration": 0.0, "width": 1080, "height": 1920, "fps": 0.0, "has_audio": false
+                }))
+                .unwrap(),
+            );
+        }
+        let ops = |ops: Value| serde_json::from_value::<Vec<Op>>(ops).unwrap();
+        let picture = |asset: &str, start: f64, more: Value| {
+            let mut op = json!({"op": "add_clip", "asset": asset, "track": "broll", "start": start,
+                "duration": 1.0});
+            let fields = op.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            op
+        };
+        // B-roll over the speaker is what B-roll is for.
+        let over = ops(json!([picture("one", 1.0, json!({}))]));
+        ops::apply_all(&mut project, &over).unwrap();
+        project.save(&file).unwrap();
+        let status = ctx.status(ProjectArg::default()).unwrap();
+        assert_eq!(status.json["covering"], json!([]));
+
+        let more = ops(json!([
+            {"op": "add_clip", "asset": "two", "track": "main", "duration": 6.0},
+            picture("one", 11.0, json!({})),
+            picture("one", 12.0, json!({})),
+            picture("one", 14.0, json!({"frame": {"x": 0.1, "y": 0.1, "w": 0.3, "h": 0.2}}))
+        ]));
+        ops::apply_all(&mut project, &more).unwrap();
+        project.save(&file).unwrap();
+        let status = ctx.status(ProjectArg::default()).unwrap();
+        let covering = &status.json["covering"];
+        assert_eq!(covering.as_array().unwrap().len(), 1, "{covering}");
+        assert_eq!(covering[0]["files"], json!(["one.png"]));
+        assert_eq!(covering[0]["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            (&covering[0]["from"], &covering[0]["to"]),
+            (&json!(11.0), &json!(13.0))
+        );
+        assert!(status.text.contains("2 pictures on "), "{}", status.text);
+    }
+
+    /// A clip of a long recording: what was said outside of it is found all the same.
+    #[test]
+    fn a_clip_can_be_searched_beyond_what_it_plays() {
+        let (_temp, ctx, dir) = speech_project();
+        let whole = Transcript::load(&dir.join("transcript.json")).unwrap();
+        whole
+            .save(&ctx.ws.projects().join(".sources/abc/transcript.json"))
+            .unwrap();
+        let mut own = whole.clone();
+        own.words.truncate(3);
+        own.save(&dir.join("transcript.json")).unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let mut project = Project::load(&file).unwrap();
+        project.kind = VideoKind::Clips;
+        project.tracks[0].items[0].duration = 4.0;
+        project.save(&file).unwrap();
+
+        let search = |phrase: &str, source: bool| {
+            let found = ctx.transcript_search(TranscriptSearchArgs {
+                phrase: phrase.into(),
+                source,
+                ..Default::default()
+            });
+            found.unwrap()
+        };
+        let end = search("end", false);
+        assert!(
+            end.text
+                .contains("in this edit; the recording says it at 0:08.0"),
+            "{}",
+            end.text
+        );
+        assert_eq!(end.json["matches"], json!([]));
+        assert_eq!(end.json["recording"][0]["source_start"], 8.0);
+        let hello = search("hello there", true);
+        let found = hello.json["matches"].as_array().unwrap();
+        assert_eq!(found.len(), 2, "{}", hello.text);
+        assert_eq!(
+            (&found[0]["timeline"], &found[1]["timeline"]),
+            (&json!(1.123), &json!(null))
+        );
+        assert!(search("rockets", true).text.starts_with("Nobody says"));
+        let words = |source| {
+            let read = ctx.transcript(TranscriptArgs {
+                source,
+                ..Default::default()
+            });
+            let read = read.unwrap().json;
+            (
+                read["sentences"].as_array().unwrap().len(),
+                read["more_recorded"].clone(),
+            )
+        };
+        assert_eq!(words(false), (2, json!(true)));
+        assert_eq!(words(true), (4, json!(false)));
+
+        // The part that is dragged in later has its captions at once.
+        let more = json!([{"op": "add_clip", "asset": "speech", "src_in": 5.0, "duration": 4.0}]);
+        ctx.apply_ops(&more.to_string(), &Default::default())
+            .unwrap();
+        ctx.captions(CaptionsArgs {
+            rebuild: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let project = Project::load(&file).unwrap();
+        let captions = captions::to_srt(&project);
+        assert!(captions.contains("End"), "{captions}");
+        assert!(search("end", false).json["matches"][0]["timeline_start"].is_number());
+    }
+
+    #[test]
     fn status_before_the_first_edit_says_how_to_start() {
         let temp = tempfile::tempdir().unwrap();
         let ctx = Ctx {
@@ -4512,6 +4632,37 @@ pub(crate) mod tests {
         );
         let fix = on_face.json["covered_faces"][0]["fix"].clone();
         assert_eq!(run(json!([fix])).json["covered_faces"], json!([]));
+
+        // So is one on another title.
+        let words = |start: f64| {
+            let op = json!({"op": "add_text", "text": "Buy *now*", "preset": "title",
+                "position": {"x": 0.5, "y": 0.9}, "start": start, "duration": 1.0});
+            run(json!([op]))
+        };
+        assert_eq!(words(6.0).json["covered_texts"], json!([]));
+        let again = words(6.5);
+        assert!(
+            again
+                .text
+                .contains("lies over text-3 (\"Buy now\") from 0:06.5"),
+            "{}",
+            again.text
+        );
+        let fix = again.json["covered_texts"][0]["fix"].clone();
+        assert_eq!(run(json!([fix])).json["covered_texts"], json!([]));
+    }
+
+    #[test]
+    fn a_wrong_op_says_where_the_right_ones_are() {
+        let (_temp, ctx, _dir) = speech_project();
+        for wrong in [
+            json!([{"op": "set_caption_style", "size": 0.06}]),
+            json!([{"op": "patch", "item": "clip-1", "patch": {"loudness": 2}}]),
+        ] {
+            let error = ctx.apply_ops(&wrong.to_string(), &Default::default());
+            let error = format!("{:#}", error.err().unwrap());
+            assert!(error.contains("`veecut schema`"), "{error}");
+        }
     }
 
     #[test]

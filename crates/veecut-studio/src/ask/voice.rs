@@ -200,7 +200,7 @@ impl Studio {
                     Voice::Listening(recording) => {
                         meter(ui, recording.level());
                         let clock = crate::timeline::format_clock(recording.seconds());
-                        ui.label(egui::RichText::new(clock).monospace());
+                        kit::clock(ui, &clock, theme::TEXT);
                         ui.add(egui::Label::new("Say what should change").truncate());
                     }
                     other => {

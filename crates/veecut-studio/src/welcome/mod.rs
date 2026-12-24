@@ -646,7 +646,7 @@ impl Studio {
     fn kinds_ui(&mut self, ui: &mut egui::Ui) {
         // They are the page until there are projects.
         let first = self.projects.is_empty();
-        let columns = if ui.available_width() >= 1040.0 && !first {
+        let columns = if ui.available_width() >= 1168.0 && !first {
             10
         } else {
             5

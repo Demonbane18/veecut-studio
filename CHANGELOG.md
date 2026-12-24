@@ -8,8 +8,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - VeeCut has a logo: one long take on the left, the same take cut into clips on the right. The Dock and the taskbar show it while VeeCut runs.
 - A timeline that works like the one on your phone. Drag clips into another order and their captions, titles and sounds go along, lift a clip up to lay it over the video, draw a box around things, group them, copy them with their distances, or paste only a look.
-- Freeze, reverse, speed with five curves, mirror, steady, markers and a quarter turn for footage filmed on its side in one row of tools, and the same words in every right-click menu.
+- Freeze, reverse, speed with five curves, mirror, stabilize, markers and a quarter turn for footage filmed on its side in one row of tools, and the same words in every right-click menu.
 - Fades and volume are dragged on the clip itself, a cut takes a transition with one click, and music shows its beats to cut on.
+- What you add scrolls into view on the timeline, also when you click it on the picture.
+- **Replace** in the menu of a clip puts another file in its place. The clip keeps its length, its place and its look.
 - Lock a track to leave it alone. Tracks come and go by themselves with what is on them.
 - Fourteen transitions: fade to white, blur, slide in four directions, wipe, circle, split, zoom in and out, spin, shake and light leak. The cut lands in the middle of the move, with the sound.
 - Fourteen effects: VHS, fisheye, mirror, zoom blur, light leak, dust, duotone, halftone, bars, pulse, neon, mosaic, vignette and sharpen.
@@ -36,7 +38,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Twelve more blend modes, and arrow, star, triangle, heart and speech bubble shapes.
 - Move, scale, turn and add effects to clips on the main track, and pick what shows behind them: the picture blurred, an image or a gradient, also in place of black bars.
 - Animate clips, pictures and stickers in, out and on a loop; text gets the same loops, a length for its animation, and zoom, spin, blur, bounce and flip.
-- Edit on the picture: drag to move, corners to size, a handle to turn, sides to widen, with lines to line things up, and double-click to type. Option or Alt with the arrow keys moves by a pixel.
+- Edit on the picture: drag to move, corners to size, a handle to turn, sides to widen, with lines to line things up, and double-click to type. The words are typed under the picture, so nothing covers it. Option or Alt with the arrow keys moves by a pixel.
 - The settings of a clip are in tabs, Video, Speed, Audio, Motion and Color, with small moving pictures in place of lists of names, on your own footage.
 - Crop with handles on the whole footage, and pick the color of a green screen by clicking it.
 - Cut a person out of any clip or picture, and see how long it still takes.
@@ -64,6 +66,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Changed
 
+- Captions stay where they are when you add a title, a name tag or a sticker. New things take a free place instead, clear of the face, the captions and each other, and a title gets a little smaller before it covers anything. Captions still make room for a text you put on them yourself.
 - An agent uses only free voices until you set `agents_may_pay = true` under `[voices]` in `config.toml`, and one that VeeCut starts cannot download a voice for you. Studio says "may cost" beside a Gemini or ElevenLabs voice, and where your script goes.
 - `veecut record` works only in a terminal, so no agent can open your microphone.
 - Skills is a window of pictures: paste a link or drop a folder or `.zip`, see each look on your own edit, apply it, and search what others made. It warns about a missing licence and asks before it adds something that is not marked safe.

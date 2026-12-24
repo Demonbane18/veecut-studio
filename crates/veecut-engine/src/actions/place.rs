@@ -1,7 +1,5 @@
 //! Where a title or a picture can go without covering a face, the captions or another text.
 
-use std::cmp::Ordering;
-
 use anyhow::Result;
 use serde_json::json;
 
@@ -103,79 +101,19 @@ impl Edit<'_> {
         Ok(())
     }
 
-    /// Moves text item `id` to the place nearest `prefer` (canvas fractions) that covers no face,
-    /// and no other text when that can be helped; makes it smaller before giving up. Captions make
-    /// room for text by themselves. False when it still covers a face.
+    /// Moves text item `id` from `prefer` (canvas fractions) to the nearest place that covers no
+    /// face and no other text and leaves the captions where they are; makes it smaller before
+    /// giving up. False when it still covers a face.
     pub(super) fn place_text(&mut self, id: &str, prefer: Point) -> Result<bool> {
-        let mut graphics = self.graphics();
-        let item = self.p.item(id).expect("just added").clone();
-        let busy = self.busy(&mut graphics, item.start, item.end(), id);
-        let canvas = self.p.canvas.clone();
-        let size = (canvas.width, canvas.height);
-        let safe = graphics::safe_area(&canvas);
-        let mut spots: Vec<Point> = Vec::new();
-        for i in 0..=32 {
-            let y = safe.y + safe.h * i as f32 / 32.0;
-            for x in [prefer.x, 0.5, 0.27, 0.73] {
-                spots.push(Point::new(x, y));
-            }
-        }
-        spots.push(prefer);
-        let far = |p: &Point| (p.y - prefer.y).abs() + 0.8 * (p.x - prefer.x).abs();
-        spots.sort_by(|a, b| far(a).partial_cmp(&far(b)).unwrap_or(Ordering::Equal));
-        spots.dedup();
-
-        let mut best: Option<(f32, Item)> = None;
-        'sizes: for shrink in [1.0f32, 0.82, 0.68] {
-            for &spot in &spots {
-                let mut trial = item.clone();
-                let ItemBody::Text(text) = &mut trial.body else {
-                    break 'sizes;
-                };
-                text.position = Some(spot);
-                if shrink < 1.0 {
-                    let usual = Graphics::text_size(text, &canvas);
-                    text.style.size = Some((usual * shrink * 1000.0).round() / 1000.0);
-                }
-                let Some(place) = graphics.text_box(&canvas, &trial, size) else {
-                    break 'sizes;
-                };
-                let cost: f32 = busy
-                    .faces
-                    .iter()
-                    .map(|&face| overlap(place, grown(face)) * 20.0)
-                    .fold(0.0, f32::max)
-                    + busy
-                        .texts
-                        .iter()
-                        .chain(&busy.pictures)
-                        .map(|&other| overlap(place, other) * 5.0)
-                        .sum::<f32>()
-                    // Out of the way of captions when there is a choice; they move otherwise.
-                    + busy
-                        .captions
-                        .iter()
-                        .map(|&page| overlap(place, page))
-                        .fold(0.0, f32::max)
-                        .min(0.02)
-                        * 0.5;
-                if best.as_ref().is_none_or(|b| cost < b.0 - 1e-4) {
-                    best = Some((cost, trial));
-                }
-                if cost < 1e-4 {
-                    break 'sizes;
-                }
-            }
-            if best.as_ref().is_some_and(|b| b.0 < 0.011) {
-                break;
-            }
-        }
-        let Some((_, placed)) = best else {
+        let mut rest = self.p.clone();
+        let (track, index) = rest.find(id).expect("just added");
+        let item = rest.tracks[track].items.remove(index);
+        let span = (item.start, item.end());
+        let ItemBody::Text(mut text) = item.body else {
             return Ok(true);
         };
-        let ItemBody::Text(text) = &placed.body else {
-            return Ok(true);
-        };
+        text.position = Some(prefer);
+        let clear = graphics::clear_text(&rest, &mut text, span, true);
         ops::apply(
             &mut self.p,
             &Op::Patch {
@@ -183,13 +121,6 @@ impl Edit<'_> {
                 patch: json!({ "position": text.position, "style": text.style }),
             },
         )?;
-        let clear = graphics
-            .text_box(&canvas, &placed, size)
-            .is_none_or(|place| {
-                busy.faces
-                    .iter()
-                    .all(|&face| overlap(place, face) < 0.05 * face.w * face.h)
-            });
         if !clear {
             self.warnings
                 .push("The face fills the picture, so the text covers part of it.".into());

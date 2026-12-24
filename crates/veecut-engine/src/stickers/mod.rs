@@ -16,7 +16,7 @@ use serde_json::json;
 
 use crate::config;
 use crate::fsutil::write_atomic;
-use crate::graphics::{self, safe_area};
+use crate::graphics::{self, Taken, safe_area};
 use crate::ops::{self, Op};
 use crate::project::{
     Anim, Animate, Asset, AssetKind, AssetRole, Clip, Fit, Item, ItemBody, LoopAnim, Point,
@@ -391,15 +391,15 @@ const PLACES: [(f32, f32); 14] = [
     (0.0, 1.0),
 ];
 
+/// Between a sticker and the captions, as a share of the canvas's height. They step aside for a
+/// label, and that pops in.
+const AWAY: f32 = 0.02;
+
 /// Where something of `size` goes: around `center`, or a place clear of the faces, of what already
-/// lies over the video then and of the captions. Without room it gets smaller, and in the end
-/// covers as little as it can.
-fn spot(
-    project: &Project,
-    (from, to): (f64, f64),
-    (w, h): (f32, f32),
-    center: Option<Point>,
-) -> Rect {
+/// lies over the video then and of the captions. Titles and captions are drawn over stickers, so
+/// one under them would not be seen. Without room it gets smaller, and in the end covers as little
+/// as it can.
+fn spot(project: &Project, span: (f64, f64), (w, h): (f32, f32), center: Option<Point>) -> Rect {
     if let Some(at) = center {
         return Rect {
             x: at.x - w / 2.0,
@@ -409,33 +409,11 @@ fn spot(
         };
     }
     let safe = safe_area(&project.canvas);
-    let faces = graphics::faces(project, "", (from, to));
-    let taken: Vec<Rect> = (project.tracks.iter())
-        .filter(|track| matches!(track.kind, TrackKind::Overlay | TrackKind::Text) && !track.hidden)
-        .flat_map(|track| &track.items)
-        .filter(|item| item.start < to && item.end() > from)
-        .filter_map(|item| match &item.body {
-            ItemBody::Clip(clip) => clip.frame,
-            ItemBody::Shape(shape) => shape.frame,
-            ItemBody::Text(text) => graphics::text_frame(text, &project.canvas),
-            _ => None,
-        })
-        .chain(graphics::captions(project, from, to))
-        .collect();
-    // A face counts most.
-    let covers = |frame: Rect| {
-        let shared = |others: &[Rect]| -> f32 {
-            others
-                .iter()
-                .map(|other| graphics::overlap(frame, *other))
-                .sum()
-        };
-        shared(&taken) + 4.0 * shared(&faces)
-    };
-    // Only faces matter to `clear_frame`, so any item at that time asks for it.
-    let probe = Item::new("", from, to - from, ItemBody::Adjust(Default::default()));
+    let faces = graphics::faces(project, "", span);
+    let taken = Taken::of(project, &faces, span, 100.0);
+    let around = (AWAY, AWAY);
     let mut best = (f32::INFINITY, Rect::FULL);
-    for size in [1.0, 0.8, 0.6] {
+    for size in [1.0, 0.8, 0.6, 0.45] {
         let (w, h) = (w * size, h * size);
         for (across, down) in PLACES {
             let wanted = Rect {
@@ -444,9 +422,9 @@ fn spot(
                 w,
                 h,
             };
-            let frame = graphics::clear_frame(project, &probe, wanted);
-            let covered = covers(frame);
-            if covered < 1e-6 {
+            let (_, frame) = taken.place(wanted, around, (true, true));
+            let covered = taken.cost(frame, around);
+            if covered == 0.0 {
                 return frame;
             }
             if covered < best.0 {

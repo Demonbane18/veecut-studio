@@ -1177,7 +1177,11 @@ impl Studio {
             let guide = kit::icon_button(Icon::FRAME_CORNERS, "Safe area")
                 .keys(keys(ui.ctx(), Command::SafeArea));
             self.safe_guide ^= ui.add(guide.on(self.safe_guide)).clicked();
-            ui.monospace(crate::timeline::fine_clock(self.export.at));
+            kit::clock(
+                ui,
+                &crate::timeline::fine_clock(self.export.at),
+                theme::TEXT,
+            );
             let unit = Unit::new(1.0, 2, " s");
             let room = ui.available_width();
             let moment = kit::slider(ui, &mut self.export.at, 0.0..=end, unit, room);

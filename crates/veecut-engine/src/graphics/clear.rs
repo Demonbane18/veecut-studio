@@ -1,17 +1,17 @@
-//! Places clear of the faces a project knows about, for texts and pictures.
+//! Places clear of the faces a project knows about, of its captions and of what else is over the
+//! video, for texts and pictures.
 
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
 use serde_json::json;
 use tiny_skia::Pixmap;
 
-use super::placement::faces_between;
-use super::{Graphics, Preset, requested_y, safe_area};
+use super::placement::{FaceFit, faces_between};
+use super::{Graphics, safe_area};
 use crate::ops::Op;
 use crate::project::{
-    Canvas, CaptionMode, Item, ItemBody, Point, Project, Rect, Text, TextPreset, TrackKind,
-    VideoKind,
+    Canvas, Item, ItemBody, Point, Project, Rect, Text, TextPreset, TrackKind, VideoKind,
 };
 
 /// Clear space around a face, as a fraction of the canvas.
@@ -59,164 +59,278 @@ fn lies_on(place: Rect, faces: &[Rect]) -> bool {
     })
 }
 
-/// The band the captions run in between `start` and `end`. They step aside for a text, but
-/// nobody has to make them.
-pub(crate) fn captions(project: &Project, start: f64, end: f64) -> Option<Rect> {
-    let style = &project.captions;
-    let on = (project.tracks.iter())
-        .filter(|track| track.kind == TrackKind::Captions && !track.hidden)
-        .flat_map(|track| &track.items)
-        .any(|page| page.start < end && page.end() > start);
+/// The bands the captions run in between `start` and `end`, where they are drawn now, from the top
+/// down. They step aside for a text, but nobody has to make them.
+fn captions(project: &Project, (start, end): (f64, f64)) -> Vec<Rect> {
     let safe = safe_area(&project.canvas);
-    let h = style.size * 2.6;
-    (on && style.mode != CaptionMode::Off).then(|| Rect {
-        y: requested_y(style, safe) - h / 2.0,
-        h,
-        ..safe
-    })
+    let mut ruler = ruler();
+    let pages = ruler.caption_placements_iter(project);
+    let mut bands: Vec<Rect> = pages
+        .filter(|page| page.start < end && page.end > start && page.face != FaceFit::Hidden)
+        .map(|page| Rect {
+            y: page.bounds.y,
+            h: page.bounds.h,
+            ..safe
+        })
+        .collect();
+    bands.sort_by(|a, b| a.y.total_cmp(&b.y));
+    bands.dedup_by(|next, band| {
+        let meet = next.y <= band.y + band.h;
+        if meet {
+            *band = around(*band, *next);
+        }
+        meet
+    });
+    bands
 }
 
-/// `wanted`, or the nearest place inside the safe area that covers none of `faces`. `across` and
-/// `down` say which way it may go. When the faces leave no room it covers as little of them as it
-/// can.
-fn clear_place(
-    project: &Project,
-    faces: &[Rect],
-    (start, end): (f64, f64),
-    wanted: Rect,
-    (across, down): (bool, bool),
-) -> Rect {
-    let around = |a: Rect, b: Rect| {
-        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-        Rect {
-            x,
-            y,
-            w: (a.x + a.w).max(b.x + b.w) - x,
-            h: (a.y + a.h).max(b.y + b.h) - y,
-        }
-    };
-    let Some(face) = faces.iter().copied().reduce(around) else {
-        return wanted;
-    };
-    // With the hair and the ears, which a detected face leaves out.
-    let head = Rect {
-        x: face.x - 0.1 * face.w,
-        y: face.y - 0.25 * face.h,
-        w: 1.2 * face.w,
-        h: 1.3 * face.h,
-    };
-    if overlap(wanted, head) == 0.0 {
-        return wanted;
+/// What lies over the video between `start` and `end`: texts, stickers and pictures in picture.
+fn layers(project: &Project, (start, end): (f64, f64)) -> Vec<Rect> {
+    (project.tracks.iter())
+        .filter(|track| matches!(track.kind, TrackKind::Overlay | TrackKind::Text) && !track.hidden)
+        .flat_map(|track| &track.items)
+        .filter(|item| item.start < end && item.end() > start)
+        .filter_map(|item| match &item.body {
+            ItemBody::Clip(clip) => clip.frame,
+            ItemBody::Shape(shape) => shape.frame,
+            // Those fill the picture, whatever else is on it.
+            ItemBody::Text(text) if text.preset == TextPreset::BlackCard => None,
+            ItemBody::Text(text) => text_frame(text, &project.canvas),
+            _ => None,
+        })
+        .collect()
+}
+
+fn around(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect {
+        x,
+        y,
+        w: (a.x + a.w).max(b.x + b.w) - x,
+        h: (a.y + a.h).max(b.y + b.h) - y,
     }
-    let safe = safe_area(&project.canvas);
-    let (mut xs, mut ys) = (vec![wanted.x], vec![wanted.y]);
-    for part in [head, face] {
-        if across {
-            xs.extend([part.x - GAP - wanted.w, part.x + part.w + GAP]);
+}
+
+/// What something new stays clear of.
+pub(crate) struct Taken {
+    /// The face, and with it the hair and the ears, which a detected face leaves out.
+    face: Option<(Rect, Rect)>,
+    captions: Vec<Rect>,
+    /// What it costs to lie on the captions.
+    weight: f32,
+    layers: Vec<Rect>,
+    safe: Rect,
+}
+
+impl Taken {
+    /// All there is between the seconds of `span`. Lying on the captions costs `weight`.
+    pub fn of(project: &Project, faces: &[Rect], span: (f64, f64), weight: f32) -> Self {
+        Self {
+            captions: captions(project, span),
+            weight,
+            layers: layers(project, span),
+            ..Self::faces(project, faces)
         }
-        if down {
+    }
+
+    /// Nothing but faces.
+    fn faces(project: &Project, faces: &[Rect]) -> Self {
+        let face = faces.iter().copied().reduce(around);
+        Self {
+            face: face.map(|face| {
+                let head = Rect {
+                    x: face.x - 0.1 * face.w,
+                    y: face.y - 0.25 * face.h,
+                    w: 1.2 * face.w,
+                    h: 1.3 * face.h,
+                };
+                (face, head)
+            }),
+            captions: Vec::new(),
+            weight: 0.0,
+            layers: Vec::new(),
+            safe: safe_area(&project.canvas),
+        }
+    }
+
+    /// How bad a place is. 0 covers nothing.
+    pub fn cost(&self, place: Rect, (up, down): (f32, f32)) -> f32 {
+        let part = |other: Rect| match overlap(place, other) {
+            // Side by side.
+            ..1e-5 => 0.0,
+            area => (area * 1000.0).ceil(),
+        };
+        // Rather on the hair than on the mouth.
+        let on_face = (self.face).map_or(0.0, |(face, head)| part(face) * 1000.0 + part(head));
+        let reach = Rect {
+            y: place.y - up - GAP * 0.9,
+            h: place.h + up + down + GAP * 1.8,
+            ..place
+        };
+        let on_captions = (self.captions.iter()).any(|&band| overlap(reach, band) > 0.0);
+        // Two texts on each other are worse than captions that make room.
+        let on_layers: f32 = self.layers.iter().map(|&layer| part(layer) * 10.0).sum();
+        on_face + if on_captions { self.weight } else { 0.0 } + on_layers
+    }
+
+    /// `wanted`, or the best place inside the safe area, the nearest of equals, with its cost.
+    /// `across` and `along` say whether it may go sideways and up or down. `moves` is how far it
+    /// goes over and under itself while it comes in, where the captions would make room.
+    pub fn place(
+        &self,
+        wanted: Rect,
+        moves: (f32, f32),
+        (across, along): (bool, bool),
+    ) -> (f32, Rect) {
+        if self.cost(wanted, moves) == 0.0 {
+            return (0.0, wanted);
+        }
+        let safe = self.safe;
+        let (mut xs, mut ys) = (vec![wanted.x], vec![wanted.y]);
+        let heads = self.face.iter().flat_map(|&(face, head)| [head, face]);
+        for part in heads.chain(self.layers.iter().copied()) {
+            xs.extend([part.x - GAP - wanted.w, part.x + part.w + GAP]);
             ys.extend([part.y - GAP - wanted.h, part.y + part.h + GAP]);
         }
+        for band in &self.captions {
+            ys.extend([
+                band.y - GAP - moves.1 - wanted.h,
+                band.y + band.h + GAP + moves.0,
+            ]);
+        }
+        xs.truncate(if across { xs.len() } else { 1 });
+        ys.truncate(if along { ys.len() } else { 1 });
+        let inside =
+            |v: f32, len: f32, from: f32, room: f32| v.clamp(from, (from + room - len).max(from));
+        (xs.iter())
+            .flat_map(|&x| ys.iter().map(move |&y| (x, y)))
+            .map(|(x, y)| Rect {
+                x: if across {
+                    inside(x, wanted.w, safe.x, safe.w)
+                } else {
+                    x
+                },
+                y: if along {
+                    inside(y, wanted.h, safe.y, safe.h)
+                } else {
+                    y
+                },
+                ..wanted
+            })
+            .map(|place| {
+                let away = (place.x - wanted.x).abs() + (place.y - wanted.y).abs();
+                (self.cost(place, moves) + away, place)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap_or((0.0, wanted))
     }
-    let inside =
-        |v: f32, len: f32, from: f32, room: f32| v.clamp(from, (from + room - len).max(from));
-    let captions = captions(project, start, end);
-    let cost = |place: &Rect| {
-        // Rather on the hair than on the mouth.
-        let covered = 10.0 * overlap(*place, face) + overlap(*place, head);
-        let on_captions = captions.is_some_and(|band| overlap(*place, band) > 0.0);
-        let away = (place.x - wanted.x).abs() + (place.y - wanted.y).abs();
-        (covered * 1000.0).round() * 100.0 + if on_captions { 10.0 } else { 0.0 } + away
-    };
-    (xs.iter())
-        .flat_map(|&x| ys.iter().map(move |&y| (x, y)))
-        .map(|(x, y)| Rect {
-            x: if across {
-                inside(x, wanted.w, safe.x, safe.w)
-            } else {
-                x
-            },
-            y: if down {
-                inside(y, wanted.h, safe.y, safe.h)
-            } else {
-                y
-            },
-            ..wanted
-        })
-        .min_by(|a, b| cost(a).total_cmp(&cost(b)))
-        .unwrap_or(wanted)
 }
 
-/// Where a text is centered, and the box people see it in once it has come in. Fonts that are
-/// not bundled are measured as the nearest one that is.
-fn measure(text: &Text, canvas: &Canvas) -> Option<(Point, Rect)> {
+/// Measures texts and captions. It has only the fonts VeeCut brings, so it is there in a moment;
+/// others are measured as the nearest of these. It remembers the captions of the last project.
+fn ruler() -> MutexGuard<'static, Graphics> {
     static RULER: LazyLock<Mutex<Graphics>> = LazyLock::new(|| Mutex::new(Graphics::bundled()));
+    RULER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A text as people see it once it has come in.
+struct Seen {
+    /// The position that leaves it there.
+    at: Point,
+    frame: Rect,
+    /// How far it goes over and under that on its way.
+    moves: (f32, f32),
+}
+
+fn measure(text: &Text, canvas: &Canvas) -> Option<Seen> {
     let mut p = Project::new("ruler", VideoKind::default(), canvas.clone());
     let track = p.track_of_kind(TrackKind::Text)?;
     let item = Item::new("text", 0.0, 4.0, ItemBody::Text(text.clone()));
     p.tracks[track].items.push(item.clone());
     // A quarter of the size measures the same, and draws in no time.
-    let size = (canvas.width.div_ceil(4), canvas.height.div_ceil(4));
-    let mut picture = Pixmap::new(size.0, size.1)?;
-    let mut ruler = RULER.lock().unwrap_or_else(PoisonError::into_inner);
+    let (w, h) = (canvas.width.div_ceil(4), canvas.height.div_ceil(4));
+    let mut picture = Pixmap::new(w, h)?;
+    let mut ruler = ruler();
     ruler.targets = Some(Vec::new());
     ruler.draw(&p, 2.0, &mut picture.as_mut());
-    let (_, seen) = ruler.targets.take()?.pop()?;
-    Some((ruler.text_position(canvas, &item, size)?, seen))
+    let (_, frame) = ruler.targets.take()?.pop()?;
+    let mut reach = frame;
+    let safe = safe_area(canvas);
+    ruler.text_boxes(&p, 0.0, 4.0, safe, w, h, &mut |own| {
+        reach = around(reach, own);
+    });
+    Some(Seen {
+        at: ruler.text_position(canvas, &item, (w, h))?,
+        frame,
+        moves: (frame.y - reach.y, reach.y + reach.h - frame.y - frame.h),
+    })
 }
 
 /// The box people see a text in once it has come in, in fractions of the canvas.
 pub fn text_frame(text: &Text, canvas: &Canvas) -> Option<Rect> {
-    measure(text, canvas).map(|(_, seen)| seen)
+    measure(text, canvas).map(|seen| seen.frame)
 }
 
-/// Whether a text stands beside the speaker. The others stand behind them, fill the picture,
-/// point at something or keep to a corner.
-fn beside(text: &Text) -> bool {
-    !text.text.trim().is_empty()
-        && !matches!(
-            text.preset,
-            TextPreset::Mega
-                | TextPreset::BlackCard
-                | TextPreset::Callout
-                | TextPreset::Meter
-                | TextPreset::Plain
-        )
+/// Whether a text looks for a place. The others stand behind the speaker, fill the picture, point
+/// at something or keep to a corner.
+fn looks_for_place(text: &Text) -> bool {
+    use TextPreset::{BlackCard, Callout, Mega, Meter};
+    !text.text.trim().is_empty() && !matches!(text.preset, Mega | BlackCard | Callout | Meter)
 }
 
-/// Moves a text up or down until it covers no face between `start` and `end`, from its own place
-/// or, without one, from the usual place of its preset. When it is too big to fit beside the face
-/// it gets smaller, unless somebody chose its size. A text that lies well stays as it is.
-pub(crate) fn clear_text(project: &Project, text: &mut Text, span: (f64, f64)) {
+/// What is left of the size of a text that looks for room, in steps.
+const SIZES: [f32; 5] = [1.0, 0.88, 0.77, 0.68, 0.6];
+/// Smaller letters nobody reads on a phone, as a share of the canvas's height.
+const SMALLEST: f32 = 0.025;
+
+/// Finds a new text its place between `start` and `end`: its own or, without one, the usual one of
+/// its preset, when nothing is in the way there. Else the nearest one that covers no face, leaves
+/// the captions where they are and keeps off what else is over the video. `resize`: it may get
+/// smaller for that. A text that lies well stays as it is. `project` does not have it yet. False
+/// when it covers a face all the same.
+pub fn clear_text(project: &Project, text: &mut Text, span: (f64, f64), resize: bool) -> bool {
     let faces = faces(project, "", span);
-    if faces.is_empty() || !beside(text) {
-        return;
+    if !looks_for_place(text) {
+        return true;
     }
-    let usual = Preset::for_kind(text.preset, safe_area(&project.canvas)).size;
-    let mut moved = None;
-    for size in [1.0, 0.88, 0.77, 0.68, 0.6] {
-        let mut trial = text.clone();
-        if size < 1.0 {
-            trial.style.size = Some(usual * size);
-        }
-        let Some((at, wanted)) = measure(&trial, &project.canvas) else {
-            return;
-        };
-        let place = clear_place(project, &faces, span, wanted, (false, true));
-        if place != wanted {
-            trial.position = Some(Point::new(at.x, at.y + place.y - wanted.y));
-        }
-        if !lies_on(place, &faces) {
-            *text = trial;
-            return;
-        }
-        moved.get_or_insert(trial);
-        if text.style.size.is_some() {
+    let taken = Taken::of(project, &faces, span, 100.0);
+    let canvas = &project.canvas;
+    // Beside the speaker there is room on a wide picture.
+    let ways = (canvas.width > canvas.height, true);
+    let own = Graphics::text_size(text, canvas);
+    let Some(seen) = measure(text, canvas) else {
+        return true;
+    };
+    if taken.cost(seen.frame, seen.moves) == 0.0 {
+        return true;
+    }
+    // Plain letters have the whole width once they have a place.
+    text.position.get_or_insert(seen.at);
+    let mut best: Option<(f32, Text, Rect)> = None;
+    for part in SIZES {
+        if part < 1.0 && (!resize || own * part < SMALLEST) {
             break;
         }
+        let mut trial = text.clone();
+        if part < 1.0 {
+            trial.style.size = Some((own * part * 1000.0).round() / 1000.0);
+        }
+        let Some(seen) = measure(&trial, canvas) else {
+            return true;
+        };
+        let (cost, place) = taken.place(seen.frame, seen.moves, ways);
+        // Somewhat smaller where it belongs is better than large at the other end.
+        let cost = cost + 0.6 * (1.0 - part);
+        if best.as_ref().is_none_or(|best| cost < best.0) {
+            let (dx, dy) = (place.x - seen.frame.x, place.y - seen.frame.y);
+            trial.position = Some(Point::new(seen.at.x + dx, seen.at.y + dy));
+            best = Some((cost, trial, place));
+        }
     }
-    // No size clears it, so at its own size it covers as little as it can.
-    *text = moved.unwrap_or_else(|| text.clone());
+    best.is_none_or(|(_, trial, place)| {
+        *text = trial;
+        !lies_on(place, &faces)
+    })
 }
 
 /// Where a picture goes that came with a size and no place: `x`, `y` or both are not a number
@@ -236,15 +350,15 @@ pub(crate) fn place_picture(project: &Project, frame: Rect, span: (f64, f64)) ->
         y: if down { safe.y } else { frame.y },
         ..frame
     };
-    let faces = faces(project, "", span);
-    clear_place(project, &faces, span, wanted, (across, down))
+    let taken = Taken::of(project, &faces(project, "", span), span, 10.0);
+    taken.place(wanted, (0.0, 0.0), (across, down)).1
 }
 
 /// `frame`, or the nearest place of its size where `item` covers no face.
 pub fn clear_frame(project: &Project, item: &Item, frame: Rect) -> Rect {
-    let span = (item.start, item.end());
-    let faces = faces(project, &item.id, span);
-    clear_place(project, &faces, span, frame, (true, true))
+    let faces = faces(project, &item.id, (item.start, item.end()));
+    let taken = Taken::faces(project, &faces);
+    taken.place(frame, (0.0, 0.0), (true, true)).1
 }
 
 /// Which of these texts and pictures in picture lie on a face, and how to move them off.
@@ -260,11 +374,18 @@ pub fn covered_faces(project: &Project, items: &[String]) -> Vec<CoveredFace> {
             continue;
         }
         let (place, moved, patch) = match &item.body {
-            ItemBody::Text(text) if beside(text) => {
+            // Plain letters are what a look is drawn with, and it puts them where it wants them.
+            ItemBody::Text(text) if looks_for_place(text) && text.preset != TextPreset::Plain => {
+                let seen = |text: &Text| text_frame(text, &project.canvas);
+                let Some(place) = seen(text).filter(|place| lies_on(*place, &faces)) else {
+                    continue;
+                };
+                // It is in nobody's way but its own.
+                let mut rest = project.clone();
+                rest.tracks[ti].items.remove(ii);
                 let mut moved = text.clone();
-                clear_text(project, &mut moved, span);
-                let seen = |text| measure(text, &project.canvas);
-                let (Some((_, place)), Some((to, clear))) = (seen(text), seen(&moved)) else {
+                clear_text(&rest, &mut moved, span, text.style.size.is_none());
+                let (Some(clear), Some(to)) = (seen(&moved), moved.position) else {
                     continue;
                 };
                 let mut patch = json!({"position": {"x": round(to.x), "y": round(to.y)}});
@@ -304,7 +425,7 @@ mod tests {
 
     use super::*;
     use crate::ops::apply;
-    use crate::project::{Asset, AssetKind, AssetRole, FaceSample};
+    use crate::project::{Asset, AssetKind, AssetRole, Caption, FaceSample, Word};
 
     /// Ten seconds of someone whose face is at `face` in a frame of the shape of the canvas.
     fn talk(canvas: Canvas, face: Rect) -> Project {
@@ -426,6 +547,87 @@ mod tests {
         // Nothing to say where the project knows no face.
         p.faces.clear();
         assert!(covered_faces(&p, &ids).is_empty());
+    }
+
+    /// Pages of captions over all ten seconds, as large as people like them.
+    fn say(p: &mut Project, position: f32) {
+        p.captions.position = position;
+        p.captions.size = 0.045;
+        let track = p.track_of_kind(TrackKind::Captions).unwrap();
+        for page in 0..8 {
+            let words = ["this", "is", "what", "people", "say"].iter().enumerate();
+            let words = words.map(|(i, text)| Word {
+                text: (*text).into(),
+                start: i as f64 * 0.2,
+                end: i as f64 * 0.2 + 0.2,
+                emphasis: false,
+            });
+            let words = words.collect();
+            let body = ItemBody::Caption(Caption { words });
+            let start = f64::from(page) * 1.25;
+            let item = Item::new(format!("page-{page}"), start, 1.2, body);
+            p.tracks[track].items.push(item);
+        }
+    }
+
+    #[test]
+    fn captions_stay_where_they_are_when_a_text_comes() {
+        let mut graphics = Graphics::new();
+        for (canvas, face, position) in [
+            // With the captions under the chin, over the head, and where they went by themselves
+            // because the face is where they should be.
+            (Canvas::vertical(), rect(0.35, 0.28, 0.30, 0.18), 0.72),
+            (Canvas::vertical(), rect(0.35, 0.40, 0.30, 0.18), 0.20),
+            (Canvas::vertical(), rect(0.35, 0.28, 0.30, 0.18), 0.35),
+            (Canvas::landscape(), rect(0.42, 0.30, 0.14, 0.26), 0.85),
+            (Canvas::square(), rect(0.36, 0.30, 0.26, 0.26), 0.85),
+        ] {
+            for preset in [
+                "hook",
+                "title",
+                "lower_third",
+                "card",
+                "label",
+                "cta",
+                "plain",
+            ] {
+                let mut p = talk(canvas.clone(), face);
+                say(&mut p, position);
+                let before = graphics.caption_placements(&p);
+                assert_eq!(before.len(), 8);
+                let case = format!("{preset} on {}x{}, {position}", canvas.width, canvas.height);
+                let id = run(
+                    &mut p,
+                    json!({"op": "add_text", "text": "Wait for this", "preset": preset,
+                        "start": 3.0, "duration": 3.0, "anim_in": "slide_up"}),
+                );
+                assert_eq!(graphics.caption_placements(&p), before, "{case}");
+                let place = painted(&mut graphics, &p, &id, 4.5);
+                assert!(!lies_on(place, &[face]), "{case}: {place:?}");
+                // A second one takes a place of its own.
+                let label = run(
+                    &mut p,
+                    json!({"op": "add_text", "text": "Day 1", "preset": "label",
+                        "start": 3.0, "duration": 3.0}),
+                );
+                let other = painted(&mut graphics, &p, &label, 4.5);
+                assert_eq!(overlap(place, other), 0.0, "{case}: {place:?} {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn captions_make_room_for_a_text_that_somebody_put_there() {
+        let mut graphics = Graphics::new();
+        let mut p = talk(Canvas::vertical(), rect(0.35, 0.28, 0.30, 0.18));
+        say(&mut p, 0.72);
+        let before = graphics.caption_placements(&p);
+        run(
+            &mut p,
+            json!({"op": "add_text", "text": "Wait for this", "preset": "title", "start": 3.0,
+                "duration": 3.0, "position": {"x": 0.5, "y": before[2].bounds.y}}),
+        );
+        assert_ne!(graphics.caption_placements(&p), before);
     }
 
     #[test]

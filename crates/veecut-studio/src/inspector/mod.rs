@@ -65,7 +65,6 @@ pub(crate) use project::{adjust, strength};
 pub(crate) use review::summary;
 pub(crate) use review::{Checked, check_row, needs_review, pending_reviews, receipt, time_in};
 pub(crate) use sound::mix;
-pub(crate) use speed::curve_picture;
 pub(crate) use text::text_position;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Hash)]
@@ -136,6 +135,11 @@ impl Inspector {
     /// Takes in the small pictures that were drawn since the last frame.
     pub fn poll(&mut self, ctx: &egui::Context) {
         self.pictures.poll(ctx);
+    }
+
+    /// The Speed tool: goes to that tab.
+    pub fn show_speed(&mut self) {
+        self.tab = Tab::Speed;
     }
 
     /// All cards have their pictures.

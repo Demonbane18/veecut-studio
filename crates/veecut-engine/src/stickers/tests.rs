@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{Canvas, FaceSample, TextPreset, VideoKind};
+use crate::project::{Canvas, Caption, FaceSample, TextPreset, VideoKind, Word};
 use crate::render::render_frame;
 
 /// Ten seconds of a grey picture.
@@ -224,7 +224,11 @@ fn stickers_keep_off_the_face_and_off_each_other() {
             ItemBody::Text(text) => graphics::text_frame(text, &close.canvas).unwrap(),
             _ => panic!("neither"),
         };
-        let share = |other| graphics::overlap(frame, other) / (frame.w * frame.h);
+        let share = |other: Rect| {
+            let w = (frame.x + frame.w).min(other.x + other.w) - frame.x.max(other.x);
+            let h = (frame.y + frame.h).min(other.y + other.h) - frame.y.max(other.y);
+            w.max(0.0) * h.max(0.0) / (frame.w * frame.h)
+        };
         let face = Rect {
             x: 0.1,
             y: 0.1,
@@ -276,6 +280,74 @@ fn stickers_keep_off_the_face_and_off_each_other() {
     );
     assert!(late.unwrap_err().to_string().contains("past the end"));
     assert_eq!(project, before);
+}
+
+#[test]
+fn a_sticker_is_seen_beside_the_title_and_captions_stay() {
+    let (dir, mut project) = edit(Canvas::vertical());
+    let film = &mut project.assets[0];
+    (film.kind, film.duration) = (AssetKind::Video, 10.0);
+    (film.width, film.height, film.fps) = (1080, 1920, 30.0);
+    let face = |t| FaceSample {
+        t: f64::from(t),
+        x: 0.35,
+        y: 0.28,
+        w: 0.3,
+        h: 0.18,
+    };
+    let faces = (0..=10).map(face).collect();
+    project.faces.insert("grey".into(), faces);
+    // Where the first cut has them: low, because of the face.
+    project.captions.position = 0.25;
+    project.captions.size = 0.045;
+    let track = project.track_of_kind(TrackKind::Captions).unwrap();
+    for page in 0..5 {
+        let words = vec![Word {
+            text: "geomagnetic storms".into(),
+            start: 0.0,
+            end: 2.0,
+            emphasis: false,
+        }];
+        let body = ItemBody::Caption(Caption { words });
+        let item = Item::new(format!("page-{page}"), f64::from(page) * 2.0, 2.0, body);
+        project.tracks[track].items.push(item);
+    }
+    let title = Op::AddText {
+        text: "What the sun does to us".into(),
+        start: 0.0,
+        duration: 3.0,
+        preset: TextPreset::Hook,
+        position: None,
+        style: None,
+        anim_in: None,
+        anim_out: None,
+        track: None,
+    };
+    let title = ops::apply(&mut project, &title).unwrap().items[0].clone();
+    let mut graphics = graphics::Graphics::new();
+    let captions = graphics.caption_placements(&project);
+    let size = (project.canvas.width, project.canvas.height);
+    let title = project.item(&title).unwrap();
+    let words = graphics.text_box(&project.canvas, title, size).unwrap();
+    for name in ["sparkles", "fire", "new", "arrow"] {
+        let mut project = project.clone();
+        let id = add(&mut project, dir.path(), find(name).unwrap(), &Put::at(1.0));
+        let item = project.item(&id.unwrap()).unwrap().clone();
+        let frame = match &item.body {
+            ItemBody::Clip(clip) => clip.frame.unwrap(),
+            ItemBody::Shape(shape) => shape.frame.unwrap(),
+            _ => graphics.text_box(&project.canvas, &item, size).unwrap(),
+        };
+        assert_eq!(graphics.caption_placements(&project), captions, "{name}");
+        let pages = captions.iter().filter(|page| page.start < item.end());
+        for other in pages.map(|page| page.bounds).chain([words]) {
+            let apart = frame.x + frame.w <= other.x
+                || other.x + other.w <= frame.x
+                || frame.y + frame.h <= other.y
+                || other.y + other.h <= frame.y;
+            assert!(apart, "{name} at {frame:?} is under {other:?}");
+        }
+    }
 }
 
 #[test]

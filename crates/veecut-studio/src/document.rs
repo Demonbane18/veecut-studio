@@ -117,6 +117,8 @@ impl Studio {
                 changes.extend(derive::changes(&next, &whole));
             }
         }
+        let changes = self.picture.keep_clear(&doc.project, changes);
+        let changes = timeline::edit::with_room(&doc.project, changes);
         match doc.apply(&changes) {
             Ok(true) => {
                 if let Some(old) = doc.undo.last() {

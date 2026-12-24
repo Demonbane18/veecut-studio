@@ -102,7 +102,9 @@ impl Studio {
                     if pointing {
                         self.circle(ui, &response, picture);
                     } else {
-                        self.pick(ui, &response, picture);
+                        let mut bar = rect.translate(egui::vec2(0.0, rect.height()));
+                        bar.set_height(CONTROLS + ask);
+                        self.pick(ui, &response, picture, bar);
                     }
                     if !self.playback.playing
                         && self.style_trial.is_none()
@@ -180,14 +182,19 @@ impl Studio {
                 }
                 let size = egui::vec2(ui.available_width(), CONTROLS);
                 let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                // The open prompt box lies over them.
-                if !cropping && (self.expanded_preview || !self.ask.is_open()) {
+                // The open prompt box lies over them, and the words of a title stand there while
+                // they are typed.
+                let typing = self.picture.typed_in();
+                if !cropping && typing.is_none() && (self.expanded_preview || !self.ask.is_open()) {
                     self.controls(ui, row, duration, fps);
                 }
                 if !self.expanded_preview {
                     let size = egui::vec2(ui.available_width(), ask);
                     let (slot, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    self.ask_box(ui, slot);
+                    // Several lines need its place too.
+                    if typing.is_none_or(|field| field.bottom() <= slot.top()) {
+                        self.ask_box(ui, slot);
+                    }
                 }
             });
     }
@@ -334,12 +341,19 @@ impl Studio {
         if !typing {
             self.timecode = crate::timeline::fine_clock(self.playhead);
         }
+        let mut write = |ui: &egui::Ui, words: &dyn egui::TextBuffer, _: f32| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let job = kit::digits(ui.ctx(), words.as_str(), font, theme::TEXT);
+            ui.fonts_mut(|fonts| fonts.layout_job(job))
+        };
+        let words = write(ui, &self.timecode, 0.0).size().x;
         let mut field = egui::TextEdit::singleline(&mut self.timecode)
             .id(id)
-            .font(egui::TextStyle::Monospace)
+            .layouter(&mut write)
             .margin(egui::Margin::symmetric(6, 4))
             .align(egui::Align2::LEFT_CENTER)
-            .desired_width(54.0);
+            // Its margins count, and the cursor stands behind the last digit.
+            .desired_width(words.max(48.0) + 14.0);
         if !typing {
             // At rest it reads as words, not as a field.
             field = field.frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 4)));
@@ -357,11 +371,7 @@ impl Studio {
         }
         if let Some(end) = end {
             let end = format!("/ {}", crate::timeline::fine_clock(end));
-            ui.label(
-                egui::RichText::new(end)
-                    .monospace()
-                    .color(theme::TEXT_MUTED),
-            );
+            kit::clock(ui, &end, theme::TEXT_MUTED);
         }
     }
 }

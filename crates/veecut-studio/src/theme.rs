@@ -365,7 +365,7 @@ pub fn busy(ui: &mut egui::Ui) -> egui::Response {
 const MEDIUM: &str = "Inter Medium";
 const SEMIBOLD: &str = "Inter SemiBold";
 
-/// Inter for words, egui's monospace for numbers that move, and the icons. egui's own fonts
+/// Inter for words and numbers, egui's monospace for code, and the icons. egui's own fonts
 /// stay behind Inter for the signs it lacks.
 fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();

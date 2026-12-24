@@ -591,8 +591,11 @@ note if that still fails. Missing detections are unchecked, never clear.
 
 `add_text` without a `position`, and `add_clip` with only the size of its `frame`, choose their
 place when the op applies (`graphics/clear.rs`) and store it: the usual place, or the nearest one
-clear of the faces seen in that time. A text whose size nobody chose gets up to 40 % smaller when
-it has no room beside the face. Projects without face boxes keep the preset's place.
+clear of the faces seen in that time, of the captions as they are drawn then, and of the texts,
+stickers and pictures over the video. So captions stay where they are when something is added;
+they move aside only for a text that somebody put on them, or when no place is left. A text whose
+size nobody chose gets up to 40 % smaller to find room. Studio's cards, `veecut do` and stickers use
+the same places (`clear_text`, `layers`).
 
 Every caption page is set in the size the style asks for and wraps at the safe width. A page gets
 smaller by itself when one of its words is wider than that, or when a face or text leaves it less
@@ -884,8 +887,8 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   change to anything that moves time.
 - `make_shorter` picks whole sentences by `analyze::strengths` with a knapsack, so the result is
   within a twentieth of the length asked for whenever the sentences allow it.
-- Text and pictures are placed by `place.rs` with the same boxes the renderer draws
-  (`Graphics::text_box`, `graphics::faces_between`).
+- Texts are placed by `graphics::clear_text`, as `add_text` does, and pictures by `place.rs`, with the
+  same boxes the renderer draws (`Graphics::text_box`, `graphics::faces_between`).
 - `understand` reads each word into a meaning or a value (time, file, place, colour, quoted or
   spoken text) and needs a use for all of them. One word without a use and the request goes to an
   agent, so it does too little rather than the wrong thing. `actions/tests/*.txt` hold the requests
@@ -2254,8 +2257,17 @@ children.
 - **Tools and menus.** `tools.rs` has one list of every tool with its `Command`, icon and name, and
   the toolbar, More and the right-click menus are lists of commands, so they use the same words.
   `Studio::fits` says what a tool can work on and `run_tool` does it, whether a key, a button or a menu
-  asked. What the window has no room for moves into More. Freeze, Reverse, Steady, the curves, Separate
-  sound and Follow the subject go through `use_tool` (`clip_tools.rs`), off the UI thread.
+  asked. What the window has no room for moves into More. Freeze, Reverse, Stabilize, the curves, Separate
+  sound and Follow the subject go through `use_tool` (`clip_tools.rs`), off the UI thread, and so does
+  Replace in the menu of a clip. Speed opens the Speed tab of the inspector. `edit::with_room` moves a
+  layer that gets slower to a track that has room for it.
+- **What is new is seen.** `Timeline::reveal_items` glides to the row and time of a selection that was
+  not made on the timeline, such as a click on the picture or something just added, and to the row of
+  what a request or an agent laid over the video.
+  Rows with only effects, stickers, shapes and labels are 34 points high. The timeline's card gets 30 to
+  38 % of the room (`Studio::timeline_card`), worked out again when the room changes, which the text
+  size does after the first frame, until somebody drags its edge. The player keeps 270 points of
+  width however wide the cards beside it are dragged (`PanelSize::beside_player`).
 - **Gestures.** `timeline/hand.rs` holds one `Gesture` (a move, an edge, a fade or a volume), and there
   can be a `Boxing` or a `Stretch` of a transition instead. Until the pointer is let go they only draw;
   then they become ops, one undo step, and `cancel_drag` forgets them. `timeline/edit.rs` has what each
@@ -2292,8 +2304,9 @@ children.
   do. Letting go sends one `patch` from `Scene::changed`. A box goes on the middle and the edges of
   the picture within 6 points, a turn on every eighth, with Shift on one axis or every 15 degrees.
   Captions share one position and size, so dragging one sets `/captions`. Escape cancels. Items on a
-  locked track, a style on trial and a project from a newer VeeCut only select. A double-click types
-  over the words (`Picture::type_in`). `source_view.rs` shows the footage itself in place of the
+  locked track, a style on trial and a project from a newer VeeCut only select. A double-click opens
+  the words (`Picture::type_in`) in a field in the row of the player; the picture follows the keys. As long
+  as a text stands where VeeCut put it, `Picture::keep_clear` finds it a place again for its new words. `source_view.rs` shows the footage itself in place of the
   picture, to crop it or to pick the colour of a green screen; `Studio::start_crop` opens it.
   `VEECUT_STUDIO_PICTURE=drag|point|type` captures the selected item mid-drag, Point turned on, or
   the words being typed.

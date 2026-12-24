@@ -536,7 +536,7 @@ fn selected(list: &mut List, scene: &Scene, said: Option<&Said>, captioned: bool
                 list.add(
                     118,
                     "transition",
-                    "Blend into this clip",
+                    "Add a transition",
                     "",
                     &[("kind", "crossfade"), ("at", &from)],
                 );

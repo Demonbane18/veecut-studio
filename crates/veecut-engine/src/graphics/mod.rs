@@ -55,8 +55,8 @@ use crate::project::{
 };
 use crate::render::layer::affine;
 use crate::render::math::{Pose, pose_at};
-pub use clear::{CoveredFace, clear_frame, covered_faces, text_frame};
-pub(crate) use clear::{captions, clear_text, faces, overlap, place_picture};
+pub use clear::{CoveredFace, clear_frame, clear_text, covered_faces, text_frame};
+pub(crate) use clear::{Taken, faces, place_picture};
 use placement::CaptionPlan;
 pub(crate) use placement::faces_between;
 pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_news, caption_report};

@@ -227,14 +227,15 @@ impl Timeline {
         };
         let prefer = over.or_else(|| project.track_of_kind(card.onto));
         let (add, track) = edit::room_for(project, card.onto, prefer, span);
+        let row = project
+            .track_index(&track)
+            .and_then(|index| self.rows.get(index));
         let height = row_height(card.onto);
-        let top = match project.track_index(&track) {
-            Some(index) if self.rows.get(index).is_some_and(|row| row.height() > 0.0) => {
-                row_top(index)
-            }
+        let (top, height) = match row.filter(|row| row.height() > 0.0) {
+            Some(row) => (g.first + row.top, row.item_height),
             // Its track shows once something is on it.
-            _ if card.onto == TrackKind::Audio => g.first + self.rows.height(),
-            _ => g.first - TOP - height * 0.4,
+            None if card.onto == TrackKind::Audio => (g.first + self.rows.height(), height),
+            None => (g.first - TOP - height * 0.4, height),
         };
         let block = box_of(span.0, span.1, top, height, g);
         draw::place(&painter.with_clip_rect(g.board()), block);

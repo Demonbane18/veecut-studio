@@ -11,6 +11,21 @@ pub(super) struct PanelSize {
     pub range: std::ops::RangeInclusive<f32>,
 }
 
+impl PanelSize {
+    /// No wider than what is left of `room` beside the player.
+    pub fn beside_player(self, room: f32) -> Self {
+        let (least, most) = self.range.into_inner();
+        let most = most.min(room - PLAYER).max(least);
+        Self {
+            default: self.default.min(most),
+            range: least..=most,
+        }
+    }
+}
+
+/// The least width of the player.
+const PLAYER: f32 = 270.0;
+
 /// How a window of `width` is shared: the browser, then the inspector. The player gets the rest,
 /// whatever the other two are dragged to at least enough for its controls.
 pub(super) fn columns(width: f32) -> (PanelSize, PanelSize) {
@@ -21,7 +36,7 @@ pub(super) fn columns(width: f32) -> (PanelSize, PanelSize) {
     } else {
         (320.0, 250.0)
     };
-    let spare = (width - browser - inspector - 2.0 * gaps - 270.0).max(0.0);
+    let spare = (width - browser - inspector - 2.0 * gaps - PLAYER).max(0.0);
     let size = |least: f32, usual: f32, most: f32| PanelSize {
         default: usual.max(least) + gaps,
         range: least + gaps..=(least + spare).min(most) + gaps,
@@ -232,5 +247,21 @@ impl Studio {
             self.take_way_out(fix);
         }
         way_out.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_player_keeps_its_room_whatever_the_cards_are_dragged_to() {
+        for width in [738.0, 835.0, 960.0, 1280.0, 1440.0] {
+            let (browser, inspector) = columns(width);
+            let left = width - browser.range.end();
+            let inspector = inspector.beside_player(left);
+            assert!(left - inspector.range.end() > PLAYER - 0.1, "{width}");
+            assert!(inspector.range.contains(&inspector.default), "{width}");
+        }
     }
 }

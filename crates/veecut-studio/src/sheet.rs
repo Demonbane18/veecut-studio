@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, sync::mpsc};
 
-use eframe::egui::{self, Color32, Rect, RichText, TextStyle, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, RichText, Ui, pos2, vec2};
 
 use crate::{
     app::capture,
@@ -361,7 +361,7 @@ impl Sheet {
         ui.label("Body 13, with a [link] and 0123456789");
         ui.hyperlink_to("A link", "https://example.com");
         ui.label(RichText::new("Small 11.5").small());
-        ui.label(RichText::new("0:04.0 / 1:09.1").text_style(TextStyle::Monospace));
+        kit::clock(ui, "0:04.0 / 1:09.1", theme::TEXT);
     }
 
     fn colors(&self, ui: &mut Ui) {

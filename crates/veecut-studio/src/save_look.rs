@@ -19,7 +19,8 @@ pub(super) struct SaveLook {
     about: String,
     /// What to keep of the edit. Without an edit the look starts empty.
     edit: Option<Edit>,
-    drawn: bool,
+    /// The name had the keyboard first.
+    focused: bool,
 }
 
 /// The parts of one revision of the edit.
@@ -41,7 +42,7 @@ impl SaveLook {
             name: String::new(),
             about: String::new(),
             edit,
-            drawn: false,
+            focused: false,
         }
     }
 
@@ -187,7 +188,9 @@ impl Services {
                 .hint_text("Name, such as Evening news")
                 .desired_width(f32::INFINITY);
             let field = ui.add(field).accessible_name("Name");
-            if !std::mem::replace(&mut window.drawn, true) {
+            // Nothing takes the keyboard in the first pass, which only measures.
+            if !window.focused && !ui.is_sizing_pass() {
+                window.focused = true;
                 field.request_focus();
             }
             if let Some(Err(why)) = folder {
@@ -295,5 +298,108 @@ impl Read {
         let mut look = self.capture.select(&kept)?;
         look.pack.get_or_insert_default().name = Some(title.to_owned());
         Ok(look)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{path::PathBuf, time::Duration, time::Instant};
+
+    use eframe::egui::{Event, Key, Modifiers};
+    use veecut_engine::project::{Canvas, Filter, FilterLook, VideoKind};
+
+    use super::*;
+    use crate::testing::{Stage, click_at, find, key};
+
+    #[test]
+    fn a_look_is_saved_under_a_name_with_spaces_with_what_the_edit_changed() {
+        if !super::super::isolated(
+            module_path!(),
+            "a_look_is_saved_under_a_name_with_spaces_with_what_the_edit_changed",
+        ) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let ws = Workspace::init(&home.join("videos")).unwrap();
+        let mut services = Services::new(&ws.root);
+        let mut project = Project::new("Draft", VideoKind::Vlog, Canvas::square());
+        project.captions.size = 0.09;
+        project.look.filter = Some(Filter {
+            look: FilterLook::Golden,
+            amount: 1.0,
+        });
+        let shot = StyleShot {
+            project: &project,
+            dir: &home,
+            revision: (1, 3),
+            at: 0.0,
+        };
+        // The smallest window, at Large text.
+        let mut stage = Stage::new([738.0, 492.0]);
+        let frame = |stage: &mut Stage, services: &mut Services, events: Vec<Event>, revision| {
+            stage.frame(events, |ui| {
+                services.poll(ui.ctx(), &ws);
+                services.style_dialog(ui.ctx(), &ws, Some(revision));
+            });
+        };
+        let wait = |stage: &mut Stage, services: &mut Services| {
+            let start = Instant::now();
+            while !services.library_previews_ready() || !services.styles_ready() {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                frame(stage, services, vec![], (1, 3));
+                thread::sleep(Duration::from_millis(5));
+            }
+            for _ in 0..3 {
+                frame(stage, services, vec![], (1, 3));
+            }
+        };
+
+        // Another edit came in between: what would be saved is not what is on screen.
+        services.open_save_look(&ws, &shot);
+        frame(&mut stage, &mut services, vec![], (1, 4));
+        assert!(!services.style_dialog_open());
+        assert!(services.notice.take().unwrap().0.contains("edit changed"));
+
+        for again in [false, true] {
+            services.open_save_look(&ws, &shot);
+            wait(&mut stage, &mut services);
+            // The name has the keyboard at once.
+            let name = Event::Text("Gabi ng Lagim 2".into());
+            frame(&mut stage, &mut services, vec![name], (1, 3));
+            frame(&mut stage, &mut services, vec![], (1, 3));
+            assert_eq!(stage.part("Save").enabled, !again);
+            if again {
+                assert!(find(&stage.parts, "You have one with that name.").is_some());
+                break;
+            }
+            let enter = key(Key::Enter, Modifiers::NONE);
+            frame(&mut stage, &mut services, vec![enter], (1, 3));
+            assert!(!services.style_dialog_open());
+            wait(&mut stage, &mut services);
+        }
+        for root in ws.skill_dirs() {
+            let saved = look::load(&root.join("gabi-ng-lagim-2")).unwrap();
+            assert!(saved.parts_only);
+            assert_eq!(saved.sections(), ["look", "captions"]);
+        }
+        let mine = |skill: &&skills::InstalledSkill| skill.name == "gabi-ng-lagim-2";
+        let mine = services.look_skills().find(mine).unwrap();
+        assert_eq!(services.skill_title(mine), "Gabi ng Lagim 2");
+
+        // Nothing ticked is nothing to save.
+        for part in ["Color", "Captions"] {
+            let at = stage.part(part).rect.center();
+            for event in click_at(at) {
+                frame(&mut stage, &mut services, vec![event], (1, 3));
+            }
+        }
+        frame(
+            &mut stage,
+            &mut services,
+            vec![Event::Text("x".into())],
+            (1, 3),
+        );
+        frame(&mut stage, &mut services, vec![], (1, 3));
+        assert!(!stage.part("Save").enabled);
     }
 }

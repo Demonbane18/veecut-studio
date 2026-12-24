@@ -705,6 +705,11 @@ impl Studio {
 #[derive(Debug)]
 struct Dropped(PathBuf);
 
+#[cfg(test)]
+pub(super) fn dropped(path: PathBuf) -> egui::DroppedFileHandle {
+    Arc::new(Dropped(path))
+}
+
 impl egui::DroppedFile for Dropped {
     fn path(&self) -> &Path {
         &self.0

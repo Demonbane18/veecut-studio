@@ -36,7 +36,8 @@ enum Tab {
 #[derive(Default)]
 pub(super) struct SkillsWindow {
     pub(super) open: bool,
-    drawn: bool,
+    /// The field had the keyboard first.
+    focused: bool,
     tab: Tab,
     /// A link or a path to add.
     source: String,
@@ -311,7 +312,7 @@ impl Services {
     pub(crate) fn open_skills(&mut self) {
         let window = &mut self.skills_window;
         window.open = true;
-        window.drawn = false;
+        window.focused = false;
         window.asked = false;
         window.tab = Tab::Yours;
         window.height = 0.0;
@@ -393,7 +394,6 @@ impl Services {
                 Tab::Find => self.find_more(ui, ws, shot, &mut act),
             }
         });
-        self.skills_window.drawn = true;
         self.removal(ctx, &mut act);
         if dialog.close {
             self.skills_window.open = false;
@@ -466,7 +466,9 @@ impl Services {
                     .margin(egui::Margin::symmetric(8, 6))
                     .desired_width(f32::INFINITY);
                 let field = ui.add(field).accessible_name("Link or file to add");
-                if !window.drawn {
+                // Nothing takes the keyboard in the first pass, which only measures.
+                if !window.focused && !ui.is_sizing_pass() {
+                    window.focused = true;
                     field.request_focus();
                 }
                 if field.changed() {
@@ -1201,4 +1203,238 @@ fn scroll(id: &str, height: f32) -> egui::ScrollArea {
         .auto_shrink([false, false])
         .max_height(height)
         .min_scrolled_height(height)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{fs, io::Write as _, time::Instant};
+
+    use eframe::egui::{Event, Modifiers};
+    use veecut_engine::{
+        look,
+        project::{Canvas, Project},
+    };
+
+    use super::*;
+    use crate::testing::{Stage, find, key};
+
+    /// The window over an empty editor, in a workspace of its own.
+    struct Skills {
+        stage: Stage,
+        ws: Workspace,
+        services: Services,
+    }
+
+    impl Skills {
+        fn open() -> Self {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let ws = Workspace::init(&home.join("videos")).unwrap();
+            let services = Services::new(&ws.root);
+            let mut skills = Self {
+                stage: Stage::new([960.0, 640.0]),
+                ws,
+                services,
+            };
+            skills.services.open_skills();
+            skills.settle();
+            skills
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            let (services, ws) = (&mut self.services, &self.ws);
+            self.stage.frame(events, |ui| {
+                services.poll(ui.ctx(), ws);
+                services.skills_window(ui.ctx(), ws, None);
+            });
+        }
+
+        /// Until no job runs and what it brought is laid out.
+        fn settle(&mut self) {
+            let start = Instant::now();
+            loop {
+                self.frame(vec![]);
+                if self.services.styles_ready() {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "still busy");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            for _ in 0..3 {
+                self.frame(vec![]);
+            }
+        }
+
+        fn press(&mut self, key_: Key) {
+            self.frame(vec![key(key_, Modifiers::NONE)]);
+        }
+
+        fn click(&mut self, name: &str) {
+            let at = self.stage.part(name).rect.center();
+            for event in crate::testing::click_at(at) {
+                self.frame(vec![event]);
+            }
+            self.frame(vec![]);
+        }
+
+        /// Types in the field, which has the keyboard, and presses Enter.
+        fn add(&mut self, source: &str) {
+            self.frame(vec![Event::Paste(source.to_owned())]);
+            self.press(Key::Enter);
+            self.settle();
+        }
+
+        fn sees(&self, name: &str) -> bool {
+            find(&self.stage.parts, name).is_some()
+        }
+    }
+
+    /// The files of a look called `name`.
+    fn look_files(name: &str) -> [(String, String); 2] {
+        let about = format!("---\nname: {name}\ndescription: Big words for {name}.\n---\nSteps\n");
+        let style = "schema = 2\n[captions]\nsize = 0.09\n".to_owned();
+        [
+            (format!("{name}/SKILL.md"), about),
+            (format!("{name}/veecut.toml"), style),
+        ]
+    }
+
+    #[test]
+    fn a_folder_and_a_zip_are_added_chosen_and_in_view() {
+        if !super::super::isolated(
+            module_path!(),
+            "a_folder_and_a_zip_are_added_chosen_and_in_view",
+        ) {
+            return;
+        }
+        let mut skills = Skills::open();
+        // More looks than the window shows at once.
+        for index in 0..12 {
+            let pack = look::capture(&Project::new("", VideoKind::Vlog, Canvas::vertical()));
+            let name = format!("mine-{index:02}");
+            skills::new_skill(&skills.ws, &name, "Mine", Some(pack)).unwrap();
+        }
+        skills.click("Look again");
+        skills.settle();
+        assert!(skills.sees("Arcade") && !skills.sees("Mine 11"));
+
+        let home = skills.ws.root.join("../downloads");
+        for (path, text) in look_files("news-look") {
+            fs::create_dir_all(home.join(&path).parent().unwrap()).unwrap();
+            fs::write(home.join(path), text).unwrap();
+        }
+        skills.add(home.join("news-look").to_str().unwrap());
+        assert!(skills.sees("News Look") && skills.sees("Big words for news-look."));
+
+        let file = home.join("zebra.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&file).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (path, text) in look_files("zebra-look") {
+            zip.start_file(path, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        skills.click("Find more");
+        skills.click("Link or file to add");
+        skills.add(file.to_str().unwrap());
+        // Its card is the last of them all, and it is on screen.
+        let cards = skills.stage.parts.iter();
+        let cards = cards.filter(|part| part.name == "Zebra Look" && part.focusable);
+        assert_eq!(cards.count(), 1);
+        assert!(skills.sees("Big words for zebra-look."));
+        assert_eq!(skills.services.skills_window.source, "");
+        for root in skills.ws.skill_dirs() {
+            assert!(root.join("zebra-look/veecut.toml").is_file());
+        }
+    }
+
+    #[test]
+    fn a_mistake_is_said_and_a_stranger_is_added_only_after_another_yes() {
+        if !super::super::isolated(
+            module_path!(),
+            "a_mistake_is_said_and_a_stranger_is_added_only_after_another_yes",
+        ) {
+            return;
+        }
+        let mut skills = Skills::open();
+        skills.add("not a link");
+        assert!(skills.sees("That is not a link, a folder or a .zip."));
+        assert_eq!(skills.services.skills_window.source, "not a link");
+        assert!(!skills.sees("Add anyway"));
+
+        // A repository that no list knows is asked about before anything is fetched.
+        skills.services.skills_window.source.clear();
+        skills.click("Link or file to add");
+        skills.add("https://github.com/someone/new-skill");
+        assert!(skills.sees("Add anyway"));
+        assert_eq!(skills.services.my_skills.len(), 5);
+    }
+
+    #[test]
+    fn removing_asks_once() {
+        if !super::super::isolated(module_path!(), "removing_asks_once") {
+            return;
+        }
+        let mut skills = Skills::open();
+        let pack = look::capture(&Project::new("", VideoKind::Vlog, Canvas::vertical()));
+        let dir = skills::new_skill(&skills.ws, "mine", "Mine", Some(pack)).unwrap();
+        skills.click("Look again");
+        skills.settle();
+        skills.click("Mine");
+        for answer in ["Keep", "Remove"] {
+            skills.click("More");
+            skills.click("Remove");
+            assert!(skills.sees("Remove Mine?"));
+            assert!(dir.is_dir(), "nothing goes before the answer");
+            skills.click(answer);
+            skills.settle();
+            assert_eq!(dir.is_dir(), answer == "Keep");
+        }
+        assert!(!skills.sees("Mine"));
+        // VeeCut's own cannot go.
+        skills.click("Arcade");
+        skills.click("More");
+        assert!(skills.sees("Check") && !skills.sees("Remove"));
+    }
+
+    #[test]
+    fn the_list_shows_what_is_here_and_finds_by_name() {
+        if !super::super::isolated(
+            module_path!(),
+            "the_list_shows_what_is_here_and_finds_by_name",
+        ) {
+            return;
+        }
+        let mut skills = Skills::open();
+        skills.click("Find more");
+        assert!(skills.sees("Get the list"), "no list without internet");
+        let entry = |repo: &str, security: &str| Entry {
+            repo: repo.into(),
+            url: format!("https://github.com/{repo}"),
+            stars: 10,
+            description: "Makes titles".into(),
+            security: security.into(),
+            categories: vec!["editing".into()],
+            tested: false,
+        };
+        skills.services.catalog = Some(Catalog {
+            source_commit: "1".into(),
+            fetched_at: chrono::Utc::now(),
+            categories: Vec::new(),
+            entries: vec![
+                entry("ana/big-titles", "SAFE"),
+                entry("ben/skills", "CAUTION"),
+            ],
+        });
+        skills.services.installed.insert("ana/big-titles".into());
+        skills.settle();
+        assert!(skills.sees("Big Titles is added") && !skills.sees("Add Big Titles"));
+        skills.click("Search skills");
+        skills.frame(vec![Event::Text("ben".into())]);
+        skills.settle();
+        assert!(!skills.sees("Big Titles"));
+        // One that is not marked safe asks again.
+        skills.click("Add Ben skills");
+        skills.settle();
+        assert!(skills.sees("Add anyway"));
+    }
 }

@@ -239,6 +239,15 @@ impl Studio {
         }
     }
 
+    /// The form of Generate is on screen and can start from a picture.
+    pub(in crate::app) fn generating(&self) -> bool {
+        self.document.is_some()
+            && self.browse.tab == Tab::Media
+            && self.browse.media.part == Part::Generate
+            && self.services.generate.takes_picture()
+            && !self.in_dialog()
+    }
+
     fn generate(&mut self, ui: &mut egui::Ui) {
         if !self.services.higgsfield_connected() {
             if crate::generate_panel::invitation(ui) {
@@ -616,6 +625,109 @@ mod tests {
         assert_eq!(media_length(0.0), "0:00");
         assert_eq!(media_length(1.0), "0:01");
         assert_eq!(media_length(65.0), "1:05");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod generate_tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use veecut_engine::project::PROJECT_FILE;
+
+    use super::*;
+    use crate::app::tests::Rig;
+
+    /// Answers like Higgsfield's program and makes nothing.
+    const HIGGSFIELD: &str = r#"#!/bin/sh
+echo "$*" >> "$HOME/started"
+case "$1 $2" in
+"account status") echo '{"credits":100,"subscription_plan_type":"plus"}' ;;
+"model list") echo '[{"job_type":"gpt_image_2_6","display_name":"GPT Image"}]' ;;
+"model get") echo '{"display_name":"GPT Image","type":"image","params":[{"name":"prompt","type":"string"},{"name":"image","type":"object"},{"name":"aspect_ratio","type":"string","enum":["9:16","1:1"]}]}' ;;
+"generate cost") echo '{"credits":4}' ;;
+*) echo 'Error: not now' >&2; exit 1 ;;
+esac
+"#;
+
+    fn wait_for(rig: &mut Rig, name: &str) {
+        let start = Instant::now();
+        while !(rig.parts.iter()).any(|part| part.name == name && part.enabled) {
+            rig.frame(vec![]);
+            assert!(start.elapsed() < Duration::from_secs(20), "no {name}");
+        }
+    }
+
+    #[test]
+    fn generate_says_the_price_before_it_can_start() {
+        if !crate::services::isolated(
+            module_path!(),
+            "generate_says_the_price_before_it_can_start",
+        ) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let program = home.join("programs/higgsfield");
+        std::fs::write(&program, HIGGSFIELD).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = "[skills]\nauto_sync_hours = 0\n[higgsfield]\nconnected = true\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let ws = Workspace::init(&home.join("videos")).unwrap();
+        let (dir, _) = ws
+            .create_project("Boats", VideoKind::Vlog, Canvas::vertical())
+            .unwrap();
+        let mut rig = Rig::on(dir.join(PROJECT_FILE));
+        rig.studio.browse.media.part = Part::Generate;
+        let asked = |what: &str| {
+            let log = std::fs::read_to_string(home.join("started")).unwrap_or_default();
+            log.lines().filter(|line| line.starts_with(what)).count()
+        };
+
+        wait_for(&mut rig, "Shape");
+        let price = |rig: &Rig| {
+            let mut parts = rig.parts.iter();
+            parts
+                .find(|part| part.name == "See the price")
+                .unwrap()
+                .enabled
+        };
+        assert!(!price(&rig), "there is nothing to price yet");
+        rig.click("What to make", false);
+        rig.frame(vec![egui::Event::Text("A paper boat".into())]);
+        wait_for(&mut rig, "See the price");
+        assert_eq!(asked("generate"), 0, "words alone send nothing");
+        rig.click("See the price", false);
+        wait_for(&mut rig, "Make it, 4 credits");
+
+        // Other words have another price.
+        rig.click("What to make", false);
+        rig.frame(vec![egui::Event::Text(" in the rain".into())]);
+        rig.frame(vec![]);
+        assert!(!rig.sees("Make it, 4 credits"));
+        assert_eq!((asked("generate cost"), asked("generate create")), (1, 0));
+        rig.click("See the price", false);
+        wait_for(&mut rig, "Make it, 4 credits");
+
+        // A picture held over the form is what to start from, and needs a new price.
+        let picture = home.join("boat.png");
+        image::RgbImage::new(8, 8).save(&picture).unwrap();
+        rig.hold(vec![picture.clone()]);
+        assert_eq!(rig.studio.services.generate.start_image, Some(picture));
+        rig.frame(vec![]);
+        assert!(rig.sees("Take it off") && !rig.sees("Make it, 4 credits"));
+        rig.click("Take it off", false);
+        wait_for(&mut rig, "See the price");
+        rig.click("See the price", false);
+        wait_for(&mut rig, "Make it, 4 credits");
+        assert_eq!(asked("generate create"), 0);
+        rig.click("Make it, 4 credits", false);
+        let start = Instant::now();
+        while asked("generate create") == 0 {
+            rig.frame(vec![]);
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "nothing was made"
+            );
+        }
     }
 }
 

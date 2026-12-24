@@ -268,7 +268,7 @@ impl GeneratePanel {
                     let words = if set {
                         "Higgsfield gets it, also to say the price."
                     } else {
-                        "If you want one"
+                        "Optional"
                     };
                     let words = egui::RichText::new(words).small();
                     ui.add(egui::Label::new(words.color(theme::TEXT_MUTED)).wrap());
@@ -325,7 +325,8 @@ impl GeneratePanel {
         if self.busy() {
             return None;
         }
-        let wide = egui::vec2(ui.available_width(), 32.0);
+        // In line with the form, which leaves room for its scroll bar.
+        let wide = egui::vec2(ui.available_width() - 8.0, 32.0);
         let Some((_, price)) = &self.quote.value else {
             if self.error.is_some() && self.models.is_empty() && !self.models_due {
                 if ui.button("Try again").clicked() {

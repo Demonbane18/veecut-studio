@@ -142,6 +142,8 @@ enum Plan {
     AddFolder(PathBuf),
     /// Color the video with this file.
     Color(PathBuf),
+    /// Generate something from this picture.
+    StartFrom(PathBuf),
     Open(PathBuf),
     AddSkill(PathBuf),
     /// Nothing here can be used, or not in one drop.
@@ -275,6 +277,7 @@ impl Plan {
             },
             Plan::AddFolder(path) => format!("Drop to add the files in {}", filename(path)),
             Plan::Color(path) => format!("Drop to color the video with {}", filename(path)),
+            Plan::StartFrom(_) => "Drop to start from this picture".into(),
             Plan::Open(_) => "Drop to open this project".into(),
             Plan::AddSkill(_) => "Drop to add this style or skill".into(),
             Plan::Refuse(files) => {
@@ -296,7 +299,9 @@ impl Plan {
     fn border(&self, zone: Zone) -> Option<Zone> {
         match self {
             Plan::Import { place: Some(_), .. } => Some(zone),
-            Plan::Import { place: None, .. } | Plan::AddFolder(_) => Some(Zone::Files),
+            Plan::Import { place: None, .. } | Plan::AddFolder(_) | Plan::StartFrom(_) => {
+                Some(Zone::Files)
+            }
             Plan::Color(_) => Some(Zone::Picture),
             Plan::Give(_) | Plan::Open(_) | Plan::AddSkill(_) => Some(Zone::Window),
             Plan::Refuse(_) | Plan::Wait(_) => None,
@@ -400,7 +405,10 @@ impl Studio {
         });
         if !dropped.is_empty() {
             let target = self.drops.target.take().unwrap_or_default();
-            self.drop_files(ctx, dropped, target);
+            match self.held(&dropped, target.zone) {
+                Some(plan) => self.carry_out(ctx, plan),
+                None => self.drop_files(ctx, dropped, target),
+            }
         }
         if hovered.is_empty() {
             self.drops.since = None;
@@ -414,9 +422,24 @@ impl Studio {
         // as egui-winit passes the drag position.
         let since = *self.drops.since.get_or_insert(now);
         let target = self.target(pointer.filter(|_| last_move >= since));
-        let plan = self.plan(&hovered, target.clone());
+        let plan = self.held(&hovered, target.zone);
+        let plan = plan.unwrap_or_else(|| self.plan(&hovered, target.clone()));
         self.paint_drop(ctx, &plan, &target);
         self.drops.target = Some(target);
+    }
+
+    /// What a file in a person's hand is for where the screen says it: a folder over the Skills
+    /// window, which may hold several, and a picture over the form of Generate.
+    fn held(&self, paths: &[PathBuf], zone: Zone) -> Option<Plan> {
+        let [path] = paths else { return None };
+        let form = matches!(zone, Zone::Window | Zone::Files) && self.generating();
+        match classify(path) {
+            Kind::Folder if self.services.skills_open() && self.services.styles_ready() => {
+                Some(Plan::AddSkill(path.clone()))
+            }
+            Kind::Picture if form => Some(Plan::StartFrom(path.clone())),
+            _ => None,
+        }
     }
 
     /// Import files...: the same as dropping them on the left panel.
@@ -447,7 +470,12 @@ impl Studio {
             self.notice("Save the files to your computer before dropping them here.");
             return;
         }
-        match self.plan(&paths, target) {
+        let plan = self.plan(&paths, target);
+        self.carry_out(ctx, plan);
+    }
+
+    fn carry_out(&mut self, ctx: &egui::Context, plan: Plan) {
+        match plan {
             Plan::Wait(message) => self.post_status(StatusKind::Warning, message),
             Plan::Refuse(files) => self.notice(refusal(&files)),
             Plan::Open(path) => {
@@ -465,6 +493,7 @@ impl Studio {
             Plan::Give(files) => self.start.give(files),
             Plan::AddFolder(path) => self.import_from(ctx, path),
             Plan::Color(path) => self.import_lut(ctx, path, None),
+            Plan::StartFrom(path) => self.services.generate.start_from(path),
             Plan::Import {
                 files,
                 place,

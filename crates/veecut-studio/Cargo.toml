@@ -46,3 +46,5 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 
 [dev-dependencies]
 tempfile = "3"
+# Packs a skill to add. The engine already brings it in to unpack one.
+zip = { version = "2", default-features = false, features = ["deflate"] }

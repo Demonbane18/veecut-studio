@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::clean_token;
-use super::lines::{Talk, headline, stands_alone};
+use super::lines::{Line, Talk, headline, stands_alone};
 use crate::transcript::{Sentence, Transcript, TranscriptWord};
 
 /// A candidate clip, in source seconds.
@@ -183,6 +183,10 @@ pub struct Strength {
     pub score: f64,
     /// It opens mid-thought ("And that's why…"), so it needs the sentence before it.
     pub follows: bool,
+    /// It asks something, or leads up to a question, so it needs the sentence after it.
+    pub leads: bool,
+    /// How much something new begins with it, 0 to 1. A cut hurts little there.
+    pub begins: f64,
 }
 
 /// How much each of `sentences` of `transcript` gives a viewer, by the same signs [`highlights`]
@@ -196,12 +200,17 @@ pub fn strengths(transcript: &Transcript, sentences: &[Sentence]) -> Vec<Strengt
             while at + 1 < talk.lines.len() && talk.lines[at].sentence.end_word <= sentence.first {
                 at += 1;
             }
-            let topics = &talk.lines[at].topics;
-            let topical = topics.iter().filter(|topic| talk.lines_with[**topic] >= 2);
-            let density = topical.count() as f64 / topics.len().max(1) as f64;
+            let line = &talk.lines[at];
+            let known = |topic: &&usize| talk.lines_with[**topic] >= 2;
+            let topical = line.topics.iter().filter(known).count();
+            let density = topical as f64 / line.topics.len().max(1) as f64;
+            let next = talk.lines.get(at + 1);
+            let leads_up = || line.speaks_to_you() && next.is_some_and(Line::asks);
             Strength {
                 score: 0.6 * hook(&sentence.text).0 + 0.4 * density,
                 follows: stands_alone(&sentence.text) == 0.0,
+                leads: line.asks() || leads_up(),
+                begins: talk.begins(at),
             }
         })
         .collect()

@@ -29,6 +29,8 @@ struct Unit {
     follows: bool,
     /// Promises the one after it: a question its answer.
     leads: bool,
+    /// How much something new begins with it, 0 to 1. A cut before it hurts that much less.
+    begins: f64,
     /// The video is not to be understood without it.
     stays: bool,
 }
@@ -135,7 +137,7 @@ fn shorter_talk(edit: &mut Edit, said: &Said, target: f64) -> Result<Vec<Span>> 
     // Whole sentences first. Only when none of them fit does a long one end at a comma.
     for clauses in [false, true] {
         for trims in [&natural, &tight] {
-            let mut units = lines(said, trims, clauses, title);
+            let mut units = lines(said, kind, trims, clauses, title);
             let mut aim = most * 0.98;
             for _ in 0..6 {
                 let Some(kept) = choose(&units, aim).or_else(|| {
@@ -197,8 +199,9 @@ fn opening_title(p: &Project, said: &Said) -> Option<(f64, f64)> {
 }
 
 /// The line that says what the video is about: the one that announces it, else the first that
-/// stands on its own. Without it a viewer is lost, however strong the others are.
-fn opening(sentences: &[Sentence]) -> Option<usize> {
+/// stands on its own. Without it a viewer is lost, however strong the others are. A conversation
+/// opens with hellos, and its questions say what it is about.
+fn opening(sentences: &[Sentence], kind: VideoKind) -> Option<usize> {
     /// Nobody announces a video later than this many lines into it.
     const EARLY: usize = 8;
     const ANNOUNCES: [&str; 26] = [
@@ -246,7 +249,8 @@ fn opening(sentences: &[Sentence]) -> Option<usize> {
     announced
         .min_by_key(|(at, sentence)| (greets(sentence), *at))
         .or_else(|| {
-            early().find(|(_, sentence)| {
+            let mut early = early().filter(|_| kind != VideoKind::Podcast);
+            early.find(|(_, sentence)| {
                 sentence.text.split_whitespace().count() >= 4 && recipes::can_open(&sentence.text)
             })
         })
@@ -316,7 +320,13 @@ fn trimmed(trims: &[Span], from: f64, to: f64) -> f64 {
         .sum()
 }
 
-fn lines(said: &Said, trims: &[Span], clauses: bool, title: Option<(f64, f64)>) -> Vec<Unit> {
+fn lines(
+    said: &Said,
+    kind: VideoKind,
+    trims: &[Span],
+    clauses: bool,
+    title: Option<(f64, f64)>,
+) -> Vec<Unit> {
     let words = &said.words.words;
     let mut sentences = analyze::whole_sentences(&said.words);
     // What is said again later is cut with the pauses.
@@ -325,13 +335,13 @@ fn lines(said: &Said, trims: &[Span], clauses: bool, title: Option<(f64, f64)>) 
         trimmed(trims, from, to) < 0.7 * (to - from)
     });
     let strong = analyze::strengths(&said.words, &sentences);
-    let opening = opening(&sentences);
+    let opening = opening(&sentences, kind);
     let mut units = Vec::new();
     for (at, (sentence, line)) in sentences.iter().zip(strong).enumerate() {
         // "Yeah, absolutely." is not the whole answer yet.
         let asked = units.last().is_some_and(|unit: &Unit| unit.leads);
         let short = sentence.end_word - sentence.first < 5;
-        let leads = sentence.text.trim_end().ends_with(['?', ',']) || (asked && short);
+        let leads = line.leads || sentence.text.trim_end().ends_with(',') || (asked && short);
         let mut first = sentence.first;
         for i in sentence.first..sentence.end_word {
             let last = i + 1 == sentence.end_word;
@@ -353,6 +363,11 @@ fn lines(said: &Said, trims: &[Span], clauses: bool, title: Option<(f64, f64)>) 
                 worth: line.score,
                 follows: line.follows || first > sentence.first,
                 leads: last && leads,
+                begins: if first > sentence.first {
+                    0.0
+                } else {
+                    line.begins
+                },
                 stays: opening == Some(at)
                     || title.is_some_and(|(a, b)| from < b - 0.05 && to > a + 0.05),
             });
@@ -404,9 +419,12 @@ fn lines(said: &Said, trims: &[Span], clauses: bool, title: Option<(f64, f64)>) 
 
 /// The units that together last closest to `target` within a twentieth of it, worth the most.
 /// Without any such set, those closest to it. A line that leans on the one before it never comes
-/// without that one, nor a question without what is said next. `None` without units, or when those
+/// without that one, nor a question without what is said next. Every cut costs something, most in
+/// the middle of a thought, so whole thoughts stay together. `None` without units, or when those
 /// that stay do not fit.
 fn choose(units: &[Unit], target: f64) -> Option<Vec<bool>> {
+    /// A cut in the middle of a thought costs as much as this many seconds of a middling line.
+    const CUT: f64 = 2.0;
     if units.is_empty() {
         return None;
     }
@@ -420,6 +438,11 @@ fn choose(units: &[Unit], target: f64) -> Option<Vec<bool>> {
     for (i, unit) in units.iter().enumerate() {
         let size = ((unit.len / step).round() as usize).max(1);
         let answers = i > 0 && units[i - 1].leads;
+        let cut = if i > 0 {
+            CUT * (1.0 - unit.begins)
+        } else {
+            0.0
+        };
         let mut next = vec![[NONE; 2]; bins];
         let mut back = vec![[0u8; 2]; bins];
         for (bin, ends) in best.iter().enumerate() {
@@ -428,15 +451,16 @@ fn choose(units: &[Unit], target: f64) -> Option<Vec<bool>> {
                     continue;
                 }
                 let owed = answers && before == 1;
-                if !unit.stays && !owed && value > next[bin][0] {
-                    next[bin][0] = value;
+                let ends = value - if before == 1 { cut } else { 0.0 };
+                if !unit.stays && !owed && ends > next[bin][0] {
+                    next[bin][0] = ends;
                     back[bin][0] = before as u8;
                 }
                 let at = bin + size;
                 let alone = unit.follows && before == 0 && i > 0;
                 if at < bins && !alone {
-                    let worth = 0.3 + unit.worth + if before == 1 { 0.05 } else { 0.0 };
-                    let value = value + worth * unit.len;
+                    let begins = if before == 0 { cut } else { 0.0 };
+                    let value = value + (0.3 + unit.worth) * unit.len - begins;
                     if value > next[at][1] {
                         next[at][1] = value;
                         back[at][1] = before as u8;
@@ -500,6 +524,7 @@ fn shorter_shots(edit: &mut Edit, target: f64) -> Result<Vec<Span>> {
                 },
                 follows: false,
                 leads: false,
+                begins: 1.0,
                 stays: false,
             }
         })
@@ -818,8 +843,11 @@ mod tests {
             ),
             ("The best outcome is a full picture. This is it.", 0),
         ] {
-            assert_eq!(opening(&sentences(text)), Some(line), "{text}");
+            let found = opening(&sentences(text), VideoKind::TalkingHeadLong);
+            assert_eq!(found, Some(line), "{text}");
         }
+        let hello = "Station, this is your studio in town. How do you hear me?";
+        assert_eq!(opening(&sentences(hello), VideoKind::Podcast), None);
     }
 
     #[test]
@@ -831,6 +859,7 @@ mod tests {
             worth,
             follows,
             leads: false,
+            begins: 1.0,
             stays,
         };
         let mut units = [

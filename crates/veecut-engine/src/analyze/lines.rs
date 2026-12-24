@@ -215,6 +215,12 @@ pub fn stands_alone(text: &str) -> f64 {
         }
         worth -= 0.45;
     }
+    // An example is one of something.
+    let example = |pair: &[&str]| matches!(pair, ["for", "example" | "instance"]);
+    if rest.windows(2).take(3).any(example) || rest.iter().take(3).any(|word| *word == "halimbawa")
+    {
+        return 0.0;
+    }
     if asks(text) {
         let points = |word: &&str| ["it", "that", "this", "them", "those", "they"].contains(word);
         let at = rest.iter().position(|word| points(&word));
@@ -308,6 +314,14 @@ impl Line {
     /// It only reacts to what somebody else said.
     pub fn reacts(&self) -> bool {
         reacts(&self.tokens)
+    }
+
+    /// Said to somebody: "I know you two are friends."
+    pub fn speaks_to_you(&self) -> bool {
+        const YOU: [&str; 11] = [
+            "you", "your", "you're", "you've", "ikaw", "ka", "mo", "kayo", "nyo", "niyo", "ninyo",
+        ];
+        self.tokens.iter().any(|word| YOU.contains(&word.as_str()))
     }
 
     /// Somebody else takes over with a "yeah".

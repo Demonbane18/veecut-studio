@@ -172,20 +172,25 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
             kind,
             TalkingHeadShort | TalkingHeadLong | Clips | Explainer | Documentary | Podcast
         )
-        && let Some(line) = said.as_ref().and_then(text::best_hook)
     {
-        let rank = if matches!(kind, TalkingHeadShort | Clips) {
-            84
-        } else {
-            58
-        };
-        list.add(
-            rank,
-            "add_hook",
-            "Add a hook",
-            quote(&line.replace('*', ""), 40),
-            &[],
-        );
+        if let Some(line) = said.as_ref().and_then(text::best_hook) {
+            let rank = if matches!(kind, TalkingHeadShort | Clips) {
+                84
+            } else {
+                58
+            };
+            list.add(
+                rank,
+                "add_hook",
+                "Add a hook",
+                quote(&line.replace('*', ""), 40),
+                &[],
+            );
+        } else if kind != Explainer {
+            // Nobody says a line that would do, so the words are the person's.
+            let words = [("text", "Your title"), ("at", "0")];
+            list.add(57, "add_title", "Add an opening title", "", &words);
+        }
     }
     if !texts(p).any(|(item, _)| item.end() > end - 3.0) && end > 8.0 && kind != MusicVideo {
         let rank = match kind {
@@ -235,7 +240,7 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
             .map(|i| i.duration)
             .fold(0.0, f64::max);
         if !zoomed && said.is_some() && longest > 7.0 && kind != Vlog {
-            list.add(66, "punch_ins", "Add punch-ins", "zooms as you talk", &[]);
+            list.add(66, "punch_ins", "Add zooms", "in and out as you talk", &[]);
         }
     }
     if on_camera

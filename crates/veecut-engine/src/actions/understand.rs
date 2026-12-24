@@ -2167,6 +2167,7 @@ impl Reader<'_> {
                         ("LIGHTBEAT", "beat"),
                         ("BEAT", "beat"),
                         ("CALM", "pads"),
+                        ("ARCADE", "arcade"),
                     ];
                     let bed = beds.into_iter().find(|(word, _)| ask.take(word));
                     if let Some((word, bed)) = bed {

@@ -221,7 +221,7 @@ impl Studio {
             }
         });
         let projects = if opts.project.is_none() {
-            project_cards(&workspace)?
+            project_cards(&workspace, &HashSet::new())?
         } else {
             Vec::new()
         };
@@ -339,7 +339,7 @@ impl Studio {
     }
 
     fn refresh_projects(&mut self) {
-        match project_cards(&self.workspace) {
+        match project_cards(&self.workspace, &self.new_projects) {
             Ok(cards) => self.projects = cards,
             Err(error) => self.notice(format!("Could not list projects: {error:#}")),
         }

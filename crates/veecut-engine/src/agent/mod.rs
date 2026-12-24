@@ -1508,7 +1508,7 @@ mod output_tests {
 
         // An ordinary error is no reason to switch.
         let (result, seen, tried) = fake_chain(&ws, &chain, &[], &Stop::default(), |_, _| {
-            Err(anyhow!("Claude Code said: Prompt is too long"))
+            Err(anyhow!("Claude said: Prompt is too long"))
         });
         assert_eq!(tried, [Claude]);
         assert!(result.is_err() && unavailable(&result).is_none());
@@ -1540,7 +1540,7 @@ mod output_tests {
                 .starts_with("The project changed during the run")
         );
         assert!(blocked.message.contains("Undo"));
-        assert!(blocked.message.ends_with("Claude Code is limited."));
+        assert!(blocked.message.ends_with("Claude is limited."));
 
         // A project state that cannot be read allows no switch either: the failure stands as it
         // is. A folder where `my-rules.md` should be cannot be read as a file.
@@ -1569,7 +1569,7 @@ mod output_tests {
         assert_eq!(
             seen,
             [
-                Output::Log("Claude Code log".into()),
+                Output::Log("Claude log".into()),
                 Output::Switched {
                     to: OpenCode,
                     after: limited(Claude)

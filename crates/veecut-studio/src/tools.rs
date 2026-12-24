@@ -890,6 +890,9 @@ mod tests {
             rig.size = size;
             rig.frame(vec![]);
             rig.frame(vec![]);
+            // The ratio has no other place on the screen.
+            let part = |name| find(&rig.parts, name).unwrap().rect;
+            assert!(!part("Ratio").intersects(part("Next cut")), "{size}");
             let seen = |rig: &Rig, command: Command| rig.sees(face(command).1);
             let tools = || TOOLS.iter().copied().flatten().copied();
             let (here, rest): (Vec<_>, Vec<_>) = tools().partition(|tool| seen(&rig, *tool));

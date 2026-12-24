@@ -1443,7 +1443,7 @@ mod tests {
         notes
             .transition(dir, failed, State::Working, None, None)
             .unwrap();
-        let reason = Some("Claude Code hit its limit.".to_string());
+        let reason = Some("Claude hit its limit.".to_string());
         notes
             .transition(dir, failed, State::Failed, Some(0.5), reason.clone())
             .unwrap();
@@ -1550,7 +1550,7 @@ mod tests {
             (Some(AgentKind::Claude), State::Failed)
         );
         assert_eq!(note.model.model.as_deref(), Some("opus"));
-        assert_eq!(note.who(), "Claude Code · opus");
+        assert_eq!(note.who(), "Claude · opus");
     }
 
     #[test]

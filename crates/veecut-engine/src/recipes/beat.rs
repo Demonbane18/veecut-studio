@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 
 use super::documentary::past_opening;
 use super::speech::lay_explainer_visuals;
-use super::{Job, add_captions, audio_files, audio_track, edges, pcm, place_audio, text_sfx};
+use super::{Job, add_captions, audio_track, edges, first_audio, pcm, place_audio, text_sfx};
 use crate::analyze;
 use crate::fix::Fix;
 use crate::generate::{PictureLine, Stop};
@@ -16,6 +16,7 @@ use crate::project::{
     Anim, AssetKind, AssetRole, Caption, Item, ItemBody, KenBurns, Point, Project, TextPreset,
     TrackKind, Transition, TransitionKind, VideoKind, Word,
 };
+use crate::sfx::{self, Bed};
 use crate::workspace::Workspace;
 
 /// The beat grid of the music, or a steady 120 BPM grid when no beat is found.
@@ -336,6 +337,39 @@ fn aim(
     Ok(cut.len())
 }
 
+/// Music VeeCut makes, for a video nobody gave a song: as long as its lines take, or as the footage
+/// lasts.
+fn made_song(job: &mut Job, dir: &Path, visuals: &[PathBuf], lines: usize) -> Result<PathBuf> {
+    /// How long a video cut to music is when nothing else says it, and with a lot of footage. Few
+    /// people watch more of one on a phone.
+    const MOST: f64 = 60.0;
+    let bed = job.req.bed.unwrap_or(Bed::suits(job.req.kind));
+    let beat = bed.beat();
+    let seconds = if job.req.kind == VideoKind::Promo {
+        (lines * 8 + 4) as f64 * beat
+    } else {
+        let shot = beats_per_shot(beat, 2.0, &[2, 4, 8]) as f64 * beat;
+        let mut shots = 0.0;
+        for visual in visuals {
+            let info = media::probe(visual)?;
+            shots += match info.kind {
+                AssetKind::Video => ((info.duration - past_opening(info.duration)) / shot).max(1.0),
+                _ => 1.0,
+            }
+            .floor();
+        }
+        if shots > 0.0 {
+            (shots * shot).min(MOST)
+        } else {
+            MOST
+        }
+    };
+    let file = sfx::bed(&dir.join("media"), bed, seconds.max(sfx::SHORTEST))?;
+    let summary = format!("Music: {}", super::music_name(&file));
+    job.report.summary.push(summary);
+    Ok(file)
+}
+
 pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
     let kind = job.req.kind;
     let mut visuals: Vec<PathBuf> = Vec::new();
@@ -348,13 +382,10 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         }
     }
     visuals.extend(job.req.broll.iter().cloned());
-    let music = music
-        .or_else(|| {
-            audio_files(&job.ws.root.join("my-sounds/music"))
-                .into_iter()
-                .next()
-        })
-        .context("this recipe cuts to music")?;
+    if music.is_none() && job.req.bed.is_none() {
+        music = first_audio(&job.ws.root.join("my-sounds/music"));
+    }
+    let made = music.is_none();
     let make_pictures = job.req.picture_style.is_some()
         && visuals.is_empty()
         && matches!(kind, VideoKind::Promo | VideoKind::MusicVideo);
@@ -376,6 +407,10 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     };
     let canvas = job.canvas(30.0);
     let (dir, mut p) = job.start(&name, canvas)?;
+    let music = match music {
+        Some(music) => music,
+        None => made_song(job, &dir, &visuals, lines.len())?,
+    };
     let music_id = job.ws.add_asset(&mut p, &dir, &music, AssetRole::Music)?;
     let mut visual_ids = Vec::new();
     for v in &visuals {
@@ -389,7 +424,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
 
     let length = match kind {
         // Each line holds two bars, plus a bar for the end card to land.
-        VideoKind::Promo => grid
+        VideoKind::Promo if !made => grid
             .get(lines.len() * 8 + 4)
             .copied()
             .unwrap_or((lines.len() as f64 * 8.0 + 4.0) * spb),
@@ -533,7 +568,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         }
         used = p.duration();
         // Checked after the crossfade overlaps are applied, so they cannot hide a short timeline.
-        if used < length - 0.5 {
+        if used < length - 0.5 && !made {
             job.report.review.push(format!(
                 "Your clips end at {}, and the song goes on to {}. Add more clips to fill it.",
                 super::clock(used),

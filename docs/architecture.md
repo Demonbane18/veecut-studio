@@ -877,7 +877,7 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
   leaves a person's corrected words alone. An edit that no recipe made has no first draft.
 - `download_first` says how much a request has to download before it can listen. Studio asks, and
   `veecut do --dry-run` stops with the size unless `--download` is there.
-- `add_music` lays a file, the first of `my-sounds/music/` or an `sfx::Bed`, the same way as the Audio
+- `add_music` lays a file, the first of `my-sounds/music/` or one of the five `sfx::Bed`s, the same way as the Audio
   tab, and names the music that made room for it. `punch_ins` replaces only zooms VeeCut made itself.
 - Inputs are text (`BTreeMap<String, String>`) checked against the action's `InputKind` first.
 - Cuts are planned on the words as they are on the timeline (`said.rs`), so they hold after changes
@@ -1583,6 +1583,7 @@ pub fn recommended<'a>(catalog: &'a Catalog, kind: VideoKind, n: usize) -> Vec<&
 ```rust
 pub enum ExplainerMotion { Hold, Push, Glide } // serialized as hold/push/glide
 pub struct EditRequest { pub kind: VideoKind, pub sources: Vec<PathBuf>, pub broll: Vec<PathBuf>, pub music: Option<PathBuf>,
+                         pub bed: Option<Bed> /* music VeeCut makes; a vlog or promo without a song gets Bed::suits(kind) */,
                          pub voice: Option<PathBuf>, pub script: Option<speak::Speak> /* explainer, documentary: spoken first */, pub copy: Option<String>, pub canvas: Option<Canvas>, pub name: Option<String>,
                          pub hook: Option<String>, pub language: Option<String>, pub transcribe: Option<TranscribeOptions>,
                          pub clips: usize, pub render: bool, pub find: bool /* documentary: search footage */,
@@ -1811,8 +1812,9 @@ pub fn used_assets(project: &Project) -> BTreeSet<&str>;
 /// Music VeeCut plays itself (`beds.rs`), about -18 LUFS. The bars stretch a little so that the last
 /// chord falls where it has to and rings out to the end. A long bed is one round of its chords copied:
 /// the second round already has the first one ringing in it, so there is no seam.
-pub enum Bed { Pads, Plucks, Beat }
+pub enum Bed { Pads, Plucks, Beat, Arcade, Forest }   // Calm, Gentle, Upbeat; the last two repeat a loop of the kit
 pub fn bed(folder: &Path, bed: Bed, seconds: f64) -> Result<PathBuf>;   // 48 kHz stereo WAV of exactly that length
+pub fn made_bed(file: &Path) -> Option<Bed>;   // from its name; `derive::beats` knows the beats of such a file and does not listen
 pub fn lay_bed(ws: &Workspace, project: &mut Project, dir: &Path, bed: Bed) -> Result<PathBuf>;   // under the whole edit, in its media/ folder
 pub enum Sound {
     Click, Tick, PaneClick, Swish, Glitch, Riser, SubTone, SubBoom, Impact, Hit, Outro,
@@ -1929,7 +1931,7 @@ behind a cut-out on face beats of 1.2 s or more holding such a word where `face_
 at nearly every check, floor(length / 45 s) of them, at least 1;
 otherwise review gives the `veecut cutout` command. Cues: click per picture change and face beat, nine
 pane clicks per tile reveal, glitch, swish on whip, tick per display word, sub tone per black card,
-impact where the bed returns; none with a `voice_only` style. The bed (`--music`, else the first file in
+impact where the bed returns; none with a `voice_only` style. The bed (`--music`, a file or a name of VeeCut's, else the first file in
 `my-sounds/music`) runs from 0 at `bed_volume(voice, music, 5.5)` (0.35 when unmeasured), fade in
 0.03 s, out 0.9 s; `shape_bed` silences it from 0.05 s before the punchline (the last sentence of at
 most 12 words starting after 40 % of the length, not a call to action) to 0.02 s before the next line,
@@ -2174,6 +2176,9 @@ children.
   as `NeedsDownload`, and a dialog asks with its size. The voice of a script is a tile beside
   its pictures; its list plays each voice (`speak::Sample`) as it is chosen. A voice of a service says
   "may cost" there, and a line in the box says who gets the script.
+  The music of a vlog or a promo is a tile too (`Start::song`): a song in the box, one of `my-sounds/music`,
+  or one VeeCut makes (`sfx::Bed`), which a wish names ("na may chill music", `words.rs` `MOODS`) and the list
+  under the tile plays and changes. It goes into `EditRequest::bed`.
 - **First cut.** The box shows a picture of the recording, one plain step (`run::plain`), how far the
   latest `NN%` or `N of M` line is, the time, and Stop. Stop sets the `generate::Stop` that
   `edit_until` reads; everything in the box stays, so it can start again. A stopped run deletes
@@ -2450,8 +2455,8 @@ children.
   insertion line on the receiving row only (across all rows when the engine picks the track). On the
   start screen media, folders and text files go in the box and are used where they are. In the
   editor one media file is imported and placed, as one undo step; several go to Files; a
-  project folder opens; a skill opens the Skills window with the add job running. What is on screen can say what one
-  file is for (`held`): a folder of several skills over the Skills window, a picture over the Generate form;
+  project folder opens; a skill opens the Styles window with the add job running. What is on screen can say what one
+  file is for (`held`): a folder of several skills over the Styles window, a picture over the Generate form;
   anything else is named in the error banner. Imports are probed on a worker, and a result for
   a project that was closed meanwhile is dropped. winit reports no pointer position during a
   file drag, so a real drop lands on the whole window (media at the playhead); the zones are
@@ -2701,7 +2706,7 @@ the manifest describe the style itself.
   main-track B-roll.
 - Text overrides patch the items present at apply time. Text added later keeps its preset default
   until the look is applied again.
-- **Save this look** (`save_look.rs`) captures a nonempty selection and starts with the parts that differ
+- **Save this style** (`save_look.rs`) captures a nonempty selection and starts with the parts that differ
   from a new project's. The typed name becomes `[pack] name`, its `workspace::slugify` the folder. A
   schema-2 `parts_only = true` look declares
   the `parts_only` capability so older readers refuse it. The planner scopes preview, apply
@@ -2732,20 +2737,20 @@ the manifest describe the style itself.
 | First-party add-on | Stored under `looks/<name>/`; the binary embeds the `looks/index.json` catalog, not the packs. The index describes the style, its requirements and preview, and where to fetch it. Install with `veecut skills add veecut:<name>`; the importer checks the digest. |
 | Third-party | Installed explicitly with `veecut skills add SOURCE`. Never embedded or included in the first-party style index. The importer reports licence notes and does not run scripts. |
 
-Studio lists uninstalled first-party add-ons in Styles and Skills > Find more, with a preview image
+Studio lists uninstalled first-party add-ons in Looks > Styles and in the Styles window under Find more, with a preview image
 when available. It keeps search and category controls above the scroll area.
 For this video includes unrestricted mixes as well as styles matching the project kind.
-Saved looks (`parts_only`) stand first, under Mine, whose plus opens Save this look; Mine in the
+Saved looks (`parts_only`) stand first, under Mine, whose plus opens Save this style; Mine in the
 category menu shows them alone. Cmd/Ctrl+F in Styles focuses this field. Up and Down
 select a result, Enter previews it, Escape clears the query. Studio caches filtered and sorted
 indices until the search, category, kind, base style or installed list changes and only lays out
 visible cards. A card shows the style on the frame at the playhead: a click tries it, a
 double-click applies it, and its menu (the three dots or a right-click) has Try, Apply, Use
-only… and Info, which names the affected parts. Look again, in Skills, reloads local styles and discards
+only… and Info, which names the affected parts. Look again, in the Styles window, reloads local styles and discards
 stale thumbnails without downloading anything. `VEECUT_STUDIO_TAB=styles` accepts
 `VEECUT_STUDIO_QUERY`, and `VEECUT_STUDIO_PART` selects a declared section name.
 
-The Parts menu shows the last sources and browses a single part across all installed styles
+The menu What it changes shows the last sources and browses a single part across all installed styles
 and mixes. Switching scope cancels the old audition, clears search and resets scroll. Closing
 the part returns to the previous category. Only matching cards appear, with the last source
 first. Enter, Try and thumbnail drops audition that section. Apply uses the same section
@@ -2762,15 +2767,16 @@ definitions, drops replaced ones and invalidates cached thumbnails. Success, fai
 cancellation of a Studio agent run request a local rescan; requests during an active skill
 job coalesce into one further scan. The optional catalog download is separate from the
 local list and cannot overwrite it.
-The Skills window (`skills_window.rs`) is a `kit::dialog` opened from Settings, the Styles menu and a
+The Styles window (`skills_window.rs`) is a `kit::dialog` opened from Settings, the menu of Looks > Styles and a
 dropped skill. The add row stays at its top; what it, a card or a menu asks for is one `SkillJob` at a
-time on a worker, and its answer comes back to `skill_job_done`, which selects and reveals a new skill
-or puts one plain sentence under the row. The engine's `--force` refusal becomes "Add anyway", the only
+time on a worker, and its answer comes back to `skill_job_done`, which selects and reveals a new style,
+offers to show a new skill in Connections, or puts one plain sentence under the row. The engine's `--force` refusal becomes "Add anyway", the only
 way to a repository that is not graded SAFE. Yours draws installed looks with the Styles cards and their
 worker (`LibraryPreviews::style`); without footage they show `look::sample`, the look on a drawn picture.
-Skills without a look are rows under For agents, and the chosen one's facts stand at the right with
-licence, source and scripts folded under Details, never as a `path:` string. Removing asks once. Find more
-shows the synced catalog, first `skills::recommended` for the open video, with a tick on what is here;
+The chosen one's facts stand at the right with licence, source and scripts folded under Details, never as
+a `path:` string. `about` has one plain line for each of VeeCut's own; their `SKILL.md` speaks to agents.
+Skills without a look are rows at the end of Connections (`agent_skill_rows`). Removing asks once. Find
+more shows VeeCut's styles as cards and under them the synced catalog, first `skills::recommended` for the open video, with a tick on what is here;
 without a catalog it asks for one unless `auto_sync_hours` is 0. `VEECUT_STUDIO_SKILLS=1` opens the
 window for a capture. Styles whose requirements
 are missing show "Needs a newer VeeCut." Apply opens a picker for slots and colours when the
@@ -2975,7 +2981,7 @@ veecut connect [AGENT] [--login]      the connected agents' readiness and next s
 veecut disconnect AGENT               VeeCut stops using it; its own sign-in stays
 veecut connect higgsfield             sign in through Higgsfield's own browser consent; never installs or handles tokens
 veecut sample                         put the sample recording in inbox/ (drawn here; no network, no speech model)
-veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE]
+veecut edit [FILE...] [--kind K] [--aspect 9:16|16:9|4:5|1:1] [--broll FILE...] [--music FILE|NAME]
             [--voice FILE] [--copy TEXT|FILE] [--name NAME] [--hook TEXT] [--language CODE]
             [--clips N] [--no-render] [--find] [--motion hold|push|glide]
             [--generate-pictures [--picture-style TEXT] [--yes]]
@@ -3021,7 +3027,7 @@ veecut undo / veecut redo
 veecut record [--seconds N] [--at T] [--microphone NAME] | --list
                                       a voice-over from the microphone after a count of three; people only,
                                       in a terminal
-veecut music [pads|plucks|beat] [--seconds N --out FILE.wav]
+veecut music [pads|plucks|beat|arcade|forest] [--seconds N --out FILE.wav]
                                       built-in music under the whole edit, or in a file; without a name the list
 veecut render --audio FILE [--range A-B]   the sound alone as .mp3, .m4a or .wav
 veecut render [--final] [--aspect A] [--range A-B] [--out FILE]

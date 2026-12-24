@@ -250,7 +250,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "music",
-                description: "Put music VeeCut plays itself under the whole edit, in place of its music: pads (calm chords), plucks (a gentle string) or beat (light drums and piano). Nobody holds rights in it, and it ends when the edit does, so call it again after the length changed. It goes down while somebody speaks. Without a name: what there is.",
+                description: "Put music VeeCut plays itself under the whole edit, in place of its music: pads (calm chords), plucks (a gentle string), beat (light drums and piano), arcade (game music) or forest (wind and crickets). Nobody holds rights in it, and it ends when the edit does, so call it again after the length changed. It goes down while somebody speaks. Without a name: what there is.",
                 schema: input_schema::<MusicArgs>(),
             },
             Tool {

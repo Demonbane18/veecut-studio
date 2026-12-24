@@ -80,7 +80,7 @@ impl Start {
     }
 
     /// What to make, and the files that still need a part in it.
-    fn request(&self, kind: VideoKind, download: bool) -> (EditRequest, Vec<PathBuf>) {
+    pub(super) fn request(&self, kind: VideoKind, download: bool) -> (EditRequest, Vec<PathBuf>) {
         let mut request = EditRequest::new(kind);
         let options = &self.options;
         let words = self.words.trim();
@@ -97,6 +97,9 @@ impl Start {
             Means::Nothing | Means::Wish => {}
         }
         request.find = self.finds(kind);
+        if let Some(Song::Made(bed)) = self.song(Some(kind)) {
+            request.bed = Some(bed);
+        }
         if request.kind == VideoKind::Explainer {
             request.motion = options.motion;
         }
@@ -196,13 +199,17 @@ fn result_line(project: &Project) -> String {
         .iter()
         .filter_map(|item| Some(item.clip()?.asset.as_str()))
         .collect();
-    let recorded: f64 = project
+    let lengths = project
         .assets
         .iter()
         .filter(|asset| asset.role == AssetRole::Source && asset.kind == AssetKind::Video)
         .filter(|asset| used.contains(asset.id.as_str()))
-        .map(|asset| asset.duration)
-        .sum();
+        .map(|asset| asset.duration);
+    // The cameras of a podcast recorded the same talk.
+    let recorded = match project.kind {
+        VideoKind::Podcast => lengths.fold(0.0, f64::max),
+        _ => lengths.sum(),
+    };
     let (before, after) = (short_duration(recorded), short_duration(after));
     if cut_by_speech(project.kind) && recorded > project.duration() && before != after {
         parts.push(format!("{before} → {after}"));
@@ -303,6 +310,7 @@ impl Studio {
         self.start.error = None;
         self.start.more = false;
         self.start.voices_open = false;
+        self.start.songs_open = false;
         self.browse.audio.player.stop();
         self.new_projects.clear();
         let job = Job::spawn_cancellable(move |progress, cancel| {
@@ -447,7 +455,7 @@ impl Studio {
     }
 
     /// Saves the receipt with the draft and opens it, or lists every clip the run made.
-    fn show_first_cut(&mut self, report: EditReport) {
+    pub(super) fn show_first_cut(&mut self, report: EditReport) {
         // The receipt goes with the first project, where review lines have always gone.
         if let Some(dir) = report.projects.first()
             && let Err(error) = store_report(&self.workspace, dir, &report.summary, &report.review)
@@ -456,9 +464,11 @@ impl Studio {
                 "Could not save what VeeCut did with the draft: {error:#}"
             ));
         }
-        // What a wish asks beyond a kind goes on in the prompt box.
+        // What a wish asks beyond a kind goes on in the prompt box, and so do words that nobody
+        // understood: they are not in the video.
         let kind = self.start.kind_now();
-        let wish = self.start.means(kind) == Means::Wish && self.start.read.more;
+        let read = &self.start.read;
+        let wish = self.start.means(kind) == Means::Wish && (read.more || !read.wish);
         let wish = wish.then(|| self.start.words.trim().to_owned());
         self.start.reset();
         self.new_projects = report.projects.iter().cloned().collect();
@@ -508,6 +518,35 @@ mod tests {
         }
         let at = greeting(&project);
         assert!(at > 4.0 && at < 6.0, "{at}");
+    }
+
+    #[test]
+    fn two_cameras_of_one_talk_count_once() {
+        let line = |kind| {
+            let mut project = Project::new("Talk", kind, Canvas::landscape());
+            for (n, id) in ["left", "right"].into_iter().enumerate() {
+                let start = n as f64 * 100.0;
+                let shot = Item::new(id, start, 100.0, ItemBody::Clip(Clip::new(id, start)));
+                project.main_mut().items.push(shot);
+                project.assets.push(Asset {
+                    id: id.into(),
+                    path: format!("{id}.mp4").into(),
+                    kind: AssetKind::Video,
+                    role: AssetRole::Source,
+                    duration: 600.0,
+                    width: 1920,
+                    height: 1080,
+                    fps: 30.0,
+                    has_audio: true,
+                });
+            }
+            result_line(&project)
+        };
+        let podcast = line(VideoKind::Podcast);
+        assert!(podcast.starts_with("10:00 →"), "{podcast}");
+        // Recordings that follow each other are all counted.
+        let talk = line(VideoKind::TalkingHeadLong);
+        assert!(talk.starts_with("20:00 →"), "{talk}");
     }
 
     #[test]

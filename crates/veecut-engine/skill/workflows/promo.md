@@ -14,7 +14,7 @@ Ask for these, then wait (from the launch-video skill below):
 2. The one sentence the video says, split into 3 to 5 short lines. These become the `--copy` lines.
 3. Proof: real screenshots, screen recordings or product footage. Only files they give you.
 4. The call to action, word for word, exactly as it appears on their page. It becomes the last line, the end card.
-5. A song they have the rights to, if it is not in `my-sounds/music/`.
+5. A song they have the rights to, if they want one. Without it VeeCut makes the music for the length of the lines (`--music calm`, `gentle`, `upbeat`, `arcade` or `"night forest"`, else Upbeat).
 
 Never invent a price, a date, a "spots left" count, a testimonial or a result.
 

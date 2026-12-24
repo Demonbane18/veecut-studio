@@ -8,14 +8,14 @@ Start with the first three. They are the dependable ones. The other seven are ex
 
 | Kind | For | What the recipe does |
 | --- | --- | --- |
-| `talking-head-short` | Reels, TikTok, Shorts | 9:16, cuts pauses and retakes, face crop, 1.15x punch-ins so no shot runs past 2.8 s, hook text, captions off the face, B-roll from `--broll`, music and sound effects from your style |
-| `talking-head-long` | YouTube, Facebook feed | Natural cuts, 1.10x punch-ins about every 7 s, captions off the face, B-roll from `--broll` |
+| `talking-head-short` | Reels, TikTok, Shorts | 9:16, cuts pauses and retakes, face crop, 1.15x zooms so no shot runs past 2.8 s, hook text, captions off the face, B-roll from `--broll`, music and sound effects from your style |
+| `talking-head-long` | YouTube, Facebook feed | Natural cuts, 1.10x zooms about every 7 s, captions off the face, B-roll from `--broll` |
 | `tutorial` | Screen recordings | Natural cuts, word-free silent stretches of 2 s or more played 2 to 8 times faster with a speed label (narration always at normal speed), subtitles low in the frame |
-| `podcast` (experimental) | Podcasts, interviews | One camera: gentle punch-ins. Two to four cameras: synced by sound, cuts to whoever speaks |
+| `podcast` (experimental) | Podcasts, interviews | One camera: gentle zooms. Two to four cameras: synced by sound, cuts to whoever speaks |
 | `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment. Optional `--broll` cutaways follow each clip's own sentences. |
-| `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed |
+| `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed. Without a song VeeCut makes the music |
 | `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; big centered captions without visuals |
-| `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action |
+| `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action. Without a song VeeCut makes the music |
 | `music-video` (experimental) | Songs, lyric videos | Footage cut on the beat, lyrics from LRC or transcribed from the song |
 | `documentary` (experimental) | A talking head as a fast documentary | Found pictures on most lines, re-coloured, with your face between runs, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
 
@@ -166,7 +166,17 @@ The documentary edit places each hit 8 ms after its picture change at a fixed le
 
 ## Built-in music
 
-VeeCut plays three calm beds itself: `veecut music pads` (soft chords), `plucks` (a gentle string) and `beat` (light drums and electric piano). A bed is made for the length of your edit and ends with a last chord, so run the command again after you change the length. Nobody holds rights in this music. `veecut music pads --seconds 30 --out intro.wav` saves one as a file.
+VeeCut makes five kinds of music itself:
+
+| Name | Also | Good for |
+| --- | --- | --- |
+| Calm | `pads` | a voice, something calm or serious |
+| Gentle | `plucks` | a tutorial, a story |
+| Upbeat | `beat` | a vlog, a product |
+| Arcade | `arcade` | a game, a list |
+| Night forest | `forest` | a dark story: wind and crickets |
+
+`veecut music calm` puts one under the edit, and `veecut edit … --music calm` makes a first cut with it. A vlog or a promo without a song gets Upbeat: as long as its footage or its lines, up to a minute for a vlog, with every cut on a beat. Calm, Gentle and Upbeat end with a last chord, so run `veecut music` again after you change the length. Nobody holds rights in this music. `veecut music calm --seconds 30 --out intro.wav` saves one as a file.
 
 ## Voice-overs from your microphone
 

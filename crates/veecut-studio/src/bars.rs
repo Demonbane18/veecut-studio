@@ -256,7 +256,7 @@ impl Studio {
                     self.services.open_connections(None);
                     ui.close();
                 }
-                if ui.button((Icon::PUZZLE_PIECE, "Skills")).clicked() {
+                if ui.button((Icon::PALETTE, "Styles")).clicked() {
                     self.services.open_skills();
                     ui.close();
                 }

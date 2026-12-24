@@ -125,7 +125,7 @@ fn nearest(value: f32, all: &[(f32, &str)]) -> f32 {
 pub(super) fn levels(ui: &mut Ui, project: &Project, ops: &mut Vec<Op>) {
     let mut mix = project.audio.clone();
     let changed = section(ui, "Sound", true, |ui| {
-        let mut ch = toggle(ui, "Clean up voices", &mut mix.voice_cleanup);
+        let mut ch = toggle(ui, "Clean voice", &mut mix.voice_cleanup);
         let items = project.tracks.iter().flat_map(|track| &track.items);
         if items.filter_map(Item::clip).any(|clip| clip.duck) {
             let mut lower = nearest(mix.duck_db, &QUIETER);

@@ -1,4 +1,4 @@
-//! "Save this look": the parts of an edit's look a person keeps under a name, to use on other
+//! "Save this style": the parts of an edit's look a person keeps under a name, to use on other
 //! edits. What can be kept is read on a worker, from the edit as it was when the window opened.
 
 use std::{sync::mpsc, thread};
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{icons::Icon, kit, kit::Tone};
 
-pub(super) const TITLE: &str = "Save this look";
+pub(super) const TITLE: &str = "Save this style";
 
 pub(super) struct SaveLook {
     name: String,
@@ -160,7 +160,7 @@ impl Services {
         };
         if let Some(edit) = &mut window.edit {
             if revision != Some(edit.revision) {
-                let words = "The edit changed. Save its look again.";
+                let words = "The edit changed. Save its style again.";
                 self.notice = Some((words.into(), true));
                 return;
             }
@@ -168,7 +168,7 @@ impl Services {
                 match edit.rx.try_recv() {
                     Ok(read) => edit.read = Some(read),
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        let words = "Could not read the look of this edit. Try again.";
+                        let words = "Could not read the style of this edit. Try again.";
                         self.notice = Some((words.into(), true));
                         return;
                     }
@@ -181,7 +181,7 @@ impl Services {
         let title = if window.edit.is_some() {
             TITLE
         } else {
-            "New look"
+            "New style"
         };
         let dialog = kit::dialog(ctx, title, 440.0, |ui| {
             let field = egui::TextEdit::singleline(&mut window.name)
@@ -246,7 +246,7 @@ impl Services {
                     return;
                 }
             },
-            None => (None, "Your own look.".to_owned()),
+            None => (None, "Your own style.".to_owned()),
         };
         let about = window.about.trim();
         let description = if about.is_empty() { &kept } else { about };

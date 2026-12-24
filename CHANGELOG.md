@@ -57,6 +57,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Stickers: 157 pictures, arrows, ticks and labels like "Wait for it", and pictures of your own. Search in English or Tagalog, click one, and it lands beside the face with a small pop. It can pulse, float or wiggle. `veecut sticker fire --at 5` and "add a fire sticker at 5 seconds" do the same.
 - Tabs for text styles, effects, transitions and stickers, with cards that move when you point at them, on your own clip where that helps. A click adds one at the playhead, or drag it onto the timeline or the picture. Every step is one Undo.
 - Put a transition on one cut or on every cut, and set how long it takes.
+- A vlog or a promo needs no song: VeeCut makes the music and cuts to its beat. The tile with the note on the first screen changes it: Calm, Gentle, Upbeat, Arcade, Night forest, or a song of yours. "Vlog na may chill music" chooses Calm. The same from the terminal and over MCP, with `--music calm`.
+- **Chill**, **Happy**, **Epic**, **Lofi** and **Sad** in Audio search the free music with one press.
 - Keep a text style of your own: select a text, open **Text > Mine** and press **Save this style**.
 - Shapes come in, leave and loop like text and clips, and there is a check mark.
 
@@ -82,15 +84,17 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Name tags, end cards, the headings of an explainer and "8× SPEED" come without a dark box, and so do the captions of a tutorial. The ones with a box are cards in **Text**. Edits you already have look as before.
 - An agent uses only free voices until you set `agents_may_pay = true` under `[voices]` in `config.toml`, and one that VeeCut starts cannot download a voice for you. Studio says "may cost" beside a Gemini or ElevenLabs voice, and where your script goes.
 - `veecut record` works only in a terminal, so no agent can open your microphone.
-- Skills is a window of pictures: paste a link or drop a folder or `.zip`, see each look on your own edit, apply it, and search what others made. It warns about a missing licence and asks before it adds something that is not marked safe.
-- **Save this look** keeps the captions, colors and other parts this edit changed, under any name you type.
+- **Skills** is now **Styles**, a window of pictures: paste a link or drop a folder or `.zip`, see each style on your own edit with a plain line about it, apply it, and search what others made. It warns about a missing licence and asks before it adds something that is not marked safe. The skills only your AI agent uses are in Connections.
+- **Save this style** keeps the captions, colors and other parts this edit changed, under any name you type.
 - Media > Generate asks for the price first and then says it on the button that spends it. Choose the shape, start from a picture by dropping it on the form, and see what you made before as pictures.
 - A project that uses anything new since 0.3.1 is saved in project format 5. Older versions say it needs a newer VeeCut instead of dropping parts of it. Other projects are saved exactly as before.
 
 - What VeeCut asks you to check is written in plain words with the time it is about, for example "The caption at 0:14 is hidden". Commands stand beside it on the command line only, and in `review_help` with `--json`.
-- What is left to check has a button that does it, such as **Add a title**, and goes away by itself once it is done.
+- What is left to check has a button that does it, such as **Show all of it**, and goes away by itself once it is done. A missing opening title is a suggestion in the prompt box and no longer something to check.
 - An export is named after your project: "My trip.mp4", then "My trip 2.mp4".
-- Connections is one short list with the agents most people use first.
+- Connections says what an AI agent is good for and begins with the one that is free without an account.
+- One name for one thing: **Ratio** is the format of the video, **Mask** cuts a clip out in a shape, and a shape is a star or an arrow. Punch-ins are **Zooms**, Backwards is **Reverse**, Treatment is **Mood**, a `.cube` file is a **Color file**, and Claude Code is **Claude**.
+- **Text** opens on its colorful titles. With a caption selected, its looks stand once on the screen, larger. Words behind a person have **Auto size**.
 - The sample recording says **Make a first cut**, the name of the button.
 
 ### Fixed
@@ -113,6 +117,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A large word behind your head that has no room in a new shape goes together with its cut-out, and VeeCut says so.
 - When a change leaves a caption no room beside a face or a text, the answer says so and where.
 - Lines such as `[ti:…]` in an `.lrc` file no longer count as lyrics.
+- The ratio of the video has its menu under the picture in the smallest window and with large text too.
+- "Give me the best moments as shorts" makes short clips, and words VeeCut did not understand on the first screen wait in the prompt box after the first cut. Several clips stand in their order in Projects.
+- The cameras of a podcast count once in "10:00 → 8:35", and a lyrics file counts only the lines that are sung.
 - **Cut the pauses**, **Speed up the silence** and **Make it shorter** no longer take out a voice-over, or the voice in a video laid over yours. A stretch is quiet only when nobody is heard in it.
 - Captions stay on their words, and nothing is said twice, when you cut, trim, split, reorder, freeze or change the speed of clips with crossfades between them.
 - Recordings you add later are listened to before anything is cut from them, and **Add captions** adds the ones that are missing.

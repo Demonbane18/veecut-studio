@@ -129,7 +129,7 @@ impl Studio {
                     ui.place(place, |ui: &mut egui::Ui| {
                         ui.vertical_centered(|ui| {
                             if missing {
-                                ui.weak("No preview while media is missing.");
+                                ui.weak("Some files are missing, so there is no picture.");
                             } else {
                                 theme::busy(ui);
                                 ui.weak("Preparing the picture");
@@ -229,7 +229,7 @@ impl Studio {
     }
 
     /// Where it is and how long at the left; previous cut, play and next cut in the middle;
-    /// pointing, the shape and the full screen at the right.
+    /// pointing, the ratio and the full screen at the right.
     fn controls(&mut self, ui: &mut egui::Ui, row: egui::Rect, duration: f64, fps: f64) {
         let narrow = row.width() < 380.0;
         let part = |ui: &mut egui::Ui, layout| {
@@ -250,15 +250,22 @@ impl Studio {
         if right.add(full).clicked() {
             self.expanded_preview = !self.expanded_preview;
         }
-        // In a narrow player the inspector still has the shape and the prompt box the pointing.
-        if row.width() >= 300.0 {
-            self.shape_menu(&mut right, row.width() >= 560.0);
+        if narrow {
+            right.spacing_mut().button_padding.x = 6.0;
         }
+        self.shape_menu(&mut right, row.width() >= 560.0);
+        // In a narrow player the prompt box still has the pointing.
         if !narrow {
             self.point_tool(&mut right);
         }
 
-        let middle = egui::Rect::from_center_size(row.center(), egui::vec2(100.0, 32.0));
+        // In the middle of the picture, or of what the sides leave.
+        let size = egui::vec2(100.0, 32.0);
+        let half = size.x / 2.0 + 2.0;
+        let from = left.min_rect().right() + half;
+        let to = (right.min_rect().left() - half).max(from);
+        let center = egui::pos2(row.center().x.clamp(from, to), row.center().y);
+        let middle = egui::Rect::from_center_size(center, size);
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         let place = egui::UiBuilder::new().max_rect(middle).layout(layout);
         let mut middle = ui.new_child(place);
@@ -281,7 +288,7 @@ impl Studio {
         }
     }
 
-    /// The shape of the video, and the edges that phone apps cover.
+    /// The ratio of the video, and the edges that phone apps cover.
     fn shape_menu(&mut self, ui: &mut egui::Ui, wide: bool) {
         let Some(doc) = &self.document else { return };
         let shape = doc.project.canvas.aspect_name();
@@ -292,7 +299,7 @@ impl Studio {
             &shape
         };
         let button = ui.add(egui::Button::new((words, caret)));
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Video shape"));
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Ratio"));
         let mut chosen = None;
         kit::menu(&button, |ui| {
             chosen = crate::shapes::rows(ui, &shape);
@@ -811,7 +818,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
         // Entering a part leaves the styles without carrying a prior trial or its search.
-        click(&mut studio, "Parts");
+        click(&mut studio, "What it changes");
         frame(&mut studio, vec![]);
         click(&mut studio, "Canvas");
         assert!(studio.style_trial.is_none());

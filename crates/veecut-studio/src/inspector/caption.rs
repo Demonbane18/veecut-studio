@@ -20,12 +20,15 @@ pub(super) fn style(
     ops: &mut Vec<Op>,
 ) {
     let mut s = scene.project.captions.clone();
-    let mut ch = item.is_some_and(|item| {
-        // One caption is selected, and what is chosen here goes to every one.
-        section(ui, "All captions", true, |ui| {
+    // One caption is selected, and what is chosen here goes to every one.
+    let mut ch = false;
+    if item.is_some() && state.looks_open {
+        ui.heading("All captions");
+    } else if let Some(item) = item {
+        ch = section(ui, "All captions", true, |ui| {
             cards(ui, state, scene, item, &mut s)
-        })
-    });
+        });
+    }
     // Hiding them is what the eye on their track is for.
     let now = s.mode;
     let modes = CaptionMode::ALL.iter().copied();
@@ -60,7 +63,9 @@ fn cards(
         a.mode == b.mode && a.font == b.font && a.size == b.size && a.color == b.color
     };
     let mut chosen = None;
-    kit::tiles(ui, looks.len(), |ui, index| {
+    // Two in a row, so that their words can be read and their names fit.
+    let shape = CARD.0 as f32 / CARD.1 as f32;
+    kit::card_grid_from(ui, 100.0, looks.len(), shape, None, |ui, index| {
         let (name, look) = &looks[index];
         let strip = card(state, scene, name, look, &words);
         let card = kit::Card::new(name)
@@ -93,7 +98,7 @@ fn cards(
 }
 
 /// The size of a card's picture, twice what is on screen.
-const CARD: (u32, u32) = (132, 108);
+const CARD: (u32, u32) = (256, 144);
 
 fn card(
     state: &mut Inspector,
@@ -105,7 +110,7 @@ fn card(
     let mut project = text::blank(CARD);
     // As large as the card allows, but still small, middling or large beside each other.
     project.captions = CaptionStyle {
-        size: 0.14 + look.size * 1.6,
+        size: 0.17 + look.size * 1.6,
         position: 0.5,
         ..look.clone()
     };

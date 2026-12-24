@@ -1,5 +1,5 @@
-//! Three calm music beds, played by code: soft pads, a plucked arpeggio and a light beat. Nobody
-//! holds rights in them, so an edit can always have music.
+//! Music that VeeCut makes itself: soft pads, a plucked arpeggio and a light beat, played by code,
+//! and two loops of the sound kit. Nobody holds rights in them, so an edit can always have music.
 //!
 //! A bed is made for a length. It begins softly, goes round its chords as often as they fit and
 //! ends on a last chord that rings out, instead of being cut or faded away in the middle. The bars
@@ -17,9 +17,11 @@ use anyhow::{Context, Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::Sound;
 use super::synth::{Biquad, Pass, RATE, Rng};
+use crate::analyze::Beats;
 use crate::fsutil;
-use crate::project::Project;
+use crate::project::{Project, VideoKind};
 use crate::recipes;
 use crate::workspace::Workspace;
 
@@ -41,16 +43,22 @@ pub enum Bed {
     Plucks,
     /// Soft electric piano, bass and brushed drums at a walking pace.
     Beat,
+    /// The kit's game music, [`Sound::Chiptune`].
+    Arcade,
+    /// The kit's wind and crickets, [`Sound::ForestNight`].
+    Forest,
 }
 
 impl Bed {
-    pub const ALL: [Bed; 3] = [Bed::Pads, Bed::Plucks, Bed::Beat];
+    pub const ALL: [Bed; 5] = [Bed::Pads, Bed::Plucks, Bed::Beat, Bed::Arcade, Bed::Forest];
 
     pub fn slug(self) -> &'static str {
         match self {
             Bed::Pads => "pads",
             Bed::Plucks => "plucks",
             Bed::Beat => "beat",
+            Bed::Arcade => "arcade",
+            Bed::Forest => "forest",
         }
     }
 
@@ -59,6 +67,8 @@ impl Bed {
             Bed::Pads => "Calm",
             Bed::Plucks => "Gentle",
             Bed::Beat => "Upbeat",
+            Bed::Arcade => "Arcade",
+            Bed::Forest => "Night forest",
         }
     }
 
@@ -68,6 +78,36 @@ impl Bed {
             Bed::Pads => "under a voice, calm or serious",
             Bed::Plucks => "a tutorial, a story, something hopeful",
             Bed::Beat => "a vlog, a product, something moving",
+            Bed::Arcade => "a game, a list, something playful",
+            Bed::Forest => "wind and crickets for a dark story",
+        }
+    }
+
+    /// The one that goes with a kind of video.
+    pub fn suits(kind: VideoKind) -> Self {
+        match kind {
+            VideoKind::Tutorial | VideoKind::Explainer => Bed::Plucks,
+            VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => Bed::Beat,
+            _ => Bed::Pads,
+        }
+    }
+
+    /// Seconds a beat takes, about: each length has a pace of its own.
+    pub(crate) fn beat(self) -> f64 {
+        match self.score() {
+            Some(score) => score.bar / 4.0,
+            None if self == Bed::Arcade => 60.0 / super::synth::BPM,
+            // Nobody keeps time in a forest, so cuts do.
+            None => 0.5,
+        }
+    }
+
+    /// The loop of the sound kit it is, and what brings that to [`BED_LUFS`]; measured.
+    fn kit(self) -> Option<(Sound, f32)> {
+        match self {
+            Bed::Arcade => Some((Sound::Chiptune, 0.44)),
+            Bed::Forest => Some((Sound::ForestNight, 0.63)),
+            Bed::Pads | Bed::Plucks | Bed::Beat => None,
         }
     }
 }
@@ -75,13 +115,51 @@ impl Bed {
 impl std::str::FromStr for Bed {
     type Err = anyhow::Error;
 
+    /// By the short name or the one people see.
     fn from_str(name: &str) -> Result<Self> {
+        let asked = name.trim().to_lowercase();
         let known = Bed::ALL
             .into_iter()
-            .find(|bed| bed.slug() == name.trim().to_lowercase());
-        known
-            .with_context(|| format!("there is no music called {name:?}; use pads, plucks or beat"))
+            .find(|bed| asked == bed.slug() || asked == bed.label().to_lowercase());
+        known.with_context(|| {
+            format!(
+                "there is no music called {name:?}; use calm, gentle, upbeat, arcade or night forest"
+            )
+        })
     }
+}
+
+/// The music in a file that [`bed`] made. None for any other file.
+pub fn made(file: &Path) -> Option<Bed> {
+    let name = file.file_name()?.to_str()?.strip_prefix("music-")?;
+    let (slug, _) = name.split_once('-')?;
+    Bed::ALL.into_iter().find(|bed| bed.slug() == slug)
+}
+
+/// The beats of a file that [`bed`] made. They are known, and listening for them would only guess.
+/// None for any other file.
+pub(crate) fn beats(file: &Path) -> Option<Beats> {
+    let bed = made(file)?;
+    let samples = file
+        .file_stem()?
+        .to_str()?
+        .rsplit_once(&format!("-{VERSION}-"));
+    let samples: usize = samples?.1.parse().ok()?;
+    if bed == Bed::Forest {
+        return Some(Beats::default());
+    }
+    let beat = match bed.score() {
+        Some(score) => score.plan(samples).1 as f64 / f64::from(RATE) / 4.0,
+        None => bed.beat(),
+    };
+    let count = (samples as f64 / f64::from(RATE) / beat).ceil() as usize;
+    let beats: Vec<f64> = (0..count).map(|n| n as f64 * beat).collect();
+    Some(Beats {
+        tempo: 60.0 / beat,
+        downbeats: beats.iter().copied().step_by(4).collect(),
+        onsets: beats.clone(),
+        beats,
+    })
 }
 
 /// The bed as a 48 kHz stereo WAV of exactly `seconds` in `folder`, made when it is not there. The
@@ -160,9 +238,22 @@ const AB9: Chord = Chord(44, &[55, 58, 60, 63]);
 const FM9: Chord = Chord(41, &[56, 60, 63, 67]);
 const BB_SUS: Chord = Chord(46, &[56, 60, 63, 67]);
 
+impl Score {
+    /// How many bars there are before the last chord, and the samples each takes, in music of
+    /// `total` samples.
+    fn plan(&self, total: usize) -> (usize, usize) {
+        let seconds = total as f64 / f64::from(RATE);
+        let playing = seconds - self.ring.min(seconds * 0.5);
+        let bars = ((playing / self.bar).round() as usize).max(1);
+        (bars, (playing * f64::from(RATE) / bars as f64) as usize)
+    }
+}
+
 impl Bed {
-    fn score(self) -> Score {
-        match self {
+    /// None for the loops of the sound kit.
+    fn score(self) -> Option<Score> {
+        Some(match self {
+            Bed::Arcade | Bed::Forest => return None,
             Bed::Pads => Score {
                 bar: 3.4,
                 round: &[D9, D9, BM9, BM9, G9, G9, A_SUS, A_SUS],
@@ -202,17 +293,16 @@ impl Bed {
                 gain: 0.68,
                 room: (0.22, 1.6),
             },
-        }
+        })
     }
 }
 
 /// Plays a bed of `total` samples into `out`, left and right.
 fn play(bed: Bed, total: usize, out: &mut dyn FnMut(f32, f32) -> Result<()>) -> Result<()> {
-    let score = bed.score();
-    let seconds = total as f64 / f64::from(RATE);
-    let ring = score.ring.min(seconds * 0.5);
-    let bars = (((seconds - ring) / score.bar).round() as usize).max(1);
-    let bar = ((seconds - ring) * f64::from(RATE) / bars as f64) as usize;
+    let Some(score) = bed.score() else {
+        return repeat(bed, total, out);
+    };
+    let (bars, bar) = score.plan(total);
     let round = score.round.len();
     // At least the two chords that lead home are played after the last whole round.
     let rounds = bars.saturating_sub(2) / round;
@@ -250,6 +340,22 @@ fn play(bed: Bed, total: usize, out: &mut dyn FnMut(f32, f32) -> Result<()>) -> 
         write(second.clone())?;
     }
     write(first..length)
+}
+
+/// Plays a loop of the sound kit again and again. It has no last chord, so it fades at the end.
+fn repeat(bed: Bed, total: usize, out: &mut dyn FnMut(f32, f32) -> Result<()>) -> Result<()> {
+    let (sound, gain) = bed.kit().expect("a bed without a score is a loop");
+    let kit = super::SYNTHESIZED
+        .iter()
+        .find(|(made, _)| made.sound == sound);
+    let samples = &kit.expect("the kit has every sound").0.samples;
+    let fade = (total / 4).min(2 * RATE as usize) as f32;
+    for i in 0..total {
+        let left = ((total - 1 - i) as f32 / fade).min(1.0);
+        let sample = samples[i % samples.len()] * gain * left;
+        out(sample, sample)?;
+    }
+    Ok(())
 }
 
 impl Bed {
@@ -365,6 +471,8 @@ impl Bed {
                     band.shaker(seed, at(eighth) + hand.late(), hard * hand.force());
                 }
             }
+            // See `repeat`.
+            Bed::Arcade | Bed::Forest => {}
         }
     }
 
@@ -393,6 +501,7 @@ impl Bed {
                 band.bass(chord.0, start, rings * 0.5, 0.17);
                 band.kick(start, 0.24);
             }
+            Bed::Arcade | Bed::Forest => {}
         }
     }
 }
@@ -736,8 +845,50 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_of_the_kit_goes_on_for_any_length_and_fades_at_the_end() {
+        for bed in [Bed::Arcade, Bed::Forest] {
+            for seconds in [3.0, 27.0, 62.5] {
+                let sound = listen(bed, seconds);
+                let levels = levels(&sound);
+                let n = levels.len();
+                let hole = levels[..n - 21].iter().any(|level| *level < -48.0);
+                assert!(!hole, "{bed:?} of {seconds} s: {levels:?}");
+                assert_eq!(sound.last(), Some(&[0.0, 0.0]));
+            }
+        }
+    }
+
+    /// A cut on a beat is a cut on a chord: the beats are where the bars really are.
+    #[test]
+    fn the_beats_of_a_bed_are_the_ones_it_is_played_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = bed(dir.path(), Bed::Beat, 45.0).unwrap();
+        let known = beats(&file).unwrap();
+        let sound = listen(Bed::Beat, 45.0);
+        // Each chord from the third bar on begins with a kick: much louder just after than before.
+        for at in &known.downbeats[2..known.downbeats.len() - 2] {
+            let at = (at * f64::from(RATE)) as usize;
+            let power = |part: &[[f32; 2]]| part.iter().flatten().map(|s| s * s).sum::<f32>();
+            let (before, after) = (power(&sound[at - 1_200..at]), power(&sound[at..at + 4_800]));
+            assert!(
+                after > before * 6.0,
+                "nothing begins at {at}: {before} {after}"
+            );
+        }
+        assert!((known.beats[4] - known.downbeats[1]).abs() < 1e-9);
+        assert!(
+            beats(Path::new("beat.wav")).is_none(),
+            "somebody's own file"
+        );
+        assert_eq!(
+            beats(Path::new("music-forest-1-480000.wav")).unwrap().tempo,
+            0.0
+        );
+    }
+
+    #[test]
     fn a_bed_of_any_length_rings_out_and_is_never_cut() {
-        for bed in Bed::ALL {
+        for bed in [Bed::Pads, Bed::Plucks, Bed::Beat] {
             for seconds in [3.0, 5.5, 14.2, 47.0, 95.37] {
                 let sound = listen(bed, seconds);
                 let peak = sound
@@ -777,7 +928,7 @@ mod tests {
     #[test]
     fn a_round_goes_over_into_the_next_one() {
         for bed in Bed::ALL {
-            let score = bed.score();
+            let Some(score) = bed.score() else { continue };
             let round = score.bar * score.round.len() as f64;
             let sound = listen(bed, round * 5.0 + score.ring + score.bar * 3.0);
             let bar = ((sound.len() as f64 / f64::from(RATE) - score.ring) * f64::from(RATE)

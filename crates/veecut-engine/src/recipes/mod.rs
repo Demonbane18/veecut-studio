@@ -38,6 +38,7 @@ use crate::project::{
     KenBurns, Point, Project, Rect, Text, TextPreset, TextStyle, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
+use crate::sfx::Bed;
 use crate::speak::{self, Speak};
 use crate::style::{Format, Pace, Sound, Style};
 use crate::transcribe::{self, Provider, TranscribeOptions};
@@ -99,6 +100,8 @@ pub struct EditRequest {
     /// Cutaways and images.
     pub broll: Vec<PathBuf>,
     pub music: Option<PathBuf>,
+    /// Music VeeCut makes, when there is no song. A vlog and a promo get some without it.
+    pub bed: Option<Bed>,
     /// Narration or a separate microphone recording.
     pub voice: Option<PathBuf>,
     /// Narration VeeCut speaks itself, for an explainer or a documentary. `sources` are its
@@ -138,6 +141,7 @@ impl EditRequest {
             sources: Vec::new(),
             broll: Vec::new(),
             music: None,
+            bed: None,
             voice: None,
             script: None,
             copy: None,
@@ -452,6 +456,15 @@ impl Job<'_> {
     /// Fails with [`CANCELLED`] once the edit was cancelled.
     fn gate(&self) -> Result<()> {
         gate(&self.cancel)
+    }
+
+    /// The music somebody asked for: their file, or `seconds` of what VeeCut makes.
+    fn asked_music(&self, dir: &Path, seconds: f64) -> Result<Option<PathBuf>> {
+        let made = |bed| sfx::bed(&dir.join("media"), bed, seconds.max(sfx::SHORTEST));
+        match (&self.req.music, self.req.bed) {
+            (Some(file), _) => Ok(Some(file.clone())),
+            (None, bed) => bed.map(made).transpose(),
+        }
     }
 }
 
@@ -1015,7 +1028,7 @@ pub(crate) fn audio_track(project: &mut Project, id_hint: &str, name: &str) -> R
     Ok(done.items[0].clone())
 }
 
-/// The music bed: the requested file, or the first file in `my-sounds/music` when the style asks
+/// The music bed: what was requested, or the first file in `my-sounds/music` when the style asks
 /// for music. Herk Edit Kit: the bed sits about 11 dB under the voice and ducks under speech; the
 /// first seconds are quieter.
 pub(crate) fn music_bed(
@@ -1024,21 +1037,30 @@ pub(crate) fn music_bed(
     project: &mut Project,
     ducked: bool,
 ) -> Result<()> {
-    let file = match &job.req.music {
-        Some(f) => Some(f.clone()),
+    let file = match job.asked_music(dir, project.duration())? {
         None if job.style.sound() == Sound::SfxMusic => {
             first_audio(&job.ws.root.join("my-sounds/music"))
         }
-        None => None,
+        asked => asked,
     };
     let Some(file) = file else { return Ok(()) };
     if lay_music(job.ws, project, dir, &file, ducked)? {
-        job.report.summary.push(format!(
-            "Music: {}",
-            file.file_name().unwrap_or_default().to_string_lossy()
-        ));
+        let summary = format!("Music: {}", music_name(&file));
+        job.report.summary.push(summary);
     }
     Ok(())
+}
+
+/// What a report calls the music in `file`.
+pub(crate) fn music_name(file: &Path) -> String {
+    match sfx::made_bed(file) {
+        Some(bed) => format!("{}, made by VeeCut", bed.label()),
+        None => file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
+    }
 }
 
 /// Whether an edit has something for music to play under.
@@ -1661,7 +1683,8 @@ pub(crate) fn audio_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-pub(crate) fn first_audio(dir: &Path) -> Option<PathBuf> {
+/// The first sound file in a folder.
+pub fn first_audio(dir: &Path) -> Option<PathBuf> {
     audio_files(dir).into_iter().next()
 }
 

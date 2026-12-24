@@ -9,10 +9,10 @@ use veecut_engine::{config, fsutil};
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::app) enum Part {
     #[default]
-    Basic,
     Titles,
     Animated,
     Social,
+    Basic,
     Mine,
 }
 
@@ -390,10 +390,10 @@ fn name_for(text: &str, taken: &[Style]) -> String {
 impl Studio {
     pub(super) fn text(&mut self, ui: &mut egui::Ui) {
         let all = [
-            (Part::Basic, "Basic"),
             (Part::Titles, "Titles"),
             (Part::Animated, "Animated"),
             (Part::Social, "Social"),
+            (Part::Basic, "Basic"),
             (Part::Mine, "Mine"),
         ];
         let before = self.browse.texts.part;

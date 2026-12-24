@@ -188,13 +188,25 @@ for JSON examples, parameter ranges and enum values.
 ## Editor API (`ops.rs`, done)
 
 `cut_range`, `split`, `trim`, `move`, `delete`, `duplicate`, `add_clip`, `add_item`, `add_text`, `add_zoom`,
-`patch` (JSON merge patch on an item), `set` (JSON pointer on the project), `add_marker`,
+`set_speed`, `patch` (JSON merge patch on an item), `set` (JSON pointer on the project), `add_marker`,
 `add_track`. `add_item` accepts a complete item and requires a new ID. `apply` and `apply_all`
 are atomic and validate after each op. The JSON schema comes
 from `schemars::schema_for!(Op)`. `crates/veecut/src/schema_cmd.rs` prints it for agents: one line
 per op (fields, types, what is required, its meaning) and one per type, under 8 KB, or the full
 JSON schema of one op with only the `$defs` it uses. Both are read from that schema. MCP returns
 them as text without `structuredContent`, which some clients would add a second time.
+
+`set_speed` keeps a clip's source range and changes its length by `ratio` = old speed / new speed.
+On the main track every time on the other tracks and every marker goes through one map: unchanged
+before the clip, scaled by `ratio` from the clip's start while it is on screen, and shifted with the
+next clip after that. In a crossfade the later clip counts, as in `main_at`, and a scaled time never
+passes the next clip's start. Both edges of an item go through the map, and so does each caption
+word. What plays in step with the picture (`same_moment`, or role `Voice` on an audio track) is
+split at the clip's edges instead and changes speed itself. Other footage and music keep their
+speed, so they are cut or play on as far as the file lasts. Role `Sfx` keeps its length, and one
+that runs over the clip's end keeps its distance to that cut. Motion keys, zooms and fades keep
+their place in an item that changes length (`stretch`). Transition lengths never change, so going
+back to the first speed restores the edit when nothing had to be cut or split.
 
 Phrase edits use `Transcript::find_phrase(&Project, &str) -> Result<Vec<PhraseMatch>>` and
 `Transcript::cut_phrase(&mut Project, &str, Option<usize>) -> Result<PhraseCut>`.

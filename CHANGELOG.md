@@ -4,6 +4,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ## Unreleased
 
+### Added
+
+- Change a clip's speed and its length follows: `set_speed` in `veecut ops` and over MCP keeps the part of the video you chose, moves everything after it, and keeps captions, text and sounds on the picture they belong to.
+
 ### Changed
 
 - A project that uses anything new since 0.3.1 is saved in project format 5. Older versions say it needs a newer VeeCut instead of dropping parts of it. Other projects are saved exactly as before.

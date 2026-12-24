@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 use crate::project::{
     Anim, AssetKind, AssetRole, Clip, Item, ItemBody, MAX_MOTION_KEYS, Marker, Point, Project,
-    Rect, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom,
+    Rect, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom, check_speed,
 };
 use crate::render::math::pose_at;
 
@@ -115,8 +115,12 @@ pub enum Op {
         #[serde(default)]
         ease: f64,
     },
+    /// Play a clip faster (2) or slower (0.5). It keeps showing the same part of its file, so
+    /// its length changes. On the main track everything after it moves along, and captions, text,
+    /// overlays and sounds over it stay with the picture. Speeds run from 0.05 to 16.
+    SetSpeed { item: String, speed: f64 },
     /// JSON merge patch (RFC 7386) on one item, for example
-    /// `{"op":"patch","item":"clip-3","patch":{"volume":0.5,"speed":1.25}}`.
+    /// `{"op":"patch","item":"clip-3","patch":{"volume":0.5}}`.
     Patch { item: String, patch: Value },
     /// Set any project value by JSON pointer, for example
     /// `{"op":"set","path":"/captions/position","value":0.3}`.
@@ -144,6 +148,7 @@ impl Op {
             Op::AddItem { .. } => "add_item",
             Op::AddText { .. } => "add_text",
             Op::AddZoom { .. } => "add_zoom",
+            Op::SetSpeed { .. } => "set_speed",
             Op::Patch { .. } => "patch",
             Op::Set { .. } => "set",
             Op::AddMarker { .. } => "add_marker",
@@ -210,9 +215,20 @@ fn apply_checked(project: &mut Project, op: &Op) -> Result<Applied> {
         }
     }
     project.normalize();
-    project
-        .validate()
-        .with_context(|| format!("{} would leave the project invalid", op.name()))?;
+    project.validate().with_context(|| {
+        let mut problem = format!("{} would leave the project invalid", op.name());
+        // A new speed over the old length asks for more or less of the file than before.
+        if let Op::Patch { item, patch } = op
+            && patch.get("duration").is_none()
+            && let Some(speed) = patch.get("speed").and_then(Value::as_f64)
+            && check_speed("", item, speed).is_ok()
+        {
+            problem += &format!(
+                " (to play the same part of the file faster or slower, use {{\"op\":\"set_speed\",\"item\":{item:?},\"speed\":{speed}}})"
+            );
+        }
+        problem
+    })?;
     Ok(done)
 }
 
@@ -459,6 +475,7 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 vec![id],
             ))
         }
+        Op::SetSpeed { item, speed } => set_speed(p, item, *speed),
         Op::Patch { item, patch } => {
             let (ti, ii) = p.find(item).ok_or_else(|| no_item(item))?;
             let original = &p.tracks[ti].items[ii];
@@ -663,11 +680,16 @@ fn is_empty_caption(item: &Item) -> bool {
 
 /// Splits every item on track `ti` that strictly crosses `at`. Returns the new right-hand ids.
 fn split_track_at(p: &mut Project, ti: usize, at: f64) -> Vec<String> {
+    split_where(p, ti, at, |_| true)
+}
+
+/// [`split_track_at`] for the items `chosen` accepts.
+fn split_where(p: &mut Project, ti: usize, at: f64, chosen: impl Fn(&Item) -> bool) -> Vec<String> {
     let mut new_ids = Vec::new();
     let mut ii = 0;
     while ii < p.tracks[ti].items.len() {
         let item = &p.tracks[ti].items[ii];
-        if item.start < at - EPS && item.end() > at + EPS {
+        if item.start < at - EPS && item.end() > at + EPS && chosen(item) {
             let left = slice(item, item.start, at);
             let mut right = slice(item, at, item.end());
             right.id = p.new_id(prefix(&right));
@@ -770,6 +792,213 @@ fn ripple_insert(p: &mut Project, at: f64, len: f64) {
             m.at += len;
         }
     }
+}
+
+/// Makes `item` `ratio` times as long and keeps its motion keys, zooms and fades at the same
+/// fraction of its length. Ken Burns moves already count in fractions, and a mask follows the
+/// source.
+fn stretch(item: &mut Item, ratio: f64) {
+    item.duration *= ratio;
+    for key in item.motion.iter_mut().flat_map(|motion| &mut motion.keys) {
+        key.t *= ratio;
+    }
+    if let Some(clip) = item.clip_mut() {
+        clip.fade_in *= ratio;
+        clip.fade_out *= ratio;
+        for zoom in &mut clip.zooms {
+            zoom.at *= ratio;
+            zoom.duration *= ratio;
+            zoom.ease *= ratio;
+        }
+    }
+}
+
+fn set_speed(p: &mut Project, id: &str, speed: f64) -> Result<Applied> {
+    let (ti, ii) = p.find(id).ok_or_else(|| no_item(id))?;
+    let item = &p.tracks[ti].items[ii];
+    let Some(clip) = item.clip() else {
+        bail!("{id} is not a clip, so it has no speed");
+    };
+    if p.asset(&clip.asset)
+        .is_some_and(|a| a.kind == AssetKind::Image)
+    {
+        bail!("{id} is a picture, so it has no speed; trim it to change how long it stays");
+    }
+    check_speed(&format!("/tracks/{ti}/items/{ii}"), id, speed)?;
+    let (start, end, old) = (item.start, item.end(), clip.speed);
+    if speed == old {
+        return Ok(applied(
+            format!("{id} already plays at {speed}x"),
+            Vec::new(),
+        ));
+    }
+    let ratio = old / speed;
+    let length = item.duration * ratio;
+    let mut changed = vec![id.to_owned()];
+    if ti == 0 {
+        changed.extend(set_main_speed(p, ii, speed));
+    } else {
+        let next = p.tracks[ti]
+            .items
+            .iter()
+            .filter(|other| other.id != id && other.start >= end - EPS)
+            .min_by(|a, b| a.start.total_cmp(&b.start));
+        if let Some(next) = next
+            && ratio > 1.0
+            && start + length > next.start + EPS
+        {
+            bail!(
+                "at {speed}x {id} would last until {:.3}s and run into {}, which starts at {:.3}s; move or trim one of them first",
+                start + length,
+                next.id,
+                next.start
+            );
+        }
+        retime(&mut p.tracks[ti].items[ii], speed);
+    }
+    Ok(applied(
+        format!("{id} plays at {speed}x and lasts {length:.3}s (it was {old}x)"),
+        changed,
+    ))
+}
+
+/// Gives a clip a new speed over the same part of its file.
+fn retime(item: &mut Item, speed: f64) {
+    let clip = item.clip_mut().expect("the caller chose a clip");
+    let ratio = clip.speed / speed;
+    clip.speed = speed;
+    stretch(item, ratio);
+}
+
+/// Gives main-track clip `ii` a new speed and moves the other tracks and the markers with the
+/// picture. Returns the ids of the clips on other tracks that changed speed with it.
+///
+/// While two clips crossfade the later one counts, as in [`Project::main_at`], so this clip has
+/// the timeline from its start `from` to the start `to` of the next one. A moment in there keeps
+/// its place in the picture, one after it keeps its distance to the next clip. Transitions
+/// belong to the cut and keep their length.
+fn set_main_speed(p: &mut Project, ii: usize, speed: f64) -> Vec<String> {
+    let bounds = |p: &Project| {
+        let items = &p.tracks[0].items;
+        let end = items[ii].end();
+        (
+            items[ii].start,
+            items.get(ii + 1).map_or(end, |next| next.start),
+        )
+    };
+    let (from, to) = bounds(p);
+    let main = p.tracks[0].items[ii].clone();
+    let ratio = main.clip().map_or(1.0, |c| c.speed) / speed;
+
+    // What plays in step with the picture has to change speed with it: a cut-out or the detached
+    // sound of the same recording, up to the clip's own end, and a voice on its own track, whose
+    // words the captions show. Only the part over this clip does, so a longer item is split first.
+    let mut in_step = Vec::new();
+    for ti in 1..p.tracks.len() {
+        let audio = p.tracks[ti].kind == TrackKind::Audio;
+        let found: Vec<(String, f64)> = p.tracks[ti]
+            .items
+            .iter()
+            .filter_map(|item| {
+                let role = p.asset(&item.clip()?.asset)?.role;
+                let until = if same_moment(&main, item, p.canvas.frame()) {
+                    main.end()
+                } else if audio && role == AssetRole::Voice {
+                    to
+                } else {
+                    return None;
+                };
+                (item.start < until - EPS && item.end() > from + EPS)
+                    .then(|| (item.id.clone(), until))
+            })
+            .collect();
+        for (id, until) in found {
+            split_where(p, ti, until, |item| item.id == id);
+            let right = split_where(p, ti, from, |item| item.id == id).pop();
+            in_step.push(right.unwrap_or(id));
+        }
+    }
+
+    retime(&mut p.tracks[0].items[ii], speed);
+    p.normalize();
+    let (new_from, new_to) = bounds(p);
+    let place = |t: f64| {
+        if t >= to - EPS {
+            t + (new_to - to)
+        } else if t >= from - EPS {
+            (new_from + (t - from) * ratio).min(new_to)
+        } else {
+            t.min(new_from)
+        }
+    };
+    let frame = p.canvas.frame();
+    let assets = &p.assets;
+    for item in p.tracks.iter_mut().skip(1).flat_map(|t| &mut t.items) {
+        let (start, end) = (item.start, item.end());
+        if end <= from + EPS {
+            continue;
+        }
+        if in_step.contains(&item.id) {
+            let clip = item.clip().expect("only clips play in step");
+            let speed = clip.speed / ratio;
+            retime(item, speed);
+            item.start = new_from + (start - from).max(0.0) * ratio;
+            continue;
+        }
+        let new_start = place(start);
+        let new_length = (place(end) - new_start).max(frame);
+        match &mut item.body {
+            // Words over two clips each stay with the picture they were said in.
+            ItemBody::Caption(caption) => {
+                for word in &mut caption.words {
+                    word.start = place(start + word.start) - new_start;
+                    word.end = place(start + word.end) - new_start;
+                }
+                item.duration = new_length;
+                item.start = new_start;
+            }
+            ItemBody::Clip(clip) => {
+                let asset = assets.iter().find(|a| a.id == clip.asset);
+                if asset.is_some_and(|a| a.role == AssetRole::Sfx) {
+                    // A sound effect plays in full, and one that leads over the cut stays on it.
+                    let leads = start >= from - EPS && start < to - EPS && end > to + EPS;
+                    item.start = if leads {
+                        (start + new_to - to).max(0.0)
+                    } else {
+                        new_start
+                    };
+                    continue;
+                }
+                // Music and overlays keep their speed, so the file has to last that long.
+                let rest = asset
+                    .filter(|a| a.kind != AssetKind::Image && a.duration > 0.0)
+                    .map_or(f64::INFINITY, |a| (a.duration - clip.src_in) / clip.speed);
+                let length = new_length.min(rest.max(item.duration));
+                stretch(item, length / item.duration);
+                item.start = new_start;
+            }
+            ItemBody::Text(_) | ItemBody::Shape(_) | ItemBody::Adjust(_) => {
+                stretch(item, new_length / item.duration);
+                item.start = new_start;
+            }
+        }
+    }
+    for marker in p.markers.iter_mut().filter(|m| m.at >= from - EPS) {
+        marker.at = place(marker.at);
+    }
+    in_step
+}
+
+/// Whether two items play the same file at the same speed and within `slack` of the same moment.
+fn same_moment(a: &Item, b: &Item, slack: f64) -> bool {
+    let (Some(x), Some(y)) = (a.clip(), b.clip()) else {
+        return false;
+    };
+    // The source second each would show at timeline 0.
+    let origin = |item: &Item, clip: &Clip| clip.src_in - item.start * clip.speed;
+    x.asset == y.asset
+        && (x.speed - y.speed).abs() < EPS
+        && (origin(a, x) - origin(b, y)).abs() < slack
 }
 
 fn move_item(
@@ -1716,6 +1945,282 @@ mod tests {
         assert_eq!(p.main().items[0].clip().unwrap().zooms[0].scale, 1.12);
     }
 
+    fn run(p: &mut Project, ops: Value) -> Result<Vec<Applied>> {
+        apply_all(p, &serde_json::from_value::<Vec<Op>>(ops).unwrap())
+    }
+
+    /// The source file and second the main track shows at timeline time `t`.
+    fn shown_at(p: &Project, t: f64) -> (String, f64) {
+        let (_, item) = p.main_at(t).unwrap();
+        let clip = item.clip().unwrap();
+        let source = clip.src_in + (t - item.start) * clip.speed;
+        (clip.asset.clone(), source)
+    }
+
+    #[test]
+    fn set_speed_keeps_the_source_and_every_word_on_its_picture() {
+        let before = project();
+        let mut p = before.clone();
+        for (speed, length) in [(2.0, 5.0), (0.5, 20.0)] {
+            let ops = serde_json::json!([{"op": "set_speed", "item": "clip-1", "speed": speed}]);
+            let done = run(&mut p, ops).unwrap();
+            assert_eq!(done[0].items, ["clip-1"]);
+            let [first, second] = p.main().items.as_slice() else {
+                panic!("two clips")
+            };
+            assert_eq!((first.start, first.duration), (0.0, length));
+            let clip = first.clip().unwrap();
+            assert_eq!((clip.src_in, clip.src_out(length)), (0.0, 10.0));
+            assert_eq!((second.start, second.duration), (length, 10.0));
+            // The one caption page runs over both clips. Its words are 1 s apart: over the first
+            // clip they close up or spread out with it, over the second they only move along.
+            for (i, (word, at)) in caption_words(&p).into_iter().enumerate() {
+                assert_eq!(word, format!("w{i}"));
+                let old = i as f64;
+                let expected = if i < 10 {
+                    old / speed
+                } else {
+                    length + old - 10.0
+                };
+                assert!(
+                    (at - expected).abs() < EPS,
+                    "{word} at {at}, not {expected}"
+                );
+                let (was, is) = (shown_at(&before, old), shown_at(&p, at));
+                assert!(was.0 == is.0 && (was.1 - is.1).abs() < EPS, "{word}");
+            }
+            let ItemBody::Caption(page) = &p.item("cap-1").unwrap().body else {
+                unreachable!()
+            };
+            assert!((page.words[3].end - page.words[3].start - 0.8 / speed).abs() < EPS);
+            assert!((page.words[12].end - page.words[12].start - 0.8).abs() < EPS);
+            // The title over the second clip keeps its length and its picture.
+            let title = &p.tracks[2].items[0];
+            assert_eq!((title.start, title.duration), (length + 5.0, 2.0));
+        }
+        // Back at the first speed everything is where it was.
+        let ops = serde_json::json!([{"op": "set_speed", "item": "clip-1", "speed": 1.0}]);
+        run(&mut p, ops).unwrap();
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn set_speed_carries_what_is_on_the_clip_and_across_its_edges() {
+        let mut p = project();
+        for (id, kind, role, duration) in [
+            ("pic", AssetKind::Image, AssetRole::Image, 0.0),
+            ("bed", AssetKind::Audio, AssetRole::Music, 21.0),
+            ("hit", AssetKind::Audio, AssetRole::Sfx, 0.6),
+            ("roll", AssetKind::Video, AssetRole::Broll, 5.0),
+            ("matte", AssetKind::Video, AssetRole::Mask, 60.0),
+        ] {
+            let source = p.assets[0].clone();
+            p.assets.push(Asset {
+                id: id.into(),
+                kind,
+                role,
+                duration,
+                ..source
+            });
+        }
+        // The middle clip runs from 9.5 s to 19.5 s; the last one crossfades in at 19 s.
+        run(
+            &mut p,
+            serde_json::json!([
+                {"op": "delete", "item": "cap-1"},
+                {"op": "add_clip", "asset": "a", "src_in": 40.0, "duration": 6.0},
+                {"op": "patch", "item": "clip-2", "patch": {
+                    "transition": {"kind": "crossfade", "duration": 0.5},
+                    "fade_in": 0.4, "fade_out": 1.0,
+                    "zooms": [{"at": 2.0, "duration": 4.0, "scale": 1.2, "ease": 0.5}],
+                    "ken_burns": {"from_scale": 1.0, "to_scale": 1.2},
+                    "mask": {"asset": "matte", "offset": 20.0},
+                    "motion": {"keys": [{"t": 1.0}, {"t": -1.0, "x": 0.1}]}}},
+                {"op": "patch", "item": "clip-3", "patch": {
+                    "transition": {"kind": "crossfade", "duration": 0.5}}},
+                {"op": "patch", "item": "text-1", "patch": {"start": 13.5, "duration": 2.0}},
+                {"op": "add_item", "track": "broll", "item": {"id": "over", "start": 8.5, "duration": 3.0,
+                    "type": "shape", "kind": "rect",
+                    "motion": {"keys": [{"t": 0.0}, {"t": 1.4}, {"t": -1.5}]}}},
+                {"op": "add_item", "track": "broll", "item": {"id": "view", "start": 11.5, "duration": 4.0,
+                    "type": "clip", "asset": "roll"}},
+                {"op": "add_item", "track": "music", "item": {"id": "song", "start": 0.0, "duration": 20.0,
+                    "type": "clip", "asset": "bed", "fade_out": 1.0}},
+                {"op": "add_item", "track": "sfx", "item": {"id": "in", "start": 11.5, "duration": 0.6,
+                    "type": "clip", "asset": "hit"}},
+                {"op": "add_item", "track": "sfx", "item": {"id": "cut", "start": 18.8, "duration": 0.6,
+                    "type": "clip", "asset": "hit"}},
+                {"op": "add_marker", "at": -1.0, "note": "unpinned"},
+                {"op": "add_marker", "at": 5.0, "note": "before"},
+                {"op": "add_marker", "at": 13.5, "note": "on it"},
+                {"op": "add_marker", "at": 22.0, "note": "after"},
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            (p.main().items[1].start, p.main().items[2].start),
+            (9.5, 19.0)
+        );
+        let at = |p: &Project, id: &str| {
+            let item = p.item(id).unwrap();
+            let round = |x: f64| (x * 1e6).round() / 1e6;
+            (round(item.start), round(item.duration))
+        };
+        let markers = |p: &Project| p.markers.iter().map(|m| m.at).collect::<Vec<_>>();
+        let keys = |p: &Project, id: &str| {
+            let motion = p.item(id).unwrap().motion.clone().unwrap();
+            motion.keys.iter().map(|k| k.t).collect::<Vec<_>>()
+        };
+
+        let mut fast = p.clone();
+        let ops =
+            |speed| serde_json::json!([{"op": "set_speed", "item": "clip-2", "speed": speed}]);
+        run(&mut fast, ops(2.0)).unwrap();
+        // Both crossfades still take 0.5 s, so the last clip comes 5 s earlier.
+        assert_eq!(at(&fast, "clip-2"), (9.5, 5.0));
+        assert_eq!(at(&fast, "clip-3"), (14.0, 6.0));
+        let clip = fast.item("clip-2").unwrap().clip().unwrap();
+        assert_eq!(
+            (clip.overlap(), clip.fade_in, clip.fade_out),
+            (0.5, 0.2, 0.5)
+        );
+        let zoom = &clip.zooms[0];
+        assert_eq!((zoom.at, zoom.duration, zoom.ease), (1.0, 2.0, 0.25));
+        assert_eq!(clip.ken_burns.as_ref().unwrap().phase, [0.0, 1.0]);
+        assert_eq!(clip.mask.as_ref().unwrap().offset, 20.0);
+        assert_eq!(keys(&fast, "clip-2"), [0.5, -0.5]);
+        // Inside: half as far in and half as long. Across the start: only the part over the clip.
+        assert_eq!(at(&fast, "text-1"), (11.5, 1.0));
+        assert_eq!(at(&fast, "over"), (8.5, 2.0));
+        assert!(keys(&fast, "over").is_sorted_by(|a, b| *b < 0.0 || a < b));
+        // Footage keeps its own speed and is cut to fit; a sound effect always plays in full.
+        assert_eq!(at(&fast, "view"), (10.5, 2.0));
+        assert_eq!(at(&fast, "in"), (10.5, 0.6));
+        // The sound leading over the cut keeps its distance to the cut.
+        assert_eq!(at(&fast, "cut"), (13.8, 0.6));
+        // Music still ends with the same picture.
+        assert_eq!(at(&fast, "song"), (0.0, 15.0));
+        assert_eq!(markers(&fast), [-1.0, 5.0, 11.5, 17.0]);
+
+        let mut slow = p.clone();
+        run(&mut slow, ops(0.5)).unwrap();
+        assert_eq!(at(&slow, "clip-2"), (9.5, 20.0));
+        assert_eq!(at(&slow, "clip-3"), (29.0, 6.0));
+        assert_eq!(at(&slow, "text-1"), (17.5, 4.0));
+        // Files that are too short play to their end and no further.
+        assert_eq!(at(&slow, "view"), (13.5, 5.0));
+        assert_eq!(at(&slow, "song"), (0.0, 21.0));
+        assert_eq!(at(&slow, "in"), (13.5, 0.6));
+        assert_eq!(at(&slow, "cut"), (28.8, 0.6));
+        assert_eq!(markers(&slow), [-1.0, 5.0, 17.5, 32.0]);
+    }
+
+    #[test]
+    fn set_speed_takes_a_separate_voice_and_a_cut_out_along() {
+        let mut p = project();
+        let mic = Asset {
+            id: "mic".into(),
+            role: AssetRole::Voice,
+            kind: AssetKind::Audio,
+            ..p.assets[0].clone()
+        };
+        p.assets.push(mic);
+        run(
+            &mut p,
+            serde_json::json!([
+                {"op": "add_item", "track": "music", "item": {"id": "voice", "start": 0.0, "duration": 20.0,
+                    "type": "clip", "asset": "mic", "src_in": 1.0}},
+                // The same recording at the same moment, and at another one.
+                {"op": "add_item", "track": "broll", "item": {"id": "cutout", "start": 12.0, "duration": 3.0,
+                    "type": "clip", "asset": "a", "src_in": 22.0}},
+                {"op": "add_item", "track": "broll", "item": {"id": "flashback", "start": 16.0, "duration": 2.0,
+                    "type": "clip", "asset": "a", "src_in": 3.0}},
+            ]),
+        )
+        .unwrap();
+        let before = p.clone();
+        let ops = serde_json::json!([{"op": "set_speed", "item": "clip-2", "speed": 1.25}]);
+        let changed = run(&mut p, ops).unwrap().remove(0).items;
+        // What the voice says at each word is what it said there before.
+        let said = |p: &Project, t: f64| {
+            let item = p.tracks[4].items.iter().find(|i| i.contains(t)).unwrap();
+            let clip = item.clip().unwrap();
+            clip.src_in + (t - item.start) * clip.speed
+        };
+        for ((word, old), (_, new)) in caption_words(&before).into_iter().zip(caption_words(&p)) {
+            let (was, is) = (said(&before, old + 0.01), said(&p, new + 0.01));
+            assert!((was - is).abs() < 0.01, "{word}: {was} s, now {is} s");
+        }
+        let speed = |id: &str| p.item(id).unwrap().clip().unwrap().speed;
+        assert_eq!((speed("voice"), speed("flashback")), (1.0, 1.0));
+        assert_eq!(speed("cutout"), 1.25);
+        let cutout = p.item("cutout").unwrap();
+        assert!((cutout.start - 11.6).abs() < EPS && (cutout.duration - 2.4).abs() < EPS);
+        assert_eq!(
+            changed.len(),
+            3,
+            "the clip, the voice over it and the cut-out: {changed:?}"
+        );
+    }
+
+    #[test]
+    fn set_speed_on_another_track_changes_that_clip_only() {
+        let mut p = project();
+        p.assets.push(Asset {
+            id: "pic".into(),
+            kind: AssetKind::Image,
+            duration: 0.0,
+            ..p.assets[0].clone()
+        });
+        run(
+            &mut p,
+            serde_json::json!([
+                {"op": "add_clip", "asset": "a", "track": "broll", "start": 1.0, "duration": 2.0},
+                {"op": "add_clip", "asset": "a", "track": "broll", "start": 5.0, "duration": 2.0},
+                {"op": "add_clip", "asset": "pic", "track": "broll", "start": 9.0, "duration": 2.0},
+            ]),
+        )
+        .unwrap();
+        let before = p.clone();
+        let set = |item: &str, speed: f64| serde_json::json!([{"op": "set_speed", "item": item, "speed": speed}]);
+        run(&mut p, set("clip-3", 0.5)).unwrap();
+        assert_eq!(
+            p.item("clip-3").unwrap().duration,
+            4.0,
+            "it may touch the next clip"
+        );
+        let mut rest = p.clone();
+        *rest.item_mut("clip-3").unwrap() = before.item("clip-3").unwrap().clone();
+        assert_eq!(rest, before);
+
+        let p = &mut before.clone();
+        for (item, speed, why) in [
+            ("clip-3", 0.4, "run into clip-4"),
+            ("clip-3", 0.04, "must be from 0.05 to 16"),
+            ("clip-3", 0.0, "must be from 0.05 to 16"),
+            ("clip-5", 2.0, "picture"),
+            ("text-1", 2.0, "not a clip"),
+            ("nope", 2.0, "no item"),
+        ] {
+            let error = format!("{:#}", run(p, set(item, speed)).unwrap_err());
+            assert!(error.contains(why), "{item} at {speed}: {error}");
+            assert_eq!(*p, before);
+        }
+        // The old way keeps the length, and says how to change it when the file is too short.
+        let faster =
+            serde_json::json!([{"op": "patch", "item": "clip-1", "patch": {"speed": 2.0}}]);
+        run(p, faster).unwrap();
+        assert_eq!(p.item("clip-1").unwrap().duration, 10.0);
+        let too_far =
+            serde_json::json!([{"op": "patch", "item": "clip-2", "patch": {"speed": 5.0}}]);
+        let error = format!("{:#}", run(p, too_far).unwrap_err());
+        assert!(
+            error.contains("past the end")
+                && error.contains(r#"{"op":"set_speed","item":"clip-2","speed":5}"#),
+            "{error}"
+        );
+    }
+
     #[test]
     fn values_no_render_can_use_are_refused_and_change_nothing() {
         let mut p = project();
@@ -1840,7 +2345,11 @@ mod tests {
                 let b = time(&mut next);
                 // JSON numbers cannot be NaN or infinite; those become null.
                 let num = |x: f64| serde_json::json!(x);
-                ops.push(match next() % 13 {
+                ops.push(match next() % 14 {
+                    13 => Op::SetSpeed {
+                        item,
+                        speed: [0.05, 0.5, 1.5, 2.0, 16.0, a][(next() % 6) as usize],
+                    },
                     10 => Op::Patch {
                         item,
                         patch: match next() % 4 {

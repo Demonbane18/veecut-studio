@@ -56,7 +56,7 @@ From [gquthier/autonomous-sop-video](https://github.com/gquthier/autonomous-sop-
 
 | Note | Fix |
 | --- | --- |
-| "The fast part is too fast" | Lower that clip's speed and lengthen it to match: a 4 s clip at 6x covers 24 s, so at 3x it needs `{"op":"patch","item":"clip-5","patch":{"speed":3,"duration":8}}`. Then patch the "6× SPEED" label: `{"op":"patch","item":"text-3","patch":{"text":"3× SPEED","duration":8}}`. |
+| "The fast part is too fast" | Lower that clip's speed: `{"op":"set_speed","item":"clip-5","speed":3}`. The label gets longer with it; patch its words: `{"op":"patch","item":"text-3","patch":{"text":"3× SPEED"}}`. |
 | "Just cut the waiting" | `delete` the sped-up clip and its label |
 | "Zoom in on this button" | `{"op":"add_zoom","at":42.0,"duration":3.0,"scale":1.1,"ease":1.5,"focus":{"x":0.8,"y":0.2}}` with `focus` on the button |
 | "Subtitles too small" | `{"op":"set","path":"/captions/size","value":0.05}` |

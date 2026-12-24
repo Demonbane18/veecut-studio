@@ -844,6 +844,8 @@ impl Item {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// Most items are clips, so a boxed one would cost an allocation and save no memory.
+#[allow(clippy::large_enum_variant)]
 pub enum ItemBody {
     Clip(Clip),
     Text(Text),

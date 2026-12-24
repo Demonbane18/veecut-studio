@@ -218,6 +218,19 @@ Zooms the main-track picture at a time. `scale` defaults to 1.12; 1.0 is no zoom
 {"op":"add_zoom","at":20.0,"duration":4.0,"scale":1.08,"ease":1.5}
 ```
 
+### set_speed
+
+Plays a clip faster or slower, from 0.05 to 16. The clip keeps showing the same part of its file, so 2x makes it half as long and 0.5x twice as long.
+
+```json
+{"op":"set_speed","item":"clip-3","speed":2}
+```
+
+- On the main track everything after the clip moves along. Captions (each word), text, overlays, sounds and notes over the clip stay with the same moment of the picture; music and overlay footage keep their own speed and are cut or play on to fit. Transitions keep their length.
+- A cut-out of the clip, its detached sound and a voice on its own track change speed over that clip too, so lips and captions still match. A longer voice clip is split at the cuts first.
+- On another track only that clip changes. If it would run into the next item there, the op is refused and says where.
+- A picture has no speed; `trim` it.
+
 ### patch
 
 A JSON merge patch on one item: the fields you give replace the old ones, and a list replaces the whole list. Item fields are `start` (not on the main track), `duration`, the fields of its body and supported `motion`, `effects` and `blend` fields. See [`add_item`](#add_item) for track restrictions.
@@ -289,7 +302,7 @@ Each is optional. `null` takes it off, and fields left out of an object keep the
 
 Text fields: `text`, `preset`, `style`, `position`, `anim_in`, `anim_out`, `anim_loop` (a `repeat` value from the table above) and `anim_secs` (seconds coming in and leaving each take, 0.1 to 3; 0.3 without it).
 
-When you change a clip's `speed`, change its `duration` too, or it will cover a different part of the source. To play a 12 s piece of source at 3x: `{"speed":3,"duration":4}`. Speed must be from 0.05 to 16.
+Use [`set_speed`](#set_speed) to change a clip's speed. A patch of `speed` alone keeps the clip's length, so the clip covers more or less of the source and nothing else moves; it is refused when the file is too short for that.
 
 ### set
 
@@ -399,6 +412,7 @@ Look up ids with `veecut status --json` and times with `veecut transcript --json
 | "Put B-roll here", "lagyan mo ng b-roll dito" | `veecut add FILE`, then `{"op":"add_clip","asset":"ID","track":"broll","start":12.0,"duration":2.5}` with the printed id |
 | "Zoom in on this" | `{"op":"add_zoom","at":12.0,"duration":2.0,"scale":1.15}` |
 | "Remove the zoom" | Patch the clip at that time: `{"op":"patch","item":"clip-6","patch":{"zooms":[]}}` |
+| "Speed this part up", "slow motion here" | `{"op":"set_speed","item":"clip-6","speed":2}`, or `0.5` for slow motion. `split` first when it is only part of a clip. |
 | "Warmer", "mas warm" | `{"op":"set","path":"/look/preset","value":"warm"}`, or a lighter touch: `{"op":"set","path":"/look/temperature","value":0.2}` |
 | "Black and white" | `{"op":"set","path":"/look/preset","value":"black_white"}` |
 | "No captions" | `veecut captions --mode off` |

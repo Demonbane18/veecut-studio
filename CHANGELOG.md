@@ -6,6 +6,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Added
 
+- One box to start from: "What are you making?". Drop in a recording, a folder of clips with a song, or pictures, paste a script, or type what you want in English, Filipino or Taglish. VeeCut works out the kind of video, asks for what is missing and makes the first cut.
+- Paste a script on the first screen and get a finished faceless video: a voice on your computer reads it, with captions and, if you like, free pictures. VeeCut asks before it downloads the voice.
+- Search, duplicate, rename and delete projects on the first screen. Deleted projects go to the Trash.
 - Change a clip's speed and its length follows: `set_speed` in `veecut ops` and over MCP keeps the part of the video you chose, moves everything after it, and keeps captions, text and sounds on the picture they belong to.
 - Crop a clip to part of its picture, or mirror it left and right or upside down. Captions keep clear of faces after both.
 - Twenty filters, your own `.cube` color files, and per-clip color: brightness, contrast, saturation, warmth, tint, highlights, shadows, sharpen and fade.
@@ -37,6 +40,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Changed
 
+- The first screen shows the ten kinds of video and your projects as pictures. The options sit behind one icon, and what your computer lacks shows only when your video needs it.
+- **Auto-edit** is now called **Make a first cut**. Files you drop stay where they are instead of being copied to `inbox/`.
 - The editor has a new look, with icons, cards you can look at before you add them, and fewer words. A plus on every card puts it at the playhead.
 - Messages appear over the picture and go away by themselves. Errors stay until you close them.
 - Tracks with nothing on them stay hidden until you drag something in.

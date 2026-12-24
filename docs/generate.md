@@ -64,7 +64,7 @@ Before any jobs start, VeeCut prints the picture count, total credits, balance a
 
 This feature sends script text to Higgsfield, not narration audio or local pictures. Your configured transcription provider still applies. Review factual illustrations and label realistic AI content when publishing.
 
-In Studio's New edit, open **Make missing pictures (paid, Higgsfield)** to see an estimate before Auto-edit. Spending is capped at 1.5 times that estimate, within your limits and balance. If the actual quote exceeds the cap, the edit stops before generating pictures.
+On Studio's first screen, open the sliders icon to see an estimate for the pictures that are missing, and turn on **Make pictures with Higgsfield** to accept it. Spending is capped at 1.5 times that estimate, within your limits and balance. If the actual quote exceeds the cap, the edit stops before generating pictures.
 
 ## Limits, and what agents may spend
 

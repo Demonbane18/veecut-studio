@@ -537,6 +537,7 @@ pub enum Engine { Phonon /* English, in process */, Zonos /* Filipino and eight 
 pub enum State { Ready, Download { bytes: u64 }, NeedsKey { name: &'static str } }
 pub struct Voice { pub id: String, pub name: String, pub about: &'static str, pub engine: Engine, pub languages: Vec<&'static str>, pub state: State, pub credit: Option<&'static str> }
 pub fn voices() -> Vec<Voice>; // a few stat calls: cheap enough for a list on screen
+pub fn voices_for(text: &str) -> Vec<Voice>; // those that speak its language, first the one it gets when nobody chooses
 pub struct Speak { pub text: String, pub voice: Option<String> /* name or id */, pub speed: f64 /* 0.5 to 2 */, pub download: bool /* the person agreed */ }
 pub struct Spoken { pub wav: PathBuf, pub transcript: Transcript, pub seconds: f64, pub voice: Voice, pub review: Vec<String> /* sentences to listen to */ }
 pub struct NeedsDownload { pub voice: String, pub bytes: u64 } // travels inside anyhow::Error; downcast_ref::<NeedsDownload>()
@@ -1255,7 +1256,8 @@ pub struct EditRequest { pub kind: VideoKind, pub sources: Vec<PathBuf>, pub bro
                          pub hook: Option<String>, pub language: Option<String>, pub transcribe: Option<TranscribeOptions>,
                          pub clips: usize, pub render: bool, pub find: bool /* documentary: search footage */,
                          pub motion: Option<ExplainerMotion>, pub picture_style: Option<String>,
-                         pub skill: Option<String> /* installed look to apply */ }
+                         pub skill: Option<String> /* installed look to apply */,
+                         pub pace: Option<style::Pace> /* else my-style.toml's */ }
 pub fn edit(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str),
             approve_pictures: &mut dyn FnMut(&generate::PictureQuote) -> Result<f64>) -> Result<EditReport>;
 pub fn edit_until(ws: &Workspace, req: &EditRequest, progress: &mut dyn FnMut(&str),
@@ -1330,16 +1332,12 @@ Zero-length visuals are rejected. Narration and captions retain coherent timelin
 All changes use ops, and preview/export share the Rust transform. Character generation,
 external renderers and depth/parallax models are outside this recipe.
 
-Studio's Explainer New edit takes narration audio/video, ordered B-roll/images with
-Up/Down/Remove, optional music with Choose/Remove, and Recipe default/Hold/Push/Glide.
-Music is forwarded only for Explainer; its B-roll is forwarded without the Documentary-only
-find option. The welcome screen's Inbox lists videos, audio and pictures in `inbox/` (Refresh
-rereads it): clicking a video or audio file makes it the source or narration; for Explainer and
-Documentary each video/picture row has Add to visuals (or Add as B-roll) plus an add-all button,
-and for Explainer audio rows have Use as music, so a whole edit can be set up without a file
-dialog. For native welcome-screen QA, run
-`VEECUT_STUDIO_SHOTS=<empty-dir> VEECUT_STUDIO_NEW_KIND=explainer veecut --workspace <ws> studio`
-without a project. `VEECUT_STUDIO_AUTO_WAIT=1` paints the Auto-edit wait, with its bar and Cancel, and does not start a recipe. Project capture remains the playback entrypoint.
+In Studio the box of the start screen takes the same request: a script or a narration, pictures and
+clips, a song, and More for the shape, style, voice and movement. A script with **Find free
+pictures** runs the Documentary recipe with `find` in the shape of a faceless video, because this
+recipe does not search. To see the start screen without starting anything, run
+`VEECUT_STUDIO_SHOTS=<empty-dir> VEECUT_STUDIO_NEW_KIND=auto veecut --workspace <ws> studio`; a kind
+such as `explainer` instead of `auto` chooses it.
 
 #### Missing pictures
 
@@ -1614,7 +1612,9 @@ part's own file. The window is four cards: `browse/` (left: `media`, `audio`, `t
 `looks`, one file a tab), `preview.rs` with `picture.rs` and the prompt box `ask.rs` (middle),
 `side_panel.rs` with `inspector/` (right) and `tools.rs` with `timeline.rs` (bottom). `bars.rs` is
 the top bar with its menus and `toasts.rs` the messages over the picture. The rest are
-`welcome.rs` (welcome screen, new edit, readiness, Auto-edit), `guide.rs` (First steps),
+`welcome/` (the start screen: `mod.rs` with its state, `give.rs` the box, `files.rs` and `words.rs`
+what is given and typed, `choose.rs` the kind that suits it, `kinds.rs` the ten kinds, `pictures.rs`
+the price of Higgsfield pictures, `run.rs` the first cut, `projects.rs`), `guide.rs` (First steps),
 `document.rs` (the open project, undo, save and reload), `export.rs`, `note_flow.rs`, `speech.rs`
 (spoken lines), `drops.rs`, `shortcuts.rs`, `documentary.rs`, `footage_panel.rs`, `closing.rs`
 (quitting and unsaved edits), `versions.rs`, `listening.rs` (Add captions), `sounds.rs` (music and
@@ -1666,28 +1666,29 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
 - **Top bar.** One 46-point row: home, the name with its menu (it gives way first), the saved sign,
   then what waits for a look, help, settings, the connected agent and Export. `bars::tests` and
   `tools::fits` keep every row whole in a 960-point window at Large text.
-- **Project cards** open on click; right-click offers Open, Make a copy (`copy_project`, the
-  copy is marked New), Copy for older editors when `style_parts` has entries,
-  Show in folder, and a name field with Rename (a `/name` set through
-  `edit_project`, so it is one undo step in that project).
-- **Welcome.** With no projects yet, one centred column: what will happen, what this computer lacks
-  for the chosen kind (ffmpeg and ffprobe from `media`, speech to text from `transcribe::status`,
-  each with the engine's fix and Copy), a drop target, "Try the 28-second sample · no speech
-  download", the kind and closed "More options" (Shape, not Size). Choosing the file is the one
-  filled button until there is one. Then "Ready to edit" shows when nothing is missing, with
-  Auto-edit as the filled button, "Edit by hand instead" and, under Auto-edit, the size of a speech
-  model it would download first. Returning welcome draws the two columns left-aligned so only
-  Auto-edit is wide. Each kind uses one noun for its source file (recording, narration, or music).
-  The chosen file is probed off the UI thread. A file missing the stream that kind needs is refused
-  beside the button, before it is pressed; a sound-only file offers Use as narration when another
-  kind can take that audio. After a drop, a message names the chosen file and says to press
-  Auto-edit. Choosing a recording by any route (drop, picker, sample or Your files) scrolls
-  Auto-edit, its hint and Edit by hand into view at once, one time per file, so a small window never
-  hides the next step. Choosing a style never changes the kind. Manage skills and Connections sit
-  together in both layouts.
-- **Auto-edit.** Shows a progress bar from the latest `NN%` line, the last six lines, elapsed
-  time, and Cancel. Cancel sets the `generate::Stop` that `edit_until` reads; the chosen file stays so Auto-edit can
-  be pressed again. A stopped run deletes project folders it created and did not finish.
+- **Project cards** show one frame, the length, the name and the day of the last change, with a
+  search from nine projects on. The menu (the dots, or a right-click) has Show in folder, Rename (a
+  `/name` set through `edit_project`, so it is one undo step in that project), Duplicate
+  (`copy_project`, the copy is marked New), Copy for older editors when `style_parts` has entries,
+  and Delete, which asks and then moves the folder to the system's Trash (`trash` crate).
+- **Start screen.** One box, "What are you making?". `files.rs` reads what is dropped or chosen on a
+  worker: folders one level deep, streams and length of each file, a picture of it; a text file
+  becomes the words. Files are used where they are; `inbox/` has its own icon. `words.rs` tells a
+  wish ("gawan mo ako ng vlog") from a script, by its verbs and length, in English and Filipino.
+  `Start::means` decides what the words are for a kind: a script, the lines of a promo, lyrics, or a
+  wish. `Start::kind_now` is the kind somebody chose, else the one the words name, else the one that
+  suits the files. Tiles in the box ask for what is missing (`Start::needs`), and Make a first cut
+  waits for them. What this computer lacks (ffmpeg from `media`, speech to text from
+  `transcribe::status`) is one line with one button, only when the video needs it. Downloads, uploads
+  and searches are said in the box before anything starts. A voice that is not here yet comes back
+  as `NeedsDownload`, and a dialog asks with its size.
+- **First cut.** The box shows a picture of the recording, one plain step (`run::plain`), how far the
+  latest `NN%` or `N of M` line is, the time, and Stop. Stop sets the `generate::Stop` that
+  `edit_until` reads; everything in the box stays, so it can start again. A stopped run deletes
+  project folders it created and did not finish. When it is done the editor opens and the row over
+  the prompt box says what came out and how much there is to check. The rest of a wish ("make it
+  funny") is put in the prompt box and not sent. Start empty, or Edit by hand with files in the box,
+  opens the editor with the files on the timeline, uncut.
   Its summary and review
   lines are stored in the draft as unpinned markers (`Auto-edit summary: `, `Auto-edit
   review: ` at -1). `recipes::edit` writes them (`recipes::save_edit_receipt`, through
@@ -1794,7 +1795,7 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   keyframes only, so a picture can be a few seconds early. Clips under 24 px wide and files not
   read yet keep a plain fill. The name and the sound sit on dark bands over the pictures, and only
   the pictures in view are drawn.
-- **Spoken language.** A choice under More options on the welcome screen and beside Add captions. It is
+- **Spoken language.** A choice under More on the start screen and beside Add captions. It is
   `language` in `my-style.toml`, so every later edit in the workspace uses it.
 - **On the picture.** A click pauses a playing picture. Paused, it selects the smallest item under
   the pointer, whose form the inspector shows, or selects the main clip under the playhead when nothing
@@ -1896,7 +1897,7 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   names the file, the receiving track and the time the clip will start at (on the main track the
   next cut), adds "later clips move" when the insert pushes main-track clips along, and draws the
   insertion line on the receiving row only (across all rows when the engine picks the track). On the
-  welcome screen media goes to the inbox and the first usable recording is chosen. In the
+  start screen media, folders and text files go in the box and are used where they are. In the
   editor one media file is imported and placed, as one undo step; several go to Files; a
   project folder opens; a skill opens the Manage skills window with the add job running;
   anything else is named in the error banner. Imports are probed on a worker, and a result for
@@ -1959,12 +1960,14 @@ the sound kit), `handoff.rs`, `capture.rs` (pictures for documentation) and `flo
   screen reports in full.
 
 `VEECUT_STUDIO_FLOW=<empty folder>` in a workspace without projects walks that first edit with
-the same calls the buttons make (`flow.rs`): sample clip, Auto-edit, three seconds of silent
+the same calls the buttons make (`flow.rs`): sample clip, first cut, three seconds of silent
 playback, previewing just Arcade captions on a scratch copy, applying them, Export at
 the default quality with its check, closing the dialog and reopening it on
 the result. It fails when the draft opens without its receipt or the guide, when the exported
 file is missing or the check finds a problem, or when Studio shows any error; each step saves a
-screenshot, and `veecut studio` then exits non-zero. It needs no desktop automation, network,
+screenshot, and `veecut studio` then exits non-zero. With `VEECUT_STUDIO_GIVE=<paths>`
+(separated like `PATH`) or `VEECUT_STUDIO_QUERY=<words>` those go in the box instead of the sample,
+and the walk ends when the draft is open. It needs no desktop automation, network,
 speech model or agent account.
 
 ### Notes and circles

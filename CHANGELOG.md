@@ -7,6 +7,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 ### Added
 
 - Change a clip's speed and its length follows: `set_speed` in `veecut ops` and over MCP keeps the part of the video you chose, moves everything after it, and keeps captions, text and sounds on the picture they belong to.
+- Crop a clip to part of its picture, or mirror it left and right or upside down. Captions keep clear of faces after both.
 
 ### Changed
 

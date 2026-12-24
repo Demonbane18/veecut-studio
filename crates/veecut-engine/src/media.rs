@@ -380,6 +380,25 @@ fn probe_with(path: &Path, input_options: &[&str]) -> Result<MediaInfo> {
     if !path.is_file() {
         bail!("{} does not exist", path.display());
     }
+    // A color file has no streams for ffprobe to read; reading its table is the check.
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cube"))
+    {
+        crate::render::grade_lut::read_cube(path)?;
+        return Ok(MediaInfo {
+            kind: AssetKind::Lut,
+            duration: 0.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_video: false,
+            has_audio: false,
+            audio_channels: 0,
+            audio_rate: 0,
+            audio_tracks: 0,
+        });
+    }
     let json = probe_json(path, input_options)
         .with_context(|| format!("{} is not a media file ffmpeg can read", path.display()))?;
     let is_cover =

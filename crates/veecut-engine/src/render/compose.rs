@@ -1,6 +1,7 @@
 //! One output frame: background, main track, mega text, overlays, cut effects, look, graphics.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
@@ -9,13 +10,14 @@ use tiny_skia::{Color, Pixmap};
 
 use crate::graphics::{Graphics, transformed_region};
 use crate::project::{
-    Asset, Blend, Clip, Item, ItemBody, Look, Mask, Point, Project, Rect, Text, TextPreset,
+    Asset, Blend, Clip, Filter, Item, ItemBody, Look, Mask, Point, Project, Rect, Text, TextPreset,
     TrackKind, TransitionKind,
 };
 
 use super::decode::{self, DecoderPool, FrameReq};
 use super::fx::{self, par_rows};
-use super::grade::Treat;
+use super::grade::{self, Treat};
+use super::grade_lut::{ColorLut, Luts};
 use super::layer;
 use super::math::{self, channel_curves, color_unchanged, separable};
 
@@ -43,11 +45,19 @@ impl Grade {
     }
 }
 
+/// What drawing one clip's layer keeps from frame to frame.
+struct Tools {
+    mask: Vec<u8>,
+    work: fx::Work,
+    luts: Luts,
+    /// The untouched copy sharpening reads.
+    spare: Vec<u8>,
+}
+
 pub(crate) struct Scratch {
     pub a: Vec<u8>,
     pub b: Vec<u8>,
-    mask: Vec<u8>,
-    work: fx::Work,
+    tools: Tools,
     rgba: RgbaImage,
     wipe: Option<tiny_skia::Mask>,
     /// The vignette's column terms, one per output column.
@@ -59,8 +69,12 @@ impl Scratch {
         Scratch {
             a: Vec::new(),
             b: Vec::new(),
-            mask: Vec::new(),
-            work: fx::Work::new(),
+            tools: Tools {
+                mask: Vec::new(),
+                work: fx::Work::new(),
+                luts: Luts::default(),
+                spare: Vec::new(),
+            },
             rgba: RgbaImage::default(),
             wipe: None,
             vignette_cols: Vec::new(),
@@ -176,11 +190,22 @@ pub(crate) fn render_at(
         gfx.draw_behind(project, f.t, &mut pixmap.as_mut());
     }
     cut_effects(&mut pixmap, &f);
+    let filter = match &project.look.filter {
+        Some(filter) => {
+            let file = lut_file(&f, Some(filter))?;
+            scratch
+                .tools
+                .luts
+                .get(None, Some(filter), file.as_deref())?
+        }
+        None => None,
+    };
     apply_grade(
         pixmap.data_mut(),
         width,
         height,
         grade,
+        filter.as_deref(),
         &mut scratch.vignette_cols,
     );
     gfx.draw(project, f.t, &mut pixmap.as_mut());
@@ -316,13 +341,9 @@ fn draw_main(
     let in_w = math::crossfade_incoming(f.t, last.start, overlap);
     let out_gain = fade_gain(first, out_clip, f.t) * opacity(out_clip) * (1.0 - in_w);
     let in_gain = fade_gain(last, in_clip, f.t) * opacity(in_clip) * in_w;
-    let Scratch {
-        a, b, mask, work, ..
-    } = s;
+    let Scratch { a, b, tools, .. } = s;
     let full = (f.w, f.h);
-    let out_alpha = layer(
-        f, first, out_clip, f.t, 1.0, full, full, pool, a, mask, work,
-    )?;
+    let out_alpha = layer(f, first, out_clip, f.t, 1.0, full, full, pool, a, tools)?;
     record_clip(
         f,
         gfx,
@@ -333,7 +354,7 @@ fn draw_main(
         (0, 0, f.w, f.h),
         None,
     );
-    let in_alpha = layer(f, last, in_clip, f.t, 1.0, full, full, pool, b, mask, work)?;
+    let in_alpha = layer(f, last, in_clip, f.t, 1.0, full, full, pool, b, tools)?;
     record_clip(f, gfx, last, b, in_alpha, in_gain, (0, 0, f.w, f.h), None);
     mix2(pixmap.data_mut(), a, out_gain, b, in_gain);
     Ok(())
@@ -352,22 +373,21 @@ fn draw_main_clip(
     let clip = item.clip().expect("visible main items are clips");
     let enter = entering(item, clip, f.t);
     let whip = whip_out(items, i, f.t);
-    let Scratch {
-        a, b, mask, work, ..
-    } = s;
+    let Scratch { a, b, tools, .. } = s;
     if matches!(enter, Some((TransitionKind::Tiles, _))) && i > 0 {
         // The previous picture, held on its last frame, shows in the panes not yet switched.
         let prev = &items[i - 1];
         if let Some(pc) = prev.clip() {
             let hold = prev.end() - f.step * 0.5;
             let full = (f.w, f.h);
-            let alpha = layer(f, prev, pc, hold, 1.0, full, full, pool, b, mask, work)?;
+            let alpha = layer(f, prev, pc, hold, 1.0, full, full, pool, b, tools)?;
             let gain = fade_gain(prev, pc, hold) * opacity(pc);
             put(pixmap, b, alpha, gain);
             record_clip(f, gfx, prev, b, alpha, gain, (0, 0, f.w, f.h), None);
         }
     }
-    let mut alpha = clip_layer(f, item, clip, whip, f.w, f.h, pool, a, b, mask, work)?;
+    let mut alpha = clip_layer(f, item, clip, whip, f.w, f.h, pool, a, b, tools)?;
+    let work = &mut tools.work;
     let gain = layer_transition(f, item, a, f.w, f.h, &mut alpha, enter, false, work)?;
     let gain = gain * fade_gain(item, clip, f.t) * opacity(clip);
     put(pixmap, a, alpha, gain);
@@ -396,11 +416,10 @@ fn draw_overlay(
         return Ok(());
     }
     let whip = whip_out(items, i, f.t);
-    let Scratch {
-        a, b, mask, work, ..
-    } = s;
-    let mut alpha = clip_layer(f, item, clip, whip, w, h, pool, a, b, mask, work)?;
+    let Scratch { a, b, tools, .. } = s;
+    let mut alpha = clip_layer(f, item, clip, whip, w, h, pool, a, b, tools)?;
     let enter = entering(item, clip, f.t);
+    let work = &mut tools.work;
     let gain = layer_transition(f, item, a, w, h, &mut alpha, enter, true, work)?
         * fade_gain(item, clip, f.t)
         * opacity(clip);
@@ -451,29 +470,24 @@ fn clip_layer(
     pool: &mut DecoderPool,
     dest: &mut Vec<u8>,
     spare: &mut Vec<u8>,
-    mask_buf: &mut Vec<u8>,
-    work: &mut fx::Work,
+    tools: &mut Tools,
 ) -> Result<bool> {
     let full = (w, h);
     let Some((p, d)) = whip else {
-        return layer(
-            f, item, clip, f.t, 1.0, full, full, pool, dest, mask_buf, work,
-        );
+        return layer(f, item, clip, f.t, 1.0, full, full, pool, dest, tools);
     };
     let half = ((w / 2).max(1), (h / 2).max(1));
     let zoom = fx::whip_scale(p);
-    let alpha = layer(
-        f, item, clip, f.t, zoom, full, half, pool, spare, mask_buf, work,
-    )?;
+    let alpha = layer(f, item, clip, f.t, zoom, full, half, pool, spare, tools)?;
     // Blur along the zoom this frame adds over the previous one.
     let amount = 1.0 - fx::whip_scale(p - f.step / d) / zoom;
     dest.resize(w as usize * h as usize * 4, 0);
-    work.zoom_blur(spare, half.0, half.1, dest, w, h, amount);
+    tools.work.zoom_blur(spare, half.0, half.1, dest, w, h, amount);
     Ok(alpha)
 }
 
-/// Decodes `clip` at `t` with its grade, mask and outline, zoomed by `zoom` on top of its own
-/// moves. It is framed and decoded for a `size` layer and drawn into `dest` at `out` (the same
+/// Decodes `clip` at `t` with its colour, grade, mask and outline, zoomed by `zoom` on top of
+/// its own moves. It is framed and decoded for a `size` layer and drawn into `dest` at `out` (the same
 /// size, or smaller for effects worked at reduced size). Returns whether it has transparency.
 fn layer(
     f: &Frame,
@@ -485,8 +499,7 @@ fn layer(
     out: (u32, u32),
     pool: &mut DecoderPool,
     dest: &mut Vec<u8>,
-    mask_buf: &mut Vec<u8>,
-    work: &mut fx::Work,
+    tools: &mut Tools,
 ) -> Result<bool> {
     let (w, h) = out;
     // Canvas pixels to layer pixels, for the dot pitch and the outline width.
@@ -494,14 +507,12 @@ fn layer(
     let (req, scale, focus) = clip_req(f, item, clip, t, size.0, size.1, pool)?;
     let scale = scale * zoom;
     let (mut alpha, content) = pool.fill_framed(&req, scale, focus, w, h, dest)?;
-    if let Some(g) = &clip.grade {
-        Treat::new(g).apply(dest, w, h, canvas_h.round() as u32);
-    }
+    paint(f, clip, dest, w, h, canvas_h, content, tools)?;
     if let Some(m) = &clip.mask {
-        if mask_frame(f, m, &req, scale, focus, w, h, pool, mask_buf)? {
-            fx::apply_mask(dest, mask_buf, w as usize);
+        if mask_frame(f, m, &req, scale, focus, w, h, pool, &mut tools.mask)? {
+            fx::apply_mask(dest, &tools.mask, w as usize);
             if m.outline > 0.0 {
-                work.outline(dest, w, h, m.outline * canvas_h);
+                tools.work.outline(dest, w, h, m.outline * canvas_h);
             }
         } else {
             dest.iter_mut().skip(3).step_by(4).for_each(|a| *a = 0);
@@ -517,6 +528,56 @@ fn layer(
         }));
     }
     Ok(alpha)
+}
+
+/// The colour of one clip's layer: its own tune and filter, its grade, then sharpening. Only
+/// `content`, the part of the layer the picture covers, is touched without a grade.
+fn paint(
+    f: &Frame,
+    clip: &Clip,
+    px: &mut [u8],
+    w: u32,
+    h: u32,
+    canvas_h: f32,
+    content: Option<Rect>,
+    tools: &mut Tools,
+) -> Result<()> {
+    let file = lut_file(f, clip.filter.as_ref())?;
+    let lut = tools
+        .luts
+        .get(clip.tune.as_ref(), clip.filter.as_ref(), file.as_deref())?;
+    let area = pixel_area(content.unwrap_or(Rect::FULL), w, h);
+    match &clip.grade {
+        Some(g) => Treat::new(g).apply(px, w, h, canvas_h.round() as u32, lut.as_deref()),
+        None => {
+            if let Some(lut) = &lut {
+                lut.apply(px, w as usize, area.clone());
+            }
+        }
+    }
+    if let Some(amount) = clip.tune.map(|t| t.sharpen).filter(|&a| a > 0.0) {
+        grade::sharpen(px, w as usize, area, amount, &mut tools.spare);
+    }
+    Ok(())
+}
+
+/// The columns and rows of a `w` x `h` layer that `part`, in fractions of it, touches.
+fn pixel_area(part: Rect, w: u32, h: u32) -> (Range<usize>, Range<usize>) {
+    let side = |from: f32, len: f32, full: u32| {
+        let full = full as f32;
+        let start = (from * full + 0.01).floor().clamp(0.0, full);
+        let end = ((from + len) * full - 0.01).ceil().clamp(start, full);
+        start as usize..end as usize
+    };
+    (side(part.x, part.w, w), side(part.y, part.h, h))
+}
+
+/// The `.cube` file a LUT filter reads.
+fn lut_file(f: &Frame, filter: Option<&Filter>) -> Result<Option<PathBuf>> {
+    let Some(asset) = filter.and_then(Filter::lut) else {
+        return Ok(None);
+    };
+    Ok(Some(asset_source(f.project, f.dir, asset, "filter")?.1))
 }
 
 /// The decode request, zoom and focus that put `clip` at `t` into a `w` x `h` layer.
@@ -907,21 +968,35 @@ fn apply_dip_flash(data: &mut [u8], black: f32, white: f32) {
     }
 }
 
-/// The look, then the vignette, in parallel row bands. The vignette's squared distance is a
+/// The look, the project's filter, then the vignette, in parallel row bands. The vignette's squared distance is a
 /// column term (computed once into `cols`) plus a row term; the arithmetic is otherwise the same
 /// per pixel, so the bytes are too.
-fn apply_grade(data: &mut [u8], width: u32, height: u32, grade: &Grade, cols: &mut Vec<f32>) {
+fn apply_grade(
+    data: &mut [u8],
+    width: u32,
+    height: u32,
+    grade: &Grade,
+    filter: Option<&ColorLut>,
+    cols: &mut Vec<f32>,
+) {
     if grade.skip {
+        if let Some(filter) = filter {
+            let all = (0..width as usize, 0..height as usize);
+            filter.apply(data, width as usize, all);
+        }
         return;
     }
     let curves = grade.curves.as_ref();
-    let map = |px: &[u8; 4]| match curves {
-        Some(c) => [
-            c[0][px[0] as usize],
-            c[1][px[1] as usize],
-            c[2][px[2] as usize],
-        ],
-        None => math::map_color(&grade.look, [px[0], px[1], px[2]]),
+    let map = |px: &[u8; 4]| {
+        let rgb = match curves {
+            Some(c) => [
+                c[0][px[0] as usize],
+                c[1][px[1] as usize],
+                c[2][px[2] as usize],
+            ],
+            None => math::map_color(&grade.look, [px[0], px[1], px[2]]),
+        };
+        filter.map_or(rgb, |filter| filter.map(rgb))
     };
     let stride = width as usize * 4;
     let vig = grade.vignette;
@@ -965,7 +1040,9 @@ fn apply_grade(data: &mut [u8], width: u32, height: u32, grade: &Grade, cols: &m
 mod tests {
     use super::*;
     use crate::media;
-    use crate::project::{AssetKind, AssetRole, Canvas, Fit, KenBurns, LookPreset, VideoKind, Zoom};
+    use crate::project::{
+        AssetKind, AssetRole, Canvas, FilterLook, Fit, KenBurns, LookPreset, Tune, VideoKind, Zoom,
+    };
 
     fn layers(src: &str) -> Project {
         let mut canvas = Canvas::new(96, 96);
@@ -1055,7 +1132,7 @@ mod tests {
                 let mut want = frame.clone();
                 apply_grade_reference(&mut want, w, h, &grade);
                 let mut got = frame.clone();
-                apply_grade(&mut got, w, h, &grade, &mut cols);
+                apply_grade(&mut got, w, h, &grade, None, &mut cols);
                 let first_diff = want.iter().zip(&got).position(|(a, b)| a != b);
                 assert_eq!(first_diff, None, "{w}x{h} {look:?}");
             }
@@ -1536,6 +1613,93 @@ mod tests {
         assert_eq!(rgb(&f, 32, 2), [0; 3]);
         // The dot is (179 - 64) / 153.6 of the way across the cropped part.
         assert_eq!(rgb(&f, 48, 32), [255; 3]);
+    }
+
+    #[test]
+    fn a_filter_colours_the_clip_by_its_amount_and_leaves_the_bars() {
+        let dir = tempfile::tempdir().unwrap();
+        let flat = RgbaImage::from_pixel(64, 32, image::Rgba([90, 140, 200, 255]));
+        let mut p = still(dir.path(), (64, 64), &flat);
+        p.canvas.background = crate::project::Color::rgb(40, 40, 40);
+        edit(&mut p, |c| c.fit = Fit::Contain);
+        let mut at = |amount: f32| {
+            edit(&mut p, |c| {
+                c.filter = Some(Filter {
+                    look: FilterLook::Cinema,
+                    amount,
+                })
+            });
+            let f = frame(&p, dir.path(), 0.5);
+            assert_eq!(rgb(&f, 32, 4), [40; 3], "the bars are not the clip");
+            rgb(&f, 32, 32)
+        };
+        let (none, half, full) = (at(0.0), at(0.5), at(1.0));
+        assert_eq!(none, [90, 140, 200]);
+        assert_ne!(full, none);
+        for c in 0..3 {
+            let want = (none[c] as i32 + full[c] as i32) / 2;
+            assert!((half[c] as i32 - want).abs() <= 1, "{none:?} {half:?} {full:?}");
+        }
+        // The same look over the whole edit colours the bars too.
+        edit(&mut p, |c| c.filter = None);
+        p.look.filter = Some(Filter {
+            look: FilterLook::Cinema,
+            amount: 1.0,
+        });
+        let f = frame(&p, dir.path(), 0.5);
+        assert_eq!(rgb(&f, 32, 32), full);
+        assert_ne!(rgb(&f, 32, 4), [40; 3]);
+    }
+
+    #[test]
+    fn a_cube_file_and_tune_work_on_a_clip_and_sharpen_raises_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let split = RgbaImage::from_fn(64, 64, |x, _| {
+            image::Rgba(if x < 32 { [90, 90, 90, 255] } else { [170, 170, 170, 255] })
+        });
+        let mut p = still(dir.path(), (64, 64), &split);
+        // Every color to its negative.
+        let cube = dir.path().join("negative.cube");
+        let mut text = "LUT_3D_SIZE 2\n".to_string();
+        for i in 0..8 {
+            let v = |bit: i32| 1 - ((i >> bit) & 1);
+            text += &format!("{} {} {}\n", v(0), v(1), v(2));
+        }
+        std::fs::write(&cube, text).unwrap();
+        let info = media::probe(&cube).unwrap();
+        assert_eq!(info.kind, AssetKind::Lut);
+        p.assets.push(Asset {
+            id: "lut".into(),
+            path: cube,
+            kind: AssetKind::Lut,
+            role: AssetRole::Image,
+            duration: 0.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_audio: false,
+        });
+        edit(&mut p, |c| {
+            c.filter = Some(Filter {
+                look: FilterLook::Lut {
+                    asset: "lut".into(),
+                },
+                amount: 1.0,
+            })
+        });
+        let f = frame(&p, dir.path(), 0.5);
+        assert!(near(rgb(&f, 8, 8), [165; 3]) && near(rgb(&f, 56, 8), [85; 3]));
+
+        edit(&mut p, |c| {
+            c.filter = None;
+            c.tune = Some(Tune {
+                sharpen: 1.0,
+                ..Tune::default()
+            });
+        });
+        let f = frame(&p, dir.path(), 0.5);
+        assert_eq!((rgb(&f, 8, 8), rgb(&f, 56, 8)), ([90; 3], [170; 3]));
+        assert!(rgb(&f, 31, 8)[0] < 70 && rgb(&f, 32, 8)[0] > 190);
     }
 
     /// Milliseconds per 1080 x 1920 frame of real footage, one clip tool at a time, decoding

@@ -38,6 +38,8 @@ mod browse;
 mod caption_review;
 #[path = "capture.rs"]
 pub(crate) mod capture;
+#[path = "clip_tools.rs"]
+mod clip_tools;
 #[path = "closing.rs"]
 mod closing;
 #[path = "compare.rs"]
@@ -206,6 +208,7 @@ pub(crate) struct Studio {
     new_projects: HashSet<PathBuf>,
     guide: guide::Guide,
     drops: drops::Drops,
+    clip_tools: clip_tools::ClipTools,
 }
 
 impl Studio {
@@ -333,6 +336,7 @@ impl Studio {
             new_projects: HashSet::new(),
             guide: guide::Guide::load(),
             drops: drops::Drops::default(),
+            clip_tools: clip_tools::ClipTools::default(),
         };
         if let Some(path) = opts.project {
             let path = if path.is_absolute() || path.exists() {
@@ -681,6 +685,7 @@ impl Studio {
         self.poll_documentary();
         self.poll_inbox_copy();
         self.poll_import();
+        self.poll_clip_tools(ctx);
         self.note_draft.poll();
         let reload = self.services.poll(ctx, &self.workspace);
         if self

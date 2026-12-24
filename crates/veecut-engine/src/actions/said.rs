@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 use super::{Edit, Scene, loudness};
 use crate::analyze::{self, CutPlan, CutSettings};
 use crate::captions;
+use crate::ops;
 use crate::project::{Item, ItemBody, Project, TrackKind};
 use crate::recipes;
 use crate::transcript::{Transcript, TranscriptWord};
@@ -252,15 +253,27 @@ pub(super) fn clocks(times: &[(f64, f64)]) -> String {
         .join(", ")
 }
 
+/// Whether nobody hears a clip. One whose sound has a track of its own now is still heard.
 fn muted(project: &Project, clip: &Voice) -> bool {
-    project
+    let beside = project
         .tracks
         .iter()
-        .filter(|track| matches!(track.kind, TrackKind::Main | TrackKind::Audio))
+        .filter(|track| track.kind == TrackKind::Audio)
         .flat_map(|track| &track.items)
-        .filter(|item| (item.start - clip.start).abs() < 1e-6)
+        .filter(|item| {
+            (item.start - clip.start).abs() < 0.01 && (item.end() - clip.end).abs() < 0.01
+        })
         .filter_map(Item::clip)
-        .any(|c| c.asset == clip.asset && c.src_in == clip.src_in && c.muted)
+        .any(|sound| ops::speaks(project, sound));
+    !beside
+        && project
+            .tracks
+            .iter()
+            .filter(|track| matches!(track.kind, TrackKind::Main | TrackKind::Audio))
+            .flat_map(|track| &track.items)
+            .filter(|item| (item.start - clip.start).abs() < 1e-6)
+            .filter_map(Item::clip)
+            .any(|c| c.asset == clip.asset && c.src_in == clip.src_in && c.muted)
 }
 
 /// Words corrected in the captions replace the misheard ones, so a search, a hook and a cut see

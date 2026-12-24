@@ -152,9 +152,10 @@ fn visible(p: &Project, clip: &Clip) -> Option<Rect> {
     let focus = clip
         .focus
         .unwrap_or(Point::new(part.x + part.w / 2.0, part.y + part.h / 2.0));
+    let hold = |v: f32, from: f32, room: f32| v.min(from + room).max(from);
     Some(Rect {
-        x: (focus.x - w / 2.0).clamp(part.x, part.x + part.w - w),
-        y: (focus.y - h / 2.0).clamp(part.y, part.y + part.h - h),
+        x: hold(focus.x - w / 2.0, part.x, part.w - w),
+        y: hold(focus.y - h / 2.0, part.y, part.h - h),
         w,
         h,
     })

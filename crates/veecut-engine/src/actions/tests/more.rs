@@ -652,7 +652,13 @@ fn the_sound_of_every_clip_gets_its_own_track_and_the_words_are_still_known() {
     let times = |clips: &[(f64, f64, bool)]| clips.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>();
     assert_eq!(times(&main), times(&sound));
     nothing(&desk, "clip_sound");
-    assert!(desk.run("cut_pauses").title.starts_with("Cut "));
+    // Cutting the pauses takes them out of both.
+    desk.keep("cut_pauses");
+    let both = [TrackKind::Main, TrackKind::Audio].map(|kind| times(&clips(&desk.p, kind)));
+    assert_eq!(both[0].len(), both[1].len());
+    for (picture, sound) in both[0].iter().zip(&both[1]) {
+        assert!((picture.0 - sound.0).abs() < 0.01 && (picture.1 - sound.1).abs() < 0.01);
+    }
 }
 
 #[test]
@@ -672,10 +678,12 @@ fn cuts_move_to_the_beat_of_the_music_on_the_timeline() {
     for track in &mut desk.p.tracks {
         track.items.clear();
     }
+    let main = desk.p.main().id.clone();
     for (src_in, duration) in [(1.0, 2.2), (4.0, 1.65), (2.0, 2.4)] {
         apply(
             &mut desk.p,
-            json!({ "op": "add_clip", "asset": "asset-3", "src_in": src_in, "duration": duration }),
+            json!({ "op": "add_clip", "asset": "asset-3", "track": main,
+                "src_in": src_in, "duration": duration }),
         );
     }
     desk.keep("add_music file=beat.wav");
@@ -741,20 +749,25 @@ fn everything_the_prompt_box_offers_is_understood() {
     let mut desk = three();
     desk.keep("add_captions");
     let first = desk.p.main().items[1].id.clone();
+    let mut lost = Vec::new();
     for selection in [vec![], vec![first]] {
         let scene = desk.scene(4.0, &selection);
         for action in all() {
             if action.inputs.iter().any(|input| input.required) {
                 continue;
             }
-            // A clip has to be chosen for these, and "remove" needs something there.
-            if ["slow_motion", "speed_up"].contains(&action.id) && selection.is_empty() {
+            // These need a clip to be chosen, and that one a place in the picture.
+            let slower = ["slow_motion", "speed_up"].contains(&action.id);
+            if (slower && selection.is_empty()) || action.id == "hide_this" {
                 continue;
             }
             for way in action.words {
                 let found: Vec<&str> = understand(way, &scene).iter().map(|m| m.action).collect();
-                assert_eq!(found, [action.id], "“{way}”");
+                if found != [action.id] {
+                    lost.push(format!("{way}: {found:?}"));
+                }
             }
         }
     }
+    assert!(lost.is_empty(), "{}", lost.join("\n"));
 }

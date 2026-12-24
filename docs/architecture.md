@@ -2489,8 +2489,10 @@ the default quality with its check, closing the dialog and reopening it on
 the result. It fails when the draft opens without its receipt or the guide, when the exported
 file is missing or the check finds a problem, or when Studio shows any error; each step saves a
 screenshot, and `veecut studio` then exits non-zero. With `VEECUT_STUDIO_GIVE=<paths>`
-(separated like `PATH`) or `VEECUT_STUDIO_QUERY=<words>` those go in the box instead of the sample,
-and the walk ends when the draft is open. It needs no desktop automation, network,
+(separated like `PATH`) or `VEECUT_STUDIO_QUERY=<words>` those go in the box instead of the sample, as
+the kind in `VEECUT_STUDIO_NEW_KIND`, and the walk ends when the draft is open. With
+`VEECUT_STUDIO_ASK=<request|request>` it types each request after that, says on stderr what came of
+it, and exports; it fails when a request changed nothing. It needs no desktop automation, network,
 speech model or agent account.
 
 ### Requests, notes and circles

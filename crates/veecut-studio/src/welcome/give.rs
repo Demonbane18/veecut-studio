@@ -243,12 +243,26 @@ impl Studio {
                     if script {
                         let name = self.start.voice().map(|voice| voice.name.as_str());
                         let tip = "Who reads your script";
-                        voice = Some(sound_tile(ui, "Voice", name, theme::TRACK_VOICE, tip));
+                        voice = Some(sound_tile(
+                            ui,
+                            "Voice",
+                            name,
+                            Icon::PLAY,
+                            theme::TRACK_VOICE,
+                            tip,
+                        ));
                     }
                     if let Some(name) = &song {
                         let tip = "The music it is cut to";
                         let name = Some(name.as_str());
-                        music = Some(sound_tile(ui, "Music", name, theme::TRACK_SOUND, tip));
+                        music = Some(sound_tile(
+                            ui,
+                            "Music",
+                            name,
+                            Icon::MUSIC_NOTES,
+                            theme::TRACK_SOUND,
+                            tip,
+                        ));
                     }
                 });
             });
@@ -902,6 +916,7 @@ fn sound_tile(
     ui: &mut egui::Ui,
     what: &str,
     name: Option<&str>,
+    icon: Icon,
     color: egui::Color32,
     tip: &str,
 ) -> egui::Response {
@@ -917,7 +932,7 @@ fn sound_tile(
     ui.painter().rect_filled(rect, 8, fill);
     if name.is_some() {
         ui.painter().circle_filled(rect.center(), 17.0, color);
-        let icon = Icon::PLAY.filled(true).size(16.0);
+        let icon = icon.filled(true).size(16.0);
         icon.paint(ui.painter(), rect.center(), egui::Color32::WHITE);
     } else {
         ui.place(rect, |ui: &mut egui::Ui| theme::busy(ui));

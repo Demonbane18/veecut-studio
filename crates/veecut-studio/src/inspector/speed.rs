@@ -29,7 +29,7 @@ pub(super) fn form(
     let length = clip.src_len(duration);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::Vec2::splat(4.0);
-        ui.spacing_mut().button_padding.x = 8.0;
+        ui.spacing_mut().button_padding.x = 7.0;
         for (value, word) in SPEEDS {
             if ui.add(kit::chip(word).selected(value == speed)).clicked() {
                 speed = value;
@@ -67,7 +67,7 @@ pub(super) fn form(
     let latest = file.map_or(1e6, |file| (file - length).max(clip.src_in));
     drag(
         ui,
-        "Starts in the file at",
+        "Start in file",
         &mut clip.src_in,
         0.0..=latest,
         0.02,

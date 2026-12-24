@@ -498,7 +498,11 @@ fn footer(ui: &mut Ui, scene: &Scene, item: &Item) {
         .clip()
         .and_then(|clip| scene.project.asset(&clip.asset));
     if let Some(asset) = asset {
-        words = format!("{}, {words}", crate::app::asset_name(asset));
+        let name = match asset.kind {
+            AssetKind::Audio => crate::app::sound_name(scene.project, asset),
+            _ => crate::app::asset_name(asset),
+        };
+        words = format!("{name}, {words}");
     }
     let words = egui::RichText::new(words).small().color(theme::TEXT_MUTED);
     ui.add(egui::Label::new(words).truncate())

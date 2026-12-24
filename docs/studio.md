@@ -6,7 +6,7 @@
 
 The first screen asks **What are you making?** Everything goes in that one box.
 
-1. Drop in what you have: a recording, a folder of clips with a song, pictures, or a text file. Or paste a script, or type what you want, such as "make a vlog of our trip". English, Filipino and Taglish work. A vlog and a promo need no song: VeeCut makes the music, and the tile with the play sign changes it or takes a song of yours. No recording yet? Press **Try the sample**. It needs no speech model and no internet.
+1. Drop in what you have: a recording, a folder of clips with a song, pictures, or a text file. Or paste a script, or type what you want, such as "make a vlog of our trip". English, Filipino and Taglish work. A vlog and a promo need no song: VeeCut makes the music, and the tile with the note changes it or takes a song of yours. No recording yet? Press **Try the sample**. It needs no speech model and no internet.
 2. VeeCut works out the [kind of video](recipes.md) and shows it beside the button. Click it to choose another, or pick a kind from the pictures below. When something is missing, the box asks for it. The sliders icon has the shape, style, pace, spoken language, voice and name.
 3. Press **Make a first cut**. The draft opens in the editor, without rendering a video. **Edit by hand** opens your files on the timeline without cuts, and **Start empty** opens an empty timeline.
 

@@ -1072,7 +1072,9 @@ fn suggestions_follow_the_edit() {
     assert!(of("tutorial").contains(&"speed_silence"));
     assert_eq!(of("trip"), ["fill_sides", "cut_to_beat", "cinematic"]);
     // Without a line that would do as a hook, the words of a title are the person's own.
-    let vague = desk();
+    let mut vague = desk();
+    // The sample brings its own words, whatever is saved.
+    vague.p.assets[0].path = vague.p.assets[2].path.clone();
     let mut words = vague.words();
     for word in &mut words.words {
         word.text = "it".into();

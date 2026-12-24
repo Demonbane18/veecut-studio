@@ -697,10 +697,9 @@ pub(crate) fn color_row(ui: &mut Ui, name: &str, color: &mut Color32) -> Respons
             let mut picker =
                 egui::color_picker::color_edit_button_srgba(ui, color, alpha).labelled_by(label.id);
             ui.add_space(4.0);
-            for (swatch, name) in SWATCHES.into_iter().rev() {
-                if ui.available_width() < 22.0 {
-                    break;
-                }
+            // White and black last to go in a narrow card.
+            let fit = ((ui.available_width() + 4.0) / 26.0) as usize;
+            for (swatch, name) in SWATCHES.into_iter().take(fit).rev() {
                 let (rect, dot) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
                 let on = *color == swatch;
                 dot.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, name));

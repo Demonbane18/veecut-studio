@@ -168,7 +168,7 @@ fn recording(path: &Path, speech: bool) -> Result<media::MediaInfo> {
 fn note_tracks(job: &mut Job, source: &Path, info: &media::MediaInfo) {
     if info.audio_tracks > 1 {
         job.report.review.push(format!(
-            "{} has {} sound tracks, and VeeCut uses the first. If your voice is on another one, record or export it with one mixed track and run Auto-edit again.",
+            "{} has {} sound tracks, and VeeCut uses the first. If your voice is on another one, record or export it with one mixed track and make the first cut again.",
             source.file_name().unwrap_or_default().to_string_lossy(),
             info.audio_tracks
         ));

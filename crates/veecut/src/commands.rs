@@ -2642,7 +2642,7 @@ impl Ctx {
         let file = rel(&self.ws, &recipes::sample::install(&self.ws, progress)?);
         Ok(Out::new(
             format!(
-                "Sample recording ready: {file}\nNext: run `veecut edit {file}`, or open `veecut studio` and press Auto-edit."
+                "Sample recording ready: {file}\nNext: run `veecut edit {file}`, or open `veecut studio` and press Make a first cut."
             ),
             json!({ "file": file }),
         ))

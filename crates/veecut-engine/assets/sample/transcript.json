@@ -2,7 +2,7 @@
   "asset": "sample",
   "provider": "local:large-v3-turbo, misheard words corrected by hand",
   "language": "en",
-  "duration": 27.975,
+  "duration": 27.865,
   "words": [
     {
       "text": "Hi,",
@@ -265,38 +265,48 @@
       "end": 23.98
     },
     {
-      "text": "Press",
-      "start": 25.18,
-      "end": 25.58
+      "text": "Make",
+      "start": 25.16,
+      "end": 25.34
     },
     {
-      "text": "Auto-edit",
-      "start": 25.58,
-      "end": 25.96
+      "text": "your",
+      "start": 25.34,
+      "end": 25.42
+    },
+    {
+      "text": "first",
+      "start": 25.42,
+      "end": 25.71
+    },
+    {
+      "text": "cut,",
+      "start": 25.73,
+      "end": 25.98
     },
     {
       "text": "and",
-      "start": 26.22,
-      "end": 26.45
+      "start": 26.2,
+      "end": 26.37
     },
     {
       "text": "watch",
-      "start": 26.45,
-      "end": 26.7
+      "start": 26.37,
+      "end": 26.66
     },
     {
       "text": "what",
-      "start": 26.7,
-      "end": 26.9
+      "start": 26.66,
+      "end": 26.73
     },
     {
       "text": "it",
-      "start": 26.9,
-      "end": 27.0
+      "start": 26.73,
+      "end": 26.81
     },
     {
       "text": "does.",
-      "start": 27.0,
+      "start": 26.83,
       "end": 27.2
     }
   ]

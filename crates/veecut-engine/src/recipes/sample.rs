@@ -29,7 +29,7 @@ const VOICE: &[u8] = include_bytes!("../../assets/sample/voice.m4a");
 const WORDS: &str = include_str!("../../assets/sample/transcript.json");
 /// Written into the MP4's comment tag. Unlike the file name it survives copies, renames and
 /// imports. Change it whenever the voice changes, so an older sample is not given these words.
-const TAG: &str = "VeeCut sample recording 1";
+const TAG: &str = "VeeCut sample recording 2";
 
 const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 720;
@@ -419,7 +419,7 @@ mod tests {
         And sometimes you say a line twice. \
         And sometimes, you say a line twice. \
         VeeCut finds the pauses and the repeated takes, cuts them out, and adds captions that you can change. \
-        Press Auto-edit, and watch what it does.";
+        Make your first cut, and watch what it does.";
 
     fn words() -> Transcript {
         bundled().expect("the bundled sample transcript parses")

@@ -117,18 +117,19 @@ impl Studio {
                         }
                     }
                 } else {
-                    let mut placeholder =
-                        ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
-                            egui::Layout::centered_and_justified(egui::Direction::TopDown),
-                        ));
                     let missing = self.missing.as_ref().is_some_and(|(_, n)| !n.is_empty());
-                    placeholder.horizontal(|ui| {
-                        if missing {
-                            ui.weak("No preview while media is missing.");
-                        } else {
-                            theme::busy(ui);
-                            ui.label("Preparing preview...");
-                        }
+                    let place =
+                        egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 60.0));
+                    ui.place(place, |ui: &mut egui::Ui| {
+                        ui.vertical_centered(|ui| {
+                            if missing {
+                                ui.weak("No preview while media is missing.");
+                            } else {
+                                theme::busy(ui);
+                                ui.weak("Preparing the picture");
+                            }
+                        })
+                        .response
                     });
                 }
                 // A section previews in isolation. A full card still opens its inputs or applies.

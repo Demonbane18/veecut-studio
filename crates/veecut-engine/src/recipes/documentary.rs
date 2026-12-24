@@ -9,7 +9,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use super::finding::{self, Finder, MOST};
+use super::finding::{self, Finder, MOST, Share};
 use super::speech::{
     cut_summary, lay_voice, narration_cuts, note_reviews, set_focus, source_video, stem,
 };
@@ -146,6 +146,32 @@ fn without_face(beats: &mut [Beat]) {
         beat.first_in_run = run != Some(beat.run);
         run = Some(beat.run);
     }
+}
+
+/// The beats of a script whose pictures are all looked for: one for each thing it names, which is a
+/// run of its own, and the moving background between them.
+fn named_beats(said: &Transcript, total: f64) -> Vec<Beat> {
+    let mut beats = Vec::new();
+    let mut at = 0.0;
+    let mut add = |kind, end, run| {
+        if end > at {
+            beats.push(Beat {
+                kind,
+                start: at,
+                end,
+                run,
+                first_in_run: kind == BeatKind::Material,
+            });
+            at = end;
+        }
+    };
+    let places = finding::places(said, total, Share::WORDS);
+    for (run, place) in places.iter().enumerate() {
+        add(BeatKind::Face, place.from, run);
+        add(BeatKind::Material, place.to, run);
+    }
+    add(BeatKind::Face, total, places.len());
+    beats
 }
 
 /// Lower-case letters and digits only, for matching words against the lists below.
@@ -987,7 +1013,10 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         total,
         !materials.is_empty() || job.req.find || make_pictures,
     );
-    if narrated {
+    let all_found = narrated && job.req.find && user_files == 0 && !make_pictures;
+    if all_found {
+        beats = named_beats(&finding::timeline(&transcript, &p), total);
+    } else if narrated {
         without_face(&mut beats);
     }
     let mut by_run: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -997,7 +1026,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         .iter()
         .filter(|b| b.kind == BeatKind::Material)
         .count();
-    if (job.req.find || make_pictures) && materials.len() < picture_beats {
+    if all_found || (job.req.find || make_pictures) && materials.len() < picture_beats {
         if job.req.find {
             progress("Finding footage for the pictures");
             let unanswered;
@@ -1988,6 +2017,45 @@ mod tests {
                 .filter(|(beat, _)| beat.start >= 2.0)
                 .all(|(beat, pick)| beat.kind == BeatKind::Face && pick.is_none())
         );
+    }
+
+    #[test]
+    fn a_script_shows_each_thing_while_it_is_named() {
+        let text = "Most people lose things. Put one bowl by the door. Then try it.";
+        let words = text.split(' ').enumerate().map(|(i, text)| TranscriptWord {
+            text: text.into(),
+            start: i as f64,
+            end: i as f64 + 0.8,
+            confidence: None,
+        });
+        let said = Transcript {
+            asset: "voice".into(),
+            provider: crate::speak::PROVIDER.into(),
+            language: None,
+            duration: 14.0,
+            words: words.collect(),
+        };
+        let beats = named_beats(&said, 14.0);
+        let pictures: Vec<_> = (beats.iter())
+            .map(|beat| {
+                (
+                    beat.kind == BeatKind::Material,
+                    beat.start.round(),
+                    beat.end.round(),
+                )
+            })
+            .collect();
+        // "Bowl" is said at 6.0 and "door" at 9.0, the third sentence begins at 10.0.
+        assert_eq!(
+            pictures,
+            [
+                (false, 0.0, 6.0),
+                (true, 6.0, 9.0),
+                (true, 9.0, 10.0),
+                (false, 10.0, 14.0),
+            ]
+        );
+        assert!(beats[1].run != beats[2].run);
     }
 
     #[test]

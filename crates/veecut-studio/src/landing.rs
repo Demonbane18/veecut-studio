@@ -497,12 +497,11 @@ mod tests {
 
     #[test]
     fn after_a_crossfade_only_what_changed_is_marked() {
-        let crossfade = |id: &str, seconds: f64| Op::Patch {
+        let patch = |id: &str, patch: serde_json::Value| Op::Patch {
             item: id.into(),
-            patch: serde_json::json!({
-                "transition": { "kind": "crossfade", "duration": seconds }
-            }),
+            patch,
         };
+        let fade = serde_json::json!({ "kind": "crossfade", "duration": 0.5 });
         let title = Op::AddText {
             text: "Space weather".into(),
             start: 5.0,
@@ -514,8 +513,15 @@ mod tests {
             anim_out: None,
             track: None,
         };
-        // The clip in the middle also gets longer, to go on under the next one.
-        let both = [crossfade("clip-1", 0.5), crossfade("clip-2", 0.5)];
+        // A clip gets longer to go on under the next one. That alone is not what was asked for.
+        let both = [
+            patch("clip-0", serde_json::json!({ "duration": 4.5 })),
+            patch(
+                "clip-1",
+                serde_json::json!({ "duration": 4.5, "transition": fade }),
+            ),
+            patch("clip-2", serde_json::json!({ "transition": fade })),
+        ];
         let (old, diff) = after(&edit(), &both);
         assert_eq!(
             diff.changed,

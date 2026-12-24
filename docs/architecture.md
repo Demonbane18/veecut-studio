@@ -2324,8 +2324,9 @@ children.
   `veecut_engine::strip` on a worker of its own: at most 240 pictures, 72 px tall, at least half a
   second apart, in one texture. A video over 4 gigapixels (about a minute of 1080p) is read at its
   keyframes only, so a picture can be a few seconds early. A clip shows only pictures from inside it
-  (`Strip::within`), or its ends would show what was cut away. Until a file is read, the picture of its
-  card in Media stands in (`strips::stand_in`). Clips under 6 px wide keep a plain fill. The name and the sound sit on dark bands over the pictures, and only
+  (`Strip::within`), or its ends would show what was cut away. Each picture is
+  the frame at its step, not a later one, and the part of a clip that a crossfade shows under the
+  next one gets none. Until a file is read, the picture of its card in Media stands in (`strips::stand_in`). Clips under 6 px wide keep a plain fill. The name and the sound sit on dark bands over the pictures, and only
   the pictures in view are drawn.
 - **Spoken language.** A choice under More on the start screen and beside Add captions. It is
   `language` in `my-style.toml`, so every later edit in the workspace uses it.

@@ -72,7 +72,8 @@ pub fn studio_prompt(
          Apply the note with veecut commands, or with the MCP tools of the same names:\n\
          1. Try veecut do \"THE NOTE\" first. It makes the common changes from plain words, without ids or times, and changes nothing when it does not understand. Leave out what only says to keep the rest. veecut do --list has every action with its inputs.\n\
          2. To remove spoken words, run veecut cut-phrase \"exact words\" (add --occurrence N when the words repeat; veecut transcript-search \"exact words\" lists the matches).\n\
-         3. For anything else use veecut ops. veecut status --json has the ids and values, veecut schema every op with its fields on one page.\n\
+         3. New clips of a long recording are projects of their own: veecut edit inbox/FILE --kind clips --about \"words said in them\" --clips N --no-render makes them.\n\
+         4. For anything else use veecut ops. veecut status --json has the ids and values, veecut schema every op with its fields on one page.\n\
          To check the result you may run veecut frame, which saves a PNG in the project's .cache folder.\n\
          Do not run veecut render and do not open any file unless the note asks for a video.\n\
          Answer in one or two lines, then stop.\n\

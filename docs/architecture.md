@@ -1279,10 +1279,11 @@ for that lock on a thread. When the run was stopped or failed, or VeeCut is gone
 process group, the speech model and ffmpeg included. After a run that ended by itself the file says
 so, and a command left in the background finishes. `veecut mcp` has no path; it ends when the agent
 that started it is gone.
-Studio and the evaluation harness share `agent::studio_prompt`. It names three ways in this order,
+Studio and the evaluation harness share `agent::studio_prompt`. It names the ways in this order,
 and so do the MCP server's `instructions` and the skill: `do` with the user's own words, `cut-phrase`
 for spoken words (with optional `--occurrence`, and `transcript-search` to list matches), `ops` for
-anything else, with `status --json` and `schema`. The prompt asks for a short reply and forbids render
+anything else, with `status --json` and `schema`. The prompt also says that new clips of a long recording
+are made with `edit --kind clips --about`, or an agent puts them one after another in the open project. The prompt asks for a short reply and forbids render
 or opening a video unless requested. A note can include the playhead, selected item IDs and
 a normalized region. If the user includes a check frame, the prompt gives its project-relative
 PNG path, not the image bytes.

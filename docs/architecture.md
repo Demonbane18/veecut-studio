@@ -559,6 +559,8 @@ pub fn clear_frame(project: &Project, item: &Item, frame: Rect) -> Rect;
 ```
 
 Captions prefer one slot across the edit, clear of detected face boxes and on-screen text.
+With `captions.fixed`, which Studio sets when somebody picks a place or drags them, every page stays at
+`position` whatever is under it (`FaceFit::Kept`).
 An obstructed page tries the nearest free vertical band at its fitted size, then the largest
 size that fits, within one canvas pixel. Face/text fitting stops at 0.025 of the canvas height
 (or the existing fitted size if smaller). Already-clear pages keep their layout. If no band
@@ -2011,7 +2013,11 @@ children.
   with keyframes always the one at the playhead. The sliders, the handles on the picture and the
   arrow keys all go through it.
 - **Cards.** `inspector/pictures.rs` draws the small pictures on the cards on a thread of its own,
-  each once, with the engine's `render::Gallery` and text renderer.
+  each once, with the engine's `render::Gallery` and text renderer. They show the part of the footage
+  with the person in it (`crop::subject`): a detected face, else what the clip is framed around.
+- **Canvas.** Footage that fills the video hides what is behind it, so choosing a background shows the
+  clip, or without a selection every main clip, whole, and **None** fills the video again. With only
+  footage in the shape of the video there is nothing to choose.
 - **Clip tools.** `clip_tools.rs` runs what makes a file (freeze, reverse, curves, steady, cut out)
   one at a time off the UI thread, with its progress and Stop over the picture. When somebody went
   on editing meanwhile, it runs once more on the new edit, which finds the file there.
@@ -2770,7 +2776,7 @@ Graphics V3 (see CREDITS.md); the code is new.
   Pictures seen from afar go on mirrored past their edges.
 - `render/effects.rs` draws the effects since format 5; `fx.rs` has the older ones and the tools
   both share. Moving effects go by the frame's time and repeat every `1 / speed` seconds (`dust`:
-  48 changes). Settings left at 0 take the default in `Fx::params`.
+  48 changes). Sizes left at 0 take the default in `Fx::params`, and so do speeds that have one there.
 - `ops::every_cut(&Project, Option<&Transition>) -> EveryCut { ops, cuts, skipped }` puts one
   transition on every main cut, or takes all away, as patches for one `apply_all`. It uses at most
   half of the shorter clip, leaves out cuts where less than half the length would fit, and spaces

@@ -537,13 +537,17 @@ impl Picture {
         if let ItemBody::Caption(_) = item.body {
             // Captions move together: one style places and sizes them all.
             let style = &desk.scene.project.captions;
-            let (path, now, to) = if press.grip == Grip::Body {
-                let (dy, line) = slid(style.position, by.y / size.y, None, size.y);
+            let mut next = style.clone();
+            let (now, to) = if press.grip == Grip::Body {
+                // From where they are drawn, which may not be where the style asks for.
+                let now = inspector::caption_height(&desk.scene);
+                let (dy, line) = slid(now, by.y / size.y, None, size.y);
                 lines[1] = line;
-                ("/captions/position", style.position, style.position + dy)
+                (next.position, next.fixed) = (now + dy, true);
+                (now, now + dy)
             } else {
-                let to = (style.size * grown()).clamp(0.015, 0.2);
-                ("/captions/size", style.size, to)
+                next.size = (style.size * grown()).clamp(0.015, 0.2);
+                (style.size, next.size)
             };
             let mut place = was;
             if press.grip == Grip::Body {
@@ -553,8 +557,8 @@ impl Picture {
                 place.height *= to / now;
             }
             let change = (to != now).then(|| Op::Set {
-                path: path.into(),
-                value: json!(to),
+                path: "/captions".into(),
+                value: json!(next),
             });
             return Some(Held {
                 change,
@@ -926,10 +930,12 @@ impl Studio {
             return;
         }
         let change = if let ItemBody::Caption(_) = item.body {
-            let to = (scene.project.captions.position + dy).clamp(0.0, 1.0);
+            let mut style = scene.project.captions.clone();
+            style.position = (inspector::caption_height(&scene) + dy).clamp(0.0, 1.0);
+            style.fixed = true;
             Some(Op::Set {
-                path: "/captions/position".into(),
-                value: json!(to),
+                path: "/captions".into(),
+                value: json!(style),
             })
         } else if scene.place(kind, item).is_some() {
             let next = scene.changed(kind, item, Change::Move(dx, dy));
@@ -1576,11 +1582,19 @@ mod tests {
         }
         let mut editor = Editor::new();
         let size = editor.picture().size();
-        let was = editor.rig.project().captions.position;
+        // From where they are drawn, which is clear of the title, to where they are let go.
+        let drawn = |editor: &Editor| {
+            let at = editor.rig.studio.playhead;
+            let mut graphics = veecut_engine::graphics::Graphics::new();
+            let page = graphics.caption_placement_at(editor.rig.project(), at);
+            let page = page.unwrap().bounds;
+            page.y + page.h / 2.0
+        };
+        let was = drawn(&editor);
         let at = editor.spot("caption");
         editor.drag(at, vec2(0.0, -60.0));
-        let now = editor.rig.project().captions.position;
-        assert!((now - was + 60.0 / size.y).abs() < 1e-3, "{was} {now}");
+        let now = drawn(&editor);
+        assert!((now - was + 60.0 / size.y).abs() < 2e-3, "{was} {now}");
         assert_eq!((editor.steps(), editor.selected()), (1, vec!["caption"]));
 
         // The keyboard moves the title by pixels of the video, a row of presses as one step.

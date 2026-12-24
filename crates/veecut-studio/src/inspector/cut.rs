@@ -33,7 +33,7 @@ pub(super) fn form(
                         });
                     }
                 }
-                let behind = egui::Button::new((Icon::TEXT_T, "Words behind them"));
+                let behind = egui::Button::new((Icon::TEXT_T, "Text behind the person"));
                 if ui.add_enabled(state.dressing.is_none(), behind).clicked() {
                     state.wish = Some(Wish::Behind);
                 }

@@ -41,6 +41,8 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Crop with handles on the whole footage, and pick the color of a green screen by clicking it.
 - Cut a person out of any clip or picture, and see how long it still takes.
 - Select several clips and change them together, or give one clip's color, sound or moves to all.
+- Say where captions stand: **Upper**, **Middle** or **Lower**, or **Auto**, which keeps them off faces and titles. Where you put or drag them, they stay.
+- Pick a background with nothing selected and every clip shows it. **None** fills the video again.
 - The font list shows every font in its own letters.
 
 - Blur or take away the background behind a person, for the whole video or any part, over cuts: `veecut do "blur the background"`, or put a picture or a color behind you with `remove_background`. It says how long it takes before it starts, and another strength is instant.
@@ -64,6 +66,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Changed
 
+- Name tags, end cards, the headings of an explainer and "8× SPEED" come without a dark box, and so do the captions of a tutorial. The ones with a box are cards in **Text**. Edits you already have look as before.
 - An agent uses only free voices until you set `agents_may_pay = true` under `[voices]` in `config.toml`, and one that VeeCut starts cannot download a voice for you. Studio says "may cost" beside a Gemini or ElevenLabs voice, and where your script goes.
 - `veecut record` works only in a terminal, so no agent can open your microphone.
 - Skills is a window of pictures: paste a link or drop a folder or `.zip`, see each look on your own edit, apply it, and search what others made. It warns about a missing licence and asks before it adds something that is not marked safe.

@@ -121,6 +121,7 @@ impl Task {
                 let kind = next.asset(&asset).map(|asset| asset.kind);
                 anyhow::ensure!(kind == Some(AssetKind::Image), "Choose a picture.");
                 next.canvas.backdrop = Some(Backdrop::Image { asset });
+                inspector::show_background(&mut next, item);
                 "Changed the background"
             }
             Self::Lut(file) => {
@@ -204,9 +205,10 @@ impl Studio {
         self.use_task(Task::Tool(tool), id);
     }
 
-    /// Puts a picture from anywhere on this computer behind the video.
-    pub(super) fn use_backdrop(&mut self, file: PathBuf) {
-        self.use_task(Task::Backdrop(file), String::new());
+    /// Puts a picture from anywhere on this computer behind the video, and shows the main clip
+    /// `id`, or all of them, whole over it.
+    pub(super) fn use_backdrop(&mut self, file: PathBuf, id: Option<String>) {
+        self.use_task(Task::Backdrop(file), id.unwrap_or_default());
     }
 
     /// Uses a `.cube` file as the filter of the item `id`, or of the whole video without one.

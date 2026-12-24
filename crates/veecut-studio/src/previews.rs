@@ -25,7 +25,7 @@ use veecut_engine::{
     stickers::{self, Put, Sticker},
 };
 
-use crate::{kit, theme};
+use crate::{inspector, kit, theme};
 
 /// The width of a card's picture over its height.
 pub(crate) const SHAPE: f32 = 1.05;
@@ -96,12 +96,12 @@ impl Footage {
         let clip = item.clip()?;
         let asset = project.asset(&clip.asset)?;
         let still = asset.kind == AssetKind::Image;
-        let at = clip.src_in + item.duration.min(2.0) * 0.5 * clip.speed;
+        let moment = clip.src_in + item.duration.min(2.0) * 0.5 * clip.speed;
         Some(Self {
             path: project.asset_path(dir, asset),
             still,
-            at: if still { 0 } else { (at * 1000.0) as i64 },
-            focus: clip.focus.map_or((500, 500), |at| {
+            at: if still { 0 } else { (moment * 1000.0) as i64 },
+            focus: inspector::subject(project, clip, moment).map_or((500, 500), |at| {
                 ((at.x * 1000.0) as u16, (at.y * 1000.0) as u16)
             }),
         })

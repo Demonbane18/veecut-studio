@@ -17,7 +17,7 @@ use crate::{icons::Icon, kit, services::style_title};
 
 mod files;
 mod give;
-mod kinds;
+pub(crate) mod kinds;
 mod pictures;
 mod projects;
 mod run;

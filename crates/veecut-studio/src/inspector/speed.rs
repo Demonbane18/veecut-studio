@@ -82,7 +82,6 @@ fn curves(ui: &mut Ui, state: &mut Inspector, tool: Option<&Tool>) {
         state.ramped = Some(strength);
         state.strength = strength;
     }
-    let before = state.strength;
     let mut chosen = None;
     kit::tiles(ui, 1 + Curve::ALL.len(), |ui, index| {
         let curve = index.checked_sub(1).map(|index| Curve::ALL[index]);
@@ -99,15 +98,14 @@ fn curves(ui: &mut Ui, state: &mut Inspector, tool: Option<&Tool>) {
             chosen = Some(curve);
         }
     });
-    ui.add_space(2.0);
-    kit::row(ui, "Strength", |ui| {
-        let all = Strength::ALL.map(|strength| (strength, strength.label()));
-        kit::segments(ui, &mut state.strength, &all);
-    });
-    if state.strength != before
-        && let Some((curve, _)) = now
-    {
-        chosen = Some(Some(curve));
+    if let Some((curve, _)) = now {
+        ui.add_space(2.0);
+        kit::row(ui, "Strength", |ui| {
+            let all = Strength::ALL.map(|strength| (strength, strength.label()));
+            if kit::segments(ui, &mut state.strength, &all) {
+                chosen = Some(Some(curve));
+            }
+        });
     }
     if let Some(curve) = chosen {
         state.wish = Some(Wish::Ramp(curve, state.strength));

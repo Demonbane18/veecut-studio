@@ -342,10 +342,13 @@ fn caption_lines(
         if a.position != b.position {
             let up = b.position < a.position;
             how.push(if up { "moved up" } else { "moved down" });
+        } else if a.fixed != b.fixed {
+            how.push("moved");
         }
         let same = CaptionStyle {
             size: a.size,
             position: a.position,
+            fixed: a.fixed,
             max_words: a.max_words,
             max_chars: a.max_chars,
             ..b.clone()

@@ -599,7 +599,7 @@ impl Studio {
         if self.services.agent_busy || self.ask.run.is_some() {
             return "Add another request. It runs next.".into();
         }
-        if doc.project.main().items.is_empty() {
+        if doc.project.duration() <= 0.0 {
             return "Add a recording first".into();
         }
         if self.has_section() {

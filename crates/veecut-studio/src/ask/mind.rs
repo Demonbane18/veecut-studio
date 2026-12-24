@@ -198,7 +198,7 @@ impl Mind {
         };
         self.project = Some((edit, Arc::clone(&project)));
         let files = (epoch, project.assets.len());
-        if self.heard != Some(files) && !project.main().items.is_empty() {
+        if self.heard != Some(files) && project.duration() > 0.0 {
             self.heard = Some(files);
             self.measure(ws.clone(), doc.path.clone(), Arc::clone(&project));
         }

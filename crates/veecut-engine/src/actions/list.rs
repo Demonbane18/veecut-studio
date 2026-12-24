@@ -1499,7 +1499,7 @@ fn first_draft(scene: &Scene) -> Result<Draft> {
     // project starts without any.
     let mut older = false;
     for version in versions.filter_map(|file| Project::load(file).ok()) {
-        if made(&version) && !version.main().items.is_empty() {
+        if made(&version) && version.duration() > 0.0 {
             return Ok(match older {
                 true => Draft::Saved(version.into()),
                 false => Draft::Gone,

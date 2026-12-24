@@ -321,7 +321,7 @@ impl Studio {
             });
         }
         let most = self.ask.rows.max(2);
-        if !words.is_empty() || doc.project.main().items.is_empty() {
+        if !words.is_empty() || doc.project.duration() <= 0.0 {
             here.truncate(most);
         } else if let Some(kind) = self.services.agent {
             here.truncate(most.div_ceil(2));

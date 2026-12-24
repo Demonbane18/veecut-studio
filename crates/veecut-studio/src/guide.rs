@@ -84,12 +84,14 @@ pub(crate) fn current(facts: &Facts) -> Option<Step> {
 }
 
 /// The steps in a column, the current one with its buttons. The finished video's buttons come
-/// last.
-pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts) -> Option<Act> {
+/// last. `short`: only the current one, where there is no room for all.
+pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts, short: bool) -> Option<Act> {
     let next = current(facts);
     let mut act = None;
     ui.horizontal(|ui| {
         ui.heading("First steps");
+        let count = STEPS.iter().filter(|step| done(**step, facts)).count();
+        ui.weak(format!("{count} of {}", STEPS.len()));
         let right = egui::Layout::right_to_left(egui::Align::Center);
         ui.with_layout(right, |ui| {
             let close = ui.add(kit::icon_button(Icon::X, "Close first steps"));
@@ -99,6 +101,9 @@ pub(crate) fn ui(ui: &mut egui::Ui, facts: &Facts) -> Option<Act> {
     ui.spacing_mut().item_spacing.y = 2.0;
     for step in STEPS {
         let now = next == Some(step);
+        if short && !now {
+            continue;
+        }
         let (icon, ink) = if done(step, facts) {
             let check = Icon::CHECK_CIRCLE.filled(true).tint(theme::OK);
             (check, theme::TEXT_MUTED)
@@ -204,6 +209,7 @@ impl Studio {
             .panel()
             .map_or(window.bottom(), |panel| panel.top());
         let gap = f32::from(theme::GAP);
+        let short = bottom - window.top() < 480.0;
         let act = egui::Area::new(egui::Id::unique("first_steps"))
             .kind(egui::UiKind::Popup)
             .order(egui::Order::Middle)
@@ -214,8 +220,10 @@ impl Studio {
                 frame
                     .show(ui, |ui| {
                         ui.set_width(WIDTH);
-                        let act = self::ui(ui, &self.guide_facts());
-                        inspector::receipt(ui, &doc.project);
+                        let act = self::ui(ui, &self.guide_facts(), short);
+                        if !short {
+                            inspector::receipt(ui, &doc.project);
+                        }
                         act
                     })
                     .inner
@@ -303,7 +311,7 @@ mod tests {
                 ..Facts::default()
             };
             stage.settle(|panel| {
-                ui(panel, &facts);
+                ui(panel, &facts, false);
             });
             let has = |name| crate::testing::find(&stage.parts, name).is_some();
             assert_eq!((has("Pause"), has("Play")), (playing, !playing));

@@ -332,7 +332,7 @@ impl Studio {
             Ok(()) => {
                 self.services.prompt.clear();
                 self.ask.emptied();
-                self.ask.leave(ctx);
+                self.ask.close(ctx);
             }
             Err(error) => {
                 self.note_draft = draft;

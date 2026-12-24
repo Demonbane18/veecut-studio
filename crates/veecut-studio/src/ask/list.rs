@@ -645,7 +645,7 @@ impl Studio {
                     self.services.prompt.clear();
                 }
                 self.run_step(step);
-                self.ask.leave(ctx);
+                self.ask.close(ctx);
                 return;
             }
             Pick::Fill(words) => {
@@ -659,14 +659,14 @@ impl Studio {
             }
             Pick::Styles => {
                 clear(self);
-                self.ask.leave(ctx);
+                self.ask.close(ctx);
                 self.browse.tab = Tab::Looks;
                 self.browse.looks.part = looks::Part::Look;
                 return;
             }
             Pick::Export => {
                 clear(self);
-                self.ask.leave(ctx);
+                self.ask.close(ctx);
                 self.open_export();
                 return;
             }

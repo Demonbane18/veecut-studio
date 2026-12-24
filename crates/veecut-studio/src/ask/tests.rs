@@ -354,6 +354,24 @@ fn the_box_and_its_lists_stay_in_the_window_at_every_size() {
     let mut rig = edit();
     let ctx = rig.ctx.clone();
     until(&mut rig, "next steps", |studio| studio.ask.mind.ready());
+    // Every question fits the smallest one, with a way to say no.
+    rig.size = egui::vec2(738.0, 492.0);
+    for (says, names) in [
+        (Says::NeedsAgent, ["Connect an agent", "Close"]),
+        (Says::GoBack(1, Some(2)), ["Go back", "Keep them"]),
+        (Says::VoiceModel(574_000_000), ["Download", "Not now"]),
+    ] {
+        rig.studio.ask.says = Some(says);
+        for _ in 0..3 {
+            rig.frame(vec![]);
+        }
+        let field = find(&rig.parts, "What should change").unwrap().rect;
+        for name in names {
+            let part = find(&rig.parts, name).unwrap_or_else(|| panic!("no {name}"));
+            assert!(part.rect.left() > field.left() - 40.0, "{name}");
+        }
+    }
+    rig.studio.ask.says = None;
     for size in [[738.0, 492.0], [960.0, 640.0], [1440.0, 900.0]] {
         rig.size = size.into();
         for words in ["", "/", "@", "make it square"] {

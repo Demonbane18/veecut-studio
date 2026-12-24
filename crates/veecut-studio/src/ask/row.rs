@@ -416,14 +416,14 @@ impl Studio {
                     if ui.add(kit::filled("Connect an agent")).clicked() {
                         act = Some(Act::Connect);
                     }
-                    if ui.add(kit::quiet("What works here")).clicked() {
+                    if second(ui, "What works here") {
                         act = Some(Act::WhatWorks);
                     }
                 } else {
                     if ui.add(kit::filled("Do that part")).clicked() {
                         act = Some(Act::Do(part));
                     }
-                    if ui.add(kit::quiet("Connect an agent")).clicked() {
+                    if second(ui, "Connect an agent") {
                         act = Some(Act::Connect);
                     }
                 }
@@ -483,11 +483,14 @@ impl Studio {
                 });
             }
         }
-        if let Some(first) = times.first() {
+        // The words come first; the places fill what is left beside them.
+        let first = times.first();
+        if let Some(first) =
+            first.filter(|_| ui.available_width() > title.size().x.min(170.0) + 70.0)
+        {
             if ui.add(kit::icon_button(Icon::PLAY, "Play it")).clicked() {
                 act = Some(Act::Play((first - 1.0).max(0.0)));
             }
-            // The words come first; the places fill what is left beside them.
             let room = ui.available_width() - title.size().x.max(200.0) - 70.0;
             let shown = times.len().min(((room / 46.0).max(0.0) as usize).min(3));
             if shown > 0 && times.len() > shown {
@@ -581,6 +584,15 @@ impl Studio {
         }
         ctx.request_repaint();
     }
+}
+
+/// The other choice in a question, where there is room for it. True when it was pressed.
+fn second(ui: &mut egui::Ui, name: &str) -> bool {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let words = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font, theme::TEXT);
+    ui.available_width() > words.size().x + 24.0 && ui.add(kit::quiet(name)).clicked()
 }
 
 fn failed_words(note: &Note) -> Words {

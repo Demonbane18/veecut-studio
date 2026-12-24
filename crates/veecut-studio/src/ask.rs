@@ -136,16 +136,21 @@ impl Ask {
             ctx.memory_mut(|memory| memory.request_focus(field));
             return true;
         }
+        self.close(ctx);
+        true
+    }
+
+    /// Folds the box, list and all, and gives the keyboard back.
+    pub(super) fn close(&mut self, ctx: &egui::Context) {
         self.open = false;
         self.list = list::List::default();
         let before = self.before.take();
         ctx.memory_mut(|memory| {
-            memory.surrender_focus(field);
+            memory.surrender_focus(note_field());
             if let Some(id) = before {
                 memory.request_focus(id);
             }
         });
-        true
     }
 
     /// An edit was made here. What a request did stays on show, with the way back; what another
@@ -760,7 +765,9 @@ impl Studio {
         let icon = Icon::CLOCK_COUNTER_CLOCKWISE;
         let button = ui.add(kit::tool(icon, "Earlier requests").on(self.ask.history));
         if button.clicked() {
-            self.ask.history = !self.ask.history;
+            // The drawer takes the place of the box, which would lie half under it.
+            self.ask.close(ui.ctx());
+            self.ask.history = true;
         }
     }
 

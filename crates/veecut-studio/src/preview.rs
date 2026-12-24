@@ -312,7 +312,7 @@ impl Studio {
             self.picture.point = !self.picture.point;
             if self.picture.point {
                 // The box would cover part of the picture.
-                self.ask.leave(ui.ctx());
+                self.ask.close(ui.ctx());
                 if self.playback.playing {
                     self.toggle_play(ui.ctx());
                 }

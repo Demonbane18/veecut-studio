@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 
 use crate::project::{Filter, FilterLook, Tune};
 
@@ -568,13 +568,7 @@ impl Cube {
 
 /// Reads and checks a `.cube` file.
 pub(crate) fn read_cube(path: &Path) -> Result<Cube> {
-    let size = std::fs::metadata(path)
-        .with_context(|| format!("reading {}", path.display()))?
-        .len();
-    if size > MAX_CUBE_BYTES {
-        bail!("{} is too large to be a .cube color file", path.display());
-    }
-    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let bytes = crate::fsutil::read_up_to(path, MAX_CUBE_BYTES)?;
     parse_cube(&String::from_utf8_lossy(&bytes))
         .map_err(|why| anyhow!("{} is not a .cube color file: {why}", path.display()))
 }
@@ -866,6 +860,26 @@ mod tests {
             let got = parse_cube(text).err().unwrap_or_default();
             assert!(got.contains(why), "{text:?}: {got:?}");
             assert!(!got.contains('\n'));
+        }
+    }
+
+    #[test]
+    fn a_color_file_is_read_only_when_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("huge.cube");
+        let huge = std::fs::File::create(&file).unwrap();
+        huge.set_len(MAX_CUBE_BYTES + 1).unwrap();
+        let error = |path: &Path| read_cube(path).err().unwrap().to_string();
+        assert!(error(&file).contains("too large"));
+        // A pipe or a device in a project from somebody else may never end.
+        #[cfg(unix)]
+        {
+            let pipe = dir.path().join("pipe.cube");
+            let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+            assert!(made.unwrap().success());
+            let to = pipe.clone();
+            std::thread::spawn(move || std::fs::write(to, "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n"));
+            assert!(error(&pipe).contains("not a file"));
         }
     }
 }

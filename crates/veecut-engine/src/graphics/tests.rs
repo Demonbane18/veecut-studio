@@ -1891,6 +1891,15 @@ fn project_font_copy_is_listed_once_and_a_missing_file_is_skipped() {
     g.load_project_fonts(&project, tmp.path());
     assert_eq!(g.loaded_fonts.len(), 1);
     project.fonts.push("fonts/missing.ttf".into());
+    // A pipe or a device in a project from somebody else may never end.
+    #[cfg(unix)]
+    {
+        let pipe = tmp.path().join("fonts/pipe.ttf");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        project.fonts.push("fonts/pipe.ttf".into());
+        std::thread::spawn(move || std::fs::copy(src, pipe));
+    }
     g.load_project_fonts(&project, tmp.path());
     assert_eq!(g.loaded_fonts.len(), 1);
 }

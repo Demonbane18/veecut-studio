@@ -1,5 +1,6 @@
-//! The cuts between main clips. A cut with a transition carries a mark: click it to change it, drag
-//! it to make the transition longer or shorter. Over any other cut a plus appears that adds one.
+//! The cuts between main clips. A cut with a transition carries a mark: click it to change it with
+//! the cards of the Transitions tab, drag it to make the transition longer or shorter. Over any
+//! other cut a plus appears that adds one.
 
 use std::collections::HashSet;
 
@@ -18,7 +19,6 @@ use super::{
 };
 use crate::{
     icons::Icon,
-    kit::{self, Unit},
     theme::{ACCENT, BG_FLOAT, TEXT},
 };
 
@@ -108,7 +108,6 @@ impl Timeline {
             return false;
         }
         let mut on_mark = false;
-        let mut chosen = None;
         for pair in main.items.windows(2) {
             let (before, item) = (&pair[0], &pair[1]);
             let own = transition(item);
@@ -153,7 +152,7 @@ impl Timeline {
                         .into_iter()
                         .any(|kind| self.put_on_cut(project, &item.id, kind, changes));
                     if fits {
-                        self.cut_open = true;
+                        self.cut_clicked = true;
                     } else {
                         self.trouble = Some("These clips are too short for a transition.".into());
                     }
@@ -162,10 +161,7 @@ impl Timeline {
                 continue;
             };
             let stretched = self.stretch.as_ref().filter(|s| s.item == item.id);
-            let length = match stretched {
-                Some(stretch) => stretch.now,
-                None => self.length.filter(|_| selected).unwrap_or(own.duration),
-            };
+            let length = stretched.map_or(own.duration, |stretch| stretch.now);
             let half = (length as f32 * g.pps / 2.0).max(1.0);
             let band = Rect::from_x_y_ranges(x - half..=x + half, area.y_range());
             painter.rect_filled(
@@ -256,92 +252,18 @@ impl Timeline {
                 }
             }
             if response.clicked() {
-                self.cut_open = !(self.cut_open && selected);
                 self.cut = Some(item.id.clone());
-                self.length = None;
+                self.cut_clicked = true;
                 selection.clear();
             }
             if response.secondary_clicked() {
                 self.cut = Some(item.id.clone());
-                self.cut_open = false;
                 selection.clear();
                 self.menu_on = On::Cut(item.id.clone());
             }
-            self.menus.push(response.clone());
-            if self.cut.as_deref() == Some(item.id.as_str()) {
-                chosen = Some((response, item, own));
-            }
-        }
-        if self.cut.is_none() {
-            (self.cut_open, self.length) = (false, None);
-        }
-        if let Some((mark, item, own)) = chosen {
-            let mut open = self.cut_open;
-            kit::popover(&mark, &mut open, 250.0, |ui| {
-                self.settings(ui, project, item, own, changes);
-            });
-            self.cut_open &= open;
+            self.menus.push(response);
         }
         on_mark
-    }
-
-    /// What can be set about a transition, under its mark.
-    fn settings(
-        &mut self,
-        ui: &mut egui::Ui,
-        project: &Project,
-        item: &Item,
-        own: &Transition,
-        changes: &mut Vec<Op>,
-    ) {
-        let all: Vec<_> = (TransitionKind::ALL.iter())
-            .map(|kind| (*kind, kind.label()))
-            .collect();
-        let mut kind = own.kind;
-        if kit::choice_row(ui, "Kind", &mut kind, &all).changed() {
-            self.last_transition = kind;
-            self.length = None;
-            if !self.put_on_cut(project, &item.id, kind, changes) {
-                self.trouble = Some(format!("{} does not fit on this cut.", kind.label()));
-            }
-            return;
-        }
-        let frame = project.canvas.frame();
-        let longest = ops::longest(project, &item.id, own.kind).max(frame);
-        let mut length = self.length.unwrap_or(own.duration);
-        let row = kit::slider_row(
-            ui,
-            "Length",
-            &mut length,
-            frame..=longest,
-            Unit::new(1.0, 2, " s"),
-            own.kind.usual_length(project.canvas.fps).min(longest),
-        );
-        if row.changed() {
-            self.length = Some(length);
-        }
-        // Dragging or typing it is one edit, made at the end.
-        if !row.dragged()
-            && !row.has_focus()
-            && let Some(duration) = self.length.take()
-            && (duration - own.duration).abs() > 1e-6
-        {
-            let wanted = Transition {
-                kind: own.kind,
-                duration,
-            };
-            changes.extend(ops::one_cut(project, &item.id, Some(&wanted)).ops);
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui.button("On every cut").clicked() {
-                self.on_every_cut(project, own, changes);
-            }
-            if ui.button((Icon::TRASH, "Remove")).clicked() {
-                changes.extend(remove(project, &item.id));
-                self.cut = None;
-            }
-        });
     }
 
     /// The same transition on all cuts, and how many of them had no room.

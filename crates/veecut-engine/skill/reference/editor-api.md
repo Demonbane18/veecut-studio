@@ -286,7 +286,7 @@ Studio fills in these lengths when you pick a kind, capped at the clip's length.
 - `pixelate`: block size as a fraction of the canvas height, 0 off; try `0.012` for an arcade look.
 - `recolor`: turns one band of hues into another, in degrees from 0 to 360 (0 red, 120 green, 240 blue). `from` above `to` wraps through red.
 
-`mask` cuts a clip out along a mask video, for example the speaker cut out of their own camera: `{"asset":"asset-9","offset":12.4,"outline":0.006}`. `veecut cutout` makes it; do not write one by hand. The mask's brightness is the clip's opacity, `offset` is the source time where the mask video starts, and `outline` (0 to 0.05 of the canvas height) draws a white sticker edge. Patch `outline` to change the edge; to remove a cut-out, delete its clip on the `Cut-out` track.
+`mask` tells the person in a clip from the background along a mask video: `{"asset":"asset-9","offset":12.4,"outline":0.006,"blur":0}`. `veecut do blur_background`, `veecut do remove_background` and `veecut cutout` make it; do not write one by hand. The mask is as bright as a pixel is the person's, and `offset` is the source time where the mask video starts. With `blur` at 0 the background is gone; above 0 it stays and is blurred, barely at 0.1 and to nothing but its colors at 1. Patch `{"mask":{...,"blur":0.7}}` with the other fields as they are to change it at once, or `{"mask":null}` to show the clip as it was filmed. `outline` (0 to 0.05 of the canvas height) draws a white sticker edge around a person without a background. A cut-out made by `veecut cutout` is a clip of its own on the `Cut-out` track: delete that to remove it.
 
 #### More clip fields
 

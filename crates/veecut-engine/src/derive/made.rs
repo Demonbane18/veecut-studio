@@ -160,21 +160,27 @@ pub(super) fn make(
         };
         // The record first: a file without one counts as unfinished.
         fsutil::write_atomic(&record(&file), &serde_json::to_vec_pretty(&origin)?)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&part, fs::Permissions::from_mode(0o644))?;
-        }
-        part.persist(&file)
-            .with_context(|| format!("saving {}", file.display()))?;
+        keep(part, &file)?;
     }
     adopt(job, project, &shot.asset.id, &file, id, role)
 }
 
-const PART: &str = ".making-";
+/// Begins the name of a file that is still being made.
+pub(crate) const PART: &str = ".making-";
+
+/// Gives a finished file its name.
+pub(crate) fn keep(part: tempfile::TempPath, file: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&part, fs::Permissions::from_mode(0o644))?;
+    }
+    part.persist(file)
+        .with_context(|| format!("saving {}", file.display()))
+}
 
 /// Removes what killed runs left behind.
-fn sweep(folder: &Path) {
+pub(crate) fn sweep(folder: &Path) {
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let ours = entry.file_name().to_string_lossy().starts_with(PART);
         if ours && fsutil::untouched(&entry.path()) {
@@ -334,6 +340,11 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op> {
     set("/look", json!(next.look), base.look != next.look);
     set("/tracks", json!(next.tracks), base.tracks != next.tracks);
     set(
+        "/canvas/backdrop",
+        json!(next.canvas.backdrop),
+        base.canvas.backdrop != next.canvas.backdrop,
+    );
+    set(
         "/markers",
         json!(next.markers),
         base.markers != next.markers,
@@ -342,7 +353,7 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op> {
 }
 
 /// `next` as the ops make it, so what a tool returns has passed every check an op does.
-pub(super) fn checked(base: &Project, next: &Project) -> Result<Project> {
+pub(crate) fn checked(base: &Project, next: &Project) -> Result<Project> {
     let mut project = base.clone();
     ops::apply_all(&mut project, &changes(base, next))?;
     Ok(project)

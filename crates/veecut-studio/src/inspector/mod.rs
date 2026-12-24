@@ -91,8 +91,9 @@ pub(crate) struct Inspector {
     pub keyed: HashSet<String>,
     /// What a form asked for that needs the rest of the editor.
     pub wish: Option<Wish>,
-    /// A person is being cut out of the selected clip.
-    pub cutting: bool,
+    /// A clip tool is at work; how strongly it blurs what is behind the person when it does that,
+    /// 0 for taking it away.
+    pub dressing: Option<Option<f32>>,
     /// Several things are selected, so nothing about one of them alone.
     many: bool,
     pictures: Pictures,
@@ -113,7 +114,12 @@ pub(crate) enum Wish {
     Crop,
     /// Click the colour of the green screen on the footage.
     Dropper,
-    Person,
+    /// Blur what is behind the person, or take it away with a blur of 0, in this clip or the whole
+    /// video.
+    Person {
+        blur: f32,
+        whole: bool,
+    },
     /// Put words between the person and what is behind them.
     Behind,
     Ramp(Option<Curve>, Strength),

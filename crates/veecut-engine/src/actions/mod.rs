@@ -4,6 +4,7 @@
 //! turns typed words into actions and [`run`] does one. An action works on a copy of the project
 //! through `ops`; the caller saves the result as one undo step.
 
+mod background;
 mod captions;
 mod cuts;
 mod inputs;
@@ -281,6 +282,8 @@ pub fn run(
         "picture_here" => picture::here(&mut edit),
         "add_broll" => picture::broll(&mut edit),
         "hide_this" => picture::hide(&mut edit),
+        "blur_background" => background::blur(&mut edit),
+        "remove_background" => background::remove(&mut edit),
         "cinematic" => picture::cinematic(&mut edit),
         "apply_style" => picture::apply_style(&mut edit),
         "punch_ins" => picture::punch_ins(&mut edit),

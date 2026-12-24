@@ -202,6 +202,27 @@ hide the bottom left | hide_this area=bottom_left
 blur the top left corner from 0:05 to 0:10 | hide_this area=top_left from=5 to=10
 takpan ang baba | hide_this area=bottom
 censor the middle between 2 and 4 seconds | hide_this area=center from=2 to=4
+blur the background | blur_background
+blur my background please | blur_background
+make the background blurry | blur_background
+add background blur | blur_background
+i-blur mo yung background | blur_background
+i-blur yung nasa likod ko | blur_background
+blur the background a bit | blur_background strength=soft
+blur the background more | blur_background strength=strong
+blur the background from 0:05 to 0:10 | blur_background from=5 to=10
+remove the background blur | blur_background strength=off
+unblur the background | blur_background strength=off
+ibalik yung background | blur_background strength=off
+remove the background | remove_background
+cut out the background please | remove_background
+tanggalin mo ang background | remove_background
+alisin yung nasa likod ko | remove_background
+use earth.jpg as my background | remove_background file=asset-2
+replace the background with earth.jpg | remove_background file=asset-2
+put earth.jpg behind me | remove_background file=asset-2
+make the background white | remove_background color=#FFFFFF
+blur the background and make the captions yellow | blur_background ; caption_style color=#FFE100
 make it cinematic | cinematic
 give it a cinematic look | cinematic
 make it look like a movie | cinematic
@@ -277,9 +298,10 @@ make it better | -
 make it more engaging | -
 make it go viral | -
 fix the lighting | -
-blur the background | -
 blur my face | -
-remove the background | -
+remove the background noise | -
+blur the people in the background | -
+replace the background with a beach | -
 make me look younger | -
 translate the captions to Tagalog | -
 add captions in Spanish | -

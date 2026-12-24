@@ -63,6 +63,7 @@ From [gquthier/autonomous-sop-video](https://github.com/gquthier/autonomous-sop-
 | "Subtitles cover the toolbar" | `{"op":"set","path":"/captions/position","value":0.1}` if the toolbar is at the bottom |
 | "Add a step card" | `{"op":"add_text","text":"STEP 2/5","start":30.0,"duration":3.0,"preset":"counter"}` |
 | "Show the shortcut" | `{"op":"add_text","text":"Cmd+Shift+P","start":51.0,"duration":2.0,"preset":"label"}` |
+| "Remove the background of my camera" | `veecut do remove_background --item ID` with the id of the small camera clip from `veecut status --json`; `blur_background` blurs it instead |
 | "Subtitle file for YouTube" | `veecut transcript --srt` |
 
 More in `reference/editor-api.md`, relative to the loaded `SKILL.md` directory, never the workspace root.

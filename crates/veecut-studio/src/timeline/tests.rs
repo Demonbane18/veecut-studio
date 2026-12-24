@@ -1429,9 +1429,9 @@ fn a_cut_gets_a_transition_with_a_click_and_a_length_with_a_drag() {
     );
     assert_eq!(rig.timeline.cut.as_deref(), Some("clip-2"));
     assert_eq!(rig.start("clip-2"), 4.0, "nothing moved");
-    // Closed again, a drag on its mark to the right makes it longer.
-    rig.timeline.cut_open = false;
+    assert!(rig.timeline.take_clicked_cut(), "its cards are to be shown");
     rig.frame(vec![]);
+    // A drag on its mark to the right makes it longer.
     let pps = rig.timeline.geometry.unwrap().pps;
     let mark = rig.at("clip-1", 4.25);
     let ops = rig.swipe(&[

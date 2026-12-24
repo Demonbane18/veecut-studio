@@ -53,12 +53,11 @@ const REVEAL_AT: f32 = 0.1;
 pub(crate) struct Timeline {
     /// The selected cut, by the main clip after it.
     pub(crate) cut: Option<String>,
-    /// What can be set about that cut shows, and the length it is being given there.
-    cut_open: bool,
-    length: Option<f64>,
+    /// It was clicked in this frame, so its transition is what the person wants to change.
+    cut_clicked: bool,
     stretch: Option<cuts::Stretch>,
     /// What a new transition is.
-    last_transition: TransitionKind,
+    pub(crate) last_transition: TransitionKind,
     zoom: f32,
     /// The zoom that shows the whole edit.
     fit: f32,
@@ -114,8 +113,7 @@ impl Default for Timeline {
     fn default() -> Self {
         Self {
             cut: None,
-            cut_open: false,
-            length: None,
+            cut_clicked: false,
             stretch: None,
             last_transition: TransitionKind::Crossfade,
             zoom: 1.0,
@@ -498,6 +496,11 @@ impl Timeline {
     /// The playhead is being dragged.
     pub(crate) fn scrubbing(&self) -> bool {
         self.scrubbing
+    }
+
+    /// Whether the mark of a cut was just clicked.
+    pub(crate) fn take_clicked_cut(&mut self) -> bool {
+        std::mem::take(&mut self.cut_clicked)
     }
 
     pub fn take_clicked_note(&mut self) -> Option<u64> {

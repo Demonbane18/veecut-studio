@@ -942,6 +942,9 @@ impl Studio {
             &self.waveforms,
             &self.notes,
         );
+        if self.timeline.take_clicked_cut() {
+            self.browse.tab = Tab::Transitions;
+        }
         // What was there, to tell what a card adds.
         let known: HashSet<String> = if self.timeline.added {
             let items = doc.project.tracks.iter().flat_map(|track| &track.items);

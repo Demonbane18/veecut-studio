@@ -195,7 +195,8 @@ impl Studio {
         }
         self.timeline.cut = Some(cut.clone());
         self.browse.transitions.chosen = Some((cut, at));
-        if kind.is_some() {
+        if let Some(kind) = kind {
+            self.timeline.last_transition = kind;
             self.audition(ctx, at - 0.8, at + 0.8);
         }
     }

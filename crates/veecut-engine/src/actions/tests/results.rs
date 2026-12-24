@@ -571,6 +571,46 @@ fn a_spot_is_hidden_for_as_long_as_asked() {
 }
 
 #[test]
+fn the_background_blurs_goes_and_comes_back() {
+    let mut desk = desk();
+    let main = |p: &Project| p.main().clone();
+    let first = main(&desk.p);
+    let blur = |p: &Project| -> Vec<f32> {
+        let mask = |item: &Item| item.clip().unwrap().mask.as_ref().unwrap().blur;
+        p.main().items.iter().map(mask).collect()
+    };
+    let done = desk.keep("blur_background from=2 to=4");
+    assert_eq!(done.detail, "0:02 to 0:04");
+    assert_eq!(desk.p.main().items.len(), 3);
+    assert!((2.0..4.0).contains(&done.look_at.unwrap()));
+    assert!(desk.p.main().items[0].clip().unwrap().mask.is_none());
+
+    desk.p.tracks[0] = first.clone();
+    desk.keep("blur_background");
+    let medium = blur(&desk.p);
+    assert!(
+        desk.refuses("blur_background")
+            .contains("like that already")
+    );
+    desk.keep("blur_background strength=strong");
+    assert!(blur(&desk.p)[0] > medium[0]);
+    desk.keep("remove_background file=earth.jpg");
+    assert_eq!(blur(&desk.p), [0.0]);
+    assert_eq!(
+        desk.p.canvas.backdrop,
+        Some(crate::project::Backdrop::Image {
+            asset: "asset-2".into()
+        })
+    );
+    desk.keep("blur_background strength=off");
+    assert_eq!(main(&desk.p), first);
+    assert!(
+        desk.refuses("blur_background strength=off")
+            .contains("as it was filmed")
+    );
+}
+
+#[test]
 fn the_cinematic_bars_stay_on_top_and_come_once() {
     let mut desk = desk();
     desk.keep("cinematic");
@@ -852,7 +892,9 @@ fn every_suggestion_changes_the_edit() {
             measure(&scene, &Stop::default()).unwrap();
             let next = suggest(&scene, 50);
             assert!(next.len() >= 3, "{name}: {next:?}");
-            for s in next.iter().filter(|s| s.action != "check_video") {
+            // Blurring the background has a test of its own: this one would make eight masks.
+            let slow = ["check_video", "blur_background"];
+            for s in next.iter().filter(|s| !slow.contains(&s.action)) {
                 let done = run(s.action, &s.inputs, &scene, &mut |_| {}, &Stop::default())
                     .unwrap_or_else(|e| panic!("{name}: {s:?}: {e:#}"));
                 assert_ne!(done.project, desk.p, "{name}: {s:?}");

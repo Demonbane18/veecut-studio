@@ -414,7 +414,9 @@ impl<'a> Writer<'a> {
             clip.zooms.len() + usize::from(clip.ken_burns.is_some()),
         );
         self.leave("transition", usize::from(clip.transition.is_some()));
-        self.leave("cut-out speaker", usize::from(clip.mask.is_some()));
+        self.leave("cut-out speaker", usize::from(clip.cut_out()));
+        let blurred = clip.mask.is_some() && !clip.cut_out();
+        self.leave("blurred background", usize::from(blurred));
         self.leave("crop", usize::from(clip.crop.is_some()));
         self.leave("turned clip", usize::from(clip.turn != 0));
         self.leave("mirrored clip", usize::from(clip.flip_x || clip.flip_y));

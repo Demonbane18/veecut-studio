@@ -110,7 +110,7 @@ The 157 sticker pictures in `crates/veecut-engine/assets/stickers/` are the 3D s
 
 ## Cut-out model
 
-`veecut cutout` uses MODNet by Zhanghan Ke et al. ([github.com/ZHKKKe/MODNet](https://github.com/ZHKKKe/MODNet)), Apache-2.0, through the ONNX export [Xenova/modnet](https://huggingface.co/Xenova/modnet) (Apache-2.0 on its model card). VeeCut pins revision `fa2fa546052fba4c08921230a26cc69a333fca12`, file `onnx/model.onnx`, 25,888,640 bytes, SHA-256 `07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9`. The model is not bundled: it is downloaded on first use to `~/.veecut/models/` and checked against that size and hash.
+`veecut cutout` and blurring or removing a background use MODNet by Zhanghan Ke et al. ([github.com/ZHKKKe/MODNet](https://github.com/ZHKKKe/MODNet)), Apache-2.0, through the ONNX export [Xenova/modnet](https://huggingface.co/Xenova/modnet) (Apache-2.0 on its model card). VeeCut pins revision `fa2fa546052fba4c08921230a26cc69a333fca12`, file `onnx/model.onnx`, 25,888,640 bytes, SHA-256 `07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9`. The model is not bundled: it is downloaded on first use to `~/.veecut/models/` and checked against that size and hash.
 
 ## Voices
 

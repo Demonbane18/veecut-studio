@@ -47,7 +47,7 @@ pub(super) fn form(
 ) -> bool {
     let mut canvas = project.canvas.clone();
     let mut chosen = None;
-    let changed = section(ui, "Background", true, |ui| {
+    let changed = section(ui, "Canvas", true, |ui| {
         let now = Behind::of(&canvas);
         let blurred = own.map(|own| state.pictures.blurred(own));
         kit::tiles(ui, Behind::ALL.len(), |ui, index| {

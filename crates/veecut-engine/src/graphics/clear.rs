@@ -44,7 +44,7 @@ pub(crate) fn faces(project: &Project, item: &str, (start, end): (f64, f64)) -> 
         .flat_map(|track| &track.items)
         .filter(|other| other.id != item && other.start <= start && other.end() >= end)
         .filter_map(Item::clip)
-        .any(|clip| clip.frame.is_none() && clip.mask.is_none());
+        .any(|clip| clip.frame.is_none() && !clip.cut_out());
     if cutaway {
         Vec::new()
     } else {

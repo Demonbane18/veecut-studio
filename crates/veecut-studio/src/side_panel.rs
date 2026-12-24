@@ -54,7 +54,7 @@ impl Studio {
                     self.group_panel(ui);
                 }
                 let Some(doc) = &self.document else { return };
-                self.inspector.cutting = self.clip_tools.busy();
+                self.inspector.dressing = self.clip_tools.busy().then(|| self.clip_tools.blurs());
                 let keyed = self.inspector.keyed.clone();
                 let scene = inspector::Scene {
                     project: &doc.project,
@@ -107,7 +107,7 @@ impl Studio {
                 }
                 return;
             }
-            Wish::Person => ClipTool::Person,
+            Wish::Person { blur, whole } => ClipTool::Person { blur, whole },
             Wish::Behind => ClipTool::Behind,
             Wish::Reverse => ClipTool::Reverse,
             Wish::Ramp(curve, strength) => ClipTool::Ramp(curve, strength),

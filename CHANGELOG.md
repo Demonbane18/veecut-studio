@@ -35,6 +35,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Select several clips and change them together, or give one clip's color, sound or moves to all.
 - The font list shows every font in its own letters.
 
+- Blur or take away the background behind a person, for the whole video or any part, over cuts: `veecut do "blur the background"`, or put a picture or a color behind you with `remove_background`. It says how long it takes before it starts, and another strength is instant.
 - Type words and get a voice-over: `veecut say "…"` puts it on the timeline, with captions in exactly your words. English and Filipino voices run on your computer, free and offline after one download that VeeCut asks about first. `veecut voices` lists them, and you can add your own voice.
 - Turn a script into a finished explainer or documentary without recording anything: `veecut edit --script script.txt --voice Ximena --broll …`.
 - Stickers: 157 pictures, arrows, ticks and labels like "Wait for it", and pictures of your own. Search in English or Tagalog, click one, and it lands beside the face with a small pop. It can pulse, float or wiggle. `veecut sticker fire --at 5` and "add a fire sticker at 5 seconds" do the same.
@@ -67,6 +68,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Text in the Plain and Meter styles, and text that was turned, comes and goes the way you choose.
 - The volume of a silent clip over the video no longer pretends to do something: turn on **Play its sound** first.
 - Simple edits without an agent: `veecut do "cut the pauses and add captions"` understands plain English and Taglish, `veecut do` suggests what to improve next with real numbers, and `veecut do --list` shows all 28 actions. Each request is one step to undo.
+- Cutting a speaker out is more than ten times faster, and what the furniture behind them does no longer flickers in and out.
+- An edit handed to DaVinci Resolve or Final Cut Pro no longer plays the sound of clips over the main track, which is silent in VeeCut.
+- Simple edits without an agent: `veecut do "cut the pauses and add captions"` understands plain English and Taglish, `veecut do` suggests what to improve next with real numbers, and `veecut do --list` shows all 30 actions. Each request is one step to undo.
 - Agents get the same as the MCP tools `do` and `actions`, so a common change takes one call instead of five to thirteen. MCP clients also list ten ready requests.
 - Make an edit a length you choose. VeeCut keeps the strongest whole sentences, in order.
 - Six caption looks by name, and fixing a misheard word everywhere it shows.

@@ -10,9 +10,9 @@
 mod around;
 mod beat;
 mod follow;
-mod frames;
+pub(crate) mod frames;
 mod freeze;
-mod made;
+pub(crate) mod made;
 mod ramp;
 mod reverse;
 mod shake;
@@ -66,7 +66,7 @@ pub struct Job<'a> {
 pub const STOPPED: &str = "Stopped. Nothing changed.";
 
 impl Job<'_> {
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         if self.stop.is_stopped() {
             bail!(STOPPED);
         }
@@ -240,7 +240,12 @@ impl Shot {
                     .clip()
                     .is_some_and(|c| c.mask.is_some() && c.asset == self.clip.asset)
         });
-        if self.clip.mask.is_some() || (self.track == 0 && covers) {
+        if self.clip.mask.is_some() {
+            bail!(
+                "What was done to this clip's background would no longer fit. Take it off first and do it again afterwards."
+            );
+        }
+        if self.track == 0 && covers {
             bail!("The cut-out speaker would no longer fit this clip. Cut them out afterwards.");
         }
         Ok(())

@@ -60,6 +60,7 @@ All the short-form rules in `talking-head-short.md` (from Herk Edit Kit, MIT) ap
 | "Better title" | `patch` the hook text item: `{"op":"patch","item":"text-1","patch":{"text":"The *one* pricing mistake"}}` |
 | "Make 3 more" | `veecut edit SAME-FILE --kind clips --clips 6`. It reuses the transcript, but makes all six again, so the first three repeat the earlier ones. |
 | "I don't like clip 3" | Leave its project and draft alone and say so; nothing needs deleting |
+| "Blur the background" | `veecut do "blur the background" -p SLUG` for each clip they mean |
 | "Horizontal too" | `veecut render -p SLUG --aspect 16:9` |
 
 More in `reference/editor-api.md`, relative to the loaded `SKILL.md` directory, never the workspace root.

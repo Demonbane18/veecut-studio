@@ -10,7 +10,7 @@ use std::sync::{
 use veecut_engine::{
     derive::{self, Curve, Made, Strength},
     generate::Stop,
-    matte,
+    matte::{self, Part},
 };
 
 use super::*;
@@ -35,8 +35,9 @@ pub(super) enum ClipTool {
     Sound,
     /// Keeps the crop on who or what moves.
     Follow,
-    /// Cuts the person out of what is behind them.
-    Person,
+    /// Blurs what is behind the person, or takes it away with a blur of 0: in this clip, or in the
+    /// whole video.
+    Person { blur: f32, whole: bool },
     /// Puts huge words between the person and what is behind them.
     Behind,
 }
@@ -50,7 +51,9 @@ impl ClipTool {
             Self::Steady(_) => "Steadying",
             Self::Sound => "Taking out the sound",
             Self::Follow => "Following",
-            Self::Person | Self::Behind => "Cutting out",
+            Self::Person { blur, .. } if blur > 0.0 => "Blurring the background",
+            Self::Person { .. } => "Removing the background",
+            Self::Behind => "Cutting out",
         }
     }
 
@@ -68,7 +71,7 @@ impl ClipTool {
             Self::Freeze | Self::Steady(_) | Self::Follow => video,
             Self::Reverse | Self::Ramp(..) => video || asset.kind == AssetKind::Audio,
             Self::Sound => video && asset.has_audio,
-            Self::Person => track.kind.is_visual() && asset.kind != AssetKind::Audio,
+            Self::Person { .. } => track.kind.is_visual() && asset.kind != AssetKind::Audio,
             Self::Behind => video && track.kind == TrackKind::Main,
         }
     }
@@ -81,7 +84,11 @@ impl ClipTool {
             Self::Steady(strength) => derive::steady(job, project, item, strength),
             Self::Sound => derive::sound(job, project, item),
             Self::Follow => derive::follow(job, project, item),
-            Self::Person => matte::person(job, project, item),
+            Self::Person { blur, whole } => match (whole, blur > 0.0) {
+                (false, _) => matte::person(job, project, item, blur),
+                (true, true) => matte::blur_background(job, project, Part::Whole, blur),
+                (true, false) => matte::remove_background(job, project, Part::Whole, None),
+            },
             Self::Behind => matte::behind(job, project, item, at, BEHIND, "WORDS"),
         }
     }
@@ -180,6 +187,14 @@ pub(super) struct ClipTools {
 impl ClipTools {
     pub(super) fn busy(&self) -> bool {
         self.making.is_some()
+    }
+
+    /// How strongly the background is being blurred, 0 while it is taken away.
+    pub(super) fn blurs(&self) -> Option<f32> {
+        match self.making.as_ref()?.task {
+            Task::Tool(ClipTool::Person { blur, .. }) => Some(blur),
+            _ => None,
+        }
     }
 }
 

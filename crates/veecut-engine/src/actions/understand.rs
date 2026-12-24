@@ -1488,6 +1488,59 @@ impl Reader<'_> {
                     _ => {}
                 }
             }
+            "blur_background" | "remove_background" => {
+                let picked = |item: &&Item| {
+                    slots.contains(&Slot::This) && self.scene.selection.contains(&item.id)
+                };
+                let part = match ask.pull(|s| matches!(s, Slot::Range(..))) {
+                    Some(Slot::Range(a, b)) => Some((a, b)),
+                    _ => (project.main().items.iter().find(picked))
+                        .map(|item| (item.start, item.end())),
+                };
+                if let Some((from, to)) = part {
+                    ask.set("from", time(from));
+                    ask.set("to", time(to));
+                }
+                if action.id == "blur_background" {
+                    if ask.take("SHARPAGAIN")
+                        || ask.rest == BTreeSet::from(["REMOVE", "HIDE", "BACKGROUND"])
+                    {
+                        ask.set("strength", "off".into());
+                        ask.rest = BTreeSet::from(["HIDE", "BACKGROUND"]);
+                    } else if ask.take("BIT") || ask.take("SMALL") {
+                        ask.set("strength", "soft".into());
+                    } else if ask.take("MORE") {
+                        ask.set("strength", "strong".into());
+                    }
+                } else {
+                    // "Use beach.jpg as my background", "make the background white".
+                    let behind =
+                        ask.pull(|s| matches!(s, Slot::File(_, AssetKind::Image) | Slot::Color(_)));
+                    let new = behind.is_some();
+                    match behind {
+                        Some(Slot::File(file, _)) => {
+                            // "As background" means music, but not with a picture.
+                            if ask.take("MUSIC") {
+                                ask.rest.insert("BACKGROUND");
+                            }
+                            ask.take("PICTURE");
+                            ask.set("file", file);
+                        }
+                        Some(Slot::Color(color)) if super::cuts::on_camera(project) => {
+                            ask.take("COLOR");
+                            ask.set("color", color.to_string());
+                        }
+                        Some(_) => return None,
+                        None => {}
+                    }
+                    if new {
+                        for word in ["MAKE", "USE", "ADD", "REMOVE", "replace", "swap"] {
+                            ask.take(word);
+                        }
+                        ask.rest.insert("REMOVE");
+                    }
+                }
+            }
             "change_shape" => {
                 let Some(Slot::Shape(shape)) = ask.pull(|s| matches!(s, Slot::Shape(_))) else {
                     return None;

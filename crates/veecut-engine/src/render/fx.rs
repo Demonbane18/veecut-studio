@@ -7,6 +7,7 @@
 //! Graphics / Motion Graphics V3 skills; code written fresh.
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use image::RgbaImage;
@@ -631,6 +632,11 @@ pub(crate) fn apply_mask(layer: &mut [u8], mask: &[u8], w: usize) {
     });
 }
 
+/// Blur radius of a background, as a fraction of the picture's height, for an amount from 0 to 1.
+pub(super) fn softness(amount: f32) -> f32 {
+    0.02 * amount + 0.12 * amount * amount
+}
+
 /// `a * b / 255`, rounded, for a and b in 0..=255.
 #[inline]
 pub(super) fn mul255(a: u32, b: u32) -> u8 {
@@ -646,6 +652,7 @@ pub(crate) struct Work {
     grid_t: Vec<f32>,
     pub(super) edge: Vec<u8>,
     pub(super) glow: Vec<u8>,
+    back: Vec<u8>,
     pub(super) light: Vec<[f32; 3]>,
 }
 
@@ -658,6 +665,7 @@ impl Work {
             grid_t: Vec::new(),
             edge: Vec::new(),
             glow: Vec::new(),
+            back: Vec::new(),
             light: Vec::new(),
         }
     }
@@ -696,6 +704,62 @@ impl Work {
         if alpha {
             unpremultiply(px, w);
         }
+    }
+
+    /// Blurs what `mask` leaves dark in the opaque picture `px`, inside `cols` and `rows`. The
+    /// person's colours stay out of the blur, so no glow of them stands around their edge.
+    pub fn blur_behind(
+        &mut self,
+        px: &mut [u8],
+        mask: &[u8],
+        (w, h): (u32, u32),
+        radius: f32,
+        (cols, rows): (Range<usize>, Range<usize>),
+    ) {
+        let stride = w as usize * 4;
+        // How much of each pixel in one row is background.
+        let behind = |y: usize| {
+            let (inside, cols) = (rows.contains(&y), &cols);
+            let mask = mask[y * stride..][..stride].as_chunks::<4>().0;
+            mask.iter().enumerate().map(move |(x, m)| {
+                if inside && cols.contains(&x) {
+                    255 - mul255(luma(m).into(), m[3].into())
+                } else {
+                    0
+                }
+            })
+        };
+        let mut back = std::mem::take(&mut self.back);
+        back.clear();
+        back.extend_from_slice(px);
+        par_rows(&mut back, stride, |first, band| {
+            for (k, line) in band.chunks_exact_mut(stride).enumerate() {
+                for (p, a) in line
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(behind(first + k))
+                {
+                    p[3] = a;
+                }
+            }
+        });
+        self.blur(&mut back, w, h, radius, true);
+        par_rows(px, stride, |first, band| {
+            for (k, line) in band.chunks_exact_mut(stride).enumerate() {
+                let soft = back[(first + k) * stride..][..stride].as_chunks::<4>().0;
+                let pixels = line.as_chunks_mut::<4>().0.iter_mut().zip(soft);
+                for ((p, soft), a) in pixels.zip(behind(first + k)) {
+                    // With no background near there is no colour to take.
+                    if a > 0 && soft[3] > 0 {
+                        for c in 0..3 {
+                            p[c] = mix_byte(p[c], soft[c], f32::from(a) / 255.0);
+                        }
+                    }
+                }
+            }
+        });
+        self.back = back;
     }
 
     /// Radial zoom blur toward the centre of `small` (`sw` x `sh`), spread over `amount` of the

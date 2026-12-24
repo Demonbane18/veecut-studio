@@ -1640,7 +1640,7 @@ mod tests {
 
         // The eyedropper opens with the green screen, and a click takes the colour under it.
         editor.rig.settle();
-        editor.rig.click("Cut out", false);
+        editor.rig.click("Background", false);
         // Until it has slid open.
         for _ in 0..30 {
             editor.rig.frame(vec![]);

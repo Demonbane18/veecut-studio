@@ -81,7 +81,7 @@ impl Backdrops {
         if source.alpha {
             over(&mut self.small, background);
         }
-        let radius = (0.02 * amount + 0.12 * amount * amount) * sh as f32;
+        let radius = fx::softness(amount) * sh as f32;
         work.blur(&mut self.small, sw, sh, radius, false);
         enlarge(&self.small, sw as usize, sh as usize, target, hole);
         Ok(())

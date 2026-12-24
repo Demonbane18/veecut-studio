@@ -29,12 +29,12 @@ pub(super) fn form(
     };
     changed |= fit(ui, state, project, kind, clip);
     ui.add_space(4.0);
+    if !state.many {
+        changed |= cut::form(ui, state, scene, kind, own.clone(), clip);
+    }
     if kind == TrackKind::Main {
         let covering = covers.then_some(&mut *clip);
         changed |= backdrop::form(ui, state, project, own, covering, ops);
-    }
-    if !state.many {
-        changed |= cut::form(ui, state, scene, kind, clip);
     }
     changed |= cut::shape(ui, project, kind, clip);
     if kind == TrackKind::Overlay {

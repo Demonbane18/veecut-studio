@@ -22,7 +22,8 @@ xattr -dr com.apple.quarantine "VeeCut Studio.app" veecut
 <details>
 <summary>Which release has what, and how each one was tested</summary>
 
-- [v0.3.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.0) is the release to use. Agents and services are opt-in, you edit on the picture itself, and long, HDR and Taglish recordings work. Before the release, the whole first edit (sample, Auto-edit, play, export) ran in the app on an Apple Silicon Mac mini. Dragging on the picture with a real mouse is not tried yet.
+- [v0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) is the release to use. It is v0.3.0 with one fix: Higgsfield no longer fails after one lost connection. Before the release, the whole first edit (sample, Auto-edit, play, export) ran in the app on an Apple Silicon Mac mini. Dragging on the picture with a real mouse is not tried yet.
+- [v0.3.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.0) made agents and services opt-in, added editing on the picture itself, and made long, HDR and Taglish recordings work.
 - The [v0.2.0 pre-release](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.2.0) added the guided first edit, styles you can mix part by part, drag and drop, Higgsfield and faster export.
 - [v0.1.0](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.1.0) is the first release. Please don't use it: a workspace from someone else could run programs on your computer. v0.2.0 fixed that.
 - For a development build, sign in to GitHub and download the `veecut-macos-arm64` artifact from a successful [Package macOS run](https://github.com/Demonbane18/veecut-studio/actions/workflows/package-macos.yml?query=branch%3Amain) on `main`.
@@ -44,7 +45,7 @@ CI builds VeeCut and runs every test on macOS, Ubuntu and Windows (x64).
 
 `veecut.exe` is not signed, so SmartScreen may warn the first time you run it. `.\veecut.exe doctor` shows what is ready and what is missing.
 
-v0.3.0 passes every test on Windows in CI, but nobody has tried its ZIP by hand on a Windows PC yet. The last one tried by hand was v0.1.0 on Windows 10 x64: playback, a trim with Undo and Redo, and a 720p export worked. Live edits by a coding agent and local speech to text are unverified on Windows.
+v0.3.1 passes every test on Windows in CI, but nobody has tried its ZIP by hand on a Windows PC yet. The last one tried by hand was v0.1.0 on Windows 10 x64: playback, a trim with Undo and Redo, and a 720p export worked. Live edits by a coding agent and local speech to text are unverified on Windows.
 
 <details>
 <summary>Direct links, development builds and building on Windows</summary>

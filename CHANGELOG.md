@@ -4,6 +4,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ## Unreleased
 
+Nothing yet.
+
+## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24
+
 ### Fixed
 
 - One lost connection no longer makes Higgsfield fail when you connect it, load its models or check a price. VeeCut asks again beside the silent request and takes the first answer. It never repeats a request that spends credits.

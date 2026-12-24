@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use veecut_engine::{
-    actions::{self, Group, InputKind, Match, Scene, Suggestion},
+    actions::{self, Action, Group, InputKind, Match, Scene, Suggestion},
     generate::Stop,
 };
 
@@ -41,6 +41,37 @@ pub(in crate::app) struct Answer {
     pub matches: Vec<Match>,
     /// What VeeCut could do of a longer request.
     pub part: Vec<Match>,
+    /// What comes closest when it can do none of it.
+    pub near: Near,
+}
+
+/// What comes closest to words VeeCut did not understand.
+#[derive(Default)]
+pub(in crate::app) struct Near {
+    /// Why it does not do that, when it knows.
+    pub why: Option<&'static str>,
+    /// Requests close to it that work, by what they do.
+    pub say: Vec<Vec<Step>>,
+    pub actions: Vec<&'static Action>,
+}
+
+impl Near {
+    fn to(words: &str, scene: &Scene) -> Self {
+        let near = actions::closest(words, scene, 3);
+        let steps = |say: &String| {
+            let steps = actions::understand(say, scene);
+            steps.iter().map(Step::from).collect()
+        };
+        Self {
+            why: near.why,
+            say: near.say.iter().map(steps).collect(),
+            actions: near.actions,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.why.is_none() && self.say.is_empty() && self.actions.is_empty()
+    }
 }
 
 pub(in crate::app) struct Mind {
@@ -104,6 +135,11 @@ impl Default for Mind {
                     answer.matches = actions::understand(words, &scene);
                     if answer.matches.is_empty() {
                         answer.part = part(words, &scene);
+                    }
+                    // One word is the start of something.
+                    let several = words.split_whitespace().count() > 1;
+                    if several && answer.matches.is_empty() && answer.part.is_empty() {
+                        answer.near = Near::to(words, &scene);
                     }
                 }
                 answer.about = question.about;

@@ -716,6 +716,7 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
                 at: args.at,
                 dry_run: args.dry_run,
                 download: args.download,
+                mcp: true,
                 ..Place::default()
             };
             ctx.do_it(&args.project, &ask, &place, &mut progress)
@@ -1217,6 +1218,14 @@ mod tests {
         ] {
             assert!(call(&workspace, "do", &args).is_err(), "{args}");
         }
+        // What to call instead, and not a command for a terminal.
+        let middle = json!({"request": "cut the middle"});
+        let error = format!("{:#}", call(&workspace, "do", &middle).err().unwrap());
+        let instead = "Try `do` with {\"request\":\"cut 0:0";
+        assert!(
+            error.contains(instead) && !error.contains("veecut do"),
+            "{error}"
+        );
         assert_eq!(load(), before);
         // Numbers may come as numbers, and inputs go with words too.
         for args in [

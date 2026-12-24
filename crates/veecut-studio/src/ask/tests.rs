@@ -256,6 +256,57 @@ fn without_an_agent_the_box_says_so_only_when_it_needs_one() {
     assert_eq!((shape(&rig).as_str(), steps(&rig)), ("1:1", 1));
 }
 
+#[test]
+fn words_it_does_not_know_get_the_closest_it_has() {
+    let name = "words_it_does_not_know_get_the_closest_it_has";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    write(&mut rig, "cut the middle");
+    until(&mut rig, "the closest", |studio| studio.ask.mind.settled());
+    let instead = note_flow::in_words(&rig.studio.ask.mind.answer.near.say[0]);
+    assert!(rig.sees(&instead), "{instead}");
+    rig.key(egui::Key::Enter);
+    until(&mut rig, "the row", |studio| {
+        matches!(studio.ask.says, Some(Says::NeedsAgent))
+    });
+    assert!(rig.sees("VeeCut can't do exactly that") && rig.sees("Connect an agent"));
+    let before = rig.project().duration();
+    // One press does it, and the words it stood for are done with.
+    rig.click(&instead, false);
+    until(&mut rig, "the cut", |studio| {
+        studio.ask.run.is_none() && studio.ask.says.is_some()
+    });
+    assert_eq!(steps(&rig), 1, "{}", title(&rig));
+    assert!(rig.project().duration() < before - 4.0);
+    assert!(rig.studio.services.prompt.is_empty());
+}
+
+#[test]
+fn a_title_nobody_gave_words_is_typed_right_away() {
+    let name = "a_title_nobody_gave_words_is_typed_right_away";
+    if !isolated(module_path!(), name) {
+        return;
+    }
+    let mut rig = edit();
+    ask(&mut rig, "add a title");
+    assert_eq!(steps(&rig), 1, "{}", title(&rig));
+    for _ in 0..3 {
+        rig.frame(vec![]);
+    }
+    rig.frame(vec![egui::Event::Text("Day 1".into())]);
+    rig.frame(vec![]);
+    rig.click("Done", false);
+    rig.frame(vec![]);
+    let titles = rig.project().tracks.iter().flat_map(|track| &track.items);
+    let mut titles = titles.filter_map(|item| match &item.body {
+        ItemBody::Text(text) => Some(text.text.as_str()),
+        _ => None,
+    });
+    assert_eq!((titles.next(), titles.next()), (Some("Day 1"), None));
+}
+
 /// Connects a script in place of Claude Code, which puts each of `edits` in the project's place, a
 /// moment apart, and then says `last`.
 fn agent(rig: &mut Rig, edits: &[Project], last: &str) {

@@ -173,7 +173,7 @@ fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "edit",
-                description: "Edit recordings with a recipe (talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo, music-video, documentary). Renders to outbox/ unless no_render=true. Use a returned project_slugs entry as project for later calls. Without files it edits the newest video in inbox/. Explainer accepts audio or video narration, ordered B-roll, optional music and motion hold/push/glide (omit for recipe defaults). Documentary edits take B-roll files and find=true to search free, licence-tracked footage. Takes minutes for long recordings.",
+                description: "Edit recordings with a recipe (talking-head-short, talking-head-long, tutorial, podcast, clips, vlog, explainer, promo, music-video, documentary). Renders to outbox/ unless no_render=true. Use a returned project_slugs entry as project for later calls. Without files it edits the newest video in inbox/. Explainer accepts audio or video narration, ordered B-roll, optional music and motion hold/push/glide (omit for recipe defaults). Documentary edits take B-roll files and find=true to search free, licence-tracked footage. For an explainer or documentary without a recording, pass the narration as script: VeeCut speaks it with the voice named in voice (see voices), and files and broll are its pictures. Takes minutes for long recordings.",
                 schema: input_schema::<EditArgs>(),
             },
             Tool {
@@ -240,6 +240,16 @@ fn tools() -> &'static [Tool] {
                 name: "captions",
                 description: "Change caption mode, or rebuild caption pages from the words in the edit. An edit without a transcript is listened to first, which can take minutes. With rebuild, keep_matching keeps the current words on pages whose start and end still match, so hand corrections survive. Reports added, removed, retimed and reworded pages. Saves an undo step.",
                 schema: input_schema::<CaptionsArgs>(),
+            },
+            Tool {
+                name: "voices",
+                description: "The voices that can speak a script: name, how it sounds, languages (most speak Filipino and English), and state. ready speaks now, offline and free. download needs one download of that many bytes, which only the person can agree to. needs_key needs the person's own key. Gemini and ElevenLabs voices send the script to those companies and may charge the person, so use one only when they ask for it. credit is what a published video owes the maker.",
+                schema: json!({ "type": "object", "properties": {} }),
+            },
+            Tool {
+                name: "say",
+                description: "Speak text with a voice from voices and add it to the project as a voice-over, one undo step. Write it the way it should be said; numbers, dates and pesos are read out by themselves, and an empty line is a longer pause. captions=true adds captions in its exact words. at is the start in seconds (default: after the last voice-over). If the voice still needs a download, this stops and names the size: ask the person, and only after their yes call it again with download=true. Returns the clip id, start, length, and in review the sentences a person should listen to. You cannot hear it, so never say how it sounds.",
+                schema: input_schema::<crate::speak_cmd::SayArgs>(),
             },
             Tool {
                 name: "note",
@@ -385,6 +395,15 @@ fn mcp_write_path(ctx: &Ctx, path: &Path) -> Result<PathBuf> {
     }
     ctx.ws.check_output(&out)?;
     Ok(out)
+}
+
+/// Text a tool takes as such or as the name of a text file, which has to be in the workspace.
+fn mcp_text(ctx: &Ctx, text: String) -> Result<String> {
+    let file = Path::new(&text);
+    if file.is_file() {
+        return Ok(ctx.workspace_path(file)?.display().to_string());
+    }
+    Ok(text)
 }
 
 fn validate_args(name: &str, args: &Value) -> Result<()> {
@@ -593,17 +612,11 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         }),
         "copy_project" => project_call(ws, args, Ctx::copy),
         "edit" => project_call(ws, args, |ctx, mut args: EditArgs| {
-            let copy = args
-                .copy
-                .as_deref()
-                .filter(|copy| Path::new(copy).is_file())
-                .map(|copy| ctx.workspace_path(Path::new(copy)))
-                .transpose()?;
-            if let Some(file) = copy {
-                args.copy = Some(file.display().to_string());
-            }
+            args.copy = args.copy.map(|c| mcp_text(ctx, c)).transpose()?;
+            args.script = args.script.map(|s| mcp_text(ctx, s)).transpose()?;
             ctx.edit(args, &mut progress)
-        }),
+        })
+        .map_err(crate::speak_cmd::ask_the_person),
         "cutout" => project_call(ws, args, |ctx, args| ctx.cutout(args, &mut progress)),
         // JSON only: never a file or standard input, which carries this protocol. One op outside an
         // array, or any of them as a JSON string, works as well.
@@ -637,6 +650,12 @@ fn call(workspace: &Option<PathBuf>, name: &str, args: &Value) -> Result<Out> {
         "transcript_search" => project_call(ws, args, Ctx::transcript_search),
         "cut_phrase" => project_call(ws, args, Ctx::cut_phrase),
         "captions" => project_call(ws, args, Ctx::captions),
+        "voices" => crate::speak_cmd::voices(ws, Default::default()),
+        "say" => project_call(ws, args, |ctx, mut args: crate::speak_cmd::SayArgs| {
+            args.text = mcp_text(ctx, args.text)?;
+            ctx.say(args, &mut progress)
+        })
+        .map_err(crate::speak_cmd::ask_the_person),
         "note" => project_call(ws, args, Ctx::note),
         "undo" => project_call(ws, args, |ctx, args| ctx.undo(args, false)),
         "redo" => project_call(ws, args, |ctx, args| ctx.undo(args, true)),

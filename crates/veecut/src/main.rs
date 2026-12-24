@@ -9,6 +9,7 @@ mod generate_cmd;
 mod mcp;
 mod schema_cmd;
 mod sfx_cmd;
+mod speak_cmd;
 mod verify_cmd;
 
 use std::io::Write;
@@ -96,6 +97,10 @@ enum Command {
     Frames(FramesArgs),
     /// Change the caption mode or rebuild captions from the transcript.
     Captions(CaptionsArgs),
+    /// The voices that can speak a script, or add your own.
+    Voices(speak_cmd::VoicesArgs),
+    /// Speak typed words with one of the voices and add them to a project.
+    Say(speak_cmd::SayArgs),
     /// Pin a note to a moment; --rule also saves it as a lasting rule.
     Note(NoteArgs),
     /// List or add lasting rules (my-rules.md).
@@ -159,7 +164,9 @@ fn main() -> ExitCode {
         Command::Connect(args) => connect_cmd::connect(args, cli.json, ws),
         Command::Disconnect { agent } => connect_cmd::disconnect(&agent),
         Command::Sample => Ctx::open(ws).and_then(|c| c.sample(&mut progress)),
-        Command::Edit(args) => Ctx::open(ws).and_then(|c| c.edit(args, &mut progress)),
+        Command::Edit(args) => Ctx::open(ws)
+            .and_then(|c| c.edit(args, &mut progress))
+            .map_err(speak_cmd::ask_first),
         Command::Status(args) => open_project().and_then(|c| c.status(args)),
         Command::Transcript(args) => open_project().and_then(|c| c.transcript(args)),
         Command::Handoff(args) => open_project().and_then(|c| c.handoff(args)),
@@ -177,6 +184,14 @@ fn main() -> ExitCode {
         Command::Frame(args) => open_project().and_then(|c| c.frame(args)),
         Command::Frames(args) => open_project().and_then(|c| c.frames(args)),
         Command::Captions(args) => open_project().and_then(|c| c.captions(args)),
+        Command::Voices(args) => speak_cmd::voices(ws, args),
+        Command::Say(args) => if args.out.is_some() {
+            Ctx::open(ws)
+        } else {
+            open_project()
+        }
+        .and_then(|c| c.say(args, &mut progress))
+        .map_err(speak_cmd::ask_first),
         Command::Note(args) => open_project().and_then(|c| c.note(args)),
         Command::Rules { command } => Ctx::open(ws).and_then(|c| c.rules(command)),
         Command::Style { command } => Ctx::open(ws).and_then(|c| c.style(command)),

@@ -9,8 +9,10 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use super::speech::{cut_summary, note_reviews, set_focus, source_video, stem};
-use super::{Job, SAMPLE_RATE, add_captions, audio_files, pcm, track_face};
+use super::speech::{
+    cut_summary, lay_voice, narration_cuts, note_reviews, set_focus, source_video, stem,
+};
+use super::{Job, add_captions, audio_files, track_face};
 use crate::analyze;
 use crate::footage::{self, MediaKind, Provider, SearchOptions};
 use crate::generate::PictureLine;
@@ -134,6 +136,16 @@ fn plan_beats(onsets: &[f64], total: f64, has_material: bool) -> Vec<Beat> {
         face_next = true;
     }
     beats
+}
+
+/// The beats of a script nobody is seen saying: pictures from the first word to the last.
+fn without_face(beats: &mut [Beat]) {
+    let mut run = None;
+    for beat in beats {
+        beat.kind = BeatKind::Material;
+        beat.first_in_run = run != Some(beat.run);
+        run = Some(beat.run);
+    }
 }
 
 /// Lower-case letters and digits only, for matching words against the lists below.
@@ -1011,26 +1023,40 @@ fn bind_picture_lines(
 }
 
 pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> {
-    let source = source_video(job)?;
+    // The voice of a script, or a person on camera.
+    let narration = job.req.script.as_ref().and(job.req.voice.clone());
+    let narrated = narration.is_some();
+    let source = match narration {
+        Some(voice) => voice,
+        None => source_video(job)?,
+    };
     let info = media::probe(&source)?;
-    if info.kind != AssetKind::Video {
+    if info.kind != AssetKind::Video && !narrated {
         bail!("{} is not a video", source.display());
     }
     let name = job.req.name.clone().unwrap_or_else(|| stem(&source));
     let canvas = job.canvas(info.fps);
     let fps = canvas.fps;
     let (dir, mut p) = job.start(&name, canvas)?;
-    let src = job.ws.add_asset(&mut p, &dir, &source, AssetRole::Source)?;
+    let role = if narrated {
+        AssetRole::Voice
+    } else {
+        AssetRole::Source
+    };
+    let src = job.ws.add_asset(&mut p, &dir, &source, role)?;
     let transcript = job.transcript(&dir, &p, &src, progress)?;
     progress("Planning cuts");
-    let samples = pcm(&p, &dir, &src)?;
-    let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
-    note_reviews(job, &plan.removed);
-    super::lay_main(&mut p, &src, &plan.keep)?;
-    cut_summary(job, &plan.removed, info.duration, p.duration());
-    progress("Finding the face");
-    let face = track_face(job, &mut p, &src, &source, (0.0, info.duration));
-    set_focus(&mut p, face);
+    let plan = narration_cuts(job, &dir, &p, &transcript)?;
+    if narrated {
+        lay_voice(&mut p, &src, &plan.keep)?;
+    } else {
+        note_reviews(job, &plan.removed);
+        super::lay_main(&mut p, &src, &plan.keep)?;
+        cut_summary(job, &plan.removed, info.duration, p.duration());
+        progress("Finding the face");
+        let face = track_face(job, &mut p, &src, &source, (0.0, info.duration));
+        set_focus(&mut p, face);
+    }
     let total = p.duration();
 
     let words = transcript.placed_words(&p);
@@ -1059,6 +1085,9 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         total,
         !materials.is_empty() || job.req.find || make_pictures,
     );
+    if narrated {
+        without_face(&mut beats);
+    }
     let mut by_run: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     let picture_beats = beats
         .iter()
@@ -1078,6 +1107,9 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             progress,
         );
         if materials.is_empty() && !make_pictures {
+            if narrated {
+                bail!("found no footage for this script; pass your own pictures with --broll");
+            }
             beats = plan_beats(&onsets, total, false);
         }
     }
@@ -1104,6 +1136,18 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         (beats, bindings) = bind_picture_lines(&beats, &existing, &lines, &pictures)
             .into_iter()
             .unzip();
+        if narrated {
+            // Without a speaker to go back to, a line without a picture keeps the one before.
+            without_face(&mut beats);
+            let mut last = bindings.iter().flatten().next().copied();
+            if last.is_none() {
+                bail!("made no pictures for this script; pass your own with --broll");
+            }
+            for binding in &mut bindings {
+                last = binding.or(last);
+                *binding = last;
+            }
+        }
     }
     let chapter_starts: Vec<f64> = chapter_starts(&transcript, &words);
     let mut general = (0..if make_pictures { 0 } else { materials.len() })
@@ -1362,9 +1406,17 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         100.0
     };
     if pictures > 0 {
+        let face = if narrated {
+            String::new()
+        } else {
+            format!("; the face is on screen {face_share:.0}% of the time")
+        };
         job.report.summary.push(format!(
-            "Documentary edit: {pictures} pictures in {} runs, average {:.2} s each; the face is on screen {face_share:.0}% of the time",
-            beats.iter().filter(|b| b.kind == BeatKind::Material && b.first_in_run).count(),
+            "Documentary edit: {pictures} pictures in {} runs, average {:.2} s each{face}",
+            beats
+                .iter()
+                .filter(|b| b.kind == BeatKind::Material && b.first_in_run)
+                .count(),
             (total - face_time) / pictures as f64,
         ));
         job.report.summary.push(format!(

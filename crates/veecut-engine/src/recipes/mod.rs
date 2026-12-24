@@ -10,7 +10,8 @@ mod listen;
 mod receipt;
 pub mod sample;
 mod speech;
-pub use listen::{heard, listen};
+pub(crate) use listen::speakers;
+pub use listen::{heard, listen, unheard};
 pub use receipt::save_edit_receipt;
 
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ use crate::project::{
     Project, TextPreset, TrackKind, VideoKind,
 };
 use crate::render::{self, Quality, RenderOptions};
+use crate::speak::{self, Speak};
 use crate::style::{Format, Pace, Sound, Style};
 use crate::transcribe::{self, Provider, TranscribeOptions};
 use crate::transcript::Transcript;
@@ -89,6 +91,9 @@ pub struct EditRequest {
     pub music: Option<PathBuf>,
     /// Narration or a separate microphone recording.
     pub voice: Option<PathBuf>,
+    /// Narration VeeCut speaks itself, for an explainer or a documentary. `sources` are its
+    /// pictures then, like `broll`.
+    pub script: Option<Speak>,
     /// Text the edit shows: promo lines, list items, or lyrics (plain lines or LRC).
     pub copy: Option<String>,
     pub canvas: Option<Canvas>,
@@ -122,6 +127,7 @@ impl EditRequest {
             broll: Vec::new(),
             music: None,
             voice: None,
+            script: None,
             copy: None,
             canvas: None,
             name: None,
@@ -202,11 +208,17 @@ pub fn edit_until(
         );
     }
     let style = Style::load(&ws.style_path())?;
+    let mut report = EditReport::default();
+    let narrated = match &req.script {
+        Some(script) => Some(narrate(ws, req, script, &mut report, progress, cancel)?),
+        None => None,
+    };
+    let req = narrated.as_ref().unwrap_or(req);
     let mut job = Job {
         ws,
         req,
         style,
-        report: EditReport::default(),
+        report,
         approve_pictures,
         cancel: cancel.clone(),
     };
@@ -244,6 +256,75 @@ pub fn edit_until(
         }
     }
     Ok(report)
+}
+
+/// Speaks the script of `req`. The edit then runs on that recording as on any other narration.
+fn narrate(
+    ws: &Workspace,
+    req: &EditRequest,
+    script: &Speak,
+    report: &mut EditReport,
+    progress: &mut dyn FnMut(&str),
+    cancel: &generate::Stop,
+) -> Result<EditRequest> {
+    if !matches!(req.kind, VideoKind::Explainer | VideoKind::Documentary) {
+        bail!(
+            "a script becomes an explainer or a documentary; {} needs a recording",
+            req.kind.slug()
+        );
+    }
+    if req.voice.is_some() {
+        bail!("pass a script or a narration recording, not both");
+    }
+    let mut req = req.clone();
+    let pictures = std::mem::take(&mut req.sources);
+    req.broll.splice(0..0, pictures);
+    if req.kind == VideoKind::Documentary
+        && req.broll.is_empty()
+        && !req.find
+        && req.picture_style.is_none()
+    {
+        bail!(
+            "a documentary from a script needs pictures: pass them with --broll, or add --find to search free footage"
+        );
+    }
+    // A picture that cannot be used is found out before the voice takes its time.
+    for picture in &req.broll {
+        if media::probe(picture)?.kind == AssetKind::Audio {
+            bail!(
+                "visual {} has no picture; pass an image or video",
+                picture.display()
+            );
+        }
+    }
+    let spoken = speak::speak(script, progress, cancel).map_err(|error| {
+        if cancel.is_stopped() {
+            anyhow::anyhow!(CANCELLED)
+        } else {
+            error
+        }
+    })?;
+    if req.name.is_none() {
+        let words = spoken.transcript.words.iter().take(5);
+        let title = words.map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        req.name = Some(title.trim_matches(|c: char| !c.is_alphanumeric()).into());
+    }
+    req.voice = Some(speak::save_footage(ws, &spoken)?);
+    report.summary.push(format!(
+        "Voice-over by {}, {:.1} s",
+        spoken.voice.name, spoken.seconds
+    ));
+    if let Some(credit) = spoken.voice.credit {
+        report
+            .review
+            .push(format!("{}: {credit}.", spoken.voice.name));
+    }
+    for line in &spoken.review {
+        report.review.push(format!(
+            "Listen to \"{line}\". VeeCut heard other words there."
+        ));
+    }
+    Ok(req)
 }
 
 /// A failed edit must not leave an empty project behind: drops every folder the run created and
@@ -680,6 +761,11 @@ fn words_of(
     }
     // The sample recording carries its own words: no transcriber, speech model or network.
     if let Some(words) = sample::transcript(file, asset_id) {
+        words.save(path)?;
+        return Ok(words);
+    }
+    // So does a voice-over, in the spelling of its script.
+    if let Some(words) = speak::words_of(file, asset_id) {
         words.save(path)?;
         return Ok(words);
     }
@@ -1429,6 +1515,91 @@ mod tests {
             language: None,
             duration: words.last().map_or(0.0, |w| w.end),
             words,
+        }
+    }
+
+    #[test]
+    fn a_script_needs_a_kind_without_a_face_and_pictures_before_it_is_spoken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let error = |change: fn(&mut EditRequest)| {
+            let mut req = EditRequest::new(VideoKind::Documentary);
+            req.script = Some(Speak::new("Nobody says this."));
+            change(&mut req);
+            let mut spoke = false;
+            let error = edit(&ws, &req, &mut |_| spoke = true, &mut |q| Ok(q.credits));
+            assert!(!spoke);
+            error.unwrap_err().to_string()
+        };
+        assert!(error(|_| {}).contains("needs pictures"));
+        assert!(error(|req| req.kind = VideoKind::Vlog).contains("vlog needs a recording"));
+        assert!(error(|req| req.voice = Some("me.m4a".into())).contains("not both"));
+        assert!(std::fs::read_dir(ws.projects()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_spoken_script_is_edited_whole_in_its_own_words_under_pictures() {
+        // A person who repeats himself like this is cut.
+        let text = "This is a very, very good day. This is a very good story. It costs ₱1,500 to tell, and the last line says goodbye.";
+        for kind in [VideoKind::Explainer, VideoKind::Documentary] {
+            let tmp = tempfile::tempdir().unwrap();
+            let ws = Workspace::init(&tmp.path().join("ws")).unwrap();
+            let spoken = speak::tests::spoken(tmp.path(), text);
+            let mut req = EditRequest::new(kind);
+            req.script = Some(Speak::new(text));
+            req.voice = Some(speak::save_footage(&ws, &spoken).unwrap());
+            req.name = Some("Script".into());
+            req.render = false;
+            for shade in [90, 160] {
+                let picture = tmp.path().join(format!("{shade}.png"));
+                image::RgbImage::from_pixel(640, 360, image::Rgb([shade; 3]))
+                    .save(&picture)
+                    .unwrap();
+                req.broll.push(picture);
+            }
+            let mut job = Job {
+                ws: &ws,
+                req: &req,
+                style: Style::default(),
+                report: EditReport::default(),
+                approve_pictures: &mut |q| Ok(q.credits),
+                cancel: Default::default(),
+            };
+            match kind {
+                VideoKind::Explainer => speech::explainer(&mut job, &mut |_| {}).unwrap(),
+                _ => documentary::edit(&mut job, &mut |_| {}).unwrap(),
+            }
+            let p = ws.load_project(&job.report.projects[0]).unwrap().project;
+            let voice = p.tracks.iter().find(|t| t.name == "Voice").unwrap();
+            assert_eq!(voice.items.len(), 1, "{kind:?}");
+            assert!((voice.items[0].duration - spoken.seconds).abs() < 0.05);
+            let shown: Vec<&str> = captions::current(&p)
+                .iter()
+                .flat_map(|page| match &page.body {
+                    ItemBody::Caption(caption) => &caption.words[..],
+                    _ => &[],
+                })
+                .map(|word| word.text.as_str())
+                .collect();
+            assert_eq!(shown.join(" "), text, "{kind:?}");
+            // Pictures from the first moment to the last.
+            let mut pictures: Vec<(f64, f64)> = p
+                .tracks
+                .iter()
+                .flat_map(|t| &t.items)
+                .filter(|item| {
+                    item.clip()
+                        .and_then(|clip| p.asset(&clip.asset))
+                        .is_some_and(|asset| asset.kind == AssetKind::Image)
+                })
+                .map(|item| (item.start, item.end()))
+                .collect();
+            pictures.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(pictures.len() >= 2 && pictures[0].0 == 0.0, "{pictures:?}");
+            for pair in pictures.windows(2) {
+                assert!((pair[1].0 - pair[0].1).abs() < 1e-6, "{kind:?} {pair:?}");
+            }
+            assert!((pictures.last().unwrap().1 - spoken.seconds).abs() < 0.05);
         }
     }
 

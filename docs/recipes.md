@@ -52,6 +52,15 @@ veecut edit --kind explainer --voice inbox/narration.m4a --broll inbox/chart.png
 veecut edit inbox/narration.mp4 --kind explainer --broll inbox/chart.png inbox/demo.mp4 --motion hold --no-render
 ```
 
+No recording? VeeCut can speak a script, in English or Filipino and in the voice you choose:
+
+```sh
+veecut voices
+veecut edit --script inbox/script.txt --voice Ximena --broll inbox/chart.png inbox/demo.mp4
+```
+
+The script is a text file or the words themselves. A voice needs one download, and VeeCut names the size first; add `--download` to agree. Numbers, dates and pesos are read out, and the captions show exactly what you wrote. The same `--script` makes a documentary with `--kind documentary`. To add a voice-over to an edit you already have, use `veecut say "…" --captions`.
+
 Without `--voice`, an audio source supplies narration, or the first video supplies its sound when no audio source is given. `--voice` always takes precedence. Visuals repeat to cover narration; short B-roll repeats within its sentence without shifting later shots. Visual video audio stays muted. Music follows the style's sound setting.
 
 `--motion hold` leaves framing still, `push` adds a smooth 1.0x to 1.12x zoom, and `glide` adds restrained zoom and alternating focus movement. These options apply to images and videos and are valid only for `explainer`. Without one, the recipe chooses the motion. In Studio's New edit, choose Faceless explainer, your narration (audio or video), the pictures and footage in playback order, optional music, and a picture movement: Automatic, Hold, Push or Glide.

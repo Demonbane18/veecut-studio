@@ -99,14 +99,25 @@ impl Transcript {
     }
 
     pub fn sentences(&self) -> Vec<Sentence> {
+        const END: [char; 4] = ['.', '?', '!', '…'];
+        // A script VeeCut spoke was written in sentences: a pause inside one ends nothing, and a
+        // quote mark or an emoji can follow the end mark.
+        let written = self.provider.starts_with(crate::speak::PROVIDER);
         let mut out = Vec::new();
         let mut first = 0;
         for (i, w) in self.words.iter().enumerate() {
-            let ends_sentence = w.text.ends_with(['.', '?', '!', '…']);
-            let long_pause = self
-                .words
-                .get(i + 1)
-                .is_some_and(|n| n.start - w.end >= SENTENCE_GAP);
+            let text = if written {
+                w.text
+                    .trim_end_matches(|c: char| !c.is_alphanumeric() && !END.contains(&c))
+            } else {
+                &w.text
+            };
+            let ends_sentence = text.ends_with(END);
+            let long_pause = !written
+                && self
+                    .words
+                    .get(i + 1)
+                    .is_some_and(|n| n.start - w.end >= SENTENCE_GAP);
             if ends_sentence || long_pause || i + 1 == self.words.len() {
                 let words = &self.words[first..=i];
                 out.push(Sentence {
@@ -522,6 +533,17 @@ mod tests {
             ["Hello there.", "So", "um yes"]
         );
         assert_eq!((s[2].first, s[2].end_word), (3, 5));
+        // In a script VeeCut spoke, a pause is part of the sentence it is in.
+        let mut t = Transcript {
+            provider: format!("{}zonos/ximena", crate::speak::PROVIDER),
+            ..t
+        };
+        t.words[1].text = "there.”".into();
+        let s = t.sentences();
+        assert_eq!(
+            s.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            ["Hello there.”", "So um yes"]
+        );
     }
 
     use crate::project::{Asset, AssetKind, AssetRole, Canvas, VideoKind};

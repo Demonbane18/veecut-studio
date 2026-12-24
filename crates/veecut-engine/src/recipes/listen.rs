@@ -7,31 +7,39 @@ use crate::transcribe::NoSpeech;
 /// The recordings that carry the speech of `project`, in timeline order: clips with sound on the
 /// main track or, when none is heard there, voices on the audio tracks (narration over
 /// pictures). Music, ducked beds and sound effects do not count.
-pub(super) fn speakers(project: &Project) -> Vec<&Asset> {
-    let on = |kind: TrackKind| {
-        let mut found: Vec<&Asset> = Vec::new();
-        let clips = project
-            .tracks
-            .iter()
-            .filter(|track| track.kind == kind && !track.muted)
-            .flat_map(|track| track.items.iter().filter_map(Item::clip))
-            .filter(|clip| !clip.muted && clip.volume > 0.0 && !clip.duck);
-        for asset in clips.filter_map(|clip| project.asset(&clip.asset)) {
-            if asset.has_audio
-                && !matches!(asset.role, AssetRole::Music | AssetRole::Sfx)
-                && !found.iter().any(|known| known.id == asset.id)
-            {
-                found.push(asset);
-            }
-        }
-        found
-    };
-    let main = on(TrackKind::Main);
+pub(crate) fn speakers(project: &Project) -> Vec<&Asset> {
+    let main = voices_on(project, TrackKind::Main);
     if main.is_empty() {
-        on(TrackKind::Audio)
+        voices_on(project, TrackKind::Audio)
     } else {
         main
     }
+}
+
+/// The recordings heard on the tracks of one kind, without music and sound effects.
+fn voices_on(project: &Project, kind: TrackKind) -> Vec<&Asset> {
+    let mut found: Vec<&Asset> = Vec::new();
+    let clips = project
+        .tracks
+        .iter()
+        .filter(|track| track.kind == kind && !track.muted)
+        .flat_map(|track| track.items.iter().filter_map(Item::clip))
+        .filter(|clip| !clip.muted && clip.volume > 0.0 && !clip.duck);
+    for asset in clips.filter_map(|clip| project.asset(&clip.asset)) {
+        if asset.has_audio
+            && !matches!(asset.role, AssetRole::Music | AssetRole::Sfx)
+            && !found.iter().any(|known| known.id == asset.id)
+        {
+            found.push(asset);
+        }
+    }
+    found
+}
+
+/// Words VeeCut spoke itself. They count next to the people on the main track, whose sound would
+/// otherwise be the only one with captions.
+fn is_voice_over(words: &Transcript) -> bool {
+    words.provider.starts_with(speak::PROVIDER)
 }
 
 /// Transcribes every recording heard in the edit and saves the words in its folder `dir`, where
@@ -61,6 +69,15 @@ pub fn listen(
             Err(error) => return Err(error),
         }
     }
+    let known = |heard: &[Transcript], asset: &Asset| heard.iter().any(|t| t.asset == asset.id);
+    for asset in voices_on(project, TrackKind::Audio) {
+        if !known(&heard, asset)
+            && let Ok(words) = Transcript::load(&transcript_path(dir, &asset.id))
+            && is_voice_over(&words)
+        {
+            heard.push(words);
+        }
+    }
     if heard.is_empty() {
         bail!("VeeCut heard no speech in this edit. Captions need a clip with someone talking.");
     }
@@ -69,20 +86,35 @@ pub fn listen(
 
 /// The saved words the captions of an edit come from: those of the recording that was
 /// transcribed first, then those of the others heard on the timeline. Empty when VeeCut has not
-/// listened to this edit yet.
+/// listened to this edit yet; see [`unheard`].
 pub fn heard(dir: &Path, project: &Project) -> Result<Vec<Transcript>> {
     let speakers = speakers(project);
+    let under = voices_on(project, TrackKind::Audio);
     let main = dir.join("transcript.json");
     let mut words = Vec::new();
     for path in Transcript::paths(dir)? {
         let transcript = Transcript::load(&path)?;
         if (path == main && project.asset(&transcript.asset).is_some())
             || speakers.iter().any(|asset| asset.id == transcript.asset)
+            || (is_voice_over(&transcript)
+                && under.iter().any(|asset| asset.id == transcript.asset))
         {
             words.push(transcript);
         }
     }
     Ok(words)
+}
+
+/// Whether VeeCut has to [`listen`] before it can caption an edit: it has no words yet, or only
+/// those of its own voice-overs while other people speak.
+pub fn unheard(dir: &Path, project: &Project) -> Result<bool> {
+    let saved = Transcript::paths(dir)?
+        .iter()
+        .map(|path| Transcript::load(path))
+        .collect::<Result<Vec<_>>>()?;
+    let missing = |asset: &&Asset| !saved.iter().any(|words| words.asset == asset.id);
+    Ok(saved.is_empty()
+        || (saved.iter().all(is_voice_over) && speakers(project).iter().any(missing)))
 }
 
 #[cfg(test)]
@@ -173,6 +205,39 @@ mod tests {
         let track = project.tracks[audio].id.clone();
         ops::apply(&mut project, &clip("narrator", &track, 0.0)).unwrap();
         assert_eq!(ids(&project), ["narrator"]);
+    }
+
+    #[test]
+    fn a_voice_over_keeps_its_captions_next_to_people_on_camera() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = interview();
+        project.assets.push(asset("over", AssetRole::Voice, true));
+        let audio = project.track_of_kind(TrackKind::Audio).unwrap();
+        let track = project.tracks[audio].id.clone();
+        ops::apply(&mut project, &clip("over", &track, 0.0)).unwrap();
+        assert!(unheard(dir.path(), &project).unwrap());
+        let spoken = Transcript {
+            provider: format!("{}zonos/ximena", speak::PROVIDER),
+            ..words("over", &["Typed"])
+        };
+        spoken
+            .save(&dir.path().join("transcript-over.json"))
+            .unwrap();
+        // Its words are known, and those of the people are not.
+        assert!(unheard(dir.path(), &project).unwrap());
+        for person in ["ana", "ben"] {
+            words(person, &["Said"])
+                .save(&dir.path().join(format!("transcript-{person}.json")))
+                .unwrap();
+        }
+        assert!(!unheard(dir.path(), &project).unwrap());
+        let mut ids: Vec<String> = heard(dir.path(), &project)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.asset)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["ana", "ben", "over"]);
     }
 
     #[test]

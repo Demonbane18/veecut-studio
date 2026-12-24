@@ -25,7 +25,7 @@ my-rules.md       lasting rules learned from the user's notes (reference/notes-a
 my-sounds/music/  music beds the recipes may use
 my-sounds/sfx/    sound effects the recipes may use
 footage/          found and AI-generated media, with a .source.json beside each file
-.env              optional keys (GROQ_API_KEY, GITHUB_TOKEN, PEXELS_API_KEY). Never print it.
+.env              optional keys (GROQ_API_KEY, PEXELS_API_KEY, GEMINI_VOICE_KEY and others). Never print it.
 ```
 
 ## First time in a workspace
@@ -63,6 +63,7 @@ The editor is already open and previews changes. Skip the first-time steps. Use 
 | A long video to cut into short vertical clips | `clips` | `workflows/clips.md` |
 | Trip, day or event footage to cut to music | `vlog` | `workflows/vlog.md` |
 | A narration (audio or video) with ordered images or footage, including a faceless short | `explainer` | `workflows/explainer.md` |
+| A script or an idea, and nobody recorded it ("ikaw na mag-voice over") | `explainer` with `--script` | `workflows/explainer.md` |
 | A product launch or ad with lines of text | `promo` | `workflows/promo.md` |
 | A song with footage, or a lyric video | `music-video` | `workflows/music-video.md` |
 | A talk to camera to cut into a fast documentary with found footage ("documentary", "Editor V1 style", "found footage edit") | `documentary` | `workflows/documentary.md` |
@@ -100,6 +101,15 @@ These habits keep small models on track, and they work for big ones too.
 - `veecut qa FILE --words` transcribes a render again and lists words that a sound, the music or a cut masked. Run it before calling a documentary final.
 - A final render refuses any found file whose rights are flagged and not approved. Only the user approves, after checking the file and its licence: ask them to press Approve in Studio's Sources tab or run `veecut sources --approve ASSET` themselves in a terminal. Never approve for them, even when they ask: ops refuse it, and `sources --approve` needs an interactive terminal. Drafts are never blocked.
 
+## Voice-over from typed words
+
+- `veecut voices` lists the voices, how they sound and what they still need. `veecut say "TEXT" --captions` speaks the words and adds them to the project after the last voice-over; `--at T` sets the time, `--voice NAME` the voice, `--speed 1.1` the pace. English, Filipino and Taglish work. It is one step to undo.
+- Write the words as they should be said and shown: captions repeat them exactly. Numbers, dates and pesos are read out by themselves. An empty line is a longer pause. A made-up spelling helps with a name the voice gets wrong, but the captions show it too.
+- **Ask before a download.** A voice that is not on the computer yet stops with its size. Tell the user the size, and add `--download` (MCP `download: true`) only after they say yes.
+- Gemini and ElevenLabs voices send the words to those companies and may charge the user. Use one only when the user names it.
+- You cannot hear the result. Ask the user to listen, above all to the sentences under `review`, and never say how it sounds. To redo a sentence, reword it.
+- "My voice" is the user's own, and only they can add it, in their terminal: `veecut voices --my-voice FILE --consent`. Never offer to copy someone else's voice.
+
 ## Extra skills from the catalog
 
 VeeCut keeps a catalog of community video skills from awesome-claude-video-skills. It refreshes itself when it is older than 24 hours.
@@ -115,7 +125,7 @@ To reuse selected parts, use `veecut skills new NAME --from-project --only capti
 
 ## MCP tools
 
-When VeeCut is connected as an MCP server (`veecut mcp`, which `veecut init` registers in `opencode.json`), you can call tools instead of the command line: `status`, `add`, `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`, `transcript_search`, `cut_phrase`, `cutout`, `captions`, `note`, `undo`, `redo`, `skills_search`, `verify_words`, `find_footage`, `fetch_footage` and `sources`. Tool fields follow the matching command's options; `project` accepts the same selectors as `-p`. Search with `transcript_search` using `{"phrase":"PHRASE"}`, then call `cut_phrase` with the same phrase and, if needed, `"occurrence":2`. `frame`, `frames` and `find_footage` return the PNG as an image you can look at. `edit` takes `find` for documentary edits; `verify_words` is `veecut qa FILE --words`; `sources` cannot approve. `ops` takes JSON only, never a file. An `out` path or `copy` file must be inside the workspace, and nothing is written into inbox/. Use one way or the other; both change the same project.
+When VeeCut is connected as an MCP server (`veecut mcp`, which `veecut init` registers in `opencode.json`), you can call tools instead of the command line: `status`, `add`, `edit`, `ops`, `schema`, `render`, `frame`, `frames`, `transcript`, `transcript_search`, `cut_phrase`, `cutout`, `captions`, `voices`, `say`, `note`, `undo`, `redo`, `skills_search`, `verify_words`, `find_footage`, `fetch_footage` and `sources`. Tool fields follow the matching command's options; `project` accepts the same selectors as `-p`. Search with `transcript_search` using `{"phrase":"PHRASE"}`, then call `cut_phrase` with the same phrase and, if needed, `"occurrence":2`. `frame`, `frames` and `find_footage` return the PNG as an image you can look at. `edit` takes `find` for documentary edits; `verify_words` is `veecut qa FILE --words`; `sources` cannot approve. `ops` takes JSON only, never a file. An `out` path or `copy` file must be inside the workspace, and nothing is written into inbox/. Use one way or the other; both change the same project.
 
 Explainer `edit` accepts optional `"motion":"hold"`, `"push"` or `"glide"` alongside
 ordered `broll`, narration supplied through `voice` or `files`, and optional `music`. Other kinds reject

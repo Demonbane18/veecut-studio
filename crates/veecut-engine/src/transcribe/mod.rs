@@ -110,6 +110,27 @@ pub fn transcribe(
     Ok(transcript)
 }
 
+/// [`transcribe`] on this computer with a speech model that is already here: it downloads nothing
+/// and sends nothing. `None` when there is no such model.
+pub(crate) fn transcribe_if_ready(
+    media: &Path,
+    language: &str,
+    progress: &mut dyn FnMut(&str),
+    cancel: &Stop,
+) -> Result<Option<Transcript>> {
+    let wanted = crate::config::Config::load()?.transcribe.local_model;
+    let Some(model) = local::present(&wanted) else {
+        return Ok(None);
+    };
+    let opts = TranscribeOptions {
+        provider: Some(Provider::Local),
+        language: Some(language.into()),
+        model: Some(model.into()),
+        ..Default::default()
+    };
+    transcribe(media, "", &opts, progress, cancel).map(Some)
+}
+
 pub(crate) fn resolved_mode(opts: &TranscribeOptions) -> (Provider, bool) {
     let (provider, cpu_only) = execution_mode(
         opts,

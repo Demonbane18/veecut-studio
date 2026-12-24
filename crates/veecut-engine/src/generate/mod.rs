@@ -1659,32 +1659,8 @@ pub fn import(
             "B-roll time must be finite and non-negative"
         );
     }
-    let file = fs::canonicalize(&generated.path)?;
-    let known = project
-        .assets
-        .iter()
-        .find(|a| fs::canonicalize(project_dir.join(&a.path)).ok().as_ref() == Some(&file))
-        .map(|a| a.id.clone());
     let mut staged = project.clone();
-    let id = match known {
-        Some(id) => id,
-        None => {
-            let id = ws.add_asset(&mut staged, project_dir, &file, AssetRole::Broll)?;
-            let changes = [
-                Op::Set {
-                    path: "/assets".into(),
-                    value: serde_json::to_value(&staged.assets)?,
-                },
-                Op::Set {
-                    path: "/sources".into(),
-                    value: serde_json::to_value(&staged.sources)?,
-                },
-            ];
-            staged = project.clone();
-            ops::apply_all(&mut staged, &changes)?;
-            id
-        }
-    };
+    let id = ws.asset_for(&mut staged, project_dir, &generated.path, AssetRole::Broll)?;
     if let Some(at) = at {
         ops::apply(
             &mut staged,

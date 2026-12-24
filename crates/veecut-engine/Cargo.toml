@@ -14,6 +14,8 @@ whisper = ["dep:whisper-rs"]
 
 [dependencies]
 anyhow.workspace = true
+# The voices at Google and ElevenLabs send sound as base64; already here through ureq.
+base64 = "0.23"
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
@@ -25,6 +27,8 @@ fast_image_resize = { version = "6", features = ["rayon"] }
 flate2 = "1"
 hound = "3.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# English voices on this computer. `xn` is its tensor crate, whose error type its traits name.
+ptts = "=0.10.1"
 realfft = "3"
 regex = "1"
 rustface = "0.1.7"
@@ -34,7 +38,10 @@ tempfile = "3"
 tiny-skia = "0.12"
 tract-onnx = "0.23.9"
 ureq = { version = "3", features = ["json"] }
+xn = "0.2.16"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# Numbers, dates and prices as words, for a voice to read.
+zyphra-textnorm = { version = "=0.4.3", default-features = false, features = ["lang-en", "lang-tl", "lang-es", "lang-id", "lang-hi", "lang-pt", "lang-ja", "lang-ko", "lang-zh", "prepass"] }
 
 [dev-dependencies]
 rayon = "1"

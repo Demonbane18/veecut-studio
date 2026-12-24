@@ -471,7 +471,7 @@ fn check_download(path: &Path, kind: MediaKind) -> Result<media::MediaInfo> {
     }
 }
 
-fn sidecar_path(file: &Path) -> PathBuf {
+pub(crate) fn sidecar_path(file: &Path) -> PathBuf {
     let mut name = file.as_os_str().to_owned();
     name.push(".source.json");
     PathBuf::from(name)

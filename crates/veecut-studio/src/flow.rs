@@ -241,6 +241,7 @@ impl Studio {
                     "three seconds of playback did not tick \"Play the draft\""
                 );
                 self.browse.tab = Tab::Looks;
+                self.browse.looks.part = looks::Part::Styles;
                 let arcade = self
                     .services
                     .look_skills()

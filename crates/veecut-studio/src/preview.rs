@@ -729,6 +729,28 @@ mod tests {
             frame(s, vec![Event::PointerMoved(pos), press(true)]);
             frame(s, vec![press(false)]);
         };
+        // What a card can do besides trying it is in its menu, also on a right-click.
+        let menu = |s: &mut Studio, card: &str| {
+            let pos = frame(s, vec![])
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == card => {
+                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {card}"));
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(s, vec![Event::PointerMoved(pos), press(true)]);
+            frame(s, vec![press(false)]);
+            frame(s, vec![]);
+        };
+        menu(&mut studio, "Autumn");
         click(&mut studio, "Info");
         frame(&mut studio, vec![]);
         let info = frame(&mut studio, vec![]);
@@ -736,7 +758,8 @@ mod tests {
             |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == "Copy name")
         ));
         assert!(studio.style_trial.is_none());
-        click(&mut studio, "Info");
+        key(&mut studio, Key::Escape, Modifiers::NONE);
+        key(&mut studio, Key::Escape, Modifiers::NONE);
         key(&mut studio, Key::F, Modifiers::COMMAND);
         frame(&mut studio, vec![Event::Text("SEASONAL captions".into())]);
         key(&mut studio, Key::Enter, Modifiers::NONE);
@@ -797,6 +820,7 @@ mod tests {
         assert_eq!(preview.captions, original.captions);
         assert_eq!(std::fs::read(&path).unwrap(), before);
         studio.finish_style_trial(false);
+        menu(&mut studio, "Daylight");
         click(&mut studio, "Apply");
         let doc = studio.document.as_ref().unwrap();
         assert_eq!(doc.project.canvas.aspect_name(), "1:1");
@@ -806,7 +830,8 @@ mod tests {
         assert_eq!(doc.undo.len(), 1);
         studio.undo(false);
         assert_eq!(studio.document.as_ref().unwrap().project, original);
-        click(&mut studio, "Try");
+        frame(&mut studio, vec![]);
+        click(&mut studio, "Daylight");
         assert_eq!(
             studio
                 .style_trial
@@ -838,6 +863,7 @@ mod tests {
         })
         .unwrap();
         studio.browse.tab = Tab::Looks;
+        studio.browse.looks.part = looks::Part::Styles;
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let frame = |studio: &mut Studio, events| {
@@ -889,10 +915,21 @@ mod tests {
                     })
                     .unwrap_or_else(|| panic!("missing {label}"))
             };
+            frame(&mut studio, vec![]);
             let part = if browser {
-                // The thumbnail sits immediately to the left of the Try button.
-                find(&mut studio, "Try", 0.0) - egui::vec2(52.0, 0.0)
+                // Comparing one part, the card itself is what is dragged.
+                find(&mut studio, "Arcade", 40.0)
             } else {
+                let card = find(&mut studio, "Arcade", 40.0);
+                let right = |pressed| Event::PointerButton {
+                    pos: card,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(&mut studio, vec![Event::PointerMoved(card), right(true)]);
+                frame(&mut studio, vec![right(false)]);
+                frame(&mut studio, vec![]);
                 let menu = find(&mut studio, "Use only…", 0.0);
                 frame(
                     &mut studio,
@@ -900,7 +937,7 @@ mod tests {
                 );
                 frame(&mut studio, vec![button(menu, false)]);
                 frame(&mut studio, vec![]);
-                find(&mut studio, "Captions", 40.0)
+                find(&mut studio, "Captions", 60.0)
             };
             frame(
                 &mut studio,

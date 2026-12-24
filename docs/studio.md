@@ -194,7 +194,7 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | --- | --- |
 | `VEECUT_STUDIO_TAB=media\|audio\|text\|captions\|looks` | Opens that tab of the left card, by the word under its icon |
 | `VEECUT_STUDIO_TAB=footage\|sources\|generate` | Opens a part of Media; `sources` is Rights |
-| `VEECUT_STUDIO_TAB=sounds`, `words\|speech`, `styles\|mixes\|look` | Opens a part of Audio, Captions or Looks; `speech` is Lines |
+| `VEECUT_STUDIO_TAB=sounds`, `words\|speech`, `filters\|styles\|mixes\|lut\|look` | Opens a part of Audio, Captions or Looks; `speech` is Lines, `look` is Adjust |
 | `VEECUT_STUDIO_TAB=ask\|guide\|preview` | Opens the prompt box, First steps or full screen |
 | `VEECUT_STUDIO_QUERY=<words>` | Searches `media`, `speech`, `styles` or `mixes`, runs the `footage` search (default `moon`), or fills the prompt of `generate` or `ask`. Captures wait for thumbnails. |
 | `VEECUT_STUDIO_SELECT=<item id>` | Selects that item, so the right card shows it |
@@ -204,7 +204,6 @@ They take effect only with `VEECUT_STUDIO_SHOTS` set. With a tab, a window or an
 | `VEECUT_STUDIO_SIZE=960x640` | Sets the window size in points (minimum 960x640) |
 | `VEECUT_STUDIO_SAFE_AREA=1` | Shows the safe area in the viewer and export preview |
 | `VEECUT_STUDIO_PICTURE=drag\|point` | Holds the selected item halfway through a drag on the picture, or turns Point on |
-| `VEECUT_STUDIO_SOURCES=1` | With `footage`, opens the Sources list instead of searching |
 | `VEECUT_STUDIO_PART=captions` | With `styles`, compares one part across installed styles. Accepts any section name and an optional query. |
 | `VEECUT_STUDIO_HIGGSFIELD=connection\|quote\|finished` | With `generate` and Higgsfield connected: its readiness, a price check, or an existing job. It never creates a job or signs in. |
 | `VEECUT_STUDIO_NEW_KIND=explainer` | Without a project, captures the welcome screen for that kind |

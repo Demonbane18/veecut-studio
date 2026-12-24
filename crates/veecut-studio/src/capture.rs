@@ -505,11 +505,7 @@ impl Studio {
             "media" => self.browse.media.filter.query = words,
             "footage" => {
                 self.browse.media.part = media::Part::Footage;
-                if switch("VEECUT_STUDIO_SOURCES").is_some() {
-                    self.footage.show_sources();
-                } else {
-                    self.footage.search(query.unwrap_or("moon".into()));
-                }
+                self.footage.search(query.unwrap_or("moon".into()));
             }
             "sources" => self.browse.media.part = media::Part::Rights,
             "generate" => {
@@ -531,12 +527,17 @@ impl Studio {
                 self.browse.captions.part = captions::Part::Lines;
                 self.browse.captions.speech.query = words;
             }
-            "look" => {
+            "filters" | "lut" | "look" => {
                 self.browse.tab = Tab::Looks;
-                self.browse.looks.part = looks::Part::Look;
+                self.browse.looks.part = match place {
+                    "filters" => looks::Part::Filters,
+                    "lut" => looks::Part::Lut,
+                    _ => looks::Part::Adjust,
+                };
             }
             "styles" => {
                 self.browse.tab = Tab::Looks;
+                self.browse.looks.part = looks::Part::Styles;
                 if let Some(part) = switch("VEECUT_STUDIO_PART") {
                     let mut sections = look::SECTION_NAMES.into_iter();
                     let section = sections.find(|&name| name == part).context(

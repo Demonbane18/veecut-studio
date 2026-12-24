@@ -210,9 +210,13 @@ pub(crate) fn limit_reason(
 
 /// The tab before Higgsfield is connected. True when the person wants to connect it.
 pub(crate) fn invitation(ui: &mut egui::Ui) -> bool {
-    ui.label("Higgsfield makes pictures and video from your words.");
-    ui.label("Every job uses credits from your plan; you see the price first.");
-    ui.add(crate::kit::filled("Connect Higgsfield")).clicked()
+    let words = "Pictures and video from your words";
+    crate::kit::empty(ui, crate::icons::Icon::MAGIC_WAND, words, None);
+    ui.vertical_centered(|ui| {
+        ui.weak("Uses your Higgsfield credits. You see the price first.");
+        ui.add(crate::kit::filled("Connect Higgsfield")).clicked()
+    })
+    .inner
 }
 
 impl GeneratePanel {
@@ -351,19 +355,15 @@ impl GeneratePanel {
         if matches!(self.readiness, Some(Readiness::Ready { .. })) {
             ui.add_space(4.0);
             let mut changed = false;
-            ui.horizontal(|ui| {
-                let old = self.media;
-                changed |= ui.selectable_value(&mut self.media, Media::Image, "Picture").changed();
-                changed |= ui.selectable_value(&mut self.media, Media::Video, "Video").changed();
-                if old != self.media {
-                    self.model = default_model(self.media).into();
-                    self.models.clear(); self.params.clear(); self.more_models = false;
-                    self.models_due = true;
-                }
-            });
-            ui.label("Describe what to make");
+            let kinds = [(Media::Image, "Picture"), (Media::Video, "Video")];
+            if crate::kit::segments(ui, &mut self.media, &kinds) {
+                changed = true;
+                self.model = default_model(self.media).into();
+                self.models.clear(); self.params.clear(); self.more_models = false;
+                self.models_due = true;
+            }
             changed |= ui.add(egui::TextEdit::multiline(&mut self.prompt).desired_rows(3)
-                .desired_width(f32::INFINITY).hint_text("A quiet forest at sunrise, soft mist between the trees")).changed();
+                .desired_width(f32::INFINITY).hint_text("Describe what to make")).changed();
             let selected = self.models.iter().find(|m| m.id == self.model).map(|m| m.name.as_str()).unwrap_or(&self.model);
             let old_model = self.model.clone();
             egui::ComboBox::from_id_salt("higgsfield_model").icon(crate::kit::caret).selected_text(selected).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
@@ -383,10 +383,9 @@ impl GeneratePanel {
                 if self.models.is_empty() { action = Some(Action::Models); }
             }
             if self.media == Media::Video {
-                ui.horizontal(|ui| {
-                    ui.label("Length");
-                    changed |= ui.selectable_value(&mut self.duration, 5, "5 s").changed();
-                    changed |= ui.selectable_value(&mut self.duration, 10, "10 s").changed();
+                crate::kit::row(ui, "Length", |ui| {
+                    let lengths = [(5, "5 s"), (10, "10 s")];
+                    changed |= crate::kit::segments(ui, &mut self.duration, &lengths);
                 });
                 if self.params.iter().any(|p| p.name == "draft") {
                     changed |= ui.checkbox(&mut self.draft, "Draft (cheaper preview)").changed();

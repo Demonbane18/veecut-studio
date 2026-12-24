@@ -6,6 +6,10 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Added
 
+- Looks shows every filter on your own picture, with a strength slider, for the whole video or one clip. Import your own `.cube` color file from the same tab.
+- Run the pointer across a video in Media to look through it. A file's menu renames, shows, replaces or deletes it, and a missing one has Find on its card.
+- Import a whole folder, and sort or filter the files by kind, name or length.
+
 - Change a clip's speed and its length follows: `set_speed` in `veecut ops` and over MCP keeps the part of the video you chose, moves everything after it, and keeps captions, text and sounds on the picture they belong to.
 - Crop a clip to part of its picture, or mirror it left and right or upside down. Captions keep clear of faces after both.
 - Twenty filters, your own `.cube` color files, and per-clip color: brightness, contrast, saturation, warmth, tint, highlights, shadows, sharpen and fade.
@@ -24,6 +28,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Fixed
 
+- A project with hundreds of files no longer reads pictures of all of them into memory when it opens.
 - An edit handed to DaVinci Resolve or Final Cut Pro no longer plays the sound of clips over the main track, which is silent in VeeCut.
 - Simple edits without an agent: `veecut do "cut the pauses and add captions"` understands plain English and Taglish, `veecut do` suggests what to improve next with real numbers, and `veecut do --list` shows all 28 actions. Each request is one step to undo.
 - Agents get the same as the MCP tools `do` and `actions`, so a common change takes one call instead of five to thirteen. MCP clients also list ten ready requests.
@@ -38,6 +43,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 ### Changed
 
 - The editor has a new look, with icons, cards you can look at before you add them, and fewer words. A plus on every card puts it at the playhead.
+- Styles are large cards on your own picture: click to try one, then Apply. Free footage is a grid with the licence in one word, and Rights is one list with a tick when all is well.
 - Messages appear over the picture and go away by themselves. Errors stay until you close them.
 - Tracks with nothing on them stay hidden until you drag something in.
 - The keys for the tabs follow their new order: Cmd+1 Media, Cmd+2 Audio, Cmd+3 Text, Cmd+4 Captions, Cmd+5 Looks.

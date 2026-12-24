@@ -109,3 +109,11 @@ pub(crate) fn adjust(ui: &mut Ui, project: &Project) -> Vec<Op> {
     });
     finish_form(ui, ops)
 }
+
+/// How strong a filter is, for the Looks tab. A drag is one edit; `with` makes it.
+pub(crate) fn strength(ui: &mut Ui, amount: f32, with: impl FnOnce(f32) -> Op) -> Vec<Op> {
+    let mut next = amount;
+    let changed = slider(ui, "Strength", &mut next, 0.0..=1.0, Unit::PERCENT, 1.0);
+    let ops = changed.then(|| with(next)).into_iter().collect();
+    finish_form(ui, ops)
+}

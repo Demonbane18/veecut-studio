@@ -8,9 +8,9 @@ use anyhow::{Result, anyhow, bail};
 use image::RgbaImage;
 use tiny_skia::{Color, Pixmap, Transform};
 
-use crate::graphics::{Graphics, transformed_region};
+use crate::graphics::{self, Animated, Graphics, transformed_region};
 use crate::project::{
-    Asset, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, Look, Mask, Point, Project, Rect, Text, TextPreset,
+    Anim, Asset, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, LoopAnim, Look, Mask, Point, Project, Rect, Text, TextPreset,
     TrackKind, TransitionKind,
 };
 
@@ -356,12 +356,45 @@ fn draw_overlay_text(
 /// Whether a main-track clip is drawn as a whole frame of its own, rather than as pixels laid
 /// straight down: it moves, has effects or see-through parts, or has a backdrop behind it.
 fn composed(f: &Frame, item: &Item, clip: &Clip) -> bool {
-    f.project.canvas.backdrop.is_some() || moves(item) || clip.key.is_some() || clip.shape.is_some()
+    f.project.canvas.backdrop.is_some()
+        || moves(item)
+        || animates(clip)
+        || clip.key.is_some()
+        || clip.shape.is_some()
 }
 
-/// Whether a main-track clip is placed by a transform.
+/// Whether an item's keys or effects place it with a transform.
 fn moves(item: &Item) -> bool {
     item.motion.is_some() || item.effects.iter().any(|e| e.amount > 0.0)
+}
+
+/// Whether [`Clip::anim`] has anything to do.
+fn animates(clip: &Clip) -> bool {
+    clip.anim.is_some_and(|a| {
+        a.enter != Anim::None || a.exit != Anim::None || a.repeat != LoopAnim::None
+    })
+}
+
+fn animation_at(item: &Item, clip: &Clip, t: f64) -> Option<Animated> {
+    let anim = clip.anim.filter(|_| animates(clip))?;
+    Some(graphics::animation(&anim, t - item.start, item.duration))
+}
+
+/// How far a slide of a clip travels, as a fraction of the canvas.
+const SLIDE: f32 = 0.25;
+
+/// `at` (layer pixels to canvas pixels) with an animation's move about the middle of the
+/// `w` x `h` layer.
+fn animate(at: Transform, (w, h): (u32, u32), canvas: (u32, u32), m: Animated) -> Transform {
+    let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
+    let about = Transform::from_translate(-cx, -cy)
+        .post_scale(m.scale * m.scale_x, m.scale)
+        .post_rotate(m.rotate % 360.0)
+        .post_translate(cx, cy);
+    at.pre_concat(about).post_translate(
+        (m.x * SLIDE + m.dx) * canvas.0 as f32,
+        (m.y * SLIDE + m.dy) * canvas.1 as f32,
+    )
 }
 
 fn draw_main(
@@ -518,7 +551,9 @@ fn draw_composed(
     let fade = fade_gain(item, clip, f.t);
     let solid = opacity(clip) * extra;
     let content = content.unwrap_or(Rect::FULL);
-    let pose = moves(item).then(|| math::pose_at(item, f.t - item.start));
+    let anim = animation_at(item, clip, f.t);
+    let pose =
+        (moves(item) || anim.is_some()).then(|| math::pose_at(item, f.t - item.start));
     let backdrop = f.project.canvas.backdrop.is_some();
     let whole = whole(content, big.w, big.h);
     let plain = pose.is_none() && !alpha && solid >= 0.999;
@@ -551,6 +586,14 @@ fn draw_composed(
             at = layer::affine(canvas, (f.w, f.h), item.motion.as_ref(), pose)
                 .pre_scale(f.w as f32 / big.w as f32, f.h as f32 / big.h as f32);
             (shown, visible) = (pose.reveal, solid * pose.opacity);
+            if let Some(m) = anim {
+                at = animate(at, (big.w, big.h), (f.w, f.h), m);
+                (shown, visible) = (shown.min(m.reveal), visible * m.alpha);
+                if m.blur > 0.0 {
+                    let radius = m.blur * big.h as f32;
+                    tools.work.blur(a, big.w, big.h, radius, alpha);
+                }
+            }
             let mut img = RgbaImage::from_raw(big.w, big.h, std::mem::take(a))
                 .expect("decoded pixels match the layer");
             let placed = Placed {
@@ -725,7 +768,11 @@ fn draw_overlay(
     if w < 1 || h < 1 {
         return Ok(());
     }
-    let custom = item.motion.is_some() || !item.effects.is_empty() || item.blend != Blend::Normal;
+    let anim = animation_at(item, clip, f.t);
+    let custom = item.motion.is_some()
+        || !item.effects.is_empty()
+        || item.blend != Blend::Normal
+        || anim.is_some();
     let pose = custom.then(|| math::pose_at(item, f.t - item.start));
     if pose.is_some_and(|p| p.opacity == 0.0 || p.reveal == 0.0) {
         return Ok(());
@@ -739,7 +786,7 @@ fn draw_overlay(
         * fade_gain(item, clip, f.t)
         * opacity(clip);
     if gain > 0.001 {
-        let at = match pose {
+        let mut at = match pose {
             Some(pose) => layer::affine(
                 (x as f32, y as f32, w as f32, h as f32),
                 (f.w, f.h),
@@ -748,8 +795,15 @@ fn draw_overlay(
             ),
             None => Transform::from_translate(x as f32, y as f32),
         };
-        let shown = pose.map_or(1.0, |p| p.reveal);
-        let visible = gain * pose.map_or(1.0, |p| p.opacity);
+        let mut shown = pose.map_or(1.0, |p| p.reveal);
+        let mut visible = gain * pose.map_or(1.0, |p| p.opacity);
+        if let Some(m) = anim {
+            at = animate(at, (w, h), (f.w, f.h), m);
+            (shown, visible) = (shown.min(m.reveal), visible * m.alpha);
+            if m.blur > 0.0 {
+                work.blur(a, w, h, m.blur * f.h as f32, alpha);
+            }
+        }
         record_clip(f, gfx, item, a, alpha, visible, (w, h), at, shown);
         let radius = clip.radius * f.w as f32;
         if pose.is_some() {
@@ -761,7 +815,7 @@ fn draw_overlay(
                 reveal: shown,
                 radius,
                 canvas_h: f.h,
-                banded: false,
+                banded: anim.is_some(),
             };
             let fps = f.project.canvas.fps.max(1.0);
             layer::draw_clip(pixmap, item, &mut img, placed, alpha, f.t, fps);
@@ -1368,7 +1422,7 @@ mod tests {
     use super::*;
     use crate::media;
     use crate::project::{
-        Ease, Effect, Fx, Key, Motion, Transition,
+        Anim, Animate, LoopAnim, Text,        Ease, Effect, Fx, Key, Motion, Transition,
         AssetKind, AssetRole, Canvas, ColorKey, FilterLook, Fit, KenBurns, LookPreset, MaskShape, ShapeMask, Tune, VideoKind, Zoom,
     };
 
@@ -2293,6 +2347,100 @@ mod tests {
         // Where the first clip is shrunk away, black mixes with the second.
         assert!(near(rgb(&f, 4, 4), [15, 30, 110]), "{:?}", rgb(&f, 4, 4));
         assert!(near(rgb(&f, 32, 32), [125, 45, 125]), "{:?}", rgb(&f, 32, 32));
+    }
+
+    #[test]
+    fn a_picture_comes_loops_and_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let black = RgbaImage::from_pixel(96, 96, image::Rgba([0, 0, 0, 255]));
+        let dot = RgbaImage::from_pixel(32, 32, image::Rgba([255; 4]));
+        let mut p = still(dir.path(), (96, 96), &black);
+        p.assets.push(picture(dir.path(), "dot", &dot));
+        let mut sticker = Clip::new("dot", 0.0);
+        sticker.frame = Some(Rect {
+            x: 1.0 / 3.0,
+            y: 1.0 / 3.0,
+            w: 1.0 / 3.0,
+            h: 1.0 / 3.0,
+        });
+        sticker.anim = Some(Animate {
+            enter: Anim::SlideRight,
+            exit: Anim::ZoomIn,
+            repeat: LoopAnim::Blink,
+            seconds: 0.5,
+            loop_seconds: 1.0,
+        });
+        let broll = p.tracks.iter().position(|t| t.id == "broll").unwrap();
+        p.tracks[broll]
+            .items
+            .push(Item::new("o", 0.0, 2.0, ItemBody::Clip(sticker)));
+        let at = |t, x, y| rgb(&frame(&p, dir.path(), t), x, y)[0];
+        // Coming from the left, part of the way there.
+        let early = frame(&p, dir.path(), 0.1);
+        assert!(rgb(&early, 23, 48)[0] > 100 && rgb(&early, 60, 48)[0] == 0);
+        assert_eq!(at(0.0, 48, 48), 0);
+        // At rest, then off for the middle half of the loop's one round.
+        assert_eq!((at(0.5, 48, 48), at(0.5, 26, 48)), (255, 0));
+        assert_eq!(at(1.0, 48, 48), 0);
+        // Shrinking away from 1.5 s on.
+        assert_eq!(at(1.9, 34, 34), 0);
+        assert!(at(1.9, 48, 48) > 100);
+
+        // On the main track too: a clip sliding in shows what is behind it.
+        p.tracks[broll].items.clear();
+        edit(&mut p, |c| {
+            c.asset = "dot".into();
+            c.anim = Some(Animate {
+                enter: Anim::SlideLeft,
+                ..Animate::default()
+            });
+        });
+        let early = frame(&p, dir.path(), 0.2);
+        assert_eq!(rgb(&early, 2, 48)[0], 0);
+        assert!(rgb(&early, 90, 48)[0] > 100);
+        assert_eq!(rgb(&frame(&p, dir.path(), 1.0), 2, 48), [255; 3]);
+    }
+
+    #[test]
+    fn text_loops_and_takes_the_new_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = layers(
+            r#"[{"op":"add_text","preset":"plain","text":"OOOO","start":0,"duration":4}]"#,
+        );
+        p.canvas = Canvas::new(160, 160);
+        let lit = |p: &Project, t: f64| {
+            let f = super::super::render_frame(p, dir.path(), t, 160, 160).unwrap();
+            let px: Vec<usize> = (0..160 * 160).filter(|i| f.data()[i * 4] > 128).collect();
+            let columns = px.iter().map(|i| i % 160);
+            let wide = columns.clone().max().unwrap_or(0) - columns.min().unwrap_or(0);
+            (px.len(), wide)
+        };
+        let rest = lit(&p, 0.0);
+        assert!(rest.0 > 20);
+        let set = |p: &mut Project, f: &dyn Fn(&mut Text)| {
+            for track in &mut p.tracks {
+                for item in &mut track.items {
+                    if let ItemBody::Text(text) = &mut item.body {
+                        f(text);
+                    }
+                }
+            }
+        };
+        // Four rounds of 1.2 s are fitted to the 4 s: off half way through a round, on at the ends.
+        set(&mut p, &|t| t.anim_loop = LoopAnim::Blink);
+        assert_eq!(lit(&p, 0.0), rest);
+        assert_eq!(lit(&p, 0.5).0, 0);
+        assert_eq!(lit(&p, 1.0), rest);
+        // A card flip starts edge-on and ends flat; `anim_secs` sets how long it takes.
+        set(&mut p, &|t| {
+            t.anim_loop = LoopAnim::None;
+            t.anim_in = Anim::Flip;
+            t.anim_secs = Some(2.0);
+        });
+        assert_eq!(lit(&p, 0.0).0, 0);
+        let half = lit(&p, 0.4);
+        assert!(half.1 > 0 && half.1 < rest.1, "{half:?} {rest:?}");
+        assert_eq!(lit(&p, 2.0), rest);
     }
 
     /// Milliseconds per 1080 x 1920 frame of real footage, one clip tool at a time, decoding

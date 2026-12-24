@@ -1,5 +1,5 @@
 use crate::captions::{MIN_PAGE, word_lead};
-use crate::project::{Anim, CaptionMode, Item, ItemBody, Word};
+use crate::project::{Anim, Animate, CaptionMode, Item, ItemBody, LoopAnim, Word};
 use crate::render::math::Pose;
 
 /// Two-frame lead, with 300 ms of tail outside reveal mode. Reveal holds short phrases long
@@ -71,13 +71,23 @@ pub(super) fn accents(text: &str) -> Vec<(&str, bool)> {
     spans
 }
 
+/// What an animation does to something at one moment, on top of where it is.
 #[derive(Clone, Copy)]
-pub(super) struct Motion {
+pub(crate) struct Motion {
     pub alpha: f32,
     pub scale: f32,
+    pub scale_x: f32,
+    /// Degrees, about the middle.
+    pub rotate: f32,
+    /// A slide: how much of a slide's length is left, -1 to 1.
     pub x: f32,
     pub y: f32,
+    /// An offset in fractions of the canvas width and height.
+    pub dx: f32,
+    pub dy: f32,
     pub reveal: f32,
+    /// Blur radius as a fraction of the canvas height.
+    pub blur: f32,
     pub pose: Option<Pose>,
 }
 
@@ -86,9 +96,14 @@ impl Default for Motion {
         Self {
             alpha: 1.0,
             scale: 1.0,
+            scale_x: 1.0,
+            rotate: 0.0,
             x: 0.0,
             y: 0.0,
+            dx: 0.0,
+            dy: 0.0,
             reveal: 1.0,
+            blur: 0.0,
             pose: None,
         }
     }
@@ -113,16 +128,37 @@ pub(super) fn motion(anim: Anim, progress: f32, exit: bool) -> Motion {
     } else {
         1.0 - (1.0 - p).powi(3)
     };
+    // How far in: leaving runs the same move backwards.
+    let shown = if exit { 1.0 - p } else { p };
     let mut m = Motion::default();
     match anim {
-        Anim::None
-        // Not drawn yet: the text is simply there.
-        | Anim::ZoomIn
-        | Anim::ZoomOut
-        | Anim::Spin
-        | Anim::Blur
-        | Anim::Bounce
-        | Anim::Flip => {}
+        Anim::None => {}
+        Anim::ZoomIn => {
+            m.scale = 0.5 + 0.5 * visible;
+            m.alpha = visible;
+        }
+        Anim::ZoomOut => {
+            m.scale = 1.4 - 0.4 * visible;
+            m.alpha = visible;
+        }
+        Anim::Spin => {
+            m.rotate = -180.0 * (1.0 - visible);
+            m.scale = 0.3 + 0.7 * visible;
+            m.alpha = visible;
+        }
+        Anim::Blur => {
+            m.blur = 0.04 * (1.0 - visible);
+            m.alpha = visible;
+        }
+        Anim::Bounce => {
+            m.dy = -0.25 * (1.0 - bounce(shown));
+            m.alpha = (shown * 4.0).min(1.0);
+        }
+        Anim::Flip => {
+            // Edge-on to face-on, like a card.
+            m.scale_x = (visible * std::f32::consts::FRAC_PI_2).sin().max(0.001);
+            m.alpha = (shown * 6.0).min(1.0);
+        }
         Anim::Fade => m.alpha = visible,
         Anim::Pop => {
             let q = if exit { 1.0 - p } else { p };
@@ -149,6 +185,72 @@ pub(super) fn motion(anim: Anim, progress: f32, exit: bool) -> Motion {
         Anim::Typewriter | Anim::Wipe => m.reveal = visible,
     }
     m
+}
+
+/// Falls to rest and bounces three times, 0 to 1.
+fn bounce(t: f32) -> f32 {
+    const K: f32 = 7.5625;
+    let (t, floor) = if t < 1.0 / 2.75 {
+        (t, 0.0)
+    } else if t < 2.0 / 2.75 {
+        (t - 1.5 / 2.75, 0.75)
+    } else if t < 2.5 / 2.75 {
+        (t - 2.25 / 2.75, 0.9375)
+    } else {
+        (t - 2.625 / 2.75, 0.984375)
+    };
+    K * t * t + floor
+}
+
+/// A clip's [`Animate`] at `local` seconds of an item `duration` long: coming in, the repeating
+/// move, or leaving. In and out share a short item half and half.
+pub(crate) fn animation(anim: &Animate, local: f64, duration: f64) -> Motion {
+    let side = anim.seconds.min(duration * 0.5).max(1e-3);
+    let from = if anim.enter == Anim::None { 0.0 } else { side };
+    let to = duration - if anim.exit == Anim::None { 0.0 } else { side };
+    let mut m = if local < from {
+        motion(anim.enter, (local / side) as f32, false)
+    } else if local > to {
+        motion(anim.exit, ((local - to) / side) as f32, true)
+    } else {
+        Motion::default()
+    };
+    repeat(&mut m, anim.repeat, local - from, to - from, anim.loop_seconds);
+    m
+}
+
+/// Adds a repeating move `t` seconds into the `window` it runs for. A whole number of rounds fits
+/// the window, so it starts and ends at rest.
+pub(super) fn repeat(m: &mut Motion, kind: LoopAnim, t: f64, window: f64, period: f64) {
+    if kind == LoopAnim::None || !(0.0..=window).contains(&t) || window <= 0.0 {
+        return;
+    }
+    let rounds = (window / period.max(0.05)).round();
+    let rounds = if rounds < 1.0 && window > 0.35 * period {
+        1.0
+    } else {
+        rounds
+    };
+    let phase = (t / window * rounds).fract() as f32;
+    let wave = |cycles: f32| (std::f32::consts::TAU * phase * cycles).sin();
+    match kind {
+        LoopAnim::None => {}
+        LoopAnim::Pulse => {
+            m.scale *= 1.0 + 0.06 * (1.0 - (std::f32::consts::TAU * phase).cos());
+        }
+        LoopAnim::Float => m.dy -= 0.015 * wave(1.0),
+        LoopAnim::Wiggle => m.rotate += 6.0 * wave(1.0),
+        LoopAnim::Spin => m.rotate += 360.0 * phase,
+        LoopAnim::Blink => {
+            if (0.25..0.75).contains(&phase) {
+                m.alpha = 0.0;
+            }
+        }
+        LoopAnim::Shake => {
+            m.dx += 0.006 * wave(7.0);
+            m.dy += 0.004 * wave(9.0);
+        }
+    }
 }
 
 /// The largest scale a word-pop entrance reaches: the overshoot of `motion(Anim::Pop, ..)`.
@@ -244,5 +346,63 @@ mod tests {
             );
         }
         assert!(motion(Anim::Pop, 0.7, false).scale > 1.0);
+    }
+
+    fn state(m: Motion) -> [f32; 9] {
+        [
+            m.alpha, m.scale, m.scale_x, m.rotate, m.x, m.y, m.dx, m.dy, m.reveal,
+        ]
+    }
+
+    const REST: [f32; 9] = [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+    fn at_rest(m: Motion) -> bool {
+        state(m).iter().zip(REST).all(|(a, b)| {
+            let turns = (a - b).rem_euclid(360.0);
+            (a - b).abs() < 1e-3 || turns.min(360.0 - turns) < 1e-3
+        }) && m.blur.abs() < 1e-6
+    }
+
+    #[test]
+    fn every_animation_comes_to_rest_and_every_loop_closes() {
+        for anim in Anim::ALL {
+            assert!(at_rest(motion(*anim, 1.0, false)), "{anim:?} in");
+            assert!(at_rest(motion(*anim, 0.0, true)), "{anim:?} out");
+            // Leaving is the entrance backwards.
+            let (a, b) = (motion(*anim, 0.3, false), motion(*anim, 0.7, true));
+            for (a, b) in state(a).into_iter().zip(state(b)) {
+                assert!((a - b).abs() < 1e-4, "{anim:?}: {a} and {b}");
+            }
+        }
+        for kind in LoopAnim::ALL {
+            let clip = Animate {
+                repeat: *kind,
+                enter: Anim::Fade,
+                exit: Anim::Fade,
+                seconds: 0.5,
+                loop_seconds: 1.2,
+            };
+            // The loop runs from 0.5 s to 4.1 s of 4.6: at both ends it is at rest.
+            for t in [0.5, 4.1 - 1e-9] {
+                assert!(at_rest(animation(&clip, t, 4.6)), "{kind:?} at {t}");
+            }
+            let moved = (0..=108).any(|i| !at_rest(animation(&clip, 0.5 + i as f64 / 30.0, 4.6)));
+            assert_eq!(moved, *kind != LoopAnim::None, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn in_and_out_never_overlap_on_a_short_item() {
+        let clip = Animate {
+            enter: Anim::ZoomIn,
+            exit: Anim::SlideUp,
+            seconds: 3.0,
+            ..Animate::default()
+        };
+        let entering = animation(&clip, 0.2, 1.0);
+        assert!(entering.scale < 1.0 && entering.y == 0.0);
+        assert!(at_rest(animation(&clip, 0.5, 1.0)));
+        let leaving = animation(&clip, 0.8, 1.0);
+        assert!(leaving.y > 0.0 && leaving.scale == 1.0);
     }
 }

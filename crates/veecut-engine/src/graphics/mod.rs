@@ -57,7 +57,8 @@ use crate::render::math::{Pose, pose_at};
 use placement::CaptionPlan;
 pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_report};
 use raster::{ACCENT, DARK, Geometry, Layer, Span, Spec};
-use timing::{Motion, accents, active_caption, active_word, motion, spoken_word};
+pub(crate) use timing::{Motion as Animated, animation};
+use timing::{Motion, accents, active_caption, active_word, motion, repeat, spoken_word};
 
 const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Montserrat/Montserrat-ExtraBold.ttf"),
@@ -732,7 +733,7 @@ impl Graphics {
         };
         let built_size = (built.width, built.height);
         let (frame, scale) = placed(built_size);
-        let keyed = item_transform(frame, size, item, m);
+        let keyed = animated(item_transform(frame, size, item, m), frame, size, m);
         if text.preset == TextPreset::BlackCard {
             let background = text.style.background.unwrap_or(Color::BLACK);
             let rect = tiny_skia::Rect::from_xywh(0.0, 0.0, size.0 as f32, size.1 as f32).unwrap();
@@ -827,6 +828,32 @@ impl Graphics {
                 }
             }
         }
+        // A few blur steps, cached like the keyword's.
+        let steps = (m.blur / 0.005).round() as u8;
+        if steps > 0 {
+            let mut hash = DefaultHasher::new();
+            ("anim-blur", key, steps).hash(&mut hash);
+            let blurred_key = hash.finish();
+            if !self.layers.contains_key(&blurred_key)
+                && let Some(layer) = self.layers.get(&key)
+                && let Some(image) = raster::blurred(
+                    &layer.image,
+                    f32::from(steps) * 0.005 * size.1 as f32,
+                )
+            {
+                let blurred = Layer {
+                    image,
+                    glyphs: layer.glyphs.clone(),
+                    line_bottoms: layer.line_bottoms.clone(),
+                    contrast: None,
+                    size: layer.size,
+                };
+                self.cache(blurred_key, blurred);
+            }
+            if self.layers.contains_key(&blurred_key) {
+                key = blurred_key;
+            }
+        }
         let visible_lines = if text.preset == TextPreset::List && pose.is_none() {
             (((t - item.start) / item.duration.max(0.001) * text.text.lines().count() as f64)
                 .floor() as usize
@@ -841,7 +868,8 @@ impl Graphics {
                 (frame, scale, keyed)
             } else {
                 let (frame, scale) = placed(layer_size);
-                (frame, scale, item_transform(frame, size, item, m))
+                let keyed = animated(item_transform(frame, size, item, m), frame, size, m);
+                (frame, scale, keyed)
             };
             let transform = placed_transform(frame, scale).post_concat(keyed);
             let painted = self
@@ -1269,22 +1297,47 @@ impl Preset {
     }
 }
 
+/// The seconds a text's repeating move takes a round.
+const TEXT_LOOP: f64 = 1.2;
+
 fn text_motion(item: &Item, text: &Text, t: f64, pose: Option<Pose>) -> (Motion, Anim, bool) {
     if let Some(pose) = pose {
-        return (pose.into(), Anim::None, false);
+        let mut m: Motion = pose.into();
+        let window = item.duration;
+        repeat(&mut m, text.anim_loop, t - item.start, window, TEXT_LOOP);
+        return (m, Anim::None, false);
     }
-    if matches!(text.preset, TextPreset::Plain | TextPreset::Meter) {
-        return (Motion::default(), Anim::None, false);
-    }
-    let duration = item.duration.min(0.6) as f32 / 2.0;
+    // Plain text and meters ignore the old animations, as projects made before them expect.
+    let quiet = matches!(text.preset, TextPreset::Plain | TextPreset::Meter);
+    let plays = |anim: Anim| {
+        anim != Anim::None
+            && (!quiet
+                || text.anim_secs.is_some()
+                || matches!(
+                    anim,
+                    Anim::ZoomIn
+                        | Anim::ZoomOut
+                        | Anim::Spin
+                        | Anim::Blur
+                        | Anim::Bounce
+                        | Anim::Flip
+                ))
+    };
+    let side = match text.anim_secs {
+        Some(seconds) => seconds.min(item.duration * 0.5),
+        None => item.duration.min(0.6) / 2.0,
+    };
+    let duration = side as f32;
     let entering = ((t - item.start) as f32 / duration.max(0.001)).clamp(0.0, 1.0);
     let leaving =
         ((t - item.end() + f64::from(duration)) as f32 / duration.max(0.001)).clamp(0.0, 1.0);
-    let exit = leaving > 0.0;
+    let exit = leaving > 0.0 && plays(text.anim_out);
     let (anim, progress) = if exit {
         (text.anim_out, leaving)
-    } else {
+    } else if plays(text.anim_in) {
         (text.anim_in, entering)
+    } else {
+        (Anim::None, 1.0)
     };
     let mut m = motion(anim, progress, exit);
     if anim == Anim::Fade && !exit {
@@ -1295,7 +1348,25 @@ fn text_motion(item: &Item, text: &Text, t: f64, pose: Option<Pose>) -> (Motion,
             m.scale = 1.0 + 0.28 * (1.0 - entering).powi(3);
         }
     }
+    let from = if plays(text.anim_in) { side } else { 0.0 };
+    let to = item.duration - if plays(text.anim_out) { side } else { 0.0 };
+    let into = t - item.start - from;
+    repeat(&mut m, text.anim_loop, into, to - from, TEXT_LOOP);
     (m, anim, exit)
+}
+
+/// The turn, card flip and offset an animation adds around the text box `frame`.
+fn animated(keyed: Transform, frame: Rect, (w, h): (u32, u32), m: Motion) -> Transform {
+    let mut keyed = keyed;
+    if m.rotate != 0.0 || m.scale_x != 1.0 {
+        let (cx, cy) = (frame.x + frame.w * 0.5, frame.y + frame.h * 0.5);
+        let turn = Transform::from_translate(-cx, -cy)
+            .post_scale(m.scale_x, 1.0)
+            .post_rotate(m.rotate % 360.0)
+            .post_translate(cx, cy);
+        keyed = keyed.pre_concat(turn);
+    }
+    keyed.post_translate(m.dx * w as f32, m.dy * h as f32)
 }
 
 fn center(

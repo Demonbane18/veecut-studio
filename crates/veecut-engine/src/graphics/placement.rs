@@ -15,7 +15,7 @@ use super::{
 use crate::ops::Op;
 use crate::project::{
     Anim, Asset, AssetKind, Canvas, CaptionMode, CaptionStyle, Clip, FaceSample, Item, ItemBody,
-    Point, Project, Rect, TextPreset, Track, TrackKind, Zoom,
+    LoopAnim, Point, Project, Rect, TextPreset, Track, TrackKind, Zoom,
 };
 use crate::render::canvas_rect;
 use crate::render::math::pose_at;
@@ -577,6 +577,12 @@ impl Graphics {
                 let mut peak = 1.0f32;
                 if anims.contains(&Anim::Pop) {
                     peak = pop_peak();
+                }
+                if anims.contains(&Anim::ZoomOut) {
+                    peak = peak.max(1.4);
+                }
+                if text.anim_loop == LoopAnim::Pulse {
+                    peak = peak.max(1.12);
                 }
                 if text.preset == TextPreset::Kinetic {
                     peak = peak.max(1.28);

@@ -12,6 +12,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Green screen: pick the color to remove, even from an unevenly lit screen, with soft edges and its glow taken off the subject.
 - Cut a clip to a circle, rectangle, band, half, heart or star, soft-edged, turned or inside out.
 - Twelve more blend modes, and arrow, star, triangle, heart and speech bubble shapes.
+- Move, scale, turn and add effects to clips on the main track, and pick what shows behind them: the picture blurred, an image or a gradient, also in place of black bars.
 
 ### Changed
 

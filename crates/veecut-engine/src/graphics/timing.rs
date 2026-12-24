@@ -215,7 +215,13 @@ pub(crate) fn animation(anim: &Animate, local: f64, duration: f64) -> Motion {
     } else {
         Motion::default()
     };
-    repeat(&mut m, anim.repeat, local - from, to - from, anim.loop_seconds);
+    repeat(
+        &mut m,
+        anim.repeat,
+        local - from,
+        to - from,
+        anim.loop_seconds,
+    );
     m
 }
 

@@ -57,8 +57,8 @@ use crate::render::math::{Pose, pose_at};
 use placement::CaptionPlan;
 pub use placement::{CaptionPlacement, CaptionReport, FaceFit, Slot, caption_report};
 use raster::{ACCENT, DARK, Geometry, Layer, Span, Spec};
-pub(crate) use timing::{Motion as Animated, animation};
 use timing::{Motion, accents, active_caption, active_word, motion, repeat, spoken_word};
+pub(crate) use timing::{Motion as Animated, animation};
 
 const FONTS: &[&[u8]] = &[
     include_bytes!("../../assets/fonts/Montserrat/Montserrat-ExtraBold.ttf"),
@@ -836,10 +836,8 @@ impl Graphics {
             let blurred_key = hash.finish();
             if !self.layers.contains_key(&blurred_key)
                 && let Some(layer) = self.layers.get(&key)
-                && let Some(image) = raster::blurred(
-                    &layer.image,
-                    f32::from(steps) * 0.005 * size.1 as f32,
-                )
+                && let Some(image) =
+                    raster::blurred(&layer.image, f32::from(steps) * 0.005 * size.1 as f32)
             {
                 let blurred = Layer {
                     image,

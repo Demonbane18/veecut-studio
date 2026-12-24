@@ -8,9 +8,7 @@ use tiny_skia::{
 };
 
 use crate::graphics::{Graphics, transformed_region};
-use crate::project::{
-    self, Blend, Fill, Item, MaskShape, Motion, Shape, ShapeKind, ShapeMask,
-};
+use crate::project::{self, Blend, Fill, Item, MaskShape, Motion, Shape, ShapeKind, ShapeMask};
 
 use super::fx;
 use super::math::Pose;
@@ -575,9 +573,8 @@ fn length(path: &Path) -> f32 {
         }
         last
     };
-    let mix = |a: Point, b: Point, t: f32| {
-        Point::from_xy(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
-    };
+    let mix =
+        |a: Point, b: Point, t: f32| Point::from_xy(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
     for segment in path.segments() {
         at = match segment {
             PathSegment::MoveTo(p) => {
@@ -641,9 +638,8 @@ fn shape_mask(shape: &ShapeMask, w: u32, h: u32) -> Vec<u8> {
     let (sw, sh) = (shape.width * bw, shape.height * bh);
     // Past every corner of the box, for the sides a band or a half does not have.
     let far = 4.0 * (bw + bh) + 4.0 * sw.max(sh);
-    let rect = |x: f32, y: f32, w: f32, h: f32| {
-        Rect::from_xywh(x, y, w, h).map(PathBuilder::from_rect)
-    };
+    let rect =
+        |x: f32, y: f32, w: f32, h: f32| Rect::from_xywh(x, y, w, h).map(PathBuilder::from_rect);
     // Each path and where its middle is.
     let (path, middle) = match shape.kind {
         MaskShape::Circle => (
@@ -710,7 +706,9 @@ fn soften(alpha: &mut [u8], w: usize, radius: usize) {
         };
         sums.fill(0);
         for y in -r..=r {
-            sums.iter_mut().zip(line(y)).for_each(|(s, &v)| *s += v as u32);
+            sums.iter_mut()
+                .zip(line(y))
+                .for_each(|(s, &v)| *s += v as u32);
         }
         for (y, row) in alpha.chunks_exact_mut(w).enumerate() {
             let y = y as isize;

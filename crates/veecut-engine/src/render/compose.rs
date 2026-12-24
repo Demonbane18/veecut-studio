@@ -10,8 +10,8 @@ use tiny_skia::{Color, Pixmap, Transform};
 
 use crate::graphics::{self, Animated, Graphics, transformed_region};
 use crate::project::{
-    Anim, Asset, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, LoopAnim, Look, Mask, Point, Project, Rect, Text, TextPreset,
-    TrackKind, TransitionKind,
+    Anim, Asset, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, Look, LoopAnim, Mask, Point,
+    Project, Rect, Text, TextPreset, TrackKind, TransitionKind,
 };
 
 use super::backdrop::{Backdrops, Hole, Source};
@@ -95,8 +95,7 @@ impl Scratch {
         let (w, h) = (like.width(), like.height());
         let mut frame = match self.spare_frames.pop() {
             Some(frame) if frame.width() == w && frame.height() == h => frame,
-            _ => Pixmap::new(w, h)
-                .ok_or_else(|| anyhow!("cannot allocate a {w}x{h} frame"))?,
+            _ => Pixmap::new(w, h).ok_or_else(|| anyhow!("cannot allocate a {w}x{h} frame"))?,
         };
         // Nothing is drawn yet where the main track goes, so `like` is still the background.
         frame.data_mut().copy_from_slice(like.data());
@@ -420,7 +419,18 @@ fn draw_main(
     let in_w = math::crossfade_incoming(f.t, last.start, overlap);
     if composed(f, first, out_clip) || composed(f, last, in_clip) {
         let [mut one, mut two] = [s.frame(pixmap)?, s.frame(pixmap)?];
-        draw_composed(&mut one, f, first, out_clip, None, None, 1.0 - in_w, pool, s, gfx)?;
+        draw_composed(
+            &mut one,
+            f,
+            first,
+            out_clip,
+            None,
+            None,
+            1.0 - in_w,
+            pool,
+            s,
+            gfx,
+        )?;
         draw_composed(&mut two, f, last, in_clip, None, None, in_w, pool, s, gfx)?;
         mix2(pixmap.data_mut(), one.data(), 1.0 - in_w, two.data(), in_w);
         s.spare_frames.extend([one, two]);
@@ -520,6 +530,7 @@ fn draw_main_clip(
 /// Draws one main-track clip into `target`, which holds the background color: the backdrop where
 /// its picture does not reach, then the picture with its moves, effects and opacity. A fade takes
 /// the whole frame to black. `weight` is how much of this frame the viewer sees.
+#[allow(clippy::too_many_arguments)]
 fn draw_composed(
     target: &mut Pixmap,
     f: &Frame,
@@ -535,8 +546,7 @@ fn draw_composed(
     // A picture that a key scales up is decoded large enough to stay sharp.
     let big = f.enlarged(supersample(item, clip));
     let Scratch { a, b, tools, .. } = s;
-    let (mut alpha, content) =
-        clip_layer(&big, item, clip, whip, big.w, big.h, pool, a, b, tools)?;
+    let (mut alpha, content) = clip_layer(&big, item, clip, whip, big.w, big.h, pool, a, b, tools)?;
     let extra = layer_transition(
         &big,
         item,
@@ -552,15 +562,24 @@ fn draw_composed(
     let solid = opacity(clip) * extra;
     let content = content.unwrap_or(Rect::FULL);
     let anim = animation_at(item, clip, f.t);
-    let pose =
-        (moves(item) || anim.is_some()).then(|| math::pose_at(item, f.t - item.start));
+    let pose = (moves(item) || anim.is_some()).then(|| math::pose_at(item, f.t - item.start));
     let backdrop = f.project.canvas.backdrop.is_some();
     let whole = whole(content, big.w, big.h);
     let plain = pose.is_none() && !alpha && solid >= 0.999;
     if plain && (whole || !backdrop) {
         put(target, a, false, fade * solid);
         let at = Transform::identity();
-        record_clip(f, gfx, item, a, false, weight * fade * solid, (f.w, f.h), at, 1.0);
+        record_clip(
+            f,
+            gfx,
+            item,
+            a,
+            false,
+            weight * fade * solid,
+            (f.w, f.h),
+            at,
+            1.0,
+        );
         return Ok(());
     }
     // Where the picture is straight and solid, the backdrop only fills the bars around it.
@@ -716,7 +735,11 @@ fn inner_area(part: Rect, w: u32, h: u32) -> (Range<usize>, Range<usize>) {
         let start = from * full;
         let end = (from + len) * full;
         let start = if start > 0.5 { start.ceil() + 1.0 } else { 0.0 };
-        let end = if end < full - 0.5 { end.floor() - 1.0 } else { full };
+        let end = if end < full - 0.5 {
+            end.floor() - 1.0
+        } else {
+            full
+        };
         let start = start.min(full);
         start as usize..end.clamp(start, full) as usize
     };
@@ -851,7 +874,9 @@ fn clip_layer(
     // Blur along the zoom this frame adds over the previous one.
     let amount = 1.0 - fx::whip_scale(p - f.step / d) / zoom;
     dest.resize(w as usize * h as usize * 4, 0);
-    tools.work.zoom_blur(spare, half.0, half.1, dest, w, h, amount);
+    tools
+        .work
+        .zoom_blur(spare, half.0, half.1, dest, w, h, amount);
     Ok(drawn)
 }
 
@@ -913,6 +938,7 @@ fn layer(
 
 /// The colour of one clip's layer: its own tune and filter, its grade, then sharpening. Only
 /// `content`, the part of the layer the picture covers, is touched without a grade.
+#[allow(clippy::too_many_arguments)]
 fn paint(
     f: &Frame,
     clip: &Clip,
@@ -1422,8 +1448,9 @@ mod tests {
     use super::*;
     use crate::media;
     use crate::project::{
-        Anim, Animate, LoopAnim, Text,        Ease, Effect, Fx, Key, Motion, Transition,
-        AssetKind, AssetRole, Canvas, ColorKey, FilterLook, Fit, KenBurns, LookPreset, MaskShape, ShapeMask, Tune, VideoKind, Zoom,
+        Anim, Animate, AssetKind, AssetRole, Canvas, ColorKey, Ease, Effect, FilterLook, Fit, Fx,
+        KenBurns, Key, LookPreset, LoopAnim, MaskShape, Motion, ShapeMask, Text, Transition, Tune,
+        VideoKind, Zoom,
     };
 
     fn layers(src: &str) -> Project {
@@ -1945,7 +1972,12 @@ mod tests {
         let mut p = still(dir.path(), (64, 64), &quarters(64, 64));
         let corners = |p: &Project| {
             let f = frame(p, dir.path(), 0.5);
-            [rgb(&f, 8, 8), rgb(&f, 56, 8), rgb(&f, 8, 56), rgb(&f, 56, 56)]
+            [
+                rgb(&f, 8, 8),
+                rgb(&f, 56, 8),
+                rgb(&f, 8, 56),
+                rgb(&f, 56, 56),
+            ]
         };
         assert_eq!(corners(&p), [RED, GREEN, BLUE, WHITE]);
         edit(&mut p, |c| c.flip_x = true);
@@ -2020,7 +2052,10 @@ mod tests {
         assert_ne!(full, none);
         for c in 0..3 {
             let want = (none[c] as i32 + full[c] as i32) / 2;
-            assert!((half[c] as i32 - want).abs() <= 1, "{none:?} {half:?} {full:?}");
+            assert!(
+                (half[c] as i32 - want).abs() <= 1,
+                "{none:?} {half:?} {full:?}"
+            );
         }
         // The same look over the whole edit colours the bars too.
         edit(&mut p, |c| c.filter = None);
@@ -2037,7 +2072,11 @@ mod tests {
     fn a_cube_file_and_tune_work_on_a_clip_and_sharpen_raises_edges() {
         let dir = tempfile::tempdir().unwrap();
         let split = RgbaImage::from_fn(64, 64, |x, _| {
-            image::Rgba(if x < 32 { [90, 90, 90, 255] } else { [170, 170, 170, 255] })
+            image::Rgba(if x < 32 {
+                [90, 90, 90, 255]
+            } else {
+                [170, 170, 170, 255]
+            })
         });
         let mut p = still(dir.path(), (64, 64), &split);
         // Every color to its negative.
@@ -2346,7 +2385,11 @@ mod tests {
         let f = frame(&p, dir.path(), 1.5);
         // Where the first clip is shrunk away, black mixes with the second.
         assert!(near(rgb(&f, 4, 4), [15, 30, 110]), "{:?}", rgb(&f, 4, 4));
-        assert!(near(rgb(&f, 32, 32), [125, 45, 125]), "{:?}", rgb(&f, 32, 32));
+        assert!(
+            near(rgb(&f, 32, 32), [125, 45, 125]),
+            "{:?}",
+            rgb(&f, 32, 32)
+        );
     }
 
     #[test]
@@ -2404,9 +2447,8 @@ mod tests {
     #[test]
     fn text_loops_and_takes_the_new_moves() {
         let dir = tempfile::tempdir().unwrap();
-        let mut p = layers(
-            r#"[{"op":"add_text","preset":"plain","text":"OOOO","start":0,"duration":4}]"#,
-        );
+        let mut p =
+            layers(r#"[{"op":"add_text","preset":"plain","text":"OOOO","start":0,"duration":4}]"#);
         p.canvas = Canvas::new(160, 160);
         let lit = |p: &Project, t: f64| {
             let f = super::super::render_frame(p, dir.path(), t, 160, 160).unwrap();
@@ -2471,21 +2513,36 @@ mod tests {
             })
         };
         type Set = Box<dyn Fn(&mut Project)>;
-        let clip = |f: fn(&mut Clip)| -> Set { Box::new(move |p| f(p.main_mut().items[0].clip_mut().unwrap())) };
+        let clip = |f: fn(&mut Clip)| -> Set {
+            Box::new(move |p| f(p.main_mut().items[0].clip_mut().unwrap()))
+        };
         let cases: Vec<(&str, Set)> = vec![
             ("plain", Box::new(|_| {})),
             ("flip", clip(|c| c.flip_x = true)),
-            ("crop", clip(|c| c.crop = Some(Rect { x: 0.1, y: 0.1, w: 0.6, h: 0.8 }))),
+            (
+                "crop",
+                clip(|c| {
+                    c.crop = Some(Rect {
+                        x: 0.1,
+                        y: 0.1,
+                        w: 0.6,
+                        h: 0.8,
+                    })
+                }),
+            ),
             ("tune", {
                 let t = tune();
                 Box::new(move |p| p.main_mut().items[0].clip_mut().unwrap().tune = t)
             }),
-            ("sharpen", clip(|c| {
-                c.tune = Some(Tune {
-                    sharpen: 0.8,
-                    ..Tune::default()
-                })
-            })),
+            (
+                "sharpen",
+                clip(|c| {
+                    c.tune = Some(Tune {
+                        sharpen: 0.8,
+                        ..Tune::default()
+                    })
+                }),
+            ),
             ("filter", {
                 let f = cinema();
                 Box::new(move |p| p.main_mut().items[0].clip_mut().unwrap().filter = f.clone())
@@ -2494,34 +2551,66 @@ mod tests {
                 let f = cinema();
                 Box::new(move |p| p.look.filter = f.clone())
             }),
-            ("shape", clip(|c| {
-                c.shape = Some(ShapeMask {
-                    kind: MaskShape::Heart,
-                    feather: 0.4,
-                    ..ShapeMask::default()
-                })
-            })),
+            (
+                "shape",
+                clip(|c| {
+                    c.shape = Some(ShapeMask {
+                        kind: MaskShape::Heart,
+                        feather: 0.4,
+                        ..ShapeMask::default()
+                    })
+                }),
+            ),
             ("key", clip(|c| c.key = Some(ColorKey::default()))),
-            ("motion", Box::new(|p| {
-                p.main_mut().items[0].motion = Some(Motion {
-                    keys: vec![
-                        Key { t: 0.0, x: 0.0, y: 0.0, scale: 0.8, scale_x: 1.0, rotate: 0.0, opacity: 1.0, reveal: 1.0, ease: Ease::default() },
-                        Key { t: 3.0, x: 0.1, y: 0.0, scale: 0.9, scale_x: 1.0, rotate: 8.0, opacity: 1.0, reveal: 1.0, ease: Ease::default() },
-                    ],
-                    ..Motion::default()
-                })
-            })),
-            ("anim", clip(|c| {
-                c.anim = Some(Animate {
-                    repeat: LoopAnim::Float,
-                    ..Animate::default()
-                })
-            })),
+            (
+                "motion",
+                Box::new(|p| {
+                    p.main_mut().items[0].motion = Some(Motion {
+                        keys: vec![
+                            Key {
+                                t: 0.0,
+                                x: 0.0,
+                                y: 0.0,
+                                scale: 0.8,
+                                scale_x: 1.0,
+                                rotate: 0.0,
+                                opacity: 1.0,
+                                reveal: 1.0,
+                                ease: Ease::default(),
+                            },
+                            Key {
+                                t: 3.0,
+                                x: 0.1,
+                                y: 0.0,
+                                scale: 0.9,
+                                scale_x: 1.0,
+                                rotate: 8.0,
+                                opacity: 1.0,
+                                reveal: 1.0,
+                                ease: Ease::default(),
+                            },
+                        ],
+                        ..Motion::default()
+                    })
+                }),
+            ),
+            (
+                "anim",
+                clip(|c| {
+                    c.anim = Some(Animate {
+                        repeat: LoopAnim::Float,
+                        ..Animate::default()
+                    })
+                }),
+            ),
             ("contain", clip(|c| c.fit = Fit::Contain)),
-            ("contain blur", Box::new(|p| {
-                p.main_mut().items[0].clip_mut().unwrap().fit = Fit::Contain;
-                p.canvas.backdrop = Some(Backdrop::Blur { amount: 0.5 });
-            })),
+            (
+                "contain blur",
+                Box::new(|p| {
+                    p.main_mut().items[0].clip_mut().unwrap().fit = Fit::Contain;
+                    p.canvas.backdrop = Some(Backdrop::Blur { amount: 0.5 });
+                }),
+            ),
             ("tune+filter+blur", {
                 let (t, f) = (tune(), cinema());
                 Box::new(move |p| {
@@ -2563,7 +2652,8 @@ mod tests {
             set(&mut p);
             let mut best = f64::MAX;
             for _ in 0..3 {
-                let mut stream = super::super::FrameStream::new(&p, Path::new("."), 0.0, 1080, 1920).unwrap();
+                let mut stream =
+                    super::super::FrameStream::new(&p, Path::new("."), 0.0, 1080, 1920).unwrap();
                 stream.next().unwrap().unwrap();
                 let t0 = std::time::Instant::now();
                 for _ in 0..FRAMES {

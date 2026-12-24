@@ -221,7 +221,8 @@ fn tuned_color(t: &Tune, c: [f32; 3]) -> [f32; 3] {
     let y = luma(c);
     // Shadows move the lower third and leave black black; highlights reach up to white, so a
     // washed-out sky comes back.
-    let delta = t.shadows * y * (1.0 - y) * (1.0 - y) + 0.25 * t.highlights * smoothstep((y - 0.35) / 0.65);
+    let delta =
+        t.shadows * y * (1.0 - y) * (1.0 - y) + 0.25 * t.highlights * smoothstep((y - 0.35) / 0.65);
     c = c.map(|v| (v + delta).clamp(0.0, 1.0));
     let y = luma(c);
     let sat = (1.0 + t.saturation).max(0.0);
@@ -319,7 +320,11 @@ fn spec(look: &FilterLook) -> Spec {
             contrast: -0.1,
             black: 0.06,
             highlights: [0.06, 0.02, -0.025],
-            hues: &[(ORANGE, 1.12, 0.0), (BLUE, 0.7, -10.0), (GREEN, 0.75, -10.0)],
+            hues: &[
+                (ORANGE, 1.12, 0.0),
+                (BLUE, 0.7, -10.0),
+                (GREEN, 0.75, -10.0),
+            ],
             ..PLAIN
         },
         FilterLook::Mint => Spec {

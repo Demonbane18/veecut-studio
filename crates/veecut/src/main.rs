@@ -7,6 +7,8 @@ mod cutout_cmd;
 mod footage_cmd;
 mod generate_cmd;
 mod mcp;
+#[cfg(feature = "studio")]
+mod record_cmd;
 mod schema_cmd;
 mod sfx_cmd;
 mod verify_cmd;
@@ -96,6 +98,9 @@ enum Command {
     Frames(FramesArgs),
     /// Change the caption mode or rebuild captions from the transcript.
     Captions(CaptionsArgs),
+    /// Record a voice-over from your microphone, after a count of three.
+    #[cfg(feature = "studio")]
+    Record(record_cmd::RecordArgs),
     /// Pin a note to a moment; --rule also saves it as a lasting rule.
     Note(NoteArgs),
     /// List or add lasting rules (my-rules.md).
@@ -178,6 +183,10 @@ fn main() -> ExitCode {
         Command::Frame(args) => open_project().and_then(|c| c.frame(args)),
         Command::Frames(args) => open_project().and_then(|c| c.frames(args)),
         Command::Captions(args) => open_project().and_then(|c| c.captions(args)),
+        #[cfg(feature = "studio")]
+        Command::Record(args) if args.only_lists() => Ok(record_cmd::list()),
+        #[cfg(feature = "studio")]
+        Command::Record(args) => open_project().and_then(|c| c.record(args)),
         Command::Note(args) => open_project().and_then(|c| c.note(args)),
         Command::Rules { command } => Ctx::open(ws).and_then(|c| c.rules(command)),
         Command::Style { command } => Ctx::open(ws).and_then(|c| c.style(command)),

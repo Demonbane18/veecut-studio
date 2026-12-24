@@ -26,7 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 tiny-skia = "0.12"
 ureq = "3"
-veecut-engine = { path = "../veecut-engine", default-features = false }
+veecut-engine = { path = "../veecut-engine", default-features = false, features = ["microphone"] }
 
 # The system's reduce-motion setting. All three were already in the lock file.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -5662,6 +5662,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "cosmic-text",
+ "cpal",
  "dirs",
  "fast_image_resize",
  "flate2",

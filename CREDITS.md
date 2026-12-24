@@ -126,6 +126,7 @@ Licenses as reported by `cargo metadata --format-version 1`.
 | nnnoiseless | 0.5.2 | BSD-3-Clause | cleaning up voices |
 | rustface | 0.1.7 | BSD-2-Clause | face detection for framing |
 | fast_image_resize | 6.1.0 | MIT OR Apache-2.0 | scaling video frames |
+| cpal | 0.18.2 | Apache-2.0 | recording voice-overs (and, inside rodio, playback) |
 | ureq | 3.5.0 | MIT OR Apache-2.0 | downloads: models, the catalog, skills, Groq, found footage |
 | tract-onnx | 0.23.9 | MIT OR Apache-2.0 | running the cut-out model in Rust |
 | zip | 2.6.1 | MIT | reading `.zip` skill archives |

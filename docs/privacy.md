@@ -7,6 +7,7 @@ VeeCut works on your computer and has no account. This page lists what leaves it
 - Your recordings stay where you put them. VeeCut never modifies `inbox/`; drafts and finals go to `outbox/`.
 - Video, pictures and sound are processed on your computer.
 - Speech is turned into text on your computer, unless you connect Groq.
+- Voice-overs you record stay in the project's `media/` folder. The microphone is open only while you record, and agents cannot start a recording.
 - Crash logs stay in `~/.veecut/logs`. VeeCut sends nothing by itself. **Copy details for a bug report** only copies text for you to paste.
 - `veecut init` keeps `.env`, `inbox/`, `outbox/`, `my-sounds/`, `footage/` and `.veecut/find/` out of git with a `.gitignore`.
 

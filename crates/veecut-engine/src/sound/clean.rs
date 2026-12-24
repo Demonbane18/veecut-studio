@@ -242,10 +242,7 @@ fn make_one(file: &Missing) -> Result<()> {
             let _ = fs::remove_file(entry.path());
         }
     }
-    let part = tempfile::Builder::new()
-        .prefix(PART)
-        .tempfile_in(folder)
-        .with_context(|| format!("creating a file in {}", folder.display()))?;
+    let part = fsutil::part_file(folder, PART, ".pcm")?;
     let mut out = BufWriter::new(part.as_file());
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(WORKERS));
     let all: Vec<usize> = (file.from..file.to).collect();
@@ -492,7 +489,9 @@ pub(crate) mod tests {
     /// The level in dB of each 50 ms, from quiet to loud.
     pub(crate) fn levels(samples: &[f32]) -> Vec<f32> {
         let mut levels: Vec<f32> = samples
-            .chunks_exact(2_400)
+            .as_chunks::<2_400>()
+            .0
+            .iter()
             .map(|w| {
                 10.0 * (w.iter().map(|s| s * s).sum::<f32>() / 2_400.0)
                     .max(1e-12)

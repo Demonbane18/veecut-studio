@@ -449,6 +449,15 @@ What a clip's sound can go through, beside the mix.
 - **Voices** (`voice.rs`). `Clip.voice` as ffmpeg filters that every build has. Deep and High shift
   the pitch with `asetrate` and give the length back with `atempo`, together with the clip's speed.
   Each keeps its words within a frame of where they were and its loudness within 3 dB.
+- **Recording** (`record.rs`, feature `microphone`, through `cpal`, which the editor's playback uses
+  already). `Recording::start` opens a microphone and writes a 48 kHz mono WAV, at the microphone's
+  own rate first when it cannot do 48 kHz. `level` is for a meter, `pause` for breaks and for the
+  count-in, during which the microphone is open already. Dropped without `stop`, it leaves no file.
+  macOS gives an app without permission silence and no error, so `problem` tells after one second of
+  perfect silence. `headphones` says whether the voice would be recorded together with the video;
+  it is for a warning, never a refusal. `next_file` and `place` put a take in the project's
+  `media/` folder and on its voice track. Studio's Info.plist has the text macOS shows when it asks.
+  Agents cannot record: `veecut record` refuses inside an agent run and is no MCP tool.
 
 ### `graphics`
 

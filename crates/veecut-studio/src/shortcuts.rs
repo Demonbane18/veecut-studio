@@ -565,11 +565,9 @@ impl Studio {
         } else if std::mem::take(&mut self.picture.point) {
             // Also in the middle of a circle, without discarding the previous note.
             self.note_draft.drag = None;
-        } else if self.browse.captions.speech.confirming {
-            self.browse.captions.speech.confirming = false;
-        } else if left(egui::Id::unique(speech::SEARCH)) {
-            self.browse.captions.speech.clear_query();
-            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(speech::SEARCH)));
+        } else if left(egui::Id::unique(captions::SEARCH)) {
+            self.browse.captions.words.find(String::new());
+            ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(captions::SEARCH)));
         } else if left(egui::Id::unique(crate::services::STYLE_SEARCH)) {
             self.services.clear_style_search();
             ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique(crate::services::STYLE_SEARCH)));

@@ -61,7 +61,13 @@ impl Browse {
 
     /// Every picture and file task the tabs asked for has arrived, for a screenshot.
     pub fn ready(&self) -> bool {
-        self.job.is_none() && (self.tab != Tab::Looks || self.looks.ready())
+        self.job.is_none()
+            && match self.tab {
+                Tab::Looks => self.looks.ready(),
+                Tab::Audio => self.audio.ready(),
+                Tab::Captions => self.captions.ready(),
+                Tab::Media | Tab::Text => true,
+            }
     }
 }
 
@@ -69,6 +75,8 @@ impl Studio {
     /// Takes what the tabs' workers finished, also while another tab shows.
     pub(super) fn poll_browser(&mut self, ctx: &egui::Context) {
         self.poll_file_job(ctx);
+        self.poll_audio(ctx);
+        self.poll_captions(ctx);
     }
 
     pub(super) fn browser(&mut self, ui: &mut egui::Ui, size: PanelSize) {
@@ -93,10 +101,6 @@ impl Studio {
                 self.drops.files = Some(ui.max_rect());
                 kit::icon_tabs(ui, &mut self.browse.tab, TABS);
                 ui.add_space(2.0);
-                // Leaving the spoken lines drops a question about cutting one.
-                if self.browse.tab != Tab::Captions {
-                    self.browse.captions.speech.confirming = false;
-                }
                 match self.browse.tab {
                     Tab::Media => self.media(ui),
                     Tab::Audio => self.audio(ui),
@@ -169,6 +173,7 @@ fn scroll<R>(
     egui::ScrollArea::vertical()
         .id_salt(egui::Id::unique(id))
         .auto_shrink([false, false])
+        .min_scrolled_height(0.0)
         .show(ui, |ui| {
             let shown = body(ui);
             // The last row clears the round corner of the card.

@@ -153,6 +153,7 @@ impl Studio {
         match self.save() {
             Ok(()) => {
                 self.playback.stop();
+                self.browse.audio.reopen();
                 self.document = None;
                 self.style_trial = None;
                 self.preview_due = None;

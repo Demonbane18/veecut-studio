@@ -13,7 +13,7 @@ use veecut_engine::{
 
 use super::document::store_report;
 use super::*;
-use crate::{kit, services::style_title};
+use crate::{icons::Icon, kit, services::style_title};
 
 mod files;
 mod give;
@@ -42,6 +42,13 @@ pub(super) struct Job<T> {
 enum Message<T> {
     Line(String),
     Done(Result<T, String>),
+}
+
+/// Work that nobody waits for any more stops: a download for a project that was closed.
+impl<T> Drop for Job<T> {
+    fn drop(&mut self) {
+        self.cancel.stop();
+    }
 }
 
 impl<T: Send + 'static> Job<T> {
@@ -88,26 +95,30 @@ impl<T: Send + 'static> Job<T> {
         self.cancel.is_stopped()
     }
 
-    /// How far the work is, from its own words, with Cancel.
+    /// What the work does now, `doing` until it says something, how far it is, and a way to stop
+    /// it.
     pub(super) fn show(&self, ui: &mut egui::Ui, doing: &str) {
-        let cancelling = self.cancelling();
-        ui.label(format!(
-            "{}, {} so far",
-            if cancelling { "Cancelling" } else { doing },
-            short_duration(self.started.elapsed().as_secs_f64())
-        ));
-        let latest = self.line.as_deref().unwrap_or("Starting");
-        ui.add(
-            egui::ProgressBar::new(line_fraction(latest).unwrap_or(0.0))
-                .show_percentage()
-                .text(latest),
-        );
-        if ui
-            .add_enabled(!cancelling, egui::Button::new("Cancel"))
-            .clicked()
-        {
-            self.cancel();
-        }
+        let stopping = self.cancelling();
+        let line = self.line.as_deref();
+        ui.horizontal(|ui| {
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(right, |ui| {
+                let stop = kit::quiet((Icon::STOP, "Stop"));
+                if ui.add_enabled(!stopping, stop).clicked() {
+                    self.cancel();
+                }
+                let left = egui::Layout::left_to_right(egui::Align::Center);
+                ui.with_layout(left, |ui| {
+                    let words = if stopping {
+                        "Stopping".to_owned()
+                    } else {
+                        line.map_or_else(|| doing.to_owned(), run::step)
+                    };
+                    ui.add(egui::Label::new(words).truncate());
+                });
+            });
+        });
+        kit::progress(ui, line.and_then(line_fraction));
     }
 
     /// Collects new progress lines and, once the work has ended, its result.

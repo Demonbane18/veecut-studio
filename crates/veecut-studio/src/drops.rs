@@ -17,6 +17,8 @@ enum Kind {
     Project,
     /// A folder holding `SKILL.md`, or an archive the skill importer reads.
     Skill,
+    /// An `.srt` or `.vtt` file.
+    Subtitles,
     Other,
 }
 
@@ -45,6 +47,7 @@ fn classify(path: &Path) -> Kind {
         {
             Kind::Skill
         }
+        None if name.ends_with(".srt") || name.ends_with(".vtt") => Kind::Subtitles,
         None => Kind::Other,
     }
 }
@@ -125,6 +128,8 @@ enum Plan {
     },
     Open(PathBuf),
     AddSkill(PathBuf),
+    /// Take the captions of the open project from this file.
+    Captions(PathBuf),
     /// Nothing here can be used, or not in one drop.
     Refuse(Files),
     /// Something already running has to finish first.
@@ -138,6 +143,9 @@ fn resolve(files: Files, screen: Screen, target: Target) -> Plan {
         match kind {
             Kind::Project => return Plan::Open(files[0].0.clone()),
             Kind::Skill => return Plan::AddSkill(files[0].0.clone()),
+            Kind::Subtitles if matches!(screen, Screen::Editor) => {
+                return Plan::Captions(files[0].0.clone());
+            }
             _ => {}
         }
     }
@@ -145,7 +153,7 @@ fn resolve(files: Files, screen: Screen, target: Target) -> Plan {
         // Folders and texts too: the box says what it could not use.
         let usable = |(path, kind): &&(PathBuf, Kind)| match kind {
             Kind::Project | Kind::Skill => false,
-            Kind::Other => welcome::usable(path),
+            Kind::Other | Kind::Subtitles => welcome::usable(path),
             _ => true,
         };
         let given: Vec<_> = files
@@ -254,6 +262,7 @@ impl Plan {
             },
             Plan::Open(_) => "Drop to open this project".into(),
             Plan::AddSkill(_) => "Drop to add this style or skill".into(),
+            Plan::Captions(_) => "Drop to import these subtitles".into(),
             Plan::Refuse(files) => {
                 let text = if files
                     .iter()
@@ -277,7 +286,9 @@ impl Plan {
         match self {
             Plan::Import { place: Some(_), .. } => Some(zone),
             Plan::Import { place: None, .. } => Some(Zone::Files),
-            Plan::Give(_) | Plan::Open(_) | Plan::AddSkill(_) => Some(Zone::Window),
+            Plan::Give(_) | Plan::Open(_) | Plan::AddSkill(_) | Plan::Captions(_) => {
+                Some(Zone::Window)
+            }
             Plan::Refuse(_) | Plan::Wait(_) => None,
         }
     }
@@ -432,6 +443,12 @@ impl Studio {
                 self.services
                     .skill_job(&self.workspace, SkillJob::Add(path.display().to_string()));
                 self.services.open_manage_skills();
+            }
+            Plan::Captions(file) => {
+                self.apply(inspector::take_draft(ctx));
+                // Where it asks what they are for.
+                self.browse.tab = Tab::Captions;
+                self.import_subtitles(&file);
             }
             Plan::Give(files) => self.start.give(files),
             Plan::Import {
@@ -809,6 +826,7 @@ mod tests {
             (file("look.TAR.GZ"), Kind::Skill),
             (file("README"), Kind::Other),
             (file("notes.txt"), Kind::Other),
+            (file("talk.SRT"), Kind::Subtitles),
             (file(PROJECT_FILE), Kind::Project),
             (folder("my-edit", Some(PROJECT_FILE)), Kind::Project),
             (folder("my-look", Some("SKILL.md")), Kind::Skill),
@@ -865,6 +883,17 @@ mod tests {
         let other = vec![file("notes.pdf", Kind::Other)];
         let plan = resolve(other.clone(), Screen::Start, on(Zone::Window));
         assert_eq!(plan, Plan::Refuse(other));
+
+        // Subtitles are for an edit. Among other files they are left out.
+        let words = || file("talk.srt", Kind::Subtitles);
+        let plan = resolve(vec![words()], Screen::Start, on(Zone::Window));
+        assert_eq!(plan, Plan::Refuse(vec![words()]));
+        let plan = resolve(vec![words()], Screen::Editor, on(Zone::Picture));
+        assert_eq!(plan, Plan::Captions(words().0));
+        let mut both = video();
+        both.push(words());
+        let plan = resolve(both, Screen::Editor, on(Zone::Files));
+        assert_eq!(plan, import(video(), None, vec![words()]));
 
         // Editor: the picture, or anywhere when the pointer is unknown, places at the playhead.
         for zone in [Zone::Window, Zone::Picture] {

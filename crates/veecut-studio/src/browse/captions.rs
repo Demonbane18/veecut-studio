@@ -1,19 +1,39 @@
-//! Captions: their look, their words page by page, and the spoken lines they come from.
+//! Captions: how they look, the words that are said, and the captions line by line. An edit
+//! without captions gets them from here.
 use super::*;
+use veecut_engine::{actions, captions as pages, recipes, subtitles};
 
-#[derive(Clone, Copy, Default, PartialEq)]
+mod files;
+mod lines;
+mod styles;
+mod words;
+
+pub(in crate::app) use words::SEARCH;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::app) enum Part {
     #[default]
-    Style,
+    Styles,
     Words,
     Lines,
 }
 
+const PARTS: [(Part, &str); 3] = [
+    (Part::Styles, "Styles"),
+    (Part::Words, "Words"),
+    (Part::Lines, "Lines"),
+];
+
 #[derive(Default)]
 pub(in crate::app) struct Captions {
     pub part: Part,
-    pub bar: CaptionBar,
-    pub speech: speech::Speech,
+    pub words: words::Words,
+    lines: lines::Lines,
+    styles: styles::Styles,
+    translate: Option<files::Translate>,
+    import: Option<files::Import>,
+    /// Whether somebody speaks in the edit whom VeeCut did not listen to, for a state of it.
+    unheard: Option<((u64, u64), Job<bool>)>,
     /// Add captions, while VeeCut listens to an edit.
     pub listening: Option<listening::Listening>,
     /// Why Add captions did not work the last time, for the open project.
@@ -34,225 +54,458 @@ impl Captions {
         };
     }
 
-    /// Whether the spoken lines are on screen, whose place the timeline marks.
-    pub fn lines(&self, tab: Tab) -> bool {
-        tab == Tab::Captions && self.part == Part::Lines
+    /// A part by its word, with something searched for in the words, for a screenshot.
+    pub fn go_to(&mut self, place: &str, typed: String) {
+        self.part = match place {
+            "words" => Part::Words,
+            _ => Part::Lines,
+        };
+        self.words.find(typed);
+    }
+
+    /// The part of the edit whose words are selected, which the timeline marks.
+    pub fn marked(&self, tab: Tab) -> Option<(f64, f64)> {
+        let shown = tab == Tab::Captions && self.part == Part::Words;
+        self.words.marked().filter(|_| shown)
+    }
+
+    /// The words and the moving cards have arrived, for a screenshot.
+    pub fn ready(&self) -> bool {
+        match self.part {
+            Part::Styles => self.styles.ready(),
+            Part::Words => self.words.ready(),
+            Part::Lines => true,
+        }
     }
 }
 
 impl Studio {
     pub(super) fn captions(&mut self, ui: &mut egui::Ui) {
-        let all = [
-            (Part::Style, "Style"),
-            (Part::Words, "Words"),
-            (Part::Lines, "Lines"),
-        ];
-        let mut room = parts(ui, &mut self.browse.captions.part, &all);
-        let part = self.browse.captions.part;
-        if part == Part::Lines {
-            self.speech_ui(&mut room);
+        let mut room = parts(ui, &mut self.browse.captions.part, &PARTS);
+        let ui = &mut room;
+        if self.style_trial.is_some() {
+            ui.label("Apply or cancel the style you are trying first.");
             return;
         }
-        self.browse.captions.speech.confirming = false;
-        scroll(&mut room, ("captions", part == Part::Words), |ui| {
-            if !self.has_captions() {
-                self.add_captions_ui(ui);
-            } else if part == Part::Words {
-                self.caption_words(ui);
-            }
-            if part == Part::Style
-                && let Some(doc) = &self.document
-            {
-                let changes = inspector::captions(ui, &doc.project, doc.dir());
-                self.apply(changes);
-            }
-        });
+        self.unheard_ui(ui);
+        match self.browse.captions.part {
+            Part::Styles => self.caption_styles(ui),
+            Part::Words => self.spoken_ui(ui),
+            Part::Lines => self.lines_ui(ui),
+        }
+        self.translate_dialog(ui.ctx());
+        self.import_dialog(ui.ctx());
     }
 
-    /// Steps through the captions, opens the one at the playhead in the inspector, and makes all
-    /// of them again from what was said.
-    fn caption_words(&mut self, ui: &mut egui::Ui) {
-        let Some(doc) = &self.document else { return };
-        let [prev, here, next] =
-            self.browse
-                .captions
-                .bar
-                .neighbors(&doc.project, doc.revision, self.playhead);
-        let mut pick = None;
-        ui.horizontal(|ui| {
-            for (icon, name, page) in [
-                (Icon::CARET_LEFT, "Previous", prev),
-                (Icon::CARET_RIGHT, "Next", next),
-            ] {
-                let button = ui.add_enabled(page.is_some(), kit::tool(icon, name));
-                if button.clicked() {
-                    pick = page.map(|page| (page.id.clone(), Some(page.start)));
-                }
-            }
-            let edit = egui::Button::new((Icon::PENCIL_SIMPLE, "Edit words"));
-            if ui.add_enabled(here.is_some(), edit).clicked() {
-                pick = here.map(|page| (page.id.clone(), None));
-            }
+    /// Whether VeeCut has to listen before it can caption this edit. Until that is known, it has.
+    pub(in crate::app) fn unheard(&mut self) -> bool {
+        let Some(doc) = &self.document else {
+            return false;
+        };
+        let of = (self.epoch, doc.revision);
+        let unheard = &mut self.browse.captions.unheard;
+        if unheard.as_ref().is_none_or(|(state, _)| *state != of) {
+            let (project, dir) = (doc.project.clone(), doc.dir().to_owned());
+            let ask = Job::spawn(move |_| recipes::unheard(&dir, &project));
+            *unheard = Some((of, ask));
+        }
+        unheard.as_mut().is_none_or(|(_, ask)| {
+            ask.poll();
+            !matches!(ask.result, Some(Ok(false)))
+        })
+    }
+
+    /// People who speak without captions, in an edit that has some from a voice-over.
+    fn unheard_ui(&mut self, ui: &mut egui::Ui) {
+        if !self.has_captions() || !self.unheard() {
+            return;
+        }
+        let known = self.browse.captions.unheard.as_ref();
+        if !known.is_some_and(|(_, ask)| matches!(ask.result, Some(Ok(true)))) {
+            return;
+        }
+        let mut listen = false;
+        let words = "Somebody speaks without captions";
+        kit::finding(ui, kit::Tone::Plain, words, |ui| {
+            listen = ui.button("Add them").clicked();
         });
         ui.add_space(4.0);
-        if let Some(Item {
-            body: ItemBody::Caption(caption),
-            ..
-        }) = here
-        {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(caption_phrase(caption))
-                        .text_style(egui::TextStyle::Heading),
-                )
-                .wrap(),
-            );
-        } else {
-            ui.weak("No caption here.");
+        if listen {
+            self.listen_again();
         }
-        ui.add_space(8.0);
-        let rebuild = ui
-            .button((Icon::ARROWS_CLOCKWISE, "Rebuild from speech…"))
-            .clicked();
-        if let Some((id, at)) = pick {
-            self.selection = [id].into();
-            if let Some(at) = at {
-                self.seek(at);
+    }
+
+    fn listen_again(&mut self) {
+        if let Err(error) = self.review_captions() {
+            self.notice(format!("{error:#}"));
+        }
+    }
+
+    /// What the workers of this tab finished, and the keys that act on what is selected in it.
+    /// Before the shortcuts, which mean the timeline.
+    pub(super) fn poll_captions(&mut self, ctx: &egui::Context) {
+        self.browse.captions.styles.poll(ctx);
+        self.poll_words(ctx);
+    }
+
+    /// Puts `next` in place of the edit, as one step to undo.
+    fn replace_edit(&mut self, next: Result<Project>) -> bool {
+        match next {
+            Ok(next) => self.apply(vec![Op::Set {
+                path: "/".into(),
+                value: json!(next),
+            }]),
+            Err(error) if error.is::<actions::NothingToDo>() => {
+                self.post_status(StatusKind::Status, error.to_string());
+                false
             }
-        } else if rebuild {
-            self.apply(inspector::take_draft(ui.ctx()));
-            if let Err(error) = self.review_captions() {
+            Err(error) => {
                 self.notice(format!("{error:#}"));
+                false
             }
         }
     }
-}
 
-/// Rebuild the timeline index once per edit. Only the visible label needs formatting.
-#[derive(Default)]
-pub(in crate::app) struct CaptionBar {
-    revision: Option<u64>,
-    pages: Vec<(usize, usize)>,
-}
-
-impl CaptionBar {
-    fn neighbors<'a>(
-        &mut self,
-        project: &'a Project,
-        revision: u64,
-        at: f64,
-    ) -> [Option<&'a Item>; 3] {
-        let item = |&(track, page): &(usize, usize)| &project.tracks[track].items[page];
-        if self.revision != Some(revision) {
-            self.pages.clear();
-            for (track, t) in project.tracks.iter().enumerate() {
-                if t.kind == TrackKind::Captions {
-                    self.pages.extend((0..t.items.len()).map(|i| (track, i)));
-                }
-            }
-            self.pages.sort_unstable_by(|a, b| {
-                let (a, b) = (item(a), item(b));
-                a.start.total_cmp(&b.start).then_with(|| a.id.cmp(&b.id))
-            });
-            self.revision = Some(revision);
+    /// The other things to do with captions, under a button at the right of a part's first row.
+    fn captions_menu(&mut self, ui: &mut egui::Ui) {
+        let button = ui.add(kit::icon_button(Icon::DOTS_THREE, "More for captions"));
+        let has = self.has_captions();
+        let mut act = None;
+        kit::menu(&button, |ui| {
+            let mut row = |ui: &mut egui::Ui, now, icon, words, does| {
+                ui.add_enabled_ui(now, |ui| {
+                    if kit::menu_row(ui, icon, words, "").clicked() {
+                        act = Some(does);
+                    }
+                });
+            };
+            row(ui, has, Icon::TRANSLATE, "Translate", files::Act::Translate);
+            row(
+                ui,
+                true,
+                Icon::UPLOAD_SIMPLE,
+                "Import subtitles",
+                files::Act::Import,
+            );
+            row(
+                ui,
+                has,
+                Icon::DOWNLOAD_SIMPLE,
+                "Save as .srt",
+                files::Act::Save("srt"),
+            );
+            row(
+                ui,
+                has,
+                Icon::DOWNLOAD_SIMPLE,
+                "Save as .vtt",
+                files::Act::Save("vtt"),
+            );
+            ui.separator();
+            row(
+                ui,
+                has,
+                Icon::ARROWS_CLOCKWISE,
+                "Listen again",
+                files::Act::Listen,
+            );
+            row(ui, has, Icon::TRASH, "Remove captions", files::Act::Remove);
+        });
+        if let Some(act) = act {
+            self.captions_act(act, ui.ctx());
         }
-        let past = self.pages.partition_point(|p| item(p).start <= at);
-        // A shorter overlapping page may already have ended.
-        let here = self.pages[..past].iter().rposition(|p| at < item(p).end());
-        let prev = here.unwrap_or(past).checked_sub(1);
-        let next = here.map_or(past, |i| i + 1);
-        [
-            prev.map(|i| item(&self.pages[i])),
-            here.map(|i| item(&self.pages[i])),
-            self.pages.get(next).map(item),
-        ]
     }
 }
 
-fn caption_phrase(caption: &Caption) -> String {
-    let mut text = String::new();
-    for (index, word) in caption.words.iter().take(6).enumerate() {
-        if index > 0 {
-            text.push(' ');
-        }
-        text.extend(word.text.chars().filter(|c| *c != '*'));
-    }
-    if caption.words.len() > 6 {
-        text.push('…');
-    }
-    if text.is_empty() {
-        "Caption".into()
-    } else {
-        text
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::app::tests::Rig;
+    use crate::testing;
+    use egui::Key;
+    use veecut_engine::transcript::Transcript;
 
-    fn stop(id: &str, start: f64, end: f64) -> Item {
-        Item::new(
-            id,
-            start,
-            end - start,
-            ItemBody::Caption(Caption {
-                words: vec![Word {
-                    text: id.into(),
-                    start: 0.0,
-                    end: end - start,
-                    emphasis: false,
-                }],
-            }),
-        )
-    }
-
-    #[test]
-    fn caption_navigation_follows_the_playhead() {
-        let mut project = Project::new("captions", VideoKind::default(), Canvas::vertical());
-        let ti = project.track_of_kind(TrackKind::Captions).unwrap();
-        project.tracks[ti].items = vec![
-            stop("c", 5.0, 6.0),
-            stop("b", 2.0, 4.0),
-            stop("a", 0.0, 2.0),
-        ];
-        let mut bar = CaptionBar::default();
-        let mut ids = |t| {
-            bar.neighbors(&project, 0, t)
-                .map(|page| page.map(|p| p.id.as_str()))
+    /// Eight seconds of the recording that comes with VeeCut, which brings its words along.
+    fn studio() -> Rig {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let ws = Workspace::init(&home.join("videos")).unwrap();
+        let talk = recipes::sample::install(&ws, &mut |_| {}).unwrap();
+        let (dir, mut project) = ws
+            .create_project("Talk", VideoKind::default(), Canvas::vertical())
+            .unwrap();
+        let role = AssetRole::Source;
+        let asset = ws.add_asset(&mut project, &dir, &talk, role).unwrap();
+        ops::apply(&mut project, &add_clip(asset, 0.0)).unwrap();
+        let clip = project.main().items[0].id.clone();
+        let trim = Op::Trim {
+            item: clip,
+            start: None,
+            end: Some(8.0),
         };
-        assert_eq!(ids(0.0), [None, Some("a"), Some("b")]);
-        assert_eq!(ids(1.9), [None, Some("a"), Some("b")]);
-        assert_eq!(ids(2.0), [Some("a"), Some("b"), Some("c")]);
-        assert_eq!(ids(4.5), [Some("b"), None, Some("c")]);
-        assert_eq!(ids(5.5), [Some("b"), Some("c"), None]);
-        project.tracks[ti].items = vec![stop("long", 0.0, 5.0), stop("short", 1.0, 2.0)];
-        assert_eq!(bar.neighbors(&project, 1, 1.0)[1].unwrap().id, "short");
-        assert_eq!(bar.neighbors(&project, 1, 2.0)[1].unwrap().id, "long");
-        project.tracks[ti].items.clear();
-        assert_eq!(bar.neighbors(&project, 2, 2.0), [None; 3]);
+        ops::apply(&mut project, &trim).unwrap();
+        ws.save_project(&dir, &project).unwrap();
+        let mut rig = Rig::on(dir.join(PROJECT_FILE));
+        rig.studio.browse.tab = Tab::Captions;
+        rig
+    }
+
+    fn until(rig: &mut Rig, what: &str, done: impl Fn(&Studio) -> bool) {
+        let start = Instant::now();
+        while !done(&rig.studio) {
+            assert!(start.elapsed() < Duration::from_secs(40), "{what}");
+            rig.frame(vec![]);
+        }
+    }
+
+    fn captioned() -> Rig {
+        let mut rig = studio();
+        rig.frame(vec![]);
+        rig.click("Add captions", false);
+        until(&mut rig, "the captions", |s| {
+            s.browse.captions.listening.is_none() && s.has_captions()
+        });
+        assert_eq!(steps(&rig), 1, "one step takes them away again");
+        rig
+    }
+
+    fn steps(rig: &Rig) -> usize {
+        rig.studio.document.as_ref().unwrap().undo.len()
+    }
+
+    fn lines(rig: &Rig) -> Vec<String> {
+        let line = |page: &Item| match &page.body {
+            ItemBody::Caption(page) => {
+                let words: Vec<_> = page.words.iter().map(|w| w.text.as_str()).collect();
+                words.join(" ")
+            }
+            _ => unreachable!("captions only"),
+        };
+        pages::current(rig.project()).iter().map(line).collect()
+    }
+
+    /// Shows the words as they are in the edit now.
+    fn read(rig: &mut Rig) {
+        rig.studio.browse.captions.part = Part::Words;
+        rig.frame(vec![]);
+        until(rig, "the words", |s| {
+            !s.words_are_stale() && s.browse.captions.words.ready()
+        });
+        rig.frame(vec![]);
+    }
+
+    /// Where on screen the first word `text` is.
+    fn word(rig: &Rig, text: &str) -> egui::Pos2 {
+        let said = rig
+            .parts
+            .iter()
+            .find(|part| part.name == text && !part.focusable);
+        said.unwrap_or_else(|| panic!("nobody says {text}"))
+            .rect
+            .center()
     }
 
     #[test]
-    #[ignore = "timing probe for a long caption track"]
-    fn caption_navigation_cost() {
-        let mut project = Project::new("captions", VideoKind::default(), Canvas::vertical());
-        let ti = project.track_of_kind(TrackKind::Captions).unwrap();
-        project.tracks[ti].items = (0..4000)
-            .map(|i| stop(&format!("p{i}"), i as f64, (i + 1) as f64))
-            .collect();
-        let mut bar = CaptionBar::default();
-        for warm in [false, true] {
-            let start = Instant::now();
-            for n in 0..500 {
-                let revision = if warm { 499 } else { n };
-                let pages = bar.neighbors(&project, revision, std::hint::black_box(n as f64 * 7.5));
-                assert!(pages[1].is_some());
-            }
-            eprintln!(
-                "Caption navigation 4000 pages warm={warm}: {:?} per lookup",
-                start.elapsed() / 500
+    fn words_are_cut_fixed_and_found_where_they_are_said() {
+        let name = "words_are_cut_fixed_and_found_where_they_are_said";
+        if !testing::with_ffmpeg(module_path!(), name, &[]) {
+            return;
+        }
+        let mut rig = captioned();
+        read(&mut rig);
+        let before = rig.project().clone();
+        let words: Vec<_> = {
+            let all = rig.studio.browse.captions.words.words();
+            all.iter()
+                .map(|word| (word.text.clone(), word.start))
+                .collect()
+        };
+        // One that is said once, some way into it.
+        let once = |text: &str| words.iter().filter(|(word, _)| word == text).count() == 1;
+        let (text, at) = words[4..].iter().find(|(text, _)| once(text)).unwrap();
+
+        // A click goes there, and the timeline shows where that is.
+        let pos = word(&rig, text);
+        rig.pointer(pos, Some(true));
+        rig.pointer(pos, Some(false));
+        assert!(
+            (rig.studio.playhead - at).abs() < 0.05,
+            "{text}: {}",
+            rig.studio.playhead
+        );
+        let marked = rig.studio.browse.captions.marked(Tab::Captions).unwrap();
+        assert!((marked.0 - at).abs() < 1e-6 && marked.1 > marked.0);
+        assert_eq!(steps(&rig), 1, "looking changes nothing");
+
+        // Delete takes the word out of the picture, the sound and the captions.
+        rig.key(Key::Delete);
+        assert_eq!(steps(&rig), 2);
+        assert!(rig.project().duration() < before.duration() - 0.1);
+        assert!(!lines(&rig).join(" ").contains(text));
+        rig.studio.undo(false);
+        assert_eq!(rig.project().tracks, before.tracks);
+
+        // A drag selects from the first word to the last.
+        read(&mut rig);
+        let (from, to) = (word(&rig, &words[0].0), word(&rig, text));
+        rig.pointer(from, Some(true));
+        rig.pointer(from + egui::vec2(12.0, 0.0), None);
+        rig.pointer(to, None);
+        rig.pointer(to, Some(false));
+        let marked = rig.studio.browse.captions.marked(Tab::Captions).unwrap();
+        assert!((marked.0 - words[0].1).abs() < 1e-6 && marked.1 > *at);
+        rig.key(Key::Escape);
+        assert!(rig.studio.browse.captions.marked(Tab::Captions).is_none());
+
+        // The right spelling goes in everywhere at once.
+        let pos = word(&rig, text);
+        rig.pointer(pos, Some(true));
+        rig.pointer(pos, Some(false));
+        rig.frame(vec![]);
+        rig.click("Fix", false);
+        rig.frame(vec![]);
+        rig.frame(vec![testing::key(Key::A, egui::Modifiers::COMMAND)]);
+        rig.frame(vec![egui::Event::Text("Pangkabuhayan".into())]);
+        rig.key(Key::Enter);
+        assert_eq!(steps(&rig), 2);
+        assert!(lines(&rig).join(" ").contains("Pangkabuhayan"));
+        assert_eq!(rig.project().duration(), before.duration());
+
+        // The search finds it by its beginning, and Enter goes there.
+        read(&mut rig);
+        rig.studio.browse.captions.words.find("pangkab".into());
+        rig.frame(vec![]);
+        assert!(rig.sees("1 found"));
+        rig.studio.seek(0.0);
+        rig.studio.find_speech(&rig.ctx.clone());
+        rig.frame(vec![]);
+        rig.key(Key::Enter);
+        assert!((rig.studio.playhead - at).abs() < 0.05);
+
+        // The project's own words stay as they were heard.
+        let dir = rig.studio.document.as_ref().unwrap().dir().to_owned();
+        let saved = Transcript::load(&Transcript::paths(&dir).unwrap()[0]).unwrap();
+        assert!(saved.words.iter().any(|word| word.text == *text));
+    }
+
+    #[test]
+    fn a_line_is_typed_over_split_and_joined_from_the_keyboard() {
+        let name = "a_line_is_typed_over_split_and_joined_from_the_keyboard";
+        if !testing::with_ffmpeg(module_path!(), name, &[]) {
+            return;
+        }
+        let mut rig = captioned();
+        rig.studio.browse.captions.part = Part::Lines;
+        rig.frame(vec![]);
+        let before = lines(&rig);
+        let first = before
+            .iter()
+            .position(|line| line.split(' ').count() > 1)
+            .unwrap();
+        rig.click(&before[first], false);
+        rig.frame(vec![]);
+        // The cursor is behind the last word: what is typed goes there.
+        rig.frame(vec![egui::Event::Text(" na".into())]);
+        rig.key(Key::ArrowDown);
+        rig.frame(vec![]);
+        let typed = format!("{} na", before[first]);
+        assert_eq!(lines(&rig)[first], typed);
+        assert_eq!(steps(&rig), 2);
+
+        // Enter between two words makes two captions, Backspace makes them one again.
+        rig.click(&typed, false);
+        rig.frame(vec![]);
+        rig.key(Key::Home);
+        let right = typed.split(' ').next().unwrap().chars().count() + 1;
+        for _ in 0..right {
+            rig.key(Key::ArrowRight);
+        }
+        rig.key(Key::Enter);
+        let two = lines(&rig);
+        assert_eq!(two.len(), before.len() + 1);
+        assert_eq!(format!("{} {}", two[first], two[first + 1]), typed);
+        assert_eq!(steps(&rig), 3);
+        rig.frame(vec![]);
+        rig.key(Key::Backspace);
+        assert_eq!(lines(&rig).len(), before.len());
+        assert_eq!(lines(&rig)[first], typed);
+        assert_eq!(steps(&rig), 4);
+        rig.studio.undo(false);
+        assert_eq!(lines(&rig), two);
+    }
+
+    #[test]
+    fn subtitles_come_back_the_same_and_another_language_goes_under_them() {
+        let name = "subtitles_come_back_the_same_and_another_language_goes_under_them";
+        if !testing::with_ffmpeg(module_path!(), name, &[]) {
+            return;
+        }
+        let mut rig = captioned();
+        let before = rig.project().clone();
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        for (ending, words) in [
+            ("srt", pages::to_srt(&before)),
+            ("vtt", pages::to_vtt(&before)),
+        ] {
+            let file = home.join(format!("talk.{ending}"));
+            std::fs::write(&file, words).unwrap();
+            // Into an edit without captions they go right away.
+            rig.studio
+                .captions_act(files::Act::Remove, &rig.ctx.clone());
+            assert!(!rig.studio.has_captions());
+            rig.studio.import_subtitles(&file);
+            assert_eq!(
+                pages::to_vtt(rig.project()),
+                pages::to_vtt(&before),
+                "{ending}"
             );
         }
+        // With captions there, somebody says what they are for.
+        let steps_before = steps(&rig);
+        let file = home.join("english.srt");
+        let words = pages::to_srt(&before).to_uppercase();
+        std::fs::write(&file, words).unwrap();
+        rig.studio.import_subtitles(&file);
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        assert_eq!(steps(&rig), steps_before);
+        rig.click("Add as second line", false);
+        until(&mut rig, "the second line", |s| !s.browse.audio.making());
+        assert_eq!(steps(&rig), steps_before + 1);
+        let second = rig.project().tracks.last().unwrap();
+        assert_eq!(second.kind, TrackKind::Text);
+        assert_eq!(second.items.len(), lines(&rig).len());
+        assert_eq!(pages::to_srt(rig.project()), pages::to_srt(&before));
+        rig.studio.undo(false);
+        rig.studio.import_subtitles(&file);
+        rig.frame(vec![]);
+        rig.frame(vec![]);
+        rig.click("Replace captions", false);
+        assert_eq!(
+            pages::to_srt(rig.project()),
+            pages::to_srt(&before).to_uppercase()
+        );
+    }
+
+    #[test]
+    fn a_style_is_one_press_and_keeps_every_word() {
+        let name = "a_style_is_one_press_and_keeps_every_word";
+        if !testing::with_ffmpeg(module_path!(), name, &[]) {
+            return;
+        }
+        let mut rig = captioned();
+        let before = lines(&rig).join(" ");
+        rig.frame(vec![]);
+        let mut pages = Vec::new();
+        for look in ["Bold pop", "Subtitle"] {
+            let had = steps(&rig);
+            rig.click(look, false);
+            assert_eq!(steps(&rig), had + 1, "{look}");
+            assert_eq!(lines(&rig).join(" "), before, "{look}");
+            pages.push(lines(&rig).len());
+        }
+        assert!(
+            pages[0] > pages[1],
+            "a few words at a time, or a line of them: {pages:?}"
+        );
     }
 }

@@ -112,6 +112,8 @@ struct Hand {
     /// What is left of the step under way, one event a frame.
     events: VecDeque<egui::Event>,
     since: Instant,
+    /// When the control of the next step was there to press. A person needs a moment too.
+    seen: Option<Instant>,
 }
 
 impl Hand {
@@ -133,16 +135,18 @@ impl Hand {
             steps: presses.chain(rests).collect(),
             events: VecDeque::new(),
             since: Instant::now(),
+            seen: None,
         }
     }
 
     fn act(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.events.is_empty()
-            && self.since.elapsed() >= Self::PAUSE
             && let Some((name, press)) = self.steps.front()
             && let Some(part) = find(&ctx.plugin::<Drawn>().lock().0, name)
             && part.enabled
+            && self.seen.get_or_insert_with(Instant::now).elapsed() >= Self::PAUSE
         {
+            self.seen = None;
             let pos = part.rect.center();
             self.events.push_back(egui::Event::PointerMoved(pos));
             for pressed in [true, false].into_iter().filter(|_| *press) {
@@ -486,11 +490,6 @@ impl Studio {
                 "VEECUT_STUDIO_AT must be finite and nonnegative"
             );
             self.seek(at);
-            if self.browse.captions.lines(self.browse.tab)
-                && let Some(doc) = &self.document
-            {
-                self.browse.captions.speech.select_at(doc, at);
-            }
         }
         if let Some(name) = switch("VEECUT_STUDIO_DIALOG") {
             self.open_dialog(&name)?;
@@ -521,18 +520,13 @@ impl Studio {
                 self.services.generate.prompt = query
                     .unwrap_or("A quiet forest at sunrise, soft mist between the trees".into());
             }
-            "sounds" => {
+            "music" | "sounds" | "voice" | "record" => {
                 self.browse.tab = Tab::Audio;
-                self.browse.audio.part = browse::audio::Part::Sounds;
+                self.browse.audio.go_to(place, words);
             }
-            "words" => {
+            "words" | "lines" => {
                 self.browse.tab = Tab::Captions;
-                self.browse.captions.part = captions::Part::Words;
-            }
-            "speech" => {
-                self.browse.tab = Tab::Captions;
-                self.browse.captions.part = captions::Part::Lines;
-                self.browse.captions.speech.query = words;
+                self.browse.captions.go_to(place, words);
             }
             "filters" | "lut" | "look" => {
                 self.browse.tab = Tab::Looks;

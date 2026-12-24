@@ -140,7 +140,7 @@ impl Start {
 }
 
 /// What a line of the engine means to somebody who waits.
-fn step(line: &str) -> String {
+pub(super) fn step(line: &str) -> String {
     let words = [
         ("Looking at", "Looking at your files"),
         ("Loading the", "Listening to what is said"),
@@ -161,6 +161,9 @@ fn step(line: &str) -> String {
     ];
     if let Some(name) = line.strip_prefix("Preparing the voice of ") {
         return format!("Getting {name} ready");
+    }
+    if let Some(part) = line.strip_prefix("Voice download ") {
+        return format!("Downloading the voice, {part}");
     }
     if let Some(rest) = line.strip_prefix("Searching footage for ") {
         return format!("Looking for {rest}");
@@ -492,6 +495,7 @@ mod tests {
             ("Preparing the voice of Ximena", "Getting Ximena ready"),
             ("Searching footage for \"coffee\"", "Looking for \"coffee\""),
             ("Speaking 2 of 9", "Reading line 2 of 9"),
+            ("Voice download 40%", "Downloading the voice, 40%"),
         ] {
             assert_eq!(step(line), words);
         }

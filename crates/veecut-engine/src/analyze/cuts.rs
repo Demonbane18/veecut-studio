@@ -1519,4 +1519,112 @@ mod tests {
             plan.removed
         );
     }
+
+    /// The words of `text` at a talking pace, with a breath after every sentence.
+    fn talk(text: &str) -> Transcript {
+        let mut t = 0.5;
+        let words = text.split_whitespace().map(|word| {
+            let start = t;
+            t += 0.36;
+            if word.ends_with(['.', '?']) {
+                t += 0.4;
+            }
+            TranscriptWord {
+                text: word.into(),
+                start,
+                end: start + 0.3,
+                confidence: None,
+            }
+        });
+        let words = words.collect();
+        Transcript {
+            asset: "a".into(),
+            provider: "test".into(),
+            language: Some("en".into()),
+            duration: t + 1.0,
+            words,
+        }
+    }
+
+    const BEFORE: &str = "Firing a thruster makes a big difference to our orbit.";
+    const TAKE_1: &str = "So the service of Bennu was really unexpected. We had expected to find \
+        large large areas of sand, essentially a beach. As we got to Bennu we realized that we \
+        were dealing with a rocky surface that was boulders everywhere. We have selected \
+        Nightingale as our primary site for a number of reasons. There are some large boulders \
+        around it, but we have an onboard hazard map capability. If the spacecraft looks to be \
+        coming down onto a hazard, it will wave off at five meters and back safely away. So \
+        although there are risks we're confident.";
+    const TAKE_2: &str = "The surface of Bennu was really unexpected. We had expected to find \
+        large areas of sand. In fact, we had designed to go to a beach. So the project did select \
+        the Nightingale site. However, we have an onboard hazard map capability on the spacecraft. \
+        So as we are descending, if the spacecraft discovers that it is coming down on a hazard, \
+        it will do a wave off at the five meter point and safely back away.";
+    const AFTER: &str = "OSIRIS-REx really needs to be autonomous out in deep space.";
+
+    fn told_twice(text: &str, cut: bool) -> Vec<Removal> {
+        let settings = CutSettings {
+            remove_told_twice: cut,
+            ..CutSettings::natural()
+        };
+        let plan = plan_cuts(&talk(text), &[], 0, &settings);
+        let removed = plan.removed.into_iter();
+        removed.filter(|r| r.reason == CutReason::Retake).collect()
+    }
+
+    #[test]
+    fn an_answer_given_twice_in_other_words_is_found_and_the_second_one_stays() {
+        let text = [BEFORE, TAKE_1, TAKE_2, AFTER].join(" ");
+        let asked = told_twice(&text, true);
+        let [cut] = &asked[..] else {
+            panic!("{asked:?}");
+        };
+        assert!(!cut.review);
+        assert!(cut.text.starts_with("So the service") && cut.text.ends_with("we're confident."));
+        // The first cut only says so, with the time of both.
+        let first = told_twice(&text, false);
+        assert!(first[0].review && first[0].text == cut.text, "{first:?}");
+        let t = talk(&text);
+        let second = t.words.iter().rfind(|w| w.text == "The").unwrap().start;
+        assert_eq!(first[0].again, Some(second));
+    }
+
+    #[test]
+    fn what_is_said_again_on_purpose_stays() {
+        let refrain = "This is a year of action. We land a rover on the far side. This is a year \
+            of action. We test the biggest engine ever built. This is a year of action. We send \
+            people around the moon. This is a year of action. Thank you.";
+        assert_eq!(told_twice(refrain, true), []);
+        // Steps of a tutorial that are alike, and people who come back to a word they like.
+        let steps = "Now scroll down and click the save button. Type the name of your school in \
+            the box. Then click show preview at the bottom. Add brackets around the name of the \
+            town. Now scroll down and look at the page. Type the job of the person in the box. \
+            Then click show preview and see the difference. Put the link behind the word doctor.";
+        assert!(told_twice(steps, true).iter().all(|r| r.review));
+        // Said again at the end of a talk, long after: maybe a retake, maybe the summary.
+        let filler: String = (0..30)
+            .map(|n| format!("Number{n} looks at topic{n} with instrument{n} near crater{n}. "))
+            .collect();
+        let far = [TAKE_1, &filler, TAKE_2].join(" ");
+        let far = told_twice(&far, true);
+        assert!(far.iter().all(|r| r.review), "{far:?}");
+    }
+
+    #[test]
+    fn a_stutter_goes_also_with_commas_in_it() {
+        let cut = |text: &str| -> Vec<(String, bool)> {
+            let plan = plan_cuts(&talk(text), &[], 0, &CutSettings::natural());
+            let removed = plan.removed.into_iter();
+            let stutters = removed.filter(|r| r.reason == CutReason::Stutter);
+            stutters.map(|r| (r.text, r.review)).collect()
+        };
+        assert_eq!(
+            cut("I watched the, the, the ascent."),
+            [("the, the,".into(), false)]
+        );
+        assert_eq!(
+            cut("They interact with the with the launch team."),
+            [("with the".into(), false)]
+        );
+        assert_eq!(cut("What it is, is a boat."), [("is,".into(), true)]);
+    }
 }

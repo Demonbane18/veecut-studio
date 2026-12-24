@@ -304,6 +304,60 @@ mod tests {
         }
     }
 
+    /// Two people in a control room, as a speech model wrote it down.
+    const FIRESIDE: &str = "The feeling of being in a launch control center is the same for me \
+        every single time. I wonder if they are going to vibrate when you do Artemis. Did it? \
+        They did. Yeah, absolutely. Well, that was one of the exciting things for me, because I \
+        wanted to feel that floor shake. You know, one of the things here in the firing room that \
+        some folks don't know is that when the vehicle lifts off the windows will rattle. And \
+        during Artemis I was standing here and I was watching the ascent profile and the \
+        milestones. And you hear the windows start to shake and then the floor began to vibrate \
+        beneath my feet. It was something incredible, something incredible. Yeah, it's a great \
+        experience to have. How did you decide to become an engineer and to be in this firing \
+        room? No, I was definitely an oddity. I saw a rocket launch because I went to school here \
+        and my dad worked for the Army. After reading about that my interest was there for good.";
+
+    #[test]
+    fn a_clip_makes_sense_to_somebody_who_saw_nothing_else() {
+        let t = words_of(FIRESIDE);
+        let found = highlights(&t, &[(0.0, t.duration)], 8.0, 32.0, 9);
+        assert!(found.len() >= 2, "{found:?}");
+        let said = |clip: &Highlight| -> String {
+            let words = t.words.iter();
+            let words = words.filter(|w| w.start >= clip.start && w.end <= clip.end);
+            words.map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+        };
+        for clip in &found {
+            let said = said(clip);
+            for lost in [
+                "Did it?",
+                "They did.",
+                "Yeah",
+                "Well, that",
+                "And",
+                "It was",
+                "No,",
+                "I saw",
+            ] {
+                assert!(!said.starts_with(lost), "opens on {lost}: {said}");
+            }
+            for open in ["?", "They did.", "absolutely.", "milestones."] {
+                assert!(!said.ends_with(open), "stops before the point: {said}");
+            }
+        }
+        // The story of the floor goes on to what it was like, and a question comes with its answer.
+        let said: Vec<String> = found.iter().map(said).collect();
+        let ends = |start: &str, end: &str| {
+            said.iter()
+                .any(|s| s.starts_with(start) && s.ends_with(end))
+        };
+        assert!(
+            ends("You know, one of the things", "something incredible."),
+            "{said:#?}"
+        );
+        assert!(ends("How did you decide", "for good."), "{said:#?}");
+    }
+
     #[test]
     fn window_starts_at_the_sentence_not_inside_a_false_start() {
         let t = words_of(

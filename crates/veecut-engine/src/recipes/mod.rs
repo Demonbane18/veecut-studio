@@ -1254,15 +1254,6 @@ pub(crate) fn hook(
     Ok(())
 }
 
-/// Words that open a thought already under way, so a sentence starting with one cannot open a
-/// video (lowercase, letters only).
-const HOOK_BAD_OPENERS: &[&str] = &[
-    "and", "but", "so", "or", "nor", "yet", "because", "also", "then", "plus", "which", "whose",
-    "although", "though", "whereas", "um", "uh", "like", "it", "its", "that", "this", "these",
-    "those", "they", "he", "she", "kasi", "dahil", "tapos", "saka", "tsaka", "pero", "kaya", "at",
-    "ito", "iyan", "iyon", "yun", "yan", "siya", "sila",
-];
-
 /// Openings of a hello (lowercase, letters only). It is no reason to keep watching.
 const GREETINGS: &[&str] = &[
     "hey",
@@ -1285,12 +1276,10 @@ const GREETINGS: &[&str] = &[
     "salam",
 ];
 
-/// A complete sentence that can stand alone as the opener: it ends with punctuation, does not
-/// start lowercase (a fragment cut from the middle of a sentence), does not start with a
-/// conjunction or a pronoun pointing back at something unsaid, and is not just a hello.
+/// A complete sentence that can stand alone as the opener: it ends with punctuation, needs nothing
+/// that was said before it ([`analyze::stands_alone`]) and is not just a hello.
 fn can_open(text: &str) -> bool {
     let text = text.trim();
-    let first = text.split_whitespace().next().unwrap_or("");
     let said: Vec<String> = text
         .split_whitespace()
         .map(|word| {
@@ -1309,51 +1298,28 @@ fn can_open(text: &str) -> bool {
                 || GREETINGS.contains(&said[..said.len().min(2)].join(" ").as_str()));
     !hello
         && text.ends_with(['.', '?', '!'])
-        && !first
-            .chars()
-            .find(|c| c.is_alphabetic())
-            .is_some_and(char::is_lowercase)
-        && !HOOK_BAD_OPENERS.contains(&word)
+        // "Did it?" and "That is why." need what was said before them.
+        && analyze::stands_alone(text) > 0.9
 }
 
 /// A complete sentence of at most ten words that can open the video, preferring the opener, then
-/// the clips scorer. Highlight titles are shortened for display, so recover the full sentence from
-/// its source time. None when nothing qualifies: a mid-video fragment is worse than no hook.
+/// the strongest one. None when nothing qualifies: a mid-video fragment is worse than no hook.
 pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
-    let sentences = transcript.sentences();
-    // A pause inside a sentence makes two of it, and the second is a broken piece.
-    let whole = |s: &crate::transcript::Sentence| {
-        s.first == 0 || {
-            let before = &transcript.words[s.first - 1].text;
-            let before = before.trim_end_matches(['"', '\'', '”', '’', ')']);
-            before.ends_with(['.', '?', '!', '…'])
-        }
-    };
-    let fits = |s: &&crate::transcript::Sentence| {
-        s.end_word - s.first <= 10 && whole(s) && can_open(&s.text)
-    };
+    // A pause inside a sentence would make two of it, and the second is a broken piece.
+    let sentences = analyze::whole_sentences(transcript);
+    let fits = |s: &&crate::transcript::Sentence| s.end_word - s.first <= 10 && can_open(&s.text);
     let first = sentences.first()?;
     let picked = if fits(&first) {
         first
     } else {
-        let short: Vec<_> = sentences.iter().filter(fits).collect();
-        let max_len = short.iter().map(|s| s.end - s.start).reduce(f64::max)?;
-        let candidates = Transcript {
-            asset: transcript.asset.clone(),
-            provider: transcript.provider.clone(),
-            language: transcript.language.clone(),
-            duration: transcript.duration,
-            words: short
-                .iter()
-                .flat_map(|s| &transcript.words[s.first..s.end_word])
-                .cloned()
-                .collect(),
-        };
-        let best = analyze::highlights(&candidates, 0.0, max_len, 1)
-            .into_iter()
-            .next()
-            .filter(|h| h.score > 0.0)?;
-        short.into_iter().find(|s| s.start == best.start)?
+        let strengths = analyze::strengths(transcript, &sentences);
+        let short = sentences.iter().zip(strengths).filter(|(s, _)| fits(s));
+        let strong = short.filter(|(_, strength)| strength.score > 0.0);
+        // The first one of the strongest.
+        let best = strong
+            .rev()
+            .max_by(|a, b| a.1.score.total_cmp(&b.1.score))?;
+        best.0
     };
     let words = &transcript.words[picked.first..picked.end_word];
     let emphasis = analyze::emphasis(words);
@@ -1362,10 +1328,9 @@ pub(crate) fn hook_from(transcript: &Transcript) -> Option<(String, f64)> {
         .iter()
         .zip(emphasis)
         .map(|(w, e)| {
-            let clean = w
-                .text
-                .trim_matches(|c: char| ",.;:!?".contains(c))
-                .to_string();
+            // A question without its mark is no question.
+            let clean = w.text.trim_matches(|c: char| ",.;:!".contains(c));
+            let clean = clean.to_string();
             if e && !marked && !clean.is_empty() {
                 marked = true;
                 format!("*{clean}*")
@@ -1808,7 +1773,7 @@ mod tests {
         }
         // A fragment that would have been the opener is skipped for the next whole sentence.
         let (text, _) = hook_from(&words("And then we left. Why do you always quit?")).unwrap();
-        assert_eq!(text.replace('*', ""), "Why do you always quit");
+        assert_eq!(text.replace('*', ""), "Why do you always quit?");
         assert!(!can_open("Kasi ang Pilipino ay ginagamit sa Pilipinas."));
         // The second half of a sentence somebody paused in.
         let mut paused = words("We stacked some Pathfinder segments, and now we go!");
@@ -1819,7 +1784,16 @@ mod tests {
         assert!(hook_from(&paused).is_none());
         // Unaffected: a plain sentence and a non-English opener.
         assert!(hook_from(&words("We walked home. Why do you quit?")).is_some());
-        assert!(hook_from(&words("Kumusta. Ako si Karl.")).is_some());
+        assert!(hook_from(&words("Kumusta. Ang Tagalog ay may apat na dialekto.")).is_some());
+        // An answer, a reaction, and a question about something that is not in it.
+        for lost in [
+            "Did it?",
+            "They did.",
+            "No, I was an oddity.",
+            "How do you feel about it?",
+        ] {
+            assert!(!can_open(lost), "{lost}");
+        }
     }
 
     #[test]
@@ -1835,7 +1809,7 @@ mod tests {
         ] {
             assert!(!can_open(hello), "{hello}");
             let (text, _) = hook_from(&words(&format!("{hello} Why do you always quit?"))).unwrap();
-            assert_eq!(text.replace('*', ""), "Why do you always quit", "{hello}");
+            assert_eq!(text.replace('*', ""), "Why do you always quit?", "{hello}");
         }
         assert!(can_open("Hey, stop wasting your money on ads."));
         assert!(can_open("Good ideas start small."));

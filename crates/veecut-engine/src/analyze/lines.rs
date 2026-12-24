@@ -234,7 +234,7 @@ pub fn stands_alone(text: &str) -> f64 {
         worth -= 0.3;
     }
     // Who somebody is, is no reason to watch.
-    let hello = ["i'm", "welcome", "hello", "hi", "hey", "kumusta", "kamusta"];
+    let hello = ["i'm", "welcome", "hello", "hi", "kumusta", "kamusta"];
     if hello.contains(&word) || matches!((word, next), ("my", "name") | ("ako", "si")) {
         worth -= 0.5;
     }

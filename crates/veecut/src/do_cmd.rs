@@ -256,6 +256,11 @@ impl Ctx {
         if place.dry_run && steps.iter().any(|step| step.action == "save_sound") {
             bail!("Saving the sound writes a file, so there is nothing to try out first.");
         }
+        if place.dry_run && steps.iter().any(|step| step.action == "find_pictures") {
+            bail!(
+                "Finding pictures asks free picture sites and downloads what fits, so there is nothing to try out first. Undo takes them away again."
+            );
+        }
         if place.dry_run
             && !place.download
             && let Some(bytes) = actions::download_first(&steps, &scene)

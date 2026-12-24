@@ -16,7 +16,7 @@ pub fn how(fix: &Fix) -> String {
     match fix {
         Fix::OpeningTitle => "`veecut do add_hook text=\"Your words\"` adds one.".into(),
         Fix::Pictures => {
-            "Give them with --broll FILES, or add --find to search free footage.".into()
+            "`veecut do find_pictures` asks free picture sites for words of the script. Or give your own with --broll FILES.".into()
         }
         Fix::Music => "Give it with --music FILE, or put a song in my-sounds/music.".into(),
         Fix::Lyrics => "Give them as an LRC file with --copy FILE.".into(),

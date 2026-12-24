@@ -187,7 +187,7 @@ pub fn suggest(scene: &Scene, limit: usize) -> Vec<Suggestion> {
         let detail = if talks { "quieter while you talk" } else { "" };
         list.add(rank, "add_music", "Add music", detail, &[]);
     }
-    if talks && pictures::missing(p) {
+    if talks && pictures::without_pictures(p) {
         let where_from = "asks free picture sites for your words";
         list.add(99, "find_pictures", "Find pictures", where_from, &[]);
     }

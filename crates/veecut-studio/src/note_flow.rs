@@ -382,7 +382,23 @@ impl Studio {
 
     /// What helps with a note to check.
     pub(super) fn take_way_out(&mut self, fix: &Fix) {
+        let act = |id: &str| {
+            let action = actions::find(id)?;
+            Some(Step {
+                action: action.id.into(),
+                inputs: actions::Inputs::new(),
+                text: action.name.into(),
+            })
+        };
+        // VeeCut finds them for a voice without any. What it finds there can be changed by hand.
+        let faceless =
+            (self.document.as_ref()).is_some_and(|doc| actions::without_pictures(&doc.project));
         match fix {
+            Fix::Pictures if faceless => {
+                if let Some(step) = act("find_pictures") {
+                    self.run_step(step);
+                }
+            }
             Fix::OpeningTitle => self.add_opening_title(),
             Fix::Pictures => {
                 self.browse.tab = Tab::Media;
@@ -393,12 +409,8 @@ impl Studio {
                 self.browse.audio.go_to("music", String::new());
             }
             Fix::ShowWhole => {
-                if let Some(action) = actions::find("fill_sides") {
-                    self.run_step(Step {
-                        action: action.id.into(),
-                        inputs: actions::Inputs::new(),
-                        text: action.name.into(),
-                    });
+                if let Some(step) = act("fill_sides") {
+                    self.run_step(step);
                 }
             }
             _ => return,

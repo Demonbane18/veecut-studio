@@ -4,38 +4,39 @@
 use anyhow::{Result, bail};
 
 use super::{Edit, Report, cuts, nothing, picture};
-use crate::project::{AssetKind, Item, Project, SCENERY, TrackKind, VideoKind};
+use crate::project::{AssetKind, Clip, Item, Project, TrackKind, VideoKind};
 use crate::recipes::finding::{self, Share};
 use crate::recipes::{BELOW_PICTURE, count};
 use crate::stickers;
 
-/// When a picture or a video fills the canvas.
-fn covered(p: &Project) -> Vec<(f64, f64)> {
-    let shown = p.tracks.iter().filter(|track| {
-        matches!(track.kind, TrackKind::Main | TrackKind::Overlay)
-            && !track.hidden
-            && track.id != SCENERY
+/// Every picture and video people see, but no stickers.
+fn shown(p: &Project) -> impl Iterator<Item = (&Item, &Clip)> {
+    let tracks = p.tracks.iter().filter(|track| {
+        matches!(track.kind, TrackKind::Main | TrackKind::Overlay) && !track.hidden
     });
-    let whole = |item: &&Item| {
-        item.clip().is_some_and(|clip| {
-            let file = p.asset(&clip.asset);
-            clip.frame.is_none()
-                && !clip.cut_out()
-                && file.is_some_and(|f| f.kind != AssetKind::Audio && !stickers::is_picture(f))
-        })
-    };
-    let items = shown.flat_map(|track| &track.items).filter(whole);
-    items.map(|item| (item.start, item.end())).collect()
+    let items = tracks.flat_map(|track| &track.items);
+    items.filter_map(|item| {
+        let clip = item.clip()?;
+        let file = p.asset(&clip.asset)?;
+        let seen = file.kind != AssetKind::Audio && !stickers::is_picture(file);
+        (seen && !clip.cut_out()).then_some((item, clip))
+    })
+}
+
+/// When one of them fills the canvas.
+fn covered(p: &Project) -> Vec<(f64, f64)> {
+    let whole = shown(p).filter(|(_, clip)| clip.frame.is_none());
+    whole.map(|(item, _)| (item.start, item.end())).collect()
 }
 
 /// Whether this is a voice with nothing to look at but its words.
-pub(super) fn missing(p: &Project) -> bool {
-    p.kind == VideoKind::Explainer && covered(p).is_empty()
+pub fn without_pictures(p: &Project) -> bool {
+    p.kind == VideoKind::Explainer && shown(p).next().is_none()
 }
 
 pub(super) fn find(edit: &mut Edit) -> Result<Report> {
     let on_camera = cuts::on_camera(&edit.p);
-    let bare = missing(&edit.p);
+    let bare = without_pictures(&edit.p);
     let total = edit.length();
     let said = edit.said()?;
     let share = if on_camera {

@@ -14,7 +14,7 @@ Start with the first three. They are the dependable ones. The other seven are ex
 | `podcast` (experimental) | Podcasts, interviews | One camera: gentle punch-ins. Two to four cameras: synced by sound, cuts to whoever speaks |
 | `clips` (experimental) | Long video to shorts | Finds the strongest 20 to 60 s moments and makes one vertical draft per moment. Optional `--broll` cutaways follow each clip's own sentences. |
 | `vlog` (experimental) | Trips, days, events | Footage cut to the music's beat, each shot used once, photos panned and zoomed |
-| `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; big centered captions without visuals |
+| `explainer` (experimental) | Faceless narration | Ordered images/video per sentence, hold/push/glide motion, heading cards, ducked music; without visuals big captions on a moving background whose colors suit the subject |
 | `promo` (experimental) | Launches, ads | Lines of copy slammed on the beat over footage, ending on a call to action |
 | `music-video` (experimental) | Songs, lyric videos | Footage cut on the beat, lyrics from LRC or transcribed from the song |
 | `documentary` (experimental) | A talking head as a fast documentary | 16:9, found pictures on most lines, re-coloured, with your face between runs, cut effects, word-by-word captions, a click on every change and a music bed cut under the punchline |
@@ -63,6 +63,8 @@ veecut edit --script inbox/script.txt --voice Ximena --broll inbox/chart.png inb
 
 The script is a text file or the words themselves. A voice needs one download, and VeeCut names the size first; add `--download` to agree. Numbers, dates and pesos are read out, and the captions show exactly what you wrote. The same `--script` makes a documentary with `--kind documentary`. To add a voice-over to an edit you already have, use `veecut say "…" --captions`.
 
+Without pictures the words stand large on a background that moves gently for the whole length, in colors that suit what you talk about: green for money, blue for phones and computers, and so on. Add `--find`, or say `veecut do "find pictures"` later (`"hanapan ng pictures"` works too), and VeeCut looks for free pictures of the things you name, in English or Taglish. Each one shows only while its thing is talked about, and the words carry the rest. Searching sends those words to the picture sites, so VeeCut only does it when you ask.
+
 Without `--voice`, an audio source supplies narration, or the first video supplies its sound when no audio source is given. `--voice` always takes precedence. Visuals repeat to cover narration; short B-roll repeats within its sentence without shifting later shots. Visual video audio stays muted. Music follows the style's sound setting.
 
 `--motion hold` leaves framing still, `push` adds a smooth 1.0x to 1.12x zoom, and `glide` adds restrained zoom and alternating focus movement. These options apply to images and videos and are valid only for `explainer`. Without one, the recipe chooses the motion. In Studio's New edit, choose Faceless explainer, your narration (audio or video), the pictures and footage in playback order, optional music, and a picture movement: Automatic, Hold, Push or Glide.
@@ -90,7 +92,7 @@ veecut edit inbox/take.mp4 --kind documentary --broll inbox/office.mp4 inbox/cha
 
 `--broll` brings your own pictures, which go first. `--find` searches free footage for the rest of the lines. In Studio's New edit these are **Choose videos or pictures** and **Find free footage online**.
 
-Each search pairs a line's own name or concrete word with the video's subject (the things you say more than once), so "the test" becomes "sls test" in a video about the SLS. Results only go in when their title matches the search, and titles about abuse, violence or sex are left out. **Found footage is still matched by words, so look at every picture before you publish.**
+VeeCut searches for the things a line names: keys, a phone, a place, a person's or a mission's name. Verbs, times and amounts are never searched for, and a name that keeps coming back is added to plain words, so "craters" becomes "moon craters" in a video about the moon. Results only go in when their title names the thing, each one stays with the line it was found for, and titles about abuse, violence or sex are left out. Where nothing fits, you stay on screen. **Found footage is still matched by words, so look at every picture before you publish.**
 
 ## Found footage and rights
 
@@ -98,7 +100,7 @@ Each search pairs a line's own name or concrete word with the video's subject (t
 
 `veecut find "calm piano" --music` and `veecut find "door slam" --sounds` search Openverse and Wikimedia Commons for songs and sound effects. They list only what a published video may use, with the page where you can listen. Share-alike music is left out: a video that plays it would have to go out under the same licence.
 
-`veecut fetch N` downloads number N into `footage/` (at most 150 MB for a video, 80 MB for music, 40 MB for a picture, preferring medium-size renditions), checks that it really is what it says it is, and adds it to the project with its source, licence and credit line. `--find` does the same for each run of pictures, up to 12 files per edit, and skips anything flagged. A fetched file keeps its licence record (`<file>.source.json`) wherever you use it later, for example as `--broll` in another edit.
+`veecut fetch N` downloads number N into `footage/` (at most 150 MB for a video, 80 MB for music, 40 MB for a picture, preferring medium-size renditions), checks that it really is what it says it is, and adds it to the project with its source, licence and credit line. `--find` does the same for each run of pictures, up to 24 files per edit, and skips anything flagged. A fetched file keeps its licence record (`<file>.source.json`) wherever you use it later, for example as `--broll` in another edit.
 
 Each file keeps its own licence, recorded in the project. `veecut sources` shows the rights table; `veecut sources --credits` prints credit lines for the video description.
 

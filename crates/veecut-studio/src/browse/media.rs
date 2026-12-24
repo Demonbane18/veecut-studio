@@ -133,11 +133,6 @@ pub(in crate::app) struct FileFilter {
 }
 
 impl FileFilter {
-    /// The list is not simply every file in the order it came in.
-    fn narrowed(&self) -> bool {
-        !self.query.trim().is_empty() || self.only != Only::All || self.sort != Sort::Added
-    }
-
     /// Works out the list when it was `changed` or the project did; it is not read otherwise.
     fn update(&mut self, project: &Project, revision: u64, changed: bool) {
         if !changed && self.revision == Some(revision) {
@@ -145,9 +140,6 @@ impl FileFilter {
         }
         self.revision = Some(revision);
         self.matches.clear();
-        if !self.narrowed() {
-            return;
-        }
         let query = self.query.trim().to_lowercase();
         for (index, asset) in project.assets.iter().enumerate() {
             let kind = match self.only {
@@ -160,7 +152,7 @@ impl FileFilter {
                 || filename(&asset.path).to_lowercase().contains(&query)
                 || generated_prompt(project, asset)
                     .is_some_and(|text| text.to_lowercase().contains(&query));
-            if kind && named {
+            if kind && named && !own_business(asset) {
                 self.matches.push(index);
             }
         }
@@ -278,7 +270,7 @@ impl Studio {
         let none = self
             .document
             .as_ref()
-            .is_none_or(|doc| doc.project.assets.is_empty());
+            .is_none_or(|doc| doc.project.assets.iter().all(own_business));
         if none {
             let words = "Drop videos, pictures or music here";
             import = kit::empty(ui, Icon::FILM_STRIP, words, Some("Import"));
@@ -341,21 +333,13 @@ impl Studio {
         if media.uses.0 != Some(doc.revision) {
             media.uses = (Some(doc.revision), files::uses(project));
         }
-        let narrowed = media.filter.narrowed();
-        let count = if narrowed {
-            media.filter.matches.len()
-        } else {
-            project.assets.len()
-        };
+        let count = media.filter.matches.len();
         if count == 0 {
             kit::empty(ui, Icon::MAGNIFYING_GLASS, "Nothing like that here", None);
             return;
         }
-        let row_of = |index: usize| match narrowed {
-            true => media.filter.matches.iter().position(|&i| i == index),
-            false => Some(index),
-        };
-        let reveal_row = reveal.and_then(row_of);
+        let shown = &media.filter.matches;
+        let reveal_row = reveal.and_then(|index| shown.iter().position(|&i| i == index));
         let (mut add, mut act) = (None, None);
         let busy = self.browse.job.as_ref().and_then(|job| job.asset.clone());
         let (epoch, services, missing) = (self.epoch, &mut self.services, &self.missing);
@@ -369,8 +353,7 @@ impl Studio {
         } = media;
         scroll(ui, ("files", epoch), |ui| {
             kit::card_grid(ui, count, 1.05, reveal_row, |ui, row| {
-                let index = if narrowed { filter.matches[row] } else { row };
-                let asset = &project.assets[index];
+                let asset = &project.assets[filter.matches[row]];
                 let missing = missing
                     .as_ref()
                     .is_some_and(|(_, names)| names.iter().any(|(id, _)| *id == asset.id));
@@ -459,7 +442,7 @@ impl Studio {
                         }
                     }
                 });
-                if reveal == Some(index) && picked.card.rect.intersects(ui.clip_rect()) {
+                if reveal_row == Some(row) && picked.card.rect.intersects(ui.clip_rect()) {
                     *wanted = None;
                 }
                 if picked.card.clicked() {
@@ -605,6 +588,11 @@ mod tests {
         filter.sort = Sort::Name;
         filter.update(&project, 1, true);
         assert_eq!(filter.matches, [0, 2, 1], "Path, shot-4, Tent by name");
+        // The mask of a blurred background is nobody's file.
+        project.assets[2].role = AssetRole::Mask;
+        (filter.only, filter.sort) = (Only::All, Sort::Added);
+        filter.update(&project, 1, true);
+        assert_eq!(filter.matches, [0, 1]);
         project.assets.clear();
         filter.update(&project, 2, false);
         assert!(filter.matches.is_empty());

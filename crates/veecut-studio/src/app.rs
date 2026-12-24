@@ -1231,7 +1231,13 @@ pub(crate) fn filename(path: &Path) -> String {
         .into_owned()
 }
 
-/// What a file of the project is called. A sticker's file is VeeCut's own business.
+/// Files that VeeCut keeps for itself: where a person is in a video, and the stickers, which have a
+/// tab of their own.
+fn own_business(asset: &Asset) -> bool {
+    asset.role == AssetRole::Mask || veecut_engine::stickers::is_picture(asset)
+}
+
+/// What a file of the project is called. That a sticker is one is nobody's business.
 pub(crate) fn asset_name(asset: &Asset) -> String {
     let path = &asset.path;
     if veecut_engine::stickers::is_picture(asset) {

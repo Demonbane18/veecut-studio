@@ -505,7 +505,7 @@ impl Studio {
                 AssetKind::Image => Icon::IMAGE,
                 AssetKind::Lut => return None,
             };
-            let fits = asset.role != AssetRole::Mask && found(query, &name);
+            let fits = !own_business(asset) && found(query, &name);
             fits.then(|| row(icon, &name, "file".into(), Pick::Name(name.clone())))
         });
         choices.add("Files", files.take(MOST).collect());

@@ -33,6 +33,7 @@ const FACES: &[(Command, Icon, &str)] = &[
     (Command::Freeze, Icon::SNOWFLAKE, "Freeze"),
     (Command::Reverse, Icon::REWIND, "Reverse"),
     (Command::Speed, Icon::GAUGE, "Speed"),
+    (Command::Crop, Icon::CROP, "Crop"),
     (Command::Mirror, Icon::FLIP_HORIZONTAL, "Mirror"),
     (Command::Turn, Icon::ARROW_CLOCKWISE, "Rotate"),
     (Command::Steady, Icon::VIBRATE, "Steady"),
@@ -67,6 +68,7 @@ const TOOLS: &[&[Command]] = &[
         Command::Freeze,
         Command::Reverse,
         Command::Speed,
+        Command::Crop,
         Command::Mirror,
         Command::Turn,
         Command::Steady,
@@ -293,6 +295,7 @@ impl Studio {
                     .is_some()
             }
             Command::Speed => edit::playing(project, &self.selection).next().is_some(),
+            Command::Crop => self.selected_picture().is_some(),
             Command::Mirror | Command::Turn => {
                 edit::pictures(project, &self.selection).next().is_some()
             }
@@ -319,6 +322,7 @@ impl Studio {
             Command::Freeze
             | Command::Reverse
             | Command::Speed
+            | Command::Crop
             | Command::Mirror
             | Command::Turn
             | Command::Steady => Some("select a clip"),
@@ -350,6 +354,10 @@ impl Studio {
         }
         if command == Command::Speed {
             self.tools.speed_open = !self.tools.speed_open && self.fits(command);
+            return;
+        }
+        if command == Command::Crop {
+            self.start_crop(ctx);
             return;
         }
         self.apply(inspector::take_draft(ctx));
@@ -684,7 +692,7 @@ fn curve_picture(ui: &egui::Ui, rect: egui::Rect, curve: Option<Curve>, strength
 mod tests {
     use super::super::tests::Rig;
     use super::*;
-    use crate::testing::{find, key};
+    use crate::testing::{Part, find, key};
     use egui::{Key, Modifiers};
 
     /// A photo of four seconds, then a video of four whose file is gone, and a title over them.
@@ -735,9 +743,17 @@ mod tests {
         rig
     }
 
+    /// The tool called `name`; the settings beside the picture have some of the same names.
+    fn tool<'a>(rig: &'a Rig, name: &str) -> &'a Part {
+        let called = rig.parts.iter().filter(|part| part.name == name);
+        called
+            .max_by(|a, b| a.rect.top().total_cmp(&b.rect.top()))
+            .unwrap_or_else(|| panic!("no {name} on screen"))
+    }
+
     fn press(rig: &mut Rig, name: &str) {
         rig.frame(vec![]);
-        let part = find(&rig.parts, name).unwrap_or_else(|| panic!("no {name} on screen"));
+        let part = tool(rig, name);
         assert!(part.enabled, "{name} is dimmed");
         let at = part.rect.center();
         rig.pointer(at, Some(true));
@@ -747,7 +763,7 @@ mod tests {
 
     fn lit(rig: &mut Rig, name: &str) -> bool {
         rig.frame(vec![]);
-        find(&rig.parts, name).unwrap().enabled
+        tool(rig, name).enabled
     }
 
     fn steps(rig: &Rig) -> usize {
@@ -790,7 +806,7 @@ mod tests {
         }
         let mut rig = rig();
         let original = rig.project().clone();
-        for name in ["Speed", "Mirror", "Rotate", "Reverse", "Delete"] {
+        for name in ["Speed", "Crop", "Mirror", "Rotate", "Reverse", "Delete"] {
             assert!(!lit(&mut rig, name), "{name} with nothing selected");
         }
         select(&mut rig, &["a-photo"]);

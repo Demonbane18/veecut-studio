@@ -559,7 +559,12 @@ mod tests {
         rig.frame(vec![]);
         let bright = Some(FilterLook::Bright);
         assert_eq!(filtered(&rig), (None, vec![bright, None]));
-        rig.click("None", false);
+        // The settings of the clip, on the right, have a "None" of their own.
+        let cards = rig.parts.iter().filter(|part| part.name == "None");
+        let none = cards.min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+        let none = none.unwrap().rect.center();
+        rig.pointer(none, Some(true));
+        rig.pointer(none, Some(false));
         rig.frame(vec![]);
         assert_eq!(filtered(&rig), (None, vec![None, None]));
         assert_eq!(rig.studio.document.as_ref().unwrap().undo.len(), 2);

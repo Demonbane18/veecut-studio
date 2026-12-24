@@ -14,6 +14,12 @@ pub(super) fn frame(project: &Project, kind: TrackKind, clip: &Clip) -> (f32, f3
     (side(frame.w, canvas.width), side(frame.h, canvas.height))
 }
 
+/// The same box as the file sees it, before a quarter turn of the clip.
+fn lying(project: &Project, kind: TrackKind, clip: &Clip) -> (f32, f32) {
+    let (w, h) = frame(project, kind, clip);
+    if clip.turn % 2 == 1 { (h, w) } else { (w, h) }
+}
+
 fn source(project: &Project, clip: &Clip) -> Option<(f32, f32)> {
     let asset = project.asset(&clip.asset)?;
     (asset.width > 0 && asset.height > 0).then_some((asset.width as f32, asset.height as f32))
@@ -22,7 +28,7 @@ fn source(project: &Project, clip: &Clip) -> Option<(f32, f32)> {
 /// The width over the height of the box a clip fills, as fractions of its file: a crop of this
 /// shape fills it from edge to edge.
 pub(crate) fn fill_ratio(project: &Project, kind: TrackKind, clip: &Clip) -> f32 {
-    let (w, h) = frame(project, kind, clip);
+    let (w, h) = lying(project, kind, clip);
     let (sw, sh) = source(project, clip).unwrap_or((1.0, 1.0));
     w / h * sh / sw
 }
@@ -37,7 +43,7 @@ pub(crate) fn window(project: &Project, kind: TrackKind, clip: &Clip) -> Rect {
     let Some((sw, sh)) = source(project, clip).filter(|_| clip.fit == Fit::Cover) else {
         return part;
     };
-    let (w, h) = frame(project, kind, clip);
+    let (w, h) = lying(project, kind, clip);
     let focus = clip.focus.unwrap_or(center(Rect::FULL));
     let within = |at: f32, from: f32, long: f32| f64::from((at - from) / long);
     let r = cover_crop(
@@ -84,7 +90,12 @@ pub(crate) fn crop_to(project: &Project, kind: TrackKind, item: &Item, part: Rec
         clip.fit = Fit::Cover;
         // As wide over as high as the part is, in fractions of the canvas.
         let now = clip.frame.unwrap_or(Rect::FULL);
-        let ratio = now.w / now.h * fills;
+        let wider = if clip.turn % 2 == 1 {
+            1.0 / fills
+        } else {
+            fills
+        };
+        let ratio = now.w / now.h * wider;
         let (w, h) = if clip.frame.is_some() {
             let area = now.w * now.h;
             ((area * ratio).sqrt(), (area / ratio).sqrt())
@@ -176,6 +187,35 @@ mod tests {
             (shape - (0.5 * 1600.0) / (0.8 * 900.0)).abs() < 0.01,
             "{shape}"
         );
+    }
+
+    #[test]
+    fn a_clip_turned_upright_is_cropped_as_it_stands() {
+        let mut project = place::tests::project();
+        for id in ["base", "pip"] {
+            project.item_mut(id).unwrap().clip_mut().unwrap().turn = 1;
+        }
+        let find = |id: &str| {
+            let (t, i) = project.find(id).unwrap();
+            (project.tracks[t].kind, &project.tracks[t].items[i])
+        };
+        // 16:9 footage on its side fills a 9:16 video whole.
+        let (kind, item) = find("base");
+        let whole = window(&project, kind, item.clip().unwrap());
+        assert!(close(whole, Rect::FULL), "{whole:?}");
+        // The frame over the video takes the shape the part has once it stands.
+        let part = Rect {
+            x: 0.2,
+            y: 0.1,
+            w: 0.5,
+            h: 0.8,
+        };
+        let (kind, item) = find("pip");
+        let next = crop_to(&project, kind, item, part);
+        let clip = next.clip().unwrap();
+        assert!(close(window(&project, kind, clip), part));
+        let (w, h) = frame(&project, kind, clip);
+        assert!((w / h - (0.8 * 900.0) / (0.5 * 1600.0)).abs() < 0.01);
     }
 
     #[test]

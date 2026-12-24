@@ -55,6 +55,8 @@ struct Press {
     item: Option<String>,
     grip: Grip,
     moved: bool,
+    /// Where that stood when the drag began.
+    from: Option<Place>,
     held: Option<Held>,
 }
 
@@ -401,6 +403,7 @@ impl Picture {
                     item,
                     grip: grip.unwrap_or(Grip::Body),
                     moved: false,
+                    from: None,
                     held: None,
                 });
             } else {
@@ -414,6 +417,12 @@ impl Picture {
             && let Some(at) = pointer
         {
             press.moved |= (at - press.at).length() >= CLICK;
+            // The drag begins once the picture has caught up with the edit, and then goes on
+            // while the picture follows it.
+            if press.from.is_none() && desk.current {
+                let held = press.item.as_ref().and_then(|id| desk.scene.find(id));
+                press.from = held.and_then(|(kind, item)| self.place(desk, kind, item));
+            }
             if press.moved && !desk.playing {
                 let before = press.held.take();
                 press.held = self.hold(desk, picture, &press, at, shift);
@@ -500,8 +509,8 @@ impl Picture {
         asked
     }
 
-    /// What the pointer at `at` makes of what it took. None while the picture is behind the edit,
-    /// so that the drag begins once it has caught up, and for what stays where it is.
+    /// What the pointer at `at` makes of what it took. None before the drag begins, and for what
+    /// stays where it is.
     fn hold(
         &self,
         desk: &Desk,
@@ -511,14 +520,13 @@ impl Picture {
         shift: bool,
     ) -> Option<Held> {
         let id = press.item.as_ref().filter(|id| desk.may_change(id))?;
-        let going = self.dragging() || desk.current;
-        let (kind, item) = desk.scene.find(id).filter(|_| going)?;
+        let was = press.from?;
+        let (kind, item) = desk.scene.find(id)?;
         // Footage behind everything moves only when it was chosen first, or a press meant for
         // nothing would drag it away.
         if kind == TrackKind::Main && !desk.selection.contains(id) {
             return None;
         }
-        let was = self.place(desk, kind, item)?;
         let size = picture.size();
         let (center, half) = was.on(picture);
         let by = at - press.at;
@@ -653,6 +661,7 @@ impl Picture {
                 item: Some(item.id.clone()),
                 grip: Grip::Body,
                 moved: false,
+                from: Some(place),
                 held: None,
             });
         }

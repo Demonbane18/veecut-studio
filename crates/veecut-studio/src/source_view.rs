@@ -24,6 +24,8 @@ const REACH: f32 = 14.0;
 pub(in crate::app) struct SourceView {
     item: String,
     use_: Use,
+    /// How the clip stood when the part and the picture were last worked out.
+    stands: Stance,
     /// The file and the moment that `picture` is of or that is being read.
     moment: (PathBuf, i64),
     job: Option<Job<egui::ColorImage>>,
@@ -32,7 +34,7 @@ pub(in crate::app) struct SourceView {
 }
 
 enum Use {
-    /// The part to show, mirrored as the clip is, and the shape it keeps.
+    /// The part to show as the clip stands, turned and mirrored, and the shape it keeps.
     Crop {
         part: Rect,
         shape: Shape,
@@ -73,19 +75,62 @@ impl Shape {
     }
 }
 
-fn mirrored(part: Rect, clip: &Clip) -> Rect {
-    Rect {
-        x: if clip.flip_x {
-            1.0 - part.x - part.w
-        } else {
-            part.x
-        },
-        y: if clip.flip_y {
-            1.0 - part.y - part.h
-        } else {
-            part.y
-        },
-        ..part
+/// How a clip stands: turned by quarters to the right, then mirrored.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Stance {
+    turn: u8,
+    flip_x: bool,
+    flip_y: bool,
+}
+
+impl Stance {
+    fn of(clip: &Clip) -> Self {
+        Self {
+            turn: clip.turn % 4,
+            flip_x: clip.flip_x,
+            flip_y: clip.flip_y,
+        }
+    }
+
+    fn turned(part: Rect, times: u8) -> Rect {
+        (0..times % 4).fold(part, |part, _| Rect {
+            x: 1.0 - part.y - part.h,
+            y: part.x,
+            w: part.h,
+            h: part.w,
+        })
+    }
+
+    fn mirrored(self, part: Rect) -> Rect {
+        Rect {
+            x: if self.flip_x {
+                1.0 - part.x - part.w
+            } else {
+                part.x
+            },
+            y: if self.flip_y {
+                1.0 - part.y - part.h
+            } else {
+                part.y
+            },
+            ..part
+        }
+    }
+
+    /// Where a part of the file stands on the picture.
+    fn seen(self, part: Rect) -> Rect {
+        self.mirrored(Self::turned(part, self.turn))
+    }
+
+    /// The part of the file that stands there.
+    fn filmed(self, part: Rect) -> Rect {
+        Self::turned(self.mirrored(part), 4 - self.turn)
+    }
+
+    /// [`crop::fill_ratio`] of the picture as it stands.
+    fn fill(self, project: &Project, kind: TrackKind, clip: &Clip) -> f32 {
+        let fill = crop::fill_ratio(project, kind, clip);
+        if self.turn % 2 == 1 { 1.0 / fill } else { fill }
     }
 }
 
@@ -187,12 +232,15 @@ impl SourceView {
         } else {
             Shape::Free
         };
+        let stands = Stance::of(clip);
         let use_ = Use::Crop {
-            part: mirrored(part, clip),
+            part: stands.seen(part),
             shape,
             held: None,
         };
-        Some(Self::new(id, use_))
+        let mut view = Self::new(id, use_);
+        view.stands = stands;
+        Some(view)
     }
 
     /// Pick the colour of a green screen.
@@ -204,6 +252,7 @@ impl SourceView {
         Self {
             item: id.to_owned(),
             use_,
+            stands: Stance::default(),
             moment: (PathBuf::new(), -1),
             job: None,
             picture: None,
@@ -218,6 +267,22 @@ impl SourceView {
     /// The picture on screen is the one at the playhead.
     pub(in crate::app) fn ready(&self) -> bool {
         self.job.is_none() && (self.picture.is_some() || self.error.is_some())
+    }
+
+    /// Goes along when the clip is turned or mirrored while its footage is looked at.
+    fn follow(&mut self, clip: &Clip) {
+        let stands = Stance::of(clip);
+        if stands == self.stands {
+            return;
+        }
+        if let Use::Crop { part, held, .. } = &mut self.use_ {
+            *part = stands.seen(self.stands.filmed(*part));
+            *held = None;
+        }
+        if stands.turn != self.stands.turn {
+            self.moment = (PathBuf::new(), -1);
+        }
+        self.stands = stands;
     }
 
     /// Reads the frame at the playhead on a worker, one at a time.
@@ -246,6 +311,7 @@ impl SourceView {
             return;
         }
         self.moment.clone_from(&moment);
+        let turn = self.stands.turn;
         self.job = Some(Job::spawn(move |_| {
             let path = moment.0;
             let picture = if still {
@@ -259,6 +325,12 @@ impl SourceView {
                 }
             } else {
                 media::frame_rgba(&path, at, LARGE)?
+            };
+            let picture = match turn {
+                1 => image::imageops::rotate90(&picture),
+                2 => image::imageops::rotate180(&picture),
+                3 => image::imageops::rotate270(&picture),
+                _ => picture,
             };
             let size = [picture.width() as usize, picture.height() as usize];
             Ok(egui::ColorImage::from_rgba_unmultiplied(size, &picture))
@@ -277,6 +349,8 @@ impl SourceView {
         let Some(clip) = item.clip() else {
             return Some(Vec::new());
         };
+        self.follow(clip);
+        let stands = self.stands;
         self.read(ui.ctx(), scene, item, clip);
         let Some((texture, image)) = &self.picture else {
             let words = self.error.as_deref().unwrap_or("Opening the footage");
@@ -335,7 +409,7 @@ impl SourceView {
                 Some(inspector::patch_op(item, &next).into_iter().collect())
             }
             Use::Crop { part, shape, held } => {
-                let fill = crop::fill_ratio(scene.project, kind, clip);
+                let fill = stands.fill(scene.project, kind, clip);
                 let ratio = shape.ratio(fill, [size.x, size.y]);
                 let on = |part: Rect| on_screen(picture, part);
                 let knobs = |part: Rect| {
@@ -399,6 +473,7 @@ impl SourceView {
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
         let (kind, item) = scene.find(&self.item)?;
         let clip = item.clip()?;
+        let stands = self.stands;
         let Use::Crop { part, shape, .. } = &mut self.use_ else {
             let leave = right.add(kit::quiet("Cancel")).clicked();
             let mut words = row;
@@ -420,7 +495,7 @@ impl SourceView {
             .as_ref()
             .map(|(texture, _)| texture.size_vec2());
         let size = size.map_or([1.0, 1.0], |size| [size.x, size.y]);
-        let fill = crop::fill_ratio(scene.project, kind, clip);
+        let fill = stands.fill(scene.project, kind, clip);
         kit::menu(&button, |ui| {
             for (other, word) in Shape::ALL {
                 if ui.selectable_label(other == *shape, word).clicked() {
@@ -437,7 +512,7 @@ impl SourceView {
             *part = largest(Rect::FULL, fill);
         }
         if done {
-            let next = crop::crop_to(scene.project, kind, item, mirrored(*part, clip));
+            let next = crop::crop_to(scene.project, kind, item, stands.filmed(*part));
             return Some(inspector::patch_op(item, &next).into_iter().collect());
         }
         leave.then(Vec::new)
@@ -624,6 +699,29 @@ mod tests {
                     assert!(now.x + now.w < 1.0001 && now.y + now.h < 1.0001, "{what}");
                     assert!(now.w >= LEAST - 1e-6 && now.h >= LEAST - 1e-6, "{what}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_stands_where_the_turned_and_mirrored_picture_has_it() {
+        // The top left corner of the file is at the top right after a quarter turn to the right.
+        let corner = part(0.0, 0.0, 0.2, 0.1);
+        let right = Stance {
+            turn: 1,
+            ..Stance::default()
+        };
+        assert!(close(right.seen(corner), part(0.9, 0.0, 0.1, 0.2)));
+        let some = part(0.1, 0.25, 0.3, 0.6);
+        for turn in 0..4 {
+            for (flip_x, flip_y) in [(false, false), (true, false), (false, true), (true, true)] {
+                let stands = Stance {
+                    turn,
+                    flip_x,
+                    flip_y,
+                };
+                let back = stands.filmed(stands.seen(some));
+                assert!(close(back, some), "{stands:?}: {back:?}");
             }
         }
     }

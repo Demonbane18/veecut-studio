@@ -60,6 +60,7 @@ pub(super) enum Command {
     Freeze,
     Reverse,
     Speed,
+    Crop,
     Mirror,
     Turn,
     Steady,
@@ -238,6 +239,7 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
     ("Group", Command::Group, &[(CMD, Key::G)]),
     ("Ungroup", Command::Ungroup, &[(SHIFT_CMD, Key::G)]),
     ("Speed", Command::Speed, &[(CMD, Key::R)]),
+    ("Crop", Command::Crop, &[(SHIFT_CMD, Key::C)]),
     ("Marker", Command::Marker, &[(SHIFT, Key::M)]),
 ];
 
@@ -484,6 +486,7 @@ impl Studio {
                     | Command::Freeze
                     | Command::Reverse
                     | Command::Speed
+                    | Command::Crop
                     | Command::Mirror
                     | Command::Turn
                     | Command::Steady
@@ -611,6 +614,7 @@ impl Studio {
             | Command::Freeze
             | Command::Reverse
             | Command::Speed
+            | Command::Crop
             | Command::Mirror
             | Command::Turn
             | Command::Steady

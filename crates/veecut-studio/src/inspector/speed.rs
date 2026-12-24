@@ -99,11 +99,13 @@ fn curves(ui: &mut Ui, state: &mut Inspector, tool: Option<&Tool>) {
             chosen = Some(curve);
         }
     });
-    ui.add_space(2.0);
-    kit::row(ui, "Strength", |ui| {
-        let all = Strength::ALL.map(|strength| (strength, strength.label()));
-        kit::segments(ui, &mut state.strength, &all);
-    });
+    if now.is_some() {
+        ui.add_space(2.0);
+        kit::row(ui, "Strength", |ui| {
+            let all = Strength::ALL.map(|strength| (strength, strength.label()));
+            kit::segments(ui, &mut state.strength, &all);
+        });
+    }
     if state.strength != before
         && let Some((curve, _)) = now
     {
@@ -115,7 +117,7 @@ fn curves(ui: &mut Ui, state: &mut Inspector, tool: Option<&Tool>) {
 }
 
 /// A speed curve as a line over the clip's length, on the scale its strongest form needs.
-pub(crate) fn curve_picture(ui: &Ui, rect: egui::Rect, curve: Option<Curve>, strength: Strength) {
+fn curve_picture(ui: &Ui, rect: egui::Rect, curve: Option<Curve>, strength: Strength) {
     let room = rect.shrink2(egui::vec2(10.0, 9.0));
     let speed = |u: f64| curve.map_or(1.0, |curve| curve.speed(strength, u));
     // As speed is felt: from half to normal is as far as from normal to double.

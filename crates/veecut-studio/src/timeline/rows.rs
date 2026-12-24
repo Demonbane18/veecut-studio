@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use veecut_engine::project::*;
+use veecut_engine::{project::*, stickers};
 
 use super::edit::is_look;
 
@@ -33,6 +33,20 @@ pub(super) fn row_height(kind: TrackKind) -> f32 {
     }
 }
 
+/// Effects, stickers, shapes and labels have nothing to look at that needs more.
+pub(super) const LOW: f32 = 34.0;
+
+/// How tall the items of `track` are.
+fn item_height(project: &Project, track: &Track) -> f32 {
+    let mut own = track.items.iter().filter(|item| !is_look(item));
+    let footage = |item: &Item| item.clip().is_some() && !stickers::is_sticker(project, item);
+    if track.kind == TrackKind::Overlay && !own.any(footage) {
+        LOW
+    } else {
+        row_height(track.kind)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct LookSpan {
     pub start: f64,
@@ -41,7 +55,7 @@ pub(super) struct LookSpan {
 }
 
 /// The height of a track's own items and the span of its style items.
-pub(super) fn collapsed_row(track: &Track) -> (f32, Option<LookSpan>) {
+pub(super) fn collapsed_row(project: &Project, track: &Track) -> (f32, Option<LookSpan>) {
     let mut start = f64::INFINITY;
     let mut end = f64::NEG_INFINITY;
     let mut count = 0;
@@ -51,7 +65,7 @@ pub(super) fn collapsed_row(track: &Track) -> (f32, Option<LookSpan>) {
         count += 1;
     }
     let base = if count < track.items.len() || track.kind == TrackKind::Main {
-        row_height(track.kind)
+        item_height(project, track)
     } else {
         0.0
     };
@@ -71,10 +85,10 @@ pub(super) struct Row {
 }
 
 impl Row {
-    pub fn update(&mut self, track: &Track, expanded: bool, top: f32) {
+    pub fn update(&mut self, project: &Project, track: &Track, expanded: bool, top: f32) {
         self.top = top;
-        (self.base_height, self.look) = collapsed_row(track);
-        self.item_height = row_height(track.kind);
+        (self.base_height, self.look) = collapsed_row(project, track);
+        self.item_height = item_height(project, track);
         self.look_items.clear();
         self.lane_ends.clear();
         if expanded {
@@ -106,6 +120,15 @@ impl Row {
             + self.lane_ends.len() as f32 * self.item_height
     }
 
+    /// Where an item lies in it: its top and its foot. A folded style item is in the block.
+    pub fn span(&self, track: &Track, id: &str) -> (f32, f32) {
+        let shown = self.items(track).find(|(item, _)| item.id == id);
+        let (below, height) = shown.map_or((self.base_height, LOOK_LANE), |(_, below)| {
+            (below, self.item_height)
+        });
+        (self.top + below, self.top + below + height)
+    }
+
     /// The items of its track that show, and how far below the row's top each lies.
     pub fn items<'a>(&self, track: &'a Track) -> impl Iterator<Item = (&'a Item, f32)> {
         let own = track.items.iter().filter(|item| !is_look(item));
@@ -127,6 +150,11 @@ pub(super) enum Aim {
     Below,
 }
 
+/// How far to scroll for the row at `top` to be the first, with nothing of the one before it.
+pub(super) fn comes_first(top: f32) -> f32 {
+    if top > 0.0 { top + TOP } else { 0.0 }
+}
+
 /// The rows of a project, by the index of the track.
 #[derive(Default)]
 pub(super) struct Rows(Vec<Row>);
@@ -136,7 +164,7 @@ impl Rows {
         self.0.resize_with(project.tracks.len(), Row::default);
         let mut top = 0.0;
         for (index, track) in ordered_tracks(project) {
-            self.0[index].update(track, expanded.contains(&track.id), top);
+            self.0[index].update(project, track, expanded.contains(&track.id), top);
             top += self.0[index].height();
         }
     }
@@ -147,6 +175,14 @@ impl Rows {
 
     pub fn height(&self) -> f32 {
         self.0.iter().map(Row::height).sum()
+    }
+
+    /// How far to scroll, by at least `least`, for a whole row to come first.
+    pub fn whole_after(&self, least: f32) -> f32 {
+        let tops = self.0.iter().filter(|row| row.height() > 0.0);
+        let tops = tops.map(|row| comes_first(row.top));
+        let tops = tops.filter(|scroll| *scroll >= least);
+        tops.min_by(f32::total_cmp).unwrap_or(least)
     }
 
     /// The track at `y` points under the top of the first row.

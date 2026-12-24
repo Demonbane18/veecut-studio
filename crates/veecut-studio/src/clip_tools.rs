@@ -48,7 +48,7 @@ impl ClipTool {
             Self::Freeze => "Freezing",
             Self::Reverse => "Reversing",
             Self::Ramp(..) => "Changing speed",
-            Self::Steady(_) => "Steadying",
+            Self::Steady(_) => "Stabilizing",
             Self::Sound => "Taking out the sound",
             Self::Follow => "Following",
             Self::Person { blur, .. } if blur > 0.0 => "Blurring the background",
@@ -102,22 +102,33 @@ enum Task {
     Backdrop(PathBuf),
     /// A `.cube` file as the filter of an item, or of the video when there is none.
     Lut(PathBuf),
+    /// Another file in the place of what a clip shows or plays.
+    Swap(PathBuf),
 }
 
 impl Task {
     fn doing(&self) -> &'static str {
         match self {
             Self::Tool(tool) => tool.doing(),
-            Self::Backdrop(_) | Self::Lut(_) => "Adding the file",
+            Self::Backdrop(_) | Self::Lut(_) | Self::Swap(_) => "Adding the file",
         }
     }
 
     fn run(&self, job: &mut derive::Job, project: &Project, item: &str, at: f64) -> Result<Made> {
         let mut next = project.clone();
+        let mut items = Vec::new();
         let said = match self {
             Self::Tool(tool) => return tool.run(job, project, item, at),
+            Self::Swap(file) => {
+                let was = next.item(item).and_then(Item::clip);
+                let was = was.and_then(|clip| next.asset(&clip.asset));
+                let role = was.context("The clip is gone.")?.role;
+                let asset = add_once(job, &mut next, file, role)?;
+                items.push(item.to_owned());
+                swap(&mut next, item, &asset)?
+            }
             Self::Backdrop(file) => {
-                let asset = add_once(job, &mut next, file)?;
+                let asset = add_once(job, &mut next, file, AssetRole::Source)?;
                 let kind = next.asset(&asset).map(|asset| asset.kind);
                 anyhow::ensure!(kind == Some(AssetKind::Image), "Choose a picture.");
                 next.canvas.backdrop = Some(Backdrop::Image { asset });
@@ -125,7 +136,7 @@ impl Task {
             }
             Self::Lut(file) => {
                 let look = FilterLook::Lut {
-                    asset: add_once(job, &mut next, file)?,
+                    asset: add_once(job, &mut next, file, AssetRole::Source)?,
                 };
                 let filter = Some(Filter { look, amount: 1.0 });
                 match next.item_mut(item).and_then(Item::clip_mut) {
@@ -139,21 +150,69 @@ impl Task {
         Ok(Made {
             project: next,
             said: said.into(),
-            items: Vec::new(),
+            items,
             moved: derive::TimeMap::default(),
         })
     }
 }
 
+/// Puts `asset` in the place of what the clip `id` shows or plays. The clip keeps its length, its
+/// place and its look; only a file that is too short makes it shorter. Says what it did.
+fn swap(project: &mut Project, id: &str, asset: &str) -> Result<&'static str> {
+    let new = project.asset(asset).context("The file is gone.")?.clone();
+    let (track, index) = project.find(id).context("The clip is gone.")?;
+    let item = project.tracks[track].items[index].clone();
+    let clip = item.clip().context("The clip is gone.")?;
+    if project.tracks[track].kind.is_visual() {
+        anyhow::ensure!(
+            matches!(new.kind, AssetKind::Video | AssetKind::Image),
+            "Choose a video or a picture."
+        );
+    } else {
+        anyhow::ensure!(new.kind == AssetKind::Audio, "Choose a sound.");
+    }
+    let still = new.kind == AssetKind::Image;
+    // Files round their length to a frame.
+    let short = !still && new.duration + 0.05 < clip.src_len(item.duration);
+    if short {
+        let end = item.start + new.duration / clip.speed;
+        let trim = Op::Trim {
+            item: id.to_owned(),
+            start: None,
+            end: Some(end),
+        };
+        ops::apply(project, &trim)?;
+    }
+    // Which part of the old footage showed, and who was cut out of it, says nothing about this.
+    let mut patch = json!({
+        "asset": asset, "src_in": 0.0, "crop": null, "focus": null, "mask": null,
+    });
+    if still {
+        patch["speed"] = json!(1.0);
+    }
+    let item = id.to_owned();
+    ops::apply(project, &Op::Patch { item, patch })?;
+    Ok(if short {
+        "Replaced. The new file is shorter, and so is the clip"
+    } else {
+        "Replaced"
+    })
+}
+
 /// The asset of `file`, which may be in the project already.
-fn add_once(job: &derive::Job, project: &mut Project, file: &Path) -> Result<String> {
+fn add_once(
+    job: &derive::Job,
+    project: &mut Project,
+    file: &Path,
+    role: AssetRole,
+) -> Result<String> {
     let known = project
         .assets
         .iter()
         .find(|asset| project.asset_path(job.dir, asset) == file);
     match known {
         Some(asset) => Ok(asset.id.clone()),
-        None => job.ws.add_asset(project, job.dir, file, AssetRole::Source),
+        None => job.ws.add_asset(project, job.dir, file, role),
     }
 }
 
@@ -212,6 +271,25 @@ impl Studio {
     /// Uses a `.cube` file as the filter of the item `id`, or of the whole video without one.
     pub(super) fn use_lut(&mut self, file: PathBuf, id: Option<String>) {
         self.use_task(Task::Lut(file), id.unwrap_or_default());
+    }
+
+    /// Asks for the file that takes the place of what the clip `id` shows or plays.
+    pub(super) fn choose_replacement(&mut self, id: String) {
+        let Some(doc) = &self.document else { return };
+        let Some((track, _)) = doc.project.find(&id) else {
+            return;
+        };
+        let sound = !doc.project.tracks[track].kind.is_visual();
+        let fits = |ending: &&&str| {
+            let kind = inbox_kind(&Path::new("file").with_extension(**ending));
+            (kind == Some(InboxKind::Audio)) == sound
+        };
+        let endings: Vec<&str> = MEDIA_EXTENSIONS.iter().filter(fits).copied().collect();
+        let name = if sound { "Sound" } else { "Video or picture" };
+        let dialog = rfd::FileDialog::new().add_filter(name, &endings);
+        if let Some(file) = dialog.pick_file() {
+            self.use_task(Task::Swap(file), id);
+        }
     }
 
     fn use_task(&mut self, task: Task, id: String) {
@@ -342,21 +420,26 @@ impl Studio {
                     .inner_margin(egui::Margin::symmetric(12, 6))
                     .show(ui, |ui| {
                         ui.set_width(320.0_f32.min(player.width() - 40.0));
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let layout = egui::Layout::right_to_left(egui::Align::Center);
                         ui.horizontal(|ui| {
-                            let mut words = format!("{} {:.0}%", making.task.doing(), done * 100.0);
-                            if let Some(left) = left(making.began.elapsed(), done) {
-                                words.push_str(", ");
-                                words.push_str(&left);
-                            }
-                            ui.label(words);
-                            let right = egui::Layout::right_to_left(egui::Align::Center);
-                            ui.with_layout(right, |ui| {
+                            ui.with_layout(layout, |ui| {
                                 if ui.add(kit::quiet((Icon::STOP, "Stop"))).clicked() {
                                     making.stop.stop();
                                 }
+                                let rest = ui.available_rect_before_wrap();
+                                let doing = making.task.doing();
+                                kit::line(ui, rest, doing, theme::TEXT, egui::Align::Min);
                             });
                         });
                         kit::progress(ui, Some(done));
+                        let mut words = format!("{:.0}%", done * 100.0);
+                        if let Some(left) = left(making.began.elapsed(), done) {
+                            words.push_str(", ");
+                            words.push_str(&left);
+                        }
+                        let font = egui::FontId::proportional(11.5);
+                        ui.label(kit::digits(ui.ctx(), &words, font, theme::TEXT_MUTED));
                     });
             });
     }
@@ -412,6 +495,66 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(60), "never done");
             rig.frame(vec![]);
         }
+    }
+
+    #[test]
+    fn another_file_takes_the_place_of_a_clip_and_its_look_stays() {
+        let mut project = Project::new("Swap", VideoKind::default(), Canvas::vertical());
+        for (id, kind, duration) in [
+            ("old", AssetKind::Video, 10.0),
+            ("long", AssetKind::Video, 30.0),
+            ("short", AssetKind::Video, 3.0),
+            ("photo", AssetKind::Image, 0.0),
+            ("song", AssetKind::Audio, 60.0),
+        ] {
+            project.assets.push(Asset {
+                id: id.into(),
+                path: id.into(),
+                kind,
+                role: AssetRole::Source,
+                duration,
+                width: 64,
+                height: 64,
+                fps: 30.0,
+                has_audio: kind == AssetKind::Audio,
+            });
+        }
+        for (id, start) in [("first", 0.0), ("second", 4.0)] {
+            let mut clip = Clip::new("old", 2.0);
+            (clip.speed, clip.volume, clip.flip_x) = (2.0, 0.4, true);
+            clip.focus = Some(Point::new(0.9, 0.1));
+            let item = Item::new(id, start, 4.0, ItemBody::Clip(clip));
+            project.main_mut().items.push(item);
+        }
+        let was = project.item("first").unwrap().clip().unwrap().clone();
+
+        let mut next = project.clone();
+        swap(&mut next, "first", "long").unwrap();
+        next.validate().unwrap();
+        let item = next.item("first").unwrap();
+        assert_eq!((item.start, item.duration), (0.0, 4.0));
+        let wanted = Clip {
+            asset: "long".into(),
+            src_in: 0.0,
+            focus: None,
+            ..was
+        };
+        assert_eq!(item.clip().unwrap(), &wanted);
+        assert_eq!(next.item("second"), project.item("second"));
+
+        // Three seconds at double speed: the clip gets as short, and the next one follows it.
+        let mut next = project.clone();
+        swap(&mut next, "first", "short").unwrap();
+        next.validate().unwrap();
+        assert_eq!(next.item("first").unwrap().duration, 1.5);
+        assert_eq!(next.item("second").unwrap().start, 1.5);
+
+        // A photo stays for as long as the clip did.
+        let mut next = project.clone();
+        swap(&mut next, "first", "photo").unwrap();
+        next.validate().unwrap();
+        assert_eq!(next.item("first").unwrap().duration, 4.0);
+        assert!(swap(&mut project.clone(), "first", "song").is_err());
     }
 
     #[test]

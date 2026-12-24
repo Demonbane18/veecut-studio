@@ -1,7 +1,7 @@
 //! The tools over the tracks, one row of icons, and the menus of a right click, which use the same
 //! words. Each is a `Command`, so its key, its tooltip and what it does are those of
 //! `shortcuts.rs`. One that does not fit what is selected is dimmed.
-use veecut_engine::derive::{Curve, Strength, Tool, made_from};
+use veecut_engine::derive::Strength;
 
 use super::clip_tools::ClipTool;
 use super::shortcuts::{Command, keys};
@@ -36,7 +36,7 @@ const FACES: &[(Command, Icon, &str)] = &[
     (Command::Crop, Icon::CROP, "Crop"),
     (Command::Mirror, Icon::FLIP_HORIZONTAL, "Mirror"),
     (Command::Turn, Icon::ARROW_CLOCKWISE, "Rotate"),
-    (Command::Steady, Icon::VIBRATE, "Steady"),
+    (Command::Steady, Icon::VIBRATE, "Stabilize"),
     (Command::Marker, Icon::BOOKMARK_SIMPLE, "Marker"),
     (Command::Duplicate, Icon::COPY_SIMPLE, "Duplicate"),
     (Command::CutOut, Icon::SCISSORS, "Cut"),
@@ -53,7 +53,7 @@ const FACES: &[(Command, Icon, &str)] = &[
     (Command::ZoomIn, Icon::PLUS, "Zoom in"),
     (Command::ZoomOut, Icon::MINUS, "Zoom out"),
     (Command::Snap, Icon::MAGNET_STRAIGHT, "Magnet"),
-    (Command::Record, Icon::MICROPHONE, "Record your voice"),
+    (Command::Record, Icon::RECORD, "Record your voice"),
 ];
 
 /// The left end of the row in groups. What a narrow window has no room for goes in More.
@@ -103,24 +103,6 @@ const CLIP: &[Command] = &[
     Command::Follow,
 ];
 
-const SPEEDS: [(f64, &str); 6] = [
-    (0.25, "¼x"),
-    (0.5, "½x"),
-    (1.0, "1x"),
-    (1.5, "1.5x"),
-    (2.0, "2x"),
-    (4.0, "4x"),
-];
-
-/// What the toolbar remembers.
-#[derive(Default)]
-pub(super) struct Tools {
-    speed_open: bool,
-    /// The speed while its slider is dragged.
-    speed: Option<f64>,
-    strength: Strength,
-}
-
 fn face(command: Command) -> (Icon, &'static str) {
     let known = FACES.iter().find(|face| face.0 == command);
     known.map_or((Icon::DOTS_THREE, ""), |&(_, icon, name)| (icon, name))
@@ -165,7 +147,6 @@ impl Studio {
         let mut room = right.min_rect().left() - row.left() - 32.0 - 10.0;
         let mut left = end(ui, egui::Layout::left_to_right(egui::Align::Center));
         let mut hidden = Vec::new();
-        let mut speed = None;
         for (index, group) in TOOLS.iter().enumerate() {
             if index > 0 {
                 room -= 11.0;
@@ -179,10 +160,7 @@ impl Studio {
                     hidden.push(command);
                     continue;
                 }
-                let tool = self.tool(&mut left, command, &mut run);
-                if command == Command::Speed {
-                    speed = Some(tool);
-                }
+                self.tool(&mut left, command, &mut run);
             }
         }
         let more = left.add(kit::tool(Icon::DOTS_THREE, "More"));
@@ -203,16 +181,16 @@ impl Studio {
         if let Some(command) = run {
             self.run_command(command, ui.ctx());
         }
-        self.speed_popover(&speed.unwrap_or(more));
     }
 
-    fn tool(
-        &self,
-        ui: &mut egui::Ui,
-        command: Command,
-        run: &mut Option<Command>,
-    ) -> egui::Response {
+    fn tool(&self, ui: &mut egui::Ui, command: Command, run: &mut Option<Command>) {
         let (icon, name) = face(command);
+        let icon = if command == Command::Record {
+            // The red dot everybody records with. The microphone is for telling VeeCut something.
+            icon.filled(true).tint(theme::HOT)
+        } else {
+            icon
+        };
         let fits = self.fits(command);
         // Dimmed, it says what it is waiting for in place of its key.
         let note = match self.waits_for(command).filter(|_| !fits) {
@@ -227,7 +205,6 @@ impl Studio {
         if tool.clicked() {
             *run = Some(command);
         }
-        tool
     }
 
     /// The same tool as a row of a menu.
@@ -338,7 +315,6 @@ impl Studio {
         match command {
             Command::Snap => Some(self.timeline.snapping),
             Command::Record => Some(self.browse.audio.record.running()),
-            Command::Speed => Some(self.tools.speed_open),
             Command::Mirror => Some(clip().is_some_and(|clip| clip.flip_x)),
             Command::Reverse => Some(clip().is_some_and(|clip| made_with(clip, "reverse"))),
             Command::Steady => Some(clip().is_some_and(|clip| made_with(clip, "steady"))),
@@ -356,7 +332,10 @@ impl Studio {
             return;
         }
         if command == Command::Speed {
-            self.tools.speed_open = !self.tools.speed_open && self.fits(command);
+            if self.fits(command) {
+                self.expanded_preview = false;
+                self.inspector.show_speed();
+            }
             return;
         }
         if command == Command::Crop {
@@ -447,108 +426,6 @@ impl Studio {
         }
     }
 
-    /// One speed or a curve for what is selected.
-    fn speed_popover(&mut self, under: &egui::Response) {
-        if !self.fits(Command::Speed) {
-            self.tools.speed_open = false;
-        }
-        if !self.tools.speed_open {
-            self.tools.speed = None;
-            return;
-        }
-        let Some(doc) = &self.document else { return };
-        let project = &doc.project;
-        let clips: Vec<_> = edit::playing(project, &self.selection).take(2).collect();
-        let Some((_, item, clip)) = clips.first() else {
-            return;
-        };
-        let several = clips.len() > 1;
-        let made = made_from(project, doc.dir(), &clip.asset);
-        let (id, was, long) = (item.id.clone(), clip.speed, item.duration);
-        let now = match made.map(|made| made.tool) {
-            Some(Tool::Ramp {
-                curve, strength, ..
-            }) => Some((curve, strength)),
-            _ => None,
-        };
-        let held = self.tools.speed;
-        let mut speed = held.unwrap_or(was);
-        let (mut change, mut ramp) = (None, None);
-        let mut strength = now.map_or(self.tools.strength, |(_, strength)| strength);
-        let mut open = self.tools.speed_open;
-        kit::popover(under, &mut open, 300.0, |ui| {
-            let chosen = ui.horizontal(|ui| kit::segments(ui, &mut speed, &SPEEDS));
-            if chosen.inner {
-                change = Some((speed, true));
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                // Half and double speed are as far from normal.
-                let mut level = speed.log2();
-                let room = ui.available_width() - 58.0;
-                let unit = kit::Unit::new(100.0, 0, "");
-                let slider = kit::slider(ui, &mut level, -2.0..=2.0, unit, room)
-                    .accessible_name("Speed of the clip");
-                if slider.changed() {
-                    let to = (level.exp2() * 100.0).round() / 100.0;
-                    change = Some((to, !slider.dragged()));
-                } else if slider.drag_stopped() {
-                    change = Some((speed, true));
-                }
-                ui.label(kit::Unit::TIMES.show(speed));
-            });
-            let clock = crate::timeline::fine_clock;
-            let after = clock(long * was / speed);
-            ui.weak(if several {
-                "Every selected clip".to_owned()
-            } else if speed == was {
-                format!("{} long", clock(long))
-            } else {
-                format!("{} to {after}", clock(long))
-            });
-            if several {
-                return;
-            }
-            ui.separator();
-            kit::card_grid(ui, 1 + Curve::ALL.len(), 1.6, None, |ui, index| {
-                let curve = index.checked_sub(1).map(|index| Curve::ALL[index]);
-                let on = now.map(|(curve, _)| curve) == curve;
-                let card = kit::Card::new(curve.map_or("No curve", Curve::label))
-                    .selected(on)
-                    .without_plus();
-                let card = card.show(ui, |ui, rect| {
-                    inspector::curve_picture(ui, rect, curve, strength);
-                });
-                if card.card.clicked() && !on {
-                    ramp = Some(curve);
-                }
-            });
-            let before = strength;
-            ui.add_space(4.0);
-            kit::row(ui, "Strength", |ui| {
-                let all = Strength::ALL.map(|strength| (strength, strength.label()));
-                kit::segments(ui, &mut strength, &all);
-            });
-            if strength != before
-                && let Some((curve, _)) = now
-            {
-                ramp = Some(Some(curve));
-            }
-        });
-        self.tools.speed_open = open;
-        self.tools.strength = strength;
-        if let Some((speed, done)) = change {
-            self.tools.speed = (!done).then_some(speed);
-            if done {
-                let edit = edit::speed(project, &self.selection, speed);
-                self.take(edit);
-            }
-        }
-        if let Some(curve) = ramp {
-            self.use_tool(ClipTool::Ramp(curve, strength), id);
-        }
-    }
-
     /// The menu of what was right-clicked on the timeline.
     pub(super) fn timeline_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_width(210.0);
@@ -573,8 +450,15 @@ impl Studio {
                         ui.separator();
                     }
                 }
+                let replace = clip.is_some()
+                    && self.making().is_none()
+                    && kit::menu_row(ui, Icon::ARROWS_CLOCKWISE, "Replace", "").clicked();
                 let ask = kit::menu_row(ui, Icon::CHAT_CIRCLE_DOTS, "Ask about this", "");
                 self.menu_tool(ui, Command::Delete, &mut run);
+                if replace {
+                    self.choose_replacement(id);
+                    return;
+                }
                 if ask.clicked() {
                     let ctx = ui.ctx().clone();
                     self.ask_selection(&ctx);
@@ -645,6 +529,7 @@ impl Studio {
                 .filter(|item| !before.contains(&item.id))
                 .map(|item| item.id.clone())
                 .collect();
+            self.card_landed(&fresh);
             if !fresh.is_empty() {
                 self.selection = fresh;
             }
@@ -814,8 +699,12 @@ mod tests {
             press(&mut rig, "Undo");
             assert_eq!(*rig.project(), original);
         }
-        // Twice as fast from under the gauge, and as it was again.
+        // Twice as fast in the tab that the tool opens, and as it was again.
         press(&mut rig, "Speed");
+        assert!(
+            !rig.sees("Strength"),
+            "there is no curve that could be stronger"
+        );
         press(&mut rig, "2x");
         assert_eq!((clip(&rig).clip().unwrap().speed, steps(&rig)), (2.0, 1));
         assert_eq!(clip(&rig).duration, 2.0);
@@ -826,14 +715,47 @@ mod tests {
         );
         press(&mut rig, "1x");
         assert_eq!(clip(&rig), *original.item("a-video").unwrap());
-        rig.key(Key::Escape);
-        rig.frame(vec![]);
-        assert!(find(&rig.parts, "Strength").is_none(), "Escape closes it");
         // A marker is set and taken away with the same button.
         press(&mut rig, "Marker");
         assert_eq!(rig.project().markers.len(), 1);
         press(&mut rig, "Marker");
         assert!(rig.project().markers.is_empty());
+    }
+
+    #[test]
+    fn the_timeline_takes_a_share_of_the_room_until_its_edge_is_dragged() {
+        if !crate::services::isolated(
+            module_path!(),
+            "the_timeline_takes_a_share_of_the_room_until_its_edge_is_dragged",
+        ) {
+            return;
+        }
+        let mut rig = rig();
+        let card = |rig: &Rig| rig.studio.timeline.panel().unwrap();
+        let frames = |rig: &mut Rig| {
+            for _ in 0..4 {
+                rig.frame(vec![]);
+            }
+        };
+        // Large text leaves fewer points of the same window, and it comes after the first frame.
+        for size in [egui::vec2(1440.0, 900.0), egui::vec2(1107.0, 692.0)] {
+            rig.size = size;
+            frames(&mut rig);
+            let share = card(&rig).height() / size.y;
+            assert!((0.2..0.4).contains(&share), "{share} of {size}");
+        }
+        let edge = egui::pos2(500.0, card(&rig).top());
+        rig.pointer(edge, None);
+        rig.pointer(edge, Some(true));
+        rig.pointer(edge - egui::vec2(0.0, 40.0), None);
+        rig.pointer(edge - egui::vec2(0.0, 80.0), None);
+        rig.pointer(edge - egui::vec2(0.0, 80.0), Some(false));
+        frames(&mut rig);
+        let tall = card(&rig).height();
+        assert!((edge.y - card(&rig).top() - 80.0).abs() < 6.0);
+        rig.size = egui::vec2(1440.0, 900.0);
+        frames(&mut rig);
+        assert!((card(&rig).height() - tall).abs() < 2.0, "as it was left");
     }
 
     #[test]
@@ -897,11 +819,16 @@ mod tests {
             return;
         }
         let mut rig = rig();
+        let video = on(&rig, "a-video");
+        right_click(&mut rig, video);
+        assert!(rig.sees("Replace"), "another file in its place");
+        rig.key(Key::Escape);
+        rig.frame(vec![]);
         let title = on(&rig, "title");
         right_click(&mut rig, title);
         assert_eq!(rig.studio.selection, HashSet::from(["title".to_owned()]));
         assert!(
-            !rig.sees("Follow the subject") && !rig.sees("Group"),
+            !rig.sees("Follow the subject") && !rig.sees("Group") && !rig.sees("Replace"),
             "a title is one item"
         );
         press(&mut rig, "Duplicate");

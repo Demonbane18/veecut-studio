@@ -129,7 +129,11 @@ pub(crate) struct Studio {
     expanded_preview: bool,
     safe_guide: bool,
     timeline: Timeline,
+    /// The height the timeline's card was given, and the room there was then.
+    timeline_size: Option<(f32, f32)>,
     playhead: f64,
+    /// Where a finished draft greets with a picture. Play starts at the beginning from there.
+    greets: Option<f64>,
     timecode: String,
     playback: Playback,
     /// An agent's edit interrupted playback; go on from the playhead.
@@ -182,7 +186,6 @@ pub(crate) struct Studio {
     guide: guide::Guide,
     drops: drops::Drops,
     clip_tools: clip_tools::ClipTools,
-    tools: tools::Tools,
     songs: timeline::beats::Reader,
     inspector: inspector::Inspector,
 }
@@ -251,7 +254,9 @@ impl Studio {
             expanded_preview: false,
             safe_guide: false,
             timeline: Timeline::default(),
+            timeline_size: None,
             playhead: 0.0,
+            greets: None,
             timecode: String::new(),
             playback: Playback::new(),
             resume: false,
@@ -296,7 +301,6 @@ impl Studio {
             guide: guide::Guide::load(),
             drops: drops::Drops::default(),
             clip_tools: clip_tools::ClipTools::default(),
-            tools: tools::Tools::default(),
             songs,
             inspector: inspector::Inspector::default(),
         };
@@ -379,6 +383,8 @@ impl Studio {
         self.timeline = Timeline::default();
         self.timeline.snapping = snapping;
         self.timeline.fit_zoom();
+        self.timeline_size = None;
+        self.greets = None;
         self.ask = ask::Ask::default();
         self.menus = Menus::default();
         // A first cut comes with what to do next.
@@ -635,7 +641,8 @@ impl Studio {
             if duration <= 0.0 {
                 return;
             }
-            if self.playhead >= duration {
+            let greets = self.greets.take() == Some(self.playhead);
+            if greets || self.playhead >= duration {
                 self.playhead = 0.0;
             }
             self.timeline.reveal(self.playhead);
@@ -894,13 +901,35 @@ impl Studio {
             bottom: 4,
         };
         let room = ui.available_height();
-        let tall = Timeline::height(&doc.project) + tools::HEIGHT + f32::from(margin.bottom + gap);
-        egui::Panel::bottom(egui::Id::unique(("timeline", &doc.path)))
-            // As tall as its tracks, and never so tall that the picture is not the larger one.
-            .default_size(tall.clamp(room * 0.3, room * 0.38).max(140.0))
+        let most = (room * 0.61).min(room - 270.0).max(140.0);
+        let panel = egui::Id::unique(("timeline", &doc.path));
+        let id = ui.scope_id().with_salt(egui::IdSalt::new(panel));
+        let own = egui::PanelState::load(ui.ctx(), id).map(|panel| panel.size().y);
+        // The size it was given, until somebody drags its edge. It is worked out again when the
+        // room changes: the text size arrives after the first frame, and windows are resized.
+        let given = self.timeline_size.filter(|(_, given)| {
+            let own = own.unwrap_or(*given);
+            (own - given).abs() < 1.0
+        });
+        let size = match given {
+            Some((before, size)) if (before - room).abs() < 1.0 => size,
+            _ => {
+                let tall = Timeline::height(&doc.project) + tools::HEIGHT;
+                // As tall as its tracks, and never so tall that the picture is not the larger one.
+                let tall = tall + f32::from(margin.bottom + gap);
+                tall.clamp(room * 0.3, room * 0.38).clamp(140.0, most)
+            }
+        };
+        if given.is_some() || own.is_none() {
+            if own.is_some_and(|own| (own - size).abs() >= 1.0) {
+                ui.data_mut(|data| data.remove::<egui::PanelState>(id));
+            }
+            self.timeline_size = Some((room, size));
+        }
+        egui::Panel::bottom(panel)
+            .default_size(size)
             .min_size(140.0)
-            // A text zoom can shrink the viewport after the initial sizing pass.
-            .max_size((room * 0.61).min(room - 270.0).max(140.0))
+            .max_size(most)
             .resizable(true)
             .show_separator_line(false)
             .frame(theme::card(margin).outer_margin(egui::Margin {
@@ -1039,6 +1068,7 @@ impl eframe::App for Studio {
             if self.document.is_some() {
                 let (browser, inspector) = side_panel::columns(ui.available_width());
                 self.browser(ui, browser);
+                let inspector = inspector.beside_player(ui.available_width());
                 self.inspector(ui, inspector);
             }
         }

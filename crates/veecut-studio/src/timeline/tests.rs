@@ -6,7 +6,7 @@ use veecut_engine::ops::{self, Op, apply_all};
 
 use super::{
     hand::{Grab, edit_bounds, trim_label},
-    rows::{LOOK_LANE, Row, row_height},
+    rows::{LOOK_LANE, LOW, Row},
     *,
 };
 use crate::testing::{click_at, find};
@@ -29,26 +29,27 @@ fn style_group_keeps_manual_items_and_stacks_overlaps_when_expanded() {
             make_item("look-later", 2.0, 1.0),
         ],
     };
+    let project = Project::new("Rows", VideoKind::default(), Canvas::vertical());
     let mut row = Row::default();
-    row.update(&track, false, 0.0);
+    row.update(&project, &track, false, 0.0);
     let span = row.look.as_ref().unwrap();
     assert_eq!((span.start, span.end, span.count), (0.5, 3.0, 3));
-    let own = row_height(TrackKind::Overlay);
+    let own = LOW;
     assert_eq!(row.height(), own + LOOK_LANE);
     assert!(row.look_items.is_empty());
 
-    row.update(&track, true, 0.0);
+    row.update(&project, &track, true, 0.0);
     assert_eq!(row.look_items, [(1, 0), (2, 1), (3, 0)]);
     assert_eq!(row.height(), 3.0 * own + LOOK_LANE);
 
     let mut track = track;
     track.items.remove(0);
-    row.update(&track, false, 0.0);
+    row.update(&project, &track, false, 0.0);
     assert_eq!(row.height(), LOOK_LANE);
     assert!(row.look_items.is_empty());
     // An empty track takes no room at all.
     track.items.clear();
-    row.update(&track, false, 0.0);
+    row.update(&project, &track, false, 0.0);
     assert_eq!(row.height(), 0.0);
 }
 
@@ -641,6 +642,28 @@ fn labels_strip_paired_emphasis_marks_and_keep_a_loose_asterisk() {
         item_label(&text, &project, TrackKind::Text),
         "recording for VeeCut and a 2* price"
     );
+}
+
+#[test]
+fn a_name_tag_is_read_on_one_line_and_shapes_and_stickers_have_names() {
+    let mut project = Project::new("t", VideoKind::default(), Canvas::vertical());
+    let tag = Text {
+        text: "Katelynn Greer\nResearch scientist".into(),
+        ..Default::default()
+    };
+    let tag = Item::new("tag", 0.0, 2.0, ItemBody::Text(tag));
+    let label = item_label(&tag, &project, TrackKind::Text);
+    assert_eq!(label, "Katelynn Greer Research scientist");
+    let dir = tempfile::tempdir().unwrap();
+    let mut names = Vec::new();
+    for name in ["fire", "arrow", "star"] {
+        let sticker = veecut_engine::stickers::find(name).unwrap();
+        let put = veecut_engine::stickers::Put::at(0.0);
+        let id = veecut_engine::stickers::add(&mut project, dir.path(), sticker, &put).unwrap();
+        let item = project.item(&id).unwrap();
+        names.push(item_label(item, &project, TrackKind::Overlay));
+    }
+    assert_eq!(names, ["Fire", "Arrow", "Star"]);
 }
 
 #[test]
@@ -1610,9 +1633,12 @@ fn a_layer_that_gets_slower_moves_to_a_track_with_room() {
     let layer = project.track_index("broll").unwrap();
     let next = Item::new("next", 7.5, 1.0, ItemBody::Clip(Clip::new("asset-1", 0.0)));
     project.tracks[layer].items.push(next);
-    let selection: HashSet<String> = ["layer", "clip-1"].map(String::from).into();
-    let slower = edit::speed(&project, &selection, 0.5).unwrap();
-    apply_all(&mut project, &slower.ops).unwrap();
+    let slower = ["layer", "clip-1"].map(|item| Op::SetSpeed {
+        item: item.into(),
+        speed: 0.5,
+    });
+    let slower = edit::with_room(&project, slower.into());
+    apply_all(&mut project, &slower).unwrap();
     // The main clip is twice as long and moved everything after it.
     assert_eq!(project.item("clip-1").unwrap().duration, 8.0);
     assert_eq!(project.item("clip-2").unwrap().start, 8.0);
@@ -1696,6 +1722,79 @@ fn the_ruler_and_the_track_heads_stay_while_the_tracks_scroll() {
         rig.playhead
     );
     assert!(rig.selection.is_empty());
+}
+
+#[test]
+fn what_is_selected_elsewhere_comes_into_view() {
+    let mut project = busy_project();
+    // Eight layers over the video, more than fit.
+    for n in 0..8 {
+        let mut track = project.tracks[project.find("title").unwrap().0].clone();
+        track.id = format!("text-{n}");
+        track.items[0].id = format!("title-{n}");
+        project.tracks.push(track);
+    }
+    let mut rig = plain_rig(project);
+    rig.settle();
+    let seen = |rig: &Rig, id: &str| {
+        let index = rig.project.find(id).unwrap().0;
+        let span = rig.timeline.row_span(index);
+        span.is_some_and(|span| span.span() >= 28.0)
+    };
+    assert!(seen(&rig, "clip-1") && !seen(&rig, "title-7"));
+    // The last one lies on top, over the rows that show.
+    rig.selection = HashSet::from(["title-7".into()]);
+    rig.settle();
+    assert!(seen(&rig, "title-7"));
+    // What shows already moves nothing.
+    let first = rig.timeline.geometry.unwrap().first;
+    rig.selection = HashSet::from(["title-6".into()]);
+    rig.settle();
+    assert_eq!(rig.timeline.geometry.unwrap().first, first);
+    // Back down, and along to its time once that is out of view.
+    for _ in 0..3 {
+        rig.timeline.zoom_in();
+    }
+    rig.settle();
+    rig.selection = HashSet::from(["clip-2".into()]);
+    rig.settle();
+    assert!(seen(&rig, "clip-2"));
+    let start = rig.project.item("clip-2").unwrap().start;
+    let x = rig.x(start);
+    assert!((0.0..rig.width()).contains(&x), "{x}");
+    // A press on the timeline itself does not move it away from under the pointer.
+    let before = rig.timeline.geometry.unwrap().first;
+    let at = rig.at("clip-2", start + 0.3);
+    for event in click_at(at) {
+        rig.frame(vec![event]);
+    }
+    rig.settle();
+    assert_eq!(rig.timeline.geometry.unwrap().first, before);
+}
+
+#[test]
+fn what_a_request_adds_comes_into_view() {
+    let mut project = busy_project();
+    for n in 0..8 {
+        let mut track = project.tracks[project.find("title").unwrap().0].clone();
+        track.id = format!("text-{n}");
+        track.items[0].id = format!("title-{n}");
+        project.tracks.push(track);
+    }
+    let mut rig = plain_rig(project);
+    rig.settle();
+    let first = rig.timeline.geometry.unwrap().first;
+    let mut track = rig.project.tracks.last().unwrap().clone();
+    track.id = "text-new".into();
+    track.items[0].id = "new".into();
+    let old = rig.project.clone();
+    rig.project.tracks.push(track);
+    rig.timeline.landed(&old, &rig.project, true);
+    rig.settle();
+    let index = rig.project.find("new").unwrap().0;
+    let shows = rig.timeline.row_span(index).unwrap();
+    assert!(shows.span() >= 28.0, "{shows:?}");
+    assert!(rig.timeline.geometry.unwrap().first > first);
 }
 
 /// A two-hour recording in 600 clips with 2,000 captions, and a song.

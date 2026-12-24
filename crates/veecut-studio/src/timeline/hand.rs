@@ -100,6 +100,7 @@ fn volume_at(rect: Rect, y: f32) -> f32 {
 
 /// What a press at `pos` takes of an item drawn in `rect`.
 pub(super) fn grab_at(
+    project: &Project,
     rect: Rect,
     pos: Pos2,
     item: &Item,
@@ -109,7 +110,7 @@ pub(super) fn grab_at(
 ) -> Grab {
     let body = draw::body(rect);
     if let Some(clip) = item.clip() {
-        if body.width() >= FADE_FROM && pos.y < body.top() + 13.0 {
+        if draw::fades(project, item) && body.width() >= FADE_FROM && pos.y < body.top() + 13.0 {
             let mut dots = fade_at(body, item, None, pps).into_iter();
             if let Some((grab, _)) = dots.find(|(_, at)| at.distance(pos) <= 7.0) {
                 return grab;
@@ -249,7 +250,7 @@ impl Timeline {
                 Hit {
                     track,
                     item,
-                    grab: grab_at(rect, pos, item, on.kind, selected, g.pps),
+                    grab: grab_at(project, rect, pos, item, on.kind, selected, g.pps),
                 }
             })
     }
@@ -654,14 +655,7 @@ impl Timeline {
         let height = row_height(TrackKind::Main);
         if let Some(onto) = onto {
             let start = (item.start + by).max(0.0);
-            let rect = self.lifted(
-                project,
-                g,
-                onto,
-                pos,
-                (start, start + item.duration),
-                height,
-            );
+            let rect = self.lifted(g, onto, pos, (start, start + item.duration), height);
             self.edge_of_rows(painter, g, onto, TrackKind::Overlay);
             let ghost = Ghost {
                 item,
@@ -810,12 +804,13 @@ impl Timeline {
         } else {
             None
         };
+        let tall = (self.rows.get(from)).map_or(0.0, |row| row.item_height);
         let ghosts: Vec<Ghost> = moving
             .iter()
             .filter_map(|(index, item)| {
                 let span = (item.start + by, item.end() + by);
                 let rect = match onto {
-                    Some(onto) => self.lifted(project, g, onto, pos, span, row_height(track.kind)),
+                    Some(onto) => self.lifted(g, onto, pos, span, tall),
                     None => {
                         let (_, own) = self.place_of(project, g, &item.id)?;
                         own.translate(Vec2::new((by * f64::from(g.pps)) as f32, 0.0))
@@ -878,7 +873,6 @@ impl Timeline {
     /// where a new one will be.
     fn lifted(
         &self,
-        project: &Project,
         g: &Geometry,
         onto: Onto,
         pos: Pos2,
@@ -887,8 +881,8 @@ impl Timeline {
     ) -> Rect {
         match onto {
             Onto::Track(index) => {
-                let top = self.rows.get(index).map_or(0.0, |row| row.top);
-                let height = row_height(project.tracks[index].kind);
+                let row = self.rows.get(index);
+                let (top, height) = row.map_or((0.0, height), |row| (row.top, row.item_height));
                 box_of(start, end, g.first + top, height, g)
             }
             Onto::New => box_of(start, end, pos.y - height * 0.5, height, g),

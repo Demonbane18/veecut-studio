@@ -426,6 +426,15 @@ impl Studio {
         self.drop_files(ctx, paths, target);
     }
 
+    /// The first file of an empty edit: it goes on the timeline.
+    pub(super) fn add_first(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let target = Target {
+            zone: Zone::Timeline,
+            spot: None,
+        };
+        self.drop_files(ctx, vec![path], target);
+    }
+
     fn drop_files(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, target: Target) {
         // egui 0.37 always gives a path; only native absolute ones are files on this computer.
         let paths: Vec<PathBuf> = paths
@@ -613,7 +622,7 @@ impl Studio {
                 })
             });
             let span = receiving
-                .and_then(|index| self.timeline.row_span(&doc.project, index))
+                .and_then(|index| self.timeline.row_span(index))
                 .unwrap_or(rows.y_range());
             painter.vline(x, span, egui::Stroke::new(2.0, theme::ACCENT));
         }

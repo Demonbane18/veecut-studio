@@ -44,6 +44,19 @@ pub(super) enum Command {
     LeftTab(Tab),
     Shortcuts,
     Escape,
+    CutOut,
+    PasteLook,
+    Group,
+    Ungroup,
+    Freeze,
+    Reverse,
+    Speed,
+    Mirror,
+    Turn,
+    Steady,
+    Sound,
+    Follow,
+    Marker,
 }
 
 const PLAIN: Modifiers = Modifiers::NONE;
@@ -96,7 +109,11 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         &[(PLAIN, Key::Home), (PLAIN, Key::Enter)],
     ),
     ("End", Command::End, &[(PLAIN, Key::End)]),
-    ("Split at the playhead", Command::Split, &[(PLAIN, Key::S)]),
+    (
+        "Split at the playhead",
+        Command::Split,
+        &[(PLAIN, Key::S), (CMD, Key::B)],
+    ),
     (
         "Delete before the playhead",
         Command::DeleteBefore,
@@ -192,6 +209,12 @@ const SHORTCUTS: &[(&str, Command, &[Binding])] = &[
         Command::Escape,
         &[(PLAIN, Key::Escape)],
     ),
+    ("Cut", Command::CutOut, &[(CMD, Key::X)]),
+    ("Paste look", Command::PasteLook, &[(SHIFT_CMD, Key::V)]),
+    ("Group", Command::Group, &[(CMD, Key::G)]),
+    ("Ungroup", Command::Ungroup, &[(SHIFT_CMD, Key::G)]),
+    ("Speed", Command::Speed, &[(CMD, Key::R)]),
+    ("Marker", Command::Marker, &[(SHIFT, Key::M)]),
 ];
 
 fn command_for_key(mut key: Key, mut modifiers: Modifiers) -> Option<Command> {
@@ -258,6 +281,7 @@ impl Studio {
                         let command = match event {
                             egui::Event::Copy if !typing => Command::Copy,
                             egui::Event::Paste(_) if !typing => Command::Paste,
+                            egui::Event::Cut if !typing => Command::CutOut,
                             egui::Event::Key {
                                 key,
                                 modifiers,
@@ -317,11 +341,12 @@ impl Studio {
                         Some((index, command))
                     })?;
                 input.events.remove(index);
-                if matches!(command, Command::Copy | Command::Paste) {
+                if matches!(command, Command::Copy | Command::Paste | Command::CutOut) {
                     // Some platforms emit a clipboard event and the keystroke together.
                     input.events.retain(|event| match event {
                         egui::Event::Copy => command != Command::Copy,
                         egui::Event::Paste(_) => command != Command::Paste,
+                        egui::Event::Cut => command != Command::CutOut,
                         egui::Event::Key {
                             key,
                             modifiers,
@@ -366,6 +391,19 @@ impl Studio {
                     | Command::ZoomIn
                     | Command::ZoomOut
                     | Command::Fit
+                    | Command::CutOut
+                    | Command::PasteLook
+                    | Command::Group
+                    | Command::Ungroup
+                    | Command::Freeze
+                    | Command::Reverse
+                    | Command::Speed
+                    | Command::Mirror
+                    | Command::Turn
+                    | Command::Steady
+                    | Command::Sound
+                    | Command::Follow
+                    | Command::Marker
             )
         {
             return;
@@ -403,32 +441,10 @@ impl Studio {
             Command::Split => self.cut(Cut::Split),
             Command::DeleteBefore => self.cut(Cut::Before),
             Command::DeleteAfter => self.cut(Cut::After),
-            Command::Delete | Command::Duplicate => {
-                if let Some(doc) = &self.document {
-                    let changes = if command == Command::Delete {
-                        crate::timeline::delete_ops(&doc.project, &self.selection)
-                    } else {
-                        crate::timeline::duplicate_ops(&doc.project, &self.selection)
-                    };
-                    self.apply(changes);
-                }
-            }
             Command::Snap => self.timeline.snapping = !self.timeline.snapping,
             Command::Undo | Command::Redo => {
                 self.apply(inspector::take_draft(ctx));
                 self.undo(command == Command::Redo);
-            }
-            Command::Copy => self.copy(),
-            Command::Paste => self.paste(),
-            Command::SelectAll => {
-                if let Some(doc) = &self.document {
-                    self.selection = doc
-                        .project
-                        .tracks
-                        .iter()
-                        .flat_map(|track| track.items.iter().map(|item| item.id.clone()))
-                        .collect();
-                }
             }
             Command::SelectClip => {
                 let id = self.document.as_ref().and_then(|doc| {
@@ -475,6 +491,24 @@ impl Studio {
             }
             Command::FocusAgent => self.open_ask(ctx),
             Command::Escape => {}
+            Command::Delete
+            | Command::Duplicate
+            | Command::Copy
+            | Command::Paste
+            | Command::SelectAll
+            | Command::CutOut
+            | Command::PasteLook
+            | Command::Group
+            | Command::Ungroup
+            | Command::Freeze
+            | Command::Reverse
+            | Command::Speed
+            | Command::Mirror
+            | Command::Turn
+            | Command::Steady
+            | Command::Sound
+            | Command::Follow
+            | Command::Marker => self.run_tool(command, ctx),
         }
     }
 
@@ -524,6 +558,7 @@ impl Studio {
             self.note_draft = Draft::default();
         } else if !typing {
             self.selection.clear();
+            self.timeline.cut = None;
         }
     }
 

@@ -353,13 +353,7 @@ mod tests {
                     "Delete right",
                     "Delete",
                 ],
-                &[
-                    "Ask about this moment",
-                    "Magnet",
-                    "Zoom out",
-                    "Zoom in",
-                    "Fit",
-                ],
+                &["More", "Magnet", "Zoom out", "Zoom in", "Fit"],
                 &["Media", "Audio", "Text", "Captions", "Looks"],
             ] {
                 assert_row(&rig.parts, row, screen);

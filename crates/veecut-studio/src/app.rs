@@ -25,7 +25,7 @@ use crate::{
     playback::{self, Playback},
     services::{Card, Services, StyleTrial},
     strips, theme,
-    timeline::{Cut, Timeline},
+    timeline::{self, Copied, Cut, Timeline},
 };
 
 #[path = "ask.rs"]
@@ -129,7 +129,7 @@ pub(crate) struct Studio {
     ask: ask::Ask,
     menus: Menus,
     caption_review: Option<caption_review::Review>,
-    clipboard: Vec<(String, Item)>,
+    clipboard: Copied,
     shortcuts_open: bool,
     expanded_preview: bool,
     safe_guide: bool,
@@ -209,6 +209,8 @@ pub(crate) struct Studio {
     guide: guide::Guide,
     drops: drops::Drops,
     clip_tools: clip_tools::ClipTools,
+    tools: tools::Tools,
+    songs: timeline::beats::Reader,
 }
 
 impl Studio {
@@ -260,6 +262,7 @@ impl Studio {
             }
         });
         let inbox = inbox_files(&workspace);
+        let songs = timeline::beats::Reader::start(workspace.clone());
         let mut studio = Self {
             workspace,
             document: None,
@@ -269,7 +272,7 @@ impl Studio {
             ask: ask::Ask::default(),
             menus: Menus::default(),
             caption_review: None,
-            clipboard: Vec::new(),
+            clipboard: Copied::default(),
             shortcuts_open: false,
             expanded_preview: false,
             safe_guide: false,
@@ -337,6 +340,8 @@ impl Studio {
             guide: guide::Guide::load(),
             drops: drops::Drops::default(),
             clip_tools: clip_tools::ClipTools::default(),
+            tools: tools::Tools::default(),
+            songs,
         };
         if let Some(path) = opts.project {
             let path = if path.is_absolute() || path.exists() {
@@ -404,7 +409,7 @@ impl Studio {
         self.browse.captions.reopen();
         self.caption_review = None;
         self.expanded_preview = false;
-        self.clipboard.clear();
+        self.clipboard = Copied::default();
         self.waveforms.clear();
         self.wave_pending.clear();
         self.epoch += 1;
@@ -527,6 +532,7 @@ impl Studio {
     /// Reads the sound and the pictures the timeline shows for files not read yet.
     fn queue_waveforms(&mut self) {
         if let Some(doc) = &self.document {
+            self.songs.read(self.epoch, &doc.project, doc.dir());
             for asset in &doc.project.assets {
                 let path = doc.project.asset_path(doc.dir(), asset);
                 // A missing file is named once by the missing-media banner, not by each reader.
@@ -760,6 +766,9 @@ impl Studio {
         while let Some((id, pictures)) = self.strips.next(self.epoch, ctx) {
             self.timeline.pictures.insert(id, pictures);
         }
+        while let Some((id, beats)) = self.songs.next(self.epoch) {
+            self.timeline.beats.insert(id, beats);
+        }
         while let Ok((path, modified, image)) = self.card_rx.try_recv() {
             if let Some(card) = self
                 .projects
@@ -963,85 +972,21 @@ impl Studio {
             &self.waveforms,
             &self.notes,
         );
+        // What was there, to tell what a card adds.
+        let known: HashSet<String> = if self.timeline.added {
+            let items = doc.project.tracks.iter().flat_map(|track| &track.items);
+            items.map(|item| item.id.clone()).collect()
+        } else {
+            HashSet::new()
+        };
         self.apply(changes);
-        if self.timeline.ask_selection {
-            self.ask_selection(&ctx);
-        } else if let Some(id) = self.timeline.take_clicked_note() {
+        self.after_timeline(&known, &ctx);
+        if let Some(id) = self.timeline.take_clicked_note() {
             self.note_action(notes::Action::Seek(id));
         } else if self.playhead != before || self.timeline.trim != trimming {
             self.note_draft.drag = None;
             self.move_preview();
         }
-    }
-
-    fn copy(&mut self) {
-        if let Some(doc) = &self.document {
-            self.clipboard = doc
-                .project
-                .tracks
-                .iter()
-                .flat_map(|track| {
-                    track
-                        .items
-                        .iter()
-                        .filter(|item| self.selection.contains(&item.id))
-                        .map(|item| (track.id.clone(), item.clone()))
-                })
-                .collect();
-        }
-    }
-
-    fn paste(&mut self) {
-        let Some(doc) = &self.document else {
-            return;
-        };
-        let mut scratch = doc.project.clone();
-        let start = self
-            .clipboard
-            .iter()
-            .map(|(_, item)| item.start)
-            .fold(f64::INFINITY, f64::min);
-        let mut changes = Vec::new();
-        let mut ids = HashSet::new();
-        for (track, original) in &self.clipboard {
-            let Some(index) = scratch.track_index(track) else {
-                continue;
-            };
-            let mut copy = original.clone();
-            copy.id = scratch.new_id("copy");
-            copy.start = self.playhead + original.start - start;
-            let id = copy.id.clone();
-            let insertion = scratch.tracks[index]
-                .items
-                .iter()
-                .position(|item| item.start >= copy.start)
-                .unwrap_or(scratch.tracks[index].items.len());
-            let op = Op::Set {
-                path: format!("/tracks/{index}/items/-"),
-                value: json!(copy),
-            };
-            if let Err(error) = ops::apply(&mut scratch, &op) {
-                self.notice(format!("{error:#}"));
-                return;
-            }
-            changes.push(op);
-            if index == 0 {
-                let op = Op::Move {
-                    item: id.clone(),
-                    start: None,
-                    track: None,
-                    index: Some(insertion),
-                };
-                if let Err(error) = ops::apply(&mut scratch, &op) {
-                    self.notice(format!("{error:#}"));
-                    return;
-                }
-                changes.push(op);
-            }
-            ids.insert(id);
-        }
-        self.apply(changes);
-        self.selection = ids;
     }
 
     /// S, Q and W: one undo step on the clips the playhead is over (see `timeline::cut_ops`).
@@ -1193,7 +1138,8 @@ impl eframe::App for Studio {
                         .wave_pending
                         .iter()
                         .all(|id| self.waveforms.contains_key(id))
-                    && self.strips.idle());
+                    && self.strips.idle()
+                    && self.songs.idle());
             let agent_ready = self.services.agent_panel_ready();
             let assets_ready = self.comparison.as_ref().is_none_or(compare::Comparison::ready)
                 && self.caption_review.as_ref().is_none_or(caption_review::Review::ready)
@@ -1726,7 +1672,7 @@ mod tests {
         let mut rig = Rig::open();
         let original = rig.project().clone();
         let first = &original.main().items[0];
-        let row = rig.studio.timeline.row_span(&original, 0).unwrap();
+        let row = rig.studio.timeline.row_span(0).unwrap();
         let edge = egui::pos2(
             rig.studio.timeline.x_at(first.end()).unwrap() - 2.0,
             row.center(),

@@ -47,8 +47,8 @@ impl Curve {
         match self {
             Self::FastIn => "Fast in",
             Self::FastOut => "Fast out",
-            Self::SlowMiddle => "Slow middle",
-            Self::FastMiddle => "Fast middle",
+            Self::SlowMiddle => "Dip",
+            Self::FastMiddle => "Peak",
             Self::Pulse => "Pulse",
         }
     }

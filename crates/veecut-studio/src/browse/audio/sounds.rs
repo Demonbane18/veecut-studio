@@ -17,7 +17,7 @@ const NAMES: [(Sound, &str, &str); 19] = [
     (Sound::Riser, "Riser", "build up tension suspense"),
     (Sound::Shimmer, "Sparkle", "shine magic glitter ding"),
     (Sound::Coin, "Coin", "game money kaching reward"),
-    (Sound::SubBoom, "Deep boom", "bass drop low"),
+    (Sound::SubBoom, "Boom", "deep bass drop low"),
     (Sound::Glitch, "Glitch", "error digital broken"),
     (Sound::Blip, "Blip", "game beep text"),
     (Sound::Tick, "Tick", "clock small click"),
@@ -245,7 +245,7 @@ mod tests {
             found.map(|(_, name, _)| *name).collect()
         };
         assert_eq!(shown("swoosh"), ["Whoosh"]);
-        assert_eq!(shown("BOOM"), ["Impact", "Big hit", "Deep boom"]);
+        assert_eq!(shown("BOOM"), ["Impact", "Big hit", "Boom"]);
         assert_eq!(shown("big h"), ["Big hit"]);
         assert_eq!(shown("").len(), NAMES.len());
         assert!(shown("ocean").is_empty());

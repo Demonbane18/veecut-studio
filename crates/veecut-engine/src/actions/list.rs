@@ -1296,8 +1296,8 @@ pub(super) static ACTIONS: &[Action] = &[
                 &[
                     ("fast_in", "Fast in"),
                     ("fast_out", "Fast out"),
-                    ("slow_middle", "Slow middle"),
-                    ("fast_middle", "Fast middle"),
+                    ("slow_middle", "Dip"),
+                    ("fast_middle", "Peak"),
                     ("pulse", "Pulse"),
                     ("none", "None"),
                 ],

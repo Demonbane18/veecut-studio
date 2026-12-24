@@ -91,7 +91,8 @@ pub fn highlights(
                 if kept > max_len {
                     break;
                 }
-                if kept + 1e-6 < min_len || strict && (!last.ends() || last.asks() || last.reacts())
+                if kept + 1e-6 < min_len
+                    || strict && (!last.ends() || last.begins_to_ask() || last.reacts())
                 {
                     continue;
                 }
@@ -133,7 +134,7 @@ pub fn highlights(
                     score -= 0.08;
                 }
                 // "The room is different." is only how the answer begins.
-                if talk.answers(k) && end - last.sentence.start < 5.0 {
+                if k > i + 1 && talk.answers(k) && end - last.sentence.start < 5.0 {
                     score -= 0.15;
                 }
                 let mut reason = hook.1.clone();

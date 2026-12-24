@@ -433,7 +433,8 @@ impl Line {
         ];
         let words = &self.tokens[mild(&self.tokens)..];
         let inverted = |pair: &[String]| VERBS.contains(&&*pair[0]) && WHO.contains(&&*pair[1]);
-        self.asks() || words.get(..2).is_some_and(inverted)
+        let wonders = |pair: &[String]| pair[0] == "i" && pair[1] == "wonder";
+        self.asks() || (words.get(..2)).is_some_and(|pair| inverted(pair) || wonders(pair))
     }
 
     /// Said to somebody: "I know you two are friends."

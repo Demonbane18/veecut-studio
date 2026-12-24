@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Result, bail};
 use serde_json::json;
 
-use super::cuts::{mistakes, settings, silences};
+use super::cuts::{mistakes, settings, silences, with_gap};
 use super::said::Said;
 use super::timemap::{Change, Span, merged, moved, set_items};
 use super::{Edit, Report, nothing, quote, seconds};
@@ -102,6 +102,19 @@ fn shorter_talk(edit: &mut Edit, said: &Said, target: f64) -> Result<Vec<Span>> 
     let kind = edit.p.kind;
     let end = edit.length();
     let most = target - MARGIN;
+    // Nobody misses a line that breaks off.
+    let sentences = analyze::whole_sentences(&said.words);
+    let strengths = analyze::strengths(&said.words, &sentences);
+    let broken = sentences
+        .iter()
+        .zip(strengths)
+        .filter(|(_, line)| line.breaks_off);
+    let broken: Vec<(f64, f64)> = broken
+        .map(|(sentence, _)| {
+            let (from, to) = said.time(&(sentence.first..sentence.end_word));
+            with_gap(&said.words.words, from, to, end)
+        })
+        .collect();
     let cut_with = |tight: bool| {
         let plan = edit.plan(
             said,
@@ -113,7 +126,9 @@ fn shorter_talk(edit: &mut Edit, said: &Said, target: f64) -> Result<Vec<Span>> 
             },
         );
         let wrong: Vec<(f64, f64)> = (mistakes(&plan).0.iter())
-            .flat_map(|r| said.voiced(r.start, r.end))
+            .map(|r| (r.start, r.end))
+            .chain(broken.iter().copied())
+            .flat_map(|(from, to)| said.voiced(from, to))
             .collect();
         (silences(&plan, said, &edit.p), wrong)
     };
@@ -332,16 +347,14 @@ fn lines(
     let words = &said.words.words;
     let mut sentences = analyze::whole_sentences(&said.words);
     let strong = analyze::strengths(&said.words, &sentences);
+    // What is said again later is cut with the pauses.
     let mut strong = strong.into_iter();
-    // What is said again later is cut with the pauses, and nobody misses a line that breaks off.
     let mut lines = Vec::with_capacity(sentences.len());
     sentences.retain(|sentence| {
         let (from, to) = said.time(&(sentence.first..sentence.end_word));
         let line = strong.next().expect("one for each sentence");
-        let stays = !line.breaks_off && trimmed(trims, from, to) < 0.7 * (to - from);
-        if stays {
-            lines.push(line);
-        }
+        let stays = trimmed(trims, from, to) < 0.7 * (to - from);
+        lines.extend(stays.then_some(line));
         stays
     });
     let opening = opening(&sentences, kind);

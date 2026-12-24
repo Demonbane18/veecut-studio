@@ -123,7 +123,13 @@ fn what_may_be_said_twice_is_offered_with_both_times() {
         nectar home from flowers in the field. Honey is what they make of it for the winter.";
     let desk = talk(VideoKind::TalkingHeadLong, text);
     let why = desk.refuses("cut_retakes");
-    assert!(why.contains("0:04") && why.contains("0:18"), "{why}");
+    let heard = desk.words();
+    for line in ["The queen", "Every single"] {
+        let mut pairs = heard.words.windows(2);
+        let said = pairs.find(|w| format!("{} {}", w[0].text, w[1].text) == line);
+        let at = clock(said.unwrap()[0].start);
+        assert!(why.contains(&at), "{at} is not in {why}");
+    }
     let done = desk.run("cut_retakes which=all");
     let kept = says(&desk, &done.project, text).join(" ");
     assert_eq!(kept.matches("two thousand eggs").count(), 1, "{kept}");

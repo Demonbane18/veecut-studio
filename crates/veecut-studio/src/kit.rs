@@ -292,6 +292,9 @@ pub(crate) fn segments<T: Copy + PartialEq>(
         .corner_radius(theme::RADIUS)
         .inner_margin(2)
         .show(ui, |ui| {
+            // As tall as its words also under one another, where the layout would take all the
+            // height that is left.
+            ui.set_max_height(ui.text_style_height(&TextStyle::Button) + 6.0);
             // Left to right also at the right end of a row.
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -750,6 +753,8 @@ pub(crate) fn card_grid(
     const LEAST: f32 = 88.0;
     let room = ui.available_width();
     let columns = (((room + GAP.x) / (LEAST + GAP.x)) as usize).clamp(2, 8);
+    // A few cards in a wide place get larger and not a gap beside them.
+    let columns = columns.min(count.max(3));
     let width = (room - GAP.x * (columns as f32 - 1.0)) / columns as f32;
     let size = vec2(width, (width / shape).round() + LABEL);
     let step = size + GAP;
@@ -930,7 +935,7 @@ pub(crate) fn cover(ui: &Ui, rect: Rect, picture: &egui::TextureHandle) {
 }
 
 /// A few letters on a picture, from its lower left corner `at`.
-fn badge_on(ui: &Ui, at: egui::Pos2, words: &str) {
+pub(crate) fn badge_on(ui: &Ui, at: egui::Pos2, words: &str) {
     let font = egui::FontId::proportional(10.5);
     let galley = ui
         .painter()
@@ -1101,6 +1106,35 @@ pub(crate) enum Tone {
     Bad,
 }
 
+impl Tone {
+    fn sign(self) -> (Icon, Color32) {
+        match self {
+            Self::Plain => (Icon::INFO, theme::TEXT_MUTED),
+            Self::Good => (Icon::CHECK_CIRCLE, theme::OK),
+            Self::Warn => (Icon::WARNING, theme::WARN),
+            Self::Bad => (Icon::WARNING_CIRCLE, theme::BAD),
+        }
+    }
+}
+
+/// A row of a list of checks: a sign, words that wrap, and at the right what can be done about them,
+/// added from the right.
+pub(crate) fn finding(ui: &mut Ui, tone: Tone, words: &str, buttons: impl FnOnce(&mut Ui)) {
+    const LEAST: f32 = 26.0;
+    let (icon, color) = tone.sign();
+    let room = vec2(ui.available_width(), LEAST);
+    ui.allocate_ui_with_layout(room, Layout::right_to_left(Align::Center), |ui| {
+        buttons(ui);
+        let rest = vec2(ui.available_width(), LEAST);
+        ui.allocate_ui_with_layout(rest, Layout::left_to_right(Align::Center), |ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+            let icon = icon.filled(true);
+            icon.paint(ui.painter(), rect.center(), color);
+            ui.add(egui::Label::new(words).wrap().selectable(tone == Tone::Bad));
+        });
+    });
+}
+
 /// One sentence with what can be done about it, over everything else. The words wrap at `width`.
 /// True when it was closed.
 pub(crate) fn toast(
@@ -1127,12 +1161,7 @@ pub(crate) fn lasting(
     width: f32,
     buttons: impl FnOnce(&mut Ui),
 ) {
-    let (icon, color) = match tone {
-        Tone::Plain => (Icon::INFO, theme::TEXT_MUTED),
-        Tone::Good => (Icon::CHECK_CIRCLE, theme::OK),
-        Tone::Warn => (Icon::WARNING, theme::WARN),
-        Tone::Bad => (Icon::WARNING_CIRCLE, theme::BAD),
-    };
+    let (icon, color) = tone.sign();
     let margin = egui::Margin {
         left: 12,
         right: 6,

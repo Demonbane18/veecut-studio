@@ -267,6 +267,10 @@ impl Sheet {
         });
         let words = "The file is open in another app. Close it there and save again.";
         kit::toast(ui, Tone::Bad, words, 300.0, |_| {});
+        kit::finding(ui, Tone::Good, "Picture and sound are fine", |_| {});
+        kit::finding(ui, Tone::Warn, "2 notes to check", |ui| {
+            let _ = ui.small_button("Look");
+        });
         ui.horizontal(|ui| {
             let menu = ui.button((Icon::DOTS_THREE, "Menu"));
             if self.floats && self.frames == 2 {

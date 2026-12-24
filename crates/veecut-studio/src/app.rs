@@ -1409,6 +1409,8 @@ mod tests {
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                     time: Some(self.began.elapsed().as_secs_f64()),
+                    // What every graphics card has; the pictures along a wide clip need it.
+                    max_texture_side: Some(8192),
                     events,
                     ..Default::default()
                 },

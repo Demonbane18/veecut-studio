@@ -37,13 +37,16 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - A menu for the shape of the video under the picture, and a menu on the project's name to rename it, open its folder or go back to an earlier version.
 - A Reduce motion switch in Settings. VeeCut follows your system until you use it.
 - Report a problem in the help menu copies the details and opens the page for them.
+- Export in 4K, with the captions as an `.srt` or `.vtt` file and a cover picture beside the video, or save only those. You see your own video in every shape first, and about how large the file will be.
+- See the picture an export is on and how long it still takes. Then play the finished video, show it in its folder, or copy the file and paste it in a chat.
+- Search the shortcuts. Cmd+B splits, P points at a spot to ask about, and Shift with the arrows goes five frames.
 
 ### Changed
 
 - The editor has a new look, with icons, cards you can look at before you add them, and fewer words. A plus on every card puts it at the playhead.
 - Messages appear over the picture and go away by themselves. Errors stay until you close them.
 - Tracks with nothing on them stay hidden until you drag something in.
-- The keys for the tabs follow their new order: Cmd+1 Media, Cmd+2 Audio, Cmd+3 Text, Cmd+4 Captions, Cmd+5 Looks.
+- The keys for the tabs follow their new order: Cmd+1 Media, Cmd+2 Audio, Cmd+3 Text, Cmd+4 Captions, Cmd+7 Looks. Five seconds back and forward are now Shift+J and Shift+L.
 - Settings for the selected item use one kind of row. Double-click a slider to reset it.
 ### Fixed
 
@@ -78,6 +81,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 - An edit with a crossfade and music could lose its sound after the crossfade. This happened now and then with ffmpeg 9.
 - A clip you made longer could keep showing its old last frame in the preview.
+- Earlier versions and earlier exports show pictures.
+- Every card in Connections says at a glance what it costs and what leaves your computer. Agents you don't have wait under one button.
+- Quitting asks one short question.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24
 

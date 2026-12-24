@@ -15,6 +15,8 @@ whisper = ["veecut-engine/whisper"]
 
 [dependencies]
 anyhow.workspace = true
+# Copies a finished video as a file, to paste in a chat. egui already brings it in for text.
+arboard = { version = "3.7", default-features = false }
 # `experimental` makes egui's style providers public: `theme.rs` sets button states in one place.
 eframe = { version = "0.37", features = ["experimental"] }
 hound = "3.5"

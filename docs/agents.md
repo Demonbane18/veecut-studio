@@ -44,7 +44,7 @@ An agent that VeeCut starts, or that works through VeeCut's MCP tools, also cann
 
 VeeCut owns one block or one entry in each of these files and keeps everything else you wrote. Your agent still asks you to trust the folder or approve the server; VeeCut never answers that for you. `veecut connect` shows the state of these files, and [Coding agents in a VeeCut workspace](harnesses.md) lists which agent reads which file and what was checked against the real program. Workflow and reference paths are relative to the loaded `SKILL.md` directory, never the workspace root.
 
-To use VeeCut from an agent in **any folder**, connect it in Studio, open **Use VeeCut in any folder** on its card. Studio shows the entry first, then adds or removes it with the agent's own command, or lets you copy it. This works for Claude Code, Codex, OpenCode, Antigravity and Hermes.
+To use VeeCut from an agent in **any folder**, connect it in Studio, choose **Use in any folder** in the menu (three dots) of its card. Studio shows the entry first, then adds or removes it with the agent's own command, or lets you copy it. This works for Claude Code, Codex, OpenCode, Antigravity and Hermes.
 
 ## Edit for $0
 

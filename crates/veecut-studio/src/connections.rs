@@ -1,6 +1,6 @@
-//! The Connections window: the agents and services VeeCut may use, one card each. A card first says
-//! what it gets, what it may do and what it costs; only the button under those words looks for a
-//! program, checks it or asks a service. An agent or Higgsfield counts as connected, and is saved
+//! The Connections window: the agents and services VeeCut may use, one card each, which always says what
+//! it costs and what leaves this computer. Connect first shows what it gets and may do; only the button
+//! under those words looks for a program, checks it or asks a service. An agent or Higgsfield counts as connected, and is saved
 //! as such, once it can run. A key is saved once its service accepts it.
 
 use std::{
@@ -19,10 +19,14 @@ use veecut_engine::{
 use super::{
     AgentKind, AgentStatus, Event, Services, agent,
     agent_panel::{readiness_word, sign_in_flag},
-    egui, title,
+    egui,
 };
-use crate::theme::{
-    BG_APP, BG_RAISED, CARD_RADIUS, LINE_STRONG, OK, PANEL_MARGIN, TEXT_MUTED, WARN,
+use crate::{
+    icons::Icon,
+    kit::{self, Tone},
+    theme::{
+        BG_APP, BG_PANEL, BG_RAISED, CARD_RADIUS, OK, PANEL_MARGIN, RADIUS, TEXT, TEXT_MUTED, WARN,
+    },
 };
 
 /// Two columns once each card gets this much.
@@ -58,12 +62,15 @@ pub(crate) enum KeyService {
 /// What a person learns about a [`KeyService`], and how VeeCut asks it about a key.
 struct KeyAbout {
     label: &'static str,
+    icon: Icon,
+    /// What it is for and costs, and what leaves the computer, in a line each.
     about: &'static str,
+    leaves: &'static str,
     gets: &'static str,
     cost: &'static str,
     /// Where to get a key: the link's words and its address.
     site: [&'static str; 2],
-    /// What changes without it.
+    /// What is said once it is gone.
     without: &'static str,
     /// Its name in `.env`.
     variable: &'static str,
@@ -72,22 +79,26 @@ struct KeyAbout {
 
 static PEXELS: KeyAbout = KeyAbout {
     label: "Pexels",
-    about: "Free photos and videos. Needs a free key.",
+    icon: Icon::IMAGES,
+    about: "Free photos and videos, with a free key.",
+    leaves: "The words you search for go to Pexels.",
     gets: "The words you search for.",
     cost: "Free.",
     site: ["pexels.com/api", "https://www.pexels.com/api/"],
-    without: "Removes the key from this workspace. Searches then leave Pexels out.",
+    without: "Pexels is disconnected. Searches leave it out.",
     variable: "PEXELS_API_KEY",
     check: footage::check_pexels_key,
 };
 
 static GROQ: KeyAbout = KeyAbout {
     label: "Groq",
-    about: "Faster speech to text. Needs a free key.",
+    icon: Icon::WAVEFORM,
+    about: "Faster captions, with a free key.",
+    leaves: "The sound of your recordings goes to Groq.",
     gets: "The sound of your recordings, each time VeeCut turns speech into text. Your picture stays on this computer.",
     cost: "Free, with limits.",
     site: ["console.groq.com/keys", "https://console.groq.com/keys"],
-    without: "Removes the key from this workspace. Speech is then turned into text on this computer.",
+    without: "Groq is disconnected. Captions are made on this computer.",
     variable: transcribe::GROQ_KEY,
     check: transcribe::check_groq_key,
 };
@@ -115,8 +126,25 @@ impl KeyService {
     }
 }
 
-const HIGGSFIELD: &str =
-    "Makes pictures and video. Every job uses credits from your plan; you see the price first.";
+/// What a card says at all times: what it costs, and what leaves the computer.
+type Lines<'a> = [&'a str; 2];
+
+const HIGGSFIELD: Lines<'_> = [
+    "Makes pictures and video with credits from your plan. You see the price first.",
+    "Your prompts and start images go to Higgsfield.",
+];
+
+/// What the menu of a connected card can do.
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Check,
+    SignIn,
+    Anywhere,
+    Disconnect,
+}
+
+/// A row of that menu: its sign and words, what it does, and whether it can now.
+type MenuRow = (Icon, &'static str, Act, bool);
 
 #[derive(Default)]
 pub(super) struct Connections {
@@ -126,6 +154,8 @@ pub(super) struct Connections {
     /// The agents in the order their cards keep while the window is open, each with whether it is
     /// on this computer.
     agents: Vec<(AgentKind, bool)>,
+    /// The agents that are not on this computer show too.
+    all: bool,
     /// The card whose terms show.
     terms: Option<Card>,
     /// Scroll to this card once it is laid out.
@@ -152,7 +182,7 @@ struct KeyForm {
     problem: Option<String>,
 }
 
-/// "Use VeeCut in any folder" on an agent's card.
+/// "Use in any folder" on an agent's card, while it is open.
 #[derive(Default)]
 struct Anywhere {
     /// What the agent's own settings hold; `None` until they are read.
@@ -211,6 +241,8 @@ impl Services {
             (place.unwrap_or(usize::MAX), !installed)
         });
         let terms = card.filter(|&card| !self.uses(card));
+        self.connections.all =
+            matches!(card, Some(Card::Agent(kind)) if agents.contains(&(kind, false)));
         self.connections.open = true;
         self.connections.drawn = None;
         self.connections.agents = agents;
@@ -249,21 +281,24 @@ impl Services {
     /// Draws the window while it is open. True when what turns speech into text has changed.
     pub(crate) fn connections_window(&mut self, ctx: &egui::Context, ws: &Workspace) -> bool {
         if self.connections.open {
+            let first = self.connections.drawn.is_none();
             self.connections.drawn.get_or_insert_with(Instant::now);
-            let screen = ctx.content_rect().size();
-            let mut close = false;
-            let modal = crate::kit::modal(ctx, "connections").show(ctx, |ui| {
-                ui.set_width((screen.x - 56.0).clamp(280.0, 820.0));
-                ui.label(egui::RichText::new("Connections").text_style(title()));
-                // The same height whatever is open inside, so no card moves away from the pointer.
-                egui::ScrollArea::vertical()
+            // The same height whatever is open inside, so no card moves away from the pointer.
+            let height = (ctx.content_rect().height() - 110.0).clamp(180.0, 700.0);
+            let dialog = kit::dialog(ctx, "Connections", 800.0, |ui| {
+                let mut scroll = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .max_height((screen.y - 120.0).clamp(180.0, 880.0))
-                    .show(ui, |ui| self.cards_ui(ui, ws));
-                ui.separator();
-                close = ui.button("Close").clicked();
+                    .max_height(height)
+                    .min_scrolled_height(height);
+                if first {
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                scroll.show(ui, |ui| {
+                    ui.set_width(ui.available_width() - 8.0);
+                    self.cards_ui(ui, ws);
+                });
             });
-            if close || modal.should_close() {
+            if dialog.close {
                 self.connections.open = false;
             }
         }
@@ -271,14 +306,34 @@ impl Services {
     }
 
     fn cards_ui(&mut self, ui: &mut egui::Ui, ws: &Workspace) {
-        ui.label("You can edit without any of these. Connect only what you want to use.");
-        ui.add_space(8.0);
-        ui.heading("Agents");
-        ui.weak("They make the changes you ask for in plain words.");
-        grid(ui, self.connections.agents.len(), |ui, index| {
-            let (kind, installed) = self.connections.agents[index];
+        ui.weak("Everything here is optional.");
+        ui.add_space(4.0);
+        ui.heading("Agents that edit when you ask");
+        let here = |this: &Self, (kind, installed): (AgentKind, bool)| {
+            installed || this.uses(Card::Agent(kind))
+        };
+        let agents = self.connections.agents.iter().copied();
+        let (near, far): (Vec<_>, Vec<_>) = agents.partition(|agent| here(self, *agent));
+        // With none on this computer there is nothing to put before the others.
+        let all = self.connections.all || near.is_empty();
+        let shown = if all {
+            [&near[..], &far].concat()
+        } else {
+            near
+        };
+        grid(ui, shown.len(), |ui, index| {
+            let (kind, installed) = shown[index];
             self.agent_card(ui, kind, installed, ws);
         });
+        if !all && !far.is_empty() {
+            let more = format!("{} more", far.len());
+            if ui
+                .add(kit::quiet((Icon::CARET_DOWN.size(12.0), more)))
+                .clicked()
+            {
+                self.connections.all = true;
+            }
+        }
         ui.add_space(8.0);
         ui.heading("Services");
         let services = [
@@ -305,7 +360,7 @@ impl Services {
             // It runs whatever command config.toml names.
             _ if !used && kind == AgentKind::Acp => ("Not set up", TEXT_MUTED),
             _ if !used => ("Not installed", TEXT_MUTED),
-            None => ("Checking...", TEXT_MUTED),
+            None => ("Checking", TEXT_MUTED),
             Some(_) if self.signed_out.contains(&kind) => ("Signed out", WARN),
             Some(status) if status.can_run() => ("Connected", OK),
             Some(status) if kind == AgentKind::Acp && !status.command_override => {
@@ -314,16 +369,38 @@ impl Services {
             Some(status) => (readiness_word(status.readiness), WARN),
         };
         let about = kind.about();
-        self.card(ui, card, kind.label(), chip, about.account, |this, ui| {
+        let leaves = format!(
+            "Your words, the edit's text and frames go to {}.",
+            about.sends_to
+        );
+        let lines = [about.account, leaves.as_str()];
+        let mut menu: Vec<MenuRow> = Vec::new();
+        if used {
+            let checked = status.is_some();
+            menu.push((Icon::ARROWS_CLOCKWISE, "Check again", Act::Check, checked));
+        }
+        if connected {
+            let status = status.as_ref();
+            let sign_in = status.and_then(|status| sign_in_flag(status, false));
+            if sign_in.is_some() {
+                menu.push((Icon::USER, "Sign in", Act::SignIn, true));
+            }
+            if Everywhere::offers(kind) {
+                menu.push((Icon::FOLDER_OPEN, "Use in any folder", Act::Anywhere, true));
+            }
+            let working = self.agent_busy && self.transcript.kind == Some(kind);
+            menu.push((Icon::LINK_BREAK, "Disconnect", Act::Disconnect, !working));
+        }
+        let act = self.card(ui, card, kind.label(), Icon::ROBOT, chip, lines, &menu, |this, ui| {
             if used {
                 this.used_agent_ui(ui, kind, status.as_ref(), connected);
-                if connected && Everywhere::offers(kind) {
+                if this.connections.anywhere.contains_key(&kind) {
                     this.anywhere_ui(ui, kind, ws);
                 }
                 return;
             }
             let gets = format!(
-                "Your note, this project's text and timing, and any frame it looks at go to {}. \
+                "Your request, this project's text and timing, and any frame it looks at go to {}. \
                  Your video files stay on this computer.",
                 about.sends_to
             );
@@ -349,10 +426,30 @@ impl Services {
                 this.agent_checks.request(kind);
             }
         });
+        match act {
+            Some(Act::Check) => self.agent_checks.request(kind),
+            Some(Act::SignIn) => {
+                let sign_in = status.and_then(|status| sign_in_flag(&status, false));
+                self.sign_in(kind, sign_in.unwrap_or_default(), ui.ctx());
+            }
+            Some(Act::Anywhere) => {
+                let open = &mut self.connections.anywhere;
+                if open.remove(&kind).is_none() {
+                    open.insert(kind, Anywhere::default());
+                }
+            }
+            Some(Act::Disconnect) => {
+                let gone = self.update_config("the change", |config| config.disconnect_agent(kind));
+                if gone {
+                    self.forget_agent(kind);
+                }
+            }
+            None => {}
+        }
     }
 
-    /// An agent the person agreed to use: what its last check found, with the way out when it
-    /// cannot run, and what else can be done with it.
+    /// An agent the person agreed to use: whether it takes the requests, or what is wrong with the way
+    /// out.
     fn used_agent_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -361,80 +458,49 @@ impl Services {
         connected: bool,
     ) {
         let signed_out = self.signed_out.contains(&kind);
+        let fine = !signed_out && status.is_some_and(AgentStatus::can_run);
         let mut command = None;
-        let mut sign_in = None;
-        match status {
-            None => {
-                ui.horizontal(|ui| {
-                    crate::theme::busy(ui);
-                    ui.label("Checking...");
-                });
-            }
-            Some(status) => {
-                command = self.finding_ui(ui, status, signed_out);
-                sign_in = sign_in_flag(status, signed_out);
-            }
+        if let Some(status) = status.filter(|_| !fine) {
+            command = self.finding_ui(ui, status, signed_out);
         }
-        let must_sign_in =
-            signed_out || status.is_some_and(|status| status.readiness == Readiness::SignedOut);
+        let sign_in = status.filter(|_| !fine);
+        let sign_in = sign_in.and_then(|status| sign_in_flag(status, signed_out));
         ui.horizontal_wrapped(|ui| {
             if let Some(command) = command
-                && ui.button("Copy command").clicked()
+                && ui.button((Icon::COPY, "Copy command")).clicked()
             {
                 ui.ctx().copy_text(command.into());
             }
             if let Some(login) = sign_in {
-                let button = if must_sign_in {
-                    crate::kit::filled("Sign in")
-                } else {
-                    egui::Button::new("Sign in")
-                };
-                if ui
-                    .add(button)
-                    .on_hover_text(format!(
-                        "Opens {}'s own sign-in in a terminal.",
-                        kind.label()
-                    ))
-                    .clicked()
-                {
+                let button = ui.add(kit::filled("Sign in"));
+                let label = kind.label();
+                let button =
+                    button.on_hover_text(format!("Opens {label}'s own sign-in in a terminal"));
+                if button.clicked() {
                     self.sign_in(kind, login, ui.ctx());
                 }
             }
-            if connected && self.agent == Some(kind) {
-                ui.label("Gets your notes");
-            } else if connected
-                && ui
-                    .add_enabled(!self.agent_busy, egui::Button::new("Send notes to it"))
-                    .on_disabled_hover_text("Wait for this note to finish.")
-                    .clicked()
-            {
-                self.send_notes_to(kind);
-            }
-            if ui
-                .add_enabled(status.is_some(), egui::Button::new("Check again"))
-                .on_hover_text(kind.check_covers())
-                .clicked()
-            {
-                self.agent_checks.request(kind);
+            if !fine && status.is_some() {
+                let again = ui.button("Check again");
+                if again.on_hover_text(kind.check_covers()).clicked() {
+                    self.agent_checks.request(kind);
+                }
             }
             if !connected {
                 if ui.button("Cancel").clicked() {
                     self.forget_agent(kind);
                 }
-                return;
-            }
-            let working = self.agent_busy && self.transcript.kind == Some(kind);
-            if ui
-                .add_enabled(!working, egui::Button::new("Disconnect"))
-                .on_hover_text(format!(
-                    "VeeCut stops using it. You stay signed in to {}.",
-                    kind.label()
-                ))
-                .on_disabled_hover_text("Stop the agent or wait for this note to finish.")
+            } else if self.agent == Some(kind) {
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(16.0, 26.0), egui::Sense::hover());
+                Icon::CHECK.paint(ui.painter(), rect.center(), OK);
+                ui.label("Gets your requests");
+            } else if ui
+                .add_enabled(!self.agent_busy, egui::Button::new("Use this one"))
+                .on_disabled_hover_text("Wait for this request to finish")
                 .clicked()
-                && self.update_config("the change", |config| config.disconnect_agent(kind))
             {
-                self.forget_agent(kind);
+                self.send_notes_to(kind);
             }
         });
     }
@@ -499,7 +565,7 @@ impl Services {
         }
         let first = self.agent.is_none();
         if self.update_config("the connection", |config| config.connect_agent(kind)) {
-            let notes = if first { " Your notes go to it." } else { "" };
+            let notes = if first { " It gets your requests." } else { "" };
             self.notice = Some((format!("Connected {}.{notes}", kind.label()), false));
         } else {
             self.forget_agent(kind);
@@ -516,83 +582,88 @@ impl Services {
         self.agents.retain(|status| status.kind != kind);
     }
 
-    /// The closed row that registers VeeCut in the agent's own settings. Nothing is read before it
-    /// is opened, and nothing written before its button is pressed.
+    /// Registers VeeCut in the agent's own settings. Nothing is read before this is opened from the
+    /// card's menu, and nothing written before its button is pressed.
     fn anywhere_ui(&mut self, ui: &mut egui::Ui, kind: AgentKind, ws: &Workspace) {
-        let label = kind.label();
-        egui::CollapsingHeader::new("Use VeeCut in any folder")
-            .id_salt("anywhere")
-            .show(ui, |ui| {
-                ui.label(format!(
-                    "{label} then finds VeeCut wherever you start it, not only in this workspace."
-                ));
-                let row = self.connections.anywhere.entry(kind).or_default();
-                if let Some(problem) = &row.problem {
-                    ui.colored_label(WARN, problem);
-                }
-                if row.working {
-                    ui.horizontal(|ui| {
-                        crate::theme::busy(ui);
-                        ui.label(if row.plan.is_none() {
-                            "Reading its settings..."
-                        } else {
-                            "Changing its settings..."
-                        });
-                    });
-                    return;
-                }
-                let mut change = None;
-                match &row.plan {
-                    None => {}
-                    Some(Err(problem)) => {
-                        ui.colored_label(WARN, problem);
-                        if !ui.button("Check again").clicked() {
-                            return;
-                        }
-                    }
-                    Some(Ok(plan)) => {
-                        change = entry_ui(ui, plan, &ws.root).map(|add| (plan.clone(), add));
-                        if change.is_none() {
-                            return;
-                        }
-                    }
-                }
-                row.working = true;
-                let (tx, root) = (self.tx.clone(), ws.root.clone());
-                thread::spawn(move || {
-                    let problem = change.and_then(|(plan, add)| {
-                        let done = if add { plan.add() } else { plan.remove() };
-                        done.err()
-                    });
-                    let plan = Everywhere::plan(kind, &root)
-                        .transpose()
-                        .expect("only offered for agents with a plan");
-                    let words = |error: anyhow::Error| format!("{error:#}");
-                    let _ = tx.send(Event::Anywhere(
-                        kind,
-                        plan.map_err(words),
-                        problem.map(words),
-                    ));
-                    crate::wake();
+        let mut close = false;
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.strong("Use in any folder");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = ui.add(kit::icon_button(Icon::X, "Close this")).clicked();
+            });
+        });
+        if close {
+            self.connections.anywhere.remove(&kind);
+            return;
+        }
+        let row = self.connections.anywhere.entry(kind).or_default();
+        if let Some(problem) = &row.problem {
+            kit::finding(ui, Tone::Warn, problem, |_| {});
+        }
+        if row.working {
+            ui.horizontal(|ui| {
+                crate::theme::busy(ui);
+                ui.label(if row.plan.is_none() {
+                    "Reading its settings"
+                } else {
+                    "Changing its settings"
                 });
             });
+            return;
+        }
+        let mut change = None;
+        match &row.plan {
+            None => {}
+            Some(Err(problem)) => {
+                kit::finding(ui, Tone::Warn, problem, |_| {});
+                if !ui.button("Read again").clicked() {
+                    return;
+                }
+            }
+            Some(Ok(plan)) => {
+                change = entry_ui(ui, plan, &ws.root).map(|add| (plan.clone(), add));
+                if change.is_none() {
+                    return;
+                }
+            }
+        }
+        row.working = true;
+        let (tx, root) = (self.tx.clone(), ws.root.clone());
+        thread::spawn(move || {
+            let problem = change.and_then(|(plan, add)| {
+                let done = if add { plan.add() } else { plan.remove() };
+                done.err()
+            });
+            let plan = Everywhere::plan(kind, &root)
+                .transpose()
+                .expect("only offered for agents with a plan");
+            let words = |error: anyhow::Error| format!("{error:#}");
+            let _ = tx.send(Event::Anywhere(
+                kind,
+                plan.map_err(words),
+                problem.map(words),
+            ));
+            crate::wake();
+        });
     }
 
     fn higgsfield_card(&mut self, ui: &mut egui::Ui) {
         use generate::Readiness;
         let card = Card::Higgsfield;
         let used = self.uses(card);
-        let chip = match &self.generate.readiness {
+        let state = match &self.generate.readiness {
             _ if !used => ("Not connected", TEXT_MUTED),
-            _ if self.generate.checking => ("Checking...", TEXT_MUTED),
-            None => ("Checking...", TEXT_MUTED),
+            _ if self.generate.checking => ("Checking", TEXT_MUTED),
+            None => ("Checking", TEXT_MUTED),
             Some(Readiness::Ready { .. }) => ("Connected", OK),
             Some(Readiness::NotInstalled) => ("Not installed", WARN),
             Some(Readiness::SignedOut) => ("Signed out", WARN),
             Some(Readiness::NoWorkspace) => ("Needs a workspace", WARN),
             Some(Readiness::CheckFailed(_)) => ("Check failed", WARN),
         };
-        self.card(ui, card, "Higgsfield", chip, HIGGSFIELD, |this, ui| {
+        let icon = Icon::MAGIC_WAND;
+        self.card(ui, card, "Higgsfield", icon, state, HIGGSFIELD, &[], |this, ui| {
             if !used {
                 let terms = [
                     (
@@ -646,9 +717,7 @@ impl Services {
     /// Whether agents may spend Higgsfield credits by themselves, and what that comes to.
     fn agents_spend_ui(&mut self, ui: &mut egui::Ui) {
         let mut spend = self.config.higgsfield.agents_may_spend;
-        let switched = ui
-            .checkbox(&mut spend, "Agents may spend credits")
-            .changed();
+        let switched = kit::toggle_row(ui, "Agents may spend credits", &mut spend).changed();
         let limits = self.config.higgsfield_limits();
         ui.weak(if spend {
             format!(
@@ -656,7 +725,7 @@ impl Services {
                 limits.per_job, limits.per_day
             )
         } else {
-            "Off: an agent can tell you a price, and you generate it yourself.".into()
+            "Off: an agent only tells you the price.".into()
         });
         if switched {
             self.update_config("the change", |config| {
@@ -687,37 +756,53 @@ impl Services {
         let card = Card::Key(service);
         let about = service.about();
         let used = self.uses(card);
-        let chip = if used {
+        let state = if used {
             ("Connected", OK)
         } else {
             ("Not connected", TEXT_MUTED)
         };
-        self.card(ui, card, about.label, chip, about.about, |this, ui| {
-            if !used {
-                let terms = [("Gets", about.gets), ("Cost", about.cost)];
-                if this.offer_ui(ui, card, about.label, &terms, |this, ui| {
-                    this.key_field(ui, service)
-                }) {
-                    this.check_key(service);
-                }
-            } else if !service.given() {
-                ui.weak(format!(
-                    "Uses the {} already set on this computer.",
-                    about.variable
-                ));
-            } else if ui
-                .button("Disconnect")
-                .on_hover_text(about.without)
-                .clicked()
-            {
-                match config::remove_key(&ws.root, about.variable) {
-                    Ok(()) => this.key_changed(service),
-                    Err(error) => {
-                        this.notice = Some((format!("Could not remove the key: {error:#}"), true));
+        let lines = [about.about, about.leaves];
+        let menu = [(Icon::LINK_BREAK, "Disconnect", Act::Disconnect, true)];
+        let menu = if used && service.given() {
+            &menu[..]
+        } else {
+            &[]
+        };
+        let act = self.card(
+            ui,
+            card,
+            about.label,
+            about.icon,
+            state,
+            lines,
+            menu,
+            |this, ui| {
+                if !used {
+                    let terms = [("Gets", about.gets), ("Cost", about.cost)];
+                    if this.offer_ui(ui, card, about.label, &terms, |this, ui| {
+                        this.key_field(ui, service)
+                    }) {
+                        this.check_key(service);
                     }
+                } else if !service.given() {
+                    ui.weak(format!(
+                        "Uses the {} already set on this computer.",
+                        about.variable
+                    ));
+                }
+            },
+        );
+        if act == Some(Act::Disconnect) {
+            match config::remove_key(&ws.root, about.variable) {
+                Ok(()) => {
+                    self.key_changed(service);
+                    self.notice = Some((about.without.into(), false));
+                }
+                Err(error) => {
+                    self.notice = Some((format!("Could not remove the key: {error:#}"), true));
                 }
             }
-        });
+        }
     }
 
     /// Where to get a key, and the field for it. True when there is one to ask about.
@@ -741,12 +826,12 @@ impl Services {
         if checking {
             ui.horizontal(|ui| {
                 crate::theme::busy(ui);
-                ui.label(format!("Checking the key with {}...", about.label));
+                ui.label(format!("Asking {} about the key", about.label));
             });
         } else if let Some(problem) = &form.problem {
-            ui.colored_label(WARN, problem);
+            kit::finding(ui, Tone::Warn, problem, |_| {});
         }
-        ui.small("Saved in this workspace's .env file, which is never committed or shown.");
+        ui.small("Kept in this workspace's .env file, which is never shared.");
         let ready = !checking && !form.text.trim().is_empty();
         if ready && field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
             self.check_key(service);
@@ -828,46 +913,68 @@ impl Services {
         self.connections.speech_changed = true;
     }
 
-    /// One card: its name, `chip` at the right, a sentence about it, then `add`. The sentence
-    /// makes room for the terms, which say more.
+    /// One card: its sign and name, its state at the right, what it costs and what leaves the
+    /// computer, then `add`. The terms say more, so they take the place of the two lines. Gives what
+    /// was chosen in the menu beside the state.
+    #[expect(clippy::too_many_arguments, reason = "each is one part of the card")]
     fn card(
         &mut self,
         ui: &mut egui::Ui,
         card: Card,
         name: &str,
+        icon: Icon,
         (word, color): (&str, egui::Color32),
-        about: &str,
+        lines: Lines<'_>,
+        menu: &[MenuRow],
         add: impl FnOnce(&mut Self, &mut egui::Ui),
-    ) {
+    ) -> Option<Act> {
         let terms = self.connections.terms == Some(card);
+        let mut act = None;
         let shown = egui::Frame::new()
-            .fill(BG_RAISED)
-            .stroke(egui::Stroke::new(1.0, LINE_STRONG))
+            .fill(BG_PANEL)
             .corner_radius(CARD_RADIUS)
             .inner_margin(PANEL_MARGIN)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.vertical(|ui| {
-                    ui.push_id(name, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.heading(name);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| chip(ui, word, color),
-                            );
+                // The column is justified, which would stretch the buttons and the words.
+                let inside = egui::UiBuilder::new().id_salt(name);
+                let inside = inside.layout(egui::Layout::top_down(egui::Align::Min));
+                ui.scope_builder(inside, |ui| {
+                    ui.horizontal(|ui| {
+                        let side = egui::Vec2::splat(28.0);
+                        let (tile, _) = ui.allocate_exact_size(side, egui::Sense::hover());
+                        ui.painter().rect_filled(tile, RADIUS, BG_RAISED);
+                        icon.paint(ui.painter(), tile.center(), TEXT);
+                        ui.heading(name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if !menu.is_empty() {
+                                let more = format!("More for {name}");
+                                let more = ui.add(kit::icon_button(Icon::DOTS_THREE, &more));
+                                act = kit::menu(&more, |ui| menu_ui(ui, menu)).flatten();
+                            }
+                            ui.label(egui::RichText::new(word).small().color(color));
+                            let (dot, _) = ui
+                                .allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3.5, color);
                         });
-                        if !terms {
-                            ui.scope(|ui| {
-                                if !self.uses(card) {
-                                    // Two lines either way, so cards side by side line up.
-                                    let line = ui.text_style_height(&egui::TextStyle::Body);
-                                    ui.set_min_height(2.0 * line);
-                                }
-                                ui.label(about);
-                            });
-                        }
-                        add(self, ui);
                     });
+                    if !terms {
+                        let used = self.uses(card);
+                        ui.scope(|ui| {
+                            if !used {
+                                // Room for two lines of each, so cards side by side line up.
+                                let line = |style| ui.text_style_height(&style);
+                                let both =
+                                    line(egui::TextStyle::Body) + line(egui::TextStyle::Small);
+                                ui.set_min_height(2.0 * both + 4.0);
+                            }
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let [cost, leaves] = lines;
+                            ui.label(cost);
+                            ui.label(egui::RichText::new(leaves).small().color(TEXT_MUTED));
+                        });
+                    }
+                    add(self, ui);
                 });
             });
         if self.connections.reveal == Some(card) && !ui.is_sizing_pass() {
@@ -878,6 +985,7 @@ impl Services {
                 egui::style::ScrollAnimation::none(),
             );
         }
+        act
     }
 
     /// Whether `button`, which opens or closes the terms of `card`, was pressed. Hands the keyboard
@@ -928,13 +1036,7 @@ impl Services {
         }
         let ready = extra(self, ui);
         ui.horizontal(|ui| {
-            // Disabled accent text on the accent fill is unreadable, so a blocked button is unfilled.
-            let button = if ready {
-                crate::kit::filled(agree)
-            } else {
-                egui::Button::new(agree)
-            };
-            let agreed = ui.add_enabled(ready, button).clicked();
+            let agreed = ui.add_enabled(ready, kit::filled(agree)).clicked();
             // Focused rather than the button that agrees, so a key pressed twice agrees to nothing.
             let cancel = ui.button("Cancel");
             if self.pressed(card, &cancel) {
@@ -1026,14 +1128,16 @@ fn grid(ui: &mut egui::Ui, count: usize, mut card: impl FnMut(&mut egui::Ui, usi
     });
 }
 
-fn chip(ui: &mut egui::Ui, word: &str, color: egui::Color32) {
-    egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, LINE_STRONG))
-        .corner_radius(CARD_RADIUS)
-        .inner_margin(egui::Margin::symmetric(8, 2))
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(word).small().color(color));
+fn menu_ui(ui: &mut egui::Ui, rows: &[MenuRow]) -> Option<Act> {
+    let mut act = None;
+    for &(icon, words, does, now) in rows {
+        ui.add_enabled_ui(now, |ui| {
+            if kit::menu_row(ui, icon, words, "").clicked() {
+                act = Some(does);
+            }
         });
+    }
+    act
 }
 
 /// A command or a file entry, to read or copy.
@@ -1138,6 +1242,8 @@ esac
         fn new() -> Self {
             let ctx = egui::Context::default();
             crate::theme::apply(&ctx);
+            crate::theme::set_motion(&ctx, true);
+            ctx.enable_accesskit();
             let ws = Workspace::init(&home().join("videos")).unwrap();
             let services = Services::new(&ws.root);
             Self {
@@ -1148,31 +1254,23 @@ esac
             }
         }
 
-        /// Draws a frame as if Generate were open behind the window. Returns every text drawn, with
-        /// its middle.
+        /// Draws a frame as if Generate were open behind the window. Returns everything with a name,
+        /// and its middle.
         fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                 events,
                 ..Default::default()
             };
-            let mut output = self.ctx.run_ui(input, |ui| {
+            let output = self.ctx.run_ui(input, |ui| {
                 self.services.poll(ui.ctx(), &self.ws);
                 self.services.generate_active(ui.ctx(), &self.ws, true);
                 self.services.connections_window(ui.ctx(), &self.ws);
             });
-            output.textures_delta.clear();
-            let texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => {
-                    let area = egui::Rect::from_min_size(text.pos, text.galley.size());
-                    shape
-                        .clip_rect
-                        .contains(area.center())
-                        .then(|| (text.galley.text().to_owned(), area.center()))
-                }
-                _ => None,
-            });
-            texts.collect()
+            let parts = crate::testing::parts(&output);
+            output.drop_without_applying_deltas();
+            let named = parts.into_iter().filter(|part| part.enabled);
+            named.map(|part| (part.name, part.rect.center())).collect()
         }
 
         fn click(&mut self, label: &str) {
@@ -1181,9 +1279,9 @@ esac
                 self.frame(vec![]);
             }
             let texts = self.frame(vec![]);
-            let found = texts.iter().find(|(text, _)| text == label);
+            let found = texts.iter().rev().find(|(text, _)| text == label);
             let pos = found
-                .unwrap_or_else(|| panic!("{label} is not in reach: {texts:?}"))
+                .unwrap_or_else(|| panic!("nothing is called {label}: {texts:?}"))
                 .1;
             for pressed in [true, false] {
                 let button = egui::Event::PointerButton {
@@ -1194,6 +1292,12 @@ esac
                 };
                 self.frame(vec![egui::Event::PointerMoved(pos), button]);
             }
+        }
+
+        /// Chooses `label` in the menu of the card called `card`.
+        fn choose(&mut self, card: &str, label: &str) {
+            self.click(&format!("More for {card}"));
+            self.click(label);
         }
 
         fn press(&mut self, key: egui::Key) {
@@ -1256,12 +1360,16 @@ esac
         }
         // Connect only shows what the button under it would agree to, also for a key held too long.
         window.services.open_connections(None);
-        window.click("Connect");
+        let first = window.services.connections.agents[0].0.label();
+        let connect = format!("Connect {first}");
+        window.click(&connect);
         assert!(window.services.connections.terms.is_some());
         window.click("Close");
         assert!(!window.services.window_open());
         window.services.open_connections(None);
-        window.wait_for("Connect");
+        window.wait_for(&connect);
+        // Past the cross that closes the window.
+        window.press(egui::Key::Tab);
         window.press(egui::Key::Tab);
         for open in [true, false, true, false] {
             window.press(egui::Key::Enter);
@@ -1291,7 +1399,7 @@ esac
         assert_eq!(saved().default_agent(), Some(AgentKind::Claude));
         assert_eq!(started(), ["claude auth status", "codex login status"]);
 
-        window.click("Send notes to it");
+        window.click("Use this one");
         assert_eq!(saved().default_agent(), Some(AgentKind::Codex));
         assert_eq!(window.services.agent, Some(AgentKind::Codex));
 
@@ -1304,9 +1412,12 @@ esac
         config.disconnect_agent(AgentKind::Gemini);
         config.save().unwrap();
 
-        for left in [vec![AgentKind::Codex], vec![]] {
-            window.services.open_connections(None);
-            window.click("Disconnect");
+        for (gone, left) in [
+            (AgentKind::Claude, vec![AgentKind::Codex]),
+            (AgentKind::Codex, vec![]),
+        ] {
+            window.services.open_connections(Some(Card::Agent(gone)));
+            window.choose(gone.label(), "Disconnect");
             assert_eq!(saved().agent.connected(), left);
             assert_eq!(saved().default_agent(), left.first().copied());
             assert_eq!(window.services.agents.len(), left.len());
@@ -1326,7 +1437,7 @@ esac
         let mut window = Window::new();
         window.size = egui::vec2(1440.0, 1000.0);
         window.connect(AgentKind::Claude);
-        window.click("Use VeeCut in any folder");
+        window.choose("Claude Code", "Use in any folder");
         window.wait_for("Add to Claude Code");
         let settings = home().join(".claude.json");
         assert!(!settings.exists());
@@ -1342,8 +1453,9 @@ esac
         // An entry VeeCut did not write is not its to change.
         let own = r#"{"mcpServers":{"veecut":{"command":"/other/tool"}}}"#;
         fs::write(home().join(".claude.json"), own).unwrap();
-        window.click("Disconnect");
+        window.choose("Claude Code", "Disconnect");
         window.connect(AgentKind::Claude);
+        window.choose("Claude Code", "Use in any folder");
         window.wait_for("Claude Code has its own veecut entry; VeeCut leaves it alone.");
         let texts = window.frame(vec![]);
         assert!(
@@ -1384,7 +1496,7 @@ esac
             format!("{others}PEXELS_API_KEY=px_new\n")
         );
         window.services.open_connections(Some(Card::Key(service)));
-        window.click("Disconnect");
+        window.choose("Pexels", "Disconnect");
         assert!(!service.usable());
         assert_eq!(fs::read_to_string(root.join(".env")).unwrap(), others);
     }

@@ -307,16 +307,11 @@ impl Studio {
     pub(super) fn point_tool(&mut self, ui: &mut egui::Ui) {
         let free = self.style_trial.is_none() && self.note_draft.section.is_none();
         self.picture.point &= free;
-        let point = kit::tool(Icon::HAND_POINTING, "Point at a spot").on(self.picture.point);
+        let point = kit::tool(Icon::HAND_POINTING, "Point at a spot")
+            .keys(keys(ui.ctx(), Command::Point))
+            .on(self.picture.point);
         if ui.add_enabled(free, point).clicked() {
-            self.picture.point = !self.picture.point;
-            if self.picture.point {
-                // The box would cover part of the picture.
-                self.ask.leave(ui.ctx());
-                if self.playback.playing {
-                    self.toggle_play(ui.ctx());
-                }
-            }
+            self.run_command(Command::Point, ui.ctx());
         }
     }
 

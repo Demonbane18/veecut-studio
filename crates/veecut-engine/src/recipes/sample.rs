@@ -161,6 +161,11 @@ pub(crate) fn transcript(path: &Path, asset_id: &str) -> Option<Transcript> {
     Some(words)
 }
 
+/// True for the words that come with the sample recording.
+pub(crate) fn is_script(words: &Transcript) -> bool {
+    bundled().is_some_and(|script| script.provider == words.provider)
+}
+
 /// The presenter's face every half second of `range` (source seconds) when `path` is the sample
 /// recording. The presenter is drawn, which the face detector does not see, so framing and
 /// caption placement get the face [`install`] drew: brows to chin, the box a detector returns

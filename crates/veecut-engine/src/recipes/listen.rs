@@ -47,16 +47,24 @@ pub fn listen(
     let opts = transcribe_options(style_language(&Style::load(&ws.style_path())?))?;
     let mut heard = Vec::new();
     for asset in speakers(project) {
-        let words = words_of(
-            &project.asset_path(dir, asset),
-            &asset.id,
-            &transcript_path(dir, &asset.id),
-            &opts,
-            cancel,
-            progress,
-        );
-        match words {
-            Ok(transcript) => heard.push(transcript),
+        let path = transcript_path(dir, &asset.id);
+        if let Ok(saved) = Transcript::load(&path)
+            && saved.asset == asset.id
+        {
+            heard.push(saved);
+            continue;
+        }
+        gate(cancel)?;
+        let recording = Recording {
+            file: &project.asset_path(dir, asset),
+            duration: asset.duration,
+            samples: &pcm(project, dir, &asset.id)?,
+        };
+        match hear(ws, &recording, &asset.id, &opts, cancel, progress) {
+            Ok(transcript) => {
+                transcript.save(&path)?;
+                heard.push(transcript);
+            }
             Err(error) if error.is::<NoSpeech>() => {}
             Err(error) => return Err(error),
         }

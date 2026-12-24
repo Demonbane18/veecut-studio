@@ -572,11 +572,13 @@ mod whisper {
     /// DTW times moved back by the usual lag, while every word keeps room for its letters (the
     /// last word's DTW time often lands near its end). A DTW time in a pause belongs to the sound
     /// just before it (DTW runs late); a word far from any sound is a hallucination and goes.
+    /// Words with too little sound for their letters go on in the next bit of sound when nobody
+    /// speaks there, and else take time from the pause around them: part of them was said too
+    /// softly to stand out from the room.
     fn settle(pieces: Vec<Piece>, pcm: &[f32]) -> Vec<TranscriptWord> {
         const REACH: f64 = 0.5;
-        // Shortest a word can be, per letter, between these bounds.
-        const PER_LETTER: f64 = 0.05;
-        const WORD_BOUNDS: (f64, f64) = (0.05, 0.3);
+        // A closed consonant is silent for up to this long inside a word.
+        const HUSH: f64 = 0.15;
         let audio_end = pcm.len() as f64 / SAMPLE_RATE as f64;
         let pauses = analyze::silences(
             pcm,
@@ -624,20 +626,29 @@ mod whisper {
             }
         }
 
-        let mut words = Vec::new();
-        for (k, group) in groups {
-            let (a, b) = sound[k];
-            let letters = |p: &Piece| {
-                String::from_utf8_lossy(&p.bytes)
-                    .chars()
-                    .filter(|c| c.is_alphanumeric())
-                    .count()
-            };
+        let claimed: Vec<usize> = groups.iter().map(|g| g.0).collect();
+        let mut words: Vec<TranscriptWord> = Vec::new();
+        for (n, (k, group)) in groups.into_iter().enumerate() {
             let need: Vec<f64> = group
                 .iter()
-                .map(|p| (letters(p) as f64 * PER_LETTER).clamp(WORD_BOUNDS.0, WORD_BOUNDS.1))
+                .map(|p| analyze::speaking_time(&String::from_utf8_lossy(&p.bytes)))
                 .collect();
-            let scale = ((b - a) / need.iter().sum::<f64>()).min(1.0);
+            let total: f64 = need.iter().sum();
+            let (mut a, mut b) = sound[k];
+            let mut next = k + 1;
+            let theirs = claimed.get(n + 1).copied().unwrap_or(sound.len());
+            while b - a < total && next < theirs && sound[next].0 - b <= HUSH {
+                b = sound[next].1;
+                next += 1;
+            }
+            if b - a < total / 2.0 {
+                let before = words.last().map_or(0.0, |w| w.end);
+                let after = sound.get(next).map_or(audio_end, |s| s.0);
+                b = (b + (total - (b - a)) / 2.0).min(after);
+                a = (b - total).clamp(before.min(a), a);
+                b = (a + total).clamp(b, after.max(b));
+            }
+            let scale = ((b - a) / total).min(1.0);
             let mut starts = vec![a];
             for (j, p) in group.iter().enumerate().skip(1) {
                 let lo = starts[j - 1] + need[j - 1] * scale;
@@ -677,6 +688,89 @@ mod whisper {
             assert_eq!(most_likely(&[]), "en");
         }
 
+        fn piece(text: &str, at: f64) -> Piece {
+            Piece {
+                bytes: format!(" {text}").into_bytes(),
+                at,
+                probability: 0.9,
+                tokens: 1,
+            }
+        }
+
+        /// Whether `words` run from `a` to `b`.
+        fn spans(words: &[TranscriptWord], a: f64, b: f64) -> bool {
+            (words[0].start - a).abs() < 1e-6 && (words[words.len() - 1].end - b).abs() < 1e-6
+        }
+
+        /// `sounds` are (start, end, level) over the noise of a quiet room.
+        fn sound(seconds: f64, sounds: &[(f64, f64, f32)]) -> Vec<f32> {
+            let rate = f64::from(SAMPLE_RATE);
+            let mut pcm: Vec<f32> = (0..(seconds * rate) as usize)
+                .map(|i| if i % 2 == 0 { 0.0007 } else { -0.0007 })
+                .collect();
+            for &(a, b, level) in sounds {
+                pcm[(a * rate) as usize..(b * rate) as usize].fill(level);
+            }
+            pcm
+        }
+
+        #[test]
+        fn a_quiet_recording_keeps_every_word_at_its_length() {
+            // Loud vowels at -40 dBFS between consonants at -48: a tutorial recorded far from the
+            // microphone. 66 of its 118 words were cut for having no length.
+            let pcm = sound(
+                6.0,
+                &[
+                    (1.0, 2.6, 0.004),
+                    (1.1, 1.2, 0.011),
+                    (1.5, 1.6, 0.011),
+                    (2.1, 2.2, 0.011),
+                    (4.0, 4.9, 0.004),
+                    (4.3, 4.4, 0.011),
+                ],
+            );
+            let said = [
+                ("create", 1.15),
+                ("an", 1.65),
+                ("account", 1.95),
+                ("first.", 2.4),
+                ("Then", 4.15),
+                ("click.", 4.6),
+            ];
+            let words = settle(said.map(|(text, at)| piece(text, at)).into(), &pcm);
+            assert_eq!(words.len(), said.len());
+            assert!(
+                words.iter().all(|w| w.end - w.start >= 0.1 - 1e-9),
+                "{words:?}"
+            );
+            assert!(spans(&words[..4], 1.0, 2.6) && spans(&words[4..], 4.0, 4.9));
+        }
+
+        #[test]
+        fn a_word_with_too_little_sound_takes_time_from_the_pause_around_it() {
+            // "active": the t is silent for a tenth of a second, and no word is in what follows.
+            let pcm = sound(5.0, &[(1.0, 1.12, 0.1), (1.24, 1.4, 0.1), (3.0, 3.4, 0.1)]);
+            let words = settle(vec![piece("active", 1.1), piece("contributor", 3.2)], &pcm);
+            assert!(spans(&words[..1], 1.0, 1.4) && spans(&words[1..], 3.0, 3.4));
+
+            // Six words in one loud click of a sentence said under the noise.
+            let pcm = sound(5.0, &[(1.0, 1.4, 0.1), (2.5, 2.54, 0.1), (4.0, 4.4, 0.1)]);
+            let mut said = vec![piece("Hello", 1.2)];
+            for word in ["create", "an", "account", "on", "this", "site."] {
+                said.push(piece(word, 2.52));
+            }
+            said.push(piece("Next", 4.2));
+            let words = settle(said, &pcm);
+            assert!(
+                words.iter().all(|w| w.end - w.start >= 0.1 - 1e-9),
+                "{words:?}"
+            );
+            for pair in words.windows(2) {
+                assert!(pair[0].end <= pair[1].start + 1e-9, "{words:?}");
+            }
+            assert!(spans(&words[..1], 1.0, 1.4) && spans(&words[7..], 4.0, 4.4));
+        }
+
         #[test]
         fn words_snap_to_the_sound_they_belong_to() {
             let mut pcm = vec![0f32; SAMPLE_RATE as usize * 4];
@@ -685,12 +779,6 @@ mod whisper {
                     *s = 0.3;
                 }
             }
-            let piece = |text: &str, at: f64| Piece {
-                bytes: format!(" {text}").into_bytes(),
-                at,
-                probability: 0.9,
-                tokens: 1,
-            };
             let pieces = vec![
                 piece("Hello", 0.2),
                 piece("there.", 0.55),

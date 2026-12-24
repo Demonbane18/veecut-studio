@@ -410,25 +410,33 @@ impl Job<'_> {
             .or_else(|| style_language(&self.style))
     }
 
-    /// The transcript of an asset, cached in the project folder.
+    /// The words of an asset, saved in the project folder. `samples` is its sound, see [`pcm`].
     fn transcript(
         &self,
         dir: &Path,
         project: &Project,
         asset_id: &str,
+        samples: &[f32],
         progress: &mut dyn FnMut(&str),
     ) -> Result<Transcript> {
         self.gate()?;
         let asset = project
             .asset(asset_id)
             .context("transcript of an unknown asset")?;
-        self.transcript_for(
-            &project.asset_path(dir, asset),
+        let transcript = hear(
+            self.ws,
+            &Recording {
+                file: &project.asset_path(dir, asset),
+                duration: asset.duration,
+                samples,
+            },
             asset_id,
-            &transcript_path(dir, asset_id),
             &self.transcribe_options()?,
+            &self.cancel,
             progress,
-        )
+        )?;
+        transcript.save(&transcript_path(dir, asset_id))?;
+        Ok(transcript)
     }
 
     fn transcribe_options(&self) -> Result<TranscribeOptions> {
@@ -442,17 +450,6 @@ impl Job<'_> {
             transcribe_options(self.language())?
         };
         Ok(opts)
-    }
-
-    fn transcript_for(
-        &self,
-        file: &Path,
-        asset_id: &str,
-        path: &Path,
-        opts: &TranscribeOptions,
-        progress: &mut dyn FnMut(&str),
-    ) -> Result<Transcript> {
-        words_of(file, asset_id, path, opts, &self.cancel, progress)
     }
 
     /// Saves, renders a draft when asked, checks it, and records the result.
@@ -496,7 +493,7 @@ impl Job<'_> {
             project.main().items.len()
         ));
         if !self.req.render {
-            return Ok(());
+            return self.check_words(dir, project, None, progress);
         }
         let slug = dir
             .file_name()
@@ -505,6 +502,7 @@ impl Job<'_> {
             .to_string();
         let out = self.ws.next_draft_path(&slug)?;
         self.render_draft(dir, project, &out, progress)?;
+        self.check_words(dir, project, Some(&out), progress)?;
         // Style format `both`: the other shape too, from the same edit. Positions are fractions
         // of the frame and the crop follows the face, so text and framing re-place themselves.
         if self.style.format == Format::Both && self.req.canvas.is_none() {
@@ -526,6 +524,52 @@ impl Job<'_> {
                 flip.aspect_name().replace(':', "x")
             ));
             self.render_draft(dir, &other, &alt, progress)?;
+        }
+        Ok(())
+    }
+
+    /// Recipes that cut speech listen to what they made, the draft or else the edit's sound, and
+    /// say which words are gone. The rest of the checks cannot tell a ruined edit from a good one.
+    fn check_words(
+        &mut self,
+        dir: &Path,
+        project: &Project,
+        draft: Option<&Path>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<()> {
+        if matches!(
+            self.req.kind,
+            VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo
+        ) || Transcript::load(&dir.join("transcript.json")).is_ok_and(|t| sample::is_script(&t))
+        {
+            return Ok(());
+        }
+        self.gate()?;
+        progress("Checking that no word was lost");
+        let checked = (|| {
+            let opts = self.transcribe_options()?;
+            let mix = tempfile::Builder::new().suffix(".wav").tempfile()?;
+            let sound = match draft {
+                Some(draft) => draft,
+                None => {
+                    render::mix_audio(project, dir, mix.path(), None, false)?;
+                    mix.path()
+                }
+            };
+            qa::check_words(project, dir, sound, &opts, progress, &self.cancel)
+        })();
+        self.gate()?;
+        match checked {
+            Ok(words) => match words.lost() {
+                Some(lost) => self.report.review.push(lost),
+                None => self.report.summary.push(format!(
+                    "Checked the words: all {} are in the edit",
+                    words.expected
+                )),
+            },
+            Err(e) => self.report.review.push(format!(
+                "VeeCut could not check that no word was lost ({e:#}). Listen to the whole edit once."
+            )),
         }
         Ok(())
     }
@@ -664,34 +708,68 @@ fn transcribe_options(language: Option<String>) -> Result<TranscribeOptions> {
     })
 }
 
-/// The transcript of `file`, read from `path` when it is already there, else made and saved there.
-fn words_of(
-    file: &Path,
+/// A recording to listen to: its file, its length and its sound (see [`pcm`]).
+struct Recording<'a> {
+    file: &'a Path,
+    duration: f64,
+    samples: &'a [f32],
+}
+
+/// The words of `recording`. The workspace keeps them by what is heard, so another project with the
+/// same recording, under any file name, does not listen to it again.
+fn hear(
+    ws: &Workspace,
+    recording: &Recording,
     asset_id: &str,
-    path: &Path,
     opts: &TranscribeOptions,
     cancel: &generate::Stop,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Transcript> {
-    if let Ok(t) = Transcript::load(path)
-        && t.asset == asset_id
-    {
-        return Ok(t);
-    }
     // The sample recording carries its own words: no transcriber, speech model or network.
-    if let Some(words) = sample::transcript(file, asset_id) {
-        words.save(path)?;
+    if let Some(words) = sample::transcript(recording.file, asset_id) {
         return Ok(words);
     }
-    progress(&format!(
-        "Transcribing {}",
-        file.file_name().unwrap_or_default().to_string_lossy()
-    ));
+    let name = recording.file.file_name().unwrap_or_default();
+    let name = name.to_string_lossy();
+    let kept = ws
+        .projects()
+        .join(".sources")
+        .join(heard_key(recording, opts)?)
+        .join("transcript.json");
+    if let Ok(mut words) = Transcript::load(&kept) {
+        progress(&format!("Using the words already heard in {name}"));
+        words.asset = asset_id.to_string();
+        return Ok(words);
+    }
+    progress(&format!("Transcribing {name}"));
     gate(cancel)?;
-    let transcript = transcribe::transcribe(file, asset_id, opts, progress, cancel)?;
+    let words = transcribe::transcribe(recording.file, asset_id, opts, progress, cancel)?;
     gate(cancel)?;
-    transcript.save(path)?;
-    Ok(transcript)
+    words.save(&kept)?;
+    Ok(words)
+}
+
+/// Names the words of a recording by its sound, which is much smaller than the video file, and by
+/// how it is listened to.
+fn heard_key(recording: &Recording, opts: &TranscribeOptions) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    /// Raise it when word times are worked out another way, so that old ones are not used again.
+    const WORD_TIMES: u32 = 2;
+    let mut hash = Sha256::new();
+    hash.update(serde_json::to_vec(&(
+        WORD_TIMES,
+        opts,
+        transcribe::resolved_mode(opts),
+    ))?);
+    hash.update(recording.duration.to_le_bytes());
+    let (blocks, tail) = recording.samples.as_chunks::<1024>();
+    for block in blocks {
+        hash.update(block.map(f32::to_le_bytes).as_flattened());
+    }
+    for sample in tail {
+        hash.update(sample.to_le_bytes());
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 /// The first asset transcribed in a project owns `transcript.json` (what `veecut transcript` and
@@ -1497,6 +1575,123 @@ mod tests {
         discard_unfinished(&ws, &job.report);
         assert!(!half.exists());
         assert!(done.exists());
+    }
+
+    #[test]
+    fn a_recipe_that_cuts_speech_never_ends_without_a_word_check() {
+        if crate::media::ffprobe().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        let (edit, mut project) = ws
+            .create_project("Talk", VideoKind::Tutorial, Canvas::landscape())
+            .unwrap();
+        let sound = sfx::kit(&ws).unwrap().remove(0).path;
+        project.assets.push(Asset {
+            id: "a".into(),
+            path: sound.clone(),
+            kind: AssetKind::Audio,
+            role: AssetRole::Voice,
+            duration: 9.0,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_audio: true,
+        });
+        place_audio(&mut project, "music", "a", 0.0, 0.0, 3.0, 1.0, false).unwrap();
+        let check = |kind, saved: &Transcript| {
+            saved.save(&edit.join("transcript.json")).unwrap();
+            let mut req = EditRequest::new(kind);
+            // No such model: the check itself fails, without a download.
+            req.transcribe = Some(TranscribeOptions {
+                provider: Some(Provider::Local),
+                model: Some("none".into()),
+                ..Default::default()
+            });
+            let mut job = Job {
+                ws: &ws,
+                req: &req,
+                style: Style::default(),
+                report: EditReport::default(),
+                approve_pictures: &mut |q| Ok(q.credits),
+                cancel: Default::default(),
+            };
+            job.check_words(&edit, &project, Some(&sound), &mut |_| {})
+                .unwrap();
+            job.report.review
+        };
+        let said = words("Open the settings.");
+        for kind in [
+            VideoKind::Tutorial,
+            VideoKind::Podcast,
+            VideoKind::Explainer,
+        ] {
+            let review = check(kind, &said);
+            assert!(review[0].contains("could not check"), "{review:?}");
+        }
+        // Nobody's speech is cut in a montage, and the sample recording needs no speech model.
+        assert!(check(VideoKind::Vlog, &said).is_empty());
+        let mut script = said;
+        script.provider = "local:large-v3-turbo, misheard words corrected by hand".into();
+        assert!(check(VideoKind::Tutorial, &script).is_empty());
+    }
+
+    #[test]
+    fn a_recording_is_listened_to_once_in_a_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path()).unwrap();
+        // No such files: whatever is not kept from before fails to be transcribed.
+        let hear = |file: &str, samples: &[f32], duration, opts: &TranscribeOptions| {
+            let recording = Recording {
+                file: Path::new(file),
+                duration,
+                samples,
+            };
+            super::hear(
+                &ws,
+                &recording,
+                "asset-7",
+                opts,
+                &Default::default(),
+                &mut |_| {},
+            )
+        };
+        let mut sound = vec![0.1; 3000];
+        let mut opts = TranscribeOptions {
+            provider: Some(Provider::Local),
+            ..Default::default()
+        };
+        let first = Recording {
+            file: Path::new("take.mp4"),
+            duration: 24.0,
+            samples: &sound,
+        };
+        assert!(hear("take.mp4", &sound, 24.0, &opts).is_err());
+        let kept = ws
+            .projects()
+            .join(".sources")
+            .join(heard_key(&first, &opts).unwrap());
+        words("Kept from the first project.")
+            .save(&kept.join("transcript.json"))
+            .unwrap();
+
+        let again = hear("renamed copy.mp4", &sound, 24.0, &opts).unwrap();
+        assert_eq!(again.text(), "Kept from the first project.");
+        assert_eq!(
+            again.asset, "asset-7",
+            "the words belong to the new project"
+        );
+        // Other sound at either end, another length or another language is another recording.
+        assert!(hear("take.mp4", &sound, 25.0, &opts).is_err());
+        sound[2999] = 0.2;
+        assert!(hear("take.mp4", &sound, 24.0, &opts).is_err());
+        sound[2999] = 0.1;
+        sound[0] = 0.2;
+        assert!(hear("take.mp4", &sound, 24.0, &opts).is_err());
+        sound[0] = 0.1;
+        opts.language = Some("tl".into());
+        assert!(hear("take.mp4", &sound, 24.0, &opts).is_err());
     }
 
     #[test]

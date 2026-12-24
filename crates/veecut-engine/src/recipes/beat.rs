@@ -528,7 +528,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                     let n = lyric_captions(&mut p, &l, total)?;
                     job.report.summary.push(format!("{n} timed lyric lines"));
                 }
-                None => match job.transcript(&dir, &p, &music_id, progress) {
+                None => match job.transcript(&dir, &p, &music_id, &samples, progress) {
                     Ok(t) if !t.words.is_empty() => {
                         if make_pictures {
                             let sentences = crate::generate::picture_sentences(&t);

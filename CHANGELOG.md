@@ -4,7 +4,12 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ## Unreleased
 
-Nothing yet.
+### Fixed
+
+- A quiet recording keeps its words. A microphone far away made VeeCut take most of the speech for silence and cut it.
+- No clip of an automatic cut is shorter than 0.4 seconds.
+- After every edit that cuts speech, VeeCut listens to the result and names the words that are missing.
+- VeeCut listens to the same recording only once, also for a new project or under another file name.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24
 

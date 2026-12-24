@@ -1021,9 +1021,9 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
     let fps = canvas.fps;
     let (dir, mut p) = job.start(&name, canvas)?;
     let src = job.ws.add_asset(&mut p, &dir, &source, AssetRole::Source)?;
-    let transcript = job.transcript(&dir, &p, &src, progress)?;
-    progress("Planning cuts");
     let samples = pcm(&p, &dir, &src)?;
+    let transcript = job.transcript(&dir, &p, &src, &samples, progress)?;
+    progress("Planning cuts");
     let plan = analyze::plan_cuts(&transcript, &samples, SAMPLE_RATE, &job.cut_settings());
     note_reviews(job, &plan.removed);
     super::lay_main(&mut p, &src, &plan.keep)?;

@@ -215,9 +215,8 @@ impl Studio {
                 let run = self.ask.run.as_ref();
                 let note = run.and_then(|run| self.notes.get(run.id));
                 let steps = note.map_or(&[][..], |note| &note.steps);
-                let title: Vec<&str> = steps.iter().map(|step| step.text.as_str()).collect();
                 Words {
-                    title: title.join(". "),
+                    title: note_flow::in_words(steps),
                     detail: run.map_or("", |run| run.line()).to_owned(),
                     ..Default::default()
                 }
@@ -299,8 +298,7 @@ impl Studio {
                 if part.is_empty() {
                     Words::new(Icon::ROBOT, theme::ACCENT, "This one needs an AI agent")
                 } else {
-                    let part: Vec<&str> = part.iter().map(|step| step.text.as_str()).collect();
-                    let title = format!("VeeCut can do this part: {}", part.join(". "));
+                    let title = format!("VeeCut can do this part: {}", note_flow::in_words(&part));
                     Words::new(Icon::ROBOT, theme::ACCENT, title).detail("The rest needs an agent.")
                 }
             }
@@ -608,11 +606,16 @@ fn failed_words(note: &Note) -> Words {
         (State::Unknown, Some(agent)) => format!("{} was interrupted", agent.label()),
         _ => "That didn't work".into(),
     };
-    let why = note.message.as_deref().map(reason).unwrap_or_default();
-    let detail = match (why.is_empty(), done) {
-        (_, Some(done)) => format!("{why} {done}").trim().to_owned(),
-        (true, None) => "Your video is as it was.".into(),
-        (false, None) => why,
+    let why = match (&note.message, note.agent) {
+        (Some(why), _) => reason(why),
+        (None, Some(agent)) => format!("{} stopped", agent.label()),
+        (None, None) => String::new(),
+    };
+    let nothing = note.message.is_none().then(|| "Nothing changed.".into());
+    let detail = match done.or(nothing) {
+        None => why,
+        Some(after) if why.is_empty() => after,
+        Some(after) => format!("{}. {after}", why.trim_end_matches('.')),
     };
     Words::new(Icon::WARNING_CIRCLE, theme::BAD, title).detail(detail)
 }

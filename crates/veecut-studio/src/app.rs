@@ -96,6 +96,7 @@ use welcome::{Job, ProjectCard, Readiness, Start, Thumbnail, project_cards};
 // Unpinned auto-edit records stay off the timeline and survive ripple cuts: review notes for a
 // person to check, and summary lines saying what the recipe did.
 pub(crate) const AUTO_REVIEW_AT: f64 = -1.0;
+#[cfg(test)]
 pub(crate) const AUTO_REVIEW_PREFIX: &str = "Auto-edit review: ";
 pub(crate) const AUTO_SUMMARY_PREFIX: &str = "Auto-edit summary: ";
 

@@ -88,7 +88,13 @@ executable, configuration home or spend ledger.
 - Times are seconds (f64) on the timeline; positions and sizes are fractions of the canvas.
 - `tracks[0]` is the magnetic main track: clips play back to back, `normalize()` recomputes
   their starts, crossfades overlap the previous clip. A clip that changes places takes along what
-  most of lies on it (`ops/carry.rs`); music, and the words of a narration, stay.
+  most of lies on it, and the words that begin in it (`ops/carry.rs`); music, and the words of a
+  narration, stay.
+- `voices.rs` is the one answer to who can be heard speaking, and when: `voices::all(p)`,
+  `voices::of(p, asset)` and `heard_on`. Main clips, voices on audio tracks and `heard` overlays
+  count; music, ducked beds, effects and muted clips do not. In a crossfade the later clip counts:
+  the end of the earlier one is borrowed from after the cut. Captions, cuts, speed changes,
+  suggestions, checks and `recipes::listen` all ask here.
 - Other tracks keep absolute starts. See [Primitives](#primitives) for visual track order.
 - Item bodies: `Clip` (an asset with its timing and treatment), `Text` (preset, style and
   position), `Caption` (words timed from item start), `Shape` and `Adjust`.
@@ -220,6 +226,19 @@ that runs over the clip's end keeps its distance to that cut. Motion keys, zooms
 their place in an item that changes length (`stretch`). Transition lengths never change, so going
 back to the first speed restores the edit when nothing had to be cut or split.
 
+Ops that cut, move or stretch time (`moves_time`) work on hard cuts. `ops/crossfades.rs` takes the
+crossfades off the main track first (`Crossfades::lift`), which ends each earlier clip where the
+later one starts, so no clip starts at another time and times mean the same on every track.
+`put_back` lends the footage again where the end of the earlier clip is still there, bit for bit
+when nothing near it changed. A crossfade whose end was cut out goes, because it would blend with
+what was removed. Trimming the end of such a clip inside its crossfade makes that shorter, and
+pulling it out takes the crossfade along. `derive` and `actions/timemap.rs` do the same.
+
+`ops/beds.rs` lays music again after time was added or taken: `play_on` repeats a song for as long
+as the picture lasts when it was repeated, or reached the end, before. Everything that changes time
+uses it. Where time is put in, a voice of its own waits when it belongs to the pictures, after the
+word it is in (`after_word`), and goes on with its captions when it tells the story.
+
 Whatever adds something to an edit places it with `ops/place.rs`: `time_for` is when it starts and
 how long it stays, so that it never runs on past the picture, and `free_track` the lowest track with
 room above everything of its kind, or a new one. `added(base, next)` turns a finished copy into one
@@ -330,6 +349,8 @@ impl PreviewMix { pub fn commands(self, dir: &Path) -> Result<Vec<Command>>; }
 // with clips × length). Overlapping clips, such as crossfades, take another lane. The tail pads
 // only up to the edit's length, because an endless `apad` after amix over concat can spin in ffmpeg 9.
 // Every lane lasts to the end of the mix: ffmpeg 9 ended some mixes with the first `amix` input that did.
+// Where a clip begins with what the clip before it still plays under their crossfade, the sound
+// blends only until there (`overlaps`), or the first word would be heard twice.
 // The voice and the ducked music reach the side-chain compressor in fixed 1,024-sample frames
 // (`asetnsamples`); fed whatever frames the threads delivered, ducked mixes differed run to run.
 // One run opens at most 100 files and its clips take at most 28,000 characters, so hundreds of clips
@@ -751,11 +772,14 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op>;
 - **Freeze** cuts right after the frame at the playhead, or on the clip's edge at its first and last
   frame, and puts a still there. ffmpeg draws the still with the renderer's own crop and size, so it
   is the same picture to the pixel, with the crop, zoom, look, place and cut-out of that moment.
-  Cutaways over the cut freeze too, and a voice on its own track waits.
+  Cutaways over the cut freeze too, and a voice on its own track finishes its word and waits. A word
+  that begins on that frame is said after the pause.
 - **Ramps** blend frames where they run fast, as a shutter would, and keep the clip's first and last
   frame whole. The sound keeps its pitch and has no seams (WSOLA). A clip under a voice on its own
-  track keeps its length, so nothing slides away from what is said; otherwise its length changes and
-  the rest moves along.
+  track keeps its length, so nothing slides away from what is said, and only the captions of its own
+  words follow the ramp; otherwise its length changes and the rest moves along.
+- **Reverse** takes the captions of the clip off, since nobody can read along, and writes them again
+  when it plays forwards.
 - **Steady** follows points all over a small grey copy (Lucas and Kanade) and takes the shift, turn
   and scale most of them agree on (RANSAC), so somebody walking through the shot does not count. The
   path is smoothed over 0.25, 0.7 or 2 seconds, the picture gets at most 6, 12 or 25% closer, and only
@@ -763,10 +787,13 @@ pub fn changes(base: &Project, next: &Project) -> Vec<Op>;
   the finished file; a shot that is steady already, or that has too little to hold on to, is refused.
 - **Follow** aims the crop at the face (`project.faces`, else `face_track`), or without one at what
   moves apart from the camera and what stands out by its colour. When that stays in place it only sets
-  the clip's focus. When it moves, it makes a cropped file whose window glides along.
+  the clip's focus. When it moves, it makes a cropped file whose window glides along. That file has
+  one shape: whoever changes `canvas` calls `let_go`, which gives those clips their whole picture
+  back and names them.
 - **Beats** come from `analyze::beats` and are kept in `.veecut/beats/`. `snap` rolls main-track cuts,
   so one clip gives what its neighbour takes and nothing else moves. It leaves cuts that would go
-  through a spoken word, run out of footage or break a freeze.
+  through a spoken word, run out of footage or break a freeze. Words come from the transcripts, and
+  from the captions only when there are none.
 
 ### `captions`
 
@@ -834,6 +861,13 @@ pub fn restyle_captions(project: &Project, look: &CaptionStyle) -> Result<Projec
 - Cuts are planned on the words as they are on the timeline (`said.rs`), so they hold after changes
   by hand. `timemap.rs` applies them: picture and voice are cut or retimed together; captions keep
   every word on its sound, titles are not split, music plays on.
+- Quiet is a pause only while a recording with words is on and nothing else is heard. Sound of a
+  second or more without words stays (`CutSettings::keep_sounds`; the recipes leave it out, since a
+  raw take is used for its talk). Where nobody has listened yet, nothing counts as quiet.
+- `actions/tests/times.rs` runs random cuts, speeds, freezes and crossfades on random edits and
+  checks that every kept word is heard once with its caption on it, that music has no hole, that
+  notes stay on their word and that one undo goes back. Run it with `VEECUT_TIMES=2000` after a
+  change to anything that moves time.
 - `make_shorter` picks whole sentences by `analyze::strengths` with a knapsack, so the result is
   within a twentieth of the length asked for whenever the sentences allow it.
 - Text and pictures are placed by `place.rs` with the same boxes the renderer draws
@@ -1540,11 +1574,12 @@ pub fn install(ws: &Workspace, progress: &mut dyn FnMut(&str)) -> Result<PathBuf
 pub fn is_sample(path: &Path) -> bool; // the tag install writes plus the voice's length (runs ffprobe)
 ```
 
-`listen` transcribes every recording heard in an edit: clips with sound on the main track or, when
-none is heard there, voices on audio tracks. Music, ducked beds and sound effects do not count.
-Recordings without speech are left out. The first transcript of a project is `transcript.json`,
-others are `transcript-<asset>.json`; a saved one is used again. Voice-overs VeeCut made count next to
-people on the main track, by the words saved with them.
+`listen` transcribes every recording heard in an edit that has no saved words yet: whatever
+`voices::all` finds, on any track. Recordings without speech are left out of the result and get an
+empty transcript, so nobody listens to them twice. The first transcript of a project is
+`transcript.json`, others are `transcript-<asset>.json`; a saved one is used again. The words of a
+file VeeCut made that keeps the time of its source (a clip's own sound, steady, follow) come from
+its source. Voice-overs VeeCut made count by the words saved with them.
 
 With `EditRequest.script`, `edit_until` speaks the script, keeps the recording in `footage/` with its
 words (`<file>.words.json`) and runs the recipe on it. No pause or repeated word is cut out of it. An

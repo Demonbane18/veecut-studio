@@ -342,7 +342,10 @@ impl Studio {
                 // The clips of one recording were finished in any order.
                 cards.sort_by_cached_key(|card| {
                     let new = self.new_projects.contains(&card.path);
-                    (!new, new.then(|| (card.name.len(), card.name.clone())))
+                    (
+                        !new,
+                        new.then(|| (card.name().len(), card.name().to_owned())),
+                    )
                 });
                 self.projects = cards;
             }

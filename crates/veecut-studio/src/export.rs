@@ -32,7 +32,7 @@ type Place = (&'static str, fn() -> Canvas);
 
 /// Where people post, with the shape a video has there.
 const PLACES: [Place; 4] = [
-    ("TikTok, Reels", Canvas::vertical),
+    ("TikTok and Reels", Canvas::vertical),
     ("YouTube", Canvas::landscape),
     ("Feed", Canvas::portrait),
     ("Square", Canvas::square),
@@ -1566,7 +1566,7 @@ mod tests {
         };
         assert_eq!(
             names(Canvas::landscape()),
-            ["TikTok, Reels", "YouTube", "Feed", "Square"]
+            ["TikTok and Reels", "YouTube", "Feed", "Square"]
         );
         let own = places(&canvas(720, 1280));
         assert_eq!((own.len(), own[0]), (5, ("Same as project", [720, 1280])));
@@ -2047,7 +2047,7 @@ mod tests {
             rig.studio.open_export();
             for (place, quality, captions, size) in [
                 ("YouTube", "Best quality", "SRT", (1920, 1080)),
-                ("TikTok, Reels", "Sharp 4K", "VTT", (2160, 3840)),
+                ("TikTok and Reels", "Sharp 4K", "VTT", (2160, 3840)),
             ] {
                 press(&mut rig, place);
                 press(&mut rig, quality);

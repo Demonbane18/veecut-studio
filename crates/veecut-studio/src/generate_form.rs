@@ -137,7 +137,8 @@ impl GeneratePanel {
             .collect();
         if !ratios.is_empty() {
             let mut shapes = vec![(None, "Same as video")];
-            shapes.extend(ratios.into_iter().map(|ratio| (Some(ratio), ratio)));
+            let named = |ratio| (Some(ratio), crate::shapes::name(ratio));
+            shapes.extend(ratios.into_iter().map(named));
             let mut ratio = self.ratio.as_deref();
             if kit::choice_row(ui, "Shape", &mut ratio, &shapes).changed() {
                 self.ratio = ratio.map(str::to_owned);

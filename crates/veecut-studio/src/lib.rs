@@ -14,6 +14,7 @@ mod notes;
 mod playback;
 mod previews;
 mod services;
+mod shapes;
 mod sheet;
 mod strips;
 #[cfg(test)]

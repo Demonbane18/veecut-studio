@@ -93,7 +93,7 @@ fn curves(ui: &mut Ui, state: &mut Inspector, tool: Option<&Tool>) {
         let strength = state.strength;
         let card = card.show(ui, |ui, rect| match curve {
             None => moves::nothing(ui, rect),
-            Some(curve) => draw(ui, rect, curve, strength),
+            Some(_) => curve_picture(ui, rect, curve, strength),
         });
         if card.card.clicked() && !on {
             chosen = Some(curve);
@@ -114,27 +114,19 @@ fn curves(ui: &mut Ui, state: &mut Inspector, tool: Option<&Tool>) {
     }
 }
 
-fn draw(ui: &Ui, rect: egui::Rect, curve: Curve, strength: Strength) {
-    let room = rect.shrink2(egui::vec2(10.0, 12.0));
-    let speed = |u: f64| curve.speed(strength, u);
-    let steps = 32;
-    let (mut low, mut high) = (f64::MAX, f64::MIN);
-    for step in 0..=steps {
-        let at = speed(f64::from(step) / f64::from(steps));
-        (low, high) = (low.min(at), high.max(at));
-    }
-    // Slow and normal speed keep their places beside each other on every card.
-    let (low, high) = (low.min(1.0), high.max(1.5));
-    let y = |at: f64| {
-        egui::lerp(
-            room.bottom()..=room.top(),
-            ((at - low) / (high - low)) as f32,
-        )
+/// A speed curve as a line over the clip's length, on the scale its strongest form needs.
+pub(crate) fn curve_picture(ui: &Ui, rect: egui::Rect, curve: Option<Curve>, strength: Strength) {
+    let room = rect.shrink2(egui::vec2(10.0, 9.0));
+    let speed = |u: f64| curve.map_or(1.0, |curve| curve.speed(strength, u));
+    // As speed is felt: from half to normal is as far as from normal to double.
+    let y = |speed: f64| {
+        let part = ((speed.log2() + 2.0) / 4.4).clamp(0.0, 1.0);
+        egui::lerp(room.bottom()..=room.top(), part as f32)
     };
     let line = egui::Stroke::new(1.0, theme::LINE_STRONG);
     ui.painter().hline(room.x_range(), y(1.0), line);
-    let points = (0..=steps).map(|step| {
-        let u = f64::from(step) / f64::from(steps);
+    let points = (0..=32).map(|step| {
+        let u = f64::from(step) / 32.0;
         egui::pos2(egui::lerp(room.x_range(), u as f32), y(speed(u)))
     });
     let ink = egui::Stroke::new(2.0, theme::ACCENT);

@@ -17,7 +17,21 @@ enum Kind {
     Project,
     /// A folder holding `SKILL.md`, or an archive the skill importer reads.
     Skill,
+    /// Any other folder, for the files in it.
+    Folder,
+    /// A `.cube` file, which colors a video.
+    Color,
     Other,
+}
+
+impl Kind {
+    /// Does something of its own, so nothing else can come with it.
+    fn alone(self) -> bool {
+        matches!(
+            self,
+            Self::Project | Self::Skill | Self::Folder | Self::Color
+        )
+    }
 }
 
 fn classify(path: &Path) -> Kind {
@@ -27,7 +41,7 @@ fn classify(path: &Path) -> Kind {
         } else if path.join("SKILL.md").is_file() {
             Kind::Skill
         } else {
-            Kind::Other
+            Kind::Folder
         };
     }
     if !path.is_file() {
@@ -39,6 +53,7 @@ fn classify(path: &Path) -> Kind {
         Some(InboxKind::Audio) => Kind::Audio,
         Some(InboxKind::Image) => Kind::Picture,
         None if name == PROJECT_FILE => Kind::Project,
+        None if name.ends_with(".cube") => Kind::Color,
         None if [".zip", ".tgz", ".tar.gz"]
             .iter()
             .any(|ext| name.ends_with(*ext)) =>
@@ -123,6 +138,10 @@ enum Plan {
         place: Option<Place>,
         skipped: Files,
     },
+    /// Add the files in this folder to the project.
+    AddFolder(PathBuf),
+    /// Color the video with this file.
+    Color(PathBuf),
     Open(PathBuf),
     AddSkill(PathBuf),
     /// Nothing here can be used, or not in one drop.
@@ -134,19 +153,21 @@ enum Plan {
 /// Decides what dropping `files` on `target` does. The hover layer shows [`Plan::hover`] and the
 /// drop runs the same plan.
 fn resolve(files: Files, screen: Screen, target: Target) -> Plan {
-    if let [(_, kind)] = files[..] {
-        match kind {
-            Kind::Project => return Plan::Open(files[0].0.clone()),
-            Kind::Skill => return Plan::AddSkill(files[0].0.clone()),
+    if let [(path, kind)] = files.as_slice() {
+        match (kind, screen) {
+            (Kind::Project, _) => return Plan::Open(path.clone()),
+            (Kind::Skill, _) => return Plan::AddSkill(path.clone()),
+            (Kind::Folder, Screen::Editor) => return Plan::AddFolder(path.clone()),
+            (Kind::Color, Screen::Editor) => return Plan::Color(path.clone()),
             _ => {}
         }
     }
     if matches!(screen, Screen::Start) {
         // Folders and texts too: the box says what it could not use.
         let usable = |(path, kind): &&(PathBuf, Kind)| match kind {
-            Kind::Project | Kind::Skill => false,
+            Kind::Video | Kind::Audio | Kind::Picture | Kind::Folder => true,
+            Kind::Project | Kind::Skill | Kind::Color => false,
             Kind::Other => welcome::usable(path),
-            _ => true,
         };
         let given: Vec<_> = files
             .iter()
@@ -252,14 +273,13 @@ impl Plan {
                 ([_], None) if skipped.is_empty() => "Drop to add to Files".into(),
                 _ => count(files.len(), skipped.len()),
             },
+            Plan::AddFolder(path) => format!("Drop to add the files in {}", filename(path)),
+            Plan::Color(path) => format!("Drop to color the video with {}", filename(path)),
             Plan::Open(_) => "Drop to open this project".into(),
             Plan::AddSkill(_) => "Drop to add this style or skill".into(),
             Plan::Refuse(files) => {
-                let text = if files
-                    .iter()
-                    .any(|(_, kind)| matches!(kind, Kind::Project | Kind::Skill))
-                {
-                    "Drop one project or style at a time"
+                let text = if files.len() > 1 && files.iter().any(|(_, kind)| kind.alone()) {
+                    "Drop these one at a time"
                 } else if files.len() == 1 {
                     "VeeCut cannot use this file"
                 } else {
@@ -276,7 +296,8 @@ impl Plan {
     fn border(&self, zone: Zone) -> Option<Zone> {
         match self {
             Plan::Import { place: Some(_), .. } => Some(zone),
-            Plan::Import { place: None, .. } => Some(Zone::Files),
+            Plan::Import { place: None, .. } | Plan::AddFolder(_) => Some(Zone::Files),
+            Plan::Color(_) => Some(Zone::Picture),
             Plan::Give(_) | Plan::Open(_) | Plan::AddSkill(_) => Some(Zone::Window),
             Plan::Refuse(_) | Plan::Wait(_) => None,
         }
@@ -293,9 +314,9 @@ fn count(added: usize, skipped: usize) -> String {
 
 /// The banner for what a drop could not use, naming each file.
 fn refusal(files: &[(PathBuf, Kind)]) -> String {
-    let (alone, unusable): (Vec<_>, Vec<_>) = files
-        .iter()
-        .partition(|(_, kind)| matches!(kind, Kind::Project | Kind::Skill));
+    let several = files.len() > 1;
+    let (alone, unusable): (Vec<_>, Vec<_>) =
+        (files.iter()).partition(|(_, kind)| several && kind.alone());
     let names = |files: Vec<&(PathBuf, Kind)>| {
         list(files.into_iter().map(|(path, _)| filename(path)).collect())
     };
@@ -307,8 +328,7 @@ fn refusal(files: &[(PathBuf, Kind)]) -> String {
     }
     if !unusable.is_empty() {
         message.push(format!(
-            "VeeCut cannot use {}. Drop a video, an audio file, a picture, a project folder, or a \
-             style folder or .zip.",
+            "VeeCut cannot use {}. Drop videos, pictures, sound or a folder.",
             names(unusable)
         ));
     }
@@ -443,6 +463,8 @@ impl Studio {
                 self.services.open_manage_skills();
             }
             Plan::Give(files) => self.start.give(files),
+            Plan::AddFolder(path) => self.import_from(ctx, path),
+            Plan::Color(path) => self.import_lut(ctx, path, None),
             Plan::Import {
                 files,
                 place,
@@ -470,7 +492,7 @@ impl Studio {
         match resolve(files, screen, target) {
             // ponytail: one batch at a time; queue batches if people drop again before the last
             // one lands.
-            Plan::Import { .. } if self.drops.import.is_some() => {
+            Plan::Import { .. } | Plan::AddFolder(_) if self.drops.import.is_some() => {
                 Plan::Wait("Wait for the files being added, then add more.")
             }
             Plan::Give(_) if self.start.working() => {
@@ -821,7 +843,8 @@ mod tests {
             (file(PROJECT_FILE), Kind::Project),
             (folder("my-edit", Some(PROJECT_FILE)), Kind::Project),
             (folder("my-look", Some("SKILL.md")), Kind::Skill),
-            (folder("empty", None), Kind::Other),
+            (folder("trip", None), Kind::Folder),
+            (file("Warm.CUBE"), Kind::Color),
             (temp.path().join("gone.mp4"), Kind::Other),
         ] {
             assert_eq!(classify(&path), kind, "{}", path.display());
@@ -960,6 +983,30 @@ mod tests {
             let plan = resolve(vec![skill.clone()], screen, on(Zone::Files));
             assert_eq!(plan, Plan::AddSkill(skill.0.clone()));
         }
+
+        // A folder brings its files and a color file colors the video. Only the first screen's
+        // box takes a folder too.
+        let trip = file("trip", Kind::Folder);
+        let warm = file("Warm.cube", Kind::Color);
+        let plan = resolve(vec![trip.clone()], Screen::Editor, on(Zone::Timeline));
+        assert_eq!(plan, Plan::AddFolder(trip.0.clone()));
+        assert_eq!(
+            plan.hover(),
+            ("Drop to add the files in trip".into(), false)
+        );
+        assert_eq!(plan.border(Zone::Timeline), Some(Zone::Files));
+        let plan = resolve(vec![warm.clone()], Screen::Editor, on(Zone::Window));
+        assert_eq!(plan, Plan::Color(warm.0.clone()));
+        assert_eq!(plan.border(Zone::Window), Some(Zone::Picture));
+        let both = vec![trip.clone(), warm.clone()];
+        let plan = resolve(both.clone(), Screen::Start, on(Zone::Window));
+        assert_eq!(plan, given(&["trip"]));
+        let plan = resolve(both.clone(), Screen::Editor, on(Zone::Window));
+        assert_eq!(plan, Plan::Refuse(both.clone()));
+        assert_eq!(refusal(&both), "Drop trip and Warm.cube one at a time.");
+        let plan = resolve(vec![warm.clone()], Screen::Start, on(Zone::Window));
+        assert_eq!(plan, Plan::Refuse(vec![warm.clone()]));
+        assert!(refusal(&[warm]).starts_with("VeeCut cannot use Warm.cube."));
 
         // Nothing usable: a warning, no outline, and a banner naming the file.
         let plan = resolve(vec![notes.clone()], Screen::Editor, on(Zone::Timeline));

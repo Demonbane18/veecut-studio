@@ -499,7 +499,7 @@ impl Studio {
             ui.weak(if several {
                 "Every selected clip".to_owned()
             } else if speed == was {
-                clock(long)
+                format!("{} long", clock(long))
             } else {
                 format!("{} to {after}", clock(long))
             });
@@ -513,7 +513,9 @@ impl Studio {
                 let card = kit::Card::new(curve.map_or("No curve", Curve::label))
                     .selected(on)
                     .without_plus();
-                let card = card.show(ui, |ui, rect| curve_picture(ui, rect, curve, strength));
+                let card = card.show(ui, |ui, rect| {
+                    inspector::curve_picture(ui, rect, curve, strength);
+                });
                 if card.card.clicked() && !on {
                     ramp = Some(curve);
                 }
@@ -667,25 +669,6 @@ impl Studio {
             self.add_first(ctx, file);
         }
     }
-}
-
-/// A speed curve as a line over the clip's length, on the scale its strongest form needs.
-fn curve_picture(ui: &egui::Ui, rect: egui::Rect, curve: Option<Curve>, strength: Strength) {
-    let room = rect.shrink2(egui::vec2(10.0, 9.0));
-    let speed = |u: f64| curve.map_or(1.0, |curve| curve.speed(strength, u));
-    // As speed is felt: from half to normal is as far as from normal to double.
-    let y = |speed: f64| {
-        let part = ((speed.log2() + 2.0) / 4.4).clamp(0.0, 1.0);
-        egui::lerp(room.bottom()..=room.top(), part as f32)
-    };
-    let line = egui::Stroke::new(1.0, theme::LINE_STRONG);
-    ui.painter().hline(room.x_range(), y(1.0), line);
-    let points = (0..=32).map(|step| {
-        let u = f64::from(step) / 32.0;
-        egui::pos2(egui::lerp(room.x_range(), u as f32), y(speed(u)))
-    });
-    let ink = egui::Stroke::new(2.0, theme::ACCENT);
-    ui.painter().add(egui::Shape::line(points.collect(), ink));
 }
 
 #[cfg(all(test, unix))]

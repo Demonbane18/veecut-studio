@@ -351,8 +351,13 @@ impl Studio {
     /// Asks for a folder and imports what is in it.
     pub(super) fn import_folder(&mut self, ctx: &egui::Context) {
         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-            self.run_file_job(ctx, None, move || Ok(Done::Folder(media_in(&folder))));
+            self.import_from(ctx, folder);
         }
+    }
+
+    /// Imports what is in `folder`.
+    pub(in crate::app) fn import_from(&mut self, ctx: &egui::Context, folder: PathBuf) {
+        self.run_file_job(ctx, None, move || Ok(Done::Folder(media_in(&folder))));
     }
 
     /// Reads a `.cube` file and filters `clip`, or the whole video, with it.

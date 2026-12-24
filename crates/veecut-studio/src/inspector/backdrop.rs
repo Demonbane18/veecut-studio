@@ -138,18 +138,17 @@ fn gradient(ui: &Ui, rect: egui::Rect, from: egui::Color32, to: egui::Color32, a
     let along = egui::Vec2::angled(angle.to_radians());
     let half = rect.size() / 2.0;
     let long = (along.x * half.x).abs() + (along.y * half.y).abs();
+    let mut edge = Vec::new();
+    let round = egui::epaint::RoundedRect::new(rect, 8.0);
+    egui::epaint::tessellator::path::rounded_rectangle(&mut edge, round);
+    // The color changes evenly along one line, so a fan of triangles has it right everywhere.
     let mut mesh = egui::Mesh::default();
-    // Inside the round corners of the card, which its own fill has already painted.
-    for corner in [
-        rect.left_top(),
-        rect.right_top(),
-        rect.right_bottom(),
-        rect.left_bottom(),
-    ] {
-        let at = (corner - rect.center()).dot(along) / long.max(1.0);
-        mesh.colored_vertex(corner, from.lerp_to_gamma(to, (at + 1.0) / 2.0));
+    for at in &edge {
+        let part = (*at - rect.center()).dot(along) / long.max(1.0);
+        mesh.colored_vertex(*at, from.lerp_to_gamma(to, (part + 1.0) / 2.0));
     }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
+    for corner in 2..edge.len() as u32 {
+        mesh.add_triangle(0, corner - 1, corner);
+    }
     ui.painter().add(egui::Shape::mesh(mesh));
 }

@@ -309,6 +309,7 @@ fn styles() -> Vec<(Part, Style)> {
             t.style.color = Some(ink);
         });
     }
+    add(Social, "Shop now", "Shop now", Preset::Cta, &as_is);
 
     for (_, style) in &mut all {
         if style.name == "Neon" {
@@ -355,6 +356,9 @@ fn name_for(text: &str, taken: &[Style]) -> String {
             name.push(' ');
         }
         name.extend(word.chars().take(16));
+    }
+    if name.is_empty() {
+        name = "Style".into();
     }
     let free = |name: &str| taken.iter().all(|style| style.name != name);
     let mut names = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name} {n}")));

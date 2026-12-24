@@ -97,6 +97,8 @@ fn a_click_adds_at_the_playhead_and_one_undo_takes_it_away() {
                 rig.frame(vec![]);
             }
             rig.frame(vec![egui::Event::Text("Hello".into())]);
+            // Going on with something else keeps the words.
+            rig.click("Text", false);
             rig.frame(vec![]);
             let ItemBody::Text(text) = &added(&rig)[0].body else {
                 panic!("not a text");

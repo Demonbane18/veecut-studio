@@ -1,22 +1,28 @@
 //! A title: its words, its preset, what differs from the preset, its place and how it comes and
 //! goes. Also the fonts there are.
 use super::*;
+use egui::text::{CCursor, CCursorRange};
 
 pub(super) fn form(ui: &mut Ui, project: &Project, dir: &Path, id: &str, t: &mut Text) -> bool {
     let edit = ui.data_mut(|data| data.remove_temp::<String>(Id::unique(EDIT_WORDS)));
     let edit = edit.is_some_and(|wanted| wanted == id);
     let mut ch = draft_widget(ui, &mut t.text, |ui, text| {
-        let words = ui.add(
-            TextEdit::multiline(text)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text("*Accent* a word with asterisks"),
-        );
+        let mut words = TextEdit::multiline(text)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .hint_text("*Accent* a word with asterisks")
+            .show(ui);
+        let field = words.response.response;
         if edit {
-            words.request_focus();
-            words.scroll_to_me(None);
+            field.request_focus();
+            field.scroll_to_me(None);
+            // What is typed first takes the place of the old words.
+            let all = words.galley.end();
+            let all = CCursorRange::two(CCursor::new(0), all);
+            words.state.cursor.set_char_range(Some(all));
+            words.state.store(ui.ctx(), field.id);
         }
-        words
+        field
     });
     let presets = TextPreset::ALL.iter().copied();
     ch |= pick(ui, "Preset", &mut t.preset, presets, TextPreset::label);
@@ -89,7 +95,7 @@ fn style(ui: &mut Ui, s: &mut TextStyle, families: &[String], height: f32) -> bo
 
 const EDIT_WORDS: &str = "edit-words";
 
-/// Puts the cursor in the words of title `id` when the inspector next shows it.
+/// Selects the words of title `id` to type over when the inspector next shows it.
 pub(crate) fn edit_words(ctx: &egui::Context, id: &str) {
     ctx.data_mut(|data| data.insert_temp(Id::unique(EDIT_WORDS), id.to_owned()));
 }

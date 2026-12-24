@@ -23,7 +23,7 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Stickers: 157 pictures, arrows, ticks and labels like "Wait for it", and pictures of your own. Search in English or Tagalog, click one, and it lands beside the face with a small pop. It can pulse, float or wiggle. `veecut sticker fire --at 5` and "add a fire sticker at 5 seconds" do the same.
 - Tabs for text styles, effects, transitions and stickers, with cards that move when you point at them, on your own clip where that helps. A click adds one at the playhead, or drag it onto the timeline or the picture. Every step is one Undo.
 - Put a transition on one cut or on every cut, and set how long it takes.
-- Keep a text style of your own: select a text and press **Save as mine**.
+- Keep a text style of your own: select a text, open **Text > Mine** and press **Save this style**.
 - Shapes come in, leave and loop like text and clips, and there is a check mark.
 
 ### Changed

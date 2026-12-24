@@ -77,7 +77,7 @@ The **Audio** tab has two parts:
 
 Each card in **Text** shows its style and moves when you point at it. Click one and it goes in at the playhead, clear of the face, ready for you to type. Click another right after to change your mind; the plus adds a second one. You can also drag a card onto the timeline or the picture.
 
-Marker wipes a highlighter band in behind its words. Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress. To keep a look you made, select the text and press **Save as mine**. It is then under **Mine** in every project.
+Marker wipes a highlighter band in behind its words. Meter is a twelve-segment bar that fills over the item's length, so one that spans the video shows story progress. To keep a look you made, select the text, open **Mine** and press **Save this style**. It is there in every project.
 
 ## Effects, transitions and stickers
 

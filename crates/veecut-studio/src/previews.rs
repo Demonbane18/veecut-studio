@@ -36,6 +36,8 @@ const MOST: usize = 24 << 20;
 /// Seconds between two frames, and the frames of a round of text.
 const STEP: f64 = Gallery::SECONDS / Gallery::FRAMES as f64;
 const TEXT_FRAMES: usize = 18;
+/// Frames in a row of a texture. One long strip is more than some graphics chips take.
+const ACROSS: usize = 6;
 
 /// What a card shows.
 #[derive(Clone)]
@@ -128,7 +130,7 @@ fn open(path: &Path) -> Result<RgbaImage> {
     Ok(file.decode()?.thumbnail(256, 256).into_rgba8())
 }
 
-/// The frames of a card, one below the other.
+/// The frames of a card in one texture, `ACROSS` in a row.
 struct Strip {
     texture: egui::TextureHandle,
     frames: usize,
@@ -337,16 +339,21 @@ impl Previews {
 
 /// Fills `rect` with one frame, cut to its shape, with the corners of a card.
 fn paint(ui: &egui::Ui, rect: egui::Rect, strip: &Strip, frame: usize) {
-    let size = strip.texture.size_vec2();
-    let size = egui::vec2(size.x, size.y / strip.frames as f32);
+    let across = strip.frames.min(ACROSS);
+    let grid = egui::vec2(across as f32, strip.frames.div_ceil(across) as f32);
+    let size = strip.texture.size_vec2() / grid;
     let scale = (rect.width() / size.x).max(rect.height() / size.y);
     let seen = rect.size() / (size * scale);
-    let part = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), seen);
-    let down = |y: f32| (frame as f32 + y) / strip.frames as f32;
-    let part = egui::Rect::from_min_max(
-        egui::pos2(part.left(), down(part.top())),
-        egui::pos2(part.right(), down(part.bottom())),
+    // Half a pixel in from the edge nothing of the frame beside it mixes in.
+    let part = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), seen).intersect(
+        egui::Rect::from_min_max(
+            (egui::vec2(0.5, 0.5) / size).to_pos2(),
+            (egui::Vec2::splat(1.0) - egui::vec2(0.5, 0.5) / size).to_pos2(),
+        ),
     );
+    let corner = egui::vec2((frame % across) as f32, (frame / across) as f32);
+    let place = |at: egui::Pos2| ((corner + at.to_vec2()) / grid).to_pos2();
+    let part = egui::Rect::from_min_max(place(part.min), place(part.max));
     let shape = egui::epaint::RectShape::filled(rect, theme::CARD_RADIUS, theme::IMAGE_TINT);
     ui.painter()
         .add(shape.with_texture(strip.texture.id(), part));
@@ -377,7 +384,10 @@ fn start() -> (Shared, mpsc::Receiver<Drawn>) {
             let picture = artist.draw(&job).ok().filter(|frames| !frames.is_empty());
             let picture = picture.map(|frames| {
                 let rest = rest(&job.subject, &frames);
-                (stack(&frames), frames.len(), rest)
+                let all = sheet(&frames, ACROSS);
+                let size = [all.width() as usize, all.height() as usize];
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, all.as_raw());
+                (image, frames.len(), rest)
             });
             if done.send((job.key, picture)).is_err() {
                 return;
@@ -407,15 +417,18 @@ fn cache() -> PathBuf {
     all.join(mine)
 }
 
-fn stack(frames: &[RgbaImage]) -> egui::ColorImage {
+/// All frames in one picture, `across` in a row.
+fn sheet(frames: &[RgbaImage], across: usize) -> RgbaImage {
     let (width, height) = frames[0].dimensions();
-    let pixels: Vec<u8> = frames
-        .iter()
-        .flat_map(|frame| frame.as_raw())
-        .copied()
-        .collect();
-    let size = [width as usize, height as usize * frames.len()];
-    egui::ColorImage::from_rgba_unmultiplied(size, &pixels)
+    let across = across.min(frames.len());
+    let rows = frames.len().div_ceil(across) as u32;
+    let mut all = RgbaImage::new(width * across as u32, height * rows);
+    for (i, frame) in frames.iter().enumerate() {
+        let x = i64::from(width) * (i % across) as i64;
+        let y = i64::from(height) * (i / across) as i64;
+        image::imageops::replace(&mut all, frame, x, y);
+    }
+    all
 }
 
 /// Draws cards on the worker. Fonts and the last footage stay loaded between them.
@@ -500,13 +513,8 @@ impl Artist {
 }
 
 fn keep(file: &Path, frames: &[RgbaImage]) -> Result<()> {
-    let (width, height) = frames[0].dimensions();
-    let mut all = RgbaImage::new(width, height * frames.len() as u32);
-    for (i, frame) in frames.iter().enumerate() {
-        image::imageops::replace(&mut all, frame, 0, i64::from(height) * i as i64);
-    }
     let mut bytes = std::io::Cursor::new(Vec::new());
-    all.write_to(&mut bytes, image::ImageFormat::Png)?;
+    sheet(frames, 1).write_to(&mut bytes, image::ImageFormat::Png)?;
     fs::create_dir_all(file.parent().context("the cache has a folder")?)?;
     fsutil::write_atomic(file, bytes.get_ref())
 }

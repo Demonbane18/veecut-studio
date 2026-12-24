@@ -15,6 +15,7 @@ mod inputs;
 mod list;
 mod loudness;
 mod picture;
+mod pictures;
 mod place;
 mod said;
 mod sound;
@@ -339,6 +340,7 @@ fn run_after(
         "save_sound" => voice::save(&mut edit),
         "picture_here" => picture::here(&mut edit),
         "add_broll" => picture::broll(&mut edit),
+        "find_pictures" => pictures::find(&mut edit),
         "hide_this" => picture::hide(&mut edit),
         "blur_background" => background::blur(&mut edit),
         "remove_background" => background::remove(&mut edit),
@@ -408,7 +410,7 @@ pub fn download_first(steps: &[Match], scene: &Scene) -> Option<u64> {
     }
     let needs_words = |step: &Match| match step.action {
         "cut_pauses" | "cut_retakes" | "cut_phrase" | "make_shorter" | "speed_silence"
-        | "add_captions" | "punch_ins" | "add_broll" => true,
+        | "add_captions" | "punch_ins" | "add_broll" | "find_pictures" => true,
         "add_hook" => !step.inputs.contains_key("text"),
         _ => step.inputs.contains_key("phrase"),
     };

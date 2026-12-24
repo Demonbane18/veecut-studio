@@ -8,16 +8,19 @@ mod beat;
 mod choose;
 mod documentary;
 mod edges;
+pub(crate) mod finding;
 mod listen;
 mod receipt;
 pub mod sample;
+mod scenery;
 mod speech;
+mod subjects;
 pub use choose::{Missing, Need, choose, folder, quoted, quoted_path};
 pub use listen::{NobodySpeaks, heard, listen, unheard};
 pub(crate) use listen::{known, listen_downloads, no_words, speakers};
 pub(crate) use receipt::{REVIEW_PREFIX, SUMMARY_PREFIX};
 pub use receipt::{open_notes, save_edit_receipt};
-pub(crate) use speech::{Camera, punch_between, speed_label};
+pub(crate) use speech::{BELOW_PICTURE, Camera, punch_between, speed_label};
 
 use std::path::{Path, PathBuf};
 
@@ -114,7 +117,7 @@ pub struct EditRequest {
     pub clips: usize,
     /// Render a draft at the end.
     pub render: bool,
-    /// Documentary edits: search free, licence-tracked footage for lines without B-roll.
+    /// Documentaries and explainers: search free, licence-tracked pictures for lines without any.
     pub find: bool,
     /// Explainer camera motion; omission preserves the recipe's original motion.
     pub motion: Option<ExplainerMotion>,
@@ -247,20 +250,6 @@ pub fn edit_until(
         None => None,
     };
     let req = narrated.as_ref().unwrap_or(req);
-    // The recipe that looks for pictures also does it for a faceless video, in the shape of that.
-    let looking = match req.kind == VideoKind::Explainer && req.find {
-        true => {
-            let (voice, broll) = speech::narration(req)?;
-            Some(EditRequest {
-                voice: Some(voice),
-                broll,
-                sources: Vec::new(),
-                ..req.clone()
-            })
-        }
-        false => None,
-    };
-    let req = looking.as_ref().unwrap_or(req);
     let mut job = Job {
         ws,
         req,
@@ -276,11 +265,11 @@ pub fn edit_until(
         }
         VideoKind::Podcast => speech::podcast(&mut job, &mut forward),
         VideoKind::Clips => speech::clips(&mut job, &mut forward),
-        VideoKind::Explainer if !req.find => speech::explainer(&mut job, &mut forward),
+        VideoKind::Explainer => speech::explainer(&mut job, &mut forward),
         VideoKind::Vlog | VideoKind::Promo | VideoKind::MusicVideo => {
             beat::edit(&mut job, &mut forward)
         }
-        VideoKind::Documentary | VideoKind::Explainer => documentary::edit(&mut job, &mut forward),
+        VideoKind::Documentary => documentary::edit(&mut job, &mut forward),
     };
     if cancel.is_stopped() {
         discard_unfinished(ws, &job.report);

@@ -221,6 +221,15 @@ pub(super) const MEANINGS: &[(&str, &[&str])] = &[
         "sa umpisa",
     ]),
     ("PICTURE", &["picture", "photo", "image", "pic", "litrato", "larawan", "screenshot"]),
+    ("FINDPICTURES", &[
+        "find picture", "find free picture", "find photo", "find free photo", "find image",
+        "find footage", "find free footage", "find a picture", "search picture",
+        "search for picture", "search for free picture", "look for picture",
+        "look for free picture", "look for photo", "get free picture", "find b roll",
+        "hanapan ng picture", "hanapan ng photo", "hanapan ng litrato", "hanapan ng larawan",
+        "hanap picture", "hanap ng picture", "maghanap ng picture", "maghanap ng litrato",
+        "humanap ng picture",
+    ]),
     ("BROLL", &[
         "b roll", "broll", "cutaway", "b roll shot", "b roll footage", "b roll clip", "footage",
         "overlay footage", "extra footage",

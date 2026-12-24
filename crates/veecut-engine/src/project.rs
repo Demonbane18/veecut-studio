@@ -1397,6 +1397,10 @@ pub struct Adjust {
     pub frame: Option<Rect>,
 }
 
+/// The id of the track with the moving background of a video without a camera. It is behind the
+/// clips of the main track, has no length of its own, and nobody picks it up by accident.
+pub const SCENERY: &str = "background";
+
 /// How a picture fills its frame when the aspect ratios differ.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -2797,6 +2801,7 @@ impl Project {
     pub fn duration(&self) -> f64 {
         self.tracks
             .iter()
+            .filter(|t| t.id != SCENERY)
             .flat_map(|t| t.items.iter())
             .map(Item::end)
             .fold(0.0, f64::max)

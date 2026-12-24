@@ -741,6 +741,16 @@ pub(super) static ACTIONS: &[Action] = &[
         kinds: &[],
     },
     Action {
+        id: "find_pictures",
+        name: "Find pictures",
+        about: "Asks free picture sites for what you name",
+        icon: "globe",
+        group: Group::Picture,
+        words: &["find pictures", "find free pictures", "hanapan ng pictures"],
+        inputs: &[],
+        kinds: &[],
+    },
+    Action {
         id: "hide_this",
         name: "Hide this",
         about: "Blurs a spot people should not see",

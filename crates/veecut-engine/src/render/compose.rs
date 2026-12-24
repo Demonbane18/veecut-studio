@@ -11,7 +11,7 @@ use tiny_skia::{Color, Pixmap, Transform};
 use crate::graphics::{self, Animated, Graphics, transformed_region};
 use crate::project::{
     Animate, Asset, Backdrop, Blend, Clip, Filter, Fit, Item, ItemBody, Look, Mask, Point, Project,
-    Rect, Text, TextPreset, TrackKind, TransitionKind,
+    Rect, SCENERY, Text, TextPreset, TrackKind, TransitionKind,
 };
 
 use super::backdrop::{Backdrops, Hole, Source};
@@ -191,10 +191,19 @@ pub(crate) fn render_at(
         .find(|(_, tr)| tr.items.iter().any(|i| i.clip().is_some_and(Clip::cut_out)))
         .map(|(i, _)| i);
     let fps = project.canvas.fps.max(1.0);
+    let filled = (project.tracks.iter())
+        .filter(|track| track.kind == TrackKind::Main && !track.hidden)
+        .any(|track| track.items.iter().any(|item| item.contains(f.t)));
     for (ti, track) in overlays() {
         if behind == Some(ti) {
             gfx.draw_behind(project, f.t, &mut pixmap.as_mut());
         }
+        let scenery = track.id == SCENERY;
+        if scenery && filled {
+            continue;
+        }
+        // A click goes through it.
+        let targets = scenery.then(|| gfx.targets.take()).flatten();
         for (i, item) in track.items.iter().enumerate() {
             if !item.contains(f.t) {
                 continue;
@@ -234,6 +243,9 @@ pub(crate) fn render_at(
                 }
                 ItemBody::Text(_) | ItemBody::Caption(_) => {}
             }
+        }
+        if scenery {
+            gfx.targets = targets;
         }
     }
     if behind.is_none() {

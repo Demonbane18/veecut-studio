@@ -15,6 +15,10 @@ use crate::project::{
 };
 use crate::render::math::pose_at;
 
+mod cuts;
+
+pub use cuts::{EveryCut, every_cut};
+
 const EPS: f64 = 1e-6;
 
 fn punch() -> f32 {

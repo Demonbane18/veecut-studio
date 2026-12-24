@@ -2188,6 +2188,11 @@ Graphics V3 (see CREDITS.md); the code is new.
 - `render/effects.rs` draws the effects since format 5; `fx.rs` has the older ones and the tools
   both share. Moving effects go by the frame's time and repeat every `1 / speed` seconds (`dust`:
   48 changes). Settings left at 0 take the default in `Fx::params`.
+- `ops::every_cut(&Project, Option<&Transition>) -> EveryCut { ops, cuts, skipped }` puts one
+  transition on every main cut, or takes all away, as patches for one `apply_all`. It uses at most
+  half of the shorter clip, leaves out cuts where less than half the length would fit, and spaces
+  flashing kinds at least 0.4 s apart. A crossfade lengthens the clip before it by the blend, so
+  nothing on the timeline moves; a cut whose file has no more to show is left out.
 - Press Start 2P (OFL, from upstream Google Fonts) is embedded and preferred over an installed copy.
 - Kit sounds `chiptune` (a seamless 27.4 s loop, 16 bars at 140 BPM), `coin` (0.25 s, 988 to
   1319 Hz) and `blip` (a 45 ms pip). Kit v3 adds `tonal_pop` and `shimmer` for Graphite,

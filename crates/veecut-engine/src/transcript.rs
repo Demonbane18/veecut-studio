@@ -14,6 +14,8 @@ use crate::captions;
 use crate::ops::{Applied, Op, apply};
 use crate::project::Project;
 
+mod near;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Transcript {
     /// Asset id this transcript belongs to.
@@ -179,6 +181,15 @@ pub struct PhraseMatch {
     pub sentence: String,
 }
 
+impl PhraseMatch {
+    /// The words as the transcript has them, without the punctuation around them.
+    pub fn said(&self) -> String {
+        let words: Vec<_> = self.words.iter().map(|word| word.text.as_str()).collect();
+        let edge = |c: char| !c.is_alphanumeric() && c != '%';
+        words.join(" ").trim_matches(edge).to_owned()
+    }
+}
+
 /// What `cut_phrase` removed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PhraseCut {
@@ -208,6 +219,8 @@ pub struct SpeechIndex {
 struct Token {
     word: Raw,
     normalized: String,
+    /// Its letters when it is written out ("we've" is "we have"), for near matches.
+    written: Option<String>,
     run: usize,
     ends_line: bool,
 }
@@ -220,6 +233,8 @@ pub struct SpeechRange {
     pub context: Range<usize>,
     pub from: f64,
     pub to: f64,
+    /// Not the phrase itself, but the nearest words to it.
+    pub near: bool,
 }
 
 impl SpeechIndex {
@@ -243,7 +258,8 @@ impl SpeechIndex {
     }
 
     /// An empty field browses the kept speech in short lines. Otherwise use the same
-    /// whole-word, overlapping matches as `find_phrase`, without copying whole sentences.
+    /// whole-word, overlapping matches as `find_phrase`, without copying whole sentences, or the
+    /// nearest words when there are none.
     pub fn search(&self, phrase: &str) -> Result<Vec<SpeechRange>> {
         let mut results = Vec::new();
         if phrase.trim().is_empty() {
@@ -263,6 +279,13 @@ impl SpeechIndex {
         } else {
             for (i, win) in self.matching(phrase)? {
                 results.push(self.range(i, i + win.len() - 1, 3));
+            }
+            if results.is_empty() {
+                for (i, win) in self.near(phrase) {
+                    let near = true;
+                    let range = self.range(i, i + win.len() - 1, 3);
+                    results.push(SpeechRange { near, ..range });
+                }
             }
         }
         Ok(results)
@@ -284,6 +307,7 @@ impl SpeechIndex {
             context: self.tokens[left].word.index..self.tokens[right].word.index + 1,
             from: a.word.t_start,
             to: b.word.t_end,
+            near: false,
         }
     }
 }
@@ -398,6 +422,7 @@ impl Transcript {
                 (!normalized.is_empty()).then(|| Token {
                     word,
                     normalized,
+                    written: near::written_out(text),
                     run,
                     ends_line: text.ends_with(['.', '?', '!', '…']),
                 })
@@ -409,11 +434,35 @@ impl Transcript {
     /// Each match with its exact (unrounded) timeline range.
     fn matches(&self, project: &Project, phrase: &str) -> Result<Vec<(PhraseMatch, f64, f64)>> {
         let index = self.speech_index(project);
-        let matches = index.matching(phrase)?;
+        let found = index.matching(phrase)?;
+        Ok(self.describe(found.map(|(_, win)| win)))
+    }
+
+    /// The words nearest to `phrase`, the nearest first, for when nobody says it in exactly these
+    /// words: "we've" for "we have", "railcars" for "rail cars", or a few letters off. Search and
+    /// cut them by their own words; `occurrence` counts those.
+    pub fn near_phrase(&self, project: &Project, phrase: &str) -> Vec<PhraseMatch> {
+        let index = self.speech_index(project);
+        let near = index.near(phrase).into_iter().map(|(_, win)| win);
+        let mut found: Vec<PhraseMatch> = self.describe(near).into_iter().map(|m| m.0).collect();
+        for near in &mut found {
+            let same = self.find_phrase(project, &near.said()).unwrap_or_default();
+            let place = same
+                .iter()
+                .find(|m| m.timeline_start == near.timeline_start);
+            near.occurrence = place.map_or(1, |m| m.occurrence);
+        }
+        found
+    }
+
+    fn describe<'a>(
+        &self,
+        matches: impl Iterator<Item = &'a [Token]>,
+    ) -> Vec<(PhraseMatch, f64, f64)> {
         let sentences = self.sentences();
         let sentence_of = |i: usize| sentences.get(sentences.partition_point(|s| s.end_word <= i));
         let mut out = Vec::new();
-        for (_, win) in matches {
+        for win in matches {
             let (first, last) = (&win[0].word, &win[win.len() - 1].word);
             let sentence = match (sentence_of(first.index), sentence_of(last.index)) {
                 (Some(a), Some(b)) if a.first <= b.end_word => self.words[a.first..b.end_word]
@@ -443,7 +492,7 @@ impl Transcript {
                 last.t_end,
             ));
         }
-        Ok(out)
+        out
     }
 
     /// Every place `phrase` is spoken in the edit as it plays now, numbered from 1 in timeline
@@ -470,10 +519,21 @@ impl Transcript {
     ) -> Result<PhraseCut> {
         let found = self.matches(project, phrase)?;
         let pick = match (occurrence, found.len()) {
-            (_, 0) => bail!(
-                "{phrase:?} is not spoken in the part of {} that plays",
-                self.asset
-            ),
+            (_, 0) => {
+                let near: Vec<String> = (self.near_phrase(project, phrase).iter())
+                    .map(|m| format!("{:?} at {:.3}s", m.said(), m.timeline_start))
+                    .collect();
+                if near.is_empty() {
+                    bail!(
+                        "{phrase:?} is not spoken in the part of {} that plays",
+                        self.asset
+                    );
+                }
+                bail!(
+                    "{phrase:?} is not spoken in exactly these words. Nearest: {}. Use the words as they are spoken",
+                    near.join(", ")
+                )
+            }
             (Some(n), len) if n == 0 || n > len => bail!(
                 "{phrase:?} is spoken {len} time(s); occurrence {n} does not exist (use 1..{len})"
             ),
@@ -648,6 +708,58 @@ mod tests {
         assert_eq!(m.sentence, "Hello there friend");
         near(m.source_start, 5.0);
         near(m.timeline_end, 5.9);
+    }
+
+    #[test]
+    fn a_phrase_nobody_says_like_that_offers_the_nearest_words() {
+        let text = "Something we've never done. It is transported in special railcars. We've \
+            got 25 of them, and we don't stop. The outcomes were good.";
+        let words: Vec<(&str, f64, f64)> = text
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, word)| (word, i as f64, i as f64 + 0.8))
+            .collect();
+        let t = tr(&words);
+        let p = project(&[("a", 0.0, 60.0)]);
+        let near = |phrase: &str| -> Vec<(String, usize)> {
+            assert!(t.find_phrase(&p, phrase).unwrap().is_empty(), "{phrase:?}");
+            let found = t.near_phrase(&p, phrase);
+            found.iter().map(|m| (m.said(), m.occurrence)).collect()
+        };
+        for (wanted, said) in [
+            ("we have never done", "we've never done"),
+            ("special rail cars", "special railcars"),
+            (
+                "We\u{2019}ve got twenty five of them",
+                "We've got 25 of them",
+            ),
+            ("we do not stop", "we don't stop"),
+            ("it's transported", "It is transported"),
+            ("the outcome were good", "The outcomes were good"),
+            ("transportet in special", "transported in special"),
+        ] {
+            assert_eq!(near(wanted).first(), Some(&(said.into(), 1)), "{wanted:?}");
+        }
+        // Both places, each with the number that cuts it.
+        let both: Vec<(String, usize)> = vec![("we've".into(), 1), ("We've".into(), 2)];
+        assert_eq!(near("we have"), both);
+        assert!(near("a recipe for apple pie").is_empty());
+        assert!(near("so").is_empty(), "too short to guess");
+
+        // Studio's search falls back to them; cutting asks for the spoken words.
+        let rows = t.speech_index(&p).search("rail cars").unwrap();
+        assert!(rows.len() == 1 && rows[0].near);
+        let mut cut = p.clone();
+        let error = t
+            .cut_phrase(&mut cut, "special rail cars", None)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("\"special railcars\" at 8.000s"),
+            "{error}"
+        );
+        assert_eq!(cut, p);
+        t.cut_phrase(&mut cut, "special railcars", Some(1)).unwrap();
+        assert!(cut.duration() < p.duration());
     }
 
     #[test]

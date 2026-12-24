@@ -24,12 +24,9 @@ fn voices_on(project: &Project, kind: TrackKind) -> Vec<&Asset> {
         .iter()
         .filter(|track| track.kind == kind && !track.muted)
         .flat_map(|track| track.items.iter().filter_map(Item::clip))
-        .filter(|clip| !clip.muted && clip.volume > 0.0 && !clip.duck);
+        .filter(|clip| ops::speaks(project, clip));
     for asset in clips.filter_map(|clip| project.asset(&clip.asset)) {
-        if asset.has_audio
-            && !matches!(asset.role, AssetRole::Music | AssetRole::Sfx)
-            && !found.iter().any(|known| known.id == asset.id)
-        {
+        if !found.iter().any(|known| known.id == asset.id) {
             found.push(asset);
         }
     }
@@ -55,16 +52,24 @@ pub fn listen(
     let opts = transcribe_options(style_language(&Style::load(&ws.style_path())?))?;
     let mut heard = Vec::new();
     for asset in speakers(project) {
-        let words = words_of(
-            &project.asset_path(dir, asset),
-            &asset.id,
-            &transcript_path(dir, &asset.id),
-            &opts,
-            cancel,
-            progress,
-        );
-        match words {
-            Ok(transcript) => heard.push(transcript),
+        let path = transcript_path(dir, &asset.id);
+        if let Ok(saved) = Transcript::load(&path)
+            && saved.asset == asset.id
+        {
+            heard.push(saved);
+            continue;
+        }
+        gate(cancel)?;
+        let recording = Recording {
+            file: &project.asset_path(dir, asset),
+            duration: asset.duration,
+            samples: &pcm(project, dir, &asset.id)?,
+        };
+        match hear(ws, &recording, &asset.id, &opts, cancel, progress) {
+            Ok(transcript) => {
+                transcript.save(&path)?;
+                heard.push(transcript);
+            }
             Err(error) if error.is::<NoSpeech>() => {}
             Err(error) => return Err(error),
         }

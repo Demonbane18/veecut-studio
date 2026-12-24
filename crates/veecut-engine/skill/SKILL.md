@@ -42,7 +42,7 @@ The editor is already open and previews changes. Skip the first-time steps. Try 
 
 1. Read the rules first: `veecut rules`. They beat the style, and the style beats the recipe defaults.
 2. Pick the kind of video (table below) and open its file under the loaded skill's `workflows/` directory. Ask only the questions that file lists.
-3. Run the recipe: `veecut edit [FILE] --kind K --json`. FILE is a path or the name of a file in `inbox/`. Without FILE it edits the newest video in `inbox/`. Long recordings take minutes; wait for it.
+3. Run the recipe: `veecut edit [FILE] --kind K --json`. FILE is a path, the name of a file in `inbox/`, or a folder with recordings, music, a narration or text; several files are fine. Without FILE it edits the newest video in `inbox/`. Long recordings take minutes; wait for it.
 4. Read the result. `summary` says what the recipe did, `drafts` lists rendered files and `projects` lists project folders. Use the matching `project_slugs` entry with `-p` (MCP `project`) for follow-up edits, especially after making several clips. `review` lists decisions still needing a look. Review times say source or timeline; use `veecut transcript` to map source words to the edit. Studio keeps these items under Needs review until dismissed. Never dismiss them without checking or asking the user.
 5. If you can look at images, look before the user does: `veecut frames` saves a contact sheet, `veecut frame --at T` saves one frame. Both default to the project's `.cache/`; leave check images there, never in `inbox/` or `outbox/`. Check that captions stay off the mouth, the hook is readable and nothing is cut off at the edges.
 6. Outside Studio, open the returned draft path for the user: `open "PATH"` on macOS, `start "" "PATH"` on Windows, `xdg-open "PATH"` on Linux. Never guess a version number. With `--no-render` (MCP `no_render: true`) the timeline is saved but there is no new video to open.
@@ -68,7 +68,7 @@ The editor is already open and previews changes. Skip the first-time steps. Try 
 | A song with footage, or a lyric video | `music-video` | `workflows/music-video.md` |
 | A talk to camera to cut into a fast documentary with found footage ("documentary", "Editor V1 style", "found footage edit") | `documentary` | `workflows/documentary.md` |
 
-Without `--kind`, `veecut edit` uses `talking-head-short`, or `talking-head-long` when the style format is `horizontal`. If you cannot tell which kind fits, ask one short question with two or three of these choices.
+Without `--kind`, `veecut edit` chooses from the files (a screen recording is a tutorial, clips with a song a vlog) and says why; run it again with `--kind` when the user wants something else. When something is missing it names all of it before it starts, with a command that works. If you cannot tell which kind fits, ask one short question with two or three of these choices.
 
 For original faceless production, the explainer workflow covers factual script/beat planning,
 own narration, licensed visuals and `--motion hold|push|glide`. Read `reference/sourcing.md`
@@ -90,7 +90,20 @@ These habits keep small models on track, and they work for big ones too.
 - Put the ops for one note in one JSON array so they apply together.
 - On Windows, quoting JSON on the command line is fragile. Write the ops to a file and run `veecut ops --file ops.json`.
 - `veecut schema` lists every op with its fields and types on one short page. `veecut schema OP` prints the full JSON schema of one op; you rarely need it.
+- `veecut list transitions|effects|filters|animations|shapes|fonts` prints the names you can use, with one line about each. Never guess a name. Over MCP, pass `names` to `schema`.
 - `set` paths follow `veecut status --json`: `/captions/size`, `/captions/position` (smaller is higher), `/look/preset`, `/audio/duck_db`, `/tracks/N/muted`.
+
+## Clip tools
+
+Each takes a clip id, or `--at SECONDS` for the main-track clip playing then, makes a new file in the project's `media/` folder and is one undo step. The recording stays as it is, and captions, titles and music stay in time.
+
+- `veecut clip freeze --at T [--seconds 2]` holds the frame at T.
+- `veecut clip reverse [ITEM] [--sound]` plays it backwards; run it again to play it forwards.
+- `veecut clip ramp [ITEM] --curve C [--strength light|medium|strong] [--mute]` changes its speed along a curve: `fast-in`, `fast-out`, `slow-middle`, `fast-middle`, `pulse`, or `none` to take it off.
+- `veecut clip steady [ITEM] [--strength light|medium|strong|none]` takes out camera shake.
+- `veecut clip sound [ITEM]` puts its sound on its own track.
+- `veecut clip follow [ITEM]` keeps the person or the action in the crop, for example wide footage in a vertical video. Do it before a ramp or a freeze.
+- `veecut beats` prints the tempo and beats of the edit's music. `--snap 0-20` moves the cuts in that range to the nearest beat, and `--mark` marks the beats.
 
 ## Found footage, sound and cut-outs
 

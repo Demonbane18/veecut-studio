@@ -241,11 +241,9 @@ fn cut(ui: &mut Ui, track: &Track, item: &Item, clip: &mut Clip, fps: f64) -> bo
     if changed {
         clip.transition = choice.map(|kind| Transition {
             kind,
-            duration: transition_default(
-                kind,
-                fps,
-                transition_limit(kind, track, item).unwrap_or(item.duration),
-            ),
+            duration: kind
+                .usual_length(fps)
+                .min(transition_limit(kind, track, item).unwrap_or(item.duration)),
         });
     }
     if let Some(tr) = &mut clip.transition {
@@ -267,18 +265,6 @@ fn cut(ui: &mut Ui, track: &Track, item: &Item, clip: &mut Clip, fps: f64) -> bo
         }
     }
     changed
-}
-
-fn transition_default(kind: TransitionKind, fps: f64, duration: f64) -> f64 {
-    let seconds = match kind {
-        TransitionKind::Crossfade | TransitionKind::Dip => 0.5,
-        TransitionKind::Flash => 1.0 / fps,
-        TransitionKind::Negative | TransitionKind::Glitch | TransitionKind::Whip => 4.0 / fps,
-        TransitionKind::Tiles | TransitionKind::Focus => 9.0 / fps,
-        TransitionKind::Pixelate => 0.4,
-        _ => 0.5,
-    };
-    seconds.min(duration)
 }
 
 pub(super) fn form(
@@ -423,26 +409,6 @@ mod tests {
         assert_eq!(move_.to_scale, old.from_scale);
         reverse(&mut move_);
         assert_eq!(old, move_);
-    }
-
-    #[test]
-    fn transition_defaults_use_project_frames_and_fit_clip() {
-        for fps in [24.0, 60.0] {
-            for &kind in TransitionKind::ALL {
-                let expected = match kind {
-                    TransitionKind::Crossfade | TransitionKind::Dip => 0.5,
-                    TransitionKind::Flash => 1.0 / fps,
-                    TransitionKind::Negative | TransitionKind::Glitch | TransitionKind::Whip => {
-                        4.0 / fps
-                    }
-                    TransitionKind::Tiles | TransitionKind::Focus => 9.0 / fps,
-                    TransitionKind::Pixelate => 0.4,
-                    _ => 0.5,
-                };
-                assert_eq!(transition_default(kind, fps, 2.0), expected);
-                assert_eq!(transition_default(kind, fps, 0.01), 0.01);
-            }
-        }
     }
 
     #[test]

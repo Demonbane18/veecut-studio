@@ -11,7 +11,9 @@ use std::ops::Range;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{clean_token, ends_sentence, levels, quiet_runs, threshold_from, window_len};
+use super::{
+    clean_token, ends_sentence, levels, quiet_runs, speaking_time, threshold_from, window_len,
+};
 use crate::transcript::{Transcript, TranscriptWord};
 
 /// Silence kept before the first word (Herk Edit Kit: 0.22 s).
@@ -22,6 +24,10 @@ const TAIL_PAD: f64 = 0.34;
 const MIN_KEEP: f64 = 0.04;
 /// Cuts shorter than this are not worth a splice.
 const MIN_CUT: f64 = 0.02;
+/// A piece shorter than this is a flicker nobody can follow.
+pub const MIN_PIECE: f64 = 0.4;
+/// Nobody says a word faster than this, so shorter times are wrong.
+const MIN_WORD: f64 = 0.05;
 /// Quiet shorter than this is a consonant, not a pause.
 const MIN_QUIET: f64 = 0.04;
 /// At this level an encoded source is effectively silent, well below ordinary room tone.
@@ -146,6 +152,82 @@ pub struct CutPlan {
     pub removed: Vec<Removal>,
 }
 
+impl CutPlan {
+    /// What `keep` plays of `from..to`, for a clip made from part of the source.
+    pub fn keep_within(&self, from: f64, to: f64) -> Vec<(f64, f64)> {
+        let mut cuts: Vec<Removal> = self
+            .removed
+            .iter()
+            .filter(|r| !r.review && r.start < to && r.end > from)
+            .cloned()
+            .collect();
+        for cut in &mut cuts {
+            (cut.start, cut.end) = (cut.start.max(from), cut.end.min(to));
+        }
+        lengthen(&mut cuts, from, to);
+        pieces(&cuts, from, to)
+    }
+}
+
+/// What is left of `from..to` between `cuts`.
+fn pieces(cuts: &[Removal], from: f64, to: f64) -> Vec<(f64, f64)> {
+    let mut keep = Vec::new();
+    let mut cursor = from;
+    for cut in cuts {
+        keep.push((cursor, cut.start));
+        cursor = cursor.max(cut.end);
+    }
+    keep.push((cursor, to));
+    keep.retain(|(a, b)| b - a >= MIN_KEEP);
+    keep
+}
+
+/// Gives a piece under [`MIN_PIECE`] some of the pause after it, then of the one before it. A
+/// pause that would have next to nothing left to cut stays whole, and joins the pieces around
+/// it. Mistakes stay cut; between two of them a piece can stay short.
+fn lengthen(cuts: &mut Vec<Removal>, from: f64, to: f64) {
+    const WORTH_CUTTING: f64 = 0.1;
+    let mut i = 0;
+    while i <= cuts.len() {
+        let start = if i == 0 { from } else { cuts[i - 1].end };
+        let end = cuts.get(i).map_or(to, |cut| cut.start);
+        let mut missing = MIN_PIECE - (end - start);
+        if missing <= 1e-9 || end - start < MIN_KEEP {
+            i += 1;
+            continue;
+        }
+        let mut joined = false;
+        for (side, after) in [(Some(i), true), (i.checked_sub(1), false)] {
+            let Some(k) = side.filter(|&k| missing > 1e-9 && k < cuts.len()) else {
+                continue;
+            };
+            let cut = &mut cuts[k];
+            if cut.reason != CutReason::Silence && cut.reason != CutReason::Filler {
+                continue;
+            }
+            let length = cut.end - cut.start;
+            // A filler comes back whole or not at all.
+            if length - missing < WORTH_CUTTING || cut.reason == CutReason::Filler {
+                cuts.remove(k);
+                joined = true;
+                if !after {
+                    i -= 1;
+                }
+                break;
+            }
+            if after {
+                cut.start += missing;
+            } else {
+                cut.end -= missing;
+            }
+            missing = 0.0;
+        }
+        if !joined {
+            i += 1;
+        }
+    }
+}
+
 /// Plans the cuts for one source. `pcm` is the source's mono audio from time 0 (16 kHz is
 /// plenty); with no usable audio, transcript times are trusted as they are.
 ///
@@ -155,6 +237,9 @@ pub struct CutPlan {
 /// pauses, never inside a phrase.
 /// Digital silence between words can be removed even when the pause is too short for the pace
 /// setting. The post-word pad still protects consonant tails.
+///
+/// Word times nobody could say are not trusted: the sound around those words stays. No piece is
+/// shorter than [`MIN_PIECE`], unless a mistake was cut on both sides of it.
 pub fn plan_cuts(
     transcript: &Transcript,
     pcm: &[f32],
@@ -188,6 +273,7 @@ pub fn plan_cuts(
         )
     };
     Planner {
+        spans: spans(&words),
         words,
         duration,
         settings,
@@ -214,6 +300,42 @@ fn audio_quiet(words: &[&TranscriptWord], db: &[f32], hop: f64) -> Option<Vec<(f
         .then_some(runs)
 }
 
+/// The time each word keeps. A word of a few hundredths of a second has a wrong time, and often a
+/// whole sentence of them follows each other. Their sound is near but nobody knows on which side,
+/// so such a run keeps the time it takes to say on both, up to the words around it.
+fn spans(words: &[&TranscriptWord]) -> Vec<(f64, f64)> {
+    let wrong = |w: &TranscriptWord| {
+        w.end - w.start < MIN_WORD - 1e-9 || w.end - w.start < speaking_time(&w.text) / 2.0
+    };
+    let mut spans: Vec<_> = words.iter().map(|w| (w.start, w.end)).collect();
+    let mut first = 0;
+    while first < words.len() {
+        let mut end = first;
+        while end < words.len()
+            && wrong(words[end])
+            && (end == first || words[end].start - words[end - 1].end < MIN_WORD)
+        {
+            end += 1;
+        }
+        if end == first {
+            first += 1;
+            continue;
+        }
+        let (from, to) = (words[first].start, words[end - 1].end);
+        let need: f64 = words[first..end]
+            .iter()
+            .map(|w| speaking_time(&w.text))
+            .sum();
+        let missing = (need - (to - from)).max(0.0);
+        let before = first.checked_sub(1).map_or(0.0, |i| spans[i].1);
+        let after = words.get(end).map_or(f64::INFINITY, |w| w.start);
+        spans[first].0 = (from - missing).max(before).min(from);
+        spans[end - 1].1 = (to + missing).min(after).max(to);
+        first = end;
+    }
+    spans
+}
+
 struct Mistake {
     words: Range<usize>,
     reason: CutReason,
@@ -224,6 +346,8 @@ struct Mistake {
 
 struct Planner<'a> {
     words: Vec<&'a TranscriptWord>,
+    /// The time each word keeps, see [`spans`].
+    spans: Vec<(f64, f64)>,
     duration: f64,
     settings: &'a CutSettings,
     quiet: Option<Vec<(f64, f64)>>,
@@ -282,14 +406,14 @@ impl Planner<'_> {
         for (p, n) in prevs.zip(nexts) {
             let range = p.map_or(0, |i| i + 1)..n.unwrap_or(w.len());
             // An earlier word can extend beyond the previous one when timestamps overlap.
-            for word in &w[p.unwrap_or(0)..range.end] {
-                speech_end = speech_end.max(word.end);
+            for &(_, end) in &self.spans[p.unwrap_or(0)..range.end] {
+                speech_end = speech_end.max(end);
             }
             let digital = if range.is_empty()
                 && p.is_some()
                 && let Some(i) = n
             {
-                self.digital_cut(speech_end, w[i].start)
+                self.digital_cut(speech_end, self.spans[i].0)
             } else {
                 None
             };
@@ -328,6 +452,9 @@ impl Planner<'_> {
             });
         }
 
+        lengthen(&mut removed, 0.0, self.duration);
+        let keep = pieces(&removed, 0.0, self.duration);
+
         // Suggestions, strongest first, skipping any already cut or overlapping a stronger one.
         let mut taken: Vec<Range<usize>> = Vec::new();
         for m in suggested {
@@ -352,19 +479,6 @@ impl Planner<'_> {
             }
         }
         removed.sort_by(|a, b| a.start.total_cmp(&b.start));
-
-        let mut keep = Vec::new();
-        let mut cursor = 0.0f64;
-        for r in removed.iter().filter(|r| !r.review) {
-            if r.start > cursor {
-                keep.push((cursor, r.start));
-            }
-            cursor = cursor.max(r.end);
-        }
-        if cursor < self.duration {
-            keep.push((cursor, self.duration));
-        }
-        keep.retain(|(a, b)| b - a >= MIN_KEEP);
         CutPlan { keep, removed }
     }
 
@@ -408,15 +522,10 @@ impl Planner<'_> {
 
     /// A filler counts as standalone with quiet before and after it (or a file edge).
     fn quiet_around(&self, i: usize) -> bool {
-        let w = &self.words;
-        let before = i == 0
-            || !self
-                .quiet_near(w[i - 1].end, w[i].start, FILLER_QUIET)
-                .is_empty();
-        let after = i + 1 == w.len()
-            || !self
-                .quiet_near(w[i].end, w[i + 1].start, FILLER_QUIET)
-                .is_empty();
+        let w = &self.spans;
+        let before = i == 0 || !self.quiet_near(w[i - 1].1, w[i].0, FILLER_QUIET).is_empty();
+        let after =
+            i + 1 == w.len() || !self.quiet_near(w[i].1, w[i + 1].0, FILLER_QUIET).is_empty();
         before && after
     }
 
@@ -428,13 +537,13 @@ impl Planner<'_> {
         removed: Range<usize>,
         n: Option<usize>,
     ) -> Option<(f64, f64, f64)> {
-        let w = &self.words;
-        let lo = p.map_or(0.0, |i| w[i].end);
-        let hi = n.map_or(self.duration, |i| w[i].start);
+        let w = &self.spans;
+        let lo = p.map_or(0.0, |i| w[i].1);
+        let hi = n.map_or(self.duration, |i| w[i].0);
         let (left_hi, right_lo) = if removed.is_empty() {
             (hi, lo)
         } else {
-            (w[removed.start].start, w[removed.end - 1].end)
+            (w[removed.start].0, w[removed.end - 1].1)
         };
         let left = p.and_then(|_| self.quiet_near(lo, left_hi, MIN_QUIET).first().copied());
         let right = n.and_then(|_| self.quiet_near(right_lo, hi, MIN_QUIET).last().copied());
@@ -451,7 +560,7 @@ impl Planner<'_> {
         }
         let breath = if pause >= 2.0 {
             0.24
-        } else if p.is_some_and(|i| ends_sentence(&w[i].text)) {
+        } else if p.is_some_and(|i| ends_sentence(&self.words[i].text)) {
             0.20
         } else {
             0.14
@@ -465,7 +574,7 @@ impl Planner<'_> {
                     Some((a, b)) => (a, if removed.is_empty() { f64::INFINITY } else { b }),
                     None => (lo, left_hi),
                 };
-                (from + keep).max(w[i].end + self.settings.pad).min(limit)
+                (from + keep).max(w[i].1 + self.settings.pad).min(limit)
             }
         };
         let end = match n {
@@ -1092,6 +1201,79 @@ mod tests {
             bad.is_empty(),
             "shared topic words are not a retake: {bad:?}"
         );
+    }
+
+    #[test]
+    fn a_quiet_recording_is_cut_like_a_loud_one() {
+        let (t, pcm) = take(
+            &[
+                ("Hello", 0.50, 0.90),
+                ("there.", 0.95, 1.50),
+                ("Open", 4.00, 4.40),
+                ("the", 4.45, 4.60),
+                ("settings.", 4.65, 5.30),
+            ],
+            7.0,
+        );
+        let loud = plan_cuts(&t, &pcm, SR, &CutSettings::natural());
+        // Speech at -47 dBFS in the same room.
+        let room = |i: usize| if i.is_multiple_of(2) { 1e-4 } else { -1e-4 };
+        let quiet: Vec<f32> = (pcm.iter().enumerate())
+            .map(|(i, s)| s * 0.02 + room(i))
+            .collect();
+        let quiet = plan_cuts(&t, &quiet, SR, &CutSettings::natural());
+        assert_eq!(quiet.keep, loud.keep);
+        assert_eq!(quiet.keep.len(), 2);
+    }
+
+    /// Word times can be wrong: a speech model that lost its place puts a whole sentence into a
+    /// few hundredths of a second.
+    #[test]
+    fn words_too_short_to_say_keep_the_sound_around_them() {
+        let mut words = vec![("Welcome", 0.5, 0.9), ("back.", 0.95, 1.4)];
+        let squeezed = ["create", "an", "account", "on", "Wikimedia", "Commons."];
+        for (i, word) in squeezed.into_iter().enumerate() {
+            let at = 5.0 + i as f64 * 0.01;
+            words.push((word, at, at + 0.01));
+        }
+        words.push(("Then", 10.0, 10.3));
+        let (t, _) = take(&words, 12.0);
+        // They take about a second and a half to say, and nobody knows on which side of 5.0.
+        let plan = plan_cuts(&t, &[], SR, &CutSettings::natural());
+        assert!(kept(&plan, 4.0, 6.0), "{:?}", plan.keep);
+        assert!(
+            cut(&plan, 2.0, 3.0) && cut(&plan, 7.5, 9.5),
+            "{:?}",
+            plan.keep
+        );
+    }
+
+    #[test]
+    fn no_piece_is_too_short_to_follow() {
+        let words = [
+            ("Now", 1.00, 1.15),
+            ("open", 2.20, 2.35),
+            ("your", 2.95, 3.10),
+            ("browser.", 6.00, 6.60),
+            ("Go.", 12.00, 12.12),
+        ];
+        let (t, pcm) = take(&words, 20.0);
+        for audio in [&pcm[..], &[]] {
+            for settings in [CutSettings::natural(), CutSettings::tight()] {
+                let plan = plan_cuts(&t, audio, SR, &settings);
+                for (a, b) in &plan.keep {
+                    assert!(b - a >= 0.4 - 1e-9, "{a:.3}..{b:.3} in {:?}", plan.keep);
+                }
+                for (word, a, b) in words {
+                    assert!(kept(&plan, a, b), "{word}: {:?}", plan.keep);
+                }
+                // The pauses still go, and what goes is what the plan says goes.
+                let gone: f64 = plan.removed.iter().map(|r| r.end - r.start).sum();
+                let stays: f64 = plan.keep.iter().map(|(a, b)| b - a).sum();
+                assert!((gone + stays - 20.0).abs() < 1e-6, "{:?}", plan.removed);
+                assert!(cut(&plan, 4.0, 5.0) && cut(&plan, 8.0, 11.0) && stays < 4.5);
+            }
+        }
     }
 
     #[test]

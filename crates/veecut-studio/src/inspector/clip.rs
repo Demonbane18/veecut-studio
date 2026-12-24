@@ -56,6 +56,7 @@ pub(super) fn form(
             w: 0.4,
             h: 0.4,
         };
+        let default = clear_frame(project, item, default);
         let mut ch = optional_rows(ui, "Picture in picture", &mut c.frame, default, rect);
         if let Some(frame) = c.frame {
             let width = frame.w * project.canvas.width as f32;

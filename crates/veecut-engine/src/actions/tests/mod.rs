@@ -68,7 +68,7 @@ fn desk() -> Desk {
     let faces = sample::face_track(&source, (0.0, 28.0)).unwrap();
     p.faces.insert("asset-1".into(), faces);
     let words = sample::transcript(&source, "asset-1").unwrap();
-    crate::captions::apply(&mut p, &words).unwrap();
+    crate::captions::apply(&mut p, std::slice::from_ref(&words)).unwrap();
     words.save(&dir.join("transcript.json")).unwrap();
     let file = dir.join(PROJECT_FILE);
     p.save(&file).unwrap();

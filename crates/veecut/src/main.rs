@@ -1,12 +1,14 @@
 //! `veecut`: the command line for VeeCut Studio. Agents and people run the same commands;
 //! `--json` gives agents structured output, and `veecut mcp` serves the same commands as MCP tools.
 
+mod clip_cmd;
 mod commands;
 mod connect_cmd;
 mod cutout_cmd;
 mod do_cmd;
 mod footage_cmd;
 mod generate_cmd;
+mod list_cmd;
 mod mcp;
 mod schema_cmd;
 mod sfx_cmd;
@@ -73,7 +75,7 @@ enum Command {
     Relink(RelinkArgs),
     /// The transcript, or the captions as SRT or VTT.
     Transcript(TranscriptArgs),
-    /// Find exact spoken words and their source/timeline ranges.
+    /// Find spoken words, or the nearest ones, and their source/timeline ranges.
     TranscriptSearch(TranscriptSearchArgs),
     /// Cut an exact spoken phrase; choose --occurrence when it repeats.
     CutPhrase(CutPhraseArgs),
@@ -81,10 +83,16 @@ enum Command {
     Cutout(cutout_cmd::CutoutArgs),
     /// Simple edits in plain words or by name, without an agent: `veecut do "cut the pauses"`.
     Do(do_cmd::DoArgs),
+    /// Clip tools: freeze, reverse, speed ramps, steady, its sound on its own, follow the subject.
+    Clip(clip_cmd::ClipArgs),
+    /// The beats of a song, cuts that land on them, and marks for them.
+    Beats(clip_cmd::BeatsArgs),
     /// Apply Editor API operations (JSON) atomically.
     Ops(OpsArgs),
     /// The Editor API operations, briefly; name one for its JSON schema (--json: all of it).
     Schema(schema_cmd::SchemaArgs),
+    /// Names to use in an edit: transitions, effects, filters, animations, shapes or fonts.
+    List(list_cmd::ListArgs),
     /// Restore the project as it was before the last change.
     Undo(ProjectArg),
     /// Bring back what the last undo replaced.
@@ -178,8 +186,11 @@ fn main() -> ExitCode {
         Command::Cutout(args) => open_project().and_then(|c| c.cutout(args, &mut progress)),
         Command::Do(args) if args.list => do_cmd::all(),
         Command::Do(args) => open_project().and_then(|c| c.do_command(args, &mut progress)),
+        Command::Clip(args) => open_project().and_then(|c| c.clip(args)),
+        Command::Beats(args) => open_project().and_then(|c| c.beats(args)),
         Command::Ops(args) => open_project().and_then(|c| c.ops(args)),
         Command::Schema(args) => schema_cmd::schema(args),
+        Command::List(args) => list_cmd::list(args),
         Command::Undo(args) => open_project().and_then(|c| c.undo(args, false)),
         Command::Add(args) => open_project().and_then(|c| c.add(args)),
         Command::Relink(args) => open_project().and_then(|c| c.relink(args)),
@@ -208,7 +219,10 @@ fn main() -> ExitCode {
         Command::Generate(args) => {
             generate_cmd::run(args, ws, cli.project.as_deref(), &mut progress)
         }
-        Command::Qa { file, words: false } => qa(&file),
+        Command::Qa { file, words: false } => qa(&file).map(|mut out| {
+            out.text += "\nThe words are not checked. Add --words for that.";
+            out
+        }),
         Command::Qa { file, words: true } => open_project().and_then(|c| {
             let project = ProjectArg {
                 project: cli.project.clone(),

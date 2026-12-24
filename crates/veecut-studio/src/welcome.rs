@@ -1169,7 +1169,8 @@ impl Studio {
                 picture_gap(
                     self.new_kind,
                     recording.info.has_video,
-                    !self.new_broll.is_empty(),
+                    !self.new_broll.is_empty()
+                        || self.new_kind == VideoKind::Documentary && self.new_find,
                     self.new_pictures.selected,
                 )
             }
@@ -2046,11 +2047,18 @@ fn picture_gap(
     extra_visuals: bool,
     making_pictures: bool,
 ) -> Option<&'static str> {
-    if has_video || extra_visuals || making_pictures {
+    if extra_visuals || making_pictures {
         return None;
     }
-    matches!(kind, VideoKind::Vlog | VideoKind::MusicVideo)
-        .then_some("This file has no picture. Add footage, or use it as narration.")
+    match kind {
+        VideoKind::Documentary => {
+            Some("Choose videos or pictures, or turn on Find free footage online.")
+        }
+        VideoKind::Vlog | VideoKind::MusicVideo if !has_video => {
+            Some("This file has no picture. Add footage, or use it as narration.")
+        }
+        _ => None,
+    }
 }
 
 fn narration_switch(kind: VideoKind, has_audio: bool, has_video: bool, blocked: bool) -> bool {
@@ -2612,6 +2620,8 @@ mod tests {
         assert!(picture_gap(VideoKind::Vlog, false, false, false).is_some());
         assert!(picture_gap(VideoKind::MusicVideo, false, true, false).is_none());
         assert!(picture_gap(VideoKind::Promo, false, false, false).is_none());
+        assert!(picture_gap(VideoKind::Documentary, true, false, false).is_some());
+        assert!(picture_gap(VideoKind::Documentary, true, true, false).is_none());
     }
 
     #[test]

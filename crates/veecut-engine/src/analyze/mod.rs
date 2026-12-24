@@ -4,13 +4,15 @@ mod beats;
 mod cuts;
 mod face;
 mod highlights;
+mod looks;
 
 use std::cmp::Reverse;
 
 pub use beats::{Beats, beats};
-pub use cuts::{CutPlan, CutReason, CutSettings, Removal, plan_cuts};
+pub use cuts::{CutPlan, CutReason, CutSettings, MIN_PIECE, Removal, plan_cuts};
 pub use face::{face_track, focus};
 pub use highlights::{Highlight, Strength, highlights, highlights_with_cuts, strengths};
+pub use looks::{Shows, shows, sounds_like_speech};
 
 use crate::transcript::TranscriptWord;
 
@@ -32,21 +34,50 @@ fn rms_db(samples: &[f32]) -> f32 {
     10.0 * (mean_square + 1e-12).log10()
 }
 
-/// -40 dBFS, or 18 dB under the median speech level when that is higher (noisy rooms).
-fn threshold_from(mut speech_db: Vec<f32>) -> f32 {
-    if speech_db.is_empty() {
-        return -40.0;
-    }
-    let mid = speech_db.len() / 2;
-    let median = *speech_db.select_nth_unstable_by(mid, f32::total_cmp).1;
-    (median - 18.0).max(-40.0)
+/// Quiet at a normal recording level.
+const QUIET_DB: f32 = -40.0;
+/// Quiet lies this far under speech.
+const UNDER_SPEECH_DB: f32 = 18.0;
+
+/// The level the loudest second of `db` stays above (a twentieth of a short recording), so that a
+/// click or a cough does not decide it.
+fn loud_level(db: &mut [f32]) -> f32 {
+    let rank = (db.len() / 20).min((1.0 / WINDOW) as usize);
+    *db.select_nth_unstable_by(rank, |a, b| b.total_cmp(a)).1
 }
 
-/// The level under which a recording counts as quiet: -40 dBFS, or 18 dB under the median
-/// speech level when that is higher. Speech here is every 20 ms window louder than -55 dBFS.
+/// -40 dBFS at a normal recording level. In a noisy room it is higher, 18 dB under the median
+/// speech level. In a quiet recording it is lower, 18 dB under the loudest second: speech far
+/// from the microphone can lie under -40 dBFS altogether.
+fn threshold_from(mut speech_db: Vec<f32>) -> f32 {
+    if speech_db.is_empty() {
+        return QUIET_DB;
+    }
+    let loud = loud_level(&mut speech_db);
+    let mid = speech_db.len() / 2;
+    let median = *speech_db.select_nth_unstable_by(mid, f32::total_cmp).1;
+    (median - UNDER_SPEECH_DB)
+        .max(QUIET_DB)
+        .min(loud - UNDER_SPEECH_DB)
+}
+
+/// The level under which a recording counts as quiet: -40 dBFS, higher in a noisy room and lower
+/// in a quiet recording. Speech here is every 20 ms window louder than -55 dBFS, or than 25 dB
+/// under the loudest second when that is lower.
 pub fn quiet_threshold(pcm: &[f32], sample_rate: u32) -> f32 {
-    let db = levels(pcm, window_len(sample_rate));
-    threshold_from(db.into_iter().filter(|d| *d > -55.0).collect())
+    let mut db = levels(pcm, window_len(sample_rate));
+    if db.is_empty() {
+        return QUIET_DB;
+    }
+    let floor = (loud_level(&mut db) - 25.0).min(-55.0);
+    db.retain(|d| *d > floor);
+    threshold_from(db)
+}
+
+/// The least time a word takes to say: 0.05 s for each letter, between 0.05 and 0.3 s.
+pub(crate) fn speaking_time(word: &str) -> f64 {
+    let letters = word.chars().filter(|c| c.is_alphanumeric()).count();
+    (letters as f64 * 0.05).clamp(0.05, 0.3)
 }
 
 /// Quiet stretches of at least `min_len` seconds, measured in 20 ms windows: (start, end) in
@@ -317,6 +348,35 @@ mod tests {
         b.extend(tone(0.01, 4));
         let turns = speaker_turns(&[a, b], sr, 2.0);
         assert_eq!(turns, [(0.0, 0), (4.0, 1), (8.0, 0)]);
+    }
+
+    /// Two phrases with a soft ending each, over room noise. `gain` is the recording level.
+    fn recording(gain: f32) -> Vec<f32> {
+        let sr = 1000;
+        let mut pcm: Vec<f32> = (0..sr * 60)
+            .map(|i| if i % 2 == 0 { 0.0005 } else { -0.0005 })
+            .collect();
+        for phrase in 0..12 {
+            let from = sr * (phrase * 5 + 1);
+            pcm[from..from + 1200].fill(0.1);
+            pcm[from + 1200..from + 1500].fill(0.02);
+        }
+        pcm.iter().map(|s| s * gain).collect()
+    }
+
+    #[test]
+    fn a_quiet_recording_has_the_same_pauses_as_a_loud_one() {
+        let pauses = |gain| {
+            let pcm = recording(gain);
+            silences(&pcm, 1000, quiet_threshold(&pcm, 1000), 0.3)
+        };
+        let loud = pauses(1.0);
+        assert_eq!(loud.len(), 13);
+        assert_eq!(loud[1], (2.5, 6.0), "a phrase ends with its soft part");
+        // A microphone far away, one turned almost off, and one under the old -55 dBFS floor.
+        for gain in [0.1, 0.02, 0.005] {
+            assert_eq!(pauses(gain), loud, "at {gain}");
+        }
     }
 
     #[test]

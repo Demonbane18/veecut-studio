@@ -313,7 +313,8 @@ fn runs(
             let from = batch[0].at;
             let until = batch.iter().fold(0, |t, c| t.max(c.at + c.samples));
             let mut parts = Vec::new();
-            let lanes = lane_streams(&mut parts, &batch, (0..batch.len()).collect(), "l", from);
+            let all = (0..batch.len()).collect();
+            let lanes = lane_streams(&mut parts, &batch, all, "l", (from, until));
             let sum = mix_into(&mut parts, &lanes, "sum").expect("a batch has a clip");
             let mut cmd = read(&batch)?;
             cmd.args(["-filter_complex", &parts.join(";"), "-map", &sum])
@@ -369,9 +370,16 @@ fn graph(clips: &[Aud], dur: f64, audio: &AudioMix, out: &str) -> String {
     let group = |pick: fn(&Aud) -> bool| -> Vec<usize> {
         (0..clips.len()).filter(|&i| pick(&clips[i])).collect()
     };
-    let voice = lane_streams(&mut parts, clips, group(|c| c.voice), "v", 0);
-    let ducked = lane_streams(&mut parts, clips, group(|c| !c.voice && c.duck), "d", 0);
-    let dry = lane_streams(&mut parts, clips, group(|c| !c.voice && !c.duck), "y", 0);
+    let whole = (0, (dur * RATE).round() as i64);
+    let voice = lane_streams(&mut parts, clips, group(|c| c.voice), "v", whole);
+    let ducked = lane_streams(&mut parts, clips, group(|c| !c.voice && c.duck), "d", whole);
+    let dry = lane_streams(
+        &mut parts,
+        clips,
+        group(|c| !c.voice && !c.duck),
+        "y",
+        whole,
+    );
     let voice_l = mix_into(&mut parts, &voice, "voice");
     let voice_l = match voice_l {
         Some(v) if audio.voice_cleanup => {
@@ -451,16 +459,19 @@ fn lanes(clips: &[Aud], mut members: Vec<usize>) -> Vec<Vec<usize>> {
     lanes
 }
 
-/// One stream per lane, beginning at the mix's sample `from`: its clips joined end to end, each
+/// One stream per lane, from the mix's sample `from` to `until`: its clips joined end to end, each
 /// cut or padded with silence to the sample where the next one starts. A long edit then mixes a
 /// few streams instead of one silence-padded stream per clip, which made mixing time grow with
 /// clips × length.
+///
+/// All lanes last to the end. ffmpeg 9 ended some mixes of a crossfade and music with the first
+/// lane that did, which left the rest of the video silent.
 fn lane_streams(
     parts: &mut Vec<String>,
     clips: &[Aud],
     members: Vec<usize>,
     name: &str,
-    from: i64,
+    (from, until): (i64, i64),
 ) -> Vec<String> {
     lanes(clips, members)
         .into_iter()
@@ -473,7 +484,7 @@ fn lane_streams(
                 let c = &clips[i];
                 let end = lane
                     .get(k + 1)
-                    .map_or(c.at + c.samples, |&next| clips[next].at);
+                    .map_or(until.max(c.at + c.samples), |&next| clips[next].at);
                 let label = format!("[c{i}]");
                 parts.push(clip_chain(i, c, &label, start, end));
                 segments.push_str(&label);
@@ -1124,6 +1135,44 @@ mod preview_tests {
                 (heard - wanted).abs() <= 1,
                 "click at {heard}, wanted {wanted}"
             );
+        }
+    }
+
+    /// Two clips that crossfade, with music under them, are heard to the last sample.
+    #[test]
+    fn a_crossfade_under_music_is_heard_to_the_end() {
+        if media::ffmpeg().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new("fade", VideoKind::Vlog, Canvas::vertical());
+        // With the voice as it is and a clip sped up, it went wrong in one mix of three.
+        project.audio.voice_cleanup = false;
+        let tone = "0.2*sin(2*PI*300*t)";
+        sound(
+            &mut project,
+            dir.path(),
+            "voice",
+            tone,
+            6.0,
+            AssetRole::Source,
+        );
+        sound(
+            &mut project,
+            dir.path(),
+            "song",
+            tone,
+            6.0,
+            AssetRole::Music,
+        );
+        place(&mut project, "main", "a", "voice", 0.0, 0.0, 2.0);
+        place(&mut project, "main", "b", "voice", 1.5, 1.0, 3.0);
+        project.item_mut("b").unwrap().clip_mut().unwrap().speed = 1.5;
+        place(&mut project, "music", "c", "song", 0.0, 0.0, 4.0);
+        for _ in 0..12 {
+            let mix = left(&project, dir.path(), None);
+            assert_eq!(mix.len(), 216_000);
+            assert!(mix[215_000..].iter().any(|s| s.abs() > 0.05));
         }
     }
 

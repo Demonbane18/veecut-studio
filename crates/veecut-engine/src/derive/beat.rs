@@ -1,0 +1,248 @@
+//! The beats of a song, cuts that land on them, and marks to see them by.
+
+use std::fs;
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use super::{EPS, Made, TimeMap, Tool, made, made_from};
+use crate::analyze::{self, Beats};
+use crate::project::{AssetKind, Item, ItemBody, Marker, Project, TrackKind};
+use crate::workspace::Workspace;
+use crate::{fsutil, media};
+
+/// The beats of a song or of a video's sound, in seconds of the file. They are worked out once
+/// and kept in the workspace.
+pub fn beats(ws: &Workspace, file: &Path) -> Result<Beats> {
+    let meta = fs::metadata(file).with_context(|| format!("reading {}", file.display()))?;
+    let changed = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let key = Sha256::digest(format!("1|{name}|{}|{}", meta.len(), changed.as_nanos()));
+    let key: String = key.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let cache = ws.root.join(".veecut/beats").join(format!("{key}.json"));
+    if let Some(known) = fs::read(&cache)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    {
+        return Ok(known);
+    }
+    const RATE: u32 = 22_050;
+    let found = analyze::beats(&media::pcm_mono(file, RATE, None)?, RATE);
+    // Only a cache: a folder that cannot be written costs time, not the answer.
+    if let Some(folder) = cache.parent()
+        && fs::create_dir_all(folder).is_ok()
+    {
+        let _ = fsutil::write_atomic(&cache, &serde_json::to_vec(&found)?);
+    }
+    Ok(found)
+}
+
+/// The beats of every clip on the timeline that plays asset `asset`, in timeline seconds.
+pub fn on_timeline(project: &Project, asset: &str, beats: &Beats) -> Vec<f64> {
+    let playing = project
+        .tracks
+        .iter()
+        .flat_map(|t| &t.items)
+        .filter_map(|item| Some((item, item.clip().filter(|c| c.asset == asset)?)));
+    let mut all: Vec<f64> = playing
+        .flat_map(|(item, clip)| {
+            beats
+                .beats
+                .iter()
+                .map(|beat| item.start + (beat - clip.src_in) / clip.speed)
+                .filter(|t| *t >= item.start - EPS && *t < item.end() - EPS)
+        })
+        .collect();
+    all.sort_by(f64::total_cmp);
+    all
+}
+
+/// What [`snap`] did with the cuts of its range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Snapped {
+    pub moved: usize,
+    /// On a beat before.
+    pub on_beat: usize,
+    /// Left where they are: too far from a beat, no footage left to move into, a word there, or a
+    /// freeze.
+    pub left: usize,
+}
+
+/// A cut moves at most this far.
+const REACH: f64 = 0.5;
+/// No clip gets shorter than this.
+const SHORTEST: f64 = 0.2;
+
+/// Moves the main-track cuts between timeline seconds `from` and `to` to the nearest beat. One
+/// clip gets longer by what its neighbour gets shorter, so nothing else moves, the music least of
+/// all. `dir` is the folder of the project.
+pub fn snap(
+    project: &Project,
+    dir: &Path,
+    beats: &[f64],
+    (from, to): (f64, f64),
+) -> Result<(Made, Snapped)> {
+    ensure!(!beats.is_empty(), "There are no beats here to cut on.");
+    // A freeze has to begin and end on the frame it holds.
+    let frozen = |item: &Item| {
+        let made = item.clip().and_then(|c| made_from(project, dir, &c.asset));
+        made.is_some_and(|made| matches!(made.tool, Tool::Freeze { .. }))
+    };
+    let mut next = project.clone();
+    let mut count = Snapped::default();
+    let mut items = Vec::new();
+    for right in 1..next.main().items.len() {
+        let both = &next.main().items[right - 1..=right];
+        // Two clips that crossfade change over in the middle of it.
+        let cut = (both[0].end() + both[1].start) / 2.0;
+        if cut < from - EPS || cut > to + EPS {
+            continue;
+        }
+        let frame = next.canvas.frame();
+        let mut near: Vec<f64> = beats
+            .iter()
+            .map(|beat| next.canvas.snap(*beat) - cut)
+            .filter(|by| by.abs() <= REACH)
+            .collect();
+        near.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+        if near.first().is_some_and(|by| by.abs() < frame / 2.0) {
+            count.on_beat += 1;
+            continue;
+        }
+        // The nearest beat, or the one on the other side when there is no footage that way.
+        let held = both.iter().any(frozen);
+        let free = |by: &f64| !held && can_roll(&next, right, cut, *by);
+        let Some(by) = near.into_iter().take(2).find(free) else {
+            count.left += 1;
+            continue;
+        };
+        roll(&mut next, right, by);
+        count.moved += 1;
+        items.push(next.main().items[right].id.clone());
+    }
+    if count.moved == 0 {
+        bail!(match count {
+            Snapped {
+                left: 0,
+                on_beat: 0,
+                ..
+            } => "There are no cuts here.",
+            Snapped { left: 0, .. } => "Every cut is on the beat already.",
+            _ => "No cut here can move to a beat without losing words or running out of footage.",
+        });
+    }
+    next.normalize();
+    let cuts = |n: usize| format!("{n} cut{}", if n == 1 { "" } else { "s" });
+    let mut said = format!("Moved {} to the beat", cuts(count.moved));
+    if count.left > 0 {
+        said += &format!(". {} could not move", cuts(count.left));
+    }
+    Ok((
+        Made {
+            said,
+            items,
+            moved: TimeMap::default(),
+            project: made::checked(project, &next)?,
+        },
+        count,
+    ))
+}
+
+/// Whether the cut before main-track clip `right` can move by `by` seconds.
+fn can_roll(p: &Project, right: usize, cut: f64, by: f64) -> bool {
+    let items = &p.main().items;
+    let (left, right) = (&items[right - 1], &items[right]);
+    let crossfade = (left.end() - right.start).max(0.0);
+    let least = SHORTEST.max(2.0 * crossfade);
+    if left.duration + by < least || right.duration - by < least {
+        return false;
+    }
+    let spare = |item: &Item, before: bool| -> f64 {
+        let Some(clip) = item.clip() else { return 0.0 };
+        match p.asset(&clip.asset) {
+            Some(asset) if asset.kind == AssetKind::Image => f64::INFINITY,
+            Some(_) if before => clip.src_in / clip.speed,
+            Some(asset) => (asset.duration - clip.src_out(item.duration)) / clip.speed,
+            None => 0.0,
+        }
+    };
+    if (by > 0.0 && spare(left, false) < by) || (by < 0.0 && spare(right, true) < -by) {
+        return false;
+    }
+    // Moving a cut through somebody's words would swallow them and leave their captions.
+    let (from, to) = (cut.min(cut + by), cut.max(cut + by));
+    let words = p
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Captions)
+        .flat_map(|t| &t.items)
+        .filter_map(|item| match &item.body {
+            ItemBody::Caption(caption) => Some((item.start, &caption.words)),
+            _ => None,
+        });
+    let heard = |item: &Item| {
+        item.clip().is_some_and(|c| {
+            !c.muted && c.volume > 0.0 && p.asset(&c.asset).is_some_and(|a| a.has_audio)
+        })
+    };
+    let spoken = (heard(left) || heard(right))
+        && words
+            .flat_map(|(at, words)| words.iter().map(move |w| (at + w.start, at + w.end)))
+            .any(|(a, b)| a < to - EPS && b > from + EPS);
+    !spoken
+}
+
+/// Moves the cut before main-track clip `right` by `by` seconds.
+fn roll(p: &mut Project, right: usize, by: f64) {
+    let items = &mut p.main_mut().items;
+    items[right - 1].duration += by;
+    let item = &mut items[right];
+    item.start += by;
+    item.duration -= by;
+    if let Some(clip) = item.clip_mut() {
+        clip.src_in = (clip.src_in + by * clip.speed).max(0.0);
+        for zoom in &mut clip.zooms {
+            zoom.at -= by;
+        }
+    }
+}
+
+/// The note on a beat's mark.
+const BEAT: &str = "Beat";
+
+/// Marks the beats between timeline seconds `from` and `to` on the timeline, in place of the marks
+/// that were there.
+pub fn mark_beats(project: &Project, beats: &[f64], (from, to): (f64, f64)) -> Result<Made> {
+    let inside = |t: f64| t >= from - EPS && t <= to + EPS;
+    let mut next = project.clone();
+    next.markers.retain(|m| m.note != BEAT || !inside(m.at));
+    let marks: Vec<Marker> = beats
+        .iter()
+        .filter(|t| inside(**t))
+        .map(|&at| Marker {
+            at,
+            note: BEAT.into(),
+            // A note is open until somebody deals with it. This one asks for nothing.
+            done: true,
+            region: None,
+            items: Vec::new(),
+        })
+        .collect();
+    ensure!(!marks.is_empty(), "There are no beats here.");
+    let said = format!("Marked {} beats", marks.len());
+    next.markers.extend(marks);
+    next.normalize();
+    Ok(Made {
+        said,
+        items: Vec::new(),
+        moved: TimeMap::default(),
+        project: made::checked(project, &next)?,
+    })
+}

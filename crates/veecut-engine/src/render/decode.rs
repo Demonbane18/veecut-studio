@@ -318,6 +318,8 @@ struct Slot {
     h: u32,
     map: FocusMap,
     origin: f64,
+    /// Source second its decoder reads up to.
+    until: f64,
     step: f64,
     next_i: u64,
     has_frame: bool,
@@ -475,6 +477,7 @@ impl DecoderPool {
             h: req.dec_h,
             map,
             origin: req.src_t,
+            until: req.src_out,
             step,
             next_i: 0,
             has_frame: req.image,
@@ -501,8 +504,10 @@ impl DecoderPool {
         let next = self.slots[idx].next_i as i64;
         let frame_bytes = self.slots[idx].w as usize * self.slots[idx].h as usize * 4;
         let max_skip: i64 = if frame_bytes > 4_000_000 { 3 } else { 12 };
-        // A draft's pictures are early by up to a keyframe gap; an exact frame starts over.
-        let usable = self.draft || !self.slots[idx].draft;
+        // A draft's pictures are early by up to a keyframe gap; an exact frame starts over. So does
+        // a clip that was made longer since: its decoder stops at the old end.
+        let usable =
+            (self.draft || !self.slots[idx].draft) && req.src_t <= self.slots[idx].until + 1e-6;
         if usable && self.slots[idx].has_frame && want == next - 1 {
             return Ok(());
         }
@@ -523,6 +528,7 @@ impl DecoderPool {
         slot.dec = Some(dec);
         slot.map = map;
         slot.origin = req.src_t;
+        slot.until = req.src_out;
         slot.step = req.speed / req.fps.max(1.0);
         slot.next_i = 0;
         slot.has_frame = false;

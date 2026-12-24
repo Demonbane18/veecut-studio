@@ -78,7 +78,8 @@ fn place(ui: &mut Ui, y: &mut f32) -> bool {
     })
 }
 
-/// Says how many pages stand elsewhere or are gone, so as not to cover a face or other text.
+/// Says how many pages are smaller so that they fit, and how many stand elsewhere or are gone so as
+/// not to cover a face or other text.
 fn place_status<'a>(
     ui: &mut Ui,
     style: &CaptionStyle,
@@ -86,9 +87,10 @@ fn place_status<'a>(
 ) {
     let name = |y: f32| spot_at(y).map_or("Custom", spot_label);
     let mut drawn = None;
-    let (mut pages, mut moved, mut hidden) = (0, 0, 0);
+    let (mut pages, mut smaller, mut moved, mut hidden) = (0, 0, 0, 0);
     for page in placements {
         pages += 1;
+        smaller += usize::from(page.smaller(style));
         if page.face == FaceFit::Hidden {
             hidden += 1;
             continue;
@@ -108,6 +110,10 @@ fn place_status<'a>(
     let note = |ui: &mut Ui, words: String, color| {
         ui.add(egui::Label::new(egui::RichText::new(words).small().color(color)).wrap());
     };
+    if smaller > 0 {
+        let words = format!("Smaller on {smaller} of {pages} pages so the words fit");
+        note(ui, words, theme::TEXT_MUTED);
+    }
     if moved > 0
         && let Some(drawn) = drawn
     {

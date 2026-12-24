@@ -195,7 +195,7 @@ veecut transcript-search "the words to remove" -p SLUG --json
 veecut cut-phrase "the words to remove" -p SLUG
 ```
 
-Search matches whole spoken words, ignoring case and punctuation. It reports source and timeline start and end times to millisecond precision; `veecut transcript` also reports sentence ranges. If the wording occurs more than once, choose the 1-based `--occurrence N`. Without it, an ambiguous cut refuses to change the project. Cuts use the transcript's word timings and can be undone with `veecut undo`.
+Search matches whole spoken words, ignoring case and punctuation, and lists the nearest words when nobody says exactly that. It reports source and timeline start and end times to millisecond precision; `veecut transcript` also reports sentence ranges. If the wording occurs more than once, choose the 1-based `--occurrence N`. Without it, an ambiguous cut refuses to change the project. Cuts use the transcript's word timings and can be undone with `veecut undo`.
 
 If the edit has no transcript yet, press **Add captions** first, or run `veecut captions --rebuild`.
 

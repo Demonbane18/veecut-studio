@@ -6,6 +6,9 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 
 ### Added
 
+- Fourteen transitions: fade to white, blur, slide in four directions, wipe, circle, split, zoom in and out, spin, shake and light leak. The cut lands in the middle of the move, with the sound.
+- Fourteen effects: VHS, fisheye, mirror, zoom blur, light leak, dust, duotone, halftone, bars, pulse, neon, mosaic, vignette and sharpen.
+- `veecut list transitions`, or `effects`, `filters`, `animations`, `shapes` or `fonts`, prints the names an edit can use with a line about each. Agents get the same over MCP.
 - Change a clip's speed and its length follows: `set_speed` in `veecut ops` and over MCP keeps the part of the video you chose, moves everything after it, and keeps captions, text and sounds on the picture they belong to.
 - Crop a clip to part of its picture, or mirror it left and right or upside down. Captions keep clear of faces after both.
 - Twenty filters, your own `.cube` color files, and per-clip color: brightness, contrast, saturation, warmth, tint, highlights, shadows, sharpen and fade.
@@ -42,6 +45,39 @@ What changed in VeeCut Studio, newest first, in the [Keep a Changelog](https://k
 - Tracks with nothing on them stay hidden until you drag something in.
 - The keys for the tabs follow their new order: Cmd+1 Media, Cmd+2 Audio, Cmd+3 Text, Cmd+4 Captions, Cmd+5 Looks.
 - Settings for the selected item use one kind of row. Double-click a slider to reset it.
+### Fixed
+
+- A quiet recording keeps its words. A microphone far away made VeeCut take most of the speech for silence and cut it.
+- No clip of an automatic cut is shorter than 0.4 seconds.
+- After every edit that cuts speech, VeeCut listens to the result and names the words that are missing.
+- VeeCut listens to the same recording only once, also for a new project or under another file name.
+- Several cuts in one list take out the parts you named. Before, each cut moved the ones after it onto other words.
+- A clip that loses its first part in a cut keeps its id.
+- Captions get the size you ask for. A long word makes only its own page smaller, not every page, and VeeCut says how many pages are.
+- Titles, hooks, lower thirds and small pictures without a place of their own stay off the speaker's face. When one you placed covers it, `veecut ops` says so and gives the change that moves it off.
+- `veecut edit` without `--kind` looks at the files, chooses the kind of video and says why. A screen recording becomes a tutorial in its own shape, not a cropped short.
+- `veecut edit` takes a folder, and several recordings go into one edit. Before, it used the first and said nothing about the rest.
+- An edit that misses something says so before it starts, all at once, with a command that works.
+- `veecut status` shows the id, time, volume and mute of each item, and the files in `inbox/` that no edit uses yet. In a new workspace it says how to start.
+- `veecut style set` refuses a setting or value that does not exist and names the ones that do. Before, a misspelled setting was accepted and did nothing.
+- `veecut fonts` leaves out the fonts the system hides and names each font once.
+- `veecut qa` says when it did not check the words.
+- Searching for spoken words finds the nearest ones when nobody says exactly that, such as "we've" for "we have" or "railcars" for "rail cars".
+- `veecut ops` no longer lists caption boxes after changes that have nothing to do with captions.
+- Music never makes the video longer. `veecut add` and the MCP tool `add` put it under the whole edit the way Studio does: faded, repeated to the end and lower while someone speaks.
+- A clip you move to another place takes its captions, titles, overlays, sounds and notes along.
+- Freeze a frame: `veecut clip freeze --at 12` holds the picture for two seconds, and captions, titles and music stay in time.
+- Play a clip backwards with `veecut clip reverse`, with or without its sound. Use it again to play it forwards.
+- Speed ramps with `veecut clip ramp`: fast in, fast out, slow middle, fast middle or pulse, each light, medium or strong. The sound keeps its pitch.
+- Take the shake out of a clip with `veecut clip steady`. It says how much shake is gone and how much closer the picture got.
+- Put a clip's sound on its own track with `veecut clip sound`.
+- `veecut clip follow` keeps the person or the action in the picture when wide footage fills a vertical video.
+- `veecut beats` finds the beat of a song, moves your cuts onto it with `--snap` and marks it with `--mark`.
+
+### Fixed
+
+- An edit with a crossfade and music could lose its sound after the crossfade. This happened now and then with ffmpeg 9.
+- A clip you made longer could keep showing its old last frame in the preview.
 
 ## [0.3.1](https://github.com/Demonbane18/veecut-studio/releases/tag/v0.3.1) - 2026-12-24
 

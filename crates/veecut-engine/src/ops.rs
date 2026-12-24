@@ -9,13 +9,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::LazyLock;
 
+use crate::graphics;
 use crate::project::{
     Anim, AssetKind, AssetRole, Clip, Item, ItemBody, MAX_MOTION_KEYS, Marker, Point, Project,
     Rect, Text, TextPreset, TextStyle, Track, TrackKind, Word, Zoom, check_speed,
 };
 use crate::render::math::pose_at;
 
+mod carry;
+mod clock;
+mod cuts;
+
+pub(crate) use carry::speaks;
+pub use cuts::{EveryCut, every_cut};
+
 const EPS: f64 = 1e-6;
+
+/// Seconds in which music comes in and goes out.
+pub(crate) const MUSIC_FADE: f64 = 1.5;
 
 fn punch() -> f32 {
     1.12
@@ -44,8 +55,9 @@ pub enum Op {
         #[serde(default)]
         end: Option<f64>,
     },
-    /// Move an item. Main-track clips move by `index` (their position in the sequence); other
-    /// items by `start`. `track` moves the item to another track.
+    /// Move an item. Main-track clips move by `index` (their position in the sequence) and take
+    /// their captions, titles, overlays, sounds and notes along; music stays. Other items move by
+    /// `start`. `track` moves the item to another track.
     Move {
         item: String,
         #[serde(default)]
@@ -62,7 +74,8 @@ pub enum Op {
     /// track move along).
     Duplicate { item: String },
     /// Put part of an asset on a track. Defaults: the track that suits the asset's role, the
-    /// end of the main track (or `start`), and the rest of the asset (3 s for images).
+    /// end of the main track (or `start`), and the rest of the asset (3 s for images). Music
+    /// stops where the rest of the edit ends.
     AddClip {
         asset: String,
         #[serde(default)]
@@ -75,8 +88,10 @@ pub enum Op {
         src_in: f64,
         #[serde(default)]
         duration: Option<f64>,
-        /// Placement on the canvas (overlay tracks); omit to fill the canvas.
-        #[serde(default)]
+        /// Placement on the canvas (overlay tracks); omit to fill the canvas. With only `w` and
+        /// `h` the clip goes where it covers no face.
+        #[serde(default, deserialize_with = "place")]
+        #[schemars(with = "Option<Place>")]
         frame: Option<Rect>,
         #[serde(default)]
         volume: Option<f32>,
@@ -86,7 +101,8 @@ pub enum Op {
     },
     /// Put a fully specified item on a track. The id must be new.
     AddItem { track: String, item: Item },
-    /// Add on-screen text. Wrap words in *asterisks* to draw them in the accent color.
+    /// Add on-screen text. Wrap words in *asterisks* to draw them in the accent color. Without
+    /// `position` it goes to the usual place of its preset, or beside it when a face is there.
     AddText {
         text: String,
         start: f64,
@@ -135,6 +151,27 @@ pub enum Op {
     },
 }
 
+/// Part of the canvas. Leave out `x`, `y` or both for a place clear of the speaker's face.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Place {
+    x: Option<f32>,
+    y: Option<f32>,
+    w: f32,
+    h: f32,
+}
+
+/// A side nobody gave is not a number until the op applies.
+fn place<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Rect>, D::Error> {
+    let place = Option::<Place>::deserialize(from)?;
+    Ok(place.map(|place| Rect {
+        x: place.x.unwrap_or(f32::NAN),
+        y: place.y.unwrap_or(f32::NAN),
+        w: place.w,
+        h: place.h,
+    }))
+}
+
 impl Op {
     pub fn name(&self) -> &'static str {
         match self {
@@ -181,14 +218,17 @@ pub fn apply(project: &mut Project, op: &Op) -> Result<Applied> {
 }
 
 /// Applies a batch atomically: all of them or none. Unchanged patches are not listed.
+/// Every time in the batch means the edit as it was before the batch.
 pub fn apply_all(project: &mut Project, ops: &[Op]) -> Result<Vec<Applied>> {
     if ops.is_empty() {
         return Ok(Vec::new());
     }
     let mut next = project.clone();
+    let mut clock = clock::Clock::new();
     let mut out = Vec::with_capacity(ops.len());
     for (i, op) in ops.iter().enumerate() {
-        let done = apply_checked(&mut next, op)
+        let done = clock
+            .apply(project, &mut next, op)
             .with_context(|| format!("op {} ({})", i + 1, op.name()))?;
         if !matches!(op, Op::Patch { .. }) || !done.items.is_empty() {
             out.push(done);
@@ -367,7 +407,17 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                 );
             }
             let mut clip = Clip::new(asset.clone(), *src_in);
-            clip.frame = *frame;
+            let dur = if a.role == AssetRole::Music && p.tracks[ti].kind == TrackKind::Audio {
+                let room = music_room(p, start.unwrap_or(0.0))?;
+                if dur > room + EPS {
+                    clip.fade_out = MUSIC_FADE.min(room / 2.0);
+                }
+                dur.min(room)
+            } else {
+                dur
+            };
+            let at = start.unwrap_or(0.0);
+            clip.frame = frame.map(|frame| graphics::place_picture(p, frame, (at, at + dur)));
             if let Some(v) = volume {
                 clip.volume = *v;
             }
@@ -384,13 +434,7 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                         .unwrap_or(items.len()),
                     (None, None) => items.len(),
                 };
-                // Inserting before the end of the main track pushes everything after it along;
-                // appending moves nothing.
-                let insert_at = items.get(at).map(|it| it.start);
-                p.tracks[0].items.insert(at, item);
-                if let Some(t) = insert_at {
-                    ripple_insert(p, t, dur);
-                }
+                insert_main(p, at, item);
             } else {
                 p.tracks[ti].items.push(item);
             }
@@ -427,22 +471,26 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
                     .unwrap_or_else(|| add_track(p, TrackKind::Text, None))?,
             };
             let id = p.new_id("text");
-            p.tracks[ti].items.push(Item::new(
-                id.clone(),
-                *start,
-                *duration,
-                ItemBody::Text(Text {
-                    text: text.clone(),
-                    preset: *preset,
-                    style: style.clone().unwrap_or_default(),
-                    position: *position,
-                    anim_in: anim_in.unwrap_or(preset.default_anim()),
-                    anim_out: anim_out.unwrap_or(preset.default_anim()),
-                    ..Default::default()
-                }),
-            ));
+            let mut text = Text {
+                text: text.clone(),
+                preset: *preset,
+                style: style.clone().unwrap_or_default(),
+                position: *position,
+                anim_in: anim_in.unwrap_or(preset.default_anim()),
+                anim_out: anim_out.unwrap_or(preset.default_anim()),
+                ..Default::default()
+            };
+            let mut place = "";
+            if text.position.is_none() {
+                graphics::clear_text(p, &mut text, (*start, start + duration));
+                if text.position.is_some() {
+                    place = ", clear of the face";
+                }
+            }
+            let item = Item::new(id.clone(), *start, *duration, ItemBody::Text(text));
+            p.tracks[ti].items.push(item);
             Ok(applied(
-                format!("added {id} at {start:.3}s for {duration:.3}s"),
+                format!("added {id} at {start:.3}s for {duration:.3}s{place}"),
                 vec![id],
             ))
         }
@@ -517,6 +565,32 @@ fn apply_inner(p: &mut Project, op: &Op) -> Result<Applied> {
             Ok(applied(format!("added track {id}"), vec![id]))
         }
     }
+}
+
+/// Where the edit ends without its music, which plays under it and never makes it longer.
+pub(crate) fn end_without_music(p: &Project) -> f64 {
+    let music = |item: &Item| {
+        let asset = item.clip().and_then(|clip| p.asset(&clip.asset));
+        asset.is_some_and(|asset| asset.role == AssetRole::Music)
+    };
+    (p.tracks.iter().flat_map(|track| &track.items))
+        .filter(|item| !music(item))
+        .map(Item::end)
+        .fold(0.0, f64::max)
+}
+
+/// How long music from `start` can play before the edit ends. An edit that starts from its song
+/// has no end yet.
+fn music_room(p: &Project, start: f64) -> Result<f64> {
+    let end = end_without_music(p);
+    if end > 0.0 && start >= end - EPS {
+        bail!("the edit ends at {end:.3}s, so music from {start:.3}s would play over nothing");
+    }
+    Ok(if end > 0.0 {
+        end - start
+    } else {
+        f64::INFINITY
+    })
 }
 
 fn no_item(id: &str) -> anyhow::Error {
@@ -748,6 +822,18 @@ fn cut_tracks(p: &mut Project, from: f64, to: f64, with_main: bool) -> Vec<Strin
     let mut removed = Vec::new();
     let first = if with_main { 0 } else { 1 };
     for ti in first..p.tracks.len() {
+        // An item that only loses its head is still the same item, so it keeps its id.
+        p.tracks[ti].items.retain_mut(|item| {
+            if item.start < from - EPS || item.start >= to - EPS || item.end() <= to + EPS {
+                return true;
+            }
+            *item = slice(item, to, item.end());
+            let empty = is_empty_caption(item);
+            if empty {
+                removed.push(item.id.clone());
+            }
+            !empty
+        });
         // Preserve the original curve at both boundaries: slicing the left tail does
         // not restart easing, but slicing the right head does.
         split_track_at(p, ti, to);
@@ -1017,15 +1103,15 @@ fn move_item(
         let Some(index) = index else {
             bail!("main-track clips sit back to back; move them with \"index\" (0 is first)");
         };
-        let item = p.tracks[0].items.remove(ii);
-        let at = index.min(p.tracks[0].items.len());
-        p.tracks[0].items.insert(at, item);
+        let at = index.min(p.tracks[0].items.len() - 1);
+        carry::reorder(p, ii, at);
         return Ok(applied(
             format!("moved {id} to position {at} on the main track"),
             vec![id.into()],
         ));
     }
     let mut item = p.tracks[ti].items.remove(ii);
+    let (from, to) = (item.start, item.end());
     if let Some(s) = start {
         item.start = s;
     }
@@ -1034,6 +1120,15 @@ fn move_item(
         && let Some(clip) = item.clip_mut()
     {
         clip.heard = false;
+    }
+    if ti == 0 {
+        // As when it is deleted, its words and its time go. What it is put on closes up too.
+        cut_tracks(p, from, to, false);
+        if item.start >= to - EPS {
+            item.start -= to - from;
+        } else {
+            item.start = item.start.min(from);
+        }
     }
     if target == 0 {
         let items = &p.tracks[0].items;
@@ -1045,12 +1140,22 @@ fn move_item(
                     .unwrap_or(items.len())
             })
             .min(items.len());
-        p.tracks[0].items.insert(at, item);
+        insert_main(p, at, item);
     } else {
         p.tracks[target].items.push(item);
     }
     let name = p.tracks[target].id.clone();
     Ok(applied(format!("moved {id} on {name}"), vec![id.into()]))
+}
+
+/// Puts a clip among the main clips. Everything after it moves along on every track; at the end
+/// of the main track nothing moves.
+fn insert_main(p: &mut Project, at: usize, item: Item) {
+    let (next, len) = (p.tracks[0].items.get(at).map(|it| it.start), item.duration);
+    p.tracks[0].items.insert(at, item);
+    if let Some(t) = next {
+        ripple_insert(p, t, len);
+    }
 }
 
 /// Validate patch keys and JSON shapes before serde can discard unknown fields. The model's
@@ -1591,7 +1696,7 @@ mod tests {
         }
     }
 
-    fn project() -> Project {
+    pub(super) fn project() -> Project {
         let mut p = Project::new("t", VideoKind::TalkingHeadShort, Canvas::vertical());
         p.assets.push(Asset {
             id: "a".into(),
@@ -1696,7 +1801,7 @@ mod tests {
         assert!((p.duration() - 16.0).abs() < EPS);
     }
 
-    fn caption_words(p: &Project) -> Vec<(String, f64)> {
+    pub(super) fn caption_words(p: &Project) -> Vec<(String, f64)> {
         p.tracks[3]
             .items
             .iter()
@@ -1768,6 +1873,46 @@ mod tests {
         .unwrap();
         assert!((p.tracks[2].items[0].start - 18.0).abs() < EPS);
         assert!((caption_words(&p)[0].1 - 3.0).abs() < EPS);
+    }
+
+    #[test]
+    fn music_ends_with_the_edit() {
+        let mut p = project();
+        let song = Asset {
+            id: "song".into(),
+            kind: AssetKind::Audio,
+            role: AssetRole::Music,
+            duration: 120.0,
+            ..p.assets[0].clone()
+        };
+        p.assets.push(song);
+        let add = |start: f64, duration: Option<f64>| -> Op {
+            serde_json::from_value(serde_json::json!({
+                "op": "add_clip", "asset": "song", "start": start, "duration": duration
+            }))
+            .unwrap()
+        };
+        let mut empty = Project::new("t", p.kind, p.canvas.clone());
+        empty.assets = p.assets.clone();
+        // The whole song, a part that is too long, and a part that fits.
+        for (op, length, fades) in [
+            (add(0.0, None), 20.0, true),
+            (add(12.0, Some(30.0)), 8.0, true),
+            (add(3.0, Some(5.0)), 5.0, false),
+        ] {
+            let done = apply(&mut p, &op).unwrap();
+            let item = p.item(&done.items[0]).unwrap();
+            assert_eq!(item.duration, length);
+            assert_eq!(item.clip().unwrap().fade_out > 0.0, fades);
+            assert_eq!(p.duration(), 20.0);
+        }
+        let before = p.clone();
+        let error = apply(&mut p, &add(20.0, None)).unwrap_err();
+        assert!(format!("{error:#}").contains("20.000s"), "{error:#}");
+        assert_eq!(p, before);
+        // An edit that starts from its song has nothing to end with yet.
+        apply(&mut empty, &add(0.0, None)).unwrap();
+        assert_eq!(empty.duration(), 120.0);
     }
 
     #[test]

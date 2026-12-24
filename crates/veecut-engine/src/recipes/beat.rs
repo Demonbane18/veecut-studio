@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 
 use super::documentary::{black_at, past_opening};
 use super::speech::lay_explainer_visuals;
@@ -255,18 +255,10 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                 .into_iter()
                 .next()
         })
-        .context(
-            "this recipe cuts to music: pass --music FILE or put a track in my-sounds/music",
-        )?;
+        .context("this recipe cuts to music")?;
     let make_pictures = job.req.picture_style.is_some()
         && visuals.is_empty()
         && matches!(kind, VideoKind::Promo | VideoKind::MusicVideo);
-    if visuals.is_empty() && kind != VideoKind::Promo && !make_pictures {
-        bail!(
-            "a {} needs footage or images: pass them as files or with --broll",
-            kind.label()
-        );
-    }
     let lines: Vec<String> = job
         .req
         .copy
@@ -277,11 +269,6 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect();
-    if kind == VideoKind::Promo && lines.is_empty() {
-        bail!(
-            "a promo needs its lines of copy: pass them with --copy \"Line one\\nLine two\" or a text file"
-        );
-    }
     let name = job.req.name.clone().unwrap_or_else(|| job.name());
     let canvas = job.canvas(30.0);
     let (dir, mut p) = job.start(&name, canvas)?;
@@ -528,7 +515,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                     let n = lyric_captions(&mut p, &l, total)?;
                     job.report.summary.push(format!("{n} timed lyric lines"));
                 }
-                None => match job.transcript(&dir, &p, &music_id, progress) {
+                None => match job.transcript(&dir, &p, &music_id, &samples, progress) {
                     Ok(t) if !t.words.is_empty() => {
                         if make_pictures {
                             let sentences = crate::generate::picture_sentences(&t);
@@ -546,7 +533,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
                                 job.pictures(&dir, &mut p, &picture_lines, topic, progress)?;
                             lay_pictures(&mut p, &picture_lines, &pictures)?;
                         }
-                        add_captions(job, &mut p, &t)?;
+                        add_captions(job, &mut p, std::slice::from_ref(&t))?;
                     }
                     Ok(_) | Err(_) => {
                         if make_pictures {

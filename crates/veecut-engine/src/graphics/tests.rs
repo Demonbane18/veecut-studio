@@ -82,6 +82,11 @@ fn font_fallback_and_cached_draw_are_deterministic() {
             "missing {family}"
         );
     }
+    // The list to choose from leaves out what the system hides, and names each font once.
+    let listed = g.font_families();
+    assert!(listed.iter().all(|name| !name.starts_with('.')));
+    assert!(listed.len() <= g.fonts.db().len());
+    assert!(g.has_font("montserrat") && !g.has_font("unknown family"));
     assert_eq!(g.family("unknown family"), "Montserrat");
     let mut p = Project::new("test", VideoKind::default(), Canvas::vertical());
     p.tracks[2]
@@ -1466,6 +1471,7 @@ fn reveal_keeps_words_in_place_and_shares_the_first_baseline() {
     let full = frame(1.2);
     let one_line = frame(2.2);
     let glyph = |px: &[u8]| px[0] >= 240 && px[3] >= 240;
+    // The long word makes the first page smaller, so only the feet of the letters line up.
     let mut first_y = None;
     let mut next_y = None;
     for (i, (a, b)) in first
@@ -1476,10 +1482,10 @@ fn reveal_keeps_words_in_place_and_shares_the_first_baseline() {
     {
         if glyph(a) {
             assert!(glyph(&middle.data()[i * 4..i * 4 + 4]), "first word moved");
-            first_y.get_or_insert(i / 1080);
+            first_y = Some(i / 1080);
         }
         if glyph(b) {
-            next_y.get_or_insert(i / 1080);
+            next_y = Some(i / 1080);
         }
         if glyph(&middle.data()[i * 4..i * 4 + 4]) {
             assert!(glyph(&full.data()[i * 4..i * 4 + 4]), "visible word moved");
@@ -1489,32 +1495,58 @@ fn reveal_keeps_words_in_place_and_shares_the_first_baseline() {
 }
 
 #[test]
-fn caption_font_size_is_identical_across_short_and_wide_pages() {
+fn a_long_word_makes_only_its_own_page_smaller() {
     let mut p = Project::new("size", VideoKind::default(), Canvas::vertical());
-    p.tracks[3]
-        .items
-        .extend([page("short", 0.0), page("wide", 2.0)]);
-    if let ItemBody::Caption(c) = &mut p.tracks[3].items[0].body {
-        c.words.truncate(1);
-    }
-    if let ItemBody::Caption(c) = &mut p.tracks[3].items[1].body {
-        c.words[0].text = "XXXXXXX".into();
-        c.words[1].text = "XXXXXXX".into();
+    let words = |text: &str| -> Vec<Word> {
+        let timed = text.split(' ').enumerate().map(|(i, text)| Word {
+            text: text.into(),
+            start: i as f64 * 0.3,
+            end: i as f64 * 0.3 + 0.3,
+            emphasis: false,
+        });
+        timed.collect()
+    };
+    for (i, text) in ["go", "XXXX XXXX XXXX XXXX", "something"]
+        .iter()
+        .enumerate()
+    {
+        let words = words(text);
+        let body = ItemBody::Caption(Caption { words });
+        let item = Item::new(format!("cap-{i}"), i as f64 * 2.0, 1.5, body);
+        p.tracks[3].items.push(item);
     }
     let mut graphics = Graphics::new();
+    // Words that do not fit on one line take two; nothing gets smaller.
     let placements = graphics.caption_placements(&p);
-    assert_eq!(placements.len(), 2);
-    assert_eq!(placements[0].size, placements[1].size);
-    assert_eq!(placements[1].size, p.captions.size);
+    assert!(placements.iter().all(|page| page.size == p.captions.size));
     assert!(placements[1].bounds.h > placements[0].bounds.h);
+    assert_eq!(caption_report(&mut graphics, &p, 5).smaller, 0);
 
-    // A single word wider than the canvas still picks one fitted size for both pages.
-    if let ItemBody::Caption(c) = &mut p.tracks[3].items[1].body {
-        c.words[0].text = "W".repeat(25);
-    }
+    // Twice as big was asked for, and twice as big it is, but for the word that has no room.
+    let small = placements[0].bounds;
+    p.captions.size *= 2.0;
     let placements = graphics.caption_placements(&p);
-    assert_eq!(placements[0].size, placements[1].size);
-    assert!(placements[1].size < p.captions.size);
+    assert_eq!(placements[0].size, p.captions.size);
+    assert!(placements[0].bounds.w > 1.8 * small.w);
+    assert!(placements[2].size < 0.8 * p.captions.size);
+    let safe = safe_area(&p.canvas);
+    assert!(placements[2].bounds.w <= safe.w + 1e-3);
+    let report = caption_report(&mut graphics, &p, 5);
+    assert_eq!((report.size, report.smaller), (p.captions.size, 1));
+    assert_eq!(report.examples[0].item, "cap-2");
+
+    // A page keeps one size while its words pop in one after the other.
+    p.captions.mode = CaptionMode::WordPop;
+    p.tracks[3].items[1].body = ItemBody::Caption(Caption {
+        words: words("something so"),
+    });
+    graphics.ensure_caption_plan(&p);
+    let sizes: Vec<f32> = graphics.caption_plan.pages["cap-1"]
+        .units
+        .iter()
+        .map(|unit| unit.layout.geometry.size)
+        .collect();
+    assert!(sizes[0] == sizes[1] && sizes[0] < p.captions.size * 1920.0);
 }
 
 #[test]

@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use super::speech::{
     cut_summary, lay_voice, narration_cuts, note_reviews, set_focus, source_video, stem,
 };
-use super::{Job, add_captions, audio_files, track_face};
+use super::{Job, add_captions, audio_files, pcm, track_face};
 use crate::analyze;
 use crate::footage::{self, MediaKind, Provider, SearchOptions};
 use crate::generate::PictureLine;
@@ -1044,9 +1044,10 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         AssetRole::Source
     };
     let src = job.ws.add_asset(&mut p, &dir, &source, role)?;
-    let transcript = job.transcript(&dir, &p, &src, progress)?;
+    let samples = pcm(&p, &dir, &src)?;
+    let transcript = job.transcript(&dir, &p, &src, &samples, progress)?;
     progress("Planning cuts");
-    let plan = narration_cuts(job, &dir, &p, &transcript)?;
+    let plan = narration_cuts(job, &p, &transcript, &samples)?;
     if narrated {
         lay_voice(&mut p, &src, &plan.keep)?;
     } else {
@@ -1154,7 +1155,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
         .filter(|i| !by_run.values().any(|v| v.contains(i)))
         .collect::<Vec<_>>()
         .into_iter();
-    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut looks: BTreeMap<String, usize> = BTreeMap::new();
     let mut cues: Vec<Cue> = Vec::new();
     let (mut shot, mut index_in_run, mut last_whip, mut first_picture, mut reused) =
@@ -1364,7 +1365,7 @@ pub(super) fn edit(job: &mut Job, progress: &mut dyn FnMut(&str)) -> Result<()> 
             },
         )?;
     }
-    add_captions(job, &mut p, &transcript)?;
+    add_captions(job, &mut p, std::slice::from_ref(&transcript))?;
 
     // The bed: Editor V1 keeps it about 5.5 LU under the voice from frame 0, cuts it out under the
     // punchline and slams it back on the next line, and pulls it down under black cards.
@@ -1538,19 +1539,15 @@ pub(super) fn black_at(path: &Path, t: f64) -> bool {
     dark * 100 >= (img.width() * img.height()).max(1) as usize * 95
 }
 
-fn transition_name(kind: TransitionKind) -> &'static str {
+/// What a transition is called in the report about the edit.
+fn transition_name(kind: TransitionKind) -> String {
     match kind {
-        TransitionKind::Crossfade => "crossfade",
-        TransitionKind::Dip => "dip",
-        TransitionKind::Flash => "white box",
-        TransitionKind::Negative => "negative",
-        TransitionKind::Glitch => "datamosh",
-        TransitionKind::Tiles => "tile reveal",
-        TransitionKind::Focus => "rack focus",
-        TransitionKind::Whip => "whip",
-        TransitionKind::Pixelate => "pixelate",
-        // This recipe picks from the kinds above only.
-        other => other.label(),
+        TransitionKind::Dip => "dip".into(),
+        TransitionKind::Flash => "white box".into(),
+        TransitionKind::Glitch => "datamosh".into(),
+        TransitionKind::Tiles => "tile reveal".into(),
+        TransitionKind::Focus => "rack focus".into(),
+        other => other.label().to_lowercase(),
     }
 }
 

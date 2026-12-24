@@ -887,6 +887,7 @@ pub(super) fn check_video(edit: &mut Edit) -> Result<Report> {
                 &file,
                 &recipes::transcribe_options(None)?,
                 edit.progress,
+                edit.stop,
             )?;
             if words.missing > 0 {
                 found.push(format!(

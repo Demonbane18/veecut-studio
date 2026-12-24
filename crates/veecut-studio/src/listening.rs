@@ -66,7 +66,7 @@ impl Studio {
     /// there uses it.
     pub(super) fn language_ui(&mut self, ui: &mut egui::Ui) {
         let style = self.workspace.style_path();
-        let mut language = match self.language.take() {
+        let mut language = match self.browse.captions.language.take() {
             Some((of, language)) if of == style => language,
             _ => Style::load(&style).map_or_else(|_| "auto".into(), |style| style.language),
         };
@@ -74,6 +74,7 @@ impl Studio {
         ui.horizontal(|ui| {
             let label = ui.label("Spoken language");
             egui::ComboBox::from_id_salt("spoken_language")
+                .icon(crate::kit::caret)
                 .selected_text(language_name(&language))
                 .show_ui(ui, |ui| {
                     for (code, name) in LANGUAGES {
@@ -93,7 +94,7 @@ impl Studio {
             );
             language = before;
         }
-        self.language = Some((style, language));
+        self.browse.captions.language = Some((style, language));
     }
 
     /// What the Captions tab shows for an edit without captions.
@@ -101,7 +102,7 @@ impl Studio {
         let Some(doc) = &self.document else {
             return;
         };
-        if let Some(listening) = &self.listening {
+        if let Some(listening) = &self.browse.captions.listening {
             if listening.of == doc.path {
                 listening.job.show(ui, "Listening");
                 ui.weak("You can go on editing.");
@@ -124,7 +125,7 @@ impl Studio {
         } else {
             ready.and_then(|ready| ready.speech.as_deref())
         };
-        let mut add = theme::primary("Add captions");
+        let mut add = crate::kit::filled("Add captions");
         if blocked.is_some() {
             // Disabled accent text on the accent fill is unreadable.
             add = egui::Button::new("Add captions");
@@ -144,7 +145,7 @@ impl Studio {
             ui.weak(download);
         }
         self.language_ui(ui);
-        if let Some(error) = &self.listening_error {
+        if let Some(error) = &self.browse.captions.listening_error {
             ui.colored_label(theme::BAD, error);
         }
         ui.separator();
@@ -158,13 +159,13 @@ impl Studio {
         let Some(doc) = &self.document else {
             return;
         };
-        self.listening_error = None;
+        self.browse.captions.listening_error = None;
         let (ws, dir, project) = (
             self.workspace.clone(),
             doc.dir().to_owned(),
             doc.project.clone(),
         );
-        self.listening = Some(Listening {
+        self.browse.captions.listening = Some(Listening {
             of: doc.path.clone(),
             job: Job::spawn_cancellable(move |progress, cancel| {
                 recipes::listen(&ws, &dir, &project, cancel, progress)
@@ -173,7 +174,7 @@ impl Studio {
     }
 
     pub(super) fn poll_listening(&mut self) {
-        let Some(listening) = &mut self.listening else {
+        let Some(listening) = &mut self.browse.captions.listening else {
             return;
         };
         let Some(result) = listening.job.finished() else {
@@ -184,7 +185,7 @@ impl Studio {
             .document
             .as_ref()
             .is_some_and(|doc| doc.path == listening.of);
-        self.listening = None;
+        self.browse.captions.listening = None;
         if cancelled || !current {
             // The words of a closed project are saved with it, so adding them later is quick.
             return;
@@ -197,7 +198,7 @@ impl Studio {
                 StatusKind::Success,
                 format!("Added {count} captions. Undo removes them."),
             ),
-            Err(error) => self.listening_error = Some(format!("{error:#}")),
+            Err(error) => self.browse.captions.listening_error = Some(format!("{error:#}")),
         }
     }
 
@@ -255,7 +256,7 @@ mod tests {
     #[test]
     #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
     fn a_hand_made_edit_gets_captions_as_one_undo_step() {
-        if media::ffmpeg().is_err() {
+        if veecut_engine::media::ffmpeg().is_err() {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -295,12 +296,12 @@ mod tests {
             end: Some(4.0),
         }]);
         let began = Instant::now();
-        while studio.listening.is_some() {
+        while studio.browse.captions.listening.is_some() {
             assert!(began.elapsed() < Duration::from_secs(30));
             studio.poll_listening();
             thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(studio.listening_error, None);
+        assert_eq!(studio.browse.captions.listening_error, None);
         assert!(studio.has_captions());
         let doc = studio.document.as_ref().unwrap();
         doc.project.validate().unwrap();

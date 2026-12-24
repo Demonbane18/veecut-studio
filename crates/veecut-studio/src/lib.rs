@@ -4,13 +4,18 @@ mod app;
 mod capture;
 mod diagnostics;
 mod generate_panel;
+mod icons;
 mod inspector;
+mod kit;
 mod landing;
 mod motion;
 mod notes;
 mod playback;
 mod services;
+mod sheet;
 mod strips;
+#[cfg(test)]
+mod testing;
 mod theme;
 mod timeline;
 
@@ -69,6 +74,8 @@ pub(crate) fn wake() {
 /// before it closes on a running export.
 /// `VEECUT_STUDIO_DIALOG=review|failed` shows open draft notes or unfinished agent edits.
 /// `VEECUT_STUDIO_DIALOG=mix` opens Save style mix without writing a skill.
+/// `VEECUT_STUDIO_DIALOG=kit|kit-open|kit-dialog` shows every part of the interface instead of the
+/// editor: at rest, with a menu and a popover open, or behind a dialog.
 /// `VEECUT_STUDIO_DIALOG=compare` compares the most recent note with saved snapshots.
 /// `VEECUT_STUDIO_ERROR=<message>` shows an error in the banner above the status bar. Either
 /// option saves only `00-paused.png` and closes.
@@ -91,8 +98,21 @@ pub(crate) fn wake() {
 pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
     diagnostics::log_crashes();
     veecut_engine::media::raise_open_file_limit();
+    if sheet::asked().is_some() {
+        return show_kit();
+    }
+    show(app::Studio::new(opts)?)?;
+    anyhow::ensure!(!app::flow::failed(), "the first-edit walk failed");
+    Ok(())
+}
+
+/// Shows every part of the interface in one window, for building with them.
+pub fn show_kit() -> anyhow::Result<()> {
+    show(sheet::Sheet::new())
+}
+
+fn show(app: impl eframe::App + 'static) -> anyhow::Result<()> {
     let size = capture::window_size()?;
-    let app = app::Studio::new(opts)?;
     // Capture geometry is explicit; AppKit can constrain the initial window to its work area.
     let automated = std::env::var_os("VEECUT_STUDIO_SHOTS").is_some()
         || std::env::var_os("VEECUT_STUDIO_FLOW").is_some();
@@ -126,7 +146,5 @@ pub fn run(opts: StudioOptions) -> anyhow::Result<()> {
             Ok(Box::new(app))
         }),
     )
-    .map_err(|error| anyhow::anyhow!("opening the editor: {error}"))?;
-    anyhow::ensure!(!app::flow::failed(), "the first-edit walk failed");
-    Ok(())
+    .map_err(|error| anyhow::anyhow!("opening the editor: {error}"))
 }

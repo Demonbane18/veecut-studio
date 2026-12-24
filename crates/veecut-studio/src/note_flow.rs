@@ -54,7 +54,7 @@ impl Studio {
             && let Some(region) = self.note_draft.region
         {
             notes::draw(ui, picture, region, false);
-        } else if let Some(note) = self.shown_note.and_then(|id| self.notes.get(id))
+        } else if let Some(note) = self.ask.shown.and_then(|id| self.notes.get(id))
             && same_frame(note.marker.at)
             && let Some(region) = note.marker.region
         {
@@ -64,10 +64,10 @@ impl Studio {
 
     pub(super) fn ask_selection(&mut self, ctx: &egui::Context) {
         if self.note_draft.at.is_some() {
-            self.right_tab = RightTab::Agent;
+            self.ask.show();
             self.post_status(
                 StatusKind::Warning,
-                "Send or clear the pinned note before choosing new targets.",
+                "Send or clear what is marked before marking something else.",
             );
             return;
         }
@@ -85,7 +85,7 @@ impl Studio {
 
     pub(super) fn begin_note(&mut self, region: Option<Rect>, ctx: &egui::Context) {
         if self.note_draft.section.is_some() {
-            self.right_tab = RightTab::Agent;
+            self.ask.show();
             self.post_status(
                 StatusKind::Warning,
                 "Send or clear the marked section first.",
@@ -106,14 +106,22 @@ impl Studio {
             self.note_draft = Draft::pin(&doc.project, at, &self.selection);
         }
         self.note_draft.revision = notes::revision(&doc.project);
-        self.shown_note = None;
-        self.open_agent(ctx);
+        self.ask.shown = None;
+        self.open_ask(ctx);
     }
 
     pub(super) fn run_agent(&mut self, ctx: &egui::Context) {
         self.apply(inspector::take_draft(ctx));
-        if let Err(error) = self.enqueue_note() {
-            self.notice(format!("Could not send note: {error:#}"));
+        if self.services.agent.is_none() && !self.services.prompt.trim().is_empty() {
+            // The words stay in the box until there is someone to send them to.
+            self.ask.needs_agent = true;
+            return;
+        }
+        match self.enqueue_note() {
+            Ok(()) => {
+                self.ask.leave(ctx);
+            }
+            Err(error) => self.notice(format!("Could not send this: {error:#}")),
         }
     }
 
@@ -123,9 +131,9 @@ impl Studio {
         }
         let text = self.services.prompt.trim();
         if text.is_empty() {
-            anyhow::bail!("Tell the agent what to change first.");
+            anyhow::bail!("Say what to change first.");
         }
-        let agent = self.services.agent.context("Choose an agent first.")?;
+        let agent = self.services.agent.context("Connect an agent first.")?;
         if let Some(reason) = self.services.note_disabled_reason(agent) {
             anyhow::bail!("{reason}");
         }
@@ -181,8 +189,8 @@ impl Studio {
         )?;
         self.services.prompt.clear();
         self.note_draft = Draft::default();
-        self.shown_note = Some(id);
-        self.right_tab = RightTab::Agent;
+        self.ask.shown = Some(id);
+        self.ask.failed = None;
         self.dispatch_note();
         Ok(())
     }
@@ -193,7 +201,7 @@ impl Studio {
             return;
         };
         if let Err(error) = self.try_dispatch_note(&note) {
-            let message = format!("Could not send this note: {error:#}");
+            let message = format!("Could not send this: {error:#}");
             if let Some(doc) = &self.document
                 && let Err(storage) = self.notes.transition(
                     doc.dir(),
@@ -206,7 +214,7 @@ impl Studio {
                 self.notes.paused = true;
                 self.notice(format!("{message}; could not save its state: {storage:#}"));
             } else {
-                self.notice(message);
+                self.ask.failed = Some(note.id);
             }
         }
     }
@@ -250,7 +258,7 @@ impl Studio {
         self.notes
             .transition(doc.dir(), note.id, NoteState::Working, None, None)?;
         self.timeline.clear_marks();
-        self.notices.clear_change();
+        self.ask.change = None;
         self.services
             .start_note(&self.workspace, &doc.path, &doc.project, note);
         Ok(())
@@ -287,17 +295,19 @@ impl Studio {
         ) {
             self.notes.paused = true;
             self.notice(format!("Could not save the note result: {error:#}"));
-        } else if state == NoteState::Done
-            && let Some(changes) = self.notes.get(id).and_then(notes::Note::changes)
-        {
-            self.post_change(format!("{agent}: {changes}"), Some(id));
+        } else if state != NoteState::Done {
+            self.ask.failed = Some(id);
+        } else if let Some(note) = self.notes.get(id) {
+            let changes = note.changes().unwrap_or_else(|| "Nothing changed".into());
+            let detail = format!("{agent} · {changes}");
+            self.post_change(note.marker.note.clone(), detail, Some(id));
         }
     }
 
     pub(super) fn note_action(&mut self, action: notes::Action) {
         let result = match action {
             notes::Action::Seek(_) if self.note_draft.section.is_some() => {
-                self.right_tab = RightTab::Agent;
+                self.ask.show();
                 self.post_status(
                     StatusKind::Warning,
                     "Send or clear the marked section first.",
@@ -318,12 +328,11 @@ impl Studio {
                         self.invalidate_preview();
                     }
                     self.seek(at);
-                    self.shown_note = Some(id);
-                    self.right_tab = RightTab::Agent;
+                    self.ask.shown = Some(id);
                     if changed {
                         self.post_status(
                             StatusKind::Warning,
-                            "This note was captured on an earlier edit.",
+                            "The edit has changed since that request.",
                         );
                     }
                 }
@@ -395,7 +404,7 @@ impl Studio {
         let cost = note.cost;
         doc.restore_note(&before, &after)?;
         self.timeline.landed(&after, &doc.project, false);
-        self.notices.clear_change();
+        self.ask.change = None;
         self.save()?;
         let doc = self.document.as_ref().context("no project is open")?;
         self.notes

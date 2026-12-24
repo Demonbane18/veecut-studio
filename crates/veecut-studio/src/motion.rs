@@ -1,7 +1,8 @@
-//! The system's reduce-motion setting. The editor follows it instead of having one of its own.
+//! The system's reduce-motion setting, which the editor follows until its own says otherwise.
 use std::thread;
 
 use eframe::egui;
+use veecut_engine::config::Config;
 
 use crate::theme;
 
@@ -10,8 +11,11 @@ use crate::theme;
 pub(crate) fn follow_system(ctx: &egui::Context) {
     let ctx = ctx.clone();
     thread::spawn(move || {
+        let own = Config::load()
+            .ok()
+            .and_then(|config| config.studio.reduce_motion);
         // Without an answer the editor moves, as on a system without the setting.
-        let reduced = reduced().unwrap_or(false);
+        let reduced = own.or_else(reduced).unwrap_or(false);
         if reduced != theme::still(&ctx) {
             theme::set_motion(&ctx, reduced);
             ctx.request_repaint();

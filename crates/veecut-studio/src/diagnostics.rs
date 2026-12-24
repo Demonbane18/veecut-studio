@@ -6,14 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::SystemTime;
 
-use eframe::egui;
 use veecut_engine::config::{self, Config};
 use veecut_engine::media;
 
 pub(crate) const VERSION: &str =
     concat!(env!("CARGO_PKG_VERSION"), " (", env!("VEECUT_COMMIT"), ")");
 
-const ISSUES: &str = "https://github.com/Demonbane18/veecut-studio/issues/new/choose";
+pub(crate) const ISSUES: &str = "https://github.com/Demonbane18/veecut-studio/issues/new/choose";
 
 /// A crash log not shown yet. Once shown it becomes `seen-<time>.txt`.
 const CRASH: &str = "crash-";
@@ -107,7 +106,7 @@ fn without_home(text: &str) -> String {
 
 /// The text for a bug report: versions, connected agents by name, the last error and the newest
 /// log. No keys, notes, transcripts or project content.
-fn details(last_error: Option<&str>) -> String {
+pub(crate) fn details(last_error: Option<&str>) -> String {
     let ffmpeg = match media::ffmpeg() {
         Ok(path) => path.display().to_string(),
         Err(error) => format!("{error:#}"),
@@ -144,24 +143,6 @@ fn details(last_error: Option<&str>) -> String {
         },
         last_error.unwrap_or("none"),
     ))
-}
-
-/// The version and the two buttons a bug report needs.
-pub(crate) fn footer(ui: &mut egui::Ui, last_error: Option<&str>) {
-    ui.separator();
-    ui.label(format!("VeeCut Studio {VERSION}"));
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .button("Copy details for a bug report")
-            .on_hover_text(
-                "Versions, the last error and the last crash log. No keys, notes or project content.",
-            )
-            .clicked()
-        {
-            ui.ctx().copy_text(details(last_error));
-        }
-        ui.hyperlink_to("Report a problem", ISSUES);
-    });
 }
 
 #[cfg(test)]

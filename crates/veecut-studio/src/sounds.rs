@@ -1,6 +1,7 @@
 //! Music and the built-in sounds, on the Audio tab.
 
 use super::*;
+use crate::{icons::Icon, kit};
 use veecut_engine::{
     recipes,
     sfx::{self, KitSound, Sound},
@@ -129,15 +130,17 @@ impl Studio {
         }
     }
 
-    /// The built-in sounds, with Play and Add for each.
+    /// The built-in sounds. A click plays one; its plus puts it at the playhead.
     pub(super) fn kit_ui(&mut self, ui: &mut egui::Ui) {
         let ws = self.workspace.clone();
-        let kit = self
+        let files = self
+            .browse
+            .audio
             .sounds
             .kit
             .get_or_insert_with(|| Job::spawn(move |_| sfx::kit(&ws)));
-        kit.poll();
-        let kit = match &kit.result {
+        files.poll();
+        let files = match &files.result {
             None => {
                 theme::busy(ui);
                 return;
@@ -146,31 +149,32 @@ impl Studio {
                 ui.label(error);
                 return;
             }
-            Some(Ok(kit)) => kit,
+            Some(Ok(files)) => files,
         };
-        ui.weak("Add puts the sound at the playhead.");
-        let (mut hear, mut add) = (None, None);
         let mut seen = HashSet::new();
-        for sound in kit {
-            // Loops are music, and one of the four clicks stands for all.
-            if matches!(sound.sound, Sound::Chiptune | Sound::ForestNight)
-                || !seen.insert(sound.sound)
-            {
-                continue;
-            }
-            ui.horizontal(|ui| {
-                if ui.button("Play").clicked() {
-                    hear = Some(sound.path.clone());
-                }
-                if ui.button("Add").clicked() {
-                    add = Some(sound.sound);
-                }
-                ui.add(egui::Label::new(label(sound.sound)).truncate())
-                    .on_hover_text(format!("For {}.", sound.sound.role()));
+        // Loops are music, and one of the four clicks stands for all.
+        let sounds: Vec<_> = files
+            .iter()
+            .filter(|sound| !matches!(sound.sound, Sound::Chiptune | Sound::ForestNight))
+            .filter(|sound| seen.insert(sound.sound))
+            .collect();
+        let (mut hear, mut add) = (None, None);
+        kit::card_grid(ui, sounds.len(), 1.7, None, |ui, index| {
+            let sound = sounds[index];
+            let name = label(sound.sound);
+            let role = format!("For {}", sound.sound.role());
+            let picked = kit::Card::new(&name).detail(&role).show(ui, |ui, area| {
+                let icon = Icon::WAVEFORM.size(22.0);
+                icon.paint(ui.painter(), area.center(), theme::TEXT_MUTED);
             });
-        }
+            if picked.add {
+                add = Some(sound.sound);
+            } else if picked.card.clicked() {
+                hear = Some(sound.path.clone());
+            }
+        });
         if let Some(path) = hear {
-            self.sounds.playing = Some(Job::spawn(move |_| play(&path)));
+            self.browse.audio.sounds.playing = Some(Job::spawn(move |_| play(&path)));
         }
         if let Some(sound) = add {
             self.add_sound(sound);
@@ -197,10 +201,10 @@ impl Studio {
 
     /// Says why the last sound could not be played.
     pub(super) fn poll_sounds(&mut self) {
-        if let Some(playing) = &mut self.sounds.playing
+        if let Some(playing) = &mut self.browse.audio.sounds.playing
             && let Some(result) = playing.finished()
         {
-            self.sounds.playing = None;
+            self.browse.audio.sounds.playing = None;
             if let Err(error) = result {
                 self.notice(format!("Could not play the sound: {error}"));
             }

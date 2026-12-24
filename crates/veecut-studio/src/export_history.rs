@@ -207,7 +207,7 @@ impl History {
             }
         }
         let mut refresh = false;
-        let modal = egui::Modal::new(egui::Id::unique("project_exports")).show(ctx, |ui| {
+        let modal = crate::kit::modal(ctx, "project_exports").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.0).clamp(280.0, 620.0));
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Previous exports").text_style(theme::title()));
@@ -376,7 +376,7 @@ impl History {
             ui.horizontal_wrapped(|ui| {
                 if let Some(video) = selected {
                     let mut copy = false;
-                    let action = if ui.add(theme::primary("Open video")).clicked() {
+                    let action = if ui.add(crate::kit::filled("Open video")).clicked() {
                         Some(video.checked_path().and_then(|path| Ok(open::that(path)?)))
                     } else if ui.button("Show in folder").clicked() {
                         Some(video.checked_path().and_then(export::reveal))

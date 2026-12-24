@@ -11,7 +11,7 @@ use eframe::egui;
 use serde_json::json;
 use veecut_engine::{
     agent::format_timecode,
-    look, media,
+    look,
     ops::{self, Op},
     project::*,
     recipes::{EditReport, ExplainerMotion},
@@ -30,8 +30,12 @@ use crate::{
     timeline::{Cut, Timeline},
 };
 
+#[path = "ask.rs"]
+mod ask;
 #[path = "bars.rs"]
 mod bars;
+#[path = "browse/mod.rs"]
+mod browse;
 #[path = "caption_review.rs"]
 mod caption_review;
 #[path = "closing.rs"]
@@ -57,8 +61,6 @@ mod footage_panel;
 mod guide;
 #[path = "handoff.rs"]
 mod handoff;
-#[path = "library.rs"]
-mod library;
 #[path = "listening.rs"]
 mod listening;
 #[path = "note_flow.rs"]
@@ -75,14 +77,22 @@ mod side_panel;
 mod sounds;
 #[path = "speech.rs"]
 mod speech;
+#[path = "toasts.rs"]
+mod toasts;
+#[path = "tools.rs"]
+mod tools;
 #[path = "versions.rs"]
 mod versions;
 #[path = "welcome.rs"]
 mod welcome;
 
-use bars::{Notices, StatusKind};
+use ask::note_field;
+use bars::Menus;
+use browse::{Browse, Tab, captions, looks, media};
 use document::{Document, mtime};
 use export::Export;
+use side_panel::PanelSize;
+use toasts::{Notices, StatusKind};
 use welcome::{Job, ProjectCard, Readiness, Recording, Thumbnail, project_cards};
 
 // Unpinned auto-edit records stay off the timeline and survive ripple cuts: review notes for a
@@ -90,42 +100,6 @@ use welcome::{Job, ProjectCard, Readiness, Recording, Thumbnail, project_cards};
 pub(crate) const AUTO_REVIEW_AT: f64 = -1.0;
 pub(crate) const AUTO_REVIEW_PREFIX: &str = "Auto-edit review: ";
 pub(crate) const AUTO_SUMMARY_PREFIX: &str = "Auto-edit summary: ";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Tab {
-    Media,
-    Text,
-    Captions,
-    Styles,
-    Audio,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Hash)]
-enum MediaTab {
-    Files,
-    Footage,
-    Generate,
-    Rights,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Review {
-    Draft,
-    Agent,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum RightTab {
-    Guide,
-    Inspector,
-    Agent,
-    Review(Review),
-}
-
-/// The note field in the Agent tab.
-pub(crate) fn note_field() -> egui::Id {
-    egui::Id::unique("agent_side_prompt")
-}
 
 const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mov", "mkv", "webm", "m4v", "mp3", "wav", "m4a", "aac", "flac", "ogg", "aiff", "png",
@@ -149,20 +123,14 @@ pub(crate) struct Studio {
     /// revision, two-second tick): files moved or restored outside Studio show within a tick.
     missing: Option<((PathBuf, u64, u64), Vec<(String, String)>)>,
     selection: HashSet<String>,
-    selected_file: Option<String>,
-    file_filter: library::FileFilter,
-    caption_bar: library::CaptionBar,
+    browse: Browse,
+    ask: ask::Ask,
+    menus: Menus,
     caption_review: Option<caption_review::Review>,
-    speech: speech::Speech,
-    reveal_file: Option<PathBuf>,
     clipboard: Vec<(String, Item)>,
-    tab: Tab,
-    media_tab: MediaTab,
-    right_tab: RightTab,
     shortcuts_open: bool,
     expanded_preview: bool,
     safe_guide: bool,
-    focus_before_prompt: Option<Option<egui::Id>>,
     timeline: Timeline,
     playhead: f64,
     timecode: String,
@@ -184,8 +152,6 @@ pub(crate) struct Studio {
     notes: Notes,
     note_draft: Draft,
     comparison: Option<compare::Comparison>,
-    shown_note: Option<u64>,
-    focus_note: bool,
     export: Export,
     waveforms: HashMap<String, Vec<f32>>,
     strips: strips::Reader,
@@ -230,13 +196,6 @@ pub(crate) struct Studio {
     probe: Option<(PathBuf, Job<Recording>)>,
     sample: Option<Job<PathBuf>>,
     auto: Option<Job<EditReport>>,
-    /// Add captions, while VeeCut listens to an edit.
-    listening: Option<listening::Listening>,
-    /// Why Add captions did not work the last time, for the open project.
-    listening_error: Option<String>,
-    /// The spoken language in the style file at this path, once shown.
-    language: Option<(PathBuf, String)>,
-    sounds: sounds::Sounds,
     /// The last auto-edit failure, shown under its button until the next try.
     auto_error: Option<String>,
     /// The project name follows the chosen file until the person types one.
@@ -258,7 +217,7 @@ impl Studio {
         let (wave_results, wave_rx) = mpsc::channel();
         thread::spawn(move || {
             while let Ok((epoch, id, path)) = wave_jobs.recv() {
-                let result = media::pcm_mono(&path, 8_000, None)
+                let result = veecut_engine::media::pcm_mono(&path, 8_000, None)
                     .map(|pcm| {
                         pcm.chunks(80)
                             .map(|chunk| {
@@ -303,20 +262,14 @@ impl Studio {
             document: None,
             missing: None,
             selection: HashSet::new(),
-            selected_file: None,
-            file_filter: library::FileFilter::default(),
-            caption_bar: library::CaptionBar::default(),
+            browse: Browse::default(),
+            ask: ask::Ask::default(),
+            menus: Menus::default(),
             caption_review: None,
-            speech: speech::Speech::default(),
-            reveal_file: None,
             clipboard: Vec::new(),
-            tab: Tab::Media,
-            media_tab: MediaTab::Files,
-            right_tab: RightTab::Inspector,
             shortcuts_open: false,
             expanded_preview: false,
             safe_guide: false,
-            focus_before_prompt: None,
             timeline: Timeline::default(),
             playhead: 0.0,
             timecode: String::new(),
@@ -337,8 +290,6 @@ impl Studio {
             notes: Notes::default(),
             note_draft: Draft::default(),
             comparison: None,
-            shown_note: None,
-            focus_note: false,
             export: Export::default(),
             waveforms: HashMap::new(),
             strips: strips::Reader::start(),
@@ -376,10 +327,6 @@ impl Studio {
             probe: None,
             sample: None,
             auto: None,
-            listening: None,
-            listening_error: None,
-            language: None,
-            sounds: sounds::Sounds::default(),
             auto_error: None,
             name_auto: true,
             new_style_kinds: Vec::new(),
@@ -398,7 +345,7 @@ impl Studio {
         if crate::diagnostics::crashed_last_time() {
             studio.post_status(
                 StatusKind::Warning,
-                "VeeCut closed unexpectedly last time. Shortcuts has the details for a bug report.",
+                "VeeCut closed unexpectedly last time. Help has a way to report it.",
             );
         }
         studio.flow = flow::Flow::from_env()?;
@@ -422,29 +369,50 @@ impl Studio {
                     .context("VEECUT_STUDIO_NEW_KIND must be a video kind such as explainer")?;
             }
             match std::env::var("VEECUT_STUDIO_TAB").as_deref() {
-                Ok("footage") => studio.media_tab = MediaTab::Footage,
-                Ok("sources") => studio.media_tab = MediaTab::Rights,
+                Ok("footage") => studio.browse.media.part = media::Part::Footage,
+                Ok("sources") => studio.browse.media.part = media::Part::Rights,
                 Ok("generate") => {
-                    studio.media_tab = MediaTab::Generate;
+                    studio.browse.media.part = media::Part::Generate;
                     studio.services.generate.capture = Some(capture::GenerateShot::from_env()?);
                     studio.services.generate.prompt = std::env::var("VEECUT_STUDIO_QUERY")
                         .unwrap_or_else(|_| {
                             "A quiet forest at sunrise, soft mist between the trees".into()
                         });
                 }
-                Ok("text") => studio.tab = Tab::Text,
-                Ok("captions") => studio.tab = Tab::Captions,
+                Ok("audio") => studio.browse.tab = Tab::Audio,
+                Ok("sounds") => {
+                    studio.browse.tab = Tab::Audio;
+                    studio.browse.audio.part = browse::audio::Part::Sounds;
+                }
+                Ok("text") => studio.browse.tab = Tab::Text,
+                Ok("captions") => studio.browse.tab = Tab::Captions,
+                Ok("words") => {
+                    studio.browse.tab = Tab::Captions;
+                    studio.browse.captions.part = captions::Part::Words;
+                }
                 Ok("speech") => {
-                    studio.tab = Tab::Captions;
-                    studio.speech.open = true;
-                    studio.speech.query = std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
+                    studio.browse.tab = Tab::Captions;
+                    studio.browse.captions.part = captions::Part::Lines;
+                    studio.browse.captions.speech.query =
+                        std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
+                }
+                Ok("look") => {
+                    studio.browse.tab = Tab::Looks;
+                    studio.browse.looks.part = looks::Part::Look;
                 }
                 Ok(tab @ ("styles" | "skills" | "mixes")) => {
-                    studio.tab = Tab::Styles;
+                    studio.browse.tab = Tab::Looks;
+                    if tab == "mixes" {
+                        studio.browse.looks.part = looks::Part::Mixes;
+                    }
                     let query = std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
                     if let Ok(part) = std::env::var("VEECUT_STUDIO_PART") {
-                        let section = look::SECTION_NAMES.into_iter().find(|&name| name == part)
-                            .context("VEECUT_STUDIO_PART must be a style section, such as captions or music")?;
+                        let section = look::SECTION_NAMES
+                            .into_iter()
+                            .find(|&name| name == part)
+                            .context(
+                            "VEECUT_STUDIO_PART must be a style section, such as captions or music",
+                        )?;
                         anyhow::ensure!(
                             tab == "styles",
                             "VEECUT_STUDIO_PART requires the styles tab"
@@ -454,18 +422,17 @@ impl Studio {
                         studio.services.set_style_search(query, tab == "mixes");
                     }
                 }
-                Ok("audio" | "look") => studio.tab = Tab::Audio,
-                Ok("agent") => studio.right_tab = RightTab::Agent,
+                Ok("ask" | "agent") => {
+                    studio.services.prompt =
+                        std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
+                    studio.ask.show();
+                }
                 Ok("preview") => studio.expanded_preview = true,
                 Ok("media") => {
-                    studio.file_filter.query =
+                    studio.browse.media.filter.query =
                         std::env::var("VEECUT_STUDIO_QUERY").unwrap_or_default();
                 }
-                Ok("inspector") => studio.right_tab = RightTab::Inspector,
-                Ok("guide") => {
-                    studio.guide.on = true;
-                    studio.right_tab = RightTab::Guide;
-                }
+                Ok("guide") => studio.menus.steps = true,
                 _ => {}
             }
             if let Ok(item) = std::env::var("VEECUT_STUDIO_SELECT") {
@@ -483,13 +450,13 @@ impl Studio {
                     "VEECUT_STUDIO_AT must be finite and nonnegative"
                 );
                 studio.seek(at);
-                if studio.speech.open
+                if studio.browse.captions.lines(studio.browse.tab)
                     && let Some(doc) = &studio.document
                 {
-                    studio.speech.select_at(doc, at);
+                    studio.browse.captions.speech.select_at(doc, at);
                 }
             }
-            if studio.media_tab == MediaTab::Footage {
+            if studio.browse.media.part == media::Part::Footage {
                 if std::env::var_os("VEECUT_STUDIO_SOURCES").is_some() {
                     studio.footage.show_sources();
                 } else {
@@ -513,8 +480,7 @@ impl Studio {
                         studio.services.open_connections(card.transpose()?);
                     }
                     "rebuild" => {
-                        studio.tab = Tab::Captions;
-                        studio.speech.open = false;
+                        studio.browse.tab = Tab::Captions;
                         studio.review_captions()?;
                     }
                     "exports" => studio.open_export_history(),
@@ -548,7 +514,7 @@ impl Studio {
                         }
                     }
                     "mix" => {
-                        studio.tab = Tab::Styles;
+                        studio.browse.tab = Tab::Looks;
                         let doc = studio
                             .document
                             .as_ref()
@@ -558,13 +524,14 @@ impl Studio {
                             &doc.style_shot(studio.epoch, studio.playhead),
                         );
                     }
-                    "review" | "failed" => {
+                    "review" => {
                         studio.open_export();
-                        studio.review_export(if dialog == "review" {
-                            Review::Draft
-                        } else {
-                            Review::Agent
-                        });
+                        studio.review_export();
+                    }
+                    "failed" => {
+                        let mut notes = studio.notes.unfinished_edits();
+                        let note = notes.next_back().context("No request failed")?;
+                        studio.ask.failed = Some(note.id);
                     }
                     "compare" => {
                         let note = studio
@@ -574,7 +541,6 @@ impl Studio {
                             .rev()
                             .find(|note| note.can_compare())
                             .context("Compare needs a note with saved edits")?;
-                        studio.right_tab = RightTab::Agent;
                         studio.note_action(notes::Action::Compare(note.id));
                     }
                     _ => anyhow::bail!(
@@ -618,19 +584,16 @@ impl Studio {
         self.services.project_opened(&self.workspace, &path);
         self.playback.stop();
         self.guide = guide::Guide::new(self.guide.on);
-        self.export.resume_tab = None;
+        self.export.resume = false;
         self.export.open = false;
         self.export.history = None;
         self.export.close_section();
         self.notices.clear_status();
         self.selection.clear();
-        self.selected_file = None;
-        self.file_filter = library::FileFilter::default();
-        self.caption_bar = library::CaptionBar::default();
+        self.browse.media.reopen();
+        self.browse.captions.reopen();
         self.caption_review = None;
-        self.speech = speech::Speech::default();
         self.expanded_preview = false;
-        self.reveal_file = None;
         self.clipboard.clear();
         self.waveforms.clear();
         self.wave_pending.clear();
@@ -643,11 +606,15 @@ impl Studio {
         self.timeline = Timeline::default();
         self.timeline.snapping = snapping;
         self.timeline.fit_zoom();
-        self.right_tab = if self.guide.on {
-            RightTab::Guide
-        } else {
-            RightTab::Inspector
-        };
+        self.ask = ask::Ask::default();
+        self.menus = Menus::default();
+        // A first cut comes with what to do next.
+        let folder = path.parent();
+        self.menus.steps = self.guide.on
+            && self
+                .new_projects
+                .iter()
+                .any(|made| made.canonicalize().ok().as_deref() == folder);
         self.autosave_failed = false;
         self.last_reload_error = None;
         self.playhead = 0.0;
@@ -656,7 +623,6 @@ impl Studio {
             self.notice(document::locked_message(field));
         }
         self.unsaved = closing::Unsaved::find(&path, &project);
-        self.listening_error = None;
         self.document = Some(Document {
             project,
             modified: mtime(&path),
@@ -675,13 +641,8 @@ impl Studio {
                 Notes::unavailable()
             }
         };
-        if self.notes.paused {
-            self.right_tab = RightTab::Agent;
-        }
         self.note_draft = Draft::default();
         self.comparison = None;
-        self.shown_note = None;
-        self.focus_note = false;
         self.texture_generation = None;
         self.preview_due = Some(Instant::now());
         self.queue_waveforms();
@@ -928,8 +889,8 @@ impl Studio {
             );
         }
         let generate_visible = self.document.is_some()
-            && self.tab == Tab::Media
-            && self.media_tab == MediaTab::Generate;
+            && self.browse.tab == Tab::Media
+            && self.browse.media.part == media::Part::Generate;
         self.services
             .generate_active(ctx, &self.workspace, generate_visible);
         if !self.drops.importing()
@@ -944,7 +905,7 @@ impl Studio {
                         .zip(project.canonicalize().ok())
                         .is_some_and(|(current, origin)| current == origin)
             }) {
-                self.reveal_file = Some(path.clone());
+                self.browse.media.reveal = Some(path.clone());
                 let imported = doc.project.assets.iter().any(|asset| {
                     doc.dir()
                         .join(&asset.path)
@@ -956,7 +917,7 @@ impl Studio {
                 if !imported {
                     self.import_files(ctx, vec![path]);
                 }
-                self.media_tab = MediaTab::Files;
+                self.browse.media.part = media::Part::Files;
             } else {
                 self.services.generate.message = Some("Finished file is in the workspace. Reopen its project and choose Show in Files.".into());
             }
@@ -1137,6 +1098,71 @@ impl Studio {
             || !self.services.agents_ready()
     }
 
+    /// The card at the bottom: the tools and the tracks.
+    fn timeline_card(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = &self.document else { return };
+        let gap = theme::GAP;
+        let margin = egui::Margin {
+            left: 8,
+            right: 8,
+            top: 0,
+            bottom: 4,
+        };
+        let room = ui.available_height();
+        let tall = Timeline::height(&doc.project) + tools::HEIGHT + f32::from(margin.bottom + gap);
+        egui::Panel::bottom(egui::Id::unique(("timeline", &doc.path)))
+            // As tall as its tracks, and never so tall that the picture is not the larger one.
+            .default_size(tall.clamp(room * 0.3, room * 0.38).max(140.0))
+            .min_size(140.0)
+            // A text zoom can shrink the viewport after the initial sizing pass.
+            .max_size((room * 0.61).min(room - 270.0).max(140.0))
+            .resizable(true)
+            .show_separator_line(false)
+            .frame(theme::card(margin).outer_margin(egui::Margin {
+                left: gap,
+                right: gap,
+                top: 0,
+                bottom: gap,
+            }))
+            .show(ui, |ui| {
+                self.toolbar(ui);
+                self.tracks(ui);
+            });
+    }
+
+    fn tracks(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = &self.document else { return };
+        let ctx = ui.ctx().clone();
+        let before = self.playhead;
+        let trimming = self.timeline.trim.clone();
+        let captions = &self.browse.captions;
+        self.timeline.highlight_range = if let Some(section) = self.note_draft.section {
+            self.note_draft.at.map(|at| (at, section.until))
+        } else if captions.lines(self.browse.tab) {
+            let line = captions.speech.range(doc.revision);
+            line.map(|line| (line.from, line.to))
+        } else {
+            None
+        };
+        let changes = self.timeline.show(
+            ui,
+            &doc.project,
+            &mut self.selection,
+            &mut self.playhead,
+            &self.waveforms,
+            &self.notes,
+        );
+        self.apply(changes);
+        if self.timeline.ask_selection {
+            self.ask_selection(&ctx);
+        } else if let Some(id) = self.timeline.take_clicked_note() {
+            self.note_action(notes::Action::Seek(id));
+        } else if self.playhead != before || self.timeline.trim != trimming {
+            self.note_draft.drag = None;
+            self.move_preview();
+        }
+    }
+
     fn copy(&mut self) {
         if let Some(doc) = &self.document {
             self.clipboard = doc
@@ -1205,9 +1231,6 @@ impl Studio {
         }
         self.apply(changes);
         self.selection = ids;
-        if !self.selection.is_empty() {
-            self.right_tab = RightTab::Inspector;
-        }
     }
 
     /// S, Q and W: one undo step on the clips the playhead is over (see `timeline::cut_ops`).
@@ -1276,81 +1299,31 @@ impl eframe::App for Studio {
         }
     }
 
+    /// The window behind the cards.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        theme::BG_APP.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.context.get_or_insert_with(|| ctx.clone());
         self.poll(&ctx);
         self.shortcuts(&ctx);
-        // Draw both composers from the same tab snapshot when a click changes tabs mid-pass.
-        let visible_right_tab = self.right_tab;
-        self.status_bar(ui);
         if !self.expanded_preview {
             self.top_bar(ui);
-        }
-        if let Some(doc) = &self.document
-            && !self.expanded_preview
-        {
-            egui::Panel::bottom(egui::Id::unique(("timeline", &doc.path)))
-                // Opens tall enough for every track on a full-size window, but never takes more
-                // than ~45% on small ones, so the preview stays the larger area (960x640 minimum).
-                .default_size(
-                    Timeline::panel_height(&doc.project)
-                        .min((ui.available_height() * 0.45).max(140.0)),
-                )
-                .min_size(140.0)
-                // A text zoom can shrink the viewport after the initial sizing pass.
-                .max_size(
-                    (ui.available_height() * 0.61)
-                        .min(ui.available_height() - 235.0)
-                        .max(140.0),
-                )
-                .frame(panel_frame(ui))
-                .resizable(true)
-                .show(ui, |ui| {
-                    if let Some(doc) = &self.document {
-                        let before = self.playhead;
-                        let trimming = self.timeline.trim.clone();
-                        self.timeline.highlight_range = if self.right_tab == RightTab::Agent
-                            && self.note_draft.section.is_some()
-                        {
-                            self.note_draft
-                                .at
-                                .zip(self.note_draft.section.map(|s| s.until))
-                        } else if self.tab == Tab::Captions && self.speech.open {
-                            self.speech.range(doc.revision).map(|r| (r.from, r.to))
-                        } else {
-                            None
-                        };
-                        let changes = self.timeline.show(
-                            ui,
-                            &doc.project,
-                            &mut self.selection,
-                            &mut self.playhead,
-                            &self.waveforms,
-                            &self.notes,
-                        );
-                        if self.timeline.clicked_item() {
-                            self.right_tab = RightTab::Inspector;
-                        }
-                        self.apply(changes);
-                        if self.timeline.ask_selection {
-                            self.ask_selection(&ctx);
-                        } else if let Some(id) = self.timeline.take_clicked_note() {
-                            self.note_action(notes::Action::Seek(id));
-                        } else if self.playhead != before || self.timeline.trim != trimming {
-                            self.note_draft.drag = None;
-                            self.move_preview();
-                        }
-                    }
-                });
-            self.left_panel(ui);
-            self.right_panel(ui, visible_right_tab);
+            self.timeline_card(ui);
+            if self.document.is_some() {
+                let (browser, inspector) = side_panel::columns(ui.available_width());
+                self.browser(ui, browser);
+                self.inspector(ui, inspector);
+            }
         }
         if self.document.is_some() {
-            self.preview(ui);
+            self.player(ui);
         } else {
             self.welcome(ui);
         }
+        self.toasts(&ctx);
         self.apply(inspector::finish_frame(&ctx));
         if let Some((name, path)) = self.services.manage_skills_window(
             &ctx,
@@ -1380,9 +1353,6 @@ impl eframe::App for Studio {
             // After the panels, so the hover layer knows where each drop zone is this frame.
             self.file_drops(&ctx);
         }
-        if self.right_tab != visible_right_tab {
-            ctx.request_repaint();
-        }
         // Last, so a playhead moved this frame is drawn at once.
         self.draw_still(&ctx);
         let preview_current = self.preview_current();
@@ -1395,13 +1365,13 @@ impl eframe::App for Studio {
                     .missing
                     .as_ref()
                     .is_some_and(|(_, names)| !names.is_empty())
-                || ((self.tab != Tab::Media
-                    || self.media_tab != MediaTab::Footage
+                || ((self.browse.tab != Tab::Media
+                    || self.browse.media.part != media::Part::Footage
                     || self.footage.ready())
                     && (!self.services.higgsfield_connected()
                         || self.services.generate.capture_ready())
                     && !self.drops.importing()
-                    && self.reveal_file.is_none()
+                    && self.browse.media.reveal.is_none()
                     && preview_current
                     && self.document.as_ref().is_some_and(|doc| {
                         self.texture.as_ref().is_some_and(|texture| {
@@ -1423,7 +1393,7 @@ impl eframe::App for Studio {
                     .projects
                     .iter()
                     .any(|card| matches!(card.thumbnail, Thumbnail::Loading))
-                && (visible_right_tab != RightTab::Agent || agent_ready)
+                && (!self.ask.is_open() || agent_ready)
                 // The welcome screen shows what the readiness check found.
                 && self.readiness.result.is_some();
             // A drop capture waits for what the drop started: an import, a copy to the inbox,
@@ -1444,10 +1414,7 @@ impl eframe::App for Studio {
                 settled,
             ) {
                 Ok(capture::Action::Play) => self.toggle_play(&ctx),
-                Ok(capture::Action::ShowAgent) => {
-                    self.right_tab = RightTab::Agent;
-                    ctx.request_repaint();
-                }
+                Ok(capture::Action::ShowAgent) => self.open_ask(&ctx),
                 Ok(capture::Action::Close) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Ok(capture::Action::None) => {}
                 Err(error) => {
@@ -1465,29 +1432,7 @@ impl eframe::App for Studio {
         }
         self.closing_dialog(&ctx);
         self.versions_window(&ctx);
-        if !self.focus_note && !ctx.memory(|memory| memory.focused().is_some_and(prompt_widget)) {
-            self.focus_before_prompt = None;
-        }
     }
-}
-
-fn panel_frame(ui: &egui::Ui) -> egui::Frame {
-    egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::same(theme::PANEL_MARGIN))
-}
-
-fn compact_tabs<T: Copy + PartialEq, const N: usize>(
-    ui: &mut egui::Ui,
-    selected: &mut T,
-    tabs: [(T, &str); N],
-) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().button_padding.x = 2.0;
-        ui.spacing_mut().interact_size.x = 0.0;
-        for (tab, title) in tabs {
-            ui.selectable_value(selected, tab, title);
-        }
-    });
 }
 
 pub(crate) fn paint_texture(
@@ -1522,10 +1467,6 @@ fn trim_picture(project: &Project, trim: &Op) -> Option<(Project, f64)> {
         item.end() - 1.0 / project.canvas.fps
     };
     Some((project, at))
-}
-
-fn prompt_widget(id: egui::Id) -> bool {
-    id == note_field()
 }
 
 pub(crate) fn pixmap_image(image: &tiny_skia::Pixmap) -> egui::ColorImage {
@@ -1606,12 +1547,16 @@ fn add_clip(asset: String, start: f64) -> Op {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{self, Part};
 
     /// The whole editor without a window, on the copied project in `VEECUT_PLAY_PROJECT`, whose
     /// workspace needs its own `VEECUT_HOME`. Frames take real time, like a 60 Hz display.
     pub(super) struct Rig {
         pub(super) studio: Studio,
         pub(super) ctx: egui::Context,
+        pub(super) size: egui::Vec2,
+        /// Everything on screen that has a name.
+        pub(super) parts: Vec<Part>,
         native: eframe::Frame,
         began: Instant,
     }
@@ -1632,9 +1577,12 @@ mod tests {
             .unwrap();
             let ctx = egui::Context::default();
             theme::apply(&ctx);
+            ctx.enable_accesskit();
             let mut rig = Self {
                 studio,
                 ctx,
+                size: egui::vec2(1440.0, 900.0),
+                parts: Vec::new(),
                 native: eframe::Frame::_new_kittest(),
                 began: Instant::now(),
             };
@@ -1648,16 +1596,14 @@ mod tests {
         ) -> Vec<egui::epaint::ClippedShape> {
             let output = self.ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1440.0, 900.0),
-                    )),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                     time: Some(self.began.elapsed().as_secs_f64()),
                     events,
                     ..Default::default()
                 },
                 |ui| eframe::App::ui(&mut self.studio, ui, &mut self.native),
             );
+            self.parts = testing::parts(&output);
             let shapes = output.shapes.clone();
             output.drop_without_applying_deltas();
             thread::sleep(Duration::from_millis(14));
@@ -1698,23 +1644,22 @@ mod tests {
             self.frame(events);
         }
 
-        /// Clicks the text `label`, in the timeline's panel or above it.
-        pub(super) fn click(&mut self, label: &str, timeline: bool) {
-            let shapes = self.frame(vec![]);
-            let panel = self.studio.timeline.panel().unwrap();
-            let pos = shapes
-                .iter()
-                .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t)
-                        if t.galley.text() == label && (t.pos.y > panel.top()) == timeline =>
-                    {
-                        Some(egui::Rect::from_min_size(t.pos, t.galley.size()).center())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("no {label} on screen"));
+        /// Clicks what is called `name`, in the timeline's card or above it.
+        pub(super) fn click(&mut self, name: &str, timeline: bool) {
+            self.frame(vec![]);
+            let card = self.studio.timeline.panel().unwrap();
+            let mut called = self.parts.iter().filter(|part| part.name == name);
+            let pos = called
+                .find(|part| part.focusable && (part.rect.top() >= card.top()) == timeline)
+                .unwrap_or_else(|| panic!("no {name} on screen"))
+                .rect
+                .center();
             self.pointer(pos, Some(true));
             self.pointer(pos, Some(false));
+        }
+
+        pub(super) fn sees(&self, name: &str) -> bool {
+            testing::find(&self.parts, name).is_some()
         }
 
         pub(super) fn project(&self) -> &Project {
@@ -1839,7 +1784,6 @@ mod tests {
     #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
     fn a_group_is_deleted_or_duplicated_as_one_step_from_the_inspector() {
         let mut rig = Rig::open();
-        rig.studio.right_tab = RightTab::Inspector;
         let original = rig.project().clone();
         let ids = [0, 1].map(|n| original.main().items[n].id.clone());
         for (label, clips) in [("Delete", 3), ("Duplicate", 7)] {
@@ -1888,22 +1832,21 @@ mod tests {
             );
             rig.frame(vec![]);
         }
-        let status = |rig: &mut Rig| {
-            let shapes = rig.frame(vec![]);
-            shapes.iter().any(|shape| {
-                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().starts_with("Outside Studio: Length"))
-            })
-        };
-        assert!(status(&mut rig));
+        let change = rig.studio.ask.change.as_ref().unwrap();
+        assert!(change.detail.starts_with("Length"), "{}", change.detail);
+        rig.frame(vec![]);
+        assert!(rig.sees("Changed outside Studio"));
         // An edit made here takes the marks and their message away.
         rig.studio.undo(false);
         assert_eq!(*rig.project(), original);
-        assert!(!status(&mut rig) && rig.studio.timeline.first_change(&original).is_none());
+        rig.frame(vec![]);
+        assert!(!rig.sees("Changed outside Studio"));
+        assert!(rig.studio.timeline.first_change(&original).is_none());
         original.save(&path).unwrap();
     }
 
     /// A note ends as `poll` ends it, without an agent running: the file changed and the run is
-    /// done. The status bar names the agent, and its buttons work.
+    /// done. The row over the prompt box names the agent, and its buttons work.
     #[test]
     #[ignore = "needs VEECUT_PLAY_PROJECT pointing at a copy of the edited sample"]
     fn a_finished_note_names_its_agent_and_can_be_shown_and_undone() {
@@ -1948,18 +1891,16 @@ mod tests {
         edited.save(&path).unwrap();
         let reloaded = rig.studio.reload_external(true);
         rig.studio.finish_note(reloaded);
-        let line = format!("{}: Length 0:18 to 0:17", agent.label());
+        let line = format!("{} · Length 0:18 to 0:17", agent.label());
         let named = |rig: &mut Rig| {
-            let shapes = rig.frame(vec![]);
-            shapes.iter().any(|shape| {
-                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text().starts_with(&line))
-            })
+            rig.frame(vec![]);
+            rig.parts.iter().any(|part| part.name.starts_with(&line))
         };
-        assert!(named(&mut rig));
-        rig.click("Show", true);
+        assert!(named(&mut rig) && rig.sees("Cut the pause"));
+        rig.click("Show", false);
         assert!((rig.studio.playhead - 4.5).abs() < 0.02);
-        assert!(named(&mut rig), "looking at the change keeps its message");
-        rig.click("Undo", true);
+        assert!(named(&mut rig), "looking at the change keeps it");
+        rig.click("Undo", false);
         assert_eq!(rig.project().tracks, original.tracks);
         assert_eq!(rig.studio.notes.get(id).unwrap().state, State::Undone);
         assert!(!named(&mut rig));

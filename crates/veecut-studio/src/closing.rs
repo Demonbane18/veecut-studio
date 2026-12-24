@@ -112,7 +112,7 @@ impl Studio {
             Some(Work::Export)
         } else if self.auto.is_some() {
             Some(Work::AutoEdit)
-        } else if self.listening.is_some() {
+        } else if self.browse.captions.listening.is_some() {
             Some(Work::Listening)
         } else if self.services.agent_busy {
             Some(Work::Agent)
@@ -153,7 +153,7 @@ impl Studio {
             return;
         }
         let (mut stay, mut quit) = (false, false);
-        egui::Modal::new(egui::Id::unique("closing")).show(ctx, |ui| {
+        crate::kit::modal(ctx, "closing").show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.label(egui::RichText::new(title).text_style(theme::title()));
             ui.label(text);
@@ -163,7 +163,7 @@ impl Studio {
                     Closing::Unsaved(_) => ("Keep editing", "Keep a copy and quit"),
                     Closing::Working(_) => ("Keep it running", "Stop it and quit"),
                 };
-                stay = ui.add(theme::primary(keep)).clicked();
+                stay = ui.add(crate::kit::filled(keep)).clicked();
                 quit = ui.button(go).clicked();
             });
             stay |= ui.input(|input| input.key_pressed(egui::Key::Escape));
@@ -204,42 +204,23 @@ impl Studio {
         }
     }
 
-    /// Offers an edit that was put aside the last time this project was open.
-    pub(super) fn unsaved_banner(&mut self, ui: &mut egui::Ui) {
-        if self.unsaved.is_none() {
+    /// Brings back the edit that was put aside the last time this project was open, or leaves it
+    /// in its file.
+    pub(super) fn settle_unsaved(&mut self, bring_back: bool) {
+        let Some(unsaved) = self.unsaved.take() else {
+            return;
+        };
+        if bring_back
+            && !self.apply(vec![Op::Set {
+                path: "/".into(),
+                value: json!(unsaved.project),
+            }])
+        {
+            // The error says why; the edit stays on offer.
+            self.unsaved = Some(unsaved);
             return;
         }
-        let (mut bring_back, mut dismiss) = (false, false);
-        egui::Panel::bottom("unsaved_edit")
-            .frame(
-                panel_frame(ui)
-                    .fill(theme::BG_RAISED)
-                    .inner_margin(egui::Margin::symmetric(theme::PANEL_MARGIN, 8)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        "An edit to this project could not be saved last time. VeeCut kept it.",
-                    );
-                    bring_back = ui.button("Bring it back").clicked();
-                    dismiss = ui.button("Leave it out").clicked();
-                });
-            });
-        if (bring_back || dismiss)
-            && let Some(unsaved) = self.unsaved.take()
-        {
-            if bring_back
-                && !self.apply(vec![Op::Set {
-                    path: "/".into(),
-                    value: json!(unsaved.project),
-                }])
-            {
-                // The reason is in the error banner; the edit stays on offer.
-                self.unsaved = Some(unsaved);
-                return;
-            }
-            unsaved.settle();
-        }
+        unsaved.settle();
     }
 }
 

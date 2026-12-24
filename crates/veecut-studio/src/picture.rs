@@ -369,7 +369,6 @@ impl Studio {
 
     fn select_from_picture(&mut self, id: String) {
         self.selection = HashSet::from([id]);
-        self.right_tab = RightTab::Inspector;
     }
 
     /// Escape: puts a dragged item back. False when nothing was being dragged.
@@ -550,8 +549,7 @@ mod tests {
                 .unwrap();
             let path = folder.join(PROJECT_FILE);
             project(&folder).save(&path).unwrap();
-            let mut rig = Rig::on(path);
-            rig.studio.right_tab = RightTab::Agent;
+            let rig = Rig::on(path);
             Self { rig, _dir: dir }
         }
 
@@ -619,7 +617,7 @@ mod tests {
             let at = desk.spot(id);
             desk.drag(at, nudge);
             assert_eq!(desk.selected(), [id]);
-            assert!(desk.rig.studio.right_tab == RightTab::Inspector);
+            assert!(!desk.rig.studio.ask.is_open());
             assert!(!desk.typing(), "{id}");
         }
         // Nothing smaller there: the main clip.
@@ -777,7 +775,6 @@ mod tests {
         assert!(!desk.rig.studio.preview_current());
         desk.drag(at, Vec2::ZERO);
         assert!(desk.selected().is_empty());
-        assert!(desk.rig.studio.right_tab == RightTab::Agent);
         desk.rig.settle();
         desk.drag(at, Vec2::ZERO);
         assert_eq!(desk.selected(), ["title"]);
@@ -788,14 +785,13 @@ mod tests {
     #[ignore = "starts Studio services; run with an isolated VEECUT_HOME"]
     fn point_makes_one_circle_and_switches_off() {
         let mut desk = Desk::new();
-        desk.rig.studio.right_tab = RightTab::Inspector;
         let at = desk.spot("title");
-        desk.rig.click("Point", false);
+        desk.rig.click("Point at a spot", false);
         assert!(desk.rig.studio.picture.point);
         desk.drag(at, vec2(60.0, 40.0));
         let region = desk.rig.studio.note_draft.region;
         assert!(region.is_some() && !desk.rig.studio.picture.point);
-        assert!(desk.rig.studio.right_tab == RightTab::Agent);
+        assert!(desk.rig.studio.ask.is_open());
         assert_eq!(desk.steps(), 0);
         // The same drag now moves the title, and the pinned note keeps its circle.
         desk.rig.settle();
@@ -804,7 +800,7 @@ mod tests {
         assert_eq!(desk.rig.studio.note_draft.region, region);
 
         desk.rig.settle();
-        desk.rig.click("Point", false);
+        desk.rig.click("Point at a spot", false);
         desk.rig.pointer(at, Some(true));
         desk.rig.pointer(at + vec2(30.0, 30.0), None);
         desk.rig.key(Key::Escape);
@@ -817,7 +813,7 @@ mod tests {
 
         // M still starts a note about the moment, without a circle.
         desk.rig.key(Key::M);
-        assert!(desk.rig.studio.right_tab == RightTab::Agent);
+        assert!(desk.rig.studio.ask.is_open());
         let draft = &desk.rig.studio.note_draft;
         assert!(draft.at.is_some() && draft.region.is_none());
     }

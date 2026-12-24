@@ -105,7 +105,7 @@ impl Studio {
                 if let Some(old) = doc.undo.last() {
                     self.timeline.landed(old, &doc.project, false);
                 }
-                self.notices.clear_change();
+                self.ask.change = None;
                 self.selection.retain(|id| doc.project.find(id).is_some());
                 self.playhead = self.playhead.min(doc.project.duration());
                 self.autosave_failed = false;
@@ -130,7 +130,7 @@ impl Studio {
             if let Some(old) = old.last() {
                 self.timeline.landed(old, &doc.project, false);
             }
-            self.notices.clear_change();
+            self.ask.change = None;
             self.selection.retain(|id| doc.project.find(id).is_some());
             self.playhead = self.playhead.min(doc.project.duration());
             self.autosave_failed = false;
@@ -181,24 +181,11 @@ impl Studio {
         if next == doc.project {
             return Ok(());
         }
-        let unsaved = doc.dirty.is_some();
-        // While a note runs, the changes are the agent's. `finish_note` names it at the end.
-        let who = if self.services.agent_busy {
-            "The agent"
-        } else {
-            "Outside Studio"
+        let changes = notes::change_lines(&doc.project, &next).join(". ");
+        let kept = match doc.dirty {
+            Some(_) => Some(doc.keep_unsaved()?),
+            None => None,
         };
-        let mut message = format!(
-            "{who}: {}",
-            notes::change_lines(&doc.project, &next).join(". ")
-        );
-        if doc.dirty.is_some() {
-            let recovery = doc.keep_unsaved()?;
-            message = format!(
-                "Project updated outside Studio. Your unsaved edit is in {}",
-                recovery.display()
-            );
-        }
         if doc.undo.len() == 100 {
             doc.undo.remove(0);
         }
@@ -220,10 +207,15 @@ impl Studio {
             self.playback.playing && self.playback.whole && self.playhead < doc.project.duration();
         self.invalidate_preview();
         self.queue_waveforms();
-        if unsaved {
-            self.post_status(StatusKind::Warning, message);
+        if let Some(kept) = kept {
+            let kept = kept.display();
+            self.post_status(
+                StatusKind::Warning,
+                format!("Another program changed this project. Your unsaved edit is in {kept}"),
+            );
         } else {
-            self.post_change(message, None);
+            // While a request runs, the changes are the agent's; `finish_note` names it then.
+            self.post_change("Changed outside Studio".into(), changes, None);
         }
         Ok(())
     }
